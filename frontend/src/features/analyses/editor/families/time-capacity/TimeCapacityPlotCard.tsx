@@ -469,6 +469,7 @@ function timeCapacitySegments(
     ] as const),
   );
   const x = xOverride ?? timeCapacityX(trace, spec).x;
+  const trackShadeRows = Boolean(trace.shade_values) || shadeDrivers(spec).includes("cycle");
   const segments: TimeCapacitySegment[] = [];
   const displayBreaks = new Set(trace.display_break_before ?? []);
   const selectedCycleRuns = new Map<number, number>();
@@ -546,7 +547,7 @@ function timeCapacitySegments(
       flush();
       current = {
         key,
-        rows: trace.shade_values ? [] : undefined,
+        rows: trackShadeRows ? [] : undefined,
         phase,
         x: [],
         cycle: [],

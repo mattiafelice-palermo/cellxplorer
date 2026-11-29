@@ -1191,6 +1191,7 @@ export function SeriesStyleModal({
   const mixedShadeScale = shadeKeys.some(key => JSON.stringify(draftOverrides[key]?.shades?.scale) !== JSON.stringify(shadeChoice.scale));
   const allShaded = shadeKeys.length > 0 && shadeKeys.every(key => draftOverrides[key]?.shades?.enabled);
   const mixedShades = !allShaded && shadeKeys.some(key => draftOverrides[key]?.shades?.enabled);
+  const baseAppearanceLocked = shadeSamples !== undefined && (allShaded || mixedShades);
   const shadeToggle = shadeSamples && <Switch size="xs" label="Shades" checked={allShaded} mb={7}
     styles={mixedShades ? MIXED_SWITCH_STYLES : undefined}
     onChange={e => {
@@ -1928,7 +1929,7 @@ export function SeriesStyleModal({
                   <div>
                     <Group gap={4} mb={4}>
                       <Text size="xs" fw={500}>
-                        Colour
+                        {baseAppearanceLocked ? "Base colour" : "Colour"}
                       </Text>
                       {bulkResolved.color.mixed && (
                         <Badge size="xs" variant="light" color="gray">
@@ -1940,7 +1941,7 @@ export function SeriesStyleModal({
                       size="xs"
                       format="hex"
                       aria-label="Bulk colour"
-                      disabled={!allSeriesColourEnabled}
+                      disabled={baseAppearanceLocked || !allSeriesColourEnabled}
                       placeholder={bulkResolved.color.mixed ? "Mixed" : "Colour"}
                       value={bulkResolved.color.mixed ? "" : bulkResolved.color.value ?? ""}
                       onChange={(value) => applyBulkPatch({ color: value || null })}
@@ -1955,7 +1956,7 @@ export function SeriesStyleModal({
                   <div>
                     <Group gap={4} mb={4}>
                       <Text size="xs" fw={500}>
-                        Opacity
+                        {baseAppearanceLocked ? "Base opacity" : "Opacity"}
                       </Text>
                       {bulkResolved.opacity.mixed && (
                         <Badge size="xs" variant="light" color="gray">
@@ -1970,6 +1971,7 @@ export function SeriesStyleModal({
                       step={0.05}
                       decimalScale={2}
                       aria-label="Bulk opacity"
+                      disabled={baseAppearanceLocked}
                       placeholder={bulkResolved.opacity.mixed ? "Mixed" : undefined}
                       value={bulkResolved.opacity.mixed ? "" : bulkResolved.opacity.value ?? ""}
                       onChange={(value) =>
@@ -2292,7 +2294,7 @@ export function SeriesStyleModal({
                       size="xs"
                       label={activeOverride.shades?.enabled ? "Base colour" : "Colour"}
                       format="hex"
-                      disabled={activeIsSecondary && activeLinkColor}
+                      disabled={baseAppearanceLocked || (activeIsSecondary && activeLinkColor)}
                       value={activeResolved?.color ?? "#000000"}
                       onChange={(value) => setOverride(active.key, { color: value })}
                     />
@@ -2305,6 +2307,7 @@ export function SeriesStyleModal({
                   <NumberInput
                     size="xs"
                     label={activeOverride.shades?.enabled ? "Base opacity" : "Opacity"}
+                    disabled={baseAppearanceLocked}
                     min={0.05}
                     max={1}
                     step={0.05}

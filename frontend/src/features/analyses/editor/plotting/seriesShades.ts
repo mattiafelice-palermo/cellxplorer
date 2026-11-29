@@ -62,10 +62,20 @@ export function shadeDrivers(spec: Pick<AnalysisSpec, "presentation" | "selectio
 
 export function sharedShadeDomains(traces: readonly TimeCapacityTrace[]) {
   const result: Record<string, [number, number]> = {};
+  const include = (quantity: string, low: number, high: number) => {
+    const domain = result[quantity];
+    result[quantity] = domain ? [Math.min(low, domain[0]), Math.max(high, domain[1])] : [low, high];
+  };
   for (const trace of traces) {
     for (const [quantity, [low, high]] of Object.entries(trace.shade_domains ?? {})) {
-      const domain = result[quantity];
-      result[quantity] = domain ? [Math.min(low, domain[0]), Math.max(high, domain[1])] : [low, high];
+      include(quantity, low, high);
+    }
+    // Earlier results carry counted cycles and full-Cell segment bounds even
+    // without a dedicated Shades projection. A window's sampled extrema are insufficient.
+    if (!trace.shade_values?.cycle && !trace.shade_domains?.cycle) {
+      for (const { cycle_start: low, cycle_end: high } of trace.segments ?? []) {
+        if (low != null && high != null && low > 0 && high >= low) include("cycle", low, high);
+      }
     }
   }
   return result;

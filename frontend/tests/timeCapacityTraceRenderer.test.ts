@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import type { AnalysisSpec, TimeCapacityResult, TimeCapacityTrace } from "../src/api.ts";
 import { cycleShadedColor, defaultCycleShadingConfig } from "../src/features/analyses/editor/plotting/cycleShading.ts";
-import { defaultShadeScale, shadeDrivers } from "../src/features/analyses/editor/plotting/seriesShades.ts";
+import { defaultShadeScale, shadeDrivers, sharedShadeDomains } from "../src/features/analyses/editor/plotting/seriesShades.ts";
 import { shadeRamp, withSeriesShadeKeys } from "../src/features/analyses/editor/families/time-capacity/timeCapacityShadeTraces.ts";
 
 type RenderedTrace = Plotly.Data & {
@@ -58,6 +58,40 @@ test("SOC can shade voltage across gaps with exact export rows, a shared key and
   assert.deepEqual(shadeDrivers(spec), ["estimated_soc_pct"]);
   base.series_overrides.c1.shades = { ...choice, enabled: false };
   assert.deepEqual(render(result, spec)[0].y, measured[0].y);
+});
+
+test("Cycle number shades legacy SOC and overlap traces using counted rows and full source bounds", async () => {
+  const render = await loadRenderer();
+  const result = makeResult();
+  const sample = result.cell_traces[0];
+  sample.segments = [
+    { file_hash: "a", segment: 0, cycle_start: null, cycle_end: null },
+    { file_hash: "b", segment: 1, cycle_start: 1, cycle_end: 51 },
+  ];
+  sample.cycle = [0, 1, 22, 22, 23, 23, 23, 23];
+  sample.display_only_cycle = [true, true, false, false, false, false, false, false];
+  sample.display_x = sample.time_s;
+  sample.charge_balance_mah = sample.capacity_mah;
+  sample.estimated_soc_pct = [80, 80, 79, 78, 78, 79, 78, 77];
+  assert.deepEqual(sharedShadeDomains([sample]), { cycle: [1, 51] });
+  const spec = makeSpec({ view: "charge_balance", balance: { unit: "soc", references: { 1: { start_soc_pct: 80, capacity_mah: 100 } } } });
+  spec.presentation.plot_style!.series_overrides = { c1: { shades: { enabled: true, quantity: "cycle" } } };
+  const soc = render(result, spec);
+  assert.equal(withSeriesShadeKeys({}, soc).annotations?.length, 1);
+  const measured = soc.filter(t => !t.cellxplorer_shade_drawing);
+  assert.deepEqual(measured.flatMap(t => t.cellxplorer_export_columns!.at(-1)!.values), [null, null, 22, 22, 23, 23, 23, 23]);
+
+  spec.computation.time_capacity = { ...spec.computation.time_capacity!, view: "voltage_current", display_mode: "overlap_reset" };
+  const overlay = render(result, spec);
+  const voltages = overlay.filter(t => !t.cellxplorer_shade_drawing);
+  assert.ok(voltages.some(t => t.cellxplorer_export_columns!.at(-1)!.values.includes(23)));
+  for (const line of voltages) {
+    const values = line.cellxplorer_export_columns!.at(-1)!.values;
+    const expected = (line.customdata as unknown[][]).map(point => typeof point[0] === "number" ? point[0] : null);
+    assert.deepEqual(values, expected);
+  }
+  assert.deepEqual(sharedShadeDomains([{ ...sample, shade_values: { cycle: Array(8).fill(null) } }]), {});
+  assert.deepEqual(sharedShadeDomains([{ ...sample, segments: [] }]), {});
 });
 type Renderer = (
   result: TimeCapacityResult,

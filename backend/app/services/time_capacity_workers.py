@@ -977,6 +977,10 @@ def _cell_result(
                 len(raw), request.display_max_points_per_cell, visible_values, envelope_series
             )
         take = np.union1d(take, analysis_engine.time_capacity_boundary_sample_rows(raw, source_boundary_indices))
+        if settings["view"] == "voltage_current" and settings["display_mode"] != "consecutive":
+            take = np.union1d(take, analysis_engine.time_capacity_overlap_endpoints(
+                raw["cycle"], phases, display_x, visible_values, request.display_max_points_per_cell,
+            ))
         raw = raw.iloc[take]
         display_row_indices = take if display_row_indices is None else display_row_indices[take]
         display_x = display_x[take]

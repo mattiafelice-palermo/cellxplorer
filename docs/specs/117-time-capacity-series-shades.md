@@ -24,7 +24,9 @@ Fixed intervals start at the low bound, in the selected quantity’s units. Cycl
 to intervals one cycle wide. The automatic range spans the complete selected Cell histories.
 Users can set numerical bounds and clamp the colours at either end. Series sharing a quantity
 share its scale. A series override can change the endpoints, progression or bounds independently.
-Missing driver values use the series' base appearance.
+Missing driver values use the stored base appearance. Enabling Shades disables base colour
+and opacity editing for the selection. Turning it off restores those controls and their values.
+Cycle number uses the counted Cell cycles, including measured pairs for a continued BioLogic Cell.
 
 ## Rendering and persistence
 

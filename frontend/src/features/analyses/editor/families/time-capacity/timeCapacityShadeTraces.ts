@@ -99,17 +99,22 @@ export function timeCapacityShadeRenderer(style: PlotStyle, samples: TimeCapacit
     const source = original as SourceTrace;
     const scale = seriesShadeScale(style, quantity, choice.scale);
     const domain = scale.range ?? domains[quantity];
-    const aligned = sample.shade_values?.[quantity];
+    const projected = sample.shade_values?.[quantity];
+    const useCountedCycles = quantity === "cycle" && !projected;
+    const aligned = useCountedCycles ? sample.cycle : projected;
     if (!aligned) { measured.push(original); return; }
     const rowAt = (i: number) => typeof rows === "number" ? rows + i : rows[i];
     const values = source.x.map((_, i) => {
       const row = rowAt(i);
-      return row == null ? null : aligned[row] ?? null;
+      if (row == null) return null;
+      const value = aligned[row];
+      if (useCountedCycles && (sample.display_only_cycle?.[row] || !finite(value) || value <= 0)) return null;
+      return value ?? null;
     });
     const label = shadeLabel(quantity);
     const columns = exportColumns
       ? [...(source.cellxplorer_export_columns ?? []), { header: `${source.name} | ${label}`, values }] : undefined;
-    if (dataOnly || !domain || !sample.shade_domains?.[quantity]) {
+    if (dataOnly || !domain || (!sample.shade_domains?.[quantity] && !(useCountedCycles && values.some(finite)))) {
       measured.push({ ...source, cellxplorer_export_columns: columns } as Plotly.Data);
       return;
     }

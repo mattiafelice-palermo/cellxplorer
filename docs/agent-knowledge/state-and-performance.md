@@ -1877,6 +1877,15 @@ finite value even when the full record has a valid domain. Refinement chunks mus
 the nested driver arrays at the same row offsets as voltage and current. Keep scientific export
 rows and hover on the original traces. Interpolated colour strokes are marked as drawing geometry.
 
+Cycle-number Shades can also read the counted cycle already aligned with every plotted row.
+Older responses carry the full numbered range in the source segments. Preserve the segment
+row indices through curve splits and leave display-only rows uncoloured by cycle.
+
+BioLogic can supply `mpr_elapsed_time_s` for measured charge/discharge rows whose original
+cycle assignment was unresolved. Once the analysis pairs them, voltage overlap uses elapsed
+time from the start of each half. Preserve the native clock for wholly uninterpreted curves.
+The standard-resolution overlap should retain both recorded endpoints of a half together.
+
 ### Windows source paths
 
 Directory enumeration on Windows can return filenames whose full paths exceed

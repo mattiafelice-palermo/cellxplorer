@@ -21,7 +21,7 @@ export function SeriesShadesEditor({ choice, style, samples, coordinate, mixedQu
     if (choice.scale) onChoice({ ...choice, scale: next });
     else onShared(q, next);
   };
-  const hasResponse = samples.some(s => q in (s.shade_values ?? {}));
+  const hasResponse = samples.some(s => q in (s.shade_values ?? {}) || (q === "cycle" && s.segments !== undefined));
   const format = (n: number) => Number(n.toPrecision(5)).toString();
   const endpoint = (position: "low" | "high", label: string) => {
     const colorKey = position === "low" ? "low_color" : "high_color";

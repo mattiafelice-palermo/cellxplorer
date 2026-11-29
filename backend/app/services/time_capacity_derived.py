@@ -172,6 +172,44 @@ def capacity_phases(frame: pd.DataFrame, phases: list[str]) -> list[str] | np.nd
     return phases
 
 
+def half_cycle_overlap(frame: pd.DataFrame, phases: list[str], values: np.ndarray, *, mirror: bool) -> np.ndarray:
+    """Align measured charge/discharge halves. Uncounted halves have only a local origin."""
+    direction = np.asarray(phases)
+    rows = np.flatnonzero(np.isin(direction, ("charge", "discharge")))
+    output = np.full(len(frame), np.nan)
+    if not len(rows):
+        return output
+
+    cycles = (frame["cycle"].to_numpy(dtype=float, na_value=np.nan)[rows]
+              if "cycle" in frame else np.zeros(len(rows)))
+    uncounted = ~np.isfinite(cycles) | (cycles <= 0)
+    if "display_only_cycle" in frame:
+        uncounted |= frame["display_only_cycle"].fillna(False).to_numpy(dtype=bool)[rows]
+    active = direction[rows]
+    if uncounted.any():
+        # Cycle zero can recur across unrelated files and incomplete executions.
+        # Rests can separate steps of a half. A reversal or acquisition break ends it.
+        from .exploratory_plotting import break_before
+
+        breaks = direction == "unverified"
+        if "segment" in frame:
+            source = frame["segment"].to_numpy()
+            breaks[1:] |= source[1:] != source[:-1]
+        breaks[break_before(frame)] = True
+        blocks = np.cumsum(breaks)[rows]
+        starts = np.r_[True, (blocks[1:] != blocks[:-1]) | (active[1:] != active[:-1])
+                       | (uncounted[1:] != uncounted[:-1])]
+        cycles[uncounted] = -np.cumsum(starts)[uncounted]
+
+    coordinates = pd.Series(np.where(np.isfinite(values[rows]), values[rows], np.nan))
+    halves = coordinates.groupby([cycles, active], sort=False)
+    reset = coordinates - halves.transform("first")
+    if mirror:
+        reset = reset.where(active != "discharge", halves.transform("max") - coordinates)
+    output[rows] = reset.to_numpy()
+    return output
+
+
 def phase_capacity(frame: pd.DataFrame, phases: list[str]) -> np.ndarray:
     """Return exact cumulative phase capacity across counter resets."""
 

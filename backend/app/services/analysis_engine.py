@@ -1302,6 +1302,24 @@ def time_capacity_boundary_sample_rows(raw: pd.DataFrame, source_boundaries: np.
     return np.union1d(boundaries - 1, boundaries).astype("int64")
 
 
+def time_capacity_overlap_endpoints(cycles, phases, display_x, visible, point_budget):
+    """Keep the two real endpoints of each half together, including on short final cycles."""
+    phases = np.asarray(phases)
+    rows = np.flatnonzero(visible & np.isfinite(display_x) & np.isin(phases, ("charge", "discharge")))
+    if not len(rows):
+        return rows
+    labels = np.asarray(cycles)[rows]
+    directions = phases[rows]
+    breaks = np.flatnonzero((np.diff(rows) != 1) | (labels[1:] != labels[:-1])
+                            | (directions[1:] != directions[:-1])) + 1
+    first, last = np.r_[0, breaks], np.r_[breaks - 1, len(rows) - 1]
+    max_halves = max(1, point_budget // 8)
+    if len(first) > max_halves:
+        keep = np.linspace(0, len(first) - 1, max_halves, dtype=int)
+        first, last = first[keep], last[keep]
+    return rows[np.union1d(first, last)]
+
+
 def time_capacity_sampling_metadata(
     row_indices: np.ndarray | None,
     selected_count: int,
@@ -2024,44 +2042,36 @@ def _time_capacity_display_x(
     if not capacity_axis and "mpr_elapsed_time_s" in raw.columns:
         from . import exploratory_plotting
         native = exploratory_plotting.native_time(raw) / factor
-    if not capacity_axis and settings["display_mode"] == "consecutive" and "biologic_mb_time_s" in raw.columns:
+    if settings["display_mode"] != "consecutive":
+        # A native clock is valid evidence for a curve without identifiable halves.
+        # Once a polarity is established, both axes must use the half-cycle origin.
+        if native is not None and not np.isin(phases, ("charge", "discharge")).any():
+            return native
+        return time_capacity_derived.half_cycle_overlap(
+            raw, phases, values, mirror=settings["display_mode"] == "overlap_mirror",
+        )
+    if not capacity_axis and "biologic_mb_time_s" in raw.columns:
         mb_native = pd.to_numeric(raw["biologic_mb_time_s"], errors="coerce").to_numpy(dtype=float) / factor
         native = mb_native if native is None else np.where(np.isfinite(mb_native), mb_native, native)
-    def preserve_native(output: np.ndarray) -> np.ndarray:
-        if native is not None and not (settings["display_mode"] == "consecutive" and "_stitch_time_s" in raw):
-            present = np.isfinite(native)
-            output[present] = native[present]
-        return output
-    if settings["display_mode"] == "consecutive":
-        if capacity_axis and settings.get("view") == "voltage_current":
-            return time_capacity_derived.consecutive_capacity_display(
-                values,
-                time_capacity_derived.capacity_phases(raw, phases),
-                reset_ids=(raw["cycle"].to_numpy() if "cycle" in raw.columns else None),
-                initial_offset=origin_capacity if origin_capacity is not None else 0.0,
-                capacity_verified=raw.get("capacity_verified"),
-            )
-        if origin_time_s is not None:
-            return preserve_native(values - float(origin_time_s) / factor)
+    if capacity_axis and settings.get("view") == "voltage_current":
+        return time_capacity_derived.consecutive_capacity_display(
+            values, time_capacity_derived.capacity_phases(raw, phases),
+            reset_ids=(raw["cycle"].to_numpy() if "cycle" in raw.columns else None),
+            initial_offset=origin_capacity if origin_capacity is not None else 0.0,
+            capacity_verified=raw.get("capacity_verified"),
+        )
+    if origin_time_s is not None:
+        output = values - float(origin_time_s) / factor
+    else:
         finite_mask = np.isfinite(values)
         if origin_cycle_start is not None and "cycle" in raw.columns:
             finite_mask &= raw["cycle"].to_numpy() >= int(origin_cycle_start)
         finite = np.flatnonzero(finite_mask)
-        return preserve_native(values - values[finite[0]] if len(finite) else values)
-
-    cycles = raw["cycle"].to_numpy() if "cycle" in raw.columns else np.zeros(len(raw))
-    phase_values = np.asarray(phases)
-    output = np.full(len(values), np.nan)
-    for cycle in np.unique(cycles):
-        for phase in ("charge", "discharge"):
-            indices = np.flatnonzero((cycles == cycle) & (phase_values == phase) & np.isfinite(values))
-            if len(indices) == 0:
-                continue
-            reset = values[indices] - values[indices[0]]
-            if settings["display_mode"] == "overlap_mirror" and phase == "discharge":
-                reset = np.nanmax(reset) - reset
-            output[indices] = reset
-    return preserve_native(output)
+        output = values - values[finite[0]] if len(finite) else values.copy()
+    if native is not None and "_stitch_time_s" not in raw:
+        present = np.isfinite(native)
+        output[present] = native[present]
+    return output
 
 
 def time_capacity_display_budget(
@@ -5042,6 +5052,10 @@ def compute_time_capacity(
                     current_edges = np.flatnonzero(measured_current[1:] != measured_current[:-1]) + 1
                     boundaries = np.union1d(np.union1d(boundaries, balance_breaks), current_edges)
                 take = np.union1d(take, time_capacity_boundary_sample_rows(raw, boundaries))
+                if settings["view"] == "voltage_current" and settings["display_mode"] != "consecutive":
+                    take = np.union1d(take, time_capacity_overlap_endpoints(
+                        raw["cycle"], phases, display_x, visible_values, display_max,
+                    ))
                 if shade_quantities:
                     shade_unknown_before = time_capacity_shades.unknown_intervals(raw, shade_columns, take)
                 raw = raw.iloc[take]

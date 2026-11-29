@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from backend.app.db import Base
 from backend.app.models import Cell, Test, TestFile
 from backend.app.services import analysis_engine, cache, calc, continuation_preview, parsing, scanner
-from backend.app.services import time_capacity_derived, time_capacity_path
+from backend.app.services import time_capacity_derived, time_capacity_path, time_capacity_shades
 from backend.app.routers import library
 from tests.biologic_mpr_fixture import encode_gcpl_settings, write_gcpl_mpr
 
@@ -177,6 +177,47 @@ class ExploratoryPlottingTests(unittest.TestCase):
         prepared["phase_code"] = time_capacity_derived.encode_phases(phases)
         prepared["phase_capacity_mah"] = np.arange(len(prepared), dtype=float)
         self.assertIsNone(analysis_engine._aligned_prepared_transform_values(ordered, prepared, need_capacity=True))
+
+    def test_overlap_uses_measured_halves_even_with_an_mpr_clock(self):
+        # Two unpaired discharges in different files precede two counted cycles.
+        # The first counted discharge continues across a rest in the same half.
+        raw = pd.DataFrame({
+            "segment": [0, 0, 1, 1] + [2] * 11,
+            "cycle": [0] * 4 + [1] * 7 + [2] * 4,
+            "display_only_cycle": [True] * 4 + [False] * 11,
+            "time_s": [10, 13, 40, 46, 100, 112, 115, 120, 127, 134, 140, 200, 209, 218, 237],
+        })
+        raw["mpr_elapsed_time_s"] = raw.time_s + 500
+        phases = (["discharge"] * 4 + ["charge", "charge", "discharge", "discharge", "rest",
+                  "discharge", "discharge", "charge", "charge", "discharge", "discharge"])
+        raw["status"] = [{"charge": "Chg", "discharge": "DChg", "rest": "Rest"}[p] for p in phases]
+        for mode, expected in (
+            ("overlap_reset", [0, 3, 0, 6, 0, 12, 0, 5, np.nan, 19, 25, 0, 9, 0, 19]),
+            ("overlap_mirror", [3, 0, 6, 0, 0, 12, 25, 20, np.nan, 6, 0, 0, 9, 19, 0]),
+        ):
+            settings = {"view": "voltage_current", "x_axis": "time", "time_unit": "s", "display_mode": mode}
+            result = analysis_engine._time_capacity_display_x(raw, phases, None, None, None, settings)
+            np.testing.assert_allclose(result, expected)
+            # The same transform owns the projection used for a shade-by-overlap coordinate.
+            driver = f"coord:{mode}:time_s"
+            shaded, domains, _ = time_capacity_shades.project(
+                raw, [driver], clock=analysis_engine._continuous_time, derivative=analysis_engine._derivative_curve,
+                display_coordinate=analysis_engine._time_capacity_display_x, settings=settings,
+                mass_mg=None, area_cm2=None, nominal_mah=None,
+            )
+            np.testing.assert_allclose(shaded["_shade:" + driver], expected)
+            self.assertEqual(domains[driver], [0, 25])
+
+    def test_sampled_overlap_keeps_actual_endpoints_with_a_bounded_overhead(self):
+        cycles = np.repeat(np.arange(1, 52), 10)
+        phases = np.tile(["charge"] * 5 + ["discharge"] * 5, 51)
+        x = np.tile([0, 1, 2, 3, 4], 102)
+        visible = np.ones(len(x), dtype=bool)
+        keep = analysis_engine.time_capacity_overlap_endpoints(cycles, phases, x, visible, 1000)
+        np.testing.assert_array_equal(keep.reshape(-1, 2), np.arange(510).reshape(-1, 5)[:, [0, -1]])
+        keep = analysis_engine.time_capacity_overlap_endpoints(cycles, phases, x, visible, 80)
+        self.assertEqual(len(keep), 20)
+        self.assertEqual((keep[0], keep[-1]), (0, 509))
 
 
 if __name__ == "__main__":
