@@ -13,6 +13,10 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.50 - 2026-11-29
+
+- Align mirrored discharges to their paired charge on time and capacity axes, including negative endpoints. Add cross-format reference verification and an offline evidence report.
+
 ## 0.29.0-alpha.49 - 2026-11-29
 
 - Fix half-cycle overlap and cycle-number Shades in Time/Capacity. Lock base colour and opacity while Shades is enabled.

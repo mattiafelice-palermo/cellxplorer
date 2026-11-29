@@ -148,7 +148,7 @@ export function timeCapacityCompatibilitySignature(
   return JSON.stringify({
     // Explicit time references supersede the earlier implicit origin.
     timeCoordinateRevision: config.x_axis === "time" && config.display_mode === "consecutive" ? 3 : null,
-    overlapCoordinateRevision: config.display_mode !== "consecutive" ? 1 : undefined,
+    overlapCoordinateRevision: config.display_mode !== "consecutive" ? 2 : undefined,
     cyclePairing: scientificSpec.computation.cycle_pairing ?? "programmed",
     timeReference: config.time_reference ?? "selected_range",
     selection: scientificSpec.selection,
@@ -190,7 +190,7 @@ export function timeCapacityDataSignature(
   return JSON.stringify({
     // Explicit time references supersede the earlier implicit origin.
     timeCoordinateRevision: config.x_axis === "time" && config.display_mode === "consecutive" ? 3 : null,
-    overlapCoordinateRevision: config.display_mode !== "consecutive" || shades.some(q => q.startsWith("coord:overlap_")) ? 1 : undefined,
+    overlapCoordinateRevision: config.display_mode !== "consecutive" || shades.some(q => q.startsWith("coord:overlap_")) ? 2 : undefined,
     cyclePairing: scientificSpec.computation.cycle_pairing ?? "programmed",
     timeReference: config.time_reference ?? "selected_range",
     selection: scientificSpec.selection,

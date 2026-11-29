@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from backend.app.db import Base
 from backend.app.models import Cell, Test, TestFile
-from backend.app.services import analysis_engine, cache, calc, continuation_preview, parsing, scanner
+from backend.app.services import analysis_cycle_pairing, analysis_engine, cache, calc, continuation_preview, parsing, scanner
 from backend.app.services import time_capacity_derived, time_capacity_path, time_capacity_shades
 from backend.app.routers import library
 from tests.biologic_mpr_fixture import encode_gcpl_settings, write_gcpl_mpr
@@ -193,7 +193,7 @@ class ExploratoryPlottingTests(unittest.TestCase):
         raw["status"] = [{"charge": "Chg", "discharge": "DChg", "rest": "Rest"}[p] for p in phases]
         for mode, expected in (
             ("overlap_reset", [0, 3, 0, 6, 0, 12, 0, 5, np.nan, 19, 25, 0, 9, 0, 19]),
-            ("overlap_mirror", [3, 0, 6, 0, 0, 12, 25, 20, np.nan, 6, 0, 0, 9, 19, 0]),
+            ("overlap_mirror", [np.nan] * 4 + [0, 12, 12, 7, np.nan, -7, -13, 0, 9, 9, -10]),
         ):
             settings = {"view": "voltage_current", "x_axis": "time", "time_unit": "s", "display_mode": mode}
             result = analysis_engine._time_capacity_display_x(raw, phases, None, None, None, settings)
@@ -206,7 +206,37 @@ class ExploratoryPlottingTests(unittest.TestCase):
                 mass_mg=None, area_cm2=None, nominal_mah=None,
             )
             np.testing.assert_allclose(shaded["_shade:" + driver], expected)
-            self.assertEqual(domains[driver], [0, 25])
+            self.assertEqual(domains[driver], [0, 25] if mode == "overlap_reset" else [-13, 12])
+
+    def test_mirror_uses_the_selected_pairs_charge_even_when_it_follows_discharge(self):
+        phases = ["discharge"] * 3 + ["charge"] * 2 + ["discharge"] * 2
+        raw = pd.DataFrame({"cycle": [7] * 5 + [8, 8]})
+        # The second cycle has no charge. Nonzero initial counters are not transferred.
+        values = np.array([2., 4., 8., 11., 15., 2., 3.])
+        projected = time_capacity_derived.half_cycle_overlap(raw, phases, values, mirror=True)
+        np.testing.assert_allclose(projected, [4, 2, -2, 0, 4, np.nan, np.nan])
+
+    def test_each_reversal_in_one_programmed_cycle_gets_its_own_pair(self):
+        phases = np.repeat(["charge", "discharge", "charge", "discharge"], 2)
+        raw = pd.DataFrame({"cycle": [7] * len(phases)})
+        values = np.array([0, 5, 8, 15, 24, 27, 32, 33])
+        np.testing.assert_allclose(time_capacity_derived.half_cycle_overlap(raw, phases, values, mirror=False),
+                                   [0, 5, 0, 7, 0, 3, 0, 1])
+        np.testing.assert_allclose(time_capacity_derived.half_cycle_overlap(raw, phases, values, mirror=True),
+                                   [0, 5, 5, -2, 0, 3, 3, 2])
+
+    def test_detected_pair_order_selects_the_correct_charge_anchor(self):
+        phases = np.repeat(["discharge", "charge", "discharge", "charge"], 2)
+        raw = pd.DataFrame({"cycle": [1] * 4 + [2] * 4, "segment": 0,
+                            "status": phases, "current_ma": np.where(phases == "charge", 1, -1)})
+        time = np.array([0., 5., 6., 10., 11., 17., 18., 21.])
+        for charge_first, expected in (
+            (True, [np.nan, np.nan, 0, 4, 4, -2, 0, 3]),
+            (False, [4, -1, 0, 4, 3, -3, 0, 3]),
+        ):
+            paired = analysis_cycle_pairing.label_pairs(raw, charge_first=charge_first)
+            np.testing.assert_allclose(time_capacity_derived.half_cycle_overlap(paired, phases, time, mirror=True),
+                                       expected)
 
     def test_sampled_overlap_keeps_actual_endpoints_with_a_bounded_overhead(self):
         cycles = np.repeat(np.arange(1, 52), 10)

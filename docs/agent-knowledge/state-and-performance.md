@@ -1882,8 +1882,13 @@ Older responses carry the full numbered range in the source segments. Preserve t
 row indices through curve splits and leave display-only rows uncoloured by cycle.
 
 BioLogic can supply `mpr_elapsed_time_s` for measured charge/discharge rows whose original
-cycle assignment was unresolved. Once the analysis pairs them, voltage overlap uses elapsed
-time from the start of each half. Preserve the native clock for wholly uninterpreted curves.
+cycle assignment was unresolved. Once the analysis pairs them, reset mode uses elapsed time
+or capacity from the first measurement of each polarity run. In mirrored mode subtract the
+discharged span from its paired charge endpoint, also for discharge-first acquisition and
+negative endpoints. Resolve both partners before protocol masking, windowing and sampling.
+Inside a programmed label with multiple reversals, pair successive runs in acquisition
+order. A neutral rest can interrupt a run. An uncounted discharge has no mirrored origin.
+Preserve the native clock for wholly uninterpreted time curves.
 The standard-resolution overlap should retain both recorded endpoints of a half together.
 
 ### Windows source paths

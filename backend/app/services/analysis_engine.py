@@ -4916,6 +4916,9 @@ def compute_time_capacity(
             if "current_ma" in raw.columns
             else np.full(len(raw), np.nan)
         )
+        # Hidden protocol steps still establish the physical end of their charge.
+        # The arrays below are copied before exclusions are applied for presentation.
+        overlap_capacities = (capacity, capacity_g, capacity_area)
         with time_capacity_path.timed_stage(
             profile_diagnostics, "transform_plot_array_materialization"
         ):
@@ -4952,12 +4955,18 @@ def compute_time_capacity(
                     factor = time_capacity_derived.SECONDS_PER_PLOT_TIME_UNIT.get(settings.get("time_unit"), 1.0)
                     display_x = (raw["time_s"].to_numpy(dtype=float) - (display_origin_time_s or 0.)) / factor
             else:
+                coordinate_capacities = (
+                    (capacity, capacity_g, capacity_area)
+                    if settings["display_mode"] == "consecutive" else overlap_capacities
+                )
                 display_x = _time_capacity_display_x(
-                    raw, phases, capacity, capacity_g, capacity_area, settings,
+                    raw, phases, *coordinate_capacities, settings,
                     origin_cycle_start=display_origin_cycle_start,
                     origin_time_s=display_origin_time_s,
                     origin_capacity=(display_origin_capacity_by_cell or {}).get(cell.id),
                 )
+                if settings["display_mode"] != "consecutive" and settings["x_axis"] != "time":
+                    display_x[plot_mask] = np.nan
         display_x_cycle_origins = (
             {
                 str(cycle): float(value)

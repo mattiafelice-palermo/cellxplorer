@@ -365,22 +365,44 @@ function consecutiveX(values: number[]): number[] {
   return out.map((value) => (Number.isNaN(value) ? value : value - first));
 }
 
-function overlapX(values: number[], cycles: (number | null)[], phases: string[], mirrored: boolean): number[] {
-  const keys = values.map((_, index) => `${cycles[index] ?? "?"}:${phases[index] ?? "rest"}`);
-  const starts = new Map<string, number>();
-  const maxes = new Map<string, number>();
-  values.forEach((value, index) => {
-    if (Number.isNaN(value)) return;
-    const key = keys[index];
-    if (!starts.has(key)) starts.set(key, value);
-    maxes.set(key, Math.max(maxes.get(key) ?? 0, value - (starts.get(key) ?? 0)));
+function overlapX(values: number[], trace: TimeCapacityTrace, mirrored: boolean): number[] {
+  // Older saved responses lack display_x. Respect their counted pair labels and
+  // keep unidentified runs local even if several files use cycle zero.
+  const breaks = new Set([...(trace.source_boundary_indices ?? []), ...(trace.display_break_before ?? [])]);
+  const chargeEnds = new Map<number, number>();
+  const pairs = new Int32Array(mirrored ? values.length : 0);
+  let half = 0;
+  let firstHalf = 0;
+  let start = NaN;
+  let previousPhase = "";
+  let previousCycle = -1;
+  let acquisitionBreak = false;
+  const reset = values.map((value, index) => {
+    const phase = trace.phase[index];
+    if (breaks.has(index) || phase === "unverified") acquisitionBreak = true;
+    if (phase !== "charge" && phase !== "discharge") return NaN;
+    const cycle = trace.display_only_cycle?.[index] ? 0 : Math.max(0, trace.cycle[index] ?? 0);
+    const newBlock = previousCycle !== cycle || (cycle === 0 && acquisitionBreak);
+    if (newBlock || previousPhase !== phase) {
+      half++;
+      start = NaN;
+      if (newBlock) firstHalf = half;
+    }
+    previousPhase = phase;
+    previousCycle = cycle;
+    acquisitionBreak = false;
+    const pair = half - (half - firstHalf) % 2;
+    if (mirrored && phase === "discharge") pairs[index] = pair;
+    if (!Number.isFinite(value)) return NaN;
+    if (!Number.isFinite(start)) start = value;
+    const elapsed = value - start;
+    if (mirrored && cycle > 0 && phase === "charge") chargeEnds.set(pair, elapsed);
+    return elapsed;
   });
-  return values.map((value, index) => {
-    if (Number.isNaN(value)) return value;
-    const key = keys[index];
-    const reset = value - (starts.get(key) ?? 0);
-    if (mirrored && phases[index] === "discharge") return (maxes.get(key) ?? 0) - reset;
-    return reset;
+  if (!mirrored) return reset;
+  return reset.map((elapsed, index) => {
+    if (trace.phase[index] !== "discharge") return elapsed;
+    return (chargeEnds.get(pairs[index]) ?? NaN) - elapsed;
   });
 }
 
@@ -422,10 +444,10 @@ function timeCapacityX(trace: TimeCapacityTrace, spec: AnalysisSpec): { x: numbe
   }
 
   if (cfg.display_mode === "overlap_reset") {
-    return { x: overlapX(raw, trace.cycle, trace.phase, false), title };
+    return { x: overlapX(raw, trace, false), title };
   }
   if (cfg.display_mode === "overlap_mirror") {
-    return { x: overlapX(raw, trace.cycle, trace.phase, true), title };
+    return { x: overlapX(raw, trace, true), title };
   }
   return { x: consecutiveX(raw), title };
 }
@@ -1525,7 +1547,9 @@ export const TimeCapacitySettings = memo(function TimeCapacitySettings({
                   { value: "overlap_mirror", label: "Overlap, mirrored discharge" },
                 ]}
                 value={timeCapacityDisplayChoice(cfg)}
-                description={cfg.x_axis !== "time" || cfg.display_mode !== "consecutive" ? undefined
+                description={cfg.display_mode === "overlap_mirror"
+                  ? "Each discharge runs left from its paired charge endpoint and can pass zero. Use Reset to view an unpaired discharge."
+                  : cfg.x_axis !== "time" || cfg.display_mode !== "consecutive" ? undefined
                   : timeCapacityUsesContinuousTime(cfg)
                     ? "Full test timeline. Use the x-axis range to choose a time window."
                     : "Each Cell starts the selected cycle range at zero. X-axis limits apply to each new range."}

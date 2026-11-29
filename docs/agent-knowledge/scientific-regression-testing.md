@@ -153,3 +153,24 @@ Source limitations belong in the analysis disclosure outside the graph.
 The live Plotly layout carries relevant source notes as metadata so an image
 export can add a caption below the axes. Verify both paths with an older MPR
 cache as well as structured warnings from newly parsed data.
+
+## Time/Capacity reference plots
+
+`tests/test_time_capacity_reference.py` exercises the retained Neware recordings on every
+preflight. It includes the local MPR and Maccor collections when installed. The MPR matrix
+checks retained copies against manifest hashes and exercises each unique recording using
+its registered read mode. The Maccor matrix includes stop-only and unsupported exports and
+the separate large-file reference. The HTML contains private filenames and measured data.
+Keep the generated report local.
+
+Run `python scripts/verify_time_capacity_reference.py --output .local-regression/time-capacity-report/reference.html`
+for a standalone report. Supply `--chain` followed by the Cell 41 originals in acquisition
+order to include both the six single files and the continued Cell. To retain the report
+during preflight, set `CELLXPLORER_REFERENCE_REPORT` to its destination and
+`CELLXPLORER_REFERENCE_CHAIN` to a JSON array of the ordered paths.
+
+For each pairing, independently walk the raw time and capacity columns in a full export
+to find charge endpoints. Check the plotted coordinates, including sparse windows, actual
+negative endpoints and unavailable anchors. When a programmed cycle has several reversals
+or an uncounted half requires its own origin, compare individual acquisition rows. Compare
+the production renderer's colours, opacity and export values on the same retained readings.

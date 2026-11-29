@@ -476,6 +476,21 @@ test("phase-aligned reset and mirrored voltage/time retain segmentation and gaps
   }
 });
 
+test("older traces mirror against the paired charge on either axis and in either acquisition order", async () => {
+  for (const x_axis of ["time", "capacity_mah"] as const) {
+    const result = makeResult();
+    const sample = result.cell_traces[0];
+    sample.phase = ["charge", "charge", "discharge", "discharge", "discharge", "discharge", "charge", "charge"];
+    sample.time_s = [3, 7, 10, 16, 19, 27, 28, 31];
+    sample.capacity_mah = [1, 5, 2, 8, 3, 11, 2, 5];
+    const { interactive } = await assertParity(result, makeSpec({display_mode: "overlap_mirror", x_axis}));
+    assert.deepEqual(interactive.map(t => t.x), [[0, 4], [4, -2], [3, -5], [0, 3]]);
+    sample.display_only_cycle = [false, false, false, false, true, true, false, false];
+    const { interactive: unmatched } = await assertParity(result, makeSpec({display_mode: "overlap_mirror", x_axis}));
+    assert.ok(unmatched.every(t => !t.x.includes(-5)), "Uncounted discharge cannot borrow a positive cycle label");
+  }
+});
+
 test("stacked current keeps both axes, conversions, styles and WebGL trace types", async () => {
   const { interactive } = await assertParity(makeResult(), makeSpec({
     stacked: true, current_left: "current_density", current_right: "c_rate",

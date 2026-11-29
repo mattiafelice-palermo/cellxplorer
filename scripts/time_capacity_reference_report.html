@@ -1,0 +1,615 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Time/Capacity · Reference verification</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f3f5f5;
+        --panel: #fff;
+        --text: #202a2d;
+        --muted: #566669;
+        --border: #d3dcdc;
+        --accent: #087e74;
+        --wash: #e0f2ef;
+        --danger: #af312c;
+        --grid: #dde5e5;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #191d1e;
+          --panel: #232829;
+          --text: #edf1f1;
+          --muted: #b0bcbc;
+          --border: #414b4c;
+          --accent: #63dcc8;
+          --wash: #234540;
+          --danger: #ff9891;
+          --grid: #3a4344;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font:
+          14px/1.45 "Segoe UI",
+          Arial,
+          sans-serif;
+      }
+      header,
+      main {
+        max-width: 1480px;
+        margin: auto;
+        padding: 20px 28px;
+      }
+      header {
+        border-bottom: 1px solid var(--border);
+      }
+      h1 {
+        font-size: 27px;
+        margin: 0 0 4px;
+      }
+      h2 {
+        font-size: 20px;
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+      h3 {
+        font-size: 15px;
+        margin: 16px 0 6px;
+      }
+      p {
+        margin: 5px 0;
+        color: var(--muted);
+      }
+      main {
+        display: grid;
+        grid-template-columns: minmax(220px, 300px) minmax(0, 1fr);
+        gap: 18px;
+      }
+      .panel {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 16px;
+      }
+      .controls {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+        align-items: end;
+        margin: 12px 0;
+      }
+      label {
+        display: grid;
+        gap: 3px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      select,
+      input,
+      button {
+        font: inherit;
+        color: var(--text);
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 5px;
+        padding: 6px 8px;
+      }
+      button {
+        cursor: pointer;
+      }
+      button:focus-visible,
+      select:focus-visible,
+      input:focus-visible {
+        outline: 2px solid var(--accent);
+      }
+      #files {
+        display: grid;
+        max-height: 65vh;
+        overflow: auto;
+        gap: 3px;
+        margin-top: 8px;
+      }
+      #files button {
+        text-align: left;
+        overflow-wrap: anywhere;
+        border-color: transparent;
+      }
+      #files button[aria-current="true"] {
+        background: var(--wash);
+        border-color: var(--accent);
+      }
+      small,
+      .muted {
+        color: var(--muted);
+      }
+      .failed {
+        color: var(--danger);
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+      }
+      th,
+      td {
+        padding: 6px 9px;
+        border-bottom: 1px solid var(--border);
+        text-align: right;
+      }
+      th:first-child,
+      td:first-child {
+        text-align: left;
+      }
+      th {
+        font-weight: 600;
+        color: var(--muted);
+      }
+      canvas {
+        width: 100%;
+        height: 310px;
+        display: block;
+        background: var(--panel);
+      }
+      summary {
+        cursor: pointer;
+        color: var(--accent);
+      }
+      details {
+        margin-top: 12px;
+      }
+      code {
+        overflow-wrap: anywhere;
+      }
+      #totals {
+        color: var(--text);
+        font-weight: 600;
+      }
+      #note {
+        margin-top: 8px;
+      }
+      .scroll {
+        overflow: auto;
+      }
+      .methods {
+        margin-top: 14px;
+      }
+      @media (max-width: 760px) {
+        header,
+        main {
+          padding: 12px;
+        }
+        main {
+          grid-template-columns: 1fr;
+        }
+        #files {
+          max-height: 155px;
+        }
+        canvas {
+          height: 240px;
+        }
+        .panel {
+          padding: 12px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Time/Capacity reference verification</h1>
+      <p id="totals"></p>
+      <p id="ver"></p>
+    </header>
+    <main>
+      <aside>
+        <section class="panel">
+          <h2>Recordings</h2>
+          <div class="controls">
+            <label
+              >Collection<select id="family">
+                <option>All collections</option>
+              </select></label
+            ><label
+              >Find a file<input
+                id="search"
+                type="search"
+                placeholder="Filename or case"
+            /></label>
+          </div>
+          <small id="matches"></small>
+          <nav id="files" aria-label="Recordings"></nav>
+        </section>
+      </aside>
+      <article class="panel">
+        <h2 id="name"></h2>
+        <p id="meta"></p>
+        <p id="reason"></p>
+        <section id="science">
+          <div class="controls">
+            <label
+              >Cycle pairing<select id="pairing">
+                <option value="programmed">Programmed cycles</option>
+                <option value="charge_discharge">Charge then discharge</option>
+                <option value="discharge_charge">Discharge then charge</option>
+              </select></label
+            >
+            <label
+              >Horizontal axis<select id="axis">
+                <option value="time">Time (min)</option>
+                <option value="capacity_mah">Capacity (mAh)</option>
+              </select></label
+            >
+            <label
+              >Display<select id="mode">
+                <option value="overlap_mirror">Mirrored discharge</option>
+                <option value="overlap_reset">Reset each half-cycle</option>
+              </select></label
+            >
+            <label>Shade by<select id="driver"></select></label
+            ><label
+              >Colour scale<select id="scale">
+                <option value="shared">Shared</option>
+                <option value="override">Series override</option>
+              </select></label
+            >
+          </div>
+          <canvas
+            id="graph"
+            role="img"
+            aria-label="Measured voltage curves on the selected overlap coordinate"
+          ></canvas>
+          <p id="key"></p>
+          <p id="note"></p>
+          <h3>Paired endpoints</h3>
+          <div class="scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Cycle</th>
+                  <th>Charge span</th>
+                  <th>Discharge span</th>
+                  <th>Plotted start</th>
+                  <th>Plotted end</th>
+                </tr>
+              </thead>
+              <tbody id="pairs"></tbody>
+            </table>
+          </div>
+          <h3>Shades</h3>
+          <div class="scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Quantity</th>
+                  <th>Full range</th>
+                  <th>Plotted samples checked</th>
+                  <th>Distinct colours in sample</th>
+                </tr>
+              </thead>
+              <tbody id="shades"></tbody>
+            </table>
+          </div>
+        </section>
+        <details>
+          <summary>Source identity</summary>
+          <div id="identity"></div>
+        </details>
+        <details class="methods">
+          <summary>Verification method and pairing</summary>
+          <p>
+            Each recording is identified by SHA-256. The analysis engine runs
+            both displays on time and capacity for each pairing. Full-resolution
+            acquisition times and phase-capacity readings supply the independent
+            expected coordinates. The table shows actual display endpoints.
+            Files without paired measurements retain their applicable checks. A
+            mirrored discharge can extend left of zero.
+          </p>
+          <p>
+            Programmed uses the analysis cycle labels, including the existing
+            fallback for unnumbered BioLogic runs. Charge then discharge pairs a
+            charge with its following discharge. Discharge then charge pairs a
+            discharge with its following charge. An unpaired discharge has no
+            mirrored origin.
+          </p>
+          <p>
+            The reference windows include the first, middle and last available
+            cycles and Cell 41 cycles 22 and 51 when available. Each graph uses
+            a compact subset of actual measured rows and the application’s
+            colour renderer. Shared and per-series colour and opacity are
+            checked against the selected driver, including missing values.
+            Estimated SOC uses a test calibration of 80% and 100 mAh.
+          </p>
+        </details>
+      </article>
+    </main>
+    <script type="application/json" id="evidence">
+      "__CELLXPLORER_REFERENCE_DATA__"
+    </script>
+    <script>
+      "use strict";
+      const data = JSON.parse(document.querySelector("#evidence").textContent);
+      const find = (id) => document.getElementById(id),
+        txt = (id, s) => (find(id).textContent = s);
+      const names = {
+        cycle: "Cycle number",
+        voltage: "Voltage (V)",
+        current_ma: "Current (mA)",
+        estimated_soc_pct: "Estimated SOC (%)",
+        charge_balance_mah: "Charge balance (mAh)",
+        half_cycle_mah: "Half-cycle capacity (mAh)",
+        charge_throughput_mah: "Total throughput (mAh)",
+        capacity_mah: "Phase capacity (mAh)",
+        "coord:overlap_mirror:time_min": "Mirrored time (min)",
+        "coord:overlap_mirror:capacity_mah": "Mirrored capacity (mAh)",
+      };
+      const number = (n) =>
+        n == null
+          ? "—"
+          : Number(n.toPrecision(6)).toLocaleString("en", {
+              maximumFractionDigits: 6,
+            });
+      function element(tag, text) {
+        const n = document.createElement(tag);
+        n.textContent = text;
+        return n;
+      }
+      function tr(body, items) {
+        const row = body.insertRow();
+        for (const item of items) row.insertCell().textContent = item;
+      }
+      let strokes = [];
+      let active =
+          data.cases.find((c) => c.family === "Continued cell") ||
+          data.cases[0],
+        view;
+      const failed = data.cases.filter((c) => c.status === "Failed").length,
+        verified = data.cases.filter((c) => c.status === "Verified").length;
+      txt(
+        "totals",
+        data.cases.length +
+          " of " +
+          data.total +
+          " reference cases checked · " +
+          verified +
+          " measurement cases verified · " +
+          (data.cases.length - verified - failed) +
+          " source limitations · " +
+          failed +
+          " failures",
+      );
+      txt(
+        "ver",
+        "CellXplorer " +
+          data.version +
+          " · " +
+          data.cases.reduce((n, c) => n + c.views.length, 0) +
+          " file, pairing, axis and display combinations",
+      );
+      for (const family of new Set(data.cases.map((c) => c.family)))
+        find("family").append(element("option", family));
+      function list() {
+        const term = find("search").value.toLowerCase();
+        const rows = data.cases.filter(
+          (c) =>
+            (find("family").selectedIndex === 0 ||
+              c.family === find("family").value) &&
+            [c.name, ...c.files, c.status]
+              .join(" ")
+              .toLowerCase()
+              .includes(term),
+        );
+        find("files").replaceChildren();
+        txt("matches", rows.length + " matching cases");
+        for (const c of rows) {
+          const b = element("button", c.name);
+          b.title = c.files.join(" · ");
+          b.setAttribute("aria-current", String(c === active));
+          b.append(
+            document.createElement("br"),
+            element("small", c.family + " · " + c.status),
+          );
+          b.onclick = () => {
+            active = c;
+            list();
+            show();
+          };
+          find("files").append(b);
+        }
+      }
+      function show() {
+        if (!active) return;
+        txt("name", active.name);
+        txt("meta", active.family + " · " + active.status);
+        txt("reason", active.reason || "");
+        find("reason").className = active.status === "Failed" ? "failed" : "";
+        find("science").hidden = !active.views.length;
+        const identity = find("identity");
+        identity.replaceChildren();
+        active.files.forEach((f, i) => {
+          identity.append(element("p", f), element("code", active.hashes[i]));
+        });
+        if (active.aliases.length > 1)
+          identity.append(
+            element("p", "Retained copies · " + active.aliases.join(", ")),
+          );
+        if (!active.views.length) return;
+        view = active.views.find(
+          (v) =>
+            v.pairing === find("pairing").value &&
+            v.axis === find("axis").value &&
+            v.mode === find("mode").value,
+        );
+        const oldDriver = find("driver").value;
+        find("driver").replaceChildren();
+        for (const q of view.drivers) {
+          const opt = element("option", names[q] || q);
+          opt.value = q;
+          find("driver").append(opt);
+        }
+        if (view.drivers.includes(oldDriver)) find("driver").value = oldDriver;
+        const unit = view.axis === "time" ? "min" : "mAh";
+        txt(
+          "note",
+          view.rows.toLocaleString("en") +
+            " " + view.resolution + " rows · " +
+            view.checked.toLocaleString("en") +
+            " measured half-cycle coordinates checked",
+        );
+        const pairs = find("pairs"),
+          shades = find("shades");
+        pairs.replaceChildren();
+        shades.replaceChildren();
+        for (const p of view.pairs)
+          tr(pairs, [
+            p.cycle,
+            ...[p.charge, p.discharge, p.start, p.finish].map(
+              (v) => number(v) + " " + unit,
+            ),
+          ]);
+        if (!view.pairs.length)
+          tr(pairs, ["No complete pair for this axis", "—", "—", "—", "—"]);
+        for (const s of view.checks) {
+          const d = view.domains[s.quantity];
+          tr(shades, [
+            names[s.quantity] || s.quantity,
+            d ? d.map(number).join(" to ") : "Unavailable",
+            s.points,
+            s.colors,
+          ]);
+        }
+        paint();
+      }
+      function paint() {
+        if (!view) return;
+        const q = find("driver").value,
+          scale = find("scale").value;
+        strokes = view.figures[q][scale];
+        const d = view.domains[q];
+        txt(
+          "key",
+          (names[q] || q) +
+            " · " +
+            (d ? d.map(number).join(" to ") : "No assigned values") +
+            " · " +
+            (scale === "shared"
+              ? "Blue to orange, opacity 35–95%"
+              : "Purple to green, opacity 20–80%"),
+        );
+        draw();
+      }
+      function draw() {
+        if (!view || find("science").hidden) return;
+        const c = find("graph"),
+          b = c.getBoundingClientRect(),
+          k = devicePixelRatio || 1;
+        if (!b.width) return;
+        c.width = Math.round(b.width * k);
+        c.height = Math.round(b.height * k);
+        const g = c.getContext("2d");
+        g.scale(k, k);
+        const css = getComputedStyle(document.documentElement),
+          col = (n) => css.getPropertyValue(n).trim();
+        g.font = "12px Segoe UI, sans-serif";
+        let xmin = Infinity,
+          xmax = -Infinity,
+          ymin = Infinity,
+          ymax = -Infinity;
+        for (const t of strokes)
+          for (let i = 0; i < t.x.length; i++) {
+            const x = t.x[i],
+              y = t.y[i];
+            if (x == null || y == null) continue;
+            xmin = Math.min(xmin, x);
+            xmax = Math.max(xmax, x);
+            ymin = Math.min(ymin, y);
+            ymax = Math.max(ymax, y);
+          }
+        g.fillStyle = col("--muted");
+        if (!Number.isFinite(xmin)) {
+          g.fillText("No drawable voltage segment for this selection.", 20, 40);
+          return;
+        }
+        if (xmin === xmax) {
+          xmin -= 0.5;
+          xmax += 0.5;
+        }
+        if (ymin === ymax) {
+          ymin -= 0.1;
+          ymax += 0.1;
+        }
+        const l = 60,
+          r = b.width - 16,
+          t = 20,
+          bot = b.height - 48,
+          X = (v) => l + ((v - xmin) / (xmax - xmin)) * (r - l),
+          Y = (v) => bot - ((v - ymin) / (ymax - ymin)) * (bot - t);
+        g.strokeStyle = col("--grid");
+        for (let i = 0; i <= 4; i++) {
+          const yy = ymin + ((ymax - ymin) * i) / 4;
+          g.beginPath();
+          g.moveTo(l, Y(yy));
+          g.lineTo(r, Y(yy));
+          g.stroke();
+          g.textAlign = "right";
+          g.fillText(number(Number(yy.toPrecision(3))), l - 6, Y(yy) + 4);
+        }
+        for (let i = 0; i <= 4; i++) {
+          const xx = xmin + ((xmax - xmin) * i) / 4;
+          g.textAlign = "center";
+          g.fillText(number(Number(xx.toPrecision(3))), X(xx), bot + 18);
+        }
+        if (xmin < 0 && xmax > 0) {
+          g.setLineDash([3, 4]);
+          g.strokeStyle = col("--muted");
+          g.beginPath();
+          g.moveTo(X(0), t);
+          g.lineTo(X(0), bot);
+          g.stroke();
+          g.setLineDash([]);
+        }
+        g.lineWidth = 1.8;
+        for (const s of strokes) {
+          g.strokeStyle = s.color;
+          g.beginPath();
+          let pen = false;
+          for (let i = 0; i < s.x.length; i++) {
+            if (s.x[i] == null || s.y[i] == null) {
+              pen = false;
+              continue;
+            }
+            if (pen) g.lineTo(X(s.x[i]), Y(s.y[i]));
+            else g.moveTo(X(s.x[i]), Y(s.y[i]));
+            pen = true;
+          }
+          g.stroke();
+        }
+        g.fillText(
+          view.axis === "time" ? "Time (min)" : "Capacity (mAh)",
+          (l + r) / 2,
+          b.height - 6,
+        );
+        g.save();
+        g.translate(14, (t + bot) / 2);
+        g.rotate(-Math.PI / 2);
+        g.fillText("Voltage (V)", 0, 0);
+        g.restore();
+      }
+      find("family").onchange = list;
+      find("search").oninput = list;
+      for (const id of ["pairing", "axis", "mode"]) find(id).onchange = show;
+      find("driver").onchange = paint;
+      find("scale").onchange = paint;
+      new ResizeObserver(draw).observe(find("graph"));
+      list();
+      show();
+    </script>
+  </body>
+</html>

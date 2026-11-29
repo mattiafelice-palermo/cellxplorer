@@ -1,0 +1,382 @@
+"""Exercise real reference recordings through Time/Capacity and build an offline evidence report."""
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+from dataclasses import dataclass, field
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+PAIRINGS = ("programmed", "charge_discharge", "discharge_charge")
+AXES = ("time", "capacity_mah")
+MODES = ("overlap_reset", "overlap_mirror")
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def checksum(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+@dataclass
+class Case:
+    family: str
+    name: str
+    paths: list[Path]
+    hashes: list[str]
+    mode: str = "safe"
+    expected: str = "plotted"
+    aliases: list[str] = field(default_factory=list)
+
+
+def reference_cases(families, chain=()):
+    cases = []
+    if "Neware" in families:
+        root = ROOT / "tests/fixtures/golden_analysis"
+        for item in read_json(root / "manifest.json")["sources"]:
+            cases.append(Case("Neware", item["key"], [root / item["binary_path"]], [item["sha256"]]))
+    if "BioLogic" in families:
+        root = Path(os.environ.get("CELLXPLORER_PRIVATE_CORPUS", ROOT / ".local-regression/parser-corpus"))
+        modes, names = {}, {}
+        declared = set()
+        for manifest in sorted(root.rglob("manifest.json")):
+            data = read_json(manifest)
+            for item in data if isinstance(data, list) else data["cases"]:
+                digest = item["sha256"]
+                declared.add(digest)
+                if item.get("read_mode") == "permissive":
+                    modes[digest] = "permissive"
+                names[digest] = item.get("original_name") or names.get(digest) or item.get("filename")
+        copies = defaultdict(list)
+        for path in sorted(root.rglob("*.mpr")):
+            copies[checksum(path)].append(path)
+        if not copies or declared - copies.keys():
+            raise ValueError("Missing retained BioLogic sources or a manifest checksum mismatch")
+        for digest, paths in copies.items():
+            cases.append(Case("BioLogic", names.get(digest) or paths[0].name, [paths[0]], [digest],
+                              modes.get(digest, "safe"), aliases=[p.relative_to(root).as_posix() for p in paths]))
+    if "Maccor" in families:
+        root = ROOT / "data/maccor-audit"
+        expectations = {r["id"]: r for r in read_json(root / "record-formats-validation.json")["results"]}
+        for item in read_json(root / "manifest.json")["cases"]:
+            ref = expectations.pop(item["id"])
+            if item["sha256"] != ref["sha256"]:
+                raise ValueError(f"Maccor source identity differs between manifests for {item['id']}")
+            cases.append(Case("Maccor", item["id"], [root / item["local_path"]], [item["sha256"]],
+                              expected=ref["result"]))
+        if expectations:
+            raise ValueError("Maccor expectations have no matching source")
+        receipt = read_json(root / "large-file-profile/copy-receipt.json")
+        path = root / "large-file-profile" / Path(receipt["local"]).name
+        cases.append(Case("Maccor", "Large-file reference", [path], [receipt["sha256"]]))
+    if chain:
+        digests = [checksum(p) for p in chain]
+        for i, (path, digest) in enumerate(zip(chain, digests, strict=True), 1):
+            if not any(case.hashes == [digest] for case in cases):
+                cases.append(Case("BioLogic", f"Cell 41 · source {i}", [path], [digest]))
+        cases.append(Case("Continued cell", "Cell 41", list(chain), digests))
+    return cases
+
+
+def numeric(trace, key):
+    return np.asarray(trace[key], dtype=float)
+
+
+def close(actual, expected, what, *, atol=2e-5):
+    np.testing.assert_allclose(actual, expected, rtol=1e-8, atol=atol, equal_nan=True, err_msg=what)
+
+
+@dataclass
+class ReferenceHalf:
+    cycle: int
+    phase: str
+    pair: int
+    rows: list[int] = field(default_factory=list)
+    spans: dict = field(default_factory=dict)
+
+
+def reference_halves(trace):
+    """Pair successive polarity runs independently using full, unrounded acquisition rows."""
+    halves = []
+    flags = trace.get("display_only_cycle", [False] * len(trace["cycle"]))
+    gaps = set(trace.get("source_boundary_indices", ())) | set(trace.get("display_break_before", ()))
+    blocks = []
+    interrupted = False
+    for i, (cycle, phase, flag) in enumerate(zip(trace["cycle"], trace["phase"], flags, strict=True)):
+        interrupted |= i in gaps or phase == "unverified"
+        if phase not in ("charge", "discharge"):
+            continue
+        label = 0 if flag or not cycle or cycle <= 0 else cycle
+        if not blocks or blocks[-1][-1].cycle != label or (not label and interrupted):
+            blocks.append([])
+        block = blocks[-1]
+        if not block or block[-1].phase != phase:
+            pair = len(halves) if len(block) % 2 == 0 else block[-1].pair
+            half = ReferenceHalf(label, phase, pair)
+            block.append(half)
+            halves.append(half)
+        block[-1].rows.append(i)
+        interrupted = False
+    for axis, values in (("time", numeric(trace, "time_s") / 60), ("capacity_mah", numeric(trace, "capacity_mah"))):
+        for half in halves:
+            finite = values[half.rows]
+            finite = finite[np.isfinite(finite)]
+            if finite.size:
+                half.spans[axis] = (finite[0], finite[-1] - finite[0])
+    return halves
+
+
+def check_view(trace, halves, axis, mode, drivers, full):
+    x = numeric(trace, "display_x")
+    raw = numeric(trace, "time_s") / 60 if axis == "time" else numeric(trace, "capacity_mah")
+    cycle = np.asarray(trace["cycle"], dtype=float)
+    phase = np.asarray(trace["phase"])
+    uncounted = np.asarray(trace.get("display_only_cycle", np.zeros(len(x))), dtype=bool) | ~(cycle > 0)
+    measured = (phase == "charge") | (phase == "discharge")
+    is_mirror = mode == "overlap_mirror"
+    verified = np.zeros(len(x), dtype=bool)
+    charges = {h.pair: h.spans[axis][1] for h in halves if h.cycle and h.phase == "charge" and axis in h.spans}
+    pairs = []
+    for half in halves:
+        rows = half.rows if full else np.flatnonzero((cycle == half.cycle) & (phase == half.phase) & ~uncounted)
+        start, span = half.spans.get(axis, (np.nan, np.nan))
+        expected = raw[rows] - start
+        charge = charges.get(half.pair, np.nan)
+        if is_mirror and half.phase == "discharge":
+            expected = charge - expected
+        close(x[rows], expected, f"{axis}/{mode}, cycle {half.cycle} {half.phase}")
+        verified[rows] = True
+        if half.phase == "discharge" and np.isfinite(charge) and np.isfinite(span):
+            plotted = x[rows]
+            plotted = plotted[np.isfinite(plotted)]
+            begin, end = (charge, charge-span) if is_mirror else (0., span)
+            assert plotted.size, f"Missing discharge for cycle {half.cycle}"
+            close(plotted[[0,-1]], [begin,end], f"Plotted endpoints of cycle {half.cycle}")
+            pairs.append(dict(cycle=half.cycle, charge=charge, discharge=span, start=plotted[0], finish=plotted[-1]))
+    if is_mirror:
+        assert not np.isfinite(x[uncounted & (phase == "discharge")]).any(), "Unpaired discharge acquired a charge anchor"
+    projected = trace["shade_values"]
+    assert set(drivers) == set(projected), (drivers, list(projected))
+    for key in drivers:
+        values = np.asarray(projected[key], dtype=float)
+        assert len(values) == len(x), f"{key}: misaligned shade array"
+        finite = values[np.isfinite(values)]
+        domain = trace["shade_domains"].get(key)
+        if len(finite):
+            assert domain and domain[0] <= finite.min() + 1e-8 and domain[1] >= finite.max() - 1e-8, key
+        if key == "cycle":
+            close(values, np.where(uncounted, np.nan, cycle), key)
+        elif key in ("voltage", "current_ma", "capacity_mah"):
+            close(values, numeric(trace, "voltage_v" if key == "voltage" else key), key)
+        elif key.startswith("coord:"):
+            close(values[verified], x[verified], key)
+        elif key == "half_cycle_mah":
+            # A witnessed Maccor Standby can continue measuring its previous counter
+            # at zero current. The voltage phase alone cannot identify that capability.
+            standby = np.asarray([str(s).lower() == "standby" for s in trace["status"]]) if trace["status"] else np.zeros(len(x), dtype=bool)
+            assert not np.isfinite(values[~measured & ~standby]).any(), "Neutral rest received half-cycle capacity"
+            assert not (finite < -1e-9).any(), key
+        elif key == "charge_throughput_mah":
+            assert not (np.diff(finite) < -1e-8).any(), key
+        elif key == "estimated_soc_pct":
+            close(values, 80 + np.asarray(projected["charge_balance_mah"], dtype=float), key)
+    return int(np.count_nonzero(verified & np.isfinite(x))), pairs
+
+
+def render_sample(trace):
+    """Keep real aligned readings and gaps for the colour renderer and the offline figure."""
+    n = len(trace["cycle"])
+    boundaries = set(trace.get("display_break_before", ())) | set(trace.get("source_boundary_indices", ()))
+    runs = []
+    for i, (cycle, phase) in enumerate(zip(trace["cycle"], trace["phase"], strict=True)):
+        if not runs or i in boundaries or (cycle, phase) != runs[-1][0]:
+            runs.append(((cycle, phase), []))
+        runs[-1][1].append(i)
+    # A multi-step programmed cycle can contain thousands of short active episodes.
+    # The numerical checks above still cover the complete returned preview.
+    chosen = np.linspace(0, len(runs) - 1, min(len(runs), 24), dtype=int) if runs else []
+    drawings = []
+    for j in chosen:
+        (_, phase), indices = runs[j]
+        indices = [indices[k] for k in np.linspace(0, len(indices)-1, min(18, len(indices)), dtype=int)]
+        drawings.append(dict(phase=phase, x=[trace["display_x"][i] for i in indices],
+                             y=[trace["voltage_v"][i] for i in indices],
+                             shades={k: [values[i] for i in indices] for k, values in trace["shade_values"].items()}))
+    return drawings
+
+
+VIEW_DRIVERS = {
+    ("time", "overlap_reset"): ("cycle", "voltage", "current_ma"),
+    ("time", "overlap_mirror"): ("coord:overlap_mirror:time_min", "estimated_soc_pct", "charge_balance_mah"),
+    ("capacity_mah", "overlap_reset"): ("cycle", "half_cycle_mah", "charge_throughput_mah"),
+    ("capacity_mah", "overlap_mirror"): ("coord:overlap_mirror:capacity_mah", "half_cycle_mah", "capacity_mah"),
+}
+
+
+def run_matrix(db, cell, case):
+    from app.services import analysis_engine
+    spec = analysis_engine.default_spec("Reference verification")
+    spec["selection"]["entries"] = [{"kind": "cell", "ref_id": cell.id}]
+    config = spec["computation"].setdefault("time_capacity", {})
+    config.update(view="voltage_current", time_unit="min", time_reference="test_start", cycle_start=None,
+                  cycle_end=None, stacked=True, current_left="current_ma", current_right="current_density",
+                  electrode_area_cm2=1, balance={"references": {str(cell.id): {
+                      "basis": "measured", "start_soc_pct": 80, "capacity_mah": 100}}})
+    style = spec.setdefault("presentation", {}).setdefault("plot_styles", {}).setdefault("time_capacity", {})
+    prefix = f"c{cell.id}"
+    keys = (prefix, prefix+"|current_left|current_ma", prefix+"|current_right|current_density")
+
+    def compute(axis, mode, cycles, drivers=(), *, full=False):
+        config.update(x_axis=axis, display_mode=mode, cycles=cycles)
+        style["series_overrides"] = {k: {"shades": {"enabled": True, "quantity": q}} for k, q in zip(keys, drivers)}
+        response = analysis_engine.compute_time_capacity(db, spec, None, use_current_versions=True,
+            precision="full" if full else "standard", compact=not full, viewport_width=960)
+        trace, = response["cell_traces"]
+        return trace
+
+    rows = []
+    for pairing in PAIRINGS:
+        spec["computation"]["cycle_pairing"] = pairing
+        overview = compute("time", "overlap_reset", [], ("cycle",))
+        cycle_domain = overview.get("shade_domains", {}).get("cycle")
+        labels = sorted(int(k) for k in overview.get("display_cycle_spans", {}) if int(k) > 0)
+        if cycle_domain:
+            labels = sorted(set(labels) | {int(v) for v in cycle_domain})
+        selected = sorted({labels[0], labels[len(labels)//2], labels[-1]} if labels else set())
+        if case.family == "Continued cell":
+            selected = sorted(set(selected) | ({22, 51} & set(labels)))
+        # Ask the same analysis for a full scientific export, independent of display sampling.
+        full = compute("capacity_mah", "overlap_reset", selected, full=True)
+        halves = reference_halves(full)
+        # Repeated runs with one label or uncounted halves need their exact row positions.
+        half_keys = [(h.cycle, h.phase) for h in halves]
+        exact = not halves or any(c == 0 for c, _ in half_keys) or len(set(half_keys)) != len(half_keys)
+        standby = any(str(s).lower() == "standby" for s in full["status"])
+        del full
+        for axis in AXES:
+            for mode in MODES:
+                drivers = VIEW_DRIVERS[axis, mode]
+                full_rows = exact or (standby and "half_cycle_mah" in drivers)
+                trace = compute(axis, mode, selected, drivers, full=full_rows)
+                if not trace["cycle"]:
+                    raise ValueError("A plotted source returned no measurement rows")
+                verified, pairs = check_view(trace, halves, axis, mode, drivers, full_rows)
+                if not halves:
+                    if mode == "overlap_reset":
+                        unphased_coordinate = numeric(trace, "display_x")
+                    else:
+                        close(numeric(trace, "display_x"), unphased_coordinate, "Unphased acquisition clock")
+                    if axis == "capacity_mah":
+                        assert not np.isfinite(numeric(trace, "display_x")).any(), "Unphased recording acquired a capacity half"
+                if "cycle" in drivers:
+                    assert trace.get("shade_domains", {}).get("cycle") == cycle_domain
+                rows.append(dict(pairing=pairing, axis=axis, mode=mode, selected=selected, pairs=pairs,
+                    rows=len(trace["cycle"]), checked=verified, domain=cycle_domain, domains=trace["shade_domains"],
+                    resolution="full-resolution" if full_rows else "preview", runs=render_sample(trace), drivers=list(drivers)))
+    return rows
+
+
+def verify_case(db, case):
+    from app.models import Cell, Test, TestFile
+    from app.services import scanner
+    from app.services.source_format_errors import SourceFormatError
+    for path, digest in zip(case.paths, case.hashes, strict=True):
+        if checksum(path) != digest:
+            raise ValueError(f"Checksum mismatch for {case.name}")
+    result = dict(family=case.family, name=case.name, files=[p.name for p in case.paths],
+                  hashes=case.hashes, aliases=case.aliases, readMode=case.mode, views=[])
+    try:
+        sources = [scanner.ingest_path(db, p, parse_now=True, read_mode=case.mode) for p in case.paths]
+    except SourceFormatError as exc:
+        if case.expected == "metadata only" and "only stop snapshots" in str(exc).lower():
+            return dict(result, status="Stop snapshots only", reason=str(exc))
+        if case.expected != "excluded":
+            raise
+        return dict(result, status="Expected exclusion", reason=str(exc))
+    errors = [s.parse_error for s in sources if s.parse_status != "parsed"]
+    if case.expected == "excluded":
+        assert errors and all(errors), "Expected the unsupported export to be rejected"
+        return dict(result, status="Expected exclusion", reason=str(errors[0]))
+    if case.expected == "metadata only":
+        assert sources[0].parse_status == "metadata_only", "Expected a metadata-only recording"
+        return dict(result, status="Metadata only", reason="Stop snapshots contain no cycling measurements.")
+    if errors:
+        raise ValueError(str(errors))
+    cell = Cell(name=case.name)
+    db.add(cell)
+    db.flush()
+    internal = Test(cell_id=cell.id, name="internal")
+    db.add(internal)
+    db.flush()
+    db.add_all([TestFile(test_id=internal.id, file_id=s.id, position=i) for i, s in enumerate(sources)])
+    db.commit()
+    result["views"] = run_matrix(db, cell, case)
+    node = ROOT / "scripts/time_capacity_reference_shades.ts"
+    rendered = subprocess.run(["node", str(node)], input=json.dumps(result["views"]), text=True,
+                              encoding="utf-8", capture_output=True, check=False)
+    if rendered.returncode:
+        raise RuntimeError(rendered.stderr[-2000:])
+    result["views"] = json.loads(rendered.stdout)
+    return dict(result, status="Verified")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--family", choices=["BioLogic", "Neware", "Maccor"], action="append")
+    parser.add_argument("--case", action="append", help="Run only the named case(s)")
+    parser.add_argument("--chain", type=Path, nargs="+", help="Ordered Cell 41 MPR sources")
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    cases = reference_cases(args.family or ["BioLogic", "Neware", "Maccor"], args.chain)
+    if args.case:
+        cases = [case for case in cases if case.name in args.case]
+        if set(args.case) != {case.name for case in cases}:
+            parser.error("Unknown reference case")
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="cx-pair-") as private:
+        os.environ["CELLXPLORER_DATA"] = private
+        sys.path.insert(0, str(ROOT / "backend"))
+        from app import models
+        from app.config import APP_VERSION
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import Session
+        results = []
+        for case in cases:
+            # Different fixture roles can intentionally contain identical source bytes.
+            engine = create_engine("sqlite://")
+            models.Base.metadata.create_all(engine)
+            start = time.monotonic()
+            print(f"Checking {case.family} / {case.name}", flush=True)
+            try:
+                with Session(engine, expire_on_commit=False) as db:
+                    result = verify_case(db, case)
+            except Exception as exc:
+                import traceback
+                traceback.print_exc()
+                result = dict(family=case.family, name=case.name, status="Failed", reason=str(exc),
+                              files=[p.name for p in case.paths], hashes=case.hashes, aliases=case.aliases, views=[])
+            finally:
+                engine.dispose()
+            results.append(result)
+            print(f"  {result['status']} ({time.monotonic()-start:.1f}s)", flush=True)
+            template = (ROOT / "scripts/time_capacity_reference_report.html").read_text(encoding="utf-8")
+            payload = json.dumps(dict(version=APP_VERSION, total=len(cases), cases=results),
+                                 ensure_ascii=True, allow_nan=False, separators=(",", ":")).replace("<", "\\u003c")
+            args.output.write_text(template.replace('"__CELLXPLORER_REFERENCE_DATA__"', payload), encoding="utf-8")
+        return int(any(r["status"] == "Failed" for r in results))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

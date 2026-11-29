@@ -186,6 +186,8 @@ def half_cycle_overlap(frame: pd.DataFrame, phases: list[str], values: np.ndarra
     if "display_only_cycle" in frame:
         uncounted |= frame["display_only_cycle"].fillna(False).to_numpy(dtype=bool)[rows]
     active = direction[rows]
+    cycles[uncounted] = 0
+    block_start = np.r_[True, cycles[1:] != cycles[:-1]]
     if uncounted.any():
         # Cycle zero can recur across unrelated files and incomplete executions.
         # Rests can separate steps of a half. A reversal or acquisition break ends it.
@@ -197,15 +199,21 @@ def half_cycle_overlap(frame: pd.DataFrame, phases: list[str], values: np.ndarra
             breaks[1:] |= source[1:] != source[:-1]
         breaks[break_before(frame)] = True
         blocks = np.cumsum(breaks)[rows]
-        starts = np.r_[True, (blocks[1:] != blocks[:-1]) | (active[1:] != active[:-1])
-                       | (uncounted[1:] != uncounted[:-1])]
-        cycles[uncounted] = -np.cumsum(starts)[uncounted]
+        block_start[1:] |= uncounted[1:] & (blocks[1:] != blocks[:-1])
 
+    # A programmed cycle may reverse several times. Keep adjacent halves in
+    # acquisition order inside its label, including discharge-first pairs.
+    half = np.cumsum(block_start | np.r_[False, active[1:] != active[:-1]])
     coordinates = pd.Series(np.where(np.isfinite(values[rows]), values[rows], np.nan))
-    halves = coordinates.groupby([cycles, active], sort=False)
-    reset = coordinates - halves.transform("first")
+    reset = coordinates - coordinates.groupby(half, sort=False).transform("first")
     if mirror:
-        reset = reset.where(active != "discharge", halves.transform("max") - coordinates)
+        first_half = np.maximum.accumulate(np.where(block_start, half, 0))
+        pair = half - (half - first_half) % 2
+        charge = (active == "charge") & ~uncounted
+        discharge = active == "discharge"
+        charge_ends = reset[charge].groupby(pair[charge], sort=False).last()
+        anchors = charge_ends.reindex(pair[discharge]).to_numpy()
+        reset.loc[discharge] = anchors - reset[discharge].to_numpy()
     output[rows] = reset.to_numpy()
     return output
 

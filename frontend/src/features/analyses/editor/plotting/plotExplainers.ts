@@ -293,7 +293,7 @@ export function getTimeCapacityExplainer(
           ? Array.from(new Set([...xInfo.requires, "nominal_capacity_mah"]))
           : xInfo.requires,
     notes: [
-      "Consecutive mode keeps elapsed time/capacity continuous; overlap modes reset or mirror each half-cycle for comparison.",
+      "Reset starts each half-cycle at zero. Mirrored discharge starts at the end of the charge assigned by Cycle pairing and runs left by its measured time or capacity.",
       "The current panel is optional and can use current, current density, or C-rate.",
     ],
   };
