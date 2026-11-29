@@ -72,6 +72,7 @@ import {
   type ReactNode,
 } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useElementSize } from "@mantine/hooks";
 import { get } from "../../../../api";
 import { DEFAULT_ELECTRODE_LABELS, FIXED_ELECTRODE_LABELS, normalizeChannelNaming, type ElectrodeDisplayLabels } from "../../../../electrodeDisplayLabels";
 
@@ -82,6 +83,8 @@ import type {
   PlotStyle,
   PlotCycleShading,
   SeriesStyleOverride,
+  SeriesShades,
+  TimeCapacityTrace,
   SeriesStyleRule,
 } from "../../../../api";
 import {
@@ -144,6 +147,7 @@ import {
   palettePreviewPath,
 } from "./palettePreview";
 import { CycleShadingEditor } from "./CycleShadingEditor";
+import { SeriesShadesEditor } from "./SeriesShadesEditor";
 import { cycleShadingSampleKey, normalizeCycleShading } from "./cycleShading";
 import { seriesAppearancePreviewLayout } from "./seriesPreviewLayout";
 
@@ -278,6 +282,8 @@ export function SeriesStyleModal({
   onDeletePalette,
   onRenamePalette,
   cycleShadingSupported = false,
+  shadeSamples,
+  shadeCoordinate,
   availableCycleMaximum = null,
 }: {
   opened: boolean;
@@ -324,6 +330,8 @@ export function SeriesStyleModal({
   /** Renames a saved palette, leaving its id, kind and colours untouched. */
   onRenamePalette?: (id: string, name: string) => void;
   cycleShadingSupported?: boolean;
+  shadeSamples?: TimeCapacityTrace[];
+  shadeCoordinate?: string;
   availableCycleMaximum?: number | null;
 }) {
   const electrodeLabels = useQuery({
@@ -393,7 +401,7 @@ export function SeriesStyleModal({
     null,
   );
   const baseCommitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingBase = useRef<PlotStyle | null>(null);
+  const pendingBase = useRef<Partial<PlotStyle> | null>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const onBaseChangeRef = useRef(onBaseChange);
@@ -651,9 +659,12 @@ export function SeriesStyleModal({
   // Same debounce as `commit` above, kept on its own timer since the base
   // style and the per-series draft are independent and can be edited
   // without the other's pending edit resetting its delay.
-  const commitBaseStyle = useCallback((next: PlotStyle) => {
+  const commitBaseStyle = (next: PlotStyle) => {
     setDraftBaseStyle(next);
-    pendingBase.current = next;
+    // Only publish edited fields. A simultaneous per-series edit has its own timer.
+    const changed = Object.fromEntries(Object.entries(next).filter(([key, value]) =>
+      value !== draftBaseStyle[key as keyof PlotStyle]));
+    pendingBase.current = { ...pendingBase.current, ...changed };
     if (baseCommitTimer.current) clearTimeout(baseCommitTimer.current);
     baseCommitTimer.current = setTimeout(() => {
       baseCommitTimer.current = null;
@@ -663,7 +674,7 @@ export function SeriesStyleModal({
         onBaseChangeRef.current((next) => void Object.assign(next, toApply));
       }
     }, COMMIT_DEBOUNCE_MS);
-  }, []);
+  };
 
   const patchBaseStyle = (patch: Partial<PlotStyle>) =>
     commitBaseStyle(applyAllSeriesStylePatch(draftBaseStyle, patch));
@@ -1156,17 +1167,43 @@ export function SeriesStyleModal({
    * handed Plotly a new object and forced a full relayout of the whole plot.
    * That, not the state updates, was the lag.
    */
+  const workspace = useElementSize();
+  const stackedPanels = workspace.width > 0 && workspace.width < 710;
+  const listWidth = Math.min(SERIES_PANEL_WIDTH, Math.max(170, Math.round(workspace.width * 0.19)));
+  // Window size alone determines the preview, so switching editor tabs cannot resize Plotly.
+  const previewWidth = workspace.width ? Math.min(PREVIEW_WIDTH, stackedPanels ? workspace.width :
+    Math.max(215, workspace.width - listWidth - Math.max(330, workspace.width * 0.28) - 32)) : PREVIEW_WIDTH;
+  const previewHeight = Math.max(356, Math.round(previewWidth * PREVIEW_HEIGHT / PREVIEW_WIDTH));
   const previewLayout = useMemo(
-    () => seriesAppearancePreviewLayout(preview.layout, PREVIEW_WIDTH, PREVIEW_HEIGHT),
-    [preview.layout],
+    () => seriesAppearancePreviewLayout(preview.layout, previewWidth, previewHeight),
+    [preview.layout, previewWidth, previewHeight],
   );
   const previewConfig = useMemo(() => ({ displayModeBar: false, responsive: true }), []);
   const previewStyle = useMemo(
-    () => ({ width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT }),
-    [],
+    () => ({ width: previewWidth, height: previewHeight }),
+    [previewWidth, previewHeight],
   );
 
   const activeOverride = active ? draftOverrides[active.key] ?? {} : {};
+  const shadeKeys = active ? [active.key] : bulkTargetKeys;
+  const shadeChoice: SeriesShades = draftOverrides[shadeKeys[0]]?.shades ?? { enabled: false, quantity: "cycle" };
+  const mixedShadeQuantity = shadeKeys.some(key => draftOverrides[key]?.shades?.quantity !== shadeChoice.quantity);
+  const mixedShadeScale = shadeKeys.some(key => JSON.stringify(draftOverrides[key]?.shades?.scale) !== JSON.stringify(shadeChoice.scale));
+  const allShaded = shadeKeys.length > 0 && shadeKeys.every(key => draftOverrides[key]?.shades?.enabled);
+  const mixedShades = !allShaded && shadeKeys.some(key => draftOverrides[key]?.shades?.enabled);
+  const shadeToggle = shadeSamples && <Switch size="xs" label="Shades" checked={allShaded} mb={7}
+    styles={mixedShades ? MIXED_SWITCH_STYLES : undefined}
+    onChange={e => {
+      const enabled = e.currentTarget.checked;
+      const next = { ...draftOverrides };
+      for (const key of shadeKeys) next[key] = { ...next[key], shades: { quantity: "cycle", ...next[key]?.shades, enabled } };
+      commit(next, draftRules);
+    }} />;
+  const shadesEditor = shadeSamples && allShaded && <SeriesShadesEditor key={shadeKeys.join(",")}
+    choice={shadeChoice} style={draftBaseStyle} samples={shadeSamples} coordinate={shadeCoordinate}
+    mixedQuantity={mixedShadeQuantity} mixedScale={mixedShadeScale}
+    onChoice={shades => commit(applySeriesOverridePatch(draftOverrides, shadeKeys, { shades }), draftRules)}
+    onShared={(q, scale) => patchBaseStyle({ shade_scales: { ...draftBaseStyle.shade_scales, [q]: scale } })} />;
   const namingKey = active?.sourceKey ?? active?.key ?? "";
   const channelNaming = normalizeChannelNaming(draftOverrides[namingKey]?.channel_naming) ?? {
     enabled: false,
@@ -1216,10 +1253,11 @@ export function SeriesStyleModal({
       }}
     >
       <Group
+        ref={workspace.ref}
         align="stretch"
         gap="sm"
         wrap="nowrap"
-        style={{ flex: 1, minHeight: 0, overflow: "hidden" }}
+        style={{ flex: 1, minHeight: 0, overflow: stackedPanels ? "auto" : "hidden", flexDirection: stackedPanels ? "column" : "row" }}
       >
         {/* The plot is deliberately fixed width and height. It used to share the row with
             flexible panels, so switching to Rules — whose controls are wider —
@@ -1230,6 +1268,7 @@ export function SeriesStyleModal({
           previewLayout={previewLayout}
           previewConfig={previewConfig}
           previewStyle={previewStyle}
+          stacked={stackedPanels}
           legendPreview={legendPreview}
         />
 
@@ -1254,7 +1293,8 @@ export function SeriesStyleModal({
             </Group>
           }
           style={{
-            width: seriesCollapsed ? SERIES_PANEL_COLLAPSED_WIDTH : SERIES_PANEL_WIDTH,
+            width: stackedPanels ? "100%" : seriesCollapsed ? SERIES_PANEL_COLLAPSED_WIDTH : listWidth,
+            maxHeight: stackedPanels ? 210 : undefined,
             flex: "none",
           }}
         >
@@ -1371,7 +1411,7 @@ export function SeriesStyleModal({
           title={tab === "rules" ? "Rules" : tab === "palettes" ? "Palettes" : tab === "cycle_shading" ? "Cycle shading" : "Appearance"}
           // minWidth 0 matters: without it the wider Rules controls set the
           // panel's min-content width and stole space from the plot.
-          style={{ flex: "1 1 0", minWidth: 0 }}
+          style={{ flex: stackedPanels ? "1 0 450px" : "1 1 0", minWidth: 0 }}
           bodyPadding={0}
         >
             <Tabs value={tab} onChange={setTab} variant="pills" styles={{
@@ -1937,7 +1977,9 @@ export function SeriesStyleModal({
                       }
                     />
                   </div>
+                  {shadeToggle}
                 </Group>
+                {shadesEditor}
 
                 <div>
                   <Group gap={4} mb={4}>
@@ -2238,17 +2280,17 @@ export function SeriesStyleModal({
                     <Text size="xs" c="dimmed">{active.kind === "group" ? "Names apply to every replicate member. Add a Cell individually to invert its electrode labels." : "Applies to this plotted Cell/source chain. Working and counter measurement channels remain fixed."} Add custom label choices in Settings → Cell metadata.</Text>
                   </>}
                 </Stack>}
-                <Group grow align="start">
-                  {(!active.channel || !channelNaming.enabled) && <LegendNameInput
+                {(!active.channel || !channelNaming.enabled) && <LegendNameInput
                     seriesKey={active.key}
                     placeholder={active.label}
                     value={activeOverride.name ?? ""}
                     onCommit={commitLegendName}
                   />}
+                <Group grow align="end">
                   <div>
                     <ColorInput
                       size="xs"
-                      label="Colour"
+                      label={activeOverride.shades?.enabled ? "Base colour" : "Colour"}
                       format="hex"
                       disabled={activeIsSecondary && activeLinkColor}
                       value={activeResolved?.color ?? "#000000"}
@@ -2262,7 +2304,7 @@ export function SeriesStyleModal({
                   </div>
                   <NumberInput
                     size="xs"
-                    label="Opacity"
+                    label={activeOverride.shades?.enabled ? "Base opacity" : "Opacity"}
                     min={0.05}
                     max={1}
                     step={0.05}
@@ -2272,7 +2314,9 @@ export function SeriesStyleModal({
                       setOverride(active.key, { opacity: value === "" ? null : Number(value) })
                     }
                   />
+                  {shadeToggle}
                 </Group>
+                {shadesEditor}
 
                 {/* Chosen before the line and marker groups because it decides
                     which of them apply. */}
@@ -3238,6 +3282,7 @@ function PreviewPanel({
   previewLayout,
   previewConfig,
   previewStyle,
+  stacked,
   legendPreview,
 }: {
   opened: boolean;
@@ -3245,6 +3290,7 @@ function PreviewPanel({
   previewLayout: Record<string, unknown>;
   previewConfig: Record<string, unknown>;
   previewStyle: React.CSSProperties;
+  stacked: boolean;
   legendPreview: LegendPreviewFigure;
 }) {
   const [legendExpanded, setLegendExpanded] = useState(false);
@@ -3259,8 +3305,8 @@ function PreviewPanel({
       <Stack
         gap="sm"
         style={{
-          width: PREVIEW_WIDTH,
-          height: "100%",
+          width: previewStyle.width,
+          height: stacked ? "auto" : "100%",
           flex: "none",
           minWidth: 0,
           minHeight: 0,
@@ -3268,7 +3314,7 @@ function PreviewPanel({
       >
         <PanelShell
           title="Preview"
-          style={{ width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT + 56, flex: "none" }}
+          style={{ width: "100%", height: Number(previewStyle.height) + 56, flex: "none" }}
           bodyPadding={0}
         >
           <Plot
@@ -3291,7 +3337,7 @@ function PreviewPanel({
               Open full legend
             </Button>
           }
-          style={{ width: PREVIEW_WIDTH, flex: "1 1 auto", minHeight: 132, overflow: "hidden" }}
+          style={{ width: "100%", flex: "1 1 auto", minHeight: 132, overflow: "hidden" }}
           bodyPadding={0}
         >
           <LegendPreviewList entries={legendEntries} />

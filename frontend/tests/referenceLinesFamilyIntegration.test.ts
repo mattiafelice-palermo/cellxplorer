@@ -9,6 +9,7 @@ import * as axisLayout from "../src/features/analyses/editor/plotting/plotAxisLa
 import * as mprReadNotice from "../src/features/analyses/editor/plotting/mprReadNotice.ts";
 import * as referenceLines from "../src/features/analyses/editor/plotting/plotReferenceLines.ts";
 import * as cycleShading from "../src/features/analyses/editor/plotting/cycleShading.ts";
+import * as timeCapacityShadeTraces from "../src/features/analyses/editor/families/time-capacity/timeCapacityShadeTraces.ts";
 import * as cycleEnergyBasis from "../src/features/analyses/editor/families/cycles/cycleEnergyBasis.ts";
 import * as voltage from "../src/features/analyses/editor/policies/voltageChannelPolicy.ts";
 import * as timePolicy from "../src/features/analyses/editor/policies/timeCapacityQueryPolicy.ts";
@@ -24,6 +25,7 @@ function family(name: string, file: string): Record<string, any> {
   const compiled = ts.transpileModule(source.replaceAll("import.meta.env.DEV", "false"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const module = { exports: {} };
   const stubs = new Map<string, unknown>([
+    ["timeCapacityShadeTraces", timeCapacityShadeTraces],
     ["mprReadNotice", mprReadNotice], ["plotStyle", plotStyle], ["plotLayout", plotLayout], ["plotAxisLayout", axisLayout], ["plotReferenceLines", referenceLines], ["cycleShading", cycleShading],
     ["voltageChannelPolicy", voltage], ["timeCapacityQueryPolicy", timePolicy], ["timeCapacityVisibility", timeVisibility], ["analysisVisibility", visibility], ["cycleEnergyBasis", cycleEnergyBasis],
     ["seriesStyling", seriesStyling], ["rateDisplayCategories", rateDisplayCategories], ["paletteDraft", paletteDraft],

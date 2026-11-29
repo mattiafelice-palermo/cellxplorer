@@ -1,0 +1,88 @@
+import type { AnalysisSpec, PlotStyle, ShadeScale, TimeCapacityTrace } from "../../../../api";
+
+export const SHADE_LABELS: Record<string, string> = {
+  cycle: "Cycle number",
+  time_min: "Test time (min)", time_s: "Test time (s)", time_h: "Test time (h)", time_d: "Test time (d)",
+  half_cycle_mah: "Half-cycle capacity (mAh)",
+  charge_throughput_mah: "Total charge throughput (mAh)",
+  charge_balance_mah: "Charge balance (mAh)", estimated_soc_pct: "Estimated SOC (%)",
+  voltage: "Cell voltage (V)", working_potential: "Working-electrode potential (V)",
+  counter_potential: "Counter-electrode potential (V)",
+  current_ma: "Current (mA)", current_density: "Current density (mA/cm²)", c_rate: "C-rate (C)",
+  capacity_mah: "Recorded phase capacity (mAh)", capacity_mah_g: "Specific capacity (mAh/g)",
+  capacity_mah_cm2: "Areal capacity (mAh/cm²)",
+  dqdv: "dQ/dV (mAh/V)", dvdq: "dV/dQ (V/mAh)",
+  dqdv_specific: "Specific dQ/dV (mAh/g/V)", dvdq_specific: "Specific dV/dQ (V/(mAh/g))",
+  source_cycle: "Source cycle number", source_position: "Source file number", step: "Step number",
+};
+
+export function shadeLabel(id: string): string {
+  if (id.startsWith("coord:")) {
+    const [, mode, axis] = id.split(":");
+    const suffix = mode === "consecutive" ? "from test start" : mode === "overlap_mirror" ? "on mirrored half-cycles" : "on reset half-cycles";
+    const unit = SHADE_LABELS[axis]?.match(/\((.+)\)/)?.[1] ?? "";
+    return `${axis.startsWith("time_") ? "Time" : "Capacity"} ${suffix} (${unit})`;
+  }
+  return SHADE_LABELS[id] ?? id.replace(/^raw\./, "");
+}
+
+export function shadeCoordinate(spec: AnalysisSpec): string | undefined {
+  const cfg = spec.computation.time_capacity;
+  if (!cfg || cfg.view !== "voltage_current") return undefined;
+  const axis = cfg.x_axis === "time" ? `time_${cfg.time_unit}` : cfg.x_axis;
+  return cfg.display_mode === "consecutive" && cfg.x_axis === "time" ? undefined : `coord:${cfg.display_mode}:${axis}`;
+}
+export const isShadeCategory = (id: string) => ["cycle", "source_cycle", "source_position", "step"].includes(id);
+
+export function defaultShadeScale(quantity: string): ShadeScale {
+  return {
+    low_color: "#228be6", high_color: "#f08c00", low_opacity: 1, high_opacity: 1,
+    mode: isShadeCategory(quantity) ? "intervals" : "continuous", interval: 1,
+  };
+}
+
+export function shadeDrivers(spec: Pick<AnalysisSpec, "presentation" | "selection" | "computation">): string[] {
+  const style = spec.presentation?.plot_styles?.time_capacity ?? spec.presentation?.plot_style;
+  const overrides = Object.entries(style?.series_overrides ?? {}).filter(([, s]) => s.shades?.enabled);
+  if (!overrides.length) return [];
+  const cfg = spec.computation?.time_capacity;
+  const view = cfg?.view ?? "voltage_current", channels = cfg?.voltage_channels ?? [];
+  const suffixes = new Set<string>(view === "voltage_current" && channels.length > 1 ? channels : [""]);
+  if (view === "charge_balance" && cfg?.balance?.show_voltage) suffixes.add("balance_voltage");
+  if (cfg?.stacked && (view === "voltage_current" || view === "charge_balance")) {
+    suffixes.add("current_left|" + (view === "charge_balance" ? "current_ma" : cfg.current_left ?? "current_ma"));
+    if (view === "voltage_current" && cfg.current_right && cfg.current_right !== "none") suffixes.add("current_right|" + cfg.current_right);
+  }
+  const selected = new Set((spec.selection?.entries ?? []).map(e => (e.kind === "replicate_group" ? "g" : "c") + e.ref_id));
+  return [...new Set(overrides.flatMap(([key, s]) => {
+    const [source, ...suffix] = key.split("|");
+    return selected.has(source) && suffixes.has(suffix.join("|")) ? [s.shades!.quantity] : [];
+  }))].sort();
+}
+
+export function sharedShadeDomains(traces: readonly TimeCapacityTrace[]) {
+  const result: Record<string, [number, number]> = {};
+  for (const trace of traces) {
+    for (const [quantity, [low, high]] of Object.entries(trace.shade_domains ?? {})) {
+      const domain = result[quantity];
+      result[quantity] = domain ? [Math.min(low, domain[0]), Math.max(high, domain[1])] : [low, high];
+    }
+  }
+  return result;
+}
+
+export function seriesShadeScale(style: PlotStyle, quantity: string, override?: ShadeScale): ShadeScale {
+  const defaults = defaultShadeScale(quantity);
+  const saved = override ?? style.shade_scales?.[quantity];
+  if (!saved) return defaults;
+  const color = (v: string, fallback: string) => /^#[\da-f]{6}$/i.test(v) ? v : fallback;
+  const opacity = (v: number) => Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 1;
+  const range = saved.range;
+  return {
+    low_color: color(saved.low_color, defaults.low_color), high_color: color(saved.high_color, defaults.high_color),
+    low_opacity: opacity(saved.low_opacity), high_opacity: opacity(saved.high_opacity),
+    mode: saved.mode === "intervals" || saved.mode === "continuous" ? saved.mode : defaults.mode,
+    interval: Number.isFinite(saved.interval) && saved.interval > 0 ? saved.interval : 1,
+    range: Array.isArray(range) && range.length === 2 && range.every(Number.isFinite) && range[1] > range[0] ? range : undefined,
+  };
+}

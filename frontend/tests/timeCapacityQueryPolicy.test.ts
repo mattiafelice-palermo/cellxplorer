@@ -26,6 +26,28 @@ type CompatibilitySpec = Pick<
   "selection" | "protocol_segments" | "computation" | "presentation"
 >;
 
+test("Shades keeps the displayed axes and fetches only when scientific inputs change", () => {
+  const spec = makeSpec(), cfg = makeConfig();
+  const signature = () => timeCapacityDataSignature(spec, cfg, 900);
+  const compatibility = () => timeCapacityCompatibilitySignature(spec, cfg, 900);
+  const initial = signature(), axes = compatibility();
+  const style = spec.presentation.plot_style = { series_overrides: {
+    c7: { shades: { enabled: true, quantity: "estimated_soc_pct" } },
+  } } as NonNullable<AnalysisSpec["presentation"]["plot_style"]>;
+  const shaded = signature();
+  assert.notEqual(shaded, initial);
+  assert.equal(compatibility(), axes);
+  style.shade_scales = {};
+  style.series_overrides!.c7.opacity = 0.25;
+  assert.equal(signature(), shaded);
+  cfg.balance = { references: { 7: { start_soc_pct: 0, capacity_mah: 10 } } };
+  assert.notEqual(signature(), shaded);
+  style.series_overrides!.c7.shades!.quantity = "half_cycle_mah";
+  const half = signature();
+  cfg.balance.references![7].capacity_mah = 20;
+  assert.equal(signature(), half);
+});
+
 function makeSpec(): CompatibilitySpec {
   return {
     selection: {
@@ -338,7 +360,7 @@ test("live and saved-preview Time/Capacity queries forward React Query cancellat
   assert.match(liveSource, /setCyclePreviewRange\(\(current\) => current \?\? range\)/);
   assert.match(liveSource, /buildTimeCapacityCycleXIndex\(panningEnabled \? plotResult\?\.cell_traces : undefined\)/);
   assert.match(liveSource, /timeCapacityTracesForResult\(plotResult, scientificRenderSpec, false, true, false\)/);
-  assert.match(liveSource, /const fullTraces = timeCapacityTracesForResult\(fullResult, exportSpec\)/);
+  assert.match(liveSource, /const fullTraces = timeCapacityTracesForResult\(fullResult, exportSpec, false, false, true, true\)/);
   assert.match(liveSource, /onReadyChange\?\.\(readyForParent\)/);
   assert.match(liveSource, /panSettlingWindowRef\.current = \{ \.\.\.range \}/);
   assert.match(liveSource, /interpolatedXRangeForCycleIndex\(/);

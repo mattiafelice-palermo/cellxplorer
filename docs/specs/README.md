@@ -1,5 +1,8 @@
 # Feature specs
 
+- [117 — Time/Capacity series Shades](117-time-capacity-series-shades.md).
+  Colour and opacity by an aligned scientific quantity, with shared scales and per-series overrides.
+
 - [116 — Time/Capacity charge balance and estimated SOC](116-time-capacity-charge-balance.md).
   Recorded charge inventory across cycles with per-Cell measured or mass-based calibration.
 

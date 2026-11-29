@@ -1346,7 +1346,7 @@ def _html_tail() -> str:
     const rows = [];
     let xLabel = "X", yLabel = "Y";
     for (const trace of view.figure?.data || []) {
-      if (trace.visible === false || trace.visible === "legendonly" || trace.fill === "toself") continue;
+      if (trace.visible === false || trace.visible === "legendonly" || trace.fill === "toself" || trace.cellxplorer_shade_drawing) continue;
       const xs = Array.isArray(trace.x) ? trace.x : [];
       const ys = Array.isArray(trace.y) ? trace.y : [];
       if (!xs.length || !ys.length) continue;
@@ -1748,7 +1748,7 @@ def _html_tail() -> str:
     const layout = chart.layout || active?.figure?.layout || {};
     const columns = [];
     for (const trace of traces) {
-      if (trace.fill === "toself" || trace.visible === false || trace.visible === "legendonly") continue;
+      if (trace.fill === "toself" || trace.visible === false || trace.visible === "legendonly" || trace.cellxplorer_shade_drawing) continue;
       const xs = Array.from(trace.x || []);
       const ys = Array.from(trace.y || []);
       if (!ys.length) continue;

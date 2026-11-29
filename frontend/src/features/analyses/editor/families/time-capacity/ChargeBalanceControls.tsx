@@ -5,8 +5,10 @@ import { DebouncedNumberInput } from "../../../../../components/DebouncedInputs"
 
 type CellOption = { id: number; name: string };
 
-export function ChargeBalanceControls({ settings, cells, onChange }: {
+export function ChargeBalanceControls({ settings, cells, onChange, calibrationOnly = false, showCalibration = false }: {
   settings: ChargeBalanceSettings;
+  calibrationOnly?: boolean;
+  showCalibration?: boolean;
   cells: readonly CellOption[];
   onChange: (change: (previous: ChargeBalanceSettings) => ChargeBalanceSettings) => void;
 }) {
@@ -29,12 +31,12 @@ export function ChargeBalanceControls({ settings, cells, onChange }: {
   };
   return (
     <Stack gap="xs">
-      <Input.Wrapper label="Vertical axis">
+      {!calibrationOnly && <Input.Wrapper label="Vertical axis">
         <SegmentedControl fullWidth aria-label="Vertical axis" value={settings.unit ?? "mah"}
           data={[{ value: "mah", label: "Balance (mAh)" }, { value: "soc", label: "Estimated SOC (%)" }]}
           onChange={value => onChange(previous => ({ ...previous, unit: value === "soc" ? "soc" : "mah" }))} />
-      </Input.Wrapper>
-      {settings.unit === "soc" && cell && (
+      </Input.Wrapper>}
+      {(settings.unit === "soc" || calibrationOnly || showCalibration) && cell && (
         <Stack key={cell.id} gap="xs">
           {options.length > 1 && <Select label="Calibrate Cell" value={String(cell.id)}
             data={options.map(item => ({ value: String(item.id), label: item.name }))}
@@ -64,9 +66,9 @@ export function ChargeBalanceControls({ settings, cells, onChange }: {
           )}
         </Stack>
       )}
-      <Switch label="Show voltage on right axis" checked={settings.show_voltage === true}
+      {!calibrationOnly && <Switch label="Show voltage on right axis" checked={settings.show_voltage === true}
         onChange={event => { const checked = event.currentTarget.checked;
-          onChange(previous => ({ ...previous, show_voltage: checked })); }} />
+          onChange(previous => ({ ...previous, show_voltage: checked })); }} />}
     </Stack>
   );
 }

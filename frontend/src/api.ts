@@ -1204,6 +1204,7 @@ export type PlotMarkerMode = "none" | "points" | "lines_points";
  * override only carries what the user actually changed.
  */
 export interface SeriesStyleOverride {
+  shades?: SeriesShades;
   /** Shared channel naming on the Cell/group source key; presentation only. */
   channel_naming?: {
     enabled: boolean;
@@ -1271,7 +1272,25 @@ export interface PlotCycleShading {
   samples?: Record<string, CycleShadingConfig>;
 }
 
+export interface ShadeScale {
+  low_color: string;
+  high_color: string;
+  low_opacity: number;
+  high_opacity: number;
+  mode: "continuous" | "intervals";
+  interval: number;
+  /** Omitted bounds use the complete Cell histories in this plot. */
+  range?: [number, number];
+}
+
+export interface SeriesShades {
+  enabled: boolean;
+  quantity: string;
+  scale?: ShadeScale;
+}
+
 export interface PlotStyle {
+  shade_scales?: Record<string, ShadeScale>;
   /** Applied only to Voltage/Capacity; dormant in other views. */
   cycle_shading?: PlotCycleShading;
   /** Presentation-only thresholds, bound to exact axis quantity and units. */
@@ -1897,6 +1916,10 @@ export interface ComputeResult {
 }
 
 export interface TimeCapacityTrace {
+  shade_values?: Record<string, (number | null)[]>;
+  shade_domains?: Record<string, [number, number]>;
+  shade_recorded?: string[];
+  shade_unknown_before?: Record<string, number[]>;
   charge_balance_mah?: (number | null)[];
   charge_throughput_mah?: (number | null)[];
   estimated_soc_pct?: (number | null)[];

@@ -19,6 +19,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from ..config import CACHE_DIR, CALC_VERSION
+from . import time_capacity_shades
 
 ANALYSIS_CACHE_VERSION = 7
 # ^ Spec 049: protocol targets now resolve current, version-3, and version-1 /
@@ -251,8 +252,10 @@ def _scientific_spec(spec: dict, kind: str) -> dict:
 
     if kind == "time_capacity":
         time_capacity = computation.get("time_capacity") or {}
+        shades = time_capacity_shades.requested_quantities(spec)
         return {
             "selection": selection,
+            **({"shade_quantities": shades} if shades else {}),
             # Retire saved balance figures that coupled voltage styling or showed current without SOC.
             **({"balance_display_revision": 3} if time_capacity.get("view") == "charge_balance" else {}),
             "computation": {

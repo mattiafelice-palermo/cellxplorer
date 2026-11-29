@@ -40,6 +40,7 @@ from . import (
     cycle_energy,
     canonical_cycling,
     charge_balance,
+    time_capacity_shades,
     parsing,
     protocol,
     stitch,
@@ -4151,7 +4152,8 @@ def compute_time_capacity(
         and time_capacity_settings(spec.get("computation", {}))["view"]
         == "voltage_current"
     )
-    if (precision == "standard" and compact) or full_voltage_current_export:
+    shade_quantities = time_capacity_shades.requested_quantities(spec)
+    if not shade_quantities and ((precision == "standard" and compact) or full_voltage_current_export):
         from . import time_capacity_workers
 
         optimized = time_capacity_workers.try_compute_time_capacity(
@@ -4320,7 +4322,7 @@ def compute_time_capacity(
             paired = charge_first or mixed_runs is not None
         has_paired_navigation |= paired
         # The balance needs every preceding executed step, including uncounted halves.
-        indexed_path = not balance_view and not paired and plan.path in {"indexed", "missing"}
+        indexed_path = not (balance_view or paired or shade_quantities) and plan.path in {"indexed", "missing"}
         # A legacy index without time prefixes must use the complete timeline;
         # silently zeroing the selected range would produce false coordinates.
         if canonical_time and plan.complete and display_origin_time_s is None:
@@ -4553,18 +4555,29 @@ def compute_time_capacity(
                 )
             continue
 
-        if balance_view:
-            raw = charge_balance.trajectory(raw)
-            start_soc, reference_mah = charge_balance.calibration(settings["balance"], cell.id)
+        if balance_view or time_capacity_shades.INVENTORY.intersection(shade_quantities):
+            raw = charge_balance.trajectory(raw, include_half_cycle="half_cycle_mah" in shade_quantities)
+            balance_settings = (computation.get("time_capacity") or {}).get("balance") or {}
+            start_soc, reference_mah = charge_balance.calibration(balance_settings, cell.id)
             raw["estimated_soc_pct"] = (
                 start_soc + 100 * raw["charge_balance_mah"] / reference_mah
                 if start_soc is not None and reference_mah is not None else np.nan
             )
-            if raw["charge_balance_mah"].isna().any():
+            if balance_view and raw["charge_balance_mah"].isna().any():
                 badges.append({
                     "kind": "charge_balance_incomplete", "cell_id": cell.id, "cell_name": cell.name,
                     "detail": "Charge balance ends where recorded charge transfer can no longer be established.",
                 })
+
+        if shade_quantities:
+            raw, shade_domains, shade_catalogue = time_capacity_shades.project(
+                raw, shade_quantities, clock=_continuous_time, derivative=_derivative_curve,
+                display_coordinate=_time_capacity_display_x,
+                settings=settings, mass_mg=cell_active_mass_mg(cell),
+                area_cm2=settings["electrode_area_cm2"] or cell_electrode_area_cm2(cell),
+                nominal_mah=cell_nominal_capacity_mah(cell),
+            )
+            shade_columns = {q: "_shade:" + q for q in shade_quantities if "_shade:" + q in raw}
 
         if (canonical_time or balance_view) and not indexed_path:
             raw = raw.sort_values(["_balance_row"] if balance_view else _time_capacity_sort_columns(raw), kind="stable")
@@ -4862,6 +4875,9 @@ def compute_time_capacity(
             else:
                 plot_mask = np.zeros(len(raw), dtype=bool)
 
+        if shade_quantities and plot_mask.any() and shade_columns:
+            raw = raw.copy()
+            raw.loc[plot_mask, list(shade_columns.values())] = np.nan
         if balance_view:
             raw = raw.copy()
             raw.loc[plot_mask, ["charge_balance_mah", "estimated_soc_pct"]] = np.nan
@@ -4989,6 +5005,7 @@ def compute_time_capacity(
         # every selected-channel row even when the compact response shape
         # omits arrays that the exporter does not consume.
         selected_display_count = len(raw)
+        shade_unknown_before = {}
         if len(raw) > display_max and not (precision == "full" or not compact):
             envelope_series = (
                 [derivative_x, derivative_y]
@@ -4999,6 +5016,8 @@ def compute_time_capacity(
             if balance_view:
                 primary_values = raw["charge_balance_mah"].to_numpy(dtype=float)
                 envelope_series = [primary_values, voltage, current]
+            if shade_quantities:
+                envelope_series.extend(raw[col].to_numpy(dtype=float) for col in shade_columns.values())
             if settings["view"] == "voltage_current" and voltage_by_channel:
                 visible_voltage_values = np.zeros(len(raw), dtype=bool)
                 for values in voltage_by_channel.values():
@@ -5014,11 +5033,17 @@ def compute_time_capacity(
                 profile_diagnostics, "display_post_downsample_materialization"
             ):
                 boundaries = source_boundary_indices
+                if shade_quantities:
+                    boundaries = np.union1d(boundaries, time_capacity_shades.transition_rows(
+                        raw, shade_columns, max(1, display_max // 4),
+                    ))
                 if balance_view:
                     measured_current = np.isfinite(current)
                     current_edges = np.flatnonzero(measured_current[1:] != measured_current[:-1]) + 1
                     boundaries = np.union1d(np.union1d(boundaries, balance_breaks), current_edges)
                 take = np.union1d(take, time_capacity_boundary_sample_rows(raw, boundaries))
+                if shade_quantities:
+                    shade_unknown_before = time_capacity_shades.unknown_intervals(raw, shade_columns, take)
                 raw = raw.iloc[take]
                 display_row_indices = take if display_row_indices is None else display_row_indices[take]
                 display_x = display_x[take]
@@ -5089,6 +5114,12 @@ def compute_time_capacity(
                 "electrode_area_cm2": electrode_area_cm2,
                 "cycle": _jsonsafe_int(raw["cycle"].to_numpy()),
                 "display_x": _jsonsafe_plot(display_x, None if full_precision else 6),
+                **({
+                    "shade_values": {q: _jsonsafe_plot(raw[col], None) for q, col in shade_columns.items()},
+                    "shade_domains": shade_domains,
+                    "shade_recorded": shade_catalogue,
+                    **({"shade_unknown_before": shade_unknown_before} if shade_unknown_before else {}),
+                } if shade_quantities else {}),
                 **({
                     "charge_balance_mah": _jsonsafe_plot(raw["charge_balance_mah"], None if full_precision else 8),
                     "estimated_soc_pct": _jsonsafe_plot(raw["estimated_soc_pct"], None if full_precision else 7),

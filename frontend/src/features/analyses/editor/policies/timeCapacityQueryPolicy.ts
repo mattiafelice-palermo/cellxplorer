@@ -1,5 +1,6 @@
 import type { AnalysisSpec } from "../../../../api";
 import { ensureVoltageChannelSelection } from "./voltageChannelPolicy.ts";
+import { shadeDrivers } from "../plotting/seriesShades.ts";
 
 export type TimeCapacityQueryConfig = NonNullable<
   AnalysisSpec["computation"]["time_capacity"]
@@ -160,6 +161,9 @@ export function timeCapacityCompatibilitySignature(
     voltage_channel: config.voltage_channel,
     voltage_channels: config.voltage_channels ?? [config.voltage_channel],
     view: config.view,
+    // Additional aligned columns do not change the existing figure coordinates.
+    // Keep it mounted while the replacement result acquires the new quantity.
+    shadeCalibration: config.view !== "charge_balance" ? config.balance?.references : undefined,
     balance: config.view === "charge_balance" ? config.balance : undefined,
     derivative_phase: config.derivative_phase,
     derivative_specific: config.derivative_specific,
@@ -181,6 +185,7 @@ export function timeCapacityDataSignature(
 ): string {
   config = timeCapacityEffectiveConfig(config);
   const scientificSpec = timeCapacityScientificRequestSpec(spec);
+  const shades = shadeDrivers(spec);
   return JSON.stringify({
     // Explicit time references supersede the earlier implicit origin.
     timeCoordinateRevision: config.x_axis === "time" && config.display_mode === "consecutive" ? 3 : null,
@@ -202,6 +207,8 @@ export function timeCapacityDataSignature(
     voltageChannels: config.voltage_channels,
     viewportWidth,
     coordinateOriginCycle: coordinateOriginCycle ?? timeCapacityOriginCycle(config),
+    shades: shades.length ? shades : undefined,
+    shadeCalibration: shades.includes("estimated_soc_pct") ? config.balance?.references : undefined,
     balance: config.view === "charge_balance" ? (config.balance ?? {}) : undefined,
     derivative: config.view === "voltage_current" || config.view === "charge_balance" ? null : {
       view: config.view,

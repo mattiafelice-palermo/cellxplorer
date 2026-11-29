@@ -4,11 +4,61 @@ import { fileURLToPath } from "node:url";
 
 import type { AnalysisSpec, TimeCapacityResult, TimeCapacityTrace } from "../src/api.ts";
 import { cycleShadedColor, defaultCycleShadingConfig } from "../src/features/analyses/editor/plotting/cycleShading.ts";
+import { defaultShadeScale, shadeDrivers } from "../src/features/analyses/editor/plotting/seriesShades.ts";
+import { shadeRamp, withSeriesShadeKeys } from "../src/features/analyses/editor/families/time-capacity/timeCapacityShadeTraces.ts";
 
 type RenderedTrace = Plotly.Data & {
+  cellxplorer_shade_drawing?: boolean;
   cellxplorer_export_columns?: { header: string; values: unknown[] }[];
   cellxplorer_analysis_sample?: { cell_id: number; group_id: number | null; excluded: boolean };
 };
+
+test("fixed intervals have physical boundaries and both opacity endpoints include zero", () => {
+  const config = { ...defaultShadeScale("cycle"), low_color: "#000000", high_color: "#ffffff",
+    low_opacity: 0, high_opacity: 1, interval: 10 };
+  const ramp = shadeRamp(config, [0, 30], false);
+  assert.deepEqual(ramp.boundaries, [10, 20]);
+  assert.deepEqual([-10, 0, 9.99, 10, 29.99, 30, 45].map(ramp.band), [0, 0, 0, 1, 2, 2, 2]);
+  assert.deepEqual(ramp.colors, ["rgba(0,0,0,0)", "rgba(128,128,128,0.5)", "rgba(255,255,255,1)"]);
+  const cycles = shadeRamp(defaultShadeScale("cycle"), [1, 51], true);
+  assert.equal(cycles.band(51), 50);
+  assert.equal(cycles.band(22), 21);
+  assert.equal(shadeRamp(config, [5, 5], false).band(5), 0);
+});
+
+test("SOC can shade voltage across gaps with exact export rows, a shared key and a current override", async () => {
+  const render = await loadRenderer();
+  const result = makeResult();
+  const sample = result.cell_traces[0];
+  const values = [0, 100, null, 25, 75, 0, 100, 20];
+  sample.shade_values = { estimated_soc_pct: values };
+  sample.shade_domains = { estimated_soc_pct: [0, 100] };
+  const spec = makeSpec({ stacked: true, current_left: "current_ma", current_right: "none" });
+  const base = spec.presentation.plot_style!;
+  const choice = { enabled: true, quantity: "estimated_soc_pct" };
+  const currentKey = "c1|current_left|current_ma";
+  base.series_overrides = { c1: { shades: choice }, [currentKey]: { shades: choice, show_in_legend: true } };
+  const shared = { ...defaultShadeScale(choice.quantity), low_opacity: 0.2, high_opacity: 0.8 };
+  base.shade_scales = { estimated_soc_pct: shared };
+  const traces = render(result, spec);
+  const measured = traces.filter(t => !t.cellxplorer_shade_drawing);
+  assert.equal(measured.length, 2);
+  assert.deepEqual(measured[0].y, sample.voltage_v);
+  assert.deepEqual(measured[0].cellxplorer_export_columns?.at(-1)?.values, values);
+  assert.deepEqual(measured[1].cellxplorer_export_columns?.at(-1)?.values, values);
+  assert.equal(traces.filter(t => t.showlegend).length, 2);
+  const lines = traces.filter(t => t.cellxplorer_shade_drawing && !t.showlegend);
+  assert.ok(lines.length > 2 && lines.length <= 66);
+  assert.ok(lines.every(t => t.hoverinfo === "skip"));
+  assert.ok(lines.filter(t => t.legendgroup === "c1").every(t =>
+    !(t.x as (number | null)[]).some(x => x !== null && x > 10 && x < 30)));
+  assert.equal(withSeriesShadeKeys({}, traces).annotations?.length, 1);
+  base.series_overrides[currentKey].shades = { ...choice, scale: { ...shared, range: [20, 70] } };
+  assert.equal(withSeriesShadeKeys({}, render(result, spec)).annotations?.length, 2);
+  assert.deepEqual(shadeDrivers(spec), ["estimated_soc_pct"]);
+  base.series_overrides.c1.shades = { ...choice, enabled: false };
+  assert.deepEqual(render(result, spec)[0].y, measured[0].y);
+});
 type Renderer = (
   result: TimeCapacityResult,
   spec: AnalysisSpec,

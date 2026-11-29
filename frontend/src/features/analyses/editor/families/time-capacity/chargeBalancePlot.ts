@@ -8,19 +8,20 @@ export function balanceAxisTitle(settings?: ChargeBalanceSettings) {
 
 export type BalanceLine = { style: ResolvedSeriesStyle; key: string; rank?: number };
 export type BalanceLines = Partial<Record<"primary" | "voltage" | "current", BalanceLine>>;
+type BalanceTrace = Plotly.Data & { legendgroup: string; cellxplorer_row_start: number };
 
 export function chargeBalanceTraces(
   trace: TimeCapacityTrace, settings: ChargeBalanceSettings, lines: BalanceLines, legendShown: Set<string>,
   webgl: boolean, includeExport: boolean, stacked: boolean,
-): Plotly.Data[] {
+): BalanceTrace[] {
   if (!lines.primary && !lines.voltage && !lines.current) return [];
   const xs = trace.display_x ?? [];
   const balance = trace.charge_balance_mah ?? [];
   const ys = settings.unit === "soc" ? trace.estimated_soc_pct ?? [] : balance;
   const boundaries = [...new Set([0, ...(trace.display_break_before ?? []), ...(trace.source_boundary_indices ?? []), xs.length])]
     .sort((a, b) => a - b);
-  const out: Plotly.Data[] = [];
-  const lower: Plotly.Data[] = [];
+  const out: BalanceTrace[] = [];
+  const lower: BalanceTrace[] = [];
   const sample = { cell_id: trace.cell_id, group_id: trace.group_id, excluded: trace.excluded };
   const appearance = ({ style, key, rank }: BalanceLine) => {
     const showlegend = style.showInLegend && !legendShown.has(key);
@@ -42,18 +43,18 @@ export function chargeBalanceTraces(
     const currentValues = lines.current ? trace.current_ma.slice(start, end) : [];
     if (lines.current && currentValues.some(value => value != null && Number.isFinite(value))) {
       lower.push({
-        ...appearance(lines.current), x, y: currentValues, xaxis: "x2", yaxis: "y2",
+        ...appearance(lines.current), x, y: currentValues, xaxis: "x2", yaxis: "y2", cellxplorer_row_start: start,
         customdata: cycles.map(cycle => cycle || "uncounted"),
         hovertemplate: "<b>" + compactHoverName(lines.current.style.name) + "</b><br>Current %{y:.5g} mA<br>Cycle %{customdata}<extra></extra>",
         cellxplorer_export_axis_labels: { y: "Current (mA)" },
-      } as Plotly.Data);
+      } as BalanceTrace);
     }
     if (lines.voltage && voltage.some(value => value != null && Number.isFinite(value))) {
       out.push({
-        ...appearance(lines.voltage), x, y: voltage, yaxis: stacked ? "y3" : "y2",
+        ...appearance(lines.voltage), x, y: voltage, yaxis: stacked ? "y3" : "y2", cellxplorer_row_start: start,
         cellxplorer_export_axis_labels: { y: "Voltage (V)" },
         hovertemplate: "<b>" + compactHoverName(lines.voltage.style.name) + "</b><br>Voltage %{y:.4g} V<extra></extra>",
-      } as Plotly.Data);
+      } as BalanceTrace);
     }
     if (!lines.primary || !y.some(value => value != null && Number.isFinite(value))) continue;
     const columns = includeExport ? [
@@ -70,12 +71,12 @@ export function chargeBalanceTraces(
       ] : []),
     ] : undefined;
     out.push({
-      ...appearance(lines.primary), x, y, cellxplorer_export_columns: columns,
+      ...appearance(lines.primary), x, y, cellxplorer_export_columns: columns, cellxplorer_row_start: start,
       customdata: cycles.map((cycle, j) => [cycle || "uncounted", voltage[j] ?? "—", balance[start + j]]),
       hovertemplate: "<b>" + compactHoverName(lines.primary.style.name) + "</b><br>" +
         (settings.unit === "soc" ? "Estimated SOC %{y:.3f}%<br>Balance %{customdata[2]:.5g} mAh" : "Balance %{y:.5g} mAh") +
         "<br>Voltage %{customdata[1]:.4g} V<br>Cycle %{customdata[0]}<extra></extra>",
-    } as Plotly.Data);
+    } as BalanceTrace);
   }
   return out.concat(lower);
 }

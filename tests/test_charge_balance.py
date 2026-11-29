@@ -11,10 +11,25 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault("CELLXPLORER_DATA", str(ROOT / ".test-cellxplorer"))
 sys.path.insert(0, str(ROOT / "backend"))
-from app.services import charge_balance, portable_analysis
+from app.services import charge_balance, portable_analysis, time_capacity_shades
 
 
 class ChargeBalanceTests(unittest.TestCase):
+    def test_half_cycle_recovers_after_observed_reversal_and_keeps_unknown_intervals(self):
+        frame = pd.DataFrame({
+            "segment": [0] * 7, "step": [1, 1, 2, 3, 3, 4, 4],
+            "current_ma": [1, 1, np.nan, 1, 1, -1, -1],
+            "status": ["Chg", "Chg", "Unverified", "Chg", "Chg", "DChg", "DChg"],
+            "charge_capacity_mah": [0, 3, np.nan, 0, 2, 0, 0],
+            "discharge_capacity_mah": [0, 0, np.nan, 0, 0, 0, 1],
+        })
+        result = charge_balance.trajectory(frame, include_half_cycle=True)
+        np.testing.assert_allclose(result.half_cycle_mah, [0, 3, np.nan, np.nan, np.nan, 0, 1], equal_nan=True)
+        columns = {"half_cycle_mah": "half_cycle_mah"}
+        self.assertEqual(time_capacity_shades.transition_rows(result, columns, 6).tolist(), [2, 5])
+        self.assertEqual(time_capacity_shades.unknown_intervals(result, columns, np.array([0, 1, 5, 6])),
+                         {"half_cycle_mah": [2]})
+
     def test_step_spans_standby_rest_partial_and_continued_sources(self):
         raw = pd.DataFrame({
             "segment": [0] * 7 + [1] * 3,
@@ -30,6 +45,12 @@ class ChargeBalanceTests(unittest.TestCase):
         result = charge_balance.trajectory(raw)
         self.assertEqual(result.charge_balance_mah.tolist(), [0, 3, 10, 10, 12, 12, 12, 12, -8, -8])
         self.assertEqual(result.charge_throughput_mah.iloc[-1], 32)
+        halves = charge_balance.trajectory(raw, include_half_cycle=True).half_cycle_mah
+        np.testing.assert_allclose(halves, [0, 3, 10, 10, 12, np.nan, np.nan, 0, 20, np.nan], equal_nan=True)
+        raw.loc[1, "capacity_verified"] = False
+        interrupted = charge_balance.trajectory(raw, include_half_cycle=True)
+        self.assertTrue(interrupted.charge_throughput_mah.iloc[-2:].isna().all())
+        self.assertEqual(interrupted.half_cycle_mah.iloc[-2], 20)
         raw.loc[7, "capacity_verified"] = False
         self.assertTrue(charge_balance.trajectory(raw).charge_balance_mah.iloc[7:].isna().all())
 
@@ -53,10 +74,18 @@ class ChargeBalanceTests(unittest.TestCase):
         self.assertEqual(charge_balance.calibration(settings, 8)[0], 0)
         self.assertEqual(charge_balance.calibration(settings, 9), (None, None))
         comp = {"time_capacity": {"balance": settings}}
-        spec = {"computation": comp, "saved_plots": [{"computation": deepcopy(comp)}]}
+        presentation = {"plot_styles": {"time_capacity": {
+            "series_overrides": {"c7|balance_voltage": {"shades": {"enabled": True, "quantity": "estimated_soc_pct"}}},
+            "shade_scales": {"estimated_soc_pct": {"range": [0, 100]}},
+        }}}
+        spec = {"computation": comp, "presentation": presentation, "saved_plots": [
+            {"computation": deepcopy(comp), "presentation": deepcopy(presentation)}]}
         restored = portable_analysis._remap_spec(spec, {7: 8, 8: 7}, {})
         for recipe in (restored, restored["saved_plots"][0]):
             self.assertEqual(recipe["computation"]["time_capacity"]["balance"]["references"]["8"], references["7"])
+            style = recipe["presentation"]["plot_styles"]["time_capacity"]
+            self.assertEqual(style["series_overrides"]["c8|balance_voltage"]["shades"]["quantity"], "estimated_soc_pct")
+            self.assertEqual(style["shade_scales"]["estimated_soc_pct"]["range"], [0, 100])
         for invalid in (0, -1, np.nan, np.inf):
             self.assertEqual(charge_balance.calibration({"references": {"7": {
                 "capacity_mah": invalid, "start_soc_pct": 110,

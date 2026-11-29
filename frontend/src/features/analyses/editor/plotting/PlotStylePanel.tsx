@@ -58,6 +58,7 @@ import {
   type SeriesDescriptor,
 } from "./seriesStyling";
 import { SeriesStyleModal, type SeriesPreviewBuilder } from "./SeriesStyleModal";
+import { shadeCoordinate } from "./seriesShades";
 import { ReferenceLinesEditor } from "./ReferenceLinesEditor";
 import {
   PLOT_PALETTES,
@@ -1279,6 +1280,8 @@ export function PlotStylePanel({
           }
           baseStyle={style}
           onBaseChange={setStyle}
+          shadeSamples={axisScope === "time_capacity" ? timeCapacityResult?.cell_traces ?? [] : undefined}
+          shadeCoordinate={axisScope === "time_capacity" ? shadeCoordinate(spec) : undefined}
           cycleShadingSupported={axisScope === "time_capacity" && cycleShadingSupported}
           availableCycleMaximum={availableCycleMaximum}
           palettes={paletteQuery.data?.palettes ?? []}

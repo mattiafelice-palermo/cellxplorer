@@ -3,6 +3,8 @@ import { withMprReadNotice } from "../../plotting/mprReadNotice";
 import { PLOT_TIME_UNITS, secondsPerPlotTimeUnit } from "../../../../../plotTimeUnits";
 import { NegativeTimeNotice } from "./NegativeTimeNotice";
 import { ChargeBalanceControls } from "./ChargeBalanceControls";
+import { timeCapacityShadeRenderer, withSeriesShadeKeys } from "./timeCapacityShadeTraces";
+import { shadeDrivers } from "../../plotting/seriesShades";
 import { balanceAxisTitle, chargeBalanceTraces, type BalanceLines } from "./chargeBalancePlot";
 import { hasSocCalibration } from "./chargeBalanceCalibration";
 import { OutOfWindowCellsNotice } from "./OutOfWindowCellsNotice";
@@ -429,6 +431,7 @@ function timeCapacityX(trace: TimeCapacityTrace, spec: AnalysisSpec): { x: numbe
 }
 
 type TimeCapacitySegment = {
+  rows?: (number | null)[];
   key: string;
   phase: string;
   x: (number | null)[];
@@ -543,6 +546,7 @@ function timeCapacitySegments(
       flush();
       current = {
         key,
+        rows: trace.shade_values ? [] : undefined,
         phase,
         x: [],
         cycle: [],
@@ -561,6 +565,7 @@ function timeCapacitySegments(
     const selectedIntervalOmitted = previousRun !== undefined && nextRun !== undefined && previousRun !== nextRun;
     if ((displayBreaks.has(index) || selectedIntervalOmitted) && current.x.length) {
       current.x.push(null);
+      current.rows?.push(null);
       current.cycle.push(null);
       current.sourceCycle.push(null);
       current.displayOnlyCycle.push(false);
@@ -570,6 +575,7 @@ function timeCapacitySegments(
       current.current.push(null);
     }
     current.x.push(x[index]);
+    current.rows?.push(index);
     current.cycle.push(trace.cycle[index] ?? null);
     current.sourceCycle.push(trace.source_cycle?.[index] ?? null);
     current.displayOnlyCycle.push(displayOnlyCycle);
@@ -667,12 +673,13 @@ export function timeCapacityTracesForResult(
   interactiveWebGl = false,
   preserveAnalysisSampleVisibility = false,
   includeExportColumns = true,
+  dataOnly = false,
 ): Plotly.Data[] {
   const style = currentPlotStyle(spec, "time_capacity");
   const palette = plotPalette(style);
   const cfg = timeCapacityConfig(spec);
   const selectedVoltageChannels = cfg.voltage_channels;
-  const out: Plotly.Data[] = [];
+  const shades = timeCapacityShadeRenderer(style, result.cell_traces, includeExportColumns, dataOnly);
   const colorFor = new Map<string, string>();
   const legendShown = new Set<string>();
   const descriptors = timeCapacitySeriesDescriptors(result.cell_traces, cfg.view === "voltage_current" ? selectedVoltageChannels : [], cfg);
@@ -758,7 +765,7 @@ export function timeCapacityTracesForResult(
           }
           const showlegend = !legendShown.has(seriesKey);
           legendShown.add(seriesKey);
-          out.push({
+          shades.add({
             x,
             y,
             name: resolved.name,
@@ -793,12 +800,12 @@ export function timeCapacityTracesForResult(
             hovertemplate:
               `<b>${compactHoverName(resolved.name)}</b><br>` +
               "value %{y:.5g}<br>x %{x:.5g}<br>%{meta}<extra></extra>",
-          } as Plotly.Data);
+          } as Plotly.Data, trace, seriesKey, start);
         }
         start = end;
       }
     }
-    return out;
+    return shades.finish();
   }
 
   for (const trace of result.cell_traces) {
@@ -812,7 +819,9 @@ export function timeCapacityTracesForResult(
         const resolved = resolveTrace(descriptor, color, style.line_dash);
         if (!resolved.hidden) lines[descriptor.balanceRole!] = { key: descriptor.key, style: resolved, rank: legendRanks.get(descriptor.key) };
       }
-      out.push(...chargeBalanceTraces(trace, cfg.balance ?? {}, lines, legendShown, interactiveWebGl, includeExportColumns, cfg.stacked));
+      for (const line of chargeBalanceTraces(trace, cfg.balance ?? {}, lines, legendShown, interactiveWebGl, includeExportColumns, cfg.stacked)) {
+        shades.add(line, trace, String(line.legendgroup), line.cellxplorer_row_start);
+      }
       continue;
     }
     const seriesKey = trace.group_id ? `g${trace.group_id}` : `c${trace.cell_id}`;
@@ -896,7 +905,7 @@ export function timeCapacityTracesForResult(
         const voltageColor = cycleShadedColor(channelResolved.color, shadeCycle, shadeConfig);
         const showlegend = !legendShown.has(legendKey) && channelResolved.showInLegend;
         legendShown.add(legendKey);
-        out.push({
+        shades.add({
           x: segment.x,
           y: voltage,
           name: channelName,
@@ -935,7 +944,7 @@ export function timeCapacityTracesForResult(
             `<b>${compactHoverName(channelName)}</b><br>` +
             `${plotlySafeText(channelLabel.replace(/\s*\(V\)$/, ""))}: %{y:.4f} V<br>` +
             "time: %{x:.4f}<br>cycle %{customdata[0]} · source label %{customdata[1]}<extra></extra>",
-        } as Plotly.Data);
+        } as Plotly.Data, trace, legendKey, segment.rows ?? 0);
       }
       for (const { descriptor: current, resolved: appearance } of currentStyles) {
         const quantity = current.measure as CurrentQuantity;
@@ -943,7 +952,7 @@ export function timeCapacityTracesForResult(
         if (!hasFinitePoint(values)) continue;
         const showlegend = !legendShown.has(current.key) && appearance.showInLegend;
         legendShown.add(current.key);
-        out.push({
+        shades.add({
           x: segment.x,
           y: values,
           name: appearance.name,
@@ -965,11 +974,11 @@ export function timeCapacityTracesForResult(
             `<b>${compactHoverName(appearance.name)}</b><br>` +
             `${plotlySafeText(currentAxisLabel(quantity))}: %{y:.4f}<br>` +
             "time: %{x:.4f}<br>%{meta}<extra></extra>",
-        } as Plotly.Data);
+        } as Plotly.Data, trace, current.key, segment.rows ?? 0);
       }
     }
   }
-  return out;
+  return shades.finish();
 }
 
 type TimeCapacityAnalysisSampleReference = Pick<
@@ -985,6 +994,12 @@ function timeCapacityTraceVisibleForSpec(trace: Plotly.Data, spec: AnalysisSpec)
 }
 
 export function timeCapacityLayout(
+  result: TimeCapacityResult | undefined, spec: AnalysisSpec, traces: Plotly.Data[] = [],
+): Partial<Plotly.Layout> {
+  return withSeriesShadeKeys(timeCapacityAxesLayout(result, spec, traces), traces);
+}
+
+function timeCapacityAxesLayout(
   result: TimeCapacityResult | undefined,
   spec: AnalysisSpec,
   traces: Plotly.Data[] = []
@@ -1355,6 +1370,7 @@ export const TimeCapacitySettings = memo(function TimeCapacitySettings({
   // that lives only in this component.
   const voltageChannelOptions = voltageChannelSelectorOptions(cfg.voltage_channels, voltageChannels);
   const showVoltageChannelSelector = shouldShowVoltageChannelSelector(voltageChannelOptions);
+  const calibrateShades = shadeDrivers(spec).includes("estimated_soc_pct");
   const needsArea = cfg.current_left === "current_density" || cfg.current_right === "current_density";
   const updateTime = (fn: (cfg: TimeCapacityConfig) => void) =>
     update((s) => {
@@ -1422,7 +1438,7 @@ export const TimeCapacitySettings = memo(function TimeCapacitySettings({
                       s.computation.time_capacity = { ...timeCapacityConfig(s), time_unit: value as TimeCapacityConfig["time_unit"] };
                       resetAxis(s, "x_axis");
                     })} />}
-                  <ChargeBalanceControls cells={selectedCells} settings={cfg.balance ?? {}} onChange={change => update(s => {
+                  <ChargeBalanceControls cells={selectedCells} settings={cfg.balance ?? {}} showCalibration={calibrateShades} onChange={change => update(s => {
                     const next = timeCapacityConfig(s);
                     const previousUnit = next.balance?.unit ?? "mah";
                     next.balance = change(next.balance ?? {});
@@ -1610,6 +1626,11 @@ export const TimeCapacitySettings = memo(function TimeCapacitySettings({
                   />
                 </>
               )}
+              {calibrateShades && cfg.view !== "charge_balance" && <>
+                <Text size="sm" fw={600}>SOC calibration for Shades</Text>
+                <ChargeBalanceControls calibrationOnly cells={selectedCells} settings={cfg.balance ?? {}}
+                  onChange={change => updateTime(next => { next.balance = change(next.balance ?? {}); })} />
+              </>}
             </Stack>
           </Accordion.Panel>
         </Accordion.Item>
@@ -2323,7 +2344,7 @@ function TimeCapacityPlotCardView({
   useTimeCapacityProgressiveWarmup({
     analysisId, spec, config: cfg, maximum: maxAvailableCycle,
     active,
-    enabled: active && timeResult.isSuccess && !timeResult.isPlaceholderData,
+    enabled: active && timeResult.isSuccess && !timeResult.isPlaceholderData && !shadeDrivers(spec).length,
     blocked: timeResult.isFetching || cyclePreviewRange !== null ||
       committedNavigationRequest !== null || dataExportStage !== null,
     foregroundBusy: () => refinementAbortRef.current !== null,
@@ -3542,8 +3563,9 @@ function TimeCapacityPlotCardView({
     setDataExporting(true);
     try {
       const exportConfig = timeCapacityConfig(exportSpec);
+      const shadedExport = shadeDrivers(exportSpec).length > 0;
       const nativePlan =
-        (exportStyle.data_export_format === "csv" || exportStyle.data_export_format === "parquet")
+        !shadedExport && (exportStyle.data_export_format === "csv" || exportStyle.data_export_format === "parquet")
           && (exportConfig.time_unit !== "d" || await supportsDayCoordinates())
           ? timeCapacityNativeExportPlan(
               currentResult,
@@ -3631,7 +3653,7 @@ function TimeCapacityPlotCardView({
         );
       }
       const columnStarted = performance.now();
-      const directColumns = consecutiveTimeCapacityExportColumns(
+      const directColumns = shadedExport ? null : consecutiveTimeCapacityExportColumns(
         fullResult,
         exportSpec,
         exportConfig,
@@ -3642,7 +3664,7 @@ function TimeCapacityPlotCardView({
       let columns = directColumns;
       if (columns === null) {
         const traceStarted = performance.now();
-        const fullTraces = timeCapacityTracesForResult(fullResult, exportSpec);
+        const fullTraces = timeCapacityTracesForResult(fullResult, exportSpec, false, false, true, true);
         traceCount = fullTraces.length;
         markExportStage("trace_build_ms", traceStarted);
         columns = tracesToColumns(fullTraces, layout, livePlotXRange);

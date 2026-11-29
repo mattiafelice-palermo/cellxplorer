@@ -4259,6 +4259,49 @@ class MultiVoltageTimeCapacityTests(unittest.TestCase):
         spec["computation"].update(comp)
         return spec
 
+    def test_shade_drivers_on_voltage_use_whole_cell_calibration_and_domains(self):
+        cell_id = self.cells["three"].id
+        cfg = {"view": "voltage_current", "cycle_end": None, "voltage_channels": ["voltage"],
+               "max_points_per_cell": 100, "balance": {"references": {
+                   str(cell_id): {"start_soc_pct": 0, "capacity_mah": 1}}}}
+        spec = self.spec_with([{"kind": "cell", "ref_id": cell_id}], time_capacity=cfg)
+        quantities = ["cycle", "working_potential", "time_min", "half_cycle_mah",
+                      "charge_throughput_mah", "estimated_soc_pct", "raw.charge_capacity_mah",
+                      "coord:consecutive:capacity_mah", "coord:overlap_mirror:time_min"]
+        choice = {"enabled": True, "quantity": "cycle"}
+        style = {"series_overrides": {f"c{cell_id}": {"shades": choice}}}
+        spec["presentation"]["plot_styles"] = {"time_capacity": style}
+        def compute(**kwargs):
+            return engine.compute_time_capacity(self.db, spec, None, compact=True, **kwargs)["cell_traces"][0]
+
+        starts = {}
+        for q in quantities:
+            choice["quantity"] = q
+            cfg.update(cycle_start=1, cycle_end=None)
+            full = compute(precision="full")
+            self.assertEqual(set(full["shade_values"]), {q})
+            self.assertIn("raw.charge_capacity_mah", full["shade_recorded"])
+            self.assertNotIn("voltage_v_by_channel", full)
+            if q == "cycle":
+                self.assertEqual(full["shade_domains"][q], [1, 50])
+            if q == "estimated_soc_pct":
+                self.assertEqual(full["shade_values"][q][0], 0)
+            start = full["cycle"].index(50)
+            cfg["cycle_start"] = cfg["cycle_end"] = 50
+            late = compute()
+            self.assertEqual(late["shade_domains"], full["shade_domains"])
+            self.assertEqual(late["shade_values"][q], full["shade_values"][q][start:])
+            starts[q] = late["shade_values"][q][0]
+        self.assertGreater(starts["estimated_soc_pct"], 0)
+        self.assertGreater(starts["charge_throughput_mah"], starts["half_cycle_mah"])
+        choice["quantity"] = "estimated_soc_pct"
+        cfg["balance"] = {}
+        missing = compute()
+        self.assertNotIn("estimated_soc_pct", missing["shade_domains"])
+        self.assertTrue(all(v is None for v in missing["shade_values"]["estimated_soc_pct"]))
+        style["series_overrides"] = {f"c{cell_id}|balance_voltage": {"shades": choice}}
+        self.assertNotIn("shade_values", compute())
+
     def test_charge_balance_prefix_matches_full_export_after_cycle_navigation(self):
         ids = [self.cells[name].id for name in ("three", "two")]
         cfg = {"view": "charge_balance", "cycle_end": None, "x_axis": "capacity_mah",

@@ -982,6 +982,14 @@ export function decimatePreviewTraces<T extends Record<string, unknown>>(
     if (!Array.isArray(x) || x.length <= maxPoints) return trace;
     const step = Math.ceil(x.length / maxPoints);
     const next: Record<string, unknown> = { ...trace };
+    // A shade bucket can contain disjoint pieces from many cycles. Preserve
+    // each separator and its neighbours even when the preview has a tiny budget.
+    if (trace.cellxplorer_shade_drawing && Array.isArray(trace.y)) {
+      const rows = x.flatMap((v, i) => i % step === 0 || i === x.length - 1 || v == null ||
+        x[i - 1] == null || x[i + 1] == null ? [i] : []);
+      const y = trace.y;
+      return { ...trace, x: rows.map(i => x[i]), y: rows.map(i => y[i]) };
+    }
     for (const key of ["x", "y", "customdata", "text", "meta"]) {
       const value = trace[key];
       if (Array.isArray(value) && value.length === x.length) {
@@ -991,7 +999,7 @@ export function decimatePreviewTraces<T extends Record<string, unknown>>(
     const marker = trace.marker;
     if (marker && typeof marker === "object" && !Array.isArray(marker)) {
       const nextMarker: Record<string, unknown> = { ...(marker as Record<string, unknown>) };
-      for (const key of ["size", "symbol"]) {
+      for (const key of ["size", "symbol", "color", "opacity"]) {
         const value = nextMarker[key];
         if (Array.isArray(value) && value.length === x.length) {
           nextMarker[key] = everyNth(value, step);

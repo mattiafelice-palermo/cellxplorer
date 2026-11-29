@@ -1867,6 +1867,16 @@ Keep `useTimeCapacityProgressiveWarmup` event-driven (never restore a permanent
 `dataUpdatedAt`-deduplicated, and slow folder-navigation feedback gated behind
 `useDelayedFlag(180, 280)` so fast local folder switches never flash spinners.
 
+### Time/Capacity colour quantities
+
+Series shades request their aligned numeric columns through the scoped plot's series overrides.
+Include the sorted driver identities in scientific cache keys. Palette, opacity and scale edits
+reuse those columns. Full-Cell domains and charge inventory must precede cycle filtering,
+protocol masking, viewport clipping and downsampling. The current selection can contain no
+finite value even when the full record has a valid domain. Refinement chunks must concatenate
+the nested driver arrays at the same row offsets as voltage and current. Keep scientific export
+rows and hover on the original traces. Interpolated colour strokes are marked as drawing geometry.
+
 ### Windows source paths
 
 Directory enumeration on Windows can return filenames whose full paths exceed

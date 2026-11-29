@@ -63,7 +63,7 @@ export function tracesToColumns(
   const columns: DataColumn[] = [];
   for (const raw of traces) {
     const t = raw as Record<string, unknown>;
-    if (t.fill === "toself") continue;
+    if (t.fill === "toself" || t.cellxplorer_shade_drawing) continue;
     const exportXs = (
       t.meta as { cellxplorer_export_x?: (number | null)[] } | undefined
     )?.cellxplorer_export_x;

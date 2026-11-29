@@ -37,7 +37,7 @@ def calibration(settings: dict, cell_id: int) -> tuple[float | None, float | Non
     return start, capacity if capacity and math.isfinite(capacity) and capacity > 0 else None
 
 
-def trajectory(raw: pd.DataFrame) -> pd.DataFrame:
+def trajectory(raw: pd.DataFrame, *, include_half_cycle: bool = False) -> pd.DataFrame:
     """Accumulate signed and absolute measured spans before any display selection.
 
     A canonical counter may continue or reset between executed steps. The
@@ -94,8 +94,26 @@ def trajectory(raw: pd.DataFrame) -> pd.DataFrame:
         mb_clock = numeric("biologic_mb_time_s")
         valid[1:] &= ~(same_source & ~same_step & (np.diff(mb_clock) > 0))
     delta[~valid] = np.nan
-    return raw.assign(
+    result = raw.assign(
         charge_balance_mah=np.cumsum(np.where(discharge, -delta, delta)),
         charge_throughput_mah=np.cumsum(delta),
         _balance_row=np.arange(len(raw)),
     )
+    if include_half_cycle:
+        # A rest has no half-cycle capacity. Resuming the same polarity continues
+        # that half. A reversal starts a new local inventory, including after an
+        # earlier unquantifiable half has invalidated the absolute Cell inventory.
+        half = np.full(len(raw), np.nan)
+        rows = np.flatnonzero(active)
+        if len(rows):
+            direction = phases[rows]
+            local_delta = delta[rows].copy()
+            # An unknown phase between known readings cannot establish a new
+            # half-cycle origin. Carry the uncertainty to the next observed reversal.
+            unknown = np.cumsum(~active & ~np.isfinite(delta))
+            local_delta[np.diff(unknown[rows], prepend=0) > 0] = np.nan
+            changes = np.flatnonzero(direction[1:] != direction[:-1]) + 1
+            for run in np.split(np.arange(len(rows)), changes):
+                half[rows[run]] = np.cumsum(local_delta[run])
+        result["half_cycle_mah"] = half
+    return result

@@ -53,7 +53,8 @@ export function mergeTimeCapacityRefinementChunks(
         sources.push(source);
       }
       for (const [field, value] of Object.entries(incoming)) {
-        if (field === "segments" || field === "source_descriptors" || field === "sources") continue;
+        if (field === "segments" || field === "source_descriptors" || field === "sources" ||
+            field === "shade_domains" || field === "shade_recorded" || field === "shade_values" || field === "shade_unknown_before") continue;
         if (field === "display_break_before" && Array.isArray(value)) {
           merged.display_break_before = [
             ...(current.display_break_before ?? []),
@@ -109,6 +110,19 @@ export function mergeTimeCapacityRefinementChunks(
             ...(((current as Record<string, unknown>)[field] as Record<string, unknown> | undefined) ?? {}),
             ...(value as Record<string, unknown>),
           };
+        }
+      }
+      if (current.shade_values || incoming.shade_values) {
+        const left = current.shade_values ?? {}, right = incoming.shade_values ?? {};
+        merged.shade_values = Object.fromEntries([...new Set([...Object.keys(left), ...Object.keys(right)])]
+          .map(q => [q, [...(left[q] ?? Array(rowOffset).fill(null)), ...(right[q] ?? Array(incoming.cycle.length).fill(null))]]));
+        merged.shade_domains = { ...current.shade_domains, ...incoming.shade_domains };
+        merged.shade_recorded = [...new Set([...(current.shade_recorded ?? []), ...(incoming.shade_recorded ?? [])])];
+        if (incoming.shade_unknown_before) {
+          merged.shade_unknown_before = { ...current.shade_unknown_before };
+          for (const [q, rows] of Object.entries(incoming.shade_unknown_before)) {
+            merged.shade_unknown_before[q] = [...(current.shade_unknown_before?.[q] ?? []), ...rows.map(i => i + rowOffset)];
+          }
         }
       }
       // The backend omits this optional marker array when a batch has no
@@ -552,7 +566,10 @@ function detailResidentBytes(value: TimeCapacityRefinementResult): number {
       if (!Object.prototype.hasOwnProperty.call(item, key)) continue;
       remainingFields -= 1;
       if (remainingFields <= 0) return Infinity;
-      bytes += 64 + key.length * 2 + estimate((item as Record<string, unknown>)[key], key, depth + 1);
+      const numericShadeVector = field === "shade_values" || field === "shade_unknown_before";
+      const child = (item as Record<string, unknown>)[key];
+      bytes += 64 + key.length * 2 + (numericShadeVector && Array.isArray(child)
+        ? 64 + child.length * 48 : estimate(child, key, depth + 1));
       if (!Number.isFinite(bytes)) return Infinity;
     }
     return bytes;
