@@ -1,8 +1,9 @@
 # Feature specs
 
 - [118 — Alpha 0.29.0-alpha.52 release](118-alpha52-release.md).
-  **Release verification in progress.** Consolidate .30–.51 analysis, import,
-  BioLogic timeline and scientific-rendering changes since published Alpha .29.
+  **Complete; published and independently verified.** Consolidated .30–.51 analysis,
+  import and BioLogic changes; 255 local test files/modules, 68 reference cases,
+  exact-main Windows and signed native gates passed; public signature/feed verified.
 
 - [117 — Time/Capacity series Shades](117-time-capacity-series-shades.md).
   Colour and opacity by an aligned scientific quantity, with shared scales and per-series overrides.

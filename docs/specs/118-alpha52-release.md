@@ -1,6 +1,6 @@
 # 118 — Alpha 0.29.0-alpha.52 release
 
-Status: Release verification in progress.
+Status: Complete; published and independently verified 2026-11-29.
 
 Publish the merged changes since published Alpha .29. Revisions .30–.51 are
 development checkpoints; bump .51 to .52, retaining the 0.29.0 core. Consolidate
@@ -65,5 +65,27 @@ do not create a Git worktree or change any real user profile.
   and cycle Shades with a full-history scale and disabled base appearance controls.
   Development warnings in workspace tabs and a nested focus-style property already
   exist in .29; they did not prevent those flows. This is not packaged-UAC acceptance.
-- Signed build, exact-release-SHA Windows gates and public verification pending.
-  Final evidence will be recorded without moving the published tag.
+- Release source and annotated tag target:
+  `713c530762b591ae3ba59775d2aa950ba923ae48` (`v0.29.0-alpha.52`).
+  Its exact-main [Windows preflight 46318068798](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/46318068798)
+  passed, including the named Clean Windows preflight job. Signed release
+  [workflow 46318082756](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/46318082756)
+  passed packaged API/frozen-science, installation policy and mandatory candidate
+  native upgrade/reinstall gates. The installed-client/UAC boundary above remains.
+
+## Release outcome
+
+- [Alpha 0.29.0-alpha.52](https://github.com/mattiafelice-palermo/cellxplorer/releases/tag/v0.29.0-alpha.52)
+  was published as a non-draft prerelease at `2026-11-29T22:44:27Z`.
+- Independently downloaded all three public assets, matched sizes and SHA-256
+  digests, checked exact release notes, validated the updater manifest and
+  cryptographically verified the installer against the embedded updater public key.
+  Installer SHA-256:
+  `dc0480b415ce212e7c500be883ba358267286a95b8ec20f25a3722c3dee50fb2`.
+- Public raw Alpha feed bytes match the release manifest. Final feed commit:
+  `2553361876a8fa88f5c29694f5ad5883e596a8b1`. The Stable, Beta and README
+  blob identities match their pre-release values. The published tag was not moved.
+- Temporary UI-test services were stopped. No local installer, real-profile
+  migration, private-data upload, frozen-expectation refresh or Git worktree was
+  used. Unrelated pre-existing worker-priority, test and knowledge edits remain
+  outside the release and are preserved in the working tree.
