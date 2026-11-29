@@ -4,6 +4,9 @@ This changelog is based on the git history after the initial CellXplorer baselin
 (`81b79a1`). Technical-only changes and test updates are summarized in terms of their
 user-facing impact.
 
+For 0.29.0, Alpha.30–51 are unpublished development checkpoints. Alpha.52
+summarizes their accumulated changes since published Alpha.29.
+
 For 0.29.0, Alpha.25–28 are unpublished development checkpoints. Alpha.29
 summarizes their accumulated changes since published Alpha.24.
 
@@ -12,6 +15,25 @@ summarizes their accumulated changes since published Alpha.16.
 
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
+
+## 0.29.0-alpha.52 - 2026-11-29
+
+### New features
+
+- Track charge balance across a Cell's recorded history, or estimate SOC from a starting percentage and measured capacity or active-mass calibration. Show aligned voltage and recorded current with independent appearance and visibility.
+- Shade Time/Capacity lines and markers by aligned measurements, cycle number, estimated SOC, half-cycle capacity or total throughput. Use continuous gradients or fixed intervals with shared scales and per-series overrides.
+- Review selected import files by folder, expand nested selections and remove individual files before continuing. Show the owning Cells for already registered files and keep reading-mode help close to the relevant controls.
+- Open new voltage plots and Add sample previews on the latest 30 available cycles.
+
+### Bug fixes
+
+- Preserve BioLogic programmed cycles, detect measured pairs in separate unlabelled runs, and keep cycle numbering consistent between Cycles and Time/Capacity. Prefer recorded characteristic mass for new BioLogic Cells.
+- Keep continued recordings with independent clocks in source order. Preserve uncounted measurements, short restarts, partial final cycles and numbered source boundaries in previews and analyses.
+- Align mirrored discharge curves with their paired charge on time and capacity axes, including negative endpoints. Require measured half-cycle polarity for overlap; unverified recordings retain their voltage timeline in Continuous time.
+- Support deeply nested Windows and network paths. Speed up continued-cell previews, reuse verified source inspections and update cycle ranges locally when complete preview data is available.
+- Keep plots visible during saved-plot and preview switches, preserve edits saved during a switch, and wait for SOC calibration before drawing that Cell's series.
+- Keep successive imports closing correctly, align picker warnings, place source diagnostics outside graphs, and prevent replicate names or action buttons from being clipped. Use channel-specific startup branding.
+- Reduce full-record Time/Capacity memory allocations. Add cross-format reference checks for plotted coordinates, cycle colours and export values.
 
 ## 0.29.0-alpha.51 - 2026-11-29
 
