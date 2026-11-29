@@ -1,6 +1,7 @@
 import type { AnalysisSpec, CellSummary } from "./api.ts";
 
 export type PreviewCycleWindow = { start: number; end: number };
+export const DEFAULT_ANALYSIS_VOLTAGE_CYCLES = 30;
 
 export function pickerCycleExtentKey(cell: CellSummary, pairing: AnalysisSpec["computation"]["cycle_pairing"]) {
   return JSON.stringify([cell.id, pairing ?? "programmed", cell.n_files, cell.total_cycles,
@@ -16,7 +17,8 @@ export function pickerNeedsCycleExtent(cell: CellSummary, pairing: AnalysisSpec[
 
 export function pickerPreviewWindow(count: number, tab: "voltage" | "capacity", edit?: PreviewCycleWindow): PreviewCycleWindow {
   if (count < 1) return { start: 0, end: 0 };
-  const start = Math.min(count, Math.max(1, edit?.start ?? (tab === "voltage" ? count - 19 : 1)));
+  const defaultStart = tab === "voltage" ? count - DEFAULT_ANALYSIS_VOLTAGE_CYCLES + 1 : 1;
+  const start = Math.min(count, Math.max(1, edit?.start ?? defaultStart));
   return { start, end: Math.max(start, Math.min(count, edit?.end ?? count)) };
 }
 

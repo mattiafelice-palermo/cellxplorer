@@ -12,10 +12,13 @@ test("picker resolves a continued Cell with one programmed cycle in the active a
   assert.notEqual(pickerCycleExtentKey(cell, "programmed"), pickerCycleExtentKey(cell, "discharge_charge"));
   assert.notEqual(pickerCycleExtentKey(cell, "programmed"), pickerCycleExtentKey({ ...cell, last_data_update_at: "later" }, "programmed"));
   const voltage = pickerPreviewWindow(51, "voltage");
-  assert.deepEqual(voltage, { start: 32, end: 51 });
+  assert.deepEqual(voltage, { start: 22, end: 51 });
+  assert.deepEqual(pickerPreviewWindow(12, "voltage"), { start: 1, end: 12 });
+  assert.deepEqual(pickerPreviewWindow(51, "voltage", { start: 9, end: 15 }), { start: 9, end: 15 });
   assert.deepEqual(pickerPreviewWindow(51, "capacity"), { start: 1, end: 51 });
   assert.deepEqual(editPreviewWindow({ start: 1, end: 51 }, "end", 30), { start: 1, end: 30 });
-  assert.deepEqual(editPreviewWindow(voltage, "end", 30), { start: 30, end: 30 });
+  assert.deepEqual(editPreviewWindow(voltage, "end", 30), { start: 22, end: 30 });
+  assert.deepEqual(editPreviewWindow(voltage, "end", 20), { start: 20, end: 20 });
 });
 
 test("capacity and CE preview starts with the complete available cycle range", () => {

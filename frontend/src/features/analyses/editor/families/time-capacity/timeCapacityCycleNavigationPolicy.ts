@@ -1,4 +1,5 @@
 import type { CellSummary, ReplicateGroupSummary, SelectionEntry } from "../../../../../api";
+import { DEFAULT_ANALYSIS_VOLTAGE_CYCLES } from "../../../../../analysisCellPreviewPolicy.ts";
 
 export interface TimeCapacityCycleRange {
   start: number;
@@ -63,7 +64,7 @@ export type TimeCapacityCycleRangePatch = {
   end?: number | string | null;
 };
 
-export const TIME_CAPACITY_WINDOW_PRESETS = [1, 5, 10, 20, 50, 100] as const;
+export const TIME_CAPACITY_WINDOW_PRESETS = [1, 5, 10, 20, DEFAULT_ANALYSIS_VOLTAGE_CYCLES, 50, 100] as const;
 
 export const TIME_CAPACITY_HISTORY_LIMIT = 8;
 
@@ -717,11 +718,11 @@ export function navigateTimeCapacityCycleRange(
 
 export function timeCapacityVirginCycleRange(
   maxAvailableCycle: number | null | undefined,
-  preferredWidth = 20,
+  preferredWidth: number = DEFAULT_ANALYSIS_VOLTAGE_CYCLES,
 ): TimeCapacityCycleRange | null {
   const maximum = positiveMaximum(maxAvailableCycle);
   if (maximum === null) return null;
-  const width = Math.min(positiveInteger(preferredWidth, 20), maximum);
+  const width = Math.min(positiveInteger(preferredWidth, DEFAULT_ANALYSIS_VOLTAGE_CYCLES), maximum);
   return clampCycleWindow(maximum - width + 1, width, maximum);
 }
 

@@ -362,7 +362,9 @@ typography. Voltage and Current use y-domains `[0.30, 1]` and `[0, 0.23]`, with 
 and CE use `[0, 0.72]` and `[0.77, 1]`, with CE on the left. Both figures use one four-sided outer
 frame; capacity/CE also draws the CE lower edge. Hide x-axis grids and zero lines, retain horizontal
 y grids, and suppress Plotly's individual axis frames. Place the cycle range inputs below the
-figure; default Voltage to the last 20 cycles and Cycles to the full range. When a surface supports
+figure. The Add sample Voltage preview and a new Time/Capacity plot open on the last 30 available
+cycles. An individual import Voltage preview opens on the last 20. Cycles opens on the full range.
+When a surface supports
 both views, retain a fixed-height control slot and independent ranges so switching views does not
 shift the plot or change the other view's selection.
 

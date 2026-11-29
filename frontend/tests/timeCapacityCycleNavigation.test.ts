@@ -247,8 +247,10 @@ test("narrow windows retain a graspable visual handle without changing their ran
   );
 });
 
-test("virgin views use the last twenty available cycles without exceeding the extent", () => {
-  assert.deepEqual(timeCapacityVirginCycleRange(200), { start: 181, end: 200 });
+test("new views use the last thirty available cycles without exceeding the extent", () => {
+  assert.deepEqual(timeCapacityVirginCycleRange(200), { start: 171, end: 200 });
+  assert.deepEqual(timeCapacityVirginCycleRange(51), { start: 22, end: 51 });
+  assert.deepEqual(timeCapacityVirginCycleRange(30), { start: 1, end: 30 });
   assert.deepEqual(timeCapacityVirginCycleRange(20), { start: 1, end: 20 });
   assert.deepEqual(timeCapacityVirginCycleRange(12), { start: 1, end: 12 });
   assert.equal(timeCapacityVirginCycleRange(null), null);
@@ -314,8 +316,8 @@ test("defensive range normalization ignores invalid values and rounds to integer
 
 test("window options filter known-impossible presets but retain the current width", () => {
   assert.deepEqual(cycleWindowOptions(3, 20), [1, 3, 5, 10, 20]);
-  assert.deepEqual(cycleWindowOptions(720, 720), [1, 5, 10, 20, 50, 100, 720]);
-  assert.deepEqual(cycleWindowOptions(20, null), [1, 5, 10, 20, 50, 100]);
+  assert.deepEqual(cycleWindowOptions(720, 720), [1, 5, 10, 20, 30, 50, 100, 720]);
+  assert.deepEqual(cycleWindowOptions(20, null), [1, 5, 10, 20, 30, 50, 100]);
 });
 
 test("history appends unique previous ranges and remains bounded", () => {

@@ -13,6 +13,12 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.47 - 2026-11-29
+
+### New features
+
+- Add sample and new Time/Capacity voltage plots open on the last 30 available cycles. The window selector also offers 30 cycles.
+
 ## 0.29.0-alpha.46 - 2026-11-28
 
 ### Bug fixes
