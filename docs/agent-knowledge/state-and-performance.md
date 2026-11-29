@@ -1890,6 +1890,10 @@ Inside a programmed label with multiple reversals, pair successive runs in acqui
 order. A neutral rest can interrupt a run. An uncounted discharge has no mirrored origin.
 Preserve the native clock for wholly uninterpreted time curves.
 The standard-resolution overlap should retain both recorded endpoints of a half together.
+Keep phase labels shared across acquisition rows. Converting a multi-million-row phase
+list to fixed-width NumPy strings, or turning such an array back into Python strings,
+allocates hundreds of megabytes. The shared transform locates first/last measurements
+by contiguous half and stores pairing metadata once per half.
 
 ### Windows source paths
 

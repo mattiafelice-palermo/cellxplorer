@@ -1304,7 +1304,7 @@ def time_capacity_boundary_sample_rows(raw: pd.DataFrame, source_boundaries: np.
 
 def time_capacity_overlap_endpoints(cycles, phases, display_x, visible, point_budget):
     """Keep the two real endpoints of each half together, including on short final cycles."""
-    phases = np.asarray(phases)
+    phases = np.asarray(phases, dtype=object)
     rows = np.flatnonzero(visible & np.isfinite(display_x) & np.isin(phases, ("charge", "discharge")))
     if not len(rows):
         return rows
@@ -4402,8 +4402,8 @@ def compute_time_capacity(
                 complete_row_mask = pd.Series(True, index=raw.index)
             complete_cycles = tuple(sorted({
                 int(value)
-                for value in cycle_values.loc[complete_row_mask].dropna().tolist()
-                if int(value) > 0
+                for value in cycle_values.loc[complete_row_mask].unique()
+                if pd.notna(value) and int(value) > 0
             }))
             requested_cycles = time_capacity_path.requested_cycles_for_labels(
                 complete_cycles,
@@ -4998,7 +4998,7 @@ def compute_time_capacity(
             display_row_indices = take
             window_break_rows = take[np.flatnonzero(np.diff(take) != 1) + 1]
             display_x = display_x[take]
-            phases = np.asarray(phases)[take].tolist() if phases else []
+            phases = [phases[i] for i in take] if phases else []
             plot_mask = plot_mask[take]
             voltage_by_channel = {
                 quantity: values[take]
@@ -5070,7 +5070,7 @@ def compute_time_capacity(
                 raw = raw.iloc[take]
                 display_row_indices = take if display_row_indices is None else display_row_indices[take]
                 display_x = display_x[take]
-                phases = np.asarray(phases)[take].tolist() if phases else []
+                phases = [phases[i] for i in take] if phases else []
                 voltage_by_channel = {
                     quantity: values[take]
                     for quantity, values in voltage_by_channel.items()

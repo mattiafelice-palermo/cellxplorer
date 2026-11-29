@@ -147,13 +147,40 @@ const results = views.map(({ runs, ...view }) => {
           }
         }
       }
-      figures[quantity][series] = traces
-        .filter((t) => t.cellxplorer_shade_drawing)
-        .map((t) => ({
-          color: t.line.color,
-          x: compact(t.x),
-          y: compact(t.y),
-        }));
+      // With no measured driver the production renderer keeps the original
+      // base-colour line. Include that real line in the evidence figure as well.
+      const lines = traces.filter(
+        (t) => t.mode.includes("lines") && t.line.width !== 0,
+      );
+      const vertices = new Map<string, Set<string>>();
+      for (const t of lines) {
+        for (let i = 0; i < t.x.length; i++) {
+          if (t.x[i] === null || t.y[i] === null) continue;
+          const key = [t.x[i], t.y[i]].join(",");
+          if (!vertices.has(key)) vertices.set(key, new Set());
+          vertices.get(key)!.add(t.line.color);
+        }
+      }
+      for (const [i, run] of runs.entries()) {
+        for (let j = 1; j < run.x.length; j++) {
+          const before = [run.x[j - 1], run.y[j - 1]];
+          const after = [run.x[j], run.y[j]];
+          if (before.includes(null) || after.includes(null)) continue;
+          const start = vertices.get(before.join(","));
+          assert.ok(start && vertices.has(after.join(",")), "Missing measured line endpoint");
+          const driver = run.shades[quantity];
+          if (!domain || driver[j] === null || driver[j - 1] === null) {
+            assert.ok(start.has(base), "Missing base colour for an unavailable driver");
+          } else if (quantity === "cycle") {
+            assert.ok(start.has(measured[i].marker.color[j - 1]), "Wrong cycle colour on a measured line");
+          }
+        }
+      }
+      figures[quantity][series] = lines.map((t) => ({
+        color: t.line.color,
+        x: compact(t.x),
+        y: compact(t.y),
+      }));
     }
     return { quantity, points: drawn, colors: colours.size };
   });

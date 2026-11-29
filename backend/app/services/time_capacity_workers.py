@@ -938,7 +938,7 @@ def _cell_result(
         display_row_indices = take
         window_break_rows = take[np.flatnonzero(np.diff(take) != 1) + 1]
         display_x = display_x[take]
-        phases = np.asarray(phases)[take].tolist() if phases else []
+        phases = [phases[i] for i in take] if phases else []
         plot_mask = plot_mask[take]
         voltage_by_channel = {
             quantity: values[take]
@@ -984,7 +984,7 @@ def _cell_result(
         raw = raw.iloc[take]
         display_row_indices = take if display_row_indices is None else display_row_indices[take]
         display_x = display_x[take]
-        phases = np.asarray(phases)[take].tolist() if phases else []
+        phases = [phases[i] for i in take] if phases else []
         voltage_by_channel = {
             quantity: values[take]
             for quantity, values in voltage_by_channel.items()

@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PAIRINGS = ("programmed", "charge_discharge", "discharge_charge")
 AXES = ("time", "capacity_mah")
 MODES = ("overlap_reset", "overlap_mirror")
+CELL41_MANIFEST = ROOT / ".local-regression/time-capacity/cell-41/manifest.json"
 
 
 def read_json(path):
@@ -28,6 +29,20 @@ def read_json(path):
 def checksum(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def retained_cell41_chain():
+    if not CELL41_MANIFEST.exists():
+        return []
+    paths = []
+    for source in read_json(CELL41_MANIFEST)["sources"]:
+        path = CELL41_MANIFEST.parent / source["filename"]
+        if checksum(path) != source["sha256"]:
+            raise ValueError(f"Checksum mismatch in the retained Cell 41 chain: {path.name}")
+        paths.append(path)
+    if len(paths) != 6:
+        raise ValueError("The retained Cell 41 chain requires six ordered MPR sources")
+    return paths
 
 
 @dataclass
@@ -142,7 +157,7 @@ def check_view(trace, halves, axis, mode, drivers, full):
     x = numeric(trace, "display_x")
     raw = numeric(trace, "time_s") / 60 if axis == "time" else numeric(trace, "capacity_mah")
     cycle = np.asarray(trace["cycle"], dtype=float)
-    phase = np.asarray(trace["phase"])
+    phase = np.asarray(trace["phase"], dtype=object)
     uncounted = np.asarray(trace.get("display_only_cycle", np.zeros(len(x))), dtype=bool) | ~(cycle > 0)
     measured = (phase == "charge") | (phase == "discharge")
     is_mirror = mode == "overlap_mirror"
@@ -219,9 +234,9 @@ def render_sample(trace):
 
 VIEW_DRIVERS = {
     ("time", "overlap_reset"): ("cycle", "voltage", "current_ma"),
-    ("time", "overlap_mirror"): ("coord:overlap_mirror:time_min", "estimated_soc_pct", "charge_balance_mah"),
+    ("time", "overlap_mirror"): ("cycle", "coord:overlap_mirror:time_min", "estimated_soc_pct", "charge_balance_mah"),
     ("capacity_mah", "overlap_reset"): ("cycle", "half_cycle_mah", "charge_throughput_mah"),
-    ("capacity_mah", "overlap_mirror"): ("coord:overlap_mirror:capacity_mah", "half_cycle_mah", "capacity_mah"),
+    ("capacity_mah", "overlap_mirror"): ("cycle", "coord:overlap_mirror:capacity_mah", "half_cycle_mah", "capacity_mah"),
 }
 
 
@@ -236,10 +251,11 @@ def run_matrix(db, cell, case):
                       "basis": "measured", "start_soc_pct": 80, "capacity_mah": 100}}})
     style = spec.setdefault("presentation", {}).setdefault("plot_styles", {}).setdefault("time_capacity", {})
     prefix = f"c{cell.id}"
-    keys = (prefix, prefix+"|current_left|current_ma", prefix+"|current_right|current_density")
-
     def compute(axis, mode, cycles, drivers=(), *, full=False):
-        config.update(x_axis=axis, display_mode=mode, cycles=cycles)
+        channels = ["voltage", "working_potential"] if len(drivers) > 3 else ["voltage"]
+        voltage_keys = [prefix + "|" + ch for ch in channels] if len(channels) > 1 else [prefix]
+        keys = [*voltage_keys, prefix + "|current_left|current_ma", prefix + "|current_right|current_density"]
+        config.update(x_axis=axis, display_mode=mode, cycles=cycles, voltage_channels=channels)
         style["series_overrides"] = {k: {"shades": {"enabled": True, "quantity": q}} for k, q in zip(keys, drivers)}
         response = analysis_engine.compute_time_capacity(db, spec, None, use_current_versions=True,
             precision="full" if full else "standard", compact=not full, viewport_width=960)
@@ -248,6 +264,8 @@ def run_matrix(db, cell, case):
 
     rows = []
     for pairing in PAIRINGS:
+        if any(path.stat().st_size > 256 * 1024**2 for path in case.paths):
+            print(f"  {pairing}: checking complete-record domains and selected half-cycles", flush=True)
         spec["computation"]["cycle_pairing"] = pairing
         overview = compute("time", "overlap_reset", [], ("cycle",))
         cycle_domain = overview.get("shade_domains", {}).get("cycle")
@@ -285,6 +303,7 @@ def run_matrix(db, cell, case):
                 rows.append(dict(pairing=pairing, axis=axis, mode=mode, selected=selected, pairs=pairs,
                     rows=len(trace["cycle"]), checked=verified, domain=cycle_domain, domains=trace["shade_domains"],
                     resolution="full-resolution" if full_rows else "preview", runs=render_sample(trace), drivers=list(drivers)))
+                del trace
     return rows
 
 
@@ -339,7 +358,9 @@ def main():
     parser.add_argument("--chain", type=Path, nargs="+", help="Ordered Cell 41 MPR sources")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    cases = reference_cases(args.family or ["BioLogic", "Neware", "Maccor"], args.chain)
+    families = args.family or ["BioLogic", "Neware", "Maccor"]
+    chain = args.chain if args.chain is not None else (retained_cell41_chain() if "BioLogic" in families else [])
+    cases = reference_cases(families, chain)
     if args.case:
         cases = [case for case in cases if case.name in args.case]
         if set(args.case) != {case.name for case in cases}:
@@ -350,8 +371,12 @@ def main():
         sys.path.insert(0, str(ROOT / "backend"))
         from app import models
         from app.config import APP_VERSION
+        import pyarrow as pa
         from sqlalchemy import create_engine
         from sqlalchemy.orm import Session
+        # Keep whole-record verification within the preflight's shared worker budget.
+        pa.set_cpu_count(min(pa.cpu_count(), 2))
+        pa.set_io_thread_count(min(pa.io_thread_count(), 2))
         results = []
         for case in cases:
             # Different fixture roles can intentionally contain identical source bytes.

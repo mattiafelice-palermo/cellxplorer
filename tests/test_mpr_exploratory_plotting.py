@@ -225,6 +225,14 @@ class ExploratoryPlottingTests(unittest.TestCase):
         np.testing.assert_allclose(time_capacity_derived.half_cycle_overlap(raw, phases, values, mirror=True),
                                    [0, 5, 5, -2, 0, 3, 3, 2])
 
+    def test_mirror_uses_last_finite_reading_and_skips_an_entirely_missing_charge(self):
+        phases = ["charge"] * 5 + ["discharge"] * 3 + ["charge"] * 2 + ["discharge"] * 2
+        raw = pd.DataFrame({"cycle": [1] * 8 + [2] * 4})
+        values = np.array([np.nan, 2., 8., 7., np.nan, 9., np.nan, 16., np.nan, np.nan, 0., 4.])
+        result = time_capacity_derived.half_cycle_overlap(raw, phases, values, mirror=True)
+        np.testing.assert_allclose(result, [np.nan, 0, 6, 5, np.nan, 5, np.nan, -2,
+                                            np.nan, np.nan, np.nan, np.nan])
+
     def test_detected_pair_order_selects_the_correct_charge_anchor(self):
         phases = np.repeat(["discharge", "charge", "discharge", "charge"], 2)
         raw = pd.DataFrame({"cycle": [1] * 4 + [2] * 4, "segment": 0,

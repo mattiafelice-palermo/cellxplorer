@@ -49,7 +49,7 @@ def trajectory(raw: pd.DataFrame, *, include_half_cycle: bool = False) -> pd.Dat
             return np.full(len(raw), np.nan)
         return pd.to_numeric(raw[column], errors="coerce").to_numpy(dtype=float)
 
-    phases = np.asarray(time_capacity_derived.capacity_phases(raw, time_capacity_derived.phase_from_raw(raw)))
+    phases = np.asarray(time_capacity_derived.capacity_phases(raw, time_capacity_derived.phase_from_raw(raw)), dtype=object)
     charge, discharge = phases == "charge", phases == "discharge"
     active = charge | discharge
     current = numeric("current_ma")

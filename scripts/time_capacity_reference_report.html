@@ -497,13 +497,20 @@
           "key",
           (names[q] || q) +
             " · " +
-            (d ? d.map(number).join(" to ") : "No assigned values") +
+            (d ? d.map(number).join(" to ") : "No assigned values. Available voltage uses the base colour.") +
             " · " +
             (scale === "shared"
               ? "Blue to orange, opacity 35–95%"
               : "Purple to green, opacity 20–80%"),
         );
         draw();
+      }
+      function ticks(min, max) {
+        const target = (max - min) / 5;
+        const power = 10 ** Math.floor(Math.log10(target));
+        const step = power * [1, 2, 2.5, 5, 10].find((n) => n * power >= target);
+        const first = Math.ceil(min / step), last = Math.floor(max / step);
+        return Array.from({ length: Math.min(8, last - first + 1) }, (_, i) => (first + i) * step);
       }
       function draw() {
         if (!view || find("science").hidden) return;
@@ -545,6 +552,11 @@
           ymin -= 0.1;
           ymax += 0.1;
         }
+        const xpad = (xmax - xmin) * 0.018, ypad = (ymax - ymin) * 0.04;
+        xmin -= xpad;
+        xmax += xpad;
+        ymin -= ypad;
+        ymax += ypad;
         const l = 60,
           r = b.width - 16,
           t = 20,
@@ -552,19 +564,17 @@
           X = (v) => l + ((v - xmin) / (xmax - xmin)) * (r - l),
           Y = (v) => bot - ((v - ymin) / (ymax - ymin)) * (bot - t);
         g.strokeStyle = col("--grid");
-        for (let i = 0; i <= 4; i++) {
-          const yy = ymin + ((ymax - ymin) * i) / 4;
+        for (const yy of ticks(ymin, ymax)) {
           g.beginPath();
           g.moveTo(l, Y(yy));
           g.lineTo(r, Y(yy));
           g.stroke();
           g.textAlign = "right";
-          g.fillText(number(Number(yy.toPrecision(3))), l - 6, Y(yy) + 4);
+          g.fillText(number(yy), l - 6, Y(yy) + 4);
         }
-        for (let i = 0; i <= 4; i++) {
-          const xx = xmin + ((xmax - xmin) * i) / 4;
+        for (const xx of ticks(xmin, xmax)) {
           g.textAlign = "center";
-          g.fillText(number(Number(xx.toPrecision(3))), X(xx), bot + 18);
+          g.fillText(number(xx), X(xx), bot + 18);
         }
         if (xmin < 0 && xmax > 0) {
           g.setLineDash([3, 4]);

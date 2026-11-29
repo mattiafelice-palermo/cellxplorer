@@ -153,14 +153,16 @@ def phase_from_raw(frame: pd.DataFrame) -> list[str]:
     with np.errstate(invalid="ignore"):
         is_dchg = has_dchg.to_numpy() | (cur < 0)
         is_chg = ~is_dchg & (has_chg.to_numpy() | (cur > 0))
-    phases = np.select([is_dchg, is_chg], ["discharge", "charge"], default="rest")
+    # Share the four canonical strings. A fixed-width Unicode array followed by
+    # tolist() otherwise creates a separate Python string per acquisition row.
+    phases = np.full(n, "rest", dtype=object)
+    phases[is_dchg] = "discharge"
+    phases[is_chg] = "charge"
     if "status" in frame.columns:
         # The acquisition clock is also valid for GCPL measurements with
         # known phase polarity and unresolved full-cycle boundaries.
         unverified = frame["status"].eq("Unverified").fillna(False).to_numpy(dtype=bool)
-        if unverified.any():
-            phases = phases.astype(object)
-            phases[unverified] = "unverified"
+        phases[unverified] = "unverified"
     return phases.tolist()
 
 
@@ -168,14 +170,15 @@ def capacity_phases(frame: pd.DataFrame, phases: list[str]) -> list[str] | np.nd
     """Keep a witnessed Maccor standby on the counter it continues to measure."""
     if "maccor_standby_phase" in frame:
         standby = frame["maccor_standby_phase"]
-        return np.where(standby.notna(), standby, phases)
+        return np.where(standby.notna(), standby, np.asarray(phases, dtype=object))
     return phases
 
 
 def half_cycle_overlap(frame: pd.DataFrame, phases: list[str], values: np.ndarray, *, mirror: bool) -> np.ndarray:
     """Align measured charge/discharge halves. Uncounted halves have only a local origin."""
-    direction = np.asarray(phases)
-    rows = np.flatnonzero(np.isin(direction, ("charge", "discharge")))
+    direction = np.asarray(phases, dtype=object)
+    is_discharge = direction == "discharge"
+    rows = np.flatnonzero(is_discharge | (direction == "charge"))
     output = np.full(len(frame), np.nan)
     if not len(rows):
         return output
@@ -185,7 +188,7 @@ def half_cycle_overlap(frame: pd.DataFrame, phases: list[str], values: np.ndarra
     uncounted = ~np.isfinite(cycles) | (cycles <= 0)
     if "display_only_cycle" in frame:
         uncounted |= frame["display_only_cycle"].fillna(False).to_numpy(dtype=bool)[rows]
-    active = direction[rows]
+    discharge = is_discharge[rows]
     cycles[uncounted] = 0
     block_start = np.r_[True, cycles[1:] != cycles[:-1]]
     if uncounted.any():
@@ -203,18 +206,34 @@ def half_cycle_overlap(frame: pd.DataFrame, phases: list[str], values: np.ndarra
 
     # A programmed cycle may reverse several times. Keep adjacent halves in
     # acquisition order inside its label, including discharge-first pairs.
-    half = np.cumsum(block_start | np.r_[False, active[1:] != active[:-1]])
-    coordinates = pd.Series(np.where(np.isfinite(values[rows]), values[rows], np.nan))
-    reset = coordinates - coordinates.groupby(half, sort=False).transform("first")
+    starts = np.flatnonzero(block_start | np.r_[False, discharge[1:] != discharge[:-1]])
+    bounds = np.r_[starts, len(rows)]
+    lengths = np.diff(bounds)
+    coordinates = np.asarray(values, dtype=float)[rows]
+    finite = np.isfinite(coordinates)
+    if finite.all():
+        origins, ends = coordinates[starts], coordinates[bounds[1:] - 1]
+    else:
+        # Locate the first and last real reading in each half, including empty halves.
+        coordinates[~finite] = np.nan
+        present = np.flatnonzero(finite)
+        offsets = np.searchsorted(present, bounds)
+        measured = np.diff(offsets) > 0
+        origins, ends = np.full(len(starts), np.nan), np.full(len(starts), np.nan)
+        origins[measured] = coordinates[present[offsets[:-1][measured]]]
+        ends[measured] = coordinates[present[offsets[1:][measured] - 1]]
+    coordinates -= np.repeat(origins, lengths)
     if mirror:
-        first_half = np.maximum.accumulate(np.where(block_start, half, 0))
+        half = np.arange(len(starts))
+        first_half = np.maximum.accumulate(np.where(block_start[starts], half, 0))
         pair = half - (half - first_half) % 2
-        charge = (active == "charge") & ~uncounted
-        discharge = active == "discharge"
-        charge_ends = reset[charge].groupby(pair[charge], sort=False).last()
-        anchors = charge_ends.reindex(pair[discharge]).to_numpy()
-        reset.loc[discharge] = anchors - reset[discharge].to_numpy()
-    output[rows] = reset.to_numpy()
+        discharge_half = discharge[starts]
+        charge_half = ~discharge_half & ~uncounted[starts]
+        anchors = np.full(len(half), np.nan)
+        anchors[pair[charge_half]] = ends[charge_half] - origins[charge_half]
+        np.negative(coordinates, out=coordinates, where=discharge)
+        coordinates += np.repeat(np.where(discharge_half, anchors[pair], 0.), lengths)
+    output[rows] = coordinates
     return output
 
 
@@ -232,7 +251,7 @@ def phase_capacity(frame: pd.DataFrame, phases: list[str]) -> np.ndarray:
         if "discharge_capacity_mah" in frame.columns
         else np.full(n, np.nan)
     )
-    phase_arr = np.asarray(capacity_phases(frame, phases))
+    phase_arr = np.asarray(capacity_phases(frame, phases), dtype=object)
     with np.errstate(invalid="ignore"):
         best = np.where(
             np.isnan(charge),

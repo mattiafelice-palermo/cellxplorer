@@ -136,9 +136,13 @@ def apply_cycle_mapping(
     local_labels: list[int],
     cycle_map: dict[int, int],
 ) -> pd.DataFrame:
-    out = df.copy()
+    # Only mapping/provenance columns change. Pandas copy-on-write leaves the
+    # measured columns shared with the source until one is actually edited.
+    out = df.copy(deep=False)
     if "cycle" in out.columns:
-        source_cycles = pd.to_numeric(out["cycle"], errors="coerce")
+        source_cycles = out["cycle"]
+        if not pd.api.types.is_integer_dtype(source_cycles.dtype):
+            source_cycles = pd.to_numeric(source_cycles, errors="coerce")
         out["source_cycle"] = source_cycles
         if local_labels:
             mapped_cycles = source_cycles.map(cycle_map)
@@ -149,7 +153,9 @@ def apply_cycle_mapping(
             out["cycle"] = mapped_cycles.fillna(0).astype("int64")
             out["display_only_cycle"] = display_only.to_numpy(dtype=bool)
     out["segment"] = segment
-    out["source_hash"] = source_hash
+    # A source has one immutable hash. Avoid storing its 64 bytes in every
+    # row's Arrow string buffer when Pandas infers a string column.
+    out["source_hash"] = pd.Series(source_hash, index=out.index, dtype=object)
     return out
 
 
@@ -401,7 +407,9 @@ def _stitch_ordered(
             cycle_map=cycle_map,
         )
         if not sort_output and "record_index" in mapped.columns:
-            mapped = mapped.sort_values("record_index", kind="stable").reset_index(drop=True)
+            if not mapped["record_index"].is_monotonic_increasing:
+                mapped = mapped.sort_values("record_index", kind="stable")
+            mapped = mapped.reset_index(drop=True)
         segments.append(
             segment_metadata(
                 file_hash=file_hash,

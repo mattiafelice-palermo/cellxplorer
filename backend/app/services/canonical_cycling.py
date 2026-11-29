@@ -48,6 +48,8 @@ def observed_cycle_labels(cycle_series: pd.Series) -> tuple[list[int], list[str]
     """
     if cycle_series.empty:
         return [], []
+    if pd.api.types.is_integer_dtype(cycle_series.dtype):
+        return sorted(int(value) for value in cycle_series.unique() if pd.notna(value)), []
 
     raw = cycle_series.dropna()
     if raw.empty:

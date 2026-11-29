@@ -164,10 +164,12 @@ the separate large-file reference. The HTML contains private filenames and measu
 Keep the generated report local.
 
 Run `python scripts/verify_time_capacity_reference.py --output .local-regression/time-capacity-report/reference.html`
-for a standalone report. Supply `--chain` followed by the Cell 41 originals in acquisition
-order to include both the six single files and the continued Cell. To retain the report
-during preflight, set `CELLXPLORER_REFERENCE_REPORT` to its destination and
-`CELLXPLORER_REFERENCE_CHAIN` to a JSON array of the ordered paths.
+for a standalone report. The local `.local-regression/time-capacity/cell-41/manifest.json`
+registers the six ordered originals (filename and SHA-256) and the frozen endpoints for
+cycles 22 and 51. A normal preflight includes the individual files and the continued Cell
+when that fixture is installed. A one-off chain can be supplied with `--chain` or the
+`CELLXPLORER_REFERENCE_CHAIN` JSON array of ordered paths. Set `CELLXPLORER_REFERENCE_REPORT`
+to keep the HTML produced during preflight.
 
 For each pairing, independently walk the raw time and capacity columns in a full export
 to find charge endpoints. Check the plotted coordinates, including sparse windows, actual
