@@ -99,6 +99,20 @@ class ExploratoryPlottingTests(unittest.TestCase):
             self.assertEqual(trace["display_x"], [100.,110.,105.,115.])
             self.assertEqual(trace["display_break_before"], [2])
 
+        cfg = spec["computation"]["time_capacity"]
+        for mode in ("overlap_reset", "overlap_mirror"):
+            cfg["display_mode"] = mode
+            driver = f"coord:{mode}:time_s"
+            spec.setdefault("presentation", {}).setdefault("plot_styles", {})["time_capacity"] = {
+                "series_overrides": {f"c{cell.id}": {"shades": {"enabled": True, "quantity": driver}}}}
+            for precision, compact in (("full", False), ("standard", True)):
+                with self.subTest(mode=mode, precision=precision):
+                    trace = analysis_engine.compute_time_capacity(self.db, spec, None,
+                        use_current_versions=True, precision=precision, compact=compact)["cell_traces"][0]
+                    self.assertEqual(trace["display_x"], [None] * 4)
+                    self.assertEqual(trace["shade_values"][driver], [None] * 4)
+                    self.assertIsNone(trace["shade_domains"].get(driver))
+
     def test_continued_cell_uses_one_clock_for_verified_and_native_recordings(self):
         ordinary = [dict(total_time_s=t, ns=0, mode=1, control=1.,
                          ewe_v=3.0, ece_v=.1, q_mAh=i, raw_dq_mAh=float(i > 0))
@@ -152,11 +166,12 @@ class ExploratoryPlottingTests(unittest.TestCase):
         self.assertIn("mpr_acquisition_segment", columns)
         transformed = analysis_engine._continuous_time(raw)
         np.testing.assert_array_equal(transformed.time_s, [100.,110.,105.,115.])
-        for display in ("consecutive", "overlap", "overlap_mirror"):
+        for display, expected in (("consecutive", [100.,110.,105.,115.]),
+                                  ("overlap_reset", [np.nan] * 4), ("overlap_mirror", [np.nan] * 4)):
             settings["display_mode"] = display
             x = analysis_engine._time_capacity_display_x(transformed, ["unverified"]*4,
                                                          None,None,None,settings,origin_time_s=100.)
-            np.testing.assert_array_equal(x, [100.,110.,105.,115.])
+            np.testing.assert_array_equal(x, expected)
 
     def test_mixed_frame_keeps_source_order_and_unverified_phase(self):
         raw = parsing.parse_timeseries(self.path, read_mode="permissive")

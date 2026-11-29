@@ -33,6 +33,7 @@
       * {
         box-sizing: border-box;
       }
+      [hidden] { display: none !important; }
       body {
         margin: 0;
         background: var(--bg);
@@ -43,11 +44,21 @@
           sans-serif;
       }
       header,
-      main {
+      main, #gallery {
         max-width: 1480px;
         margin: auto;
         padding: 20px 28px;
       }
+      #report-tabs { display: flex; gap: 8px; margin-top: 14px; }
+      #report-tabs button[aria-pressed="true"] { background: var(--wash); color: var(--accent); border-color: var(--accent); }
+      #gallery select { max-width: 100%; }
+      #examples { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 350px), 1fr)); gap: 16px; margin-top: 16px; }
+      #examples figure { margin: 0; min-width: 0; display: flex; flex-direction: column; }
+      #examples h3 { margin: 0 0 4px; }
+      #examples img { width: 100%; height: min(53vh, 480px); object-fit: contain; background: white; border: 1px solid var(--border); border-radius: 4px; }
+      #examples img.interface { object-fit: contain; background: #222; }
+      #examples a { color: var(--accent); align-self: start; }
+      #examples figcaption { margin: 8px 0; }
       header {
         border-bottom: 1px solid var(--border);
       }
@@ -207,8 +218,17 @@
       <h1>Time/Capacity reference verification</h1>
       <p id="totals"></p>
       <p id="ver"></p>
+      <nav id="report-tabs" aria-label="Report sections" hidden>
+        <button id="open-exports" aria-controls="gallery">CellXplorer PNG exports</button>
+        <button id="open-checks" aria-controls="references">All reference checks</button>
+      </nav>
     </header>
-    <main>
+    <section id="gallery" aria-label="CellXplorer PNG exports" hidden>
+      <div class="controls"><label>Recording or comparison<select id="example"></select></label></div>
+      <p id="example-note"></p>
+      <div id="examples"></div>
+    </section>
+    <main id="references">
       <aside>
         <section class="panel">
           <h2>Recordings</h2>
@@ -261,6 +281,7 @@
               </select></label
             >
           </div>
+          <p id="coverage"></p>
           <canvas
             id="graph"
             role="img"
@@ -321,8 +342,9 @@
           </p>
           <p>
             The reference windows include the first, middle and last available
-            cycles and Cell 41 cycles 22 and 51 when available. Each graph uses
-            a compact subset of actual measured rows and the application’s
+            cycles and Cell 41 cycles 22 and 51 when available. The interactive
+            diagram samples voltage extrema within each measured half-cycle and
+            breaks the line at missing readings. It uses the application’s
             colour renderer. Shared and per-series colour and opacity are
             checked against the selected driver, including missing values.
             Estimated SOC uses a test calibration of 80% and 100 mAh.
@@ -364,6 +386,40 @@
       function tr(body, items) {
         const row = body.insertRow();
         for (const item of items) row.insertCell().textContent = item;
+      }
+      function showExample() {
+        const group = data.exports[find("example").selectedIndex];
+        txt("example-note", group.note);
+        const figures = find("examples");
+        figures.replaceChildren();
+        for (const f of group.figures) {
+          const figure = element("figure", "");
+          figure.className = "panel";
+          const img = document.createElement("img");
+          img.src = f.src;
+          img.alt = f.title;
+          if (f.mime === "image/jpeg") img.className = "interface";
+          const link = element("a", f.mime === "image/png" ? "Download original PNG" : "Download interface screenshot");
+          link.href = f.src;
+          link.download = f.filename;
+          figure.append(element("h3", f.title), img, element("figcaption", f.caption), link);
+          figures.append(figure);
+        }
+      }
+      function showSection(exportsOpen) {
+        find("gallery").hidden = !exportsOpen;
+        find("references").hidden = exportsOpen;
+        find("open-exports").setAttribute("aria-pressed", String(exportsOpen));
+        find("open-checks").setAttribute("aria-pressed", String(!exportsOpen));
+      }
+      if (data.exports?.length) {
+        find("report-tabs").hidden = false;
+        for (const group of data.exports) find("example").append(element("option", group.title));
+        find("example").onchange = showExample;
+        find("open-exports").onclick = () => showSection(true);
+        find("open-checks").onclick = () => showSection(false);
+        showExample();
+        showSection(location.hash !== "#references");
       }
       let strokes = [];
       let active =
@@ -456,6 +512,28 @@
         }
         if (view.drivers.includes(oldDriver)) find("driver").value = oldDriver;
         const unit = view.axis === "time" ? "min" : "mAh";
+        const {charge, discharge} = view.plotted;
+        const count = (n, name) => n + " " + name + " half-cycle" + (n === 1 ? "" : "s");
+        const extent = [count(charge, "charge"), count(discharge, "discharge")].join(" and ");
+        let coverage;
+        if (!view.measured_halves) {
+          coverage = "No charge or discharge phase was identified. Recorded voltage can be inspected in Continuous time.";
+        } else if (!charge && !discharge) {
+          coverage = view.mode === "overlap_mirror"
+            ? "No charge or paired discharge can be plotted on this axis. Try Reset each half-cycle for an unpaired discharge."
+            : "No measured voltage half-cycle has a usable coordinate on this axis.";
+        } else if (charge + discharge === 1) {
+          const origin = discharge && view.mode === "overlap_mirror" ? "It starts at its paired charge endpoint." : "It starts at zero.";
+          coverage = "One " + (charge ? "charge" : "discharge") + " half-cycle is visible. " + origin + " There is no second curve to overlay.";
+        } else {
+          coverage = extent + " visible. " + (view.mode === "overlap_reset"
+            ? "Each half-cycle starts at zero."
+            : discharge ? "Each discharge starts at its own charge endpoint and runs left."
+            : "Each charge starts at zero. There is no plottable paired discharge.");
+        }
+        txt("coverage", coverage);
+        find("graph").hidden = !charge && !discharge;
+        find("key").hidden = find("graph").hidden;
         txt(
           "note",
           view.rows.toLocaleString("en") +
@@ -513,7 +591,7 @@
         return Array.from({ length: Math.min(8, last - first + 1) }, (_, i) => (first + i) * step);
       }
       function draw() {
-        if (!view || find("science").hidden) return;
+        if (!view || find("science").hidden || find("graph").hidden) return;
         const c = find("graph"),
           b = c.getBoundingClientRect(),
           k = devicePixelRatio || 1;

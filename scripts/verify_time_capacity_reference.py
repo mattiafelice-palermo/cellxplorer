@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 from collections import defaultdict
 from dataclasses import dataclass, field
 import hashlib
@@ -29,6 +30,36 @@ def read_json(path):
 def checksum(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def load_plot_exports(manifest, version, cases):
+    """Embed unchanged program exports only when their application version and sources match."""
+    if not manifest:
+        return []
+    gallery = read_json(manifest)
+    if gallery["version"] != version:
+        raise ValueError(f"PNG export manifest is for {gallery['version']}, expected {version}")
+    sources = {tuple(case.hashes) for case in cases}
+    groups = []
+    for group in gallery["groups"]:
+        figures = []
+        for figure in group["figures"]:
+            path = manifest.parent / figure["file"]
+            if not path.resolve().is_relative_to(manifest.parent.resolve()) or tuple(figure["sources"]) not in sources:
+                raise ValueError(f"Unmatched plot export or source in {group['title']}")
+            content = path.read_bytes()
+            if hashlib.sha256(content).hexdigest() != figure["sha256"]:
+                raise ValueError(f"Plot export checksum mismatch for {path.name}")
+            if content.startswith(b"\x89PNG\r\n\x1a\n"):
+                mime = "image/png"
+            elif content.startswith(b"\xff\xd8\xff"):
+                mime = "image/jpeg"
+            else:
+                raise ValueError(f"Expected a PNG export or an interface screenshot for {path.name}")
+            figures.append(dict(title=figure["title"], caption=figure["caption"], filename=path.name,
+                mime=mime, src=f"data:{mime};base64," + base64.b64encode(content).decode("ascii")))
+        groups.append(dict(title=group["title"], note=group["note"], figures=figures))
+    return groups
 
 
 def retained_cell41_chain():
@@ -164,6 +195,8 @@ def check_view(trace, halves, axis, mode, drivers, full):
     verified = np.zeros(len(x), dtype=bool)
     charges = {h.pair: h.spans[axis][1] for h in halves if h.cycle and h.phase == "charge" and axis in h.spans}
     pairs = []
+    plotted = dict(charge=0, discharge=0)
+    voltage = numeric(trace, "voltage_v")
     for half in halves:
         rows = half.rows if full else np.flatnonzero((cycle == half.cycle) & (phase == half.phase) & ~uncounted)
         start, span = half.spans.get(axis, (np.nan, np.nan))
@@ -173,13 +206,16 @@ def check_view(trace, halves, axis, mode, drivers, full):
             expected = charge - expected
         close(x[rows], expected, f"{axis}/{mode}, cycle {half.cycle} {half.phase}")
         verified[rows] = True
+        if np.any(np.isfinite(x[rows]) & np.isfinite(voltage[rows])):
+            plotted[half.phase] += 1
         if half.phase == "discharge" and np.isfinite(charge) and np.isfinite(span):
-            plotted = x[rows]
-            plotted = plotted[np.isfinite(plotted)]
+            endpoints = x[rows]
+            endpoints = endpoints[np.isfinite(endpoints)]
             begin, end = (charge, charge-span) if is_mirror else (0., span)
-            assert plotted.size, f"Missing discharge for cycle {half.cycle}"
-            close(plotted[[0,-1]], [begin,end], f"Plotted endpoints of cycle {half.cycle}")
-            pairs.append(dict(cycle=half.cycle, charge=charge, discharge=span, start=plotted[0], finish=plotted[-1]))
+            assert endpoints.size, f"Missing discharge for cycle {half.cycle}"
+            close(endpoints[[0,-1]], [begin,end], f"Plotted endpoints of cycle {half.cycle}")
+            pairs.append(dict(cycle=half.cycle, charge=charge, discharge=span, start=endpoints[0], finish=endpoints[-1]))
+    assert not np.isfinite(x[~measured | ~verified]).any(), "Recorded timeline leaked into half-cycle overlap"
     if is_mirror:
         assert not np.isfinite(x[uncounted & (phase == "discharge")]).any(), "Unpaired discharge acquired a charge anchor"
     projected = trace["shade_values"]
@@ -207,25 +243,32 @@ def check_view(trace, halves, axis, mode, drivers, full):
             assert not (np.diff(finite) < -1e-8).any(), key
         elif key == "estimated_soc_pct":
             close(values, 80 + np.asarray(projected["charge_balance_mah"], dtype=float), key)
-    return int(np.count_nonzero(verified & np.isfinite(x))), pairs
+    return int(np.count_nonzero(verified & np.isfinite(x))), pairs, plotted
 
 
-def render_sample(trace):
-    """Keep real aligned readings and gaps for the colour renderer and the offline figure."""
+def render_sample(trace, downsample):
+    """Use the application's voltage envelope within each uninterrupted part of a measured half."""
     n = len(trace["cycle"])
     boundaries = set(trace.get("display_break_before", ())) | set(trace.get("source_boundary_indices", ()))
+    voltage = numeric(trace, "voltage_v")
+    drawable = np.isfinite(voltage) & np.isfinite(numeric(trace, "display_x"))
     runs = []
+    first_for_half = {}
     for i, (cycle, phase) in enumerate(zip(trace["cycle"], trace["phase"], strict=True)):
-        if not runs or i in boundaries or (cycle, phase) != runs[-1][0]:
+        if not drawable[i]:
+            continue
+        if not i or not drawable[i-1] or i in boundaries or (cycle, phase) != runs[-1][0]:
+            first_for_half.setdefault((cycle, phase), len(runs))
             runs.append(((cycle, phase), []))
         runs[-1][1].append(i)
     # A multi-step programmed cycle can contain thousands of short active episodes.
     # The numerical checks above still cover the complete returned preview.
-    chosen = np.linspace(0, len(runs) - 1, min(len(runs), 24), dtype=int) if runs else []
+    chosen = set(np.linspace(0, len(runs) - 1, min(len(runs), 24), dtype=int)) | set(first_for_half.values())
     drawings = []
-    for j in chosen:
+    for j in sorted(chosen):
         (_, phase), indices = runs[j]
-        indices = [indices[k] for k in np.linspace(0, len(indices)-1, min(18, len(indices)), dtype=int)]
+        positions = downsample(len(indices), 48, np.ones(len(indices), dtype=bool), [voltage[indices]])
+        indices = [indices[k] for k in positions]
         drawings.append(dict(phase=phase, x=[trace["display_x"][i] for i in indices],
                              y=[trace["voltage_v"][i] for i in indices],
                              shades={k: [values[i] for i in indices] for k, values in trace["shade_values"].items()}))
@@ -290,19 +333,14 @@ def run_matrix(db, cell, case):
                 trace = compute(axis, mode, selected, drivers, full=full_rows)
                 if not trace["cycle"]:
                     raise ValueError("A plotted source returned no measurement rows")
-                verified, pairs = check_view(trace, halves, axis, mode, drivers, full_rows)
-                if not halves:
-                    if mode == "overlap_reset":
-                        unphased_coordinate = numeric(trace, "display_x")
-                    else:
-                        close(numeric(trace, "display_x"), unphased_coordinate, "Unphased acquisition clock")
-                    if axis == "capacity_mah":
-                        assert not np.isfinite(numeric(trace, "display_x")).any(), "Unphased recording acquired a capacity half"
+                verified, pairs, plotted = check_view(trace, halves, axis, mode, drivers, full_rows)
                 if "cycle" in drivers:
                     assert trace.get("shade_domains", {}).get("cycle") == cycle_domain
                 rows.append(dict(pairing=pairing, axis=axis, mode=mode, selected=selected, pairs=pairs,
+                    plotted=plotted, measured_halves=len(halves),
                     rows=len(trace["cycle"]), checked=verified, domain=cycle_domain, domains=trace["shade_domains"],
-                    resolution="full-resolution" if full_rows else "preview", runs=render_sample(trace), drivers=list(drivers)))
+                    resolution="full-resolution" if full_rows else "preview",
+                    runs=render_sample(trace, analysis_engine._downsample_indices), drivers=list(drivers)))
                 del trace
     return rows
 
@@ -357,6 +395,8 @@ def main():
     parser.add_argument("--case", action="append", help="Run only the named case(s)")
     parser.add_argument("--chain", type=Path, nargs="+", help="Ordered Cell 41 MPR sources")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--plot-exports", type=Path, default=os.environ.get("CELLXPLORER_REFERENCE_PNG_MANIFEST"),
+                        help="Optional versioned manifest of actual CellXplorer PNGs and interface screenshots")
     args = parser.parse_args()
     families = args.family or ["BioLogic", "Neware", "Maccor"]
     chain = args.chain if args.chain is not None else (retained_cell41_chain() if "BioLogic" in families else [])
@@ -371,6 +411,7 @@ def main():
         sys.path.insert(0, str(ROOT / "backend"))
         from app import models
         from app.config import APP_VERSION
+        gallery = load_plot_exports(args.plot_exports, APP_VERSION, cases)
         import pyarrow as pa
         from sqlalchemy import create_engine
         from sqlalchemy.orm import Session
@@ -397,7 +438,8 @@ def main():
             results.append(result)
             print(f"  {result['status']} ({time.monotonic()-start:.1f}s)", flush=True)
             template = (ROOT / "scripts/time_capacity_reference_report.html").read_text(encoding="utf-8")
-            payload = json.dumps(dict(version=APP_VERSION, total=len(cases), cases=results),
+            payload = json.dumps(dict(version=APP_VERSION, total=len(cases), cases=results,
+                                      exports=gallery if len(results) == len(cases) else []),
                                  ensure_ascii=True, allow_nan=False, separators=(",", ":")).replace("<", "\\u003c")
             args.output.write_text(template.replace('"__CELLXPLORER_REFERENCE_DATA__"', payload), encoding="utf-8")
         return int(any(r["status"] == "Failed" for r in results))

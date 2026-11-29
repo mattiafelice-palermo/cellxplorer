@@ -1,4 +1,6 @@
 """Whole-file Time/Capacity matrix. Private collections run wherever their originals are installed."""
+import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -7,11 +9,41 @@ import sys
 import tempfile
 import unittest
 
-from scripts.verify_time_capacity_reference import CELL41_MANIFEST, read_json
+from scripts.verify_time_capacity_reference import CELL41_MANIFEST, Case, load_plot_exports, read_json, render_sample
 
 ROOT = Path(__file__).resolve().parents[1]
 BIOLOGIC = Path(os.environ.get("CELLXPLORER_PRIVATE_CORPUS", ROOT / ".local-regression/parser-corpus"))
 MACCOR = ROOT / "data/maccor-audit"
+
+
+class ReportFigureTests(unittest.TestCase):
+    def test_export_gallery_retains_original_bytes_and_checks_source_and_version(self):
+        png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=")
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "figure.png").write_bytes(png)
+            manifest = root / "manifest.json"
+            item = dict(file="figure.png", sources=["abc"], sha256=hashlib.sha256(png).hexdigest(), title="Reset", caption="One charge")
+            manifest.write_text(json.dumps(dict(version="1", groups=[dict(title="Example", note="", figures=[item])])), encoding="utf8")
+            case = Case("Neware", "sample", [], ["abc"])
+            gallery = load_plot_exports(manifest, "1", [case])
+            self.assertEqual(base64.b64decode(gallery[0]["figures"][0]["src"].split(",")[1]), png)
+            with self.assertRaisesRegex(ValueError, "expected 2"):
+                load_plot_exports(manifest, "2", [case])
+            with self.assertRaisesRegex(ValueError, "Unmatched"):
+                load_plot_exports(manifest, "1", [])
+
+    def test_voltage_envelope_preserves_an_excursion_and_never_bridges_a_missing_measurement(self):
+        from backend.app.services.analysis_engine import _downsample_indices
+
+        x = list(range(201))
+        voltage = [3.0] * len(x)
+        voltage[53], voltage[100], x[152] = 4.2, None, None
+        trace = {"cycle": [1] * len(x), "phase": ["charge"] * len(x), "display_x": x,
+                 "voltage_v": voltage, "shade_values": {"cycle": [1] * len(x)}, "display_break_before": [175]}
+        runs = render_sample(trace, _downsample_indices)
+        self.assertEqual([(r["x"][0], r["x"][-1]) for r in runs], [(0, 99), (101, 151), (153, 174), (175, 200)])
+        self.assertIn(4.2, runs[0]["y"])
 
 
 class TimeCapacityReferenceTests(unittest.TestCase):
@@ -48,6 +80,10 @@ class TimeCapacityReferenceTests(unittest.TestCase):
                 if case["status"] == "Verified":
                     self.assertEqual(12, len({(v["pairing"], v["axis"], v["mode"]) for v in case["views"]}))
                     for view in case["views"]:
+                        if not view["measured_halves"]:
+                            self.assertEqual(view["plotted"], {"charge": 0, "discharge": 0})
+                            self.assertEqual(view["checked"], 0)
+                            self.assertFalse(any(view["figures"]["cycle"].values()))
                         self.assertEqual({c["quantity"] for c in view["checks"]}, set(view["drivers"]))
                         self.assertIn("cycle", view["drivers"])
                         self.assertGreaterEqual(len(view["drivers"]), 3)

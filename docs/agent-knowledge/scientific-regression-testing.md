@@ -176,3 +176,14 @@ to find charge endpoints. Check the plotted coordinates, including sparse window
 negative endpoints and unavailable anchors. When a programmed cycle has several reversals
 or an uncounted half requires its own origin, compare individual acquisition rows. Compare
 the production renderer's colours, opacity and export values on the same retained readings.
+An unphased MPR retains its acquisition clock in the recorded-time views. Assert that both
+overlap modes produce missing coordinates for neutral or unverified rows, even when there are
+no measured halves anywhere in the selection. Check this before testing endpoints to avoid
+passing a continuous timeline vacuously. In the report, sample voltage extrema separately on
+each side of a missing coordinate, missing voltage or acquisition break.
+
+To include examples from the running application's PNG button, pass `--plot-exports manifest.json`
+or set `CELLXPLORER_REFERENCE_PNG_MANIFEST`. The manifest records the app `version`, then
+`groups` with a `title`, `note` and `figures`. Each figure has a relative `file`, its `sha256`,
+the ordered source hashes in `sources`, a `title` and a `caption`. Capture empty states as JPEG
+interface screenshots. The report checks file identity and embeds the original image bytes.

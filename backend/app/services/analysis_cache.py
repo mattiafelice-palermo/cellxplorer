@@ -60,7 +60,7 @@ RESULT_SCHEMA_VERSIONS = {
     # entries produced before that worker parity fix.
     # Consecutive time uses the Cell timeline, including skipped-cycle gaps.
     # Display sampling topology and completeness; voltage/current extrema.
-    "time_capacity": 19,  # Mirrored discharge starts at the end of the charge in its selected pair.
+    "time_capacity": 20,  # Overlap coordinates require a measured half-cycle, including on native-clock MPR files.
     "steps": 3,
     "dcir": 2,
     "chargeability": 2,

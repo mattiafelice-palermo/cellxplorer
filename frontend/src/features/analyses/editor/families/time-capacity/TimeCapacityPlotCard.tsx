@@ -532,7 +532,7 @@ function timeCapacitySegments(
   }
 
   const flush = () => {
-    if (current && current.x.length > 0) segments.push(current);
+    if (current && current.x.length && (cfg.display_mode === "consecutive" || hasFinitePoint(current.x))) segments.push(current);
     current = null;
   };
 
@@ -549,10 +549,8 @@ function timeCapacitySegments(
       ? "consecutive"
       : sourcePhase;
     if (
-      (cfg.display_mode !== "consecutive" || consecutiveCapacity) &&
-      trace.phase[index] !== "charge" &&
-      trace.phase[index] !== "discharge" &&
-      !displayOnlyCycle
+      (cfg.display_mode !== "consecutive" || (consecutiveCapacity && !displayOnlyCycle)) &&
+      sourcePhase !== "charge" && sourcePhase !== "discharge"
     ) {
       flush();
       continue;
@@ -635,6 +633,18 @@ function currentAxisValues(
 
 function hasFinitePoint(values: (number | null)[]): boolean {
   return values.some((value) => value !== null && Number.isFinite(value));
+}
+
+function overlapEmptyMessage(result: TimeCapacityResult | undefined, spec: AnalysisSpec, cfg: TimeCapacityConfig) {
+  if (cfg.view !== "voltage_current" || cfg.display_mode === "consecutive") return null;
+  const visible = result?.cell_traces.filter(trace => trace.cycle.length && !timeCapacityTraceIsHidden(trace, spec));
+  if (!visible?.length) return null;
+  if (!visible.some(trace => trace.phase.some(phase => phase === "charge" || phase === "discharge"))) {
+    return "No charge or discharge phase was identified. Choose Continuous time to see the recorded voltage.";
+  }
+  return cfg.display_mode === "overlap_mirror"
+    ? "No charge or paired discharge can be plotted on this axis. Try Reset each half-cycle for an unpaired discharge."
+    : "No measured half-cycle can be plotted on this axis. Choose Continuous time to see the recorded voltage.";
 }
 
 const VOLTAGE_CHANNEL_PALETTE_INDEX: Record<VoltageChannel, number> = {
@@ -3986,7 +3996,7 @@ function TimeCapacityPlotCardView({
                  ? "Select at least one voltage quantity to plot."
                  : selectedVoltageUnavailable
                  ? voltageChannelsUnavailableMessage(cfg.voltage_channels, currentResult?.voltage_channels)
-                 : "Add cells or replicates, then choose cycles to plot raw voltage and current."}
+                 : overlapEmptyMessage(currentResult, spec, cfg) ?? "Add cells or replicates, then choose cycles to plot raw voltage and current."}
              </Text>
           </Center>
         ) : (

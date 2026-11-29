@@ -2038,18 +2038,14 @@ def _time_capacity_display_x(
         "capacity_mah_g",
         "capacity_mah_cm2",
     }
+    if settings["display_mode"] != "consecutive":
+        return time_capacity_derived.half_cycle_overlap(
+            raw, phases, values, mirror=settings["display_mode"] == "overlap_mirror",
+        )
     native = None
     if not capacity_axis and "mpr_elapsed_time_s" in raw.columns:
         from . import exploratory_plotting
         native = exploratory_plotting.native_time(raw) / factor
-    if settings["display_mode"] != "consecutive":
-        # A native clock is valid evidence for a curve without identifiable halves.
-        # Once a polarity is established, both axes must use the half-cycle origin.
-        if native is not None and not np.isin(phases, ("charge", "discharge")).any():
-            return native
-        return time_capacity_derived.half_cycle_overlap(
-            raw, phases, values, mirror=settings["display_mode"] == "overlap_mirror",
-        )
     if not capacity_axis and "biologic_mb_time_s" in raw.columns:
         mb_native = pd.to_numeric(raw["biologic_mb_time_s"], errors="coerce").to_numpy(dtype=float) / factor
         native = mb_native if native is None else np.where(np.isfinite(mb_native), mb_native, native)

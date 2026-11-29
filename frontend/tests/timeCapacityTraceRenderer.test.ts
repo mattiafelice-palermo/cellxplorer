@@ -678,6 +678,22 @@ test("exploratory voltage curves retain native backward clocks and gaps without 
   assert.ok(!current || current.values.every((value) => value == null));
 });
 
+test("overlap excludes an unverified native clock and a discharge without a measured origin", async () => {
+  const result = makeResult();
+  const trace = result.cell_traces[0];
+  trace.display_only_cycle = trace.cycle.map(() => true);
+  trace.phase = trace.cycle.map(() => "unverified");
+  trace.display_x = trace.time_s;
+  for (const display_mode of ["overlap_reset", "overlap_mirror"] as const) {
+    const { interactive } = await assertParity(result, makeSpec({ display_mode, stacked: true }));
+    assert.equal(interactive.length, 0);
+  }
+  trace.phase.fill("discharge");
+  trace.display_x = trace.cycle.map(() => null);
+  const { interactive } = await assertParity(result, makeSpec({ display_mode: "overlap_mirror", stacked: true }));
+  assert.equal(interactive.length, 0);
+});
+
 test("declared CP loop breaks reach all three interactive and exported voltage channels", async () => {
   const result = makeResult();
   const trace = result.cell_traces[0];
