@@ -1,8 +1,9 @@
 # Feature specs
 
 - [119 — Alpha 0.29.0-alpha.54 release](119-alpha54-release.md).
-  **Release verification in progress.** Consolidate exact cycle shades, gradient
-  controls and cancellation fixes since published Alpha .52.
+  **Complete; published and independently verified.** Exact cycle shades, gradient
+  controls and cancellation fixes since .52; 255 local test files/modules,
+  68 reference cases, Windows and signed native gates passed; public signature/feed verified.
 
 - [118 — Alpha 0.29.0-alpha.52 release](118-alpha52-release.md).
   **Complete; published and independently verified.** Consolidated .30–.51 analysis,

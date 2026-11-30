@@ -1,6 +1,6 @@
 # 119 — Alpha 0.29.0-alpha.54 release
 
-Status: Release verification in progress.
+Status: Complete; published and independently verified.
 
 Publish the merged changes since Alpha .52. The unpublished .53 checkpoint and
 its follow-ups are consolidated into .54, retaining the 0.29.0 core.
@@ -57,5 +57,28 @@ passed before release preparation.
   app's PNG export. This is development-frontend acceptance, not packaged UAC or
   old-client launcher/recovery acceptance.
 
-Publication and signed-workflow evidence pending. Record the final outcome in a
-separate documentation commit without moving the published release tag.
+## Release outcome
+
+- Release source and annotated tag target:
+  `10ca1678f1e9c1d5fde889cf9c88beab4bde27e7` (`v0.29.0-alpha.54`).
+  Exact-main [Windows preflight 46520459373](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/46520459373)
+  passed its named Clean Windows preflight job, including the canonical test stage.
+- [Signed release workflow 46520467493](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/46520467493)
+  passed packaged-backend smoke, runtime/frozen-science audit, updater manifest,
+  installation-registry/NSIS policy, mandatory native upgrade/reinstall, and final
+  draft-asset recheck gates before publication and channel-pointer update.
+- [Alpha 0.29.0-alpha.54](https://github.com/mattiafelice-palermo/cellxplorer/releases/tag/v0.29.0-alpha.54)
+  was published as a non-draft prerelease at `2026-11-30T22:04:09Z`
+  (23:04:09 Europe/Paris). Release ID: `463998003`.
+- Independently downloaded all three public assets, matched sizes and SHA-256
+  digests against release metadata, and verified the installer bytes with the
+  embedded updater public key. Notes and manifest match the exact changelog section;
+  the public Alpha feed is byte-identical to the released manifest.
+  Stable, Beta and README channel-branch blob identities remained unchanged.
+- Public installer SHA-256:
+  `a1ba66f53c655fabecb41307553dbbe1e1409324126525e9a1f09c0055ebf892`.
+  Public manifest SHA-256:
+  `9edd977fb4dfb96795bc254942c094bfb61a5cb3a2f2c93edd7bdfcad4ca8326`.
+- Release binaries and the published tag remain immutable. This outcome record
+  follows in a separate documentation commit. Unrelated worker-priority, test and
+  knowledge-document changes were preserved and excluded throughout.
