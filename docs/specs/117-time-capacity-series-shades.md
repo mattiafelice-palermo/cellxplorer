@@ -27,11 +27,18 @@ share its scale. A series override can change the endpoints, progression or boun
 Missing driver values use the stored base appearance. Enabling Shades disables base colour
 and opacity editing for the selection. Turning it off restores those controls and their values.
 Cycle number uses the counted Cell cycles, including measured pairs for a continued BioLogic Cell.
+Each counted cycle and each source-local cycle gets its own position on the colour scale. Both
+halves of a counted cycle share that position. Fixed intervals can group several cycles together.
+Cycle shading defaults to an opaque tint of the series colour against the plot background, progressing
+to the full series colour. Saved two-colour endpoints and their opacities remain available.
+Linear progression gives equal changes per unit. Early emphasis uses the square root of the
+normalized value and late emphasis uses its square. Colour and opacity follow the same progression.
 
 ## Rendering and persistence
 
 Project and align drivers before windowing and display sampling. Only enabled drivers enter
 the scientific request identity. Colours, opacity, bounds and interval widths belong to the plot
-presentation. Colour strokes share a bounded set of Plotly traces, and the figure identifies each
-scale above the axes. Hover and scientific exports use the original readings. Saved views,
+presentation. Continuous measurement strokes share a bounded set of Plotly traces. Exact cycle colours
+are evaluated for observed cycles, including when a manual range spans many more cycle numbers.
+Each scale appears above the axes. Hover and scientific exports use the original readings. Saved views,
 figure exports and portable reports use the same renderer. Existing plots start with Shades off.

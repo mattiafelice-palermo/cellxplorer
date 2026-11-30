@@ -4,6 +4,7 @@ import { PLOT_TIME_UNITS, secondsPerPlotTimeUnit } from "../../../../../plotTime
 import { NegativeTimeNotice } from "./NegativeTimeNotice";
 import { ChargeBalanceControls } from "./ChargeBalanceControls";
 import { timeCapacityShadeRenderer, withSeriesShadeKeys } from "./timeCapacityShadeTraces";
+import { liveCycleShadeTraces } from "./liveCycleShades";
 import { shadeDrivers } from "../../plotting/seriesShades";
 import { balanceAxisTitle, chargeBalanceTraces, type BalanceLines } from "./chargeBalancePlot";
 import { hasSocCalibration } from "./chargeBalanceCalibration";
@@ -935,7 +936,8 @@ export function timeCapacityTracesForResult(
         // leave display-only/unknown-cycle curves in their original color.
         const shadeCycle = segment.displayOnlyCycle.some(Boolean)
           ? null : segment.cycle.find((cycle) => cycle != null && Number.isFinite(cycle) && cycle >= 1);
-        const voltageColor = cycleShadedColor(channelResolved.color, shadeCycle, shadeConfig);
+        const voltageColor = style.series_overrides?.[legendKey]?.shades?.enabled
+          ? channelResolved.color : cycleShadedColor(channelResolved.color, shadeCycle, shadeConfig);
         const showlegend = !legendShown.has(legendKey) && channelResolved.showInLegend;
         legendShown.add(legendKey);
         shades.add({
@@ -2793,7 +2795,7 @@ function TimeCapacityPlotCardView({
     exportTraces.length > 0,
   );
   const traces = useMemo(
-    () => interactivePlotTraces(plotTraces),
+    () => liveCycleShadeTraces(interactivePlotTraces(plotTraces)),
     [plotTraces],
   );
   const traceVisibility = useMemo(
@@ -3204,6 +3206,19 @@ function TimeCapacityPlotCardView({
     }),
     [style.show_grid, updatePlotStyle],
   );
+  // The native camera normally snapshots the live traces. An SVG batch has
+  // per-path colours on screen, so snapshot its self-contained equivalents
+  // using the current zoom and visibility, as the normal Export menu does.
+  const cameraTraces = useRef(visiblePlotTraces);
+  cameraTraces.current = visiblePlotTraces;
+  const batchedStrokes = traces.some(t => "cellxplorer_cycle_path_colors" in t);
+  const shadeCameraButton = useMemo<Plotly.ModeBarButton>(() => ({
+    name: "time-capacity-camera", title: "Download plot as a PNG", icon: PlotlyLib.Icons.camera,
+    click: gd => {
+      void PlotlyLib.downloadImage({ data: cameraTraces.current, layout: { ...gd.layout } },
+        { format: "png", filename: "time-capacity", width: gd.clientWidth, height: gd.clientHeight });
+    },
+  }), []);
   // react-plotly.js treats a changed config reference as a full Plotly.react
   // update, even when data and layout are unchanged. Keep it stable across
   // parent/state renders so a visibility edit cannot queue a redundant plot
@@ -3215,11 +3230,11 @@ function TimeCapacityPlotCardView({
       // Keep Plotly's normal hover-to-reveal modebar available even
       // when the Y-range hint is not active.
       displayModeBar: "hover" as const,
-      modeBarButtonsToAdd: yOutOfView
-        ? [fitYModebarButton, gridModebarButton]
-        : [gridModebarButton],
+      modeBarButtonsToRemove: batchedStrokes ? ["toImage" as const] : undefined,
+      modeBarButtonsToAdd: [...(yOutOfView ? [fitYModebarButton] : []), gridModebarButton,
+        ...(batchedStrokes ? [shadeCameraButton] : [])],
     }),
-    [fitYModebarButton, gridModebarButton, style.legend_mode, yOutOfView],
+    [fitYModebarButton, gridModebarButton, shadeCameraButton, batchedStrokes, style.legend_mode, yOutOfView],
   );
   // Keep the complete previous figure together while a different scientific request loads.
   // It is display-only. Exports, navigation and styling continue to use the requested result.
@@ -3831,7 +3846,7 @@ function TimeCapacityPlotCardView({
         },
       };
        const data = decimatePreviewTraces(timeCapacityTracesForResult(currentResult, draftSpec));
-       return { data, layout: timeCapacityLayout(currentResult, draftSpec, data) };
+       return { data: liveCycleShadeTraces(data), layout: timeCapacityLayout(currentResult, draftSpec, data) };
      },
      [currentResult, renderSpec, selectedVoltageUnavailable],
    );

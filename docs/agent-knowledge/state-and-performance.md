@@ -1877,6 +1877,15 @@ finite value even when the full record has a valid domain. Refinement chunks mus
 the nested driver arrays at the same row offsets as voltage and current. Keep scientific export
 rows and hover on the original traces. Interpolated colour strokes are marked as drawing geometry.
 
+Counted and source-local cycle colours use the numeric cycle ID within the complete domain.
+Allocate colours for observed cycles only. Never apply the continuous-measurement band limit
+to cycle IDs. A single-cycle measured trace can carry its own colour. The mounted timeline
+can batch disconnected native SVG paths into one trace per line style. Give each batch an
+explicit Plotly UID and scope its path colours to the mounted plot. Plotly can repaint or
+replace the SVG paths during a mixed WebGL/SVG redraw after the figure callback returns.
+Image and portable figures need self-contained native per-colour strokes. Use the same
+palette and data domain for the legend, the editor preview and both renderings.
+
 Cycle-number Shades can also read the counted cycle already aligned with every plotted row.
 Older responses carry the full numbered range in the source segments. Preserve the segment
 row indices through curve splits and leave display-only rows uncoloured by cycle.

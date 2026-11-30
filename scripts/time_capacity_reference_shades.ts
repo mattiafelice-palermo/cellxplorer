@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { timeCapacityShadeRenderer } from "../frontend/src/features/analyses/editor/families/time-capacity/timeCapacityShadeTraces.ts";
-import { defaultShadeScale } from "../frontend/src/features/analyses/editor/plotting/seriesShades.ts";
+import { defaultShadeScale, isCycleQuantity } from "../frontend/src/features/analyses/editor/plotting/seriesShades.ts";
 import type { PlotStyle, TimeCapacityTrace } from "../frontend/src/api.ts";
 
 type Value = number | null;
@@ -32,6 +32,8 @@ const results = views.map(({ runs, ...view }) => {
     };
     const override = {
       ...shared,
+      palette: "custom" as const,
+      emphasis: isCycleQuantity(quantity) ? "late" as const : "linear" as const,
       low_color: "#8c357d",
       high_color: "#52bb85",
       low_opacity: 0.2,
@@ -52,6 +54,7 @@ const results = views.map(({ runs, ...view }) => {
       ["override", override],
     ] as const) {
       const style = {
+        plot_bgcolor: "#ffffff",
         shade_scales: { [quantity]: shared },
         series_overrides: {
           [series]: {
@@ -111,29 +114,31 @@ const results = views.map(({ runs, ...view }) => {
                   0,
                   Math.min(1, (v - domain[0]) / (domain[1] - domain[0])),
                 );
-          const rgba = String(color).match(
-            /^rgba\((\d+),(\d+),(\d+),([\d.eE+-]+)\)$/,
-          );
+          const rgba = String(color).match(/^rgba\(([\d.eE+-]+),([\d.eE+-]+),([\d.eE+-]+),([\d.eE+-]+)\)$/);
           assert.ok(rgba, `Unpainted ${quantity} value ${v}`);
-          // The stroke renderer can use up to 96 discrete colours for long cycle histories.
+          const exact = isCycleQuantity(quantity);
+          const fraction = scale.emphasis === "late" ? position ** 2 : position;
           const tolerance =
-            scale.mode === "intervals" && domain[1] - domain[0] >= 96
+            !exact && scale.mode === "intervals" && domain[1] - domain[0] >= 96
               ? 1 / 95
               : 1e-10;
           for (const [ch, start] of [1, 3, 5].entries()) {
-            const low = parseInt(scale.low_color.slice(start, start + 2), 16);
-            const high = parseInt(scale.high_color.slice(start, start + 2), 16);
+            const highHex = scale.palette === "series" ? base : scale.high_color;
+            const high = parseInt(highHex.slice(start, start + 2), 16);
+            const low = scale.palette === "series"
+              ? Math.round(255 + (high - 255) * 0.35)
+              : parseInt(scale.low_color.slice(start, start + 2), 16);
             assert.ok(
-              Math.abs(+rgba[ch + 1] - (low + (high - low) * position)) <=
-                0.501 + 255 * tolerance,
-              quantity,
+              Math.abs(+rgba[ch + 1] - (low + (high - low) * fraction)) <=
+                (exact ? 5.1e-8 : 0.501) + 255 * tolerance,
+              `${quantity} value ${v}, ${series} channel ${ch}, colour ${color}`,
             );
           }
           assert.ok(
             Math.abs(
               +rgba[4] -
                 (scale.low_opacity +
-                  (scale.high_opacity - scale.low_opacity) * position),
+                  (scale.high_opacity - scale.low_opacity) * fraction),
             ) <=
               tolerance + 1e-9,
           );

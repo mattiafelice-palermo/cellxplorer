@@ -16,6 +16,12 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.53 - 2026-11-30
+
+### New features
+
+- Give each counted cycle its own Time/Capacity shade. Start with a pale-to-intense fade in the series colour and use linear, early or late emphasis across the full cycle range.
+
 ## 0.29.0-alpha.52 - 2026-11-29
 
 ### New features

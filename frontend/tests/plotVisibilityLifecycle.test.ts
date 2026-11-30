@@ -5,6 +5,7 @@ import { runInNewContext } from "node:vm";
 import test from "node:test";
 import ts from "typescript";
 import * as referenceLines from "../src/features/analyses/editor/plotting/plotReferenceLines.ts";
+import * as liveCycleShades from "../src/features/analyses/editor/families/time-capacity/liveCycleShades.ts";
 import { normalizePlotStyle } from "../src/features/analyses/editor/plotting/plotStyle.ts";
 
 type Props = Record<string, any>;
@@ -18,6 +19,7 @@ function makePlotHarness() {
   let layoutEffects: Array<() => void> = [];
   let props: Props;
   let figureProps: Props;
+  let shadeCss = "";
   const calls = { restyle: 0, relayout: 0, externalUpdates: 0 };
   let beforeRestyle: (() => Promise<void>) | undefined;
   const graph = {
@@ -36,6 +38,7 @@ function makePlotHarness() {
     slots[index] = dependencies;
   };
   const react = {
+    useId: () => ":r1:",
     useRef(value: unknown) {
       const index = cursor++;
       if (!(index in slots)) slots[index] = { current: value };
@@ -81,9 +84,17 @@ function makePlotHarness() {
     },
   };
   const stubs: Record<string, unknown> = {
+    "../features/analyses/editor/families/time-capacity/liveCycleShades": liveCycleShades,
     "../features/analyses/editor/plotting/plotReferenceLines": referenceLines,
     react,
-    "react/jsx-runtime": { jsx: (_component: unknown, props: Props) => props },
+    "react/jsx-runtime": {
+      jsx: (_component: unknown, props: Props) => props,
+      jsxs: (_fragment: unknown, props: Props) => {
+        const [style, plot] = props.children;
+        shadeCss = style?.children ?? "";
+        return plot;
+      },
+    },
     "plotly.js-dist-min": { default: plotly },
     "react-plotly.js/factory": { default: () => () => null },
     "./plotFactory": { resolvePlotlyFactory: (module: any) => typeof module === "function" ? module : module.default },
@@ -163,12 +174,28 @@ function makePlotHarness() {
       emitUpdate();
     },
     emitUpdate,
+    readShadeStyle() { return { css: shadeCss, className: figureProps.className }; },
     emitRelayout(event: Props) { figureProps.onRelayout?.(event); },
     readConfig() { return figureProps.config; },
     pauseRestyle(callback: () => Promise<void>) { beforeRestyle = callback; },
     settle,
   };
 }
+
+test("cycle strokes stay scoped to the mounted plot across figure replacement and ordinary traces", async () => {
+  const harness = makePlotHarness();
+  const original = { type: "scatter", uid: "cxcycle0", cellxplorer_cycle_path_colors: ["#ee0011", "#1100ee"] };
+  await harness.mount([true], [original]);
+  const first = harness.readShadeStyle();
+  assert.ok(first.css.includes(`.${first.className} .tracecxcycle0 .lines > .js-line:nth-of-type(2){stroke:#1100ee!important}`));
+  harness.queueFigure([{ ...original, cellxplorer_cycle_path_colors: ["#11ff22", "#ff8822"] }]);
+  harness.completeFigure();
+  assert.ok(harness.readShadeStyle().css.includes("stroke:#11ff22!important"));
+  assert.ok(!harness.readShadeStyle().css.includes("#1100ee"));
+  harness.queueFigure([{ type: "scatter" }]);
+  harness.completeFigure();
+  assert.equal(harness.readShadeStyle().css, "");
+});
 
 test("a saved hidden sample settles after one restyle and one axis fit", async () => {
   const harness = makePlotHarness();

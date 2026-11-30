@@ -5,5 +5,9 @@ declare module "tinycolor2" {
     toHexString(): string;
     toRgbString(): string;
   }
-  export default function tinycolor(color: string | { h: number; s: number; l: number; a?: number }): TinyColor;
+  const tinycolor: {
+    (color: string | { h: number; s: number; l: number; a?: number }): TinyColor;
+    mix(first: string, second: string, amount: number): TinyColor;
+  };
+  export default tinycolor;
 }

@@ -4,14 +4,87 @@ import { fileURLToPath } from "node:url";
 
 import type { AnalysisSpec, TimeCapacityResult, TimeCapacityTrace } from "../src/api.ts";
 import { cycleShadedColor, defaultCycleShadingConfig } from "../src/features/analyses/editor/plotting/cycleShading.ts";
-import { defaultShadeScale, shadeDrivers, sharedShadeDomains } from "../src/features/analyses/editor/plotting/seriesShades.ts";
-import { shadeRamp, withSeriesShadeKeys } from "../src/features/analyses/editor/families/time-capacity/timeCapacityShadeTraces.ts";
+import { defaultShadeScale, seriesShadeScale, shadeDrivers, shadeEndpoints, sharedShadeDomains } from "../src/features/analyses/editor/plotting/seriesShades.ts";
+import { shadeRamp, timeCapacityShadeRenderer, withSeriesShadeKeys } from "../src/features/analyses/editor/families/time-capacity/timeCapacityShadeTraces.ts";
+import { liveCycleShadeTraces } from "../src/features/analyses/editor/families/time-capacity/liveCycleShades.ts";
 
 type RenderedTrace = Plotly.Data & {
   cellxplorer_shade_drawing?: boolean;
   cellxplorer_export_columns?: { header: string; values: unknown[] }[];
   cellxplorer_analysis_sample?: { cell_id: number; group_id: number | null; excluded: boolean };
 };
+
+test("cycle scales address all 216 values, clamp bounds and preserve saved two-colour endpoints", () => {
+  const style = makeSpec().presentation.plot_style!;
+  const scale = seriesShadeScale(style, "cycle");
+  assert.equal(scale.palette, "series");
+  assert.equal(scale.emphasis, "linear");
+  assert.deepEqual(shadeEndpoints(scale, "#006699", "white"), ["#a6c9db", "#006699"]);
+  assert.deepEqual(shadeEndpoints(scale, "#006699", "black"), ["#002436", "#006699"]);
+  const saved = { low_color: "#ffffff", high_color: "#000000", low_opacity: 0, high_opacity: 1, mode: "intervals", interval: 1 } as const;
+  const old = seriesShadeScale(style, "cycle", saved);
+  assert.equal(old.palette, "custom");
+  assert.deepEqual(shadeEndpoints(old, "red", "white"), ["#ffffff", "#000000"]);
+  for (const emphasis of ["linear", "early", "late"] as const) {
+    const ramp = shadeRamp({ ...scale, emphasis }, [1, 216], true, true, shadeEndpoints(scale, "#006699", "white"));
+    const colours = Array.from({ length: 216 }, (_, i) => ramp.pointColor(i + 1));
+    assert.equal(new Set(colours).size, 216);
+    assert.equal(ramp.pointColor(-10), colours[0]);
+    assert.equal(ramp.pointColor(600), colours.at(-1));
+    const midpoint = shadeRamp({ ...old, emphasis }, [1, 51], true, true).pointColor(26);
+    const opacity = Number(midpoint.slice(midpoint.lastIndexOf(",") + 1, -1));
+    assert.equal(opacity, emphasis === "early" ? Math.SQRT1_2 : emphasis === "late" ? 0.25 : 0.5);
+  }
+  const sparse = shadeRamp(scale, [1, 1_000_000_000], true, true);
+  assert.equal(sparse.colors.length, 9);
+  assert.equal(sparse.band(500_001), 500_000);
+  const grouped = shadeRamp({ ...old, interval: 10 }, [1, 216], true, true);
+  assert.equal(grouped.pointColor(11), grouped.pointColor(20));
+  assert.notEqual(grouped.pointColor(20), grouped.pointColor(21));
+});
+
+test("216-cycle timeline batching retains every coloured edge, gap and measured hover row", () => {
+  const style = makeSpec().presentation.plot_style!;
+  style.series_overrides = { c1: { shades: { enabled: true, quantity: "cycle" } } };
+  style.plot_bgcolor = "#ffffff";
+  const sample = makeResult().cell_traces[0];
+  const cycles = Array.from({ length: 648 }, (_, i) => 1 + Math.floor(i / 3));
+  sample.shade_values = { cycle: cycles };
+  sample.shade_domains = { cycle: [1, 216] };
+  sample.source_boundary_indices = [600];
+  const endpoints = shadeEndpoints(defaultShadeScale("cycle"), "#006699", style.plot_bgcolor);
+  const ramp = shadeRamp(defaultShadeScale("cycle"), [1, 216], true, true, endpoints);
+  function render(start: number, end: number) {
+    const x = Array.from({ length: end - start }, (_, i) => i + start);
+    const renderer = timeCapacityShadeRenderer(style, [sample], true);
+    renderer.add({ type: "scatter", mode: "lines+markers", x, y: x, showlegend: true, name: "Cell",
+      hovertemplate: "%{x}<extra></extra>", line: { color: "#006699", width: 2 } }, sample, "c1", start);
+    return renderer.finish() as RenderedTrace[];
+  }
+  const native = render(0, cycles.length);
+  const live = liveCycleShadeTraces(native) as (RenderedTrace & {cellxplorer_cycle_path_colors?: string[]})[];
+  assert.equal(live.length, 3);
+  const batch = live.find(t => t.cellxplorer_cycle_path_colors)!;
+  assert.equal(batch.cellxplorer_cycle_path_colors!.length, 216);
+  let run = -1;
+  const x = batch.x as (number | null)[];
+  let edges = 0;
+  for (let i = 0; i < x.length; i++) {
+    if (x[i] == null) continue;
+    if (i === 0 || x[i - 1] == null) { run++; continue; }
+    edges++;
+    assert.equal(x[i], x[i - 1]! + 1);
+    assert.notEqual(x[i], 600);
+    assert.equal(batch.cellxplorer_cycle_path_colors![run], ramp.pointColor(cycles[x[i - 1]!]));
+  }
+  assert.equal(edges, cycles.length - 2);
+  const measured = native.find(t => !t.cellxplorer_shade_drawing)!;
+  assert.deepEqual(measured.cellxplorer_export_columns!.at(-1)!.values, cycles);
+  assert.deepEqual(measured.marker!.color, cycles.map(ramp.pointColor));
+  const window = render(621, 644).find(t => !t.cellxplorer_shade_drawing)!;
+  assert.deepEqual(window.marker!.color, (measured.marker!.color as string[]).slice(621, 644));
+  assert.equal(withSeriesShadeKeys({}, native).annotations?.length, 1);
+});
 
 test("fixed intervals have physical boundaries and both opacity endpoints include zero", () => {
   const config = { ...defaultShadeScale("cycle"), low_color: "#000000", high_color: "#ffffff",

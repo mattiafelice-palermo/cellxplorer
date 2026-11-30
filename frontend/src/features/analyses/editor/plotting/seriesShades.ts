@@ -1,4 +1,5 @@
 import type { AnalysisSpec, PlotStyle, ShadeScale, TimeCapacityTrace } from "../../../../api";
+import tinycolor from "tinycolor2";
 
 export const SHADE_LABELS: Record<string, string> = {
   cycle: "Cycle number",
@@ -33,9 +34,15 @@ export function shadeCoordinate(spec: AnalysisSpec): string | undefined {
   return cfg.display_mode === "consecutive" && cfg.x_axis === "time" ? undefined : `coord:${cfg.display_mode}:${axis}`;
 }
 export const isShadeCategory = (id: string) => ["cycle", "source_cycle", "source_position", "step"].includes(id);
+export const isCycleQuantity = (id: string) => id === "cycle" || id === "source_cycle";
+export function shadeMidpoint(quantity: string, [lo, hi]: [number, number]) {
+  const mid = lo + (hi - lo) / 2;
+  return isCycleQuantity(quantity) && Number.isInteger(lo) && Number.isInteger(hi) ? Math.round(mid) : mid;
+}
 
 export function defaultShadeScale(quantity: string): ShadeScale {
   return {
+    palette: isCycleQuantity(quantity) ? "series" : "custom", emphasis: "linear",
     low_color: "#228be6", high_color: "#f08c00", low_opacity: 1, high_opacity: 1,
     mode: isShadeCategory(quantity) ? "intervals" : "continuous", interval: 1,
   };
@@ -89,10 +96,34 @@ export function seriesShadeScale(style: PlotStyle, quantity: string, override?: 
   const opacity = (v: number) => Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 1;
   const range = saved.range;
   return {
+    palette: saved.palette === "series" ? "series" : "custom",
+    emphasis: saved.emphasis === "early" || saved.emphasis === "late" ? saved.emphasis : "linear",
     low_color: color(saved.low_color, defaults.low_color), high_color: color(saved.high_color, defaults.high_color),
     low_opacity: opacity(saved.low_opacity), high_opacity: opacity(saved.high_opacity),
     mode: saved.mode === "intervals" || saved.mode === "continuous" ? saved.mode : defaults.mode,
     interval: Number.isFinite(saved.interval) && saved.interval > 0 ? saved.interval : 1,
     range: Array.isArray(range) && range.length === 2 && range.every(Number.isFinite) && range[1] > range[0] ? range : undefined,
+  };
+}
+
+/** Resolve a tint against the plot paper, including when the application chrome is dark. */
+export function shadeEndpoints(scale: ShadeScale, seriesColor: string, background: string) {
+  if (scale.palette !== "series") return [scale.low_color, scale.high_color] as const;
+  const high = tinycolor(seriesColor).toHexString();
+  return [tinycolor.mix(background, high, 35).toHexString(), high] as const;
+}
+
+export function shadePainter(scale: ShadeScale, endpoints: readonly [string, string], exact = false) {
+  const [first, last] = endpoints.map(hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)));
+  return (fraction: number) => {
+    const t = scale.emphasis === "early" ? Math.sqrt(fraction)
+      : scale.emphasis === "late" ? fraction * fraction : fraction;
+    // Preserve sub-channel differences on long cycle scales. The output device
+    // determines the final display precision of an individual pixel.
+    const channels = first.map((v, i) => {
+      const value = v + t * (last[i] - v);
+      return exact ? Number(value.toFixed(7)) : Math.round(value);
+    });
+    return `rgba(${channels.join(",")},${scale.low_opacity + t * (scale.high_opacity - scale.low_opacity)})`;
   };
 }

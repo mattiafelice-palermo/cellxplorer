@@ -984,16 +984,16 @@ export function decimatePreviewTraces<T extends Record<string, unknown>>(
     const next: Record<string, unknown> = { ...trace };
     // A shade bucket can contain disjoint pieces from many cycles. Preserve
     // each separator and its neighbours even when the preview has a tiny budget.
-    if (trace.cellxplorer_shade_drawing && Array.isArray(trace.y)) {
-      const rows = x.flatMap((v, i) => i % step === 0 || i === x.length - 1 || v == null ||
-        x[i - 1] == null || x[i + 1] == null ? [i] : []);
-      const y = trace.y;
-      return { ...trace, x: rows.map(i => x[i]), y: rows.map(i => y[i]) };
-    }
+    const y = trace.y;
+    const hasGaps = (trace.cellxplorer_shade_drawing || trace.cellxplorer_cycle_run) && Array.isArray(y);
+    const gap = (i: number) => x[i] == null || (y as unknown[])[i] == null;
+    const rows = hasGaps ? x.flatMap((_, i) => i % step === 0 || i === x.length - 1 ||
+      gap(i) || gap(i - 1) || gap(i + 1) ? [i] : []) : null;
+    const thin = (values: unknown[]) => rows ? rows.map(i => values[i]) : everyNth(values, step);
     for (const key of ["x", "y", "customdata", "text", "meta"]) {
       const value = trace[key];
       if (Array.isArray(value) && value.length === x.length) {
-        next[key] = everyNth(value, step);
+        next[key] = thin(value);
       }
     }
     const marker = trace.marker;
@@ -1002,7 +1002,7 @@ export function decimatePreviewTraces<T extends Record<string, unknown>>(
       for (const key of ["size", "symbol", "color", "opacity"]) {
         const value = nextMarker[key];
         if (Array.isArray(value) && value.length === x.length) {
-          nextMarker[key] = everyNth(value, step);
+          nextMarker[key] = thin(value);
         }
       }
       next.marker = nextMarker;

@@ -1,5 +1,5 @@
 import type { PlotStyle, ShadeScale, TimeCapacityTrace } from "../../../../../api";
-import { isShadeCategory, seriesShadeScale, shadeLabel, sharedShadeDomains } from "../../plotting/seriesShades.ts";
+import { isCycleQuantity, isShadeCategory, seriesShadeScale, shadeEndpoints, shadeLabel, shadeMidpoint, shadePainter, sharedShadeDomains } from "../../plotting/seriesShades.ts";
 import { plotlySafeText } from "../../policies/voltageChannelPolicy.ts";
 
 type Value = number | null;
@@ -12,24 +12,29 @@ type SourceTrace = Partial<Plotly.ScatterData> & {
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const clamp = (x: number) => Math.max(0, Math.min(1, x));
 
-function rgb(color: string) {
-  return [1, 3, 5].map(i => Number.parseInt(color.slice(i, i + 2), 16));
-}
-
-/** At most 32 line colours for a continuous ramp, or 96 for distinct bins.
- * Geometry is split at actual bin boundaries even with two widely spaced readings.
- */
-export function shadeRamp(scale: ShadeScale, domain: [number, number], category: boolean) {
+export function shadeRamp(scale: ShadeScale, domain: [number, number], category: boolean,
+  exactCycles = false, endpoints: readonly [string, string] = [scale.low_color, scale.high_color]) {
   const [lo, hi] = domain;
   const stepped = scale.mode === "intervals";
   const width = scale.interval > 0 ? scale.interval : 1;
+  const paint = shadePainter(scale, endpoints, exactCycles);
+  if (exactCycles) {
+    // Address encountered cycles directly. A wide manual range (or sparse local
+    // cycle IDs) must never allocate one entry per possible cycle.
+    const last = stepped ? Math.floor((hi - lo) / width) : hi - lo;
+    const band = (value: number) => {
+      const offset = Math.max(0, Math.min(hi, value) - lo);
+      return stepped ? Math.floor(offset / width) : offset;
+    };
+    const colorAtBand = (index: number) => paint(last > 0 ? clamp(index / last) : 0);
+    const pointColor = (value: number) => colorAtBand(band(value));
+    const colors = Array.from({ length: 9 }, (_, i) => pointColor(lo + (hi - lo) * i / 8));
+    return { band, boundaries: [] as number[], colors, colorAtBand, pointColor };
+  }
+  // A continuously varying measured quantity can cross many colours on a
+  // single edge. Bound that geometry independently of categorical cycle IDs.
   const bins = category ? Math.floor((hi - lo) / width) + 1 : Math.ceil((hi - lo) / width);
   const levels = hi === lo ? 1 : stepped ? Math.max(1, Math.min(96, bins)) : 32;
-  const first = rgb(scale.low_color), last = rgb(scale.high_color);
-  const paint = (t: number) => {
-    const channels = first.map((v, i) => Math.round(v + t * (last[i] - v)));
-    return `rgba(${channels.join(",")},${clamp(scale.low_opacity + t * (scale.high_opacity - scale.low_opacity))})`;
-  };
   const colors = Array.from({ length: levels }, (_, i) => paint(levels === 1 ? 0 : i / (levels - 1)));
   const boundaries = colors.slice(1).map((_, i) => {
     const fraction = (i + 0.5) / (levels - 1);
@@ -45,13 +50,13 @@ export function shadeRamp(scale: ShadeScale, domain: [number, number], category:
     return left;
   }
   const pointColor = (value: number) => stepped || lo === hi ? colors[band(value)] : paint(clamp((value - lo) / (hi - lo)));
-  return { band, boundaries, colors, pointColor };
+  return { band, boundaries, colors, colorAtBand: (index: number) => colors[index], pointColor };
 }
 
 type Ramp = ReturnType<typeof shadeRamp>;
 type Bucket = { x: Value[]; y: Value[]; trace: Plotly.Data; lastEdge: number };
 type ScaleKey = { quantity: string; domain: [number, number]; ramp: Ramp; series?: string };
-type FigureKey = { label: string; domain: [number, number]; colors: string[]; series?: string };
+type FigureKey = { label: string; domain: [number, number]; colors: string[]; midpoint?: number; series?: string };
 
 /** Keep the key above both y axes, in the same vector figure used for exports. */
 export function withSeriesShadeKeys(layout: Partial<Plotly.Layout>, traces: Plotly.Data[]): Partial<Plotly.Layout> {
@@ -60,10 +65,11 @@ export function withSeriesShadeKeys(layout: Partial<Plotly.Layout>, traces: Plot
     return key ? [key] : [];
   });
   if (!keys.length) return layout;
-  const rows = keys.slice(0, 4).map(({ label, domain, colors, series }) => {
-    const swatches = Array.from({ length: 8 }, (_, i) =>
-      `<span style="color:${colors[Math.round(i * (colors.length - 1) / 7)]}">■</span>`).join("");
+  const rows = keys.slice(0, 4).map(({ label, domain, colors, series, midpoint = domain[0] + (domain[1] - domain[0]) / 2 }) => {
     const number = (v: number) => String(Number(v.toPrecision(4)));
+    const swatch = (i: number) => `<span style="color:${colors[Math.round(i * (colors.length - 1) / 8)]}">■</span>`;
+    const swatches = domain[0] === domain[1] ? swatch(0) :
+      [0, 1, 2, 3].map(swatch).join("") + `  ${number(midpoint)}  ` + [5, 6, 7, 8].map(swatch).join("");
     const owner = series && (series.length > 24 ? series.slice(0, 10) + "…" + series.slice(-12) : series);
     return { text: `${plotlySafeText(label)}${owner ? " · " + plotlySafeText(owner) : ""}  ·  ${number(domain[0])}  ${swatches}  ${number(domain[1])}`,
       hovertext: series ? plotlySafeText(series) : undefined };
@@ -118,16 +124,18 @@ export function timeCapacityShadeRenderer(style: PlotStyle, samples: TimeCapacit
       measured.push({ ...source, cellxplorer_export_columns: columns } as Plotly.Data);
       return;
     }
-    const scaleId = JSON.stringify([quantity, scale, domain]);
+    const baseColor = String(source.line?.color ?? "#868e96");
+    const exactCycles = isCycleQuantity(quantity);
+    const endpoints = shadeEndpoints(scale, baseColor, style.plot_bgcolor);
+    const scaleId = JSON.stringify([quantity, scale, domain, endpoints, choice.scale ? key : null]);
     let keyInfo = keys.get(scaleId);
     const needsKey = !keyInfo;
     if (!keyInfo) {
-      keyInfo = { quantity, domain, ramp: shadeRamp(scale, domain, isShadeCategory(quantity)),
-        series: choice.scale ? String(source.name) : undefined };
+      keyInfo = { quantity, domain, ramp: shadeRamp(scale, domain, isShadeCategory(quantity), exactCycles, endpoints),
+        series: choice.scale || scale.palette === "series" ? String(source.name) : undefined };
       keys.set(scaleId, keyInfo);
     }
     const { ramp } = keyInfo;
-    const baseColor = String(source.line?.color ?? "#868e96");
     const markerMode = String(source.mode).includes("markers");
     const lineMode = String(source.mode).includes("lines");
     const fallbackOpacity = source.opacity ?? 1;
@@ -135,7 +143,7 @@ export function timeCapacityShadeRenderer(style: PlotStyle, samples: TimeCapacit
     const scalarHover = source.hovertemplate?.toString().replaceAll("%{customdata}", "%{customdata[0]}");
     const hoverIndex = Array.isArray(customdata?.[0]) ? customdata[0].length : customdata ? 1 : 0;
     const hover = scalarHover?.replace("<extra>", `<br>${plotlySafeText(label)}: %{customdata[${hoverIndex}]}<extra>`);
-    measured.push({
+    const measuredTrace = {
       ...source, legendgroup: key, showlegend: false, opacity: 1,
       line: { ...source.line, width: 0 },
       marker: markerMode ? { ...source.marker, color: values.map(v => finite(v) ? ramp.pointColor(v) : baseColor),
@@ -146,9 +154,10 @@ export function timeCapacityShadeRenderer(style: PlotStyle, samples: TimeCapacit
       }),
       hovertemplate: hover,
       cellxplorer_cycle_shading: undefined,
-      cellxplorer_shade_key: needsKey ? { label, domain, colors: ramp.colors, series: keyInfo.series } : undefined,
+      cellxplorer_shade_key: needsKey ? { label, domain, colors: ramp.colors, midpoint: shadeMidpoint(quantity, domain), series: keyInfo.series } : undefined,
       cellxplorer_export_columns: columns,
-    } as Plotly.Data);
+    } as Plotly.Data;
+    measured.push(measuredTrace);
 
     if (source.showlegend && !legendKeys.has(key)) {
       legendKeys.add(key);
@@ -162,6 +171,26 @@ export function timeCapacityShadeRenderer(style: PlotStyle, samples: TimeCapacit
     }
     if (!lineMode) return;
     const group = JSON.stringify([sample.cell_id, key, source.xaxis, source.yaxis, source.line?.dash, source.line?.width, source.line?.shape]);
+    // Native one-colour traces carry both the measurements and the stroke on
+    // half-cycle plots. Keep gaps and provenance on exactly the same rows.
+    if (exactCycles) {
+      const first = values.find(finite);
+      const firstBand = first == null ? null : ramp.band(first);
+      const sourceBreaks = breaksBySample.get(sample);
+      const unknown = unknownBySample.get(sample)?.[quantity];
+      const sameBand = first != null && values.every((v, i) => {
+        if (!finite(source.x[i]) || !finite(source.y[i])) return true;
+        if (!finite(v) || ramp.band(v) !== firstBand) return false;
+        const row = rowAt(i);
+        if (!i || row == null || !finite(source.x[i - 1]) || !finite(source.y[i - 1])) return true;
+        return !sourceBreaks?.has(row) && !unknown?.has(row);
+      });
+      if (first != null && sameBand) {
+        Object.assign(measuredTrace, { line: { ...source.line, color: ramp.pointColor(first) },
+          cellxplorer_cycle_run: group });
+        return;
+      }
+    }
     function stroke(b: number, edge: number, x0: number, y0: number, x1: number, y1: number) {
       const id = group + ":" + b;
       let bucket = buckets.get(id);
@@ -169,8 +198,9 @@ export function timeCapacityShadeRenderer(style: PlotStyle, samples: TimeCapacit
         const x: Value[] = [], y: Value[] = [];
         const trace = { x, y, legendgroup: key, showlegend: false, name: source.name, type: source.type,
           mode: "lines", connectgaps: false, xaxis: source.xaxis, yaxis: source.yaxis, hoverinfo: "skip",
-          line: { ...source.line, color: b < 0 ? baseColor : ramp.colors[b] },
+          line: { ...source.line, color: b < 0 ? baseColor : ramp.colorAtBand(b) },
           opacity: b < 0 ? fallbackOpacity : 1, cellxplorer_analysis_sample: source.cellxplorer_analysis_sample,
+          cellxplorer_cycle_stroke_group: exactCycles ? group : undefined,
           cellxplorer_shade_drawing: true } as Plotly.Data;
         bucket = { x, y, trace, lastEdge: -2 };
         buckets.set(id, bucket);

@@ -601,6 +601,17 @@ test("per-point marker styling is thinned in lockstep with preview points", () =
   assert.deepEqual(marker.size, (trace.x as number[]).map((value) => (value === 500 ? 9 : 0)));
 });
 
+test("cycle-coloured preview keeps both sides of a source gap aligned with markers and hover rows", () => {
+  const x = Array.from({ length: 70 }, (_, i) => i);
+  const y = x.map(i => i === 25 ? null : i * 2);
+  const [preview] = decimatePreviewTraces([{ x, y, customdata: x, marker: { size: x },
+    cellxplorer_cycle_run: "cell-voltage" }], 5);
+  assert.deepEqual(preview.x, [0, 14, 24, 25, 26, 28, 42, 56, 69]);
+  assert.deepEqual(preview.customdata, preview.x);
+  assert.deepEqual(preview.marker.size, preview.x);
+  assert.equal(preview.y[preview.x.indexOf(25)], null);
+});
+
 test("undefined rules and overrides are treated as none", () => {
   const resolved = resolveSeriesStyle(base, cell(), undefined, undefined);
   assert.equal(resolved.color, "#111111");

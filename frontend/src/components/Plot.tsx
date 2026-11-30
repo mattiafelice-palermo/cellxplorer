@@ -2,9 +2,10 @@
 import Plotly from "plotly.js-dist-min";
 import type { Figure, PlotParams } from "react-plotly.js";
 import factoryModule from "react-plotly.js/factory";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { resolvePlotlyFactory } from "./plotFactory";
 import { referenceDragConfig, referenceLabelMoves, type ReferenceLabelMove } from "../features/analyses/editor/plotting/plotReferenceLines";
+import { liveCycleShadeCss } from "../features/analyses/editor/families/time-capacity/liveCycleShades";
 import {
   disposePlotlyCssZoomHoverCompensation,
   installPlotlyCssZoomHoverCompensation,
@@ -111,6 +112,8 @@ type PlotProps = PlotParams & {
 
 function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLayoutKey, onReferenceLabelMove, ...props }: PlotProps) {
   const graphDivRef = useRef<HTMLElement | null>(null);
+  const shadeScope = "cxplot" + useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const shadeCss = useMemo(() => liveCycleShadeCss(shadeScope, props.data), [shadeScope, props.data]);
   const latestVisibilityRef = useRef<PlotTraceVisibility | undefined>(traceVisibility);
   latestVisibilityRef.current = traceVisibility;
   const appliedVisibilityRef = useRef<PlotTraceVisibility | null>(null);
@@ -335,8 +338,11 @@ function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLay
   };
 
   return (
+    <>
+    {shadeCss && <style>{shadeCss}</style>}
     <PlotlyComponent
       {...props}
+      className={shadeCss ? [props.className, shadeScope].filter(Boolean).join(" ") : props.className}
       layout={passiveLayout}
       config={referenceConfig}
       onRelayout={(event) => {
@@ -358,6 +364,7 @@ function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLay
       onUpdate={handlePlotUpdated}
       onPurge={handlePlotPurged}
     />
+    </>
   );
 }
 

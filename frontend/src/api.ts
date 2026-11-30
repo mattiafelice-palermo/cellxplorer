@@ -1273,6 +1273,9 @@ export interface PlotCycleShading {
 }
 
 export interface ShadeScale {
+  /** Older saved endpoint pairs use the custom palette and linear emphasis. */
+  palette?: "series" | "custom";
+  emphasis?: "linear" | "early" | "late";
   low_color: string;
   high_color: string;
   low_opacity: number;
