@@ -4,6 +4,9 @@ This changelog is based on the git history after the initial CellXplorer baselin
 (`81b79a1`). Technical-only changes and test updates are summarized in terms of their
 user-facing impact.
 
+For 0.29.0, Alpha.53 is an unpublished development checkpoint. Alpha.54
+summarizes its changes and follow-ups since published Alpha.52.
+
 For 0.29.0, Alpha.30–51 are unpublished development checkpoints. Alpha.52
 summarizes their accumulated changes since published Alpha.29.
 
@@ -15,6 +18,18 @@ summarizes their accumulated changes since published Alpha.16.
 
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
+
+## 0.29.0-alpha.54 - 2026-11-30
+
+### New features
+
+- Give every counted cycle its own exact Time/Capacity shade across the full selected Cell range. Use a pale-to-intense fade in the series colour or custom two-colour endpoints, with linear, early or late emphasis.
+- Adjust the gradient's low and high bounds and midpoint with draggable handles, keyboard controls or exact inputs. Inspect colour hex values and opacity at each point, and sample the result with Preview at without changing the plot.
+
+### Bug fixes
+
+- Preserve individual cycle shades after zooming, closing the appearance editor and exporting PNGs, including the plot camera export.
+- Keep Series appearance open when Escape cancels an exact shade-value edit.
 
 ## 0.29.0-alpha.53 - 2026-11-30
 
