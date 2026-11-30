@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import type { AnalysisSpec, TimeCapacityResult, TimeCapacityTrace } from "../src/api.ts";
 import { cycleShadedColor, defaultCycleShadingConfig } from "../src/features/analyses/editor/plotting/cycleShading.ts";
-import { defaultShadeScale, seriesShadeScale, shadeDrivers, shadeEndpoints, sharedShadeDomains } from "../src/features/analyses/editor/plotting/seriesShades.ts";
+import { defaultShadeScale, editShadePoint, seriesShadeScale, shadeDrivers, shadeEndpoints, shadeMidpoint, shadePainter, shadeReadout, sharedShadeDomains } from "../src/features/analyses/editor/plotting/seriesShades.ts";
 import { shadeRamp, timeCapacityShadeRenderer, withSeriesShadeKeys } from "../src/features/analyses/editor/families/time-capacity/timeCapacityShadeTraces.ts";
 import { liveCycleShadeTraces } from "../src/features/analyses/editor/families/time-capacity/liveCycleShades.ts";
 
@@ -41,6 +41,87 @@ test("cycle scales address all 216 values, clamp bounds and preserve saved two-c
   const grouped = shadeRamp({ ...old, interval: 10 }, [1, 216], true, true);
   assert.equal(grouped.pointColor(11), grouped.pointColor(20));
   assert.notEqual(grouped.pointColor(20), grouped.pointColor(21));
+});
+
+test("three handles compress the shared colour and opacity curve and keep the preview value in physical units", () => {
+  const scale = { ...defaultShadeScale("cycle"), palette: "custom" as const, low_color: "#000000", high_color: "#ffffff",
+    low_opacity: 0.2, high_opacity: 0.8 };
+  const full: [number, number] = [1, 51];
+  const low = { ...scale, ...editShadePoint(scale, full, "low", 6) };
+  const clipped = { ...low, ...editShadePoint(low, low.range!, "high", 27) };
+  assert.equal(clipped.emphasis, "linear");
+  assert.deepEqual(clipped.range, [6, 27]);
+  const custom = { ...clipped, ...editShadePoint(clipped, clipped.range!, "midpoint", 13) };
+  assert.equal(custom.emphasis, "custom");
+  assert.equal(custom.midpoint_fraction, 1 / 3);
+  assert.equal(shadeMidpoint(custom, custom.range!), 13);
+  const style = makeSpec().presentation.plot_style!;
+  const saved = JSON.parse(JSON.stringify(custom));
+  assert.deepEqual(seriesShadeScale({ ...style, shade_scales: { cycle: saved } }, "cycle"), custom);
+  const ramp = shadeRamp(custom, custom.range!, true, true);
+  assert.equal(ramp.lineColor(1), "rgba(0,0,0,0.2)");
+  assert.equal(ramp.lineColor(13), "rgba(127.5,127.5,127.5,0.5)");
+  assert.equal(ramp.lineColor(51), "rgba(255,255,255,0.8)");
+  assert.deepEqual(shadeReadout(ramp.lineColor(13)), { hex: "#808080", opacity: 0.5 });
+  assert.deepEqual(shadeReadout("rgba(1e-7,127.5,255,2e-7)"), { hex: "#0080FF", opacity: 2e-7 });
+  const fractionalBounds = shadeRamp({ ...custom, midpoint_fraction: 0.25 }, [1.5, 3.5], true, true);
+  assert.deepEqual(shadeReadout(fractionalBounds.pointColor(2)), { hex: "#808080", opacity: 0.5 });
+  const probe = ramp.lineColor(22);
+  const shifted = { ...custom, ...editShadePoint(custom, custom.range!, "midpoint", 22) };
+  assert.equal(shadeRamp(shifted, custom.range!, true, true).lineColor(22), ramp.lineColor(13));
+  assert.notEqual(probe, ramp.lineColor(13));
+  assert.deepEqual(editShadePoint(custom, custom.range!, "high", 48), { range: [6, 48] });
+  assert.equal(shadeMidpoint(custom, [6, 48]), 20);
+  assert.equal(editShadePoint(custom, custom.range!, "midpoint", 27), undefined);
+  assert.equal(editShadePoint(custom, custom.range!, "low", 35), undefined);
+  assert.equal(editShadePoint(custom, custom.range!, "high", NaN), undefined);
+  for (const [emphasis, mid] of [["linear", 10], ["early", 0], ["late", -10 + 40 * Math.SQRT1_2]] as const) {
+    const preset = { ...custom, emphasis };
+    assert.equal(shadeMidpoint(preset, [-10, 30]), mid);
+  }
+  for (const bad of [0, 1, NaN, -20]) assert.equal(shadeMidpoint({ ...custom, midpoint_fraction: bad }, full), 26);
+});
+
+test("a narrow custom midpoint is represented in continuous strokes, markers, plot keys and grouped previews", () => {
+  const style = makeSpec().presentation.plot_style!;
+  const scale = { ...defaultShadeScale("voltage"), emphasis: "custom" as const, midpoint_fraction: 0.001,
+    low_color: "#000000", high_color: "#ffffff", low_opacity: 0, high_opacity: 1, range: [-1, 3] as [number, number] };
+  const mid = shadeMidpoint(scale, scale.range);
+  const ramp = shadeRamp(scale, scale.range, false);
+  assert.equal(ramp.colors.length, 32);
+  assert.equal(ramp.lineColor(mid), "rgba(128,128,128,0.5)");
+  assert.equal(ramp.lineColor(-2), "rgba(0,0,0,0)");
+  assert.equal(ramp.lineColor(5), "rgba(255,255,255,1)");
+  const grouped = shadeRamp({ ...scale, mode: "intervals", interval: 1 }, scale.range, false);
+  assert.equal(grouped.lineColor(-0.2), grouped.pointColor(-1));
+  assert.notEqual(grouped.pointColor(-0.2), grouped.pointColor(0));
+  for (const exact of [false, true]) {
+    const narrow = shadeRamp({ ...scale, mode: "intervals", interval: 10 }, [3, 5], exact, exact);
+    assert.equal(narrow.lineColor(4), "rgba(0,0,0,0)");
+    assert.equal(narrow.lineColor(5), "rgba(255,255,255,1)");
+    assert.equal(narrow.lineColor(15), narrow.lineColor(5));
+  }
+  const constant = shadeRamp(scale, [2, 2], false);
+  assert.equal(constant.lineColor(2), constant.pointColor(3));
+  style.series_overrides = { c1: { shades: { enabled: true, quantity: "voltage" } } };
+  style.shade_scales = { voltage: scale };
+  const sample = makeResult().cell_traces[0];
+  sample.shade_domains = { voltage: [-5, 5] };
+  sample.shade_values = { voltage: [-2, mid, 2, 5] };
+  function renderFrom(start: number) {
+    const renderer = timeCapacityShadeRenderer(style, [sample], true);
+    const x = [0, 1, 2, 3].slice(start);
+    renderer.add({ mode: "lines+markers", x, y: x, line: { color: "red" } }, sample, "c1", start);
+    return renderer.finish();
+  }
+  const all = renderFrom(0), part = renderFrom(1);
+  assert.deepEqual(part[0].marker!.color, (all[0].marker!.color as string[]).slice(1));
+  assert.deepEqual(all[0].marker!.color, sample.shade_values.voltage.map(v => ramp.pointColor(v!)));
+  assert.ok(all.some(t => t.line?.color === ramp.lineColor(mid)));
+  const exported = (all[0] as RenderedTrace).cellxplorer_export_columns!;
+  assert.deepEqual(exported.at(-1)!.values, sample.shade_values.voltage);
+  assert.match(String(withSeriesShadeKeys({}, all).annotations![0].text), /-0\.996/);
+  assert.equal(shadePainter(scale, ["#000000", "#ffffff"])(scale.midpoint_fraction), ramp.lineColor(mid));
 });
 
 test("216-cycle timeline batching retains every coloured edge, gap and measured hover row", () => {

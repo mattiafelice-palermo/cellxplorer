@@ -1,12 +1,13 @@
-import { Box, ColorInput, Group, Input, NumberInput, Paper, SegmentedControl, Select, Stack, Switch, Text } from "@mantine/core";
-import { useState } from "react";
+import { ColorInput, Group, Input, NumberInput, Paper, SegmentedControl, Select, Stack, Switch, Text } from "@mantine/core";
 import type { PlotStyle, SeriesShades, ShadeScale, TimeCapacityTrace } from "../../../../api";
 import { DebouncedNumberInput } from "../../../../components/DebouncedInputs";
-import { SHADE_LABELS, isCycleQuantity, seriesShadeScale, shadeEndpoints, shadeLabel, shadeMidpoint, shadePainter, sharedShadeDomains } from "./seriesShades";
+import { SHADE_LABELS, isCycleQuantity, seriesShadeScale, shadeEndpoints, shadeLabel, shadeMidpointFraction, sharedShadeDomains } from "./seriesShades";
+import { ShadeGradientControl } from "./ShadeGradientControl";
 
-export function SeriesShadesEditor({ choice, style, samples, seriesColor, coordinate, mixedQuantity, mixedScale, onChoice, onShared }: {
+export function SeriesShadesEditor({ choice, style, samples, seriesColor, pointsOnly, coordinate, mixedQuantity, mixedScale, onChoice, onShared }: {
   choice: SeriesShades; style: PlotStyle; samples: readonly TimeCapacityTrace[];
   seriesColor: string;
+  pointsOnly: boolean;
   coordinate?: string;
   mixedQuantity?: boolean;
   mixedScale?: boolean;
@@ -20,8 +21,6 @@ export function SeriesShadesEditor({ choice, style, samples, seriesColor, coordi
   const perCycle = cycles && (scale.mode === "continuous" || scale.interval === 1);
   const seriesFade = scale.palette === "series";
   const endpoints = shadeEndpoints(scale, seriesColor, style.plot_bgcolor);
-  const paint = shadePainter(scale, endpoints);
-  const gradient = Array.from({ length: 17 }, (_, i) => paint(i / 16)).join(", ");
   const options = [...new Set([...(coordinate ? [coordinate] : []), ...Object.keys(SHADE_LABELS), ...samples.flatMap(s => s.shade_recorded ?? []), q])];
   const patch = (change: Partial<ShadeScale>) => {
     const next = { ...scale, ...change };
@@ -29,7 +28,6 @@ export function SeriesShadesEditor({ choice, style, samples, seriesColor, coordi
     else onShared(q, next);
   };
   const hasResponse = samples.some(s => q in (s.shade_values ?? {}) || (q === "cycle" && s.segments !== undefined));
-  const format = (n: number) => Number(n.toPrecision(5)).toString();
   const endpoint = (position: "low" | "high", label: string) => {
     const colorKey = position === "low" ? "low_color" : "high_color";
     const opacityKey = position === "low" ? "low_opacity" : "high_opacity";
@@ -80,37 +78,21 @@ export function SeriesShadesEditor({ choice, style, samples, seriesColor, coordi
         onChange={v => v && patch({ palette: v === "series" ? "series" : "custom" })} />
       <Select size="xs" label="Progression" value={scale.emphasis} allowDeselect={false}
         data={[{ value: "linear", label: "Linear" }, { value: "early", label: cycles ? "Early emphasis" : "Low-value emphasis" },
-          { value: "late", label: cycles ? "Late emphasis" : "High-value emphasis" }]}
-        onChange={v => v && patch({ emphasis: v === "early" || v === "late" ? v : "linear" })} />
+          { value: "late", label: cycles ? "Late emphasis" : "High-value emphasis" }, { value: "custom", label: "Custom" }]}
+        onChange={v => {
+          if (v === "custom") patch({ emphasis: v, midpoint_fraction: shadeMidpointFraction(scale) });
+          else if (v === "early" || v === "late" || v === "linear") patch({ emphasis: v, midpoint_fraction: undefined });
+        }} />
     </Group>
     {seriesFade ? <Group grow gap="xs">{endpoint("low", "Low")}{endpoint("high", "High")}</Group>
       : <>{endpoint("low", "Low")}{endpoint("high", "High")}</>}
-    <Box h={7} aria-hidden style={{ borderRadius: 2, backgroundColor: style.plot_bgcolor, backgroundImage: `linear-gradient(to right, ${gradient})` }} />
-    {range && <Group justify="space-between"><Text size="xs">{format(range[0])}</Text>
-      {range[1] !== range[0] && <Text size="xs">{format(shadeMidpoint(q, range))}</Text>}
-      <Text size="xs">{format(range[1])}</Text></Group>}
+    {range && <ShadeGradientControl key={q} quantity={q} scale={scale} range={range} actual={actual}
+      endpoints={endpoints} pointsOnly={pointsOnly} background={style.plot_bgcolor} onChange={patch} />}
     <Switch size="xs" label="Set range manually" checked={!!scale.range}
       onChange={e => patch({ range: e.currentTarget.checked ? [range?.[0] ?? 0, range && range[1] > range[0] ? range[1] : (range?.[0] ?? 0) + 1] : undefined })} />
-    {scale.range ? <RangeInputs key={q} range={scale.range} onChange={v => patch({ range: v })} /> :
-      <Text size="xs" c="dimmed">The range covers the complete records of the selected Cells.</Text>}
+    {!scale.range && <Text size="xs" c="dimmed">The range covers the complete records of the selected Cells.</Text>}
     {hasResponse && !actual && <Text size="xs" c="dimmed">{q === "estimated_soc_pct"
       ? "Enter starting SOC and a capacity reference in Time/Capacity settings."
       : "This quantity has no usable readings for these Cells."} The series uses its base colour where values are unavailable.</Text>}
   </Stack></Paper>;
-}
-
-function RangeInputs({ range, onChange }: { range: [number, number]; onChange: (v: [number, number]) => void }) {
-  const [pending, setPending] = useState<[number | string, number | string] | null>(null);
-  const values = pending ?? range;
-  function edit(i: number, value: string | number) {
-    const next: [number | string, number | string] = [...values];
-    next[i] = value;
-    if (typeof next[0] === "number" && typeof next[1] === "number" && next[1] > next[0]) {
-      onChange([next[0], next[1]]); setPending(null);
-    } else setPending(next);
-  }
-  return <Stack gap={2}><Group grow gap="xs">
-    {["Minimum", "Maximum"].map((label, i) => <NumberInput key={label} size="xs" label={label}
-      value={values[i]} onChange={v => edit(i, v)} />)}
-  </Group>{pending && <Text size="xs" c="red">Maximum must be greater than minimum.</Text>}</Stack>;
 }

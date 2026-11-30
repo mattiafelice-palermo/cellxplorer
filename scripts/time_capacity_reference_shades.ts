@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { timeCapacityShadeRenderer } from "../frontend/src/features/analyses/editor/families/time-capacity/timeCapacityShadeTraces.ts";
 import { defaultShadeScale, isCycleQuantity } from "../frontend/src/features/analyses/editor/plotting/seriesShades.ts";
-import type { PlotStyle, TimeCapacityTrace } from "../frontend/src/api.ts";
+import type { PlotStyle, ShadeScale, TimeCapacityTrace } from "../frontend/src/api.ts";
 
 type Value = number | null;
 type Run = {
@@ -40,7 +40,13 @@ const results = views.map(({ runs, ...view }) => {
       high_opacity: 0.8,
     };
     const base = "#687078";
-    const domain = view.domains[quantity];
+    const fullDomain = view.domains[quantity];
+    const custom: ShadeScale = { ...override, emphasis: "custom", midpoint_fraction: 1 / 3 };
+    if (fullDomain && fullDomain[1] > fullDomain[0]) {
+      const inset = (fullDomain[1] - fullDomain[0]) / 8;
+      const trim = isCycleQuantity(quantity) ? Math.floor(inset) : inset;
+      custom.range = [fullDomain[0] + trim, fullDomain[1] - trim];
+    }
     const values = runs.flatMap((r) => r.shades[quantity]);
     const sample = {
       shade_values: { [quantity]: values },
@@ -52,7 +58,9 @@ const results = views.map(({ runs, ...view }) => {
     for (const [series, scale] of [
       ["shared", shared],
       ["override", override],
+      ["custom", custom],
     ] as const) {
+      const domain = series === "custom" && custom.range ? custom.range : fullDomain;
       const style = {
         plot_bgcolor: "#ffffff",
         shade_scales: { [quantity]: shared },
@@ -61,7 +69,7 @@ const results = views.map(({ runs, ...view }) => {
             shades: {
               enabled: true,
               quantity,
-              ...(series === "override" ? { scale: override } : {}),
+              ...(series === "shared" ? {} : { scale }),
             },
           },
         },
@@ -117,7 +125,8 @@ const results = views.map(({ runs, ...view }) => {
           const rgba = String(color).match(/^rgba\(([\d.eE+-]+),([\d.eE+-]+),([\d.eE+-]+),([\d.eE+-]+)\)$/);
           assert.ok(rgba, `Unpainted ${quantity} value ${v}`);
           const exact = isCycleQuantity(quantity);
-          const fraction = scale.emphasis === "late" ? position ** 2 : position;
+          const fraction = series === "custom" ? position ** (Math.log(0.5) / Math.log(1 / 3))
+            : scale.emphasis === "late" ? position ** 2 : position;
           const tolerance =
             !exact && scale.mode === "intervals" && domain[1] - domain[0] >= 96
               ? 1 / 95
@@ -181,7 +190,7 @@ const results = views.map(({ runs, ...view }) => {
           }
         }
       }
-      figures[quantity][series] = lines.map((t) => ({
+      if (series !== "custom") figures[quantity][series] = lines.map((t) => ({
         color: t.line.color,
         x: compact(t.x),
         y: compact(t.y),

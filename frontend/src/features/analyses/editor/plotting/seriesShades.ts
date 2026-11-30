@@ -35,9 +35,29 @@ export function shadeCoordinate(spec: AnalysisSpec): string | undefined {
 }
 export const isShadeCategory = (id: string) => ["cycle", "source_cycle", "source_position", "step"].includes(id);
 export const isCycleQuantity = (id: string) => id === "cycle" || id === "source_cycle";
-export function shadeMidpoint(quantity: string, [lo, hi]: [number, number]) {
-  const mid = lo + (hi - lo) / 2;
-  return isCycleQuantity(quantity) && Number.isInteger(lo) && Number.isInteger(hi) ? Math.round(mid) : mid;
+export function shadeMidpointFraction(scale: ShadeScale): number {
+  if (scale.emphasis === "early") return 0.25;
+  if (scale.emphasis === "late") return Math.SQRT1_2;
+  const fraction = scale.midpoint_fraction;
+  return scale.emphasis === "custom" && typeof fraction === "number" && fraction > 0 && fraction < 1 ? fraction : 0.5;
+}
+
+export type ShadePoint = "low" | "midpoint" | "high";
+export type ShadeRange = [number, number];
+
+export function shadeMidpoint(scale: ShadeScale, [low, high]: ShadeRange) {
+  return low + (high - low) * shadeMidpointFraction(scale);
+}
+
+/** Endpoints set physical bounds. A midpoint edit changes the curve inside those bounds. */
+export function editShadePoint(scale: ShadeScale, range: ShadeRange, point: ShadePoint, value: number): Partial<ShadeScale> | undefined {
+  if (!Number.isFinite(value)) return;
+  const [low, high] = range;
+  if (point === "low") return value < high && value !== low ? { range: [value, high] } : undefined;
+  if (point === "high") return value > low && value !== high ? { range: [low, value] } : undefined;
+  if (value <= low || value >= high || value === shadeMidpoint(scale, range)) return;
+  const fraction = (value - low) / (high - low);
+  if (fraction > 0 && fraction < 1) return { emphasis: "custom", midpoint_fraction: fraction };
 }
 
 export function defaultShadeScale(quantity: string): ShadeScale {
@@ -97,7 +117,8 @@ export function seriesShadeScale(style: PlotStyle, quantity: string, override?: 
   const range = saved.range;
   return {
     palette: saved.palette === "series" ? "series" : "custom",
-    emphasis: saved.emphasis === "early" || saved.emphasis === "late" ? saved.emphasis : "linear",
+    emphasis: saved.emphasis === "custom" || saved.emphasis === "early" || saved.emphasis === "late" ? saved.emphasis : "linear",
+    ...(saved.emphasis === "custom" && { midpoint_fraction: shadeMidpointFraction(saved) }),
     low_color: color(saved.low_color, defaults.low_color), high_color: color(saved.high_color, defaults.high_color),
     low_opacity: opacity(saved.low_opacity), high_opacity: opacity(saved.high_opacity),
     mode: saved.mode === "intervals" || saved.mode === "continuous" ? saved.mode : defaults.mode,
@@ -115,9 +136,11 @@ export function shadeEndpoints(scale: ShadeScale, seriesColor: string, backgroun
 
 export function shadePainter(scale: ShadeScale, endpoints: readonly [string, string], exact = false) {
   const [first, last] = endpoints.map(hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)));
+  const midpoint = shadeMidpointFraction(scale);
+  const exponent = scale.emphasis === "custom" ? Math.log(0.5) / Math.log(midpoint) : 1;
   return (fraction: number) => {
-    const t = scale.emphasis === "early" ? Math.sqrt(fraction)
-      : scale.emphasis === "late" ? fraction * fraction : fraction;
+    const t = fraction === midpoint ? 0.5 : scale.emphasis === "early" ? Math.sqrt(fraction)
+      : scale.emphasis === "late" ? fraction * fraction : scale.emphasis === "custom" ? fraction ** exponent : fraction;
     // Preserve sub-channel differences on long cycle scales. The output device
     // determines the final display precision of an individual pixel.
     const channels = first.map((v, i) => {
@@ -126,4 +149,11 @@ export function shadePainter(scale: ShadeScale, endpoints: readonly [string, str
     });
     return `rgba(${channels.join(",")},${scale.low_opacity + t * (scale.high_opacity - scale.low_opacity)})`;
   };
+}
+
+/** CSS accepts fractional RGB channels on exact cycle scales; a six-digit hex uses the nearest byte. */
+export function shadeReadout(rgba: string) {
+  const [r, g, b, opacity] = rgba.slice(5, -1).split(",").map(Number);
+  const hex = "#" + [r, g, b].map(v => Math.round(v).toString(16).padStart(2, "0")).join("").toUpperCase();
+  return { hex, opacity };
 }

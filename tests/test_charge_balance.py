@@ -76,7 +76,7 @@ class ChargeBalanceTests(unittest.TestCase):
         comp = {"time_capacity": {"balance": settings}}
         presentation = {"plot_styles": {"time_capacity": {
             "series_overrides": {"c7|balance_voltage": {"shades": {"enabled": True, "quantity": "estimated_soc_pct"}}},
-            "shade_scales": {"estimated_soc_pct": {"range": [0, 100]}},
+            "shade_scales": {"estimated_soc_pct": {"range": [0, 100], "emphasis": "custom", "midpoint_fraction": 0.3}},
         }}}
         spec = {"computation": comp, "presentation": presentation, "saved_plots": [
             {"computation": deepcopy(comp), "presentation": deepcopy(presentation)}]}
@@ -85,7 +85,9 @@ class ChargeBalanceTests(unittest.TestCase):
             self.assertEqual(recipe["computation"]["time_capacity"]["balance"]["references"]["8"], references["7"])
             style = recipe["presentation"]["plot_styles"]["time_capacity"]
             self.assertEqual(style["series_overrides"]["c8|balance_voltage"]["shades"]["quantity"], "estimated_soc_pct")
-            self.assertEqual(style["shade_scales"]["estimated_soc_pct"]["range"], [0, 100])
+            self.assertEqual(style["shade_scales"]["estimated_soc_pct"], {
+                "range": [0, 100], "emphasis": "custom", "midpoint_fraction": 0.3,
+            })
         for invalid in (0, -1, np.nan, np.inf):
             self.assertEqual(charge_balance.calibration({"references": {"7": {
                 "capacity_mah": invalid, "start_soc_pct": 110,

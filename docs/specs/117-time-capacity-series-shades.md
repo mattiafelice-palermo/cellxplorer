@@ -34,6 +34,16 @@ to the full series colour. Saved two-colour endpoints and their opacities remain
 Linear progression gives equal changes per unit. Early emphasis uses the square root of the
 normalized value and late emphasis uses its square. Colour and opacity follow the same progression.
 
+The gradient has three handles in the driving quantity’s units. Low and High set the two limits.
+Values outside them keep the nearest endpoint colour and opacity. Midpoint sets the value that gets
+the halfway blend of both. Dragging or entering a midpoint selects Custom. Changing an endpoint
+keeps the midpoint’s relative position, including for the three presets. Switching manual range off
+restores the full selected Cell range. An exact endpoint can extend beyond the recorded range.
+
+The three exact inputs show their colours against the plot background, with a copyable six-digit
+hex and a separate opacity. Preview at samples the plotted colour at a fixed value as the scale is
+edited, including interval grouping. Its value belongs to the editor. It does not change the plot.
+
 ## Rendering and persistence
 
 Project and align drivers before windowing and display sampling. Only enabled drivers enter

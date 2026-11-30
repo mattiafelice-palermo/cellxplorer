@@ -1886,6 +1886,13 @@ replace the SVG paths during a mixed WebGL/SVG redraw after the figure callback 
 Image and portable figures need self-contained native per-colour strokes. Use the same
 palette and data domain for the legend, the editor preview and both renderings.
 
+The three Shades handles share a colour and opacity transfer function. Store endpoint limits in
+driver units and the custom midpoint as a fraction strictly between zero and one within those
+limits. The curve reaches half intensity at that fraction. In `seriesShadeRamp.ts`, exact cycles,
+grouped intervals, bounded continuous line strokes and continuously coloured markers have distinct
+sampling rules. Sample that same ramp for the editor’s fixed-value preview. Pointer movement updates
+the editor locally and releases one presentation edit when a drag completes.
+
 Cycle-number Shades can also read the counted cycle already aligned with every plotted row.
 Older responses carry the full numbered range in the source segments. Preserve the segment
 row indices through curve splits and leave display-only rows uncoloured by cycle.

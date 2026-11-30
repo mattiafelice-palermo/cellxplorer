@@ -1203,6 +1203,7 @@ export function SeriesStyleModal({
   const shadesEditor = shadeSamples && allShaded && <SeriesShadesEditor key={shadeKeys.join(",")}
     choice={shadeChoice} style={draftBaseStyle} samples={shadeSamples} coordinate={shadeCoordinate}
     seriesColor={resolvedByKey.get(shadeKeys[0])?.color ?? plotPalette(draftBaseStyle)[0]}
+    pointsOnly={resolvedByKey.get(shadeKeys[0])?.markerMode === "points"}
     mixedQuantity={mixedShadeQuantity} mixedScale={mixedShadeScale}
     onChoice={shades => commit(applySeriesOverridePatch(draftOverrides, shadeKeys, { shades }), draftRules)}
     onShared={(q, scale) => patchBaseStyle({ shade_scales: { ...draftBaseStyle.shade_scales, [q]: scale } })} />;

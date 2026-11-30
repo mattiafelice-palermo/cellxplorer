@@ -1275,7 +1275,9 @@ export interface PlotCycleShading {
 export interface ShadeScale {
   /** Older saved endpoint pairs use the custom palette and linear emphasis. */
   palette?: "series" | "custom";
-  emphasis?: "linear" | "early" | "late";
+  emphasis?: "linear" | "early" | "late" | "custom";
+  /** Position of the halfway colour and opacity within the low/high range, for Custom. */
+  midpoint_fraction?: number;
   low_color: string;
   high_color: string;
   low_opacity: number;
