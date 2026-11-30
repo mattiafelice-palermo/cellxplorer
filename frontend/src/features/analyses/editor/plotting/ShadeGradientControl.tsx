@@ -39,7 +39,7 @@ function ExactInput({ label, value, validate, onCommit, disabled }: {
     setError(message);
     if (!message) { if (number !== value) onCommit(number); setText(null); }
   };
-  return <TextInput label={label} size="xs" inputMode="decimal" disabled={disabled}
+  return <TextInput label={label} size="xs" inputMode="decimal" disabled={disabled} data-mantine-stop-propagation={text !== null}
     value={text ?? format(value)} error={error}
     onChange={event => { setText(event.currentTarget.value); setError(undefined); }}
     onBlur={commit} onKeyDown={event => {
