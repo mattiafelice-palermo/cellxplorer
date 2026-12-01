@@ -129,7 +129,7 @@ import {
   currentPlotStyle,
   writeScopedStyle,
 } from "../../plotting/plotStyle";
-import { retainedRenderSpec, timeCapacityViewSignature } from "./timeCapacityRenderSpec";
+import { timeCapacityRenderSpec, timeCapacityViewSignature } from "./timeCapacityRenderSpec";
 import { sampleSlotsForResult, timeCapacityBaseFor, type SeriesBaseFor } from "../../plotting/seriesBaseStyle";
 import { cycleShadedColor, cycleShadingSupported, resolvedCycleShading, withCycleShadingKey } from "../../plotting/cycleShading";
 import {
@@ -2488,10 +2488,7 @@ function TimeCapacityPlotCardView({
   // range while a replacement request is in flight. Visibility is a local
   // draft concern, though, so carry the current selection into that retained
   // render spec and let the plot hide the toggled trace immediately.
-  const renderSpec =
-    renderSpecBase === spec
-      ? renderSpecBase
-      : retainedRenderSpec(renderSpecBase, spec);
+  const renderSpec = timeCapacityRenderSpec(renderSpecBase, spec);
   const renderCfg = timeCapacityConfig(renderSpec);
   useEffect(() => {
     if (!timeResult.isPlaceholderData && queryResult) {

@@ -196,7 +196,7 @@ import {
   DebouncedNumberInput,
   DebouncedTextInput,
 } from "../../../components/DebouncedInputs";
-import { deadGroupIds, editedSpec, persistableSpec, withoutDeadGroups } from "./policies/analysisSpecLifecycle";
+import { deadGroupCleanup, editedSpec, persistableSpec } from "./policies/analysisSpecLifecycle";
 import { PlotStylePanel } from "./plotting/PlotStylePanel";
 import {
   copyRememberedPlotStyleSections,
@@ -4185,13 +4185,15 @@ function AnalysisEditorView({
   // editors still hold the old selection until we drop those dead entries.
   useEffect(() => {
     if (!spec || !groupsQuery.isSuccess) return;
-    const dead = deadGroupIds(spec, new Set(groupsQuery.data.map((group) => group.id)));
-    if (dead.size === 0) return;
-    const serverSpec = analysis.data ? normalizeSpec(analysis.data.spec) : null;
-    const { serverAlreadyClean } = withoutDeadGroups(spec, dead, serverSpec);
-    setSpec((current) => (current ? withoutDeadGroups(current, dead, serverSpec).spec : current));
-    setDirty(!serverAlreadyClean);
-    if (serverAlreadyClean) setSaveStatus("saved");
+    const cleanup = deadGroupCleanup(
+      spec,
+      new Set(groupsQuery.data.map((group) => group.id)),
+      analysis.data ? normalizeSpec(analysis.data.spec) : null,
+    );
+    if (!cleanup) return;
+    setSpec((current) => (current ? cleanup.apply(current) : current));
+    setDirty(cleanup.dirty);
+    if (!cleanup.dirty) setSaveStatus("saved");
   }, [analysis.data, groupsQuery.data, groupsQuery.isSuccess, spec]);
 
   useEffect(() => {

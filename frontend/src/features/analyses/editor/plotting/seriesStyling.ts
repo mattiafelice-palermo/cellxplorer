@@ -761,7 +761,7 @@ export function rowMatchingRules(
   return (rules ?? []).filter((rule) => lines.some((line) => seriesMatchesRule(line, rule)));
 }
 
-/** The style of every line an editor row stands for. */
+/** The style of every line an editor row stands for: the series itself, or each member of a group row. */
 export function rowResolvedStyles(
   descriptor: SeriesDescriptor,
   own: ResolvedSeriesStyle,
@@ -772,20 +772,44 @@ export function rowResolvedStyles(
   return descriptor.members?.map((line) => resolveSeriesStyle(baseFor(line), line, rules, overrides)) ?? [own];
 }
 
-/** The value of each field shared by every line, or mixed. */
-export function sharedSeriesStyle(styles: readonly ResolvedSeriesStyle[]) {
-  const shared = <K extends keyof ResolvedSeriesStyle>(key: K) => sharedValue(styles.map((style) => style[key]));
+/** Every drawn line behind each editor row. */
+export function editorRowStyles(
+  descriptors: readonly SeriesDescriptor[],
+  resolved: ReadonlyMap<string, ResolvedSeriesStyle>,
+  baseFor: (line: SeriesDescriptor) => BaseSeriesStyle,
+  rules: SeriesStyleRule[] | undefined,
+  overrides: Record<string, SeriesStyleOverride> | undefined,
+): Map<string, ResolvedSeriesStyle[]> {
+  return new Map(descriptors.flatMap((descriptor) => {
+    const own = resolved.get(descriptor.key);
+    return own ? [[descriptor.key, rowResolvedStyles(descriptor, own, baseFor, rules, overrides)] as const] : [];
+  }));
+}
+
+/** One field across every line behind the selected rows. `first` is the first line's own value. */
+export type RowValue<T> = SharedValue<T> & { first: T | undefined };
+
+/** What the form shows for the selected rows: each field's shared value, or mixed, over all their lines. */
+export function selectedRowsStyle(
+  rows: ReadonlyMap<string, readonly ResolvedSeriesStyle[]>,
+  selected: Iterable<string>,
+) {
+  const styles = Array.from(selected).flatMap((key) => rows.get(key) ?? []);
+  const field = <K extends keyof ResolvedSeriesStyle>(key: K): RowValue<ResolvedSeriesStyle[K]> => ({
+    ...sharedValue(styles.map((style) => style[key])),
+    first: styles[0]?.[key],
+  });
   return {
-    color: shared("color"),
-    opacity: shared("opacity"),
-    markerMode: shared("markerMode"),
-    lineDash: shared("lineDash"),
-    lineWidth: shared("lineWidth"),
-    lineShape: shared("lineShape"),
-    markerSymbol: shared("markerSymbol"),
-    markerSize: shared("markerSize"),
-    markerOpen: shared("markerOpen"),
-    showInLegend: shared("showInLegend"),
+    color: field("color"),
+    opacity: field("opacity"),
+    markerMode: field("markerMode"),
+    lineDash: field("lineDash"),
+    lineWidth: field("lineWidth"),
+    lineShape: field("lineShape"),
+    markerSymbol: field("markerSymbol"),
+    markerSize: field("markerSize"),
+    markerOpen: field("markerOpen"),
+    showInLegend: field("showInLegend"),
   };
 }
 
@@ -794,6 +818,15 @@ export function fieldState<T, B>(shared: SharedValue<T>, empty: B, fallback: T) 
   return shared.mixed
     ? { value: empty, placeholder: "Mixed" as const }
     : { value: shared.value ?? fallback, placeholder: undefined };
+}
+
+/**
+ * The same for a number field, which can also be stepped while it is empty. Mantine steps an empty
+ * field from its own start value, 0, clamped to the minimum: one key press on a mixed Opacity would
+ * make every line nearly invisible. Start from the first line instead.
+ */
+export function numberFieldState(shared: RowValue<number>, fallback: number) {
+  return { ...fieldState(shared, "" as const, fallback), startValue: shared.first ?? fallback };
 }
 
 function assign<T>(current: T, next: T | null | undefined): T {

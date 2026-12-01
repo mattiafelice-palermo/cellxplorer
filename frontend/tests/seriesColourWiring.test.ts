@@ -3,13 +3,17 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import type { AnalysisSpec, PlotStyle } from "../src/api.ts";
+import type { AnalysisSpec, PlotStyle, SeriesStyleRule } from "../src/api.ts";
 import { cycleViewSignature } from "../src/features/analyses/editor/families/cycles/cycleViewSignature.ts";
-import { retainedRenderSpec, timeCapacityViewSignature } from "../src/features/analyses/editor/families/time-capacity/timeCapacityRenderSpec.ts";
+import { timeCapacityRenderSpec, timeCapacityViewSignature } from "../src/features/analyses/editor/families/time-capacity/timeCapacityRenderSpec.ts";
 import { defaultCycleShadingConfig } from "../src/features/analyses/editor/plotting/cycleShading.ts";
 import { currentPlotStyle } from "../src/features/analyses/editor/plotting/plotStyle.ts";
+import { timeCapacityEditorBaseFor, timeCapacityEditorDescriptors } from "../src/features/analyses/editor/plotting/seriesEditorModel.ts";
 import type { SeriesBaseFor } from "../src/features/analyses/editor/plotting/seriesBaseStyle.ts";
-import { fieldState, sharedSeriesStyle, type ResolvedSeriesStyle, type SeriesDescriptor } from "../src/features/analyses/editor/plotting/seriesStyling.ts";
+import {
+  editorRowStyles, fieldState, numberFieldState, resolveAllSeriesStyles, selectedRowsStyle,
+  type ResolvedSeriesStyle, type SeriesDescriptor,
+} from "../src/features/analyses/editor/plotting/seriesStyling.ts";
 import { loadFamilyRenderers } from "./support/familyTraceRenderers.ts";
 import { TAB, cellEntry, groupEntry, makeResult, makeSpec, render, type CaseOptions, type Family } from "./support/seriesColourCases.ts";
 
@@ -138,7 +142,8 @@ test("every plot rebuilds when a slot moves, and only then", () => {
     assert.notEqual(signature(spec), signature(moved));
   }
   assert.match(source("families/cycles/CyclePlotCard.tsx"), /const viewSignature = useMemo\(\s*\(\) => cycleViewSignature\(spec\),\s*\[spec\],/);
-  assert.match(source("families/time-capacity/TimeCapacityPlotCard.tsx"), /timeCapacityViewSignature\(renderSpec, renderCfg\)/);
+  assert.match(source("families/time-capacity/TimeCapacityPlotCard.tsx"),
+    /const viewSignature = useMemo\(\s*\(\) =>\s*timeCapacityViewSignature\(renderSpec, renderCfg\),\s*\[renderSpec\],?\s*\);/);
 });
 
 test("a retained Time/Capacity result is drawn with the live membership, slots and visibility", () => {
@@ -146,13 +151,14 @@ test("a retained Time/Capacity result is drawn with the live membership, slots a
   const live = makeSpec("timeCapacity", {
     entries: [cellEntry(2)], colorSlots: { c2: 1 }, hideSeries: ["time_capacity:c2"], computation: { cycle_end: 9 },
   });
-  const spec = retainedRenderSpec(old, live);
+  assert.equal(timeCapacityRenderSpec(live, live), live, "a live result is drawn with the live spec itself");
+  const spec = timeCapacityRenderSpec(old, live);
   assert.deepEqual(spec.color_slots, { c2: 1 });
   assert.equal(spec.selection, live.selection);
   assert.deepEqual(spec.presentation.hidden_series_ids, ["time_capacity:c2"]);
   assert.equal(spec.computation, old.computation, "the figure still answers the request it was made for");
-  assert.deepEqual(retainedRenderSpec({ ...old, color_slots: { c1: 0 } }, makeSpec("timeCapacity", {})).color_slots, undefined);
-  assert.match(source("families/time-capacity/TimeCapacityPlotCard.tsx"), /: retainedRenderSpec\(renderSpecBase, spec\);/);
+  assert.deepEqual(timeCapacityRenderSpec({ ...old, color_slots: { c1: 0 } }, makeSpec("timeCapacity", {})).color_slots, undefined);
+  assert.match(source("families/time-capacity/TimeCapacityPlotCard.tsx"), /const renderSpec = timeCapacityRenderSpec\(renderSpecBase, spec\);/);
 });
 
 test("Shades and Cycle shading start from the sample's own colour, whatever is hidden", async () => {
@@ -184,10 +190,11 @@ test("every field of a row summarises all the lines behind it", () => {
     color: "#ff00ff", lineWidth: 6, lineDash: "dot", lineShape: "hv", markerMode: "points",
     markerSymbol: "square", markerSize: 9, markerOpen: true, opacity: 0.3, showInLegend: false,
   };
-  const same = sharedSeriesStyle([line(), line()]);
+  const summary = (...styles: ResolvedSeriesStyle[]) => selectedRowsStyle(new Map([["a", styles]]), ["a"]);
+  const same = summary(line(), line());
   for (const key of Object.keys(changes) as (keyof typeof same)[]) {
     assert.equal(same[key].mixed, false, key);
-    const mixed = sharedSeriesStyle([line(), line({ [key]: changes[key] })]);
+    const mixed = summary(line(), line({ [key]: changes[key] }));
     assert.equal(mixed[key].mixed, true, key);
     for (const other of Object.keys(changes) as (keyof typeof same)[]) if (other !== key) assert.equal(mixed[other].mixed, false);
   }
@@ -196,10 +203,54 @@ test("every field of a row summarises all the lines behind it", () => {
   assert.deepEqual(fieldState({ value: undefined, mixed: false }, "", 1), { value: 1, placeholder: undefined });
 });
 
+test("a mixed number field steps from the first line, never from the minimum", () => {
+  const rows = new Map([["a", [line({ opacity: 0.8, lineWidth: 4, markerSize: 7 }), line({ opacity: 0.3, lineWidth: 6, markerSize: 9 })]]]);
+  const { opacity, lineWidth, markerSize } = selectedRowsStyle(rows, ["a"]);
+  assert.deepEqual(numberFieldState(opacity, 1), { value: "", placeholder: "Mixed", startValue: 0.8 });
+  assert.deepEqual(numberFieldState(lineWidth, 2.5), { value: "", placeholder: "Mixed", startValue: 4 });
+  assert.deepEqual(numberFieldState(markerSize, 5), { value: "", placeholder: "Mixed", startValue: 7 });
+  assert.deepEqual(numberFieldState(selectedRowsStyle(rows, []).opacity, 1), { value: 1, placeholder: undefined, startValue: 1 });
+  const code = source("plotting/SeriesStyleModal.tsx");
+  for (const field of ["opacity", "lineWidth", "markerSize"]) {
+    assert.equal(code.split("numberFieldState(bulkResolved." + field + ", ").length - 1, 2, field + ": both forms");
+  }
+});
+
+test("the form summarises every member of a group row, as the plot draws them", async () => {
+  const rule = { color: "#ff00ff", line_dash: "dot", line_width: 6, opacity: 0.3 };
+  const rules = [{ id: "r", enabled: true, field: "cell_name", operator: "equals", value: "Cell 12", style: rule }] as SeriesStyleRule[];
+  const options: CaseOptions = { entries: [groupEntry(7), cellEntry(1)], style: { series_rules: rules } };
+  const spec = makeSpec("timeCapacity", options);
+  const result = { ...(makeResult("timeCapacity", options) as object), settings: spec.computation.time_capacity } as any;
+  const descriptors = timeCapacityEditorDescriptors(spec, result);
+  const baseFor = timeCapacityEditorBaseFor(spec, result, currentPlotStyle(spec, "time_capacity"));
+  const resolved = resolveAllSeriesStyles({ descriptors, baseFor, rules });
+  const rows = editorRowStyles(descriptors, resolved, baseFor, rules, undefined);
+  const group = selectedRowsStyle(rows, ["g7"]);
+  for (const field of ["color", "lineDash", "lineWidth", "opacity"] as const) assert.equal(group[field].mixed, true, field);
+  assert.equal(selectedRowsStyle(rows, ["c1"]).opacity.mixed, false);
+  const traces = render(await loadFamilyRenderers(), { family: "timeCapacity", options });
+  assert.deepEqual(rows.get("g7")!.map((item) => [item.color, item.opacity, item.lineWidth, item.lineDash]),
+    traces.filter((trace) => /Group 7/.test(trace.name)).map((trace) => [trace.line.color, trace.opacity, trace.line.width, trace.line.dash]));
+  assert.deepEqual(editorRowStyles([...descriptors, { ...descriptors[0], key: "unknown" }], resolved, baseFor, rules, undefined).size, descriptors.length);
+  const code = source("plotting/SeriesStyleModal.tsx");
+  assert.match(code, /const rowStyles = useMemo\(\s*\(\) => editorRowStyles\(descriptors, resolvedByKey, baseFor, draftRules, draftOverrides\),\s*\[descriptors, resolvedByKey, baseFor, draftRules, draftOverrides\],/);
+  assert.match(code, /const bulkResolved = useMemo\(\(\) => selectedRowsStyle\(rowStyles, bulkTargetKeys\), \[rowStyles, bulkTargetKeys\]\);/);
+});
+
+test("the panel and the rows recompute when what they depend on changes", () => {
+  const panelCode = source("plotting/PlotStylePanel.tsx");
+  assert.match(panelCode, /const style = useMemo\(\(\) => currentPlotStyle\(spec, axisScope\), \[spec, axisScope\]\);/);
+  assert.match(panelCode, /\}, \[style, spec, seriesBaseForStyle, timeCapacityResult, computeResult\]\);/);
+  assert.match(panelCode, /\}, \[timeCapacityResult, computeResult, spec, ceOverlayActive, yTitlePlaceholder\]\);/);
+  assert.match(source("families/chargeability/ChargeabilityPlotCard.tsx"),
+    /chargeabilityEditorMatches\(result\.data, spec\) : \[\]\),\s*\[result\.data, spec\],/);
+});
+
 test("the single-row form shows the summary in every field and cannot write a mixed colour on blur", () => {
   const form = source("plotting/SeriesStyleModal.tsx").split(") : !active ? (")[1].split("function MixedStateSwitch")[0];
   for (const field of ["color", "opacity", "markerMode", "lineDash", "lineWidth", "lineShape", "markerSymbol", "markerSize"]) {
-    assert.match(form, new RegExp("fieldState\\(bulkResolved\\." + field + ", "), field);
+    assert.match(form, new RegExp("(?:fieldState|numberFieldState)\\(bulkResolved\\." + field + ", "), field);
   }
   for (const field of ["markerOpen", "showInLegend"]) assert.match(form, new RegExp("mixed=\\{bulkResolved\\." + field + "\\.mixed\\}"), field);
   assert.match(form, /fixOnBlur=\{!bulkResolved\.color\.mixed\}/);

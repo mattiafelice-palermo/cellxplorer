@@ -26,7 +26,7 @@ export function persistableSpec(spec: AnalysisSpec): AnalysisSpec {
 }
 
 /** Replicate groups the spec still selects although they no longer exist. */
-export function deadGroupIds(spec: AnalysisSpec, liveGroupIds: ReadonlySet<number>): Set<number> {
+function deadGroupIds(spec: AnalysisSpec, liveGroupIds: ReadonlySet<number>): Set<number> {
   return new Set(
     (spec.selection.entries ?? [])
       .filter((entry) => entry.kind === "replicate_group" && !liveGroupIds.has(entry.ref_id))
@@ -41,7 +41,7 @@ export function deadGroupIds(spec: AnalysisSpec, liveGroupIds: ReadonlySet<numbe
  * and nothing needs saving, so this editor shows exactly what a reload would. Otherwise the groups are
  * removed here, the remaining samples keep their slots, and the result has to be saved.
  */
-export function withoutDeadGroups(
+function withoutDeadGroups(
   current: AnalysisSpec,
   dead: ReadonlySet<number>,
   serverSpec: AnalysisSpec | null,
@@ -75,4 +75,23 @@ export function withoutDeadGroups(
   }));
   carryColorSlots(current, next);
   return { spec: next, serverAlreadyClean };
+}
+
+/**
+ * What an editor does when replicate groups it selects no longer exist, or null when none are missing.
+ *
+ * `apply` works on the newest spec, because edits can be queued ahead of it. `dirty` says whether the
+ * result still has to be saved.
+ */
+export function deadGroupCleanup(
+  spec: AnalysisSpec,
+  liveGroupIds: ReadonlySet<number>,
+  serverSpec: AnalysisSpec | null,
+): { apply: (current: AnalysisSpec) => AnalysisSpec; dirty: boolean } | null {
+  const dead = deadGroupIds(spec, liveGroupIds);
+  if (dead.size === 0) return null;
+  return {
+    apply: (current) => withoutDeadGroups(current, dead, serverSpec).spec,
+    dirty: !withoutDeadGroups(spec, dead, serverSpec).serverAlreadyClean,
+  };
 }

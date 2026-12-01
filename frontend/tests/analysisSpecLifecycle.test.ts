@@ -4,7 +4,7 @@ import test from "node:test";
 
 import type { AnalysisSpec } from "../src/api.ts";
 import {
-  deadGroupIds, editedSpec, persistableSpec, withoutDeadGroups,
+  deadGroupCleanup, editedSpec, persistableSpec,
 } from "../src/features/analyses/editor/policies/analysisSpecLifecycle.ts";
 import { buildStablePersistSpec, captureNormalWorkspace } from "../src/features/analyses/editor/policies/analysisDraftPolicy.ts";
 import { specForSavedPlotView } from "../src/features/analyses/editor/policies/analysisPlotPolicy.ts";
@@ -72,12 +72,11 @@ test("a group deleted elsewhere is found and removed without recolouring the res
   spec.saved_plots = [{ id: "p", selection: {
     entries: [], exclusions: structuredClone(spec.selection.exclusions), hidden_replicate_group_ids: [7],
   } }] as any;
-  const dead = deadGroupIds(spec, new Set([8]));
-  assert.deepEqual([...dead], [7]);
-  assert.equal(deadGroupIds(spec, new Set([7])).size, 0);
+  assert.equal(deadGroupCleanup(spec, new Set([7]), null), null, "nothing is missing");
   for (const server of [null, base()]) {
-    const { spec: next, serverAlreadyClean } = withoutDeadGroups(spec, dead, server);
-    assert.equal(serverAlreadyClean, false, "the removal still has to be saved");
+    const { apply, dirty } = deadGroupCleanup(spec, new Set([8]), server)!;
+    assert.equal(dirty, true, "the removal still has to be saved");
+    const next = apply(spec);
     assert.deepEqual(next.selection.entries, [cellEntry(1), cellEntry(2)]);
     assert.deepEqual(next.color_slots, { c1: 0, c2: 2 });
     assert.deepEqual(next.selection.hidden_replicate_group_ids, []);
@@ -88,11 +87,11 @@ test("a group deleted elsewhere is found and removed without recolouring the res
 });
 
 test("when the server already dropped the group, the editor shows exactly what a reload would", () => {
-  const dead = new Set([7]);
   for (const stored of [undefined, { c1: 5, g7: 1, c2: 3 }]) {
     const server = makeSpec("cycles", { entries: [cellEntry(1), cellEntry(2)], colorSlots: stored });
-    const { spec, serverAlreadyClean } = withoutDeadGroups(base(), dead, server);
-    assert.equal(serverAlreadyClean, true);
+    const { apply, dirty } = deadGroupCleanup(base(), new Set(), server)!;
+    assert.equal(dirty, false);
+    const spec = apply(base());
     assert.deepEqual(effectiveColorSlots(spec), effectiveColorSlots(server));
     assert.deepEqual(spec.selection, server.selection);
   }
@@ -102,7 +101,12 @@ test("the editor has no other way to change or store membership", () => {
   const source = readFileSync(new URL("../src/features/analyses/editor/AnalysisEditor.tsx", import.meta.url), "utf8");
   assert.match(source, /setSpec\(\(s\) => \{\s*if \(!s\) return s;[\s\S]{0,220}?return editedSpec\(s, fn\);/);
   assert.match(source, /spec: persistableSpec\(persistSpec\),/);
-  assert.match(source, /withoutDeadGroups\(current, dead, serverSpec\)\.spec/);
+  assert.match(source, new RegExp([
+    "const cleanup = deadGroupCleanup\\(\\s*spec,\\s*new Set\\(groupsQuery\\.data\\.map\\(\\(group\\) => group\\.id\\)\\),",
+    "\\s*analysis\\.data \\? normalizeSpec\\(analysis\\.data\\.spec\\) : null,\\s*\\);\\s*if \\(!cleanup\\) return;",
+    "\\s*setSpec\\(\\(current\\) => \\(current \\? cleanup\\.apply\\(current\\) : current\\)\\);",
+    "\\s*setDirty\\(cleanup\\.dirty\\);\\s*if \\(!cleanup\\.dirty\\) setSaveStatus\\(\"saved\"\\);",
+  ].join("")));
   // One PUT of a spec, and it is the one above.
   assert.equal((source.match(/put<AnalysisFull>\(/g) ?? []).length, 2, "filing and persistAnalysisSpec");
   assert.equal((source.match(/\bspec: persist/g) ?? []).length, 1);

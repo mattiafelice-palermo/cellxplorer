@@ -101,12 +101,13 @@ import {
   pruneOverrides,
   resolveAllSeriesStyles,
   rowMatchingRules,
-  rowResolvedStyles,
   seriesSelectionModifiers,
   seriesSelectionResult,
   seriesRuleError,
+  editorRowStyles,
   fieldState,
-  sharedSeriesStyle,
+  numberFieldState,
+  selectedRowsStyle,
   type BaseSeriesStyle,
   type ResolvedSeriesStyle,
   type SeriesDescriptor,
@@ -730,10 +731,7 @@ export function SeriesStyleModal({
 
   /** Every drawn line behind each row. A replicate-group row can stand for lines a rule styles differently. */
   const rowStyles = useMemo(
-    () => new Map(descriptors.flatMap((descriptor) => {
-      const own = resolvedByKey.get(descriptor.key);
-      return own ? [[descriptor.key, rowResolvedStyles(descriptor, own, baseFor, draftRules, draftOverrides)] as const] : [];
-    })),
+    () => editorRowStyles(descriptors, resolvedByKey, baseFor, draftRules, draftOverrides),
     [descriptors, resolvedByKey, baseFor, draftRules, draftOverrides],
   );
 
@@ -840,17 +838,7 @@ export function SeriesStyleModal({
     [descriptors, isAllSeries, selectedKeys],
   );
 
-  const bulkResolvedStyles = useMemo(
-    () =>
-      bulkTargetKeys
-        .flatMap((key) => rowStyles.get(key) ?? []),
-    [bulkTargetKeys, rowStyles],
-  );
-
-  const bulkResolved = useMemo(
-    () => sharedSeriesStyle(bulkResolvedStyles),
-    [bulkResolvedStyles],
-  );
+  const bulkResolved = useMemo(() => selectedRowsStyle(rowStyles, bulkTargetKeys), [rowStyles, bulkTargetKeys]);
 
   const linkedBulkColourKeys = useMemo(
     () =>
@@ -1970,8 +1958,7 @@ export function SeriesStyleModal({
                       decimalScale={2}
                       aria-label="Bulk opacity"
                       disabled={baseAppearanceLocked}
-                      placeholder={bulkResolved.opacity.mixed ? "Mixed" : undefined}
-                      value={bulkResolved.opacity.mixed ? "" : bulkResolved.opacity.value ?? ""}
+                      {...numberFieldState(bulkResolved.opacity, 1)}
                       onChange={(value) =>
                         applyBulkPatch({ opacity: value === "" ? null : Number(value) })
                       }
@@ -2042,8 +2029,7 @@ export function SeriesStyleModal({
                       step={0.5}
                       decimalScale={1}
                       disabled={!bulkLineEnabled}
-                      placeholder={bulkResolved.lineWidth.mixed ? "Mixed" : undefined}
-                      value={bulkResolved.lineWidth.mixed ? "" : bulkResolved.lineWidth.value ?? ""}
+                      {...numberFieldState(bulkResolved.lineWidth, 2.5)}
                       onChange={(value) =>
                         applyBulkPatch({ line_width: value === "" ? null : Number(value) })
                       }
@@ -2119,8 +2105,7 @@ export function SeriesStyleModal({
                       min={1}
                       max={30}
                       disabled={!bulkMarkersEnabled}
-                      placeholder={bulkResolved.markerSize.mixed ? "Mixed" : undefined}
-                      value={bulkResolved.markerSize.mixed ? "" : bulkResolved.markerSize.value ?? ""}
+                      {...numberFieldState(bulkResolved.markerSize, 5)}
                       onChange={(value) =>
                         applyBulkPatch({ marker_size: value === "" ? null : Number(value) })
                       }
@@ -2320,7 +2305,7 @@ export function SeriesStyleModal({
                     max={1}
                     step={0.05}
                     decimalScale={2}
-                    {...fieldState(bulkResolved.opacity, "", 1)}
+                    {...numberFieldState(bulkResolved.opacity, 1)}
                     onChange={(value) =>
                       setOverride(active.key, { opacity: value === "" ? null : Number(value) })
                     }
@@ -2367,7 +2352,7 @@ export function SeriesStyleModal({
                     step={0.5}
                     decimalScale={1}
                     disabled={!bulkLineEnabled}
-                    {...fieldState(bulkResolved.lineWidth, "", 2.5)}
+                    {...numberFieldState(bulkResolved.lineWidth, 2.5)}
                     onChange={(value) =>
                       setOverride(active.key, { line_width: value === "" ? null : Number(value) })
                     }
@@ -2412,7 +2397,7 @@ export function SeriesStyleModal({
                     min={1}
                     max={30}
                     disabled={!bulkMarkersEnabled}
-                    {...fieldState(bulkResolved.markerSize, "", 5)}
+                    {...numberFieldState(bulkResolved.markerSize, 5)}
                     onChange={(value) =>
                       setOverride(active.key, { marker_size: value === "" ? null : Number(value) })
                     }
