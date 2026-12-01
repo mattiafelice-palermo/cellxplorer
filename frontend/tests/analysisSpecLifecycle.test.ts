@@ -73,6 +73,7 @@ test("a group deleted elsewhere is found and removed without recolouring the res
     entries: [], exclusions: structuredClone(spec.selection.exclusions), hidden_replicate_group_ids: [7],
   } }] as any;
   assert.equal(deadGroupCleanup(spec, new Set([7]), null), null, "nothing is missing");
+  assert.equal(deadGroupCleanup(spec, new Set([7]), base()), null, "whatever the server holds");
   for (const server of [null, base()]) {
     const { apply, dirty } = deadGroupCleanup(spec, new Set([8]), server)!;
     assert.equal(dirty, true, "the removal still has to be saved");

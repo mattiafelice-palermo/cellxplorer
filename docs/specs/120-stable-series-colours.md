@@ -1,6 +1,7 @@
 # 120 — Stable series colours and one default-style resolver
 
-**Status:** Implemented on the branch; review pending.
+**Status:** Implemented and review-clean (three rounds). Owner sign-off on drawing C-rate asymmetry
+lines and merge to `main` pending.
 **Branch:** `feature/stable-series-colours`, from current `main`.
 **Depends on:** None. Read 046 (series manager), 055.3 (Show only), 069 (cycle shading) and 117 (Shades).
 **Review document:** [120 review](reviews/120-stable-series-colours-review.md).
