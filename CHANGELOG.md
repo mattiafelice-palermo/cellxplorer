@@ -19,6 +19,19 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.55 - 2026-12-01
+
+### New features
+
+- Keep each sample's default colour when you hide, show, reorder or remove other samples. Cycles and Time/Capacity use the same colour for the same sample.
+- Name Time/Capacity replicate groups in Series appearance and show when a rule colours only some of their Cells.
+
+### Bug fixes
+
+- Show the colours and opacity the plot actually draws in Series appearance, and keep the preview, thumbnails and portable figures in step with the plot when something is hidden.
+- Draw coulombic efficiency of replicate members in their group's colour. Some plots with hidden samples, mixed Cells and groups, a separate CE palette, undrawn lines or deleted Cells get different default colours. Colours you chose never change.
+- List only the lines a C-rate plot draws, and draw the rate-capability asymmetry lines, which were missing.
+
 ## 0.29.0-alpha.54 - 2026-11-30
 
 ### New features

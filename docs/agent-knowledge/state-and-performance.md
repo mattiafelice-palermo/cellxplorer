@@ -1922,3 +1922,16 @@ header hints, inspection responses and selection rows so they match the
 original request. Registered long paths use the extended Windows spelling so
 background readers can reopen them. Use `display_source_path` when comparing
 those paths with browser entries.
+
+## Colour slots and cache identity
+
+`AnalysisSpec.color_slots` is analysis-wide and deliberately outside `selection` and `presentation`.
+`selection` is part of every family's `_scientific_spec`, so a slot there would invalidate scientific
+caches on a colour-only change. `presentation` is replaced whenever a saved plot opens or a new plot
+starts. Opening an analysis derives missing slots and must not mark it unsaved; membership edits carry
+them (`carryColorSlots`) and every save writes the complete map (`withColorSlots`).
+
+Memo and thumbnail signatures use the *effective* map, so storing the derived values changes nothing.
+`plotViewSignature` excludes slots on purpose: it decides whether a saved plot is edited, and adding a
+sample must not dirty one. A retained Time/Capacity render spec takes `color_slots` from the live spec,
+like its `selection`.

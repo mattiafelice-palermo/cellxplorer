@@ -124,6 +124,16 @@ Viridis, Monochrome, and user-defined palettes. Build traces through `plotPalett
 `custom_colors`, and the existing style helpers. Do not assign ad hoc series colors inside a new
 analysis tab.
 
+Default series appearance has one owner, `plotting/seriesBaseStyle.ts`. Trace builders, the Series
+appearance list and fields, previews, sidebar swatches, thumbnails, portable figures and data export
+all resolve from it. In Cycles and Time/Capacity a colour belongs to the sample's slot
+(`plotting/colorSlots.ts`); C-rate uses the Cell's position among rate-tested Cells; Steps, DCIR and
+Chargeability use the line's position. Every position comes from an unfiltered list. Never index a
+palette by what is visible, and never call `paletteColorAt` from a tab: hiding one series would
+recolour the others, and the editor would show styles the plot does not draw.
+`seriesColourBaseline.test.ts` records what each family draws and `seriesColourParity.test.ts` compares
+it with the editor. Re-record only for a reviewed change.
+
 Color should identify the same entity consistently within one figure. When color already denotes
 cell identity, distinguish another dimension with line dash, marker, or bar pattern rather than a
 second unrelated color mapping.

@@ -1,6 +1,6 @@
 # 120 — Stable series colours and one default-style resolver
 
-**Status:** Plan. Not implemented.
+**Status:** Implemented on the branch; review pending.
 **Branch:** `feature/stable-series-colours`, from current `main`.
 **Depends on:** None. Read 046 (series manager), 055.3 (Show only), 069 (cycle shading) and 117 (Shades).
 **Review document:** None yet.
@@ -87,7 +87,7 @@ samples are numbered afresh once. Do not add a backend writer for this case.
 | Time/Capacity stacked current | its sample's colour, as today |
 | Charge balance | sample slot + role offset × sample count, as today but over all samples |
 | C-rate, blocks and asymmetry | position among the distinct Cells with blocks or comparison points in the unfiltered result, by Cell ID as today |
-| Steps, DCIR | position in the full configured series list, before visibility filtering |
+| Steps, DCIR | position in the full result, which follows the configured series order, before visibility filtering |
 | Chargeability | position in the full `result.matches`, before visibility and axis filtering |
 
 Charge balance uses `1 + max(sample slot)` as its sample count, so offsets never collide after a
@@ -259,3 +259,27 @@ slots stay outside `selection` and `presentation`. Add both new modules to the `
 - New palettes, colour ramps, "dim others", colour-blind preview and Undo.
 - Several-channel Time/Capacity colours, which identify the channel and so repeat across samples.
 - Changing the 0.35 default opacity of C-rate, Chargeability, Steps and DCIR lines.
+
+## Implementation record
+
+Implemented in the task order above, one commit per task and one per plot family in T3.
+
+Amendments made while implementing, beyond the two recorded in T1:
+
+- Steps and DCIR positions come from the unfiltered result rather than the configuration. The result
+  follows the configured order and omits lines whose Cell left the analysis, which have never consumed
+  a palette position. Using the configuration would have changed plots outside the approved list.
+- The editor rows and base styles for Cycles and Time/Capacity live in `seriesEditorModel.ts`, so the
+  parity test exercises the code the panel uses.
+- Series appearance no longer lists hidden samples in Time/Capacity, where a retained result kept them.
+- The audit that each simple family applies the Cells opacity now checks the shared resolver.
+
+Browser verification used an isolated library built from the public fixtures, with 8642 and 5173
+blocked. P1-P7 were reproduced on Alpha.54 and confirmed fixed. After removing the first sample, the
+live plot, reloaded saved plot, thumbnail, downloaded PNG and opened portable report agreed, Time/Capacity
+agreed with Cycles, and an added sample took the freed colour. Steps and DCIR were checked through saved
+plots. C-rate asymmetry drew no lines on Alpha.54 and three lines on this branch. Dark theme and
+1366x768 were inspected for the group row.
+
+Not exercised live: the installed desktop app, real app zoom, charge balance, derivatives, several
+voltage channels, and a legacy plot with `custom_colors`. Automated tests cover the last four.

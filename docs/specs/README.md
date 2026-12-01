@@ -1,8 +1,8 @@
 # Feature specs
 
 - [120 — Stable series colours and one default-style resolver](120-stable-series-colours.md).
-  **Plan.** Colours stay with their sample when others are hidden or removed; the editor, plots,
-  previews and exports share one default style.
+  **Implemented; review pending.** Colours stay with their sample when others are hidden or removed;
+  the editor, plots, previews and exports share one default style. C-rate asymmetry draws its lines.
 
 - [119 — Alpha 0.29.0-alpha.54 release](119-alpha54-release.md).
   **Complete; published and independently verified.** Exact cycle shades, gradient

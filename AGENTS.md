@@ -300,6 +300,9 @@ Cellxplorer/
 │   │   │       │   │                       timeCapacityWarmupDebug.ts (temporary diagnostics)
 │   │   │       │   │                       timeCapacityRefinementReveal.ts (bounded rendered-frame crossfade)
 │   │   │       │   ├── plotting/   Shared plot presentation, export, runtime, and style modules
+│   │   │       │   │                colorSlots.ts (palette position owned by each sample),
+│   │   │       │   │                seriesBaseStyle.ts (the only default-style resolver) and
+│   │   │       │   │                seriesEditorModel.ts (Series appearance rows) (Spec 120)
 │   │   │       │   ├── policies/   Analysis draft, plot, visibility, multi-source, and sample-picker policies
 │   │   │       │   ├── protocol/   Protocol selection, normalization, and read-only structure views
 │   │   │       │   ├── portable/   Portable report estimate, preflight, export, and share flow
