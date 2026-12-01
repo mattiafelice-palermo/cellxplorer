@@ -19,6 +19,17 @@ const createPlotlyComponent = resolvePlotlyFactory(factoryModule);
 
 const PlotlyComponent = createPlotlyComponent(Plotly as never);
 
+/**
+ * Plotly copies every config key it is given, so an explicit `undefined` replaces its own default. For
+ * a list option such as `modeBarButtonsToRemove` it then throws part-way through drawing, and the figure
+ * is left with a legend and nothing else. An absent key keeps the default. The object is returned as it
+ * is when there is nothing to drop: react-plotly.js redraws whenever its reference changes.
+ */
+function definedPlotConfig(config: PlotParams["config"]): PlotParams["config"] {
+  if (!config || Object.values(config).every((value) => value !== undefined)) return config;
+  return Object.fromEntries(Object.entries(config).filter(([, value]) => value !== undefined));
+}
+
 type PlotTraceVisibility = readonly (boolean | "legendonly")[];
 
 type PlotTraceVisibilityStyle = {
@@ -145,7 +156,10 @@ function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLay
   );
   const hasReferenceLabelMove = Boolean(onReferenceLabelMove);
   const referenceConfig = useMemo(
-    () => hasReferenceLabelMove ? referenceDragConfig(props.config, passiveLayout) : props.config,
+    () => {
+      const config = definedPlotConfig(props.config);
+      return hasReferenceLabelMove ? referenceDragConfig(config, passiveLayout) : config;
+    },
     [hasReferenceLabelMove, passiveLayout, props.config],
   );
 
@@ -359,6 +373,11 @@ function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLay
       onLegendDoubleClick={(event) => {
         props.onLegendDoubleClick?.(event);
         return blockPlotlyLegendVisibility();
+      }}
+      onError={(error) => {
+        // react-plotly.js swallows drawing errors, which turns a broken figure into a silent blank one.
+        console.error("Plotly could not draw this figure.", error);
+        props.onError?.(error);
       }}
       onInitialized={handlePlotInitialized}
       onUpdate={handlePlotUpdated}

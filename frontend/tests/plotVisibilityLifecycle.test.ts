@@ -20,6 +20,7 @@ function makePlotHarness() {
   let props: Props;
   let figureProps: Props;
   let shadeCss = "";
+  const reports: unknown[][] = [];
   const calls = { restyle: 0, relayout: 0, externalUpdates: 0 };
   let beforeRestyle: (() => Promise<void>) | undefined;
   const graph = {
@@ -114,6 +115,7 @@ function makePlotHarness() {
   const module = { exports: {} as { default?: (props: Props) => Props } };
   runInNewContext(compiled, {
     exports: module.exports,
+    console: { error: (...values: unknown[]) => reports.push(values) },
     require(id: string) {
       assert.ok(id in stubs, `unexpected dependency ${id}`);
       return stubs[id];
@@ -177,6 +179,8 @@ function makePlotHarness() {
     readShadeStyle() { return { css: shadeCss, className: figureProps.className }; },
     emitRelayout(event: Props) { figureProps.onRelayout?.(event); },
     readConfig() { return figureProps.config; },
+    reported: () => reports,
+    failToDraw(error: Error) { figureProps.onError(error); },
     pauseRestyle(callback: () => Promise<void>) { beforeRestyle = callback; },
     settle,
   };
@@ -281,4 +285,35 @@ test("an old restyle event cannot complete a queued replacement figure", async (
   await harness.settle();
   assert.equal(harness.calls.externalUpdates, 1);
   assert.equal(harness.graph.data[0].opacity, 0);
+});
+
+test("an undefined config value never replaces Plotly's default, and a complete config keeps its identity", async () => {
+  const harness = makePlotHarness();
+  const data = [{ type: "scatter", x: [1], y: [1] }];
+  const complete = { displaylogo: false, modeBarButtonsToAdd: [], modeBarButtonsToRemove: [] };
+  await harness.mount([true], data, { config: complete });
+  assert.equal(harness.readConfig(), complete, "a new reference makes react-plotly.js redraw");
+
+  const other = makePlotHarness();
+  await other.mount([true], data, { config: { displaylogo: false, modeBarButtonsToRemove: undefined, modeBarButtonsToAdd: undefined } });
+  assert.deepEqual(Object.keys(other.readConfig()), ["displaylogo"]);
+});
+
+test("a figure Plotly cannot draw is reported instead of staying silently blank", async () => {
+  const harness = makePlotHarness();
+  const seen: unknown[] = [];
+  await harness.mount([true], undefined, { onError: (error: unknown) => seen.push(error) });
+  const failure = new Error("*modeBarButtonsToRemove* configuration options must be an array.");
+  harness.failToDraw(failure);
+  assert.deepEqual(seen, [failure]);
+  assert.equal(harness.reported().length, 1);
+});
+
+test("the Time/Capacity plot always gives Plotly lists of modebar buttons", () => {
+  const source = readFileSync(
+    new URL("../src/features/analyses/editor/families/time-capacity/TimeCapacityPlotCard.tsx", import.meta.url), "utf8",
+  );
+  const options = source.match(/modeBarButtonsTo(?:Remove|Add):[^\n]+/g) ?? [];
+  assert.ok(options.length >= 2);
+  for (const option of options) assert.doesNotMatch(option, /undefined|null/);
 });

@@ -3230,7 +3230,8 @@ function TimeCapacityPlotCardView({
       // Keep Plotly's normal hover-to-reveal modebar available even
       // when the Y-range hint is not active.
       displayModeBar: "hover" as const,
-      modeBarButtonsToRemove: batchedStrokes ? ["toImage" as const] : undefined,
+      // Always a list: Plotly throws on an explicit undefined and leaves the plot blank.
+      modeBarButtonsToRemove: batchedStrokes ? ["toImage" as const] : [],
       modeBarButtonsToAdd: [...(yOutOfView ? [fitYModebarButton] : []), gridModebarButton,
         ...(batchedStrokes ? [shadeCameraButton] : [])],
     }),
