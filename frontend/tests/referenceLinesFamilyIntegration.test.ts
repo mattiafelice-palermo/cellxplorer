@@ -17,6 +17,7 @@ import * as timeVisibility from "../src/features/analyses/editor/families/time-c
 import * as seriesStyling from "../src/features/analyses/editor/plotting/seriesStyling.ts";
 import * as rateDisplayCategories from "../src/features/analyses/editor/families/rate-capability/rateDisplayCategories.ts";
 import * as paletteDraft from "../src/features/analyses/editor/plotting/paletteDraft.ts";
+import * as seriesBaseStyle from "../src/features/analyses/editor/plotting/seriesBaseStyle.ts";
 import * as visibility from "../src/features/analyses/editor/policies/analysisVisibility.ts";
 
 /** Evaluate the actual family module; UI/query hooks are not invoked by layout builders. */
@@ -28,7 +29,7 @@ function family(name: string, file: string): Record<string, any> {
     ["timeCapacityShadeTraces", timeCapacityShadeTraces],
     ["mprReadNotice", mprReadNotice], ["plotStyle", plotStyle], ["plotLayout", plotLayout], ["plotAxisLayout", axisLayout], ["plotReferenceLines", referenceLines], ["cycleShading", cycleShading],
     ["voltageChannelPolicy", voltage], ["timeCapacityQueryPolicy", timePolicy], ["timeCapacityVisibility", timeVisibility], ["analysisVisibility", visibility], ["cycleEnergyBasis", cycleEnergyBasis],
-    ["seriesStyling", seriesStyling], ["rateDisplayCategories", rateDisplayCategories], ["paletteDraft", paletteDraft],
+    ["seriesStyling", seriesStyling], ["rateDisplayCategories", rateDisplayCategories], ["paletteDraft", paletteDraft], ["seriesBaseStyle", seriesBaseStyle],
   ]);
   runInNewContext(compiled, { exports: module.exports, require(id: string) {
     const base = id.split("/").pop()!.replace(/\.tsx?$/, "");

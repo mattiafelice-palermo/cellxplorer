@@ -59,7 +59,6 @@ import {
   currentPlotStyle,
   writeScopedStyle,
   markerSymbol,
-  plotPalette,
 } from "../../plotting/plotStyle";
 import {
   decimatePreviewTraces,
@@ -69,7 +68,7 @@ import {
   seriesPlotlySymbol,
   type SeriesDescriptor,
 } from "../../plotting/seriesStyling";
-import { paletteColorAt, paletteOverflowMode } from "../../plotting/paletteDraft";
+import { rateCapabilityBaseFor } from "../../plotting/seriesBaseStyle";
 import {
   clearRecognitionToken,
   newRecognitionToken,
@@ -359,6 +358,7 @@ export function rateCapabilitySeriesDescriptors(
       label: name,
       cellName: block.cell_name,
       groupName: null,
+      colorKey: `rate-capability-cell-${block.cell_id}`,
       visibilityKey: `rate-capability-${block.id}`,
     });
   }
@@ -497,14 +497,27 @@ export function useRateCapabilityResult(
   return { ...result, computeToken };
 }
 
+/**
+ * Cells with a rate test, by Cell ID, before any visibility filter.
+ *
+ * These are positions rather than analysis-wide sample slots: most Cells may have no rate test, and
+ * slots would leave gaps that let two of three drawn lines share a colour.
+ */
+export function rateCapabilityCellKeys(result: Pick<RateCapabilityResult, "blocks" | "comparison">): string[] {
+  const ids = new Set([
+    ...result.blocks.map((block) => block.cell_id),
+    ...(result.comparison?.points ?? []).map((point) => point.cell_id),
+  ]);
+  return [...ids].sort((first, second) => first - second).map((id) => `rate-capability-cell-${id}`);
+}
+
 export function rateCapabilityTracesForResult(
   result: RateCapabilityResult,
   spec: AnalysisSpec,
 ): Plotly.Data[] {
   const view = rateCapabilityViewFor(spec);
   const style = currentPlotStyle(spec, "crate");
-  const palette = plotPalette(style);
-  const paletteOverflow = paletteOverflowMode(style.palette_overflow_mode);
+  const baseFor = rateCapabilityBaseFor(style, rateCapabilityCellKeys(result));
   const comparisonPoints = result.comparison?.points ?? [];
   const descriptors = rateCapabilitySeriesDescriptors(result, spec);
   const legendRanks = seriesLegendRanks(descriptors, style.series_order);
@@ -520,12 +533,6 @@ export function rateCapabilityTracesForResult(
       (cellId) =>
         !isCellHiddenInAnalysis(spec, cellId, result.selection_contexts),
     );
-  const colorForCell = (cellId: number, blockId?: string) =>
-    style.custom_colors[`rate-capability-cell-${cellId}`] ??
-    (blockId
-      ? style.custom_colors[`rate-capability-${blockId}`]
-      : undefined) ??
-    paletteColorAt(palette, Math.max(0, cellIds.indexOf(cellId)), paletteOverflow);
   const plottedX: (value: number) => string | number =
     view.x_spacing === "equal" ? categoryLabels(result, view).label : (value) => value;
   const isBar = view.visualization === "bar";
@@ -542,19 +549,8 @@ export function rateCapabilityTracesForResult(
       const descriptor = descriptors.find((d) => d.key === `rate-capability-cell-${cellId}`);
       if (!descriptor) return [];
       if (isSeriesHidden(spec, descriptor.visibilityKey ?? descriptor.key)) return [];
-      const color = colorForCell(cellId);
-      const baseStyle = {
-        color,
-        lineWidth: style.line_width,
-        lineDash: style.line_dash,
-        markerMode: style.marker_mode,
-        markerSymbol: style.marker_symbol,
-        markerSize: style.marker_size,
-        markerOpen: style.marker_open,
-        opacity: style.individual_opacity,
-      };
       const resolved = resolveSeriesStyle(
-        baseStyle,
+        baseFor(descriptor),
         descriptor,
         style.series_rules,
         style.series_overrides
@@ -644,19 +640,8 @@ export function rateCapabilityTracesForResult(
           (point) => finite(pointX(point, view)) && finite(pointY(point, view)),
         )
         .sort((first, second) => pointX(first, view)! - pointX(second, view)!);
-      const color = colorForCell(block.cell_id, block.id);
-      const baseStyle = {
-        color,
-        lineWidth: style.line_width,
-        lineDash: style.line_dash,
-        markerMode: style.marker_mode,
-        markerSymbol: style.marker_symbol,
-        markerSize: style.marker_size,
-        markerOpen: style.marker_open,
-        opacity: style.individual_opacity,
-      };
       const resolved = resolveSeriesStyle(
-        baseStyle,
+        baseFor(descriptor),
         descriptor,
         style.series_rules,
         style.series_overrides
