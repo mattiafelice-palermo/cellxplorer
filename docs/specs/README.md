@@ -1,5 +1,8 @@
 # Feature specs
 
+- [121 — Alpha 0.29.0-alpha.55 release](121-alpha55-release.md).
+  **Release verification in progress.** Hotfix for blank Time/Capacity plots in .54.
+
 - [119 — Alpha 0.29.0-alpha.54 release](119-alpha54-release.md).
   **Complete; published and independently verified.** Exact cycle shades, gradient
   controls and cancellation fixes since .52; 255 local test files/modules,

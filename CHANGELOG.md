@@ -19,11 +19,11 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
-## Unreleased
+## 0.29.0-alpha.55 - 2026-12-01
 
 ### Bug fixes
 
-- Draw Time/Capacity plots again when cycle Shades are off. Alpha.54 left them blank.
+- Fix blank Time/Capacity plots, including voltage vs time, when cycle Shades are off. This affected Alpha.54 only; saved data and analyses were not changed.
 
 ## 0.29.0-alpha.54 - 2026-11-30
 
