@@ -127,10 +127,9 @@ import {
 } from "../../plotting/plotRuntime";
 import {
   currentPlotStyle,
-  plotPalette,
   writeScopedStyle,
 } from "../../plotting/plotStyle";
-import { paletteColorAt, paletteOverflowMode } from "../../plotting/paletteDraft";
+import { sampleSlotsForResult, timeCapacityBaseFor, type SeriesBaseFor } from "../../plotting/seriesBaseStyle";
 import { cycleShadedColor, cycleShadingSupported, resolvedCycleShading, withCycleShadingKey } from "../../plotting/cycleShading";
 import {
   decimatePreviewTraces,
@@ -143,13 +142,10 @@ import {
   timeCapacitySeriesDescriptor,
   timeCapacityVoltageSeriesDescriptor,
   timeCapacityCurrentSeriesDescriptors,
-  timeCapacitySeriesBaseStyle,
   chargeBalanceSeriesDescriptors,
-  seriesPaletteSlots,
   timeCapacityCurrentAxisLabel as currentAxisLabel,
   type TimeCapacityCurrentQuantity as CurrentQuantity,
   type SeriesDescriptor,
-  type BaseSeriesStyle,
 } from "../../plotting/seriesStyling";
 import { sourceExportColumns, sourceExportColumnsFromPoints } from "../../plotting/sourceChainPlot";
 import {
@@ -648,26 +644,6 @@ function overlapEmptyMessage(result: TimeCapacityResult | undefined, spec: Analy
     : "No measured half-cycle can be plotted on this axis. Choose Continuous time to see the recorded voltage.";
 }
 
-const VOLTAGE_CHANNEL_PALETTE_INDEX: Record<VoltageChannel, number> = {
-  voltage: 0,
-  working_potential: 1,
-  counter_potential: 2,
-};
-
-function voltageChannelColor(
-  channel: VoltageChannel,
-  baseColor: string,
-  palette: string[],
-  paletteOverflow: "repeat" | "generate",
-  multiple: boolean,
-): string {
-  if (!multiple) return baseColor;
-  // Keep a channel's colour stable when another channel is toggled. The
-  // canonical channel order also makes the three-electrode default read as
-  // three palette entries, while the line style remains shared.
-  return paletteColorAt(palette, VOLTAGE_CHANNEL_PALETTE_INDEX[channel], paletteOverflow);
-}
-
 /** Primary CellXplorer visibility targets for the current Time/capacity plot. */
 export function timeCapacitySeriesVisibilityCandidates(
   result: TimeCapacityResult,
@@ -710,49 +686,29 @@ export function timeCapacityTracesForResult(
   dataOnly = false,
 ): Plotly.Data[] {
   const style = currentPlotStyle(spec, "time_capacity");
-  const palette = plotPalette(style);
   const cfg = timeCapacityConfig(spec);
   const selectedVoltageChannels = cfg.voltage_channels;
   const shades = timeCapacityShadeRenderer(style, result.cell_traces, includeExportColumns, dataOnly);
-  const colorFor = new Map<string, string>();
   const legendShown = new Set<string>();
   const descriptors = timeCapacitySeriesDescriptors(result.cell_traces, cfg.view === "voltage_current" ? selectedVoltageChannels : [], cfg);
   const legendRanks = seriesLegendRanks(descriptors, style.series_order);
-  const balanceSlots = cfg.view === "charge_balance" ? seriesPaletteSlots(descriptors) : undefined;
   const multipleVoltageChannels =
     cfg.view === "voltage_current" && selectedVoltageChannels.length > 1;
   const traceType = interactiveWebGl ? "scattergl" : "scatter";
-  const paletteOverflow = paletteOverflowMode(style.palette_overflow_mode);
-  let ci = 0;
-  const pick = (key: string) => {
-    if (!colorFor.has(key))
-      colorFor.set(key, style.custom_colors[key] ?? paletteColorAt(palette, ci++, paletteOverflow));
-    return colorFor.get(key)!;
+  // Slots come from the whole result, so a hidden or undrawn sample keeps its place and the live
+  // plot, the editor preview, thumbnails and exports agree whatever they were asked to skip.
+  const slots = sampleSlotsForResult(spec, result.cell_traces);
+  const baseForPhase = new Map<string | null, SeriesBaseFor>();
+  const baseFor = (descriptor: SeriesDescriptor, phase: string | null = null) => {
+    let resolve = baseForPhase.get(phase);
+    if (!resolve) {
+      resolve = timeCapacityBaseFor(style, slots, { multipleChannels: multipleVoltageChannels, phase });
+      baseForPhase.set(phase, resolve);
+    }
+    return resolve(descriptor);
   };
-  // Per-series resolution against this tab's own key scheme. The base carries
-  // what each trace previously hardcoded, so an unstyled plot is unchanged.
-  const resolveTrace = (
-    descriptor: SeriesDescriptor,
-    color: string,
-    lineDash: PlotStyle["line_dash"],
-  ) => {
-    const base: BaseSeriesStyle = {
-        color,
-        lineWidth: style.line_width,
-        lineDash,
-        markerMode: style.marker_mode,
-        markerSymbol: style.marker_symbol,
-        markerSize: style.marker_size,
-        markerOpen: style.marker_open,
-        opacity: 1,
-    };
-    return resolveSeriesStyle(
-      timeCapacitySeriesBaseStyle(base, descriptor),
-      descriptor,
-      style.series_rules,
-      style.series_overrides,
-    );
-  };
+  const resolveTrace = (descriptor: SeriesDescriptor, phase: string | null = null) =>
+    resolveSeriesStyle(baseFor(descriptor, phase), descriptor, style.series_rules, style.series_overrides);
 
   if (cfg.view === "dqdv" || cfg.view === "dvdq") {
     for (const trace of result.cell_traces) {
@@ -765,7 +721,6 @@ export function timeCapacityTracesForResult(
         group_id: trace.group_id,
         excluded: trace.excluded,
       };
-      const color = pick(seriesKey);
       const baseName = trace.group_name ? `${trace.label} (${trace.group_name})` : trace.label;
       const descriptor = timeCapacitySeriesDescriptor(trace);
       const resolvedByPhase = new Map<string | null, ReturnType<typeof resolveTrace>>();
@@ -786,11 +741,7 @@ export function timeCapacityTracesForResult(
           const sourceHash = includeExportColumns ? trace.source_hash?.slice(start, end) : undefined;
           let resolved = resolvedByPhase.get(phase);
           if (!resolved) {
-            resolved = resolveTrace(
-              descriptor,
-              color,
-              phase === "discharge" ? "dash" : style.line_dash,
-            );
+            resolved = resolveTrace(descriptor, phase);
             resolvedByPhase.set(phase, resolved);
           }
           if (resolved.hidden) {
@@ -849,8 +800,7 @@ export function timeCapacityTracesForResult(
       const lines: BalanceLines = {};
       for (const descriptor of chargeBalanceSeriesDescriptors(trace, cfg)) {
         if (isSeriesHidden(spec, descriptor.visibilityKey!)) continue;
-        const color = style.custom_colors[descriptor.key] ?? paletteColorAt(palette, balanceSlots!.get(descriptor.key) ?? 0, paletteOverflow);
-        const resolved = resolveTrace(descriptor, color, style.line_dash);
+        const resolved = resolveTrace(descriptor);
         if (!resolved.hidden) lines[descriptor.balanceRole!] = { key: descriptor.key, style: resolved, rank: legendRanks.get(descriptor.key) };
       }
       for (const line of chargeBalanceTraces(trace, cfg.balance ?? {}, lines, legendShown, interactiveWebGl, includeExportColumns, cfg.stacked)) {
@@ -867,18 +817,13 @@ export function timeCapacityTracesForResult(
       group_id: trace.group_id,
       excluded: trace.excluded,
     };
-    const color = pick(seriesKey);
     const descriptor = timeCapacitySeriesDescriptor(trace);
-    const resolved = resolveTrace(
-      descriptor,
-      color,
-      style.line_dash,
-    );
+    const resolved = resolveTrace(descriptor);
     if (resolved.hidden) continue;
     const name = resolved.name;
     const currentStyles = timeCapacityCurrentSeriesDescriptors(trace, cfg, name).flatMap((current) => {
       if (isSeriesHidden(spec, current.visibilityKey!)) return [];
-      const currentStyle = resolveTrace(current, style.custom_colors[current.key] ?? color, style.line_dash);
+      const currentStyle = resolveTrace(current);
       return currentStyle.hidden ? [] : [{ descriptor: current, resolved: currentStyle }];
     });
     const fullX = timeCapacityX(trace, spec).x;
@@ -887,12 +832,7 @@ export function timeCapacityTracesForResult(
       const channelDescriptor = multipleVoltageChannels
         ? timeCapacityVoltageSeriesDescriptor(trace, channel)
         : timeCapacitySeriesDescriptor(trace, channel);
-      const channelColor = multipleVoltageChannels
-        ? style.custom_colors[channelKey] ??
-          style.custom_colors[seriesKey] ??
-          voltageChannelColor(channel, resolved.color, palette, paletteOverflow, true)
-        : resolved.color;
-      const channelResolved = resolveTrace(channelDescriptor, channelColor, style.line_dash);
+      const channelResolved = resolveTrace(channelDescriptor);
       return {
         channel,
         channelLabel: voltageChannelLabel(channel, result.voltage_channels),
