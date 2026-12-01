@@ -46,6 +46,15 @@ class AnalysisLifecycleTests(unittest.TestCase):
         self.assertEqual(second["title"], "(copy 2) Capacity study")
         self.assertGreater(second["id"], first["id"])
 
+    def test_duplicate_and_save_keep_colour_slots(self):
+        db = self.make_session()
+        original = analyses.create_analysis(analyses.AnalysisCreate(title="Slots"), db=db)
+        spec = {**original["spec"], "color_slots": {"c4": 0, "g2": 5}}
+        saved = analyses.update_analysis(original["id"], analyses.AnalysisUpdate(spec=spec), db=db)
+        self.assertEqual(saved["spec"]["color_slots"], {"c4": 0, "g2": 5})
+        copied = analyses.duplicate_analysis(original["id"], db=db)
+        self.assertEqual(copied["spec"]["color_slots"], {"c4": 0, "g2": 5})
+
     def test_duplicate_can_be_copied_directly_to_another_folder(self):
         db = self.make_session()
         source = Folder(name="Source")

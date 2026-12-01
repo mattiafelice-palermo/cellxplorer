@@ -2244,6 +2244,18 @@ def _remap_spec(spec: dict, cell_map: dict[int, int], group_map: dict[int, int])
             }
     for plot in result.get("saved_plots", []) or []:
         plot["selection"] = _remap_selection(plot.get("selection", {}), cell_map, group_map)
+    # Palette slots are keyed by source-library IDs. A new dictionary keeps swapped IDs apart.
+    slots = result.pop("color_slots", None)
+    if isinstance(slots, dict):
+        remapped_slots = {}
+        for key, slot in slots.items():
+            match = re.fullmatch(r"([cg])(\d+)", str(key))
+            if match is None:
+                continue
+            new_id = (cell_map if match[1] == "c" else group_map).get(int(match[2]))
+            if new_id is not None:
+                remapped_slots[f"{match[1]}{new_id}"] = slot
+        result["color_slots"] = remapped_slots
     # Presentation is copied with the plot, but source IDs belong to the source
     # library. Build new dictionaries once so swapped IDs cannot overwrite each
     # other or apply electrode naming to another imported Cell.

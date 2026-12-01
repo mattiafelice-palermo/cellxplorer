@@ -95,6 +95,42 @@ class PortableAnalysisTests(unittest.TestCase):
             self.assertEqual(overrides["c2|working_potential"]["color"], "red")
         self.assertIn("c1|working_potential", style["series_overrides"])
 
+    def test_colour_slots_remap_swapped_ids_and_drop_unknown_samples(self):
+        spec = {"selection": {"entries": []}, "presentation": {},
+                "color_slots": {"c1": 0, "c2": 3, "g5": 1, "c9": 2, "g1": 4, "odd": 7}}
+        mapped = portable_analysis._remap_spec(spec, {1: 2, 2: 1}, {5: 37})
+        self.assertEqual(mapped["color_slots"], {"c2": 0, "c1": 3, "g37": 1})
+        self.assertEqual(spec["color_slots"]["c1"], 0, "the source document is not modified")
+        for absent in ({}, {"color_slots": None}, {"color_slots": []}):
+            older = {"selection": {"entries": []}, "presentation": {}, **absent}
+            self.assertNotIn("color_slots", portable_analysis._remap_spec(older, {}, {}))
+
+    def test_colour_slots_do_not_change_a_saved_plot_data_signature(self):
+        db, analysis, *_ = self.create_analysis()
+        plot = {"id": "p", "name": "Plot", "modified_at": "now",
+                **{key: deepcopy(analysis.spec.get(key) or {}) for key in ("selection", "computation", "aggregation", "presentation")}}
+        for tab in ("cycles", "time_capacity", "steps", "dcir", "chargeability", "crate"):
+            with self.subTest(tab=tab):
+                analysis.spec = {key: value for key, value in analysis.spec.items() if key != "color_slots"}
+                before = analysis_cache.saved_plot_data_signature(db, analysis, {**plot, "tab": tab})
+                analysis.spec = {**analysis.spec, "color_slots": {"c1": 3}}
+                self.assertEqual(analysis_cache.saved_plot_data_signature(db, analysis, {**plot, "tab": tab}), before)
+
+    def test_colour_slots_survive_a_portable_round_trip(self):
+        db, analysis, *_ = self.create_analysis()
+        entry = analysis.spec["selection"]["entries"][0]
+        key = f"{'g' if entry['kind'] == 'replicate_group' else 'c'}{entry['ref_id']}"
+        analysis.spec = {**analysis.spec, "color_slots": {key: 4}}
+        db.commit()
+        destination = self.root / "slots-portable.html"
+        portable_analysis.export_analysis_html(db, analysis, destination, include_original_files=False)
+        imported_db = self.make_session()
+        with patch.object(portable_analysis.cache, "build", self.fake_cache_build):
+            imported, _ = portable_analysis.import_analysis_html(imported_db, destination)
+        new_entry = imported.spec["selection"]["entries"][0]
+        new_key = f"{key[0]}{new_entry['ref_id']}"
+        self.assertEqual(imported.spec["color_slots"], {new_key: 4})
+
     def make_session(self):
         engine = create_engine(
             "sqlite://",

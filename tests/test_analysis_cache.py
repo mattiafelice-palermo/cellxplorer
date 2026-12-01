@@ -35,6 +35,16 @@ class AnalysisCacheTests(unittest.TestCase):
             patcher.stop()
         self.temporary.cleanup()
 
+    def test_colour_slots_never_reach_a_scientific_cache_identity(self):
+        base = self._family_spec()
+        slotted = {**deepcopy(base), "color_slots": {"c7": 0}}
+        moved = {**deepcopy(base), "color_slots": {"c7": 5, "g1": 2}}
+        for kind in sorted(analysis_cache._SCIENTIFIC_RESULT_KINDS):
+            with self.subTest(kind=kind):
+                expected = analysis_cache._scientific_spec(base, kind)
+                self.assertEqual(analysis_cache._scientific_spec(slotted, kind), expected)
+                self.assertEqual(analysis_cache._scientific_spec(moved, kind), expected)
+
     def _family_spec(self):
         return {
             "selection": {
