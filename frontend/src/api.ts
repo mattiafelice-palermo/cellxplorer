@@ -1428,6 +1428,8 @@ export interface AnalysisSpec {
     exclusions: Exclusion[];
     hidden_replicate_group_ids?: number[];
   };
+  /** Palette position owned by each sample, keyed `c<id>`/`g<id>`. Analysis-wide; see plotting/colorSlots.ts. */
+  color_slots?: Record<string, number>;
   protocol_segments?: ProtocolSegment[];
   /** User-reviewed protocol-family groupings used by the protocol editor. */
   protocol_groups?: ProtocolFamilyGroup[];

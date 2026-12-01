@@ -196,6 +196,7 @@ import {
   DebouncedNumberInput,
   DebouncedTextInput,
 } from "../../../components/DebouncedInputs";
+import { carryColorSlots, withColorSlots } from "./plotting/colorSlots";
 import { PlotStylePanel } from "./plotting/PlotStylePanel";
 import {
   copyRememberedPlotStyleSections,
@@ -4209,6 +4210,7 @@ function AnalysisEditorView({
         const next = clone(current);
         next.selection = clone(serverSpec.selection);
         next.saved_plots = clone(serverSpec.saved_plots ?? []);
+        carryColorSlots(current, next);
         return next;
       }
       const next = clone(current);
@@ -4244,6 +4246,7 @@ function AnalysisEditorView({
           ).filter((groupId) => !deadGroupIds.has(groupId)),
         },
       }));
+      carryColorSlots(current, next);
       return next;
     });
     setDirty(!serverAlreadyClean);
@@ -4266,6 +4269,7 @@ function AnalysisEditorView({
       // plain clone keeps the per-edit cost low
       const next = clone(s);
       fn(next);
+      carryColorSlots(s, next);
       return next;
     });
     setPlotWorkspaceTouched(true);
@@ -4398,7 +4402,7 @@ function AnalysisEditorView({
     setSaveStatus("saving");
     return put<AnalysisFull>(`/api/analyses/${aid}`, {
       title: persistTitle,
-      spec: persistSpec,
+      spec: withColorSlots(persistSpec),
     })
       .then((saved) => {
         setSaveStatus("saved");
