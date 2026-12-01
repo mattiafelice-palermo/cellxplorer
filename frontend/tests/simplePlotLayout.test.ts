@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { lineBaseFor, rateCapabilityBaseFor } from "../src/features/analyses/editor/plotting/seriesBaseStyle.ts";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
@@ -119,8 +120,13 @@ test("all audited simple plot families use the shared layout and opacity paths",
     const source = readFileSync(new URL(family, import.meta.url), "utf8");
     assert.match(source, /simpleCartesianLayout/);
     assert.match(source, /return simpleCartesianLayout\(style, spec/);
-    assert.match(source, /opacity: style\.individual_opacity/);
+    assert.match(source, /opacity: style\.individual_opacity|(?:lineBaseFor|rateCapabilityBaseFor)\(style/);
   }
+  // The families take their base style from the shared resolver, so the Cells opacity is checked there.
+  const style = normalizePlotStyle({ ...DEFAULT_PLOT_STYLE, individual_opacity: 0.62 });
+  const line = { key: "line", kind: "cell" as const, label: "line", cellName: "Cell", groupName: null };
+  assert.equal(lineBaseFor(style, ["line"])(line).opacity, 0.62);
+  assert.equal(rateCapabilityBaseFor(style, ["line"])(line).opacity, 0.62);
 });
 
 test("hover labels keep the channel tint but use readable dark text and borders", () => {
