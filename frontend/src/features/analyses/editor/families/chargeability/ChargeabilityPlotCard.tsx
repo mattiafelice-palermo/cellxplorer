@@ -46,7 +46,6 @@ import {
   currentPlotStyle,
   writeScopedStyle,
   markerSymbol,
-  plotPalette,
 } from "../../plotting/plotStyle";
 import {
   hiddenSeriesIdsAfterShowAll,
@@ -55,7 +54,7 @@ import {
   isSeriesHidden,
   plotSeriesVisibilityItems,
 } from "../../policies/analysisVisibility";
-import { paletteColorAt, paletteOverflowMode } from "../../plotting/paletteDraft";
+import { lineBaseFor } from "../../plotting/seriesBaseStyle";
 import {
   decimatePreviewTraces,
   resolveSeriesStyle,
@@ -307,14 +306,17 @@ export function chargeabilitySeriesDescriptors(
   });
 }
 
+/** Every match of the result, so hidden matches and other axes keep their palette position. */
+export const chargeabilityLineKeys = (matches: readonly ChargeabilityMatch[]) =>
+  matches.map((match) => `chargeability-${match.id}`);
+
 export function chargeabilityTracesForResult(
   result: ChargeabilityResult,
   spec: AnalysisSpec,
 ): Plotly.Data[] {
   const view = chargeabilityViewFor(spec);
   const style = currentPlotStyle(spec, "chargeability");
-  const palette = plotPalette(style);
-  const paletteOverflow = paletteOverflowMode(style.palette_overflow_mode);
+  const baseFor = lineBaseFor(style, chargeabilityLineKeys(result.matches ?? []));
   const visibleMatches = (result.matches ?? []).filter((match) => {
     const x = xValues(match, view);
     return (
@@ -330,21 +332,8 @@ export function chargeabilityTracesForResult(
   return visibleMatches
     .map((match, index) => {
       const descriptor = descriptors[index];
-      const color =
-        style.custom_colors[`chargeability-${match.id}`] ??
-        paletteColorAt(palette, index, paletteOverflow);
-      const baseStyle = {
-        color,
-        lineWidth: style.line_width,
-        lineDash: style.line_dash,
-        markerMode: style.marker_mode,
-        markerSymbol: style.marker_symbol,
-        markerSize: style.marker_size,
-        markerOpen: style.marker_open,
-        opacity: style.individual_opacity,
-      };
       const resolved = resolveSeriesStyle(
-        baseStyle,
+        baseFor(descriptor),
         descriptor,
         style.series_rules,
         style.series_overrides
