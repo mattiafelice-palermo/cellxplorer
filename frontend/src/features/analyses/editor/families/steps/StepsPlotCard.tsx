@@ -64,7 +64,6 @@ import {
   currentPlotStyle,
   writeScopedStyle,
   markerSymbol,
-  plotPalette,
 } from "../../plotting/plotStyle";
 import {
   hiddenSeriesIdsAfterShowAll,
@@ -74,7 +73,7 @@ import {
   isSeriesHidden,
   plotSeriesVisibilityItems,
 } from "../../policies/analysisVisibility";
-import { paletteColorAt, paletteOverflowMode } from "../../plotting/paletteDraft";
+import { lineBaseFor } from "../../plotting/seriesBaseStyle";
 import {
   decimatePreviewTraces,
   resolveSeriesStyle,
@@ -330,22 +329,12 @@ export function StepsSettings({
     error: string | null;
   }>({ open: false, id: null, cellId: null, segmentId: null, error: null });
 
-  // Match each row's dot to the swatch the plot draws, which palettes over the
-  // visible series (drawable and not hidden by any layer).
+  // Match each row's dot to the default colour the plot draws.
   const seriesColor = useMemo(() => {
-    const style = currentPlotStyle(spec, "steps");
-    const palette = plotPalette(style);
-    const paletteOverflow = paletteOverflowMode(style.palette_overflow_mode);
-    const map = new Map<string, string>();
-    (result.data ? stepsVisibleSeries(result.data, spec) : [])
-      .forEach((item, index) => {
-        map.set(
-          item.series_id,
-          style.custom_colors[`steps-${item.series_id}`] ??
-            paletteColorAt(palette, index, paletteOverflow)
-        );
-      });
-    return map;
+    const items = result.data?.cell_series ?? [];
+    const baseFor = lineBaseFor(currentPlotStyle(spec, "steps"), stepsLineKeys(items));
+    return new Map(stepsSeriesDescriptors(items).map((descriptor, index) =>
+      [items[index].series_id, baseFor(descriptor).color]));
   }, [result.data, spec]);
 
   const openSeriesEditor = (item: StepsSeriesSpec | null) => {
@@ -721,8 +710,8 @@ export function StepsSettings({
 
 /**
  * The step series that actually draw: blocks matched, and not switched off by
- * the cell (sidebar), the segment, or this line individually. The plot and the
- * sidebar swatches both palette over this list so their colours stay aligned.
+ * the cell (sidebar), the segment, or this line individually. Never a source of
+ * colour positions: filtering must not recolour the lines that remain.
  */
 export function stepsVisibleSeries(result: StepsResult, spec: AnalysisSpec): StepSeries[] {
   return stepsApplicableSeries(result, spec).filter(
@@ -755,32 +744,22 @@ export function stepsSeriesDescriptors(items: StepSeries[]): SeriesDescriptor[] 
   }));
 }
 
+/** Every line of the result, so hidden and empty lines keep their palette position. */
+export const stepsLineKeys = (items: readonly StepSeries[]) => items.map((item) => `steps-${item.series_id}`);
+
 export function stepsTracesForResult(result: StepsResult, spec: AnalysisSpec): Plotly.Data[] {
   const view = readStepsView(spec);
   const style = currentPlotStyle(spec, "steps");
   const column = quantityColumn(view);
-  const palette = plotPalette(style);
   const visibleSeries = stepsVisibleSeries(result, spec);
   const descriptors = stepsSeriesDescriptors(visibleSeries);
-  const paletteOverflow = paletteOverflowMode(style.palette_overflow_mode);
+  const baseFor = lineBaseFor(style, stepsLineKeys(result.cell_series));
   const legendRanks = seriesLegendRanks(descriptors, style.series_order);
   return visibleSeries
     .map((item, index) => {
       const descriptor = descriptors[index];
-      const color =
-        style.custom_colors[`steps-${item.series_id}`] ?? paletteColorAt(palette, index, paletteOverflow);
-      const baseStyle = {
-        color,
-        lineWidth: style.line_width,
-        lineDash: style.line_dash,
-        markerMode: style.marker_mode,
-        markerSymbol: style.marker_symbol,
-        markerSize: style.marker_size,
-        markerOpen: style.marker_open,
-        opacity: style.individual_opacity,
-      };
       const resolved = resolveSeriesStyle(
-        baseStyle,
+        baseFor(descriptor),
         descriptor,
         style.series_rules,
         style.series_overrides
