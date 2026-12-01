@@ -100,6 +100,13 @@ Chargeability can draw several lines per Cell, so they keep one colour per line.
 A Cell selected both alone and in a replicate group shares the Cycles series key `c<id>`, so its last
 occurrence decides the style of both, as today. T1 records this; changing the key is out of scope.
 
+**Legacy `custom_colors`.** In Cycles and Time/Capacity a sample with a `custom_colors` entry has never
+consumed a palette position. Keep that: the palette index is the sample's slot minus the number of
+lower slots whose key has a custom colour. Charge balance and the other families never skipped, and
+still do not. (Amendment from T1: without this, the samples after a custom-coloured one would change in
+old saved plots, which is not one of the approved changes. Removing such a sample can shift the ones
+after it in those old plots.)
+
 **Known consequence.** A colour no longer moves to avoid a repeat. With ten colours and Repeat, hiding
 every sample except the first and eleventh leaves two lines of one colour. Generate or a longer
 palette avoids it. Do not add automatic reassignment.
@@ -131,7 +138,8 @@ config objects for a slot lookup (see 037, "the actual cause of the lag").
 ### Descriptors
 
 - **C-rate:** emit only the rows the current view draws: Cell rows for asymmetry, block rows
-  otherwise. Stored overrides for the other kind stay in the spec untouched.
+  otherwise. Build Cell rows from comparison points. (Amendment from T1: today they come from blocks
+  with a finite Y, which asymmetry never has, so the asymmetry view draws no lines at all.) Stored overrides for the other kind stay in the spec untouched.
 - **Time/Capacity groups:** the editor row reads `<group name> (<n> Cells)`. Add an editor-only
   `listLabel`; do not change `label`, trace names, legend text or hover text.
 - **Rules on a group row:** the plot matches rules per member trace, and that stays. The row carries

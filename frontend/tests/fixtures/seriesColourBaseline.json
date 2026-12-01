@@ -1,0 +1,692 @@
+{
+  "cycles: cells": [
+    "Cell 1 axis=y colour=#12b886 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 2 axis=y colour=#2E86AB fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 3 axis=y colour=#E63946 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "cycles: cells, CE match": [
+    "Cell 1 axis=y colour=#12b886 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 1 CE axis=y2 colour=#12b886 fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#12b886/5/circle",
+    "Cell 2 axis=y colour=#2E86AB fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 2 CE axis=y2 colour=#2E86AB fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#2E86AB/5/circle",
+    "Cell 3 axis=y colour=#E63946 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 3 CE axis=y2 colour=#E63946 fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#E63946/5/circle"
+  ],
+  "cycles: cells, CE secondary": [
+    "Cell 1 axis=y colour=#12b886 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 1 CE axis=y2 colour=#111111 fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#111111/5/circle",
+    "Cell 2 axis=y colour=#2E86AB fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 2 CE axis=y2 colour=#222222 fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#222222/5/circle",
+    "Cell 3 axis=y colour=#E63946 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 3 CE axis=y2 colour=#333333 fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#333333/5/circle"
+  ],
+  "cycles: cells, CE single": [
+    "Cell 1 axis=y colour=#12b886 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 1 CE axis=y2 colour=#495057 fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#495057/5/circle",
+    "Cell 2 axis=y colour=#2E86AB fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 2 CE axis=y2 colour=#495057 fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#495057/5/circle",
+    "Cell 3 axis=y colour=#E63946 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 3 CE axis=y2 colour=#495057 fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#495057/5/circle"
+  ],
+  "cycles: cells, CE linked": [
+    "Cell 1 axis=y colour=#12b886 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 1 CE axis=y2 colour=#12b886 fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#12b886/5/circle",
+    "Cell 2 axis=y colour=#ff00ff fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#ff00ff/5/circle",
+    "Cell 2 CE axis=y2 colour=#ff00ff fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#ff00ff/5/circle",
+    "Cell 3 axis=y colour=#E63946 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 3 CE axis=y2 colour=#E63946 fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#E63946/5/circle"
+  ],
+  "cycles: cells, CE custom": [
+    "Cell 1 axis=y colour=#12b886 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 1 CE axis=y2 colour=#12b886 fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#12b886/5/circle",
+    "Cell 2 axis=y colour=#2E86AB fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 2 CE axis=y2 colour=#abcdef fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#abcdef/5/circle",
+    "Cell 3 axis=y colour=#E63946 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 3 CE axis=y2 colour=#E63946 fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#E63946/5/circle"
+  ],
+  "cycles: cells, compact": [
+    "Cell 1 axis=y colour=#12b886 fill=- opacity=0.45 width=1.3 dash=solid shape=linear mode=lines marker=#12b886/3/circle",
+    "Cell 2 axis=y colour=#2E86AB fill=- opacity=0.45 width=1.3 dash=solid shape=linear mode=lines marker=#2E86AB/3/circle",
+    "Cell 3 axis=y colour=#E63946 fill=- opacity=0.45 width=1.3 dash=solid shape=linear mode=lines marker=#E63946/3/circle"
+  ],
+  "cycles: groups": [
+    "Group 7 band axis=y colour=- fill=rgba(18, 184, 134, 0.18) opacity=- width=0 dash=- shape=- mode=- marker=-/-/-",
+    "Group 7 mean axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Group 8 band axis=y colour=- fill=rgba(46, 134, 171, 0.18) opacity=- width=0 dash=- shape=- mode=- marker=-/-/-",
+    "Group 8 mean axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 11 (Group 7) axis=y colour=#12b886 fill=- opacity=0.35 width=1.3 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 12 (Group 7) axis=y colour=#12b886 fill=- opacity=0.35 width=1.3 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 13 (Group 8) axis=y colour=#2E86AB fill=- opacity=0.35 width=1.3 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 14 (Group 8) axis=y colour=#2E86AB fill=- opacity=0.35 width=1.3 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle"
+  ],
+  "cycles: groups, no members": [
+    "Group 7 band axis=y colour=- fill=rgba(18, 184, 134, 0.18) opacity=- width=0 dash=- shape=- mode=- marker=-/-/-",
+    "Group 7 mean axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Group 8 band axis=y colour=- fill=rgba(46, 134, 171, 0.18) opacity=- width=0 dash=- shape=- mode=- marker=-/-/-",
+    "Group 8 mean axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle"
+  ],
+  "cycles: groups then cell": [
+    "Group 7 band axis=y colour=- fill=rgba(18, 184, 134, 0.18) opacity=- width=0 dash=- shape=- mode=- marker=-/-/-",
+    "Group 7 mean axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Group 8 band axis=y colour=- fill=rgba(46, 134, 171, 0.18) opacity=- width=0 dash=- shape=- mode=- marker=-/-/-",
+    "Group 8 mean axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 11 (Group 7) axis=y colour=#12b886 fill=- opacity=0.35 width=1.3 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 12 (Group 7) axis=y colour=#12b886 fill=- opacity=0.35 width=1.3 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 13 (Group 8) axis=y colour=#2E86AB fill=- opacity=0.35 width=1.3 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 14 (Group 8) axis=y colour=#2E86AB fill=- opacity=0.35 width=1.3 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 1 axis=y colour=#E63946 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "cycles: groups then cell, compact": [
+    "Group 7 axis=y colour=#12b886 fill=- opacity=1 width=2 dash=solid shape=linear mode=lines marker=#12b886/3/circle",
+    "Group 8 axis=y colour=#2E86AB fill=- opacity=1 width=2 dash=solid shape=linear mode=lines marker=#2E86AB/3/circle",
+    "Cell 11 (Group 7) axis=y colour=#12b886 fill=- opacity=0.45 width=1.3 dash=solid shape=linear mode=lines marker=#12b886/3/circle",
+    "Cell 12 (Group 7) axis=y colour=#12b886 fill=- opacity=0.45 width=1.3 dash=solid shape=linear mode=lines marker=#12b886/3/circle",
+    "Cell 13 (Group 8) axis=y colour=#2E86AB fill=- opacity=0.45 width=1.3 dash=solid shape=linear mode=lines marker=#2E86AB/3/circle",
+    "Cell 14 (Group 8) axis=y colour=#2E86AB fill=- opacity=0.45 width=1.3 dash=solid shape=linear mode=lines marker=#2E86AB/3/circle",
+    "Cell 1 axis=y colour=#E63946 fill=- opacity=0.45 width=1.3 dash=solid shape=linear mode=lines marker=#E63946/3/circle"
+  ],
+  "cycles: groups then cell, CE match": [
+    "Group 7 band axis=y colour=- fill=rgba(18, 184, 134, 0.18) opacity=- width=0 dash=- shape=- mode=- marker=-/-/-",
+    "Group 7 mean axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Group 7 CE axis=y2 colour=#12b886 fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#12b886/5/circle",
+    "Group 8 band axis=y colour=- fill=rgba(46, 134, 171, 0.18) opacity=- width=0 dash=- shape=- mode=- marker=-/-/-",
+    "Group 8 mean axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Group 8 CE axis=y2 colour=#2E86AB fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#2E86AB/5/circle",
+    "Cell 11 (Group 7) axis=y colour=#12b886 fill=- opacity=0.35 width=1.3 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 11 CE axis=y2 colour=#E63946 fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#E63946/5/circle",
+    "Cell 12 (Group 7) axis=y colour=#12b886 fill=- opacity=0.35 width=1.3 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 12 CE axis=y2 colour=#43AA8B fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#43AA8B/5/circle",
+    "Cell 13 (Group 8) axis=y colour=#2E86AB fill=- opacity=0.35 width=1.3 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 13 CE axis=y2 colour=#F4A261 fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#F4A261/5/circle",
+    "Cell 14 (Group 8) axis=y colour=#2E86AB fill=- opacity=0.35 width=1.3 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 14 CE axis=y2 colour=#7B2D8E fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#7B2D8E/5/circle",
+    "Cell 1 axis=y colour=#588157 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#588157/5/circle",
+    "Cell 1 CE axis=y2 colour=#588157 fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#588157/5/circle"
+  ],
+  "cycles: groups then cell, CE secondary": [
+    "Group 7 band axis=y colour=- fill=rgba(18, 184, 134, 0.18) opacity=- width=0 dash=- shape=- mode=- marker=-/-/-",
+    "Group 7 mean axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Group 7 CE axis=y2 colour=#111111 fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#111111/5/circle",
+    "Group 8 band axis=y colour=- fill=rgba(46, 134, 171, 0.18) opacity=- width=0 dash=- shape=- mode=- marker=-/-/-",
+    "Group 8 mean axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Group 8 CE axis=y2 colour=#222222 fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#222222/5/circle",
+    "Cell 11 (Group 7) axis=y colour=#12b886 fill=- opacity=0.35 width=1.3 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 11 CE axis=y2 colour=#333333 fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#333333/5/circle",
+    "Cell 12 (Group 7) axis=y colour=#12b886 fill=- opacity=0.35 width=1.3 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 12 CE axis=y2 colour=#111111 fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#111111/5/circle",
+    "Cell 13 (Group 8) axis=y colour=#2E86AB fill=- opacity=0.35 width=1.3 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 13 CE axis=y2 colour=#222222 fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#222222/5/circle",
+    "Cell 14 (Group 8) axis=y colour=#2E86AB fill=- opacity=0.35 width=1.3 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 14 CE axis=y2 colour=#333333 fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#333333/5/circle",
+    "Cell 1 axis=y colour=#E63946 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 1 CE axis=y2 colour=#111111 fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#111111/5/circle"
+  ],
+  "cycles: cell before group": [
+    "Group 7 band axis=y colour=- fill=rgba(18, 184, 134, 0.18) opacity=- width=0 dash=- shape=- mode=- marker=-/-/-",
+    "Group 7 mean axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 1 axis=y colour=#2E86AB fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 11 (Group 7) axis=y colour=#12b886 fill=- opacity=0.35 width=1.3 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 12 (Group 7) axis=y colour=#12b886 fill=- opacity=0.35 width=1.3 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 2 axis=y colour=#E63946 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "cycles: cell alone and in a group": [
+    "Group 7 band axis=y colour=- fill=rgba(18, 184, 134, 0.18) opacity=- width=0 dash=- shape=- mode=- marker=-/-/-",
+    "Group 7 mean axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Group 7 CE axis=y2 colour=#12b886 fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#12b886/5/circle",
+    "Cell 11 axis=y colour=#2E86AB fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 11 CE axis=y2 colour=#2E86AB fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#2E86AB/5/circle",
+    "Cell 12 (Group 7) axis=y colour=#12b886 fill=- opacity=0.35 width=1.3 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 12 CE axis=y2 colour=#E63946 fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#E63946/5/circle"
+  ],
+  "cycles: twelve, repeat": [
+    "Cell 1 axis=y colour=#12b886 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 2 axis=y colour=#2E86AB fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 3 axis=y colour=#E63946 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 4 axis=y colour=#43AA8B fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#43AA8B/5/circle",
+    "Cell 5 axis=y colour=#F4A261 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#F4A261/5/circle",
+    "Cell 6 axis=y colour=#7B2D8E fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#7B2D8E/5/circle",
+    "Cell 7 axis=y colour=#588157 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#588157/5/circle",
+    "Cell 8 axis=y colour=#BC4749 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#BC4749/5/circle",
+    "Cell 9 axis=y colour=#3A0CA3 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#3A0CA3/5/circle",
+    "Cell 10 axis=y colour=#FB8500 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#FB8500/5/circle",
+    "Cell 11 axis=y colour=#12b886 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 12 axis=y colour=#2E86AB fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle"
+  ],
+  "cycles: twelve, generate": [
+    "Cell 1 axis=y colour=#12b886 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 2 axis=y colour=#2E86AB fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 3 axis=y colour=#E63946 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 4 axis=y colour=#43AA8B fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#43AA8B/5/circle",
+    "Cell 5 axis=y colour=#F4A261 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#F4A261/5/circle",
+    "Cell 6 axis=y colour=#7B2D8E fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#7B2D8E/5/circle",
+    "Cell 7 axis=y colour=#588157 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#588157/5/circle",
+    "Cell 8 axis=y colour=#BC4749 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#BC4749/5/circle",
+    "Cell 9 axis=y colour=#3A0CA3 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#3A0CA3/5/circle",
+    "Cell 10 axis=y colour=#FB8500 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#FB8500/5/circle",
+    "Cell 11 axis=y colour=#b612b8 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#b612b8/5/circle",
+    "Cell 12 axis=y colour=#ab2e62 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#ab2e62/5/circle"
+  ],
+  "cycles: custom colours": [
+    "Cell 1 axis=y colour=#12b886 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 2 axis=y colour=#abcdef fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#abcdef/5/circle",
+    "Cell 3 axis=y colour=#2E86AB fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle"
+  ],
+  "cycles: override beats rule": [
+    "Cell 1 axis=y colour=#ff00ff fill=- opacity=0.5 width=2.5 dash=dash shape=linear mode=lines marker=#ff00ff/5/circle",
+    "Cell 2 axis=y colour=#00ffff fill=- opacity=0.95 width=2.5 dash=dash shape=linear mode=lines marker=#00ffff/5/circle",
+    "Cell 3 axis=y colour=#00ffff fill=- opacity=0.95 width=2.5 dash=dash shape=linear mode=lines marker=#00ffff/5/circle"
+  ],
+  "cycles: hidden first cell": [
+    "Cell 2 axis=y colour=#12b886 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 2 CE axis=y2 colour=#12b886 fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#12b886/5/circle",
+    "Cell 3 axis=y colour=#2E86AB fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 3 CE axis=y2 colour=#2E86AB fill=- opacity=0.7 width=1.5 dash=dot shape=- mode=lines marker=#2E86AB/5/circle"
+  ],
+  "cycles: hidden first group": [
+    "Group 7 band axis=y colour=- fill=rgba(18, 184, 134, 0.18) opacity=- width=0 dash=- shape=- mode=- marker=-/-/-",
+    "Group 7 mean axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Group 8 band axis=y colour=- fill=rgba(46, 134, 171, 0.18) opacity=- width=0 dash=- shape=- mode=- marker=-/-/-",
+    "Group 8 mean axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 13 (Group 8) axis=y colour=#2E86AB fill=- opacity=0.35 width=1.3 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 14 (Group 8) axis=y colour=#2E86AB fill=- opacity=0.35 width=1.3 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 1 axis=y colour=#E63946 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "cycles: hidden series": [
+    "Cell 2 axis=y colour=#2E86AB fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 3 axis=y colour=#E63946 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "cycles: missing cell": [
+    "Cell 2 axis=y colour=#12b886 fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 3 axis=y colour=#2E86AB fill=- opacity=0.95 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle"
+  ],
+  "time-capacity: cells": [
+    "Cell 1 axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 2 axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 3 axis=y colour=#E63946 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "time-capacity: groups then cell": [
+    "Cell 11 (Group 7) axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 12 (Group 7) axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 13 (Group 8) axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 14 (Group 8) axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 1 axis=y colour=#E63946 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "time-capacity: cell before group": [
+    "Cell 1 axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 11 (Group 7) axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 12 (Group 7) axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 2 axis=y colour=#E63946 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "time-capacity: twelve, repeat": [
+    "Cell 1 axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 2 axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 3 axis=y colour=#E63946 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 4 axis=y colour=#43AA8B fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#43AA8B/5/circle",
+    "Cell 5 axis=y colour=#F4A261 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#F4A261/5/circle",
+    "Cell 6 axis=y colour=#7B2D8E fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#7B2D8E/5/circle",
+    "Cell 7 axis=y colour=#588157 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#588157/5/circle",
+    "Cell 8 axis=y colour=#BC4749 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#BC4749/5/circle",
+    "Cell 9 axis=y colour=#3A0CA3 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#3A0CA3/5/circle",
+    "Cell 10 axis=y colour=#FB8500 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#FB8500/5/circle",
+    "Cell 11 axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 12 axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle"
+  ],
+  "time-capacity: twelve, generate": [
+    "Cell 1 axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 2 axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 3 axis=y colour=#E63946 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 4 axis=y colour=#43AA8B fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#43AA8B/5/circle",
+    "Cell 5 axis=y colour=#F4A261 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#F4A261/5/circle",
+    "Cell 6 axis=y colour=#7B2D8E fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#7B2D8E/5/circle",
+    "Cell 7 axis=y colour=#588157 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#588157/5/circle",
+    "Cell 8 axis=y colour=#BC4749 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#BC4749/5/circle",
+    "Cell 9 axis=y colour=#3A0CA3 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#3A0CA3/5/circle",
+    "Cell 10 axis=y colour=#FB8500 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#FB8500/5/circle",
+    "Cell 11 axis=y colour=#b612b8 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#b612b8/5/circle",
+    "Cell 12 axis=y colour=#ab2e62 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#ab2e62/5/circle"
+  ],
+  "time-capacity: three channels": [
+    "Cell 1 — Cell voltage axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 1 — Working potential axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 1 — Counter potential axis=y colour=#E63946 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 2 — Cell voltage axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 2 — Working potential axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 2 — Counter potential axis=y colour=#E63946 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 3 — Cell voltage axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 3 — Working potential axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 3 — Counter potential axis=y colour=#E63946 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "time-capacity: three channels, stacked": [
+    "Cell 1 — Cell voltage axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 1 — Working potential axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 1 — Counter potential axis=y colour=#E63946 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 1 Current (mA) axis=y2 colour=#12b886 fill=- opacity=0.85 width=1.9 dash=dot shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 2 — Cell voltage axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 2 — Working potential axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 2 — Counter potential axis=y colour=#E63946 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 2 Current (mA) axis=y2 colour=#2E86AB fill=- opacity=0.85 width=1.9 dash=dot shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 3 — Cell voltage axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 3 — Working potential axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 3 — Counter potential axis=y colour=#E63946 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 3 Current (mA) axis=y2 colour=#E63946 fill=- opacity=0.85 width=1.9 dash=dot shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "time-capacity: three channels, custom sample": [
+    "Cell 1 — Cell voltage axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 1 — Working potential axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 1 — Counter potential axis=y colour=#E63946 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 2 — Cell voltage axis=y colour=#abcdef fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#abcdef/5/circle",
+    "Cell 2 — Working potential axis=y colour=#abcdef fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#abcdef/5/circle",
+    "Cell 2 — Counter potential axis=y colour=#abcdef fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#abcdef/5/circle",
+    "Cell 3 — Cell voltage axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 3 — Working potential axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 3 — Counter potential axis=y colour=#E63946 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "time-capacity: one channel, working": [
+    "Cell 1 axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 2 axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 3 axis=y colour=#E63946 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "time-capacity: stacked, both axes": [
+    "Cell 1 axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 1 Current (mA) axis=y2 colour=#12b886 fill=- opacity=0.85 width=1.9 dash=dot shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 1 C-rate (C) axis=y3 colour=#12b886 fill=- opacity=0.75 width=1.9 dash=dash shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 2 axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 2 Current (mA) axis=y2 colour=#2E86AB fill=- opacity=0.85 width=1.9 dash=dot shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 2 C-rate (C) axis=y3 colour=#2E86AB fill=- opacity=0.75 width=1.9 dash=dash shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 3 axis=y colour=#E63946 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 3 Current (mA) axis=y2 colour=#E63946 fill=- opacity=0.85 width=1.9 dash=dot shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 3 C-rate (C) axis=y3 colour=#E63946 fill=- opacity=0.75 width=1.9 dash=dash shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "time-capacity: stacked, overridden voltage": [
+    "Cell 1 axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 1 Current (mA) axis=y2 colour=#12b886 fill=- opacity=0.85 width=1.9 dash=dot shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 2 axis=y colour=#ff00ff fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#ff00ff/5/circle",
+    "Cell 2 Current (mA) axis=y2 colour=#2E86AB fill=- opacity=0.85 width=1.9 dash=dot shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 3 axis=y colour=#E63946 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 3 Current (mA) axis=y2 colour=#E63946 fill=- opacity=0.85 width=1.9 dash=dot shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "time-capacity: dQ/dV": [
+    "Cell 1 axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 1 axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=dash shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 2 axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 2 axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=dash shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 3 axis=y colour=#E63946 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 3 axis=y colour=#E63946 fill=- opacity=1 width=2.5 dash=dash shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "time-capacity: dV/dQ groups": [
+    "Cell 11 (Group 7) axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 11 (Group 7) axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=dash shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 12 (Group 7) axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 12 (Group 7) axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=dash shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 13 (Group 8) axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 13 (Group 8) axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=dash shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 14 (Group 8) axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 14 (Group 8) axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=dash shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 1 axis=y colour=#E63946 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 1 axis=y colour=#E63946 fill=- opacity=1 width=2.5 dash=dash shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "time-capacity: charge balance": [
+    "Cell 1 · voltage axis=y3 colour=#43AA8B fill=- opacity=0.75 width=2 dash=dash shape=linear mode=lines marker=#43AA8B/5/circle",
+    "Cell 1 axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 1 Current (mA) axis=y2 colour=#588157 fill=- opacity=0.85 width=1.9 dash=dot shape=linear mode=lines marker=#588157/5/circle",
+    "Cell 2 · voltage axis=y3 colour=#F4A261 fill=- opacity=0.75 width=2 dash=dash shape=linear mode=lines marker=#F4A261/5/circle",
+    "Cell 2 axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 2 Current (mA) axis=y2 colour=#BC4749 fill=- opacity=0.85 width=1.9 dash=dot shape=linear mode=lines marker=#BC4749/5/circle",
+    "Cell 3 · voltage axis=y3 colour=#7B2D8E fill=- opacity=0.75 width=2 dash=dash shape=linear mode=lines marker=#7B2D8E/5/circle",
+    "Cell 3 axis=y colour=#E63946 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 3 Current (mA) axis=y2 colour=#3A0CA3 fill=- opacity=0.85 width=1.9 dash=dot shape=linear mode=lines marker=#3A0CA3/5/circle"
+  ],
+  "time-capacity: charge balance, first unusable": [
+    "Cell 2 · voltage axis=y3 colour=#E63946 fill=- opacity=0.75 width=2 dash=dash shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 2 axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 2 Current (mA) axis=y2 colour=#F4A261 fill=- opacity=0.85 width=1.9 dash=dot shape=linear mode=lines marker=#F4A261/5/circle",
+    "Cell 3 · voltage axis=y3 colour=#43AA8B fill=- opacity=0.75 width=2 dash=dash shape=linear mode=lines marker=#43AA8B/5/circle",
+    "Cell 3 axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 3 Current (mA) axis=y2 colour=#7B2D8E fill=- opacity=0.85 width=1.9 dash=dot shape=linear mode=lines marker=#7B2D8E/5/circle"
+  ],
+  "time-capacity: rule on one group member": [
+    "Cell 11 (Group 7) axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 12 (Group 7) axis=y colour=#00ffff fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#00ffff/5/circle",
+    "Cell 13 (Group 8) axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 14 (Group 8) axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 1 axis=y colour=#E63946 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "time-capacity: custom colours": [
+    "Cell 1 axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 2 axis=y colour=#abcdef fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#abcdef/5/circle",
+    "Cell 3 axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle"
+  ],
+  "time-capacity: hidden first cell, live": [
+    "Cell 1 axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 2 axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 3 axis=y colour=#E63946 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "time-capacity: hidden first cell, preview": [
+    "Cell 2 axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 3 axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle"
+  ],
+  "time-capacity: hidden first group, preview": [
+    "Cell 13 (Group 8) axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 14 (Group 8) axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 1 axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle"
+  ],
+  "time-capacity: hidden series": [
+    "Cell 2 axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 3 axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle"
+  ],
+  "time-capacity: missing cell": [
+    "Cell 2 axis=y colour=#12b886 fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 3 axis=y colour=#2E86AB fill=- opacity=1 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle"
+  ],
+  "steps: cells": [
+    "line-1 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-2 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "line-3 axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "steps: unsorted selection": [
+    "line-3 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-1 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "line-2 axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "steps: groups then cell": [
+    "line-11 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-12 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "line-13 axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "line-14 axis=y colour=#43AA8B fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#43AA8B/5/circle",
+    "line-1 axis=y colour=#F4A261 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#F4A261/5/circle"
+  ],
+  "steps: twelve, repeat": [
+    "line-1 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-2 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "line-3 axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "line-4 axis=y colour=#43AA8B fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#43AA8B/5/circle",
+    "line-5 axis=y colour=#F4A261 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#F4A261/5/circle",
+    "line-6 axis=y colour=#7B2D8E fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#7B2D8E/5/circle",
+    "line-7 axis=y colour=#588157 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#588157/5/circle",
+    "line-8 axis=y colour=#BC4749 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#BC4749/5/circle",
+    "line-9 axis=y colour=#3A0CA3 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#3A0CA3/5/circle",
+    "line-10 axis=y colour=#FB8500 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#FB8500/5/circle",
+    "line-11 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-12 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle"
+  ],
+  "steps: twelve, generate": [
+    "line-1 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-2 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "line-3 axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "line-4 axis=y colour=#43AA8B fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#43AA8B/5/circle",
+    "line-5 axis=y colour=#F4A261 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#F4A261/5/circle",
+    "line-6 axis=y colour=#7B2D8E fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#7B2D8E/5/circle",
+    "line-7 axis=y colour=#588157 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#588157/5/circle",
+    "line-8 axis=y colour=#BC4749 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#BC4749/5/circle",
+    "line-9 axis=y colour=#3A0CA3 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#3A0CA3/5/circle",
+    "line-10 axis=y colour=#FB8500 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#FB8500/5/circle",
+    "line-11 axis=y colour=#b612b8 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#b612b8/5/circle",
+    "line-12 axis=y colour=#ab2e62 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#ab2e62/5/circle"
+  ],
+  "steps: hidden first cell": [
+    "line-2 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-3 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle"
+  ],
+  "steps: several lines per cell": [
+    "a axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "b axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "c axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "d axis=y colour=#43AA8B fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#43AA8B/5/circle"
+  ],
+  "steps: custom colours": [
+    "line-1 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-2 axis=y colour=#abcdef fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#abcdef/5/circle",
+    "line-3 axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "steps: hidden line": [
+    "line-2 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-3 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle"
+  ],
+  "steps: first line empty": [
+    "line-2 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-3 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle"
+  ],
+  "dcir: cells": [
+    "line-1 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-2 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "line-3 axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "dcir: unsorted selection": [
+    "line-3 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-1 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "line-2 axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "dcir: groups then cell": [
+    "line-11 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-12 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "line-13 axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "line-14 axis=y colour=#43AA8B fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#43AA8B/5/circle",
+    "line-1 axis=y colour=#F4A261 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#F4A261/5/circle"
+  ],
+  "dcir: twelve, repeat": [
+    "line-1 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-2 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "line-3 axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "line-4 axis=y colour=#43AA8B fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#43AA8B/5/circle",
+    "line-5 axis=y colour=#F4A261 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#F4A261/5/circle",
+    "line-6 axis=y colour=#7B2D8E fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#7B2D8E/5/circle",
+    "line-7 axis=y colour=#588157 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#588157/5/circle",
+    "line-8 axis=y colour=#BC4749 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#BC4749/5/circle",
+    "line-9 axis=y colour=#3A0CA3 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#3A0CA3/5/circle",
+    "line-10 axis=y colour=#FB8500 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#FB8500/5/circle",
+    "line-11 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-12 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle"
+  ],
+  "dcir: twelve, generate": [
+    "line-1 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-2 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "line-3 axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "line-4 axis=y colour=#43AA8B fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#43AA8B/5/circle",
+    "line-5 axis=y colour=#F4A261 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#F4A261/5/circle",
+    "line-6 axis=y colour=#7B2D8E fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#7B2D8E/5/circle",
+    "line-7 axis=y colour=#588157 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#588157/5/circle",
+    "line-8 axis=y colour=#BC4749 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#BC4749/5/circle",
+    "line-9 axis=y colour=#3A0CA3 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#3A0CA3/5/circle",
+    "line-10 axis=y colour=#FB8500 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#FB8500/5/circle",
+    "line-11 axis=y colour=#b612b8 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#b612b8/5/circle",
+    "line-12 axis=y colour=#ab2e62 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#ab2e62/5/circle"
+  ],
+  "dcir: hidden first cell": [
+    "line-2 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-3 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle"
+  ],
+  "dcir: several lines per cell": [
+    "a axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "b axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "c axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "d axis=y colour=#43AA8B fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#43AA8B/5/circle"
+  ],
+  "dcir: custom colours": [
+    "line-1 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-2 axis=y colour=#abcdef fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#abcdef/5/circle",
+    "line-3 axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "dcir: hidden line": [
+    "line-2 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-3 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle"
+  ],
+  "dcir: first line empty": [
+    "line-2 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-3 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle"
+  ],
+  "chargeability: cells": [
+    "line-1 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-2 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "line-3 axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "chargeability: unsorted selection": [
+    "line-3 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-1 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "line-2 axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "chargeability: groups then cell": [
+    "line-11 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-12 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "line-13 axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "line-14 axis=y colour=#43AA8B fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#43AA8B/5/circle",
+    "line-1 axis=y colour=#F4A261 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#F4A261/5/circle"
+  ],
+  "chargeability: twelve, repeat": [
+    "line-1 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-2 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "line-3 axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "line-4 axis=y colour=#43AA8B fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#43AA8B/5/circle",
+    "line-5 axis=y colour=#F4A261 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#F4A261/5/circle",
+    "line-6 axis=y colour=#7B2D8E fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#7B2D8E/5/circle",
+    "line-7 axis=y colour=#588157 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#588157/5/circle",
+    "line-8 axis=y colour=#BC4749 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#BC4749/5/circle",
+    "line-9 axis=y colour=#3A0CA3 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#3A0CA3/5/circle",
+    "line-10 axis=y colour=#FB8500 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#FB8500/5/circle",
+    "line-11 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-12 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle"
+  ],
+  "chargeability: twelve, generate": [
+    "line-1 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-2 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "line-3 axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "line-4 axis=y colour=#43AA8B fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#43AA8B/5/circle",
+    "line-5 axis=y colour=#F4A261 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#F4A261/5/circle",
+    "line-6 axis=y colour=#7B2D8E fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#7B2D8E/5/circle",
+    "line-7 axis=y colour=#588157 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#588157/5/circle",
+    "line-8 axis=y colour=#BC4749 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#BC4749/5/circle",
+    "line-9 axis=y colour=#3A0CA3 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#3A0CA3/5/circle",
+    "line-10 axis=y colour=#FB8500 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#FB8500/5/circle",
+    "line-11 axis=y colour=#b612b8 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#b612b8/5/circle",
+    "line-12 axis=y colour=#ab2e62 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#ab2e62/5/circle"
+  ],
+  "chargeability: hidden first cell": [
+    "line-2 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-3 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle"
+  ],
+  "chargeability: several lines per cell": [
+    "a — cycle 1 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "b — cycle 1 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "c axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "d axis=y colour=#43AA8B fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#43AA8B/5/circle"
+  ],
+  "chargeability: custom colours": [
+    "line-1 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-2 axis=y colour=#abcdef fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#abcdef/5/circle",
+    "line-3 axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "chargeability: hidden line": [
+    "line-2 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-3 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle"
+  ],
+  "chargeability: first line empty": [
+    "line-2 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "line-3 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle"
+  ],
+  "crate: cells": [
+    "Cell 1 — Charge capability axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 1 — Discharge capability axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 2 — Charge capability axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 2 — Discharge capability axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 3 — Charge capability axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 3 — Discharge capability axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "crate: unsorted selection": [
+    "Cell 3 — Charge capability axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 3 — Discharge capability axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 1 — Charge capability axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 1 — Discharge capability axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 2 — Charge capability axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 2 — Discharge capability axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle"
+  ],
+  "crate: groups then cell": [
+    "Cell 11 — Charge capability axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 11 — Discharge capability axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 12 — Charge capability axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 12 — Discharge capability axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 13 — Charge capability axis=y colour=#43AA8B fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#43AA8B/5/circle",
+    "Cell 13 — Discharge capability axis=y colour=#43AA8B fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#43AA8B/5/circle",
+    "Cell 14 — Charge capability axis=y colour=#F4A261 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#F4A261/5/circle",
+    "Cell 14 — Discharge capability axis=y colour=#F4A261 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#F4A261/5/circle",
+    "Cell 1 — Charge capability axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 1 — Discharge capability axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle"
+  ],
+  "crate: twelve, repeat": [
+    "Cell 1 — Charge capability axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 1 — Discharge capability axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 2 — Charge capability axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 2 — Discharge capability axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 3 — Charge capability axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 3 — Discharge capability axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 4 — Charge capability axis=y colour=#43AA8B fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#43AA8B/5/circle",
+    "Cell 4 — Discharge capability axis=y colour=#43AA8B fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#43AA8B/5/circle",
+    "Cell 5 — Charge capability axis=y colour=#F4A261 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#F4A261/5/circle",
+    "Cell 5 — Discharge capability axis=y colour=#F4A261 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#F4A261/5/circle",
+    "Cell 6 — Charge capability axis=y colour=#7B2D8E fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#7B2D8E/5/circle",
+    "Cell 6 — Discharge capability axis=y colour=#7B2D8E fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#7B2D8E/5/circle",
+    "Cell 7 — Charge capability axis=y colour=#588157 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#588157/5/circle",
+    "Cell 7 — Discharge capability axis=y colour=#588157 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#588157/5/circle",
+    "Cell 8 — Charge capability axis=y colour=#BC4749 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#BC4749/5/circle",
+    "Cell 8 — Discharge capability axis=y colour=#BC4749 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#BC4749/5/circle",
+    "Cell 9 — Charge capability axis=y colour=#3A0CA3 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#3A0CA3/5/circle",
+    "Cell 9 — Discharge capability axis=y colour=#3A0CA3 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#3A0CA3/5/circle",
+    "Cell 10 — Charge capability axis=y colour=#FB8500 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#FB8500/5/circle",
+    "Cell 10 — Discharge capability axis=y colour=#FB8500 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#FB8500/5/circle",
+    "Cell 11 — Charge capability axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 11 — Discharge capability axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 12 — Charge capability axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 12 — Discharge capability axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle"
+  ],
+  "crate: twelve, generate": [
+    "Cell 1 — Charge capability axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 1 — Discharge capability axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 2 — Charge capability axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 2 — Discharge capability axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 3 — Charge capability axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 3 — Discharge capability axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 4 — Charge capability axis=y colour=#43AA8B fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#43AA8B/5/circle",
+    "Cell 4 — Discharge capability axis=y colour=#43AA8B fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#43AA8B/5/circle",
+    "Cell 5 — Charge capability axis=y colour=#F4A261 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#F4A261/5/circle",
+    "Cell 5 — Discharge capability axis=y colour=#F4A261 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#F4A261/5/circle",
+    "Cell 6 — Charge capability axis=y colour=#7B2D8E fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#7B2D8E/5/circle",
+    "Cell 6 — Discharge capability axis=y colour=#7B2D8E fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#7B2D8E/5/circle",
+    "Cell 7 — Charge capability axis=y colour=#588157 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#588157/5/circle",
+    "Cell 7 — Discharge capability axis=y colour=#588157 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#588157/5/circle",
+    "Cell 8 — Charge capability axis=y colour=#BC4749 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#BC4749/5/circle",
+    "Cell 8 — Discharge capability axis=y colour=#BC4749 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#BC4749/5/circle",
+    "Cell 9 — Charge capability axis=y colour=#3A0CA3 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#3A0CA3/5/circle",
+    "Cell 9 — Discharge capability axis=y colour=#3A0CA3 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#3A0CA3/5/circle",
+    "Cell 10 — Charge capability axis=y colour=#FB8500 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#FB8500/5/circle",
+    "Cell 10 — Discharge capability axis=y colour=#FB8500 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#FB8500/5/circle",
+    "Cell 11 — Charge capability axis=y colour=#b612b8 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#b612b8/5/circle",
+    "Cell 11 — Discharge capability axis=y colour=#b612b8 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#b612b8/5/circle",
+    "Cell 12 — Charge capability axis=y colour=#ab2e62 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#ab2e62/5/circle",
+    "Cell 12 — Discharge capability axis=y colour=#ab2e62 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#ab2e62/5/circle"
+  ],
+  "crate: hidden first cell": [
+    "Cell 2 — Charge capability axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 2 — Discharge capability axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 3 — Charge capability axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 3 — Discharge capability axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle"
+  ],
+  "crate: asymmetry": [],
+  "crate: charge only": [
+    "Cell 1 — Charge capability axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 2 — Charge capability axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 3 — Charge capability axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "crate: custom cell and block colours": [
+    "Cell 1 — Charge capability axis=y colour=#abcdef fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#abcdef/5/circle",
+    "Cell 1 — Discharge capability axis=y colour=#abcdef fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#abcdef/5/circle",
+    "Cell 2 — Charge capability axis=y colour=#fedcba fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#fedcba/5/circle",
+    "Cell 2 — Discharge capability axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 3 — Charge capability axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 3 — Discharge capability axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
+  ],
+  "crate: hidden block": [
+    "Cell 1 — Discharge capability axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 2 — Charge capability axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 2 — Discharge capability axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 3 — Charge capability axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
+    "Cell 3 — Discharge capability axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
+  ]
+}
