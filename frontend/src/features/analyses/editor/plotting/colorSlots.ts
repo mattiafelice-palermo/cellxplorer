@@ -21,13 +21,15 @@ export function sampleSlotKey(entry: Pick<SelectionEntry, "kind" | "ref_id">): s
 /**
  * Keep the slots of live samples and give each new one the lowest free slot, in entry order.
  *
- * Stored values that are not distinct non-negative integers count as unassigned; the first valid
- * holder in entry order keeps a duplicated slot. Returns `current` itself when nothing changed.
+ * A stored map that is not a plain object, and values that are not distinct non-negative integers,
+ * count as unassigned; the first valid holder in entry order keeps a duplicated slot. Returns the
+ * stored map itself when nothing changed.
  */
 export function reconcileColorSlots(
-  current: ColorSlots | undefined,
+  stored: ColorSlots | null | undefined,
   entries: readonly Pick<SelectionEntry, "kind" | "ref_id">[],
 ): ColorSlots {
+  const current = stored && typeof stored === "object" && !Array.isArray(stored) ? stored : undefined;
   const keys = [...new Set(entries.map(sampleSlotKey))];
   const next = new Map<string, number>();
   const taken = new Set<number>();

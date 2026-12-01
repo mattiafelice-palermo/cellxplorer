@@ -105,7 +105,8 @@ import {
   seriesSelectionModifiers,
   seriesSelectionResult,
   seriesRuleError,
-  sharedValue,
+  fieldState,
+  sharedSeriesStyle,
   type BaseSeriesStyle,
   type ResolvedSeriesStyle,
   type SeriesDescriptor,
@@ -847,18 +848,7 @@ export function SeriesStyleModal({
   );
 
   const bulkResolved = useMemo(
-    () => ({
-      color: sharedValue(bulkResolvedStyles.map((style) => style.color)),
-      opacity: sharedValue(bulkResolvedStyles.map((style) => style.opacity)),
-      markerMode: sharedValue(bulkResolvedStyles.map((style) => style.markerMode)),
-      lineDash: sharedValue(bulkResolvedStyles.map((style) => style.lineDash)),
-      lineWidth: sharedValue(bulkResolvedStyles.map((style) => style.lineWidth)),
-      lineShape: sharedValue(bulkResolvedStyles.map((style) => style.lineShape)),
-      markerSymbol: sharedValue(bulkResolvedStyles.map((style) => style.markerSymbol)),
-      markerSize: sharedValue(bulkResolvedStyles.map((style) => style.markerSize)),
-      markerOpen: sharedValue(bulkResolvedStyles.map((style) => style.markerOpen)),
-      showInLegend: sharedValue(bulkResolvedStyles.map((style) => style.showInLegend)),
-    }),
+    () => sharedSeriesStyle(bulkResolvedStyles),
     [bulkResolvedStyles],
   );
 
@@ -1227,12 +1217,7 @@ export function SeriesStyleModal({
     setOverride(namingKey, { channel_naming: { ...channelNaming, ...patch } });
   const shownChannel = active?.kind === "cell" && active?.channel && channelNaming.invert_electrode_labels && active.channel !== "voltage"
     ? active.channel === "working_potential" ? "counter_potential" : "working_potential" : active?.channel;
-  const activeResolved = active ? resolvedByKey.get(active.key) : null;
-  const activeColors = active ? [...new Set((rowStyles.get(active.key) ?? []).map((style) => style.color))] : [];
   const activeRules = active ? rowMatchingRules(active, draftRules) : [];
-  const markerMode = activeResolved?.markerMode ?? "none";
-  const lineEnabled = markerMode !== "points";
-  const markersEnabled = markerMode !== "none";
   const activeIsSecondary = active ? isSecondarySeries(active) : false;
   const activeLinkColor = active
     ? draftOverrides[active.key]?.link_color ?? draftBaseStyle.link_secondary_colors ?? false
@@ -2317,9 +2302,8 @@ export function SeriesStyleModal({
                       // A fresh field per row, and no repair on blur while mixed: passing focus
                       // through must never write a colour nobody chose.
                       key={active.key}
-                      fixOnBlur={activeColors.length <= 1}
-                      placeholder={activeColors.length > 1 ? "Mixed" : undefined}
-                      value={activeColors.length > 1 ? "" : activeResolved?.color ?? "#000000"}
+                      fixOnBlur={!bulkResolved.color.mixed}
+                      {...fieldState(bulkResolved.color, "", "#000000")}
                       onChange={(value) => setOverride(active.key, { color: value })}
                     />
                     {activeIsSecondary && activeLinkColor && (
@@ -2336,7 +2320,7 @@ export function SeriesStyleModal({
                     max={1}
                     step={0.05}
                     decimalScale={2}
-                    value={activeResolved?.opacity ?? 1}
+                    {...fieldState(bulkResolved.opacity, "", 1)}
                     onChange={(value) =>
                       setOverride(active.key, { opacity: value === "" ? null : Number(value) })
                     }
@@ -2355,7 +2339,7 @@ export function SeriesStyleModal({
                     size="xs"
                     fullWidth
                     data={MARKER_MODE_OPTIONS}
-                    value={markerMode}
+                    value={fieldState(bulkResolved.markerMode, "", "none").value}
                     onChange={(value) =>
                       setOverride(active.key, { marker_mode: value as PlotMarkerMode })
                     }
@@ -2369,8 +2353,8 @@ export function SeriesStyleModal({
                     label="Dash"
                     data={DASH_OPTIONS}
                     allowDeselect={false}
-                    disabled={!lineEnabled}
-                    value={activeResolved?.lineDash ?? "solid"}
+                    disabled={!bulkLineEnabled}
+                    {...fieldState(bulkResolved.lineDash, null, "solid")}
                     onChange={(value) =>
                       setOverride(active.key, { line_dash: (value as PlotLineDash) ?? null })
                     }
@@ -2382,8 +2366,8 @@ export function SeriesStyleModal({
                     max={12}
                     step={0.5}
                     decimalScale={1}
-                    disabled={!lineEnabled}
-                    value={activeResolved?.lineWidth ?? 2.5}
+                    disabled={!bulkLineEnabled}
+                    {...fieldState(bulkResolved.lineWidth, "", 2.5)}
                     onChange={(value) =>
                       setOverride(active.key, { line_width: value === "" ? null : Number(value) })
                     }
@@ -2397,8 +2381,8 @@ export function SeriesStyleModal({
                       { value: "hv", label: "Stepped" },
                     ]}
                     allowDeselect={false}
-                    disabled={!lineEnabled}
-                    value={activeResolved?.lineShape ?? "linear"}
+                    disabled={!bulkLineEnabled}
+                    {...fieldState(bulkResolved.lineShape, null, "linear")}
                     onChange={(value) =>
                       setOverride(active.key, {
                         line_shape: (value as "linear" | "spline" | "hv") ?? null,
@@ -2414,8 +2398,8 @@ export function SeriesStyleModal({
                     label="Symbol"
                     data={SYMBOL_OPTIONS}
                     allowDeselect={false}
-                    disabled={!markersEnabled}
-                    value={activeResolved?.markerSymbol ?? "circle"}
+                    disabled={!bulkMarkersEnabled}
+                    {...fieldState(bulkResolved.markerSymbol, null, "circle")}
                     onChange={(value) =>
                       setOverride(active.key, {
                         marker_symbol: (value as PlotMarkerSymbol) ?? null,
@@ -2427,8 +2411,8 @@ export function SeriesStyleModal({
                     label="Size"
                     min={1}
                     max={30}
-                    disabled={!markersEnabled}
-                    value={activeResolved?.markerSize ?? 5}
+                    disabled={!bulkMarkersEnabled}
+                    {...fieldState(bulkResolved.markerSize, "", 5)}
                     onChange={(value) =>
                       setOverride(active.key, { marker_size: value === "" ? null : Number(value) })
                     }
@@ -2438,27 +2422,25 @@ export function SeriesStyleModal({
                       Open
                     </Text>
                     <Box style={{ minHeight: 30, display: "flex", alignItems: "center" }}>
-                      <Switch
-                        size="xs"
-                        aria-label="Open"
-                        disabled={!markersEnabled}
-                        checked={activeResolved?.markerOpen ?? false}
-                        onChange={(event) =>
-                          setOverride(active.key, { marker_open: event.currentTarget.checked })
-                        }
+                      <MixedStateSwitch
+                        ariaLabel="Open"
+                        mixed={bulkResolved.markerOpen.mixed}
+                        mixedAction="turn Open on for every Cell in this group"
+                        disabled={!bulkMarkersEnabled}
+                        checked={bulkResolved.markerOpen.value ?? false}
+                        onChange={(checked) => setOverride(active.key, { marker_open: checked })}
                       />
                     </Box>
                   </Box>
                 </Group>
 
                 <Divider label="Legend" labelPosition="left" />
-                <Switch
-                  size="xs"
+                <MixedStateSwitch
                   label="Show in legend"
-                  checked={activeResolved?.showInLegend ?? true}
-                  onChange={(event) =>
-                    setOverride(active.key, { show_in_legend: event.currentTarget.checked })
-                  }
+                  mixed={bulkResolved.showInLegend.mixed}
+                  mixedAction="show every Cell in this group in the legend"
+                  checked={bulkResolved.showInLegend.value ?? true}
+                  onChange={(checked) => setOverride(active.key, { show_in_legend: checked })}
                 />
               </Stack>
             </ScrollArea>

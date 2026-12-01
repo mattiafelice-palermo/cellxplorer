@@ -310,6 +310,19 @@ export function chargeabilitySeriesDescriptors(
 export const chargeabilityLineKeys = (matches: readonly ChargeabilityMatch[]) =>
   matches.map((match) => `chargeability-${match.id}`);
 
+/** Matches the current axes can draw, whose Cell is shown. Single hidden lines stay listed. */
+export function chargeabilityEditorMatches(result: ChargeabilityResult, spec: AnalysisSpec): ChargeabilityMatch[] {
+  const view = chargeabilityViewFor(spec);
+  return (result.matches ?? []).filter((match) =>
+    hasFinite(xValues(match, view)) &&
+    hasFinite(match.y[view.y_axis]) &&
+    !isCellHiddenInAnalysis(spec, match.cell_id));
+}
+
+/** The default styles this tab hands to Series appearance. */
+export const chargeabilityEditorBaseFor = (result: ChargeabilityResult | undefined) => (style: PlotStyle) =>
+  lineBaseFor(style, chargeabilityLineKeys(result?.matches ?? []));
+
 export function chargeabilityTracesForResult(
   result: ChargeabilityResult,
   spec: AnalysisSpec,
@@ -735,19 +748,8 @@ export function ChargeabilityPlotCard({
   };
 
   const visibleSeriesItems = useMemo(
-    () => {
-      if (!result.data) return [];
-      const matches = result.data.matches ?? [];
-      return matches.filter((match) => {
-        const x = xValues(match, view);
-        return (
-          hasFinite(x) &&
-          hasFinite(match.y[view.y_axis]) &&
-          !isCellHiddenInAnalysis(spec, match.cell_id)
-        );
-      });
-    },
-    [result.data, spec, view]
+    () => (result.data ? chargeabilityEditorMatches(result.data, spec) : []),
+    [result.data, spec],
   );
   const seriesDescriptors = useMemo(
     () =>
@@ -756,10 +758,7 @@ export function ChargeabilityPlotCard({
         : [],
     [visibleSeriesItems, result.data]
   );
-  const seriesBaseFor = useCallback(
-    (style: PlotStyle) => lineBaseFor(style, chargeabilityLineKeys(result.data?.matches ?? [])),
-    [result.data],
-  );
+  const seriesBaseFor = useMemo(() => chargeabilityEditorBaseFor(result.data), [result.data]);
   const seriesVisibilityCandidates = useMemo(
     () => seriesDescriptors.map(({ key, label }) => ({ key, label })),
     [seriesDescriptors],

@@ -772,6 +772,30 @@ export function rowResolvedStyles(
   return descriptor.members?.map((line) => resolveSeriesStyle(baseFor(line), line, rules, overrides)) ?? [own];
 }
 
+/** The value of each field shared by every line, or mixed. */
+export function sharedSeriesStyle(styles: readonly ResolvedSeriesStyle[]) {
+  const shared = <K extends keyof ResolvedSeriesStyle>(key: K) => sharedValue(styles.map((style) => style[key]));
+  return {
+    color: shared("color"),
+    opacity: shared("opacity"),
+    markerMode: shared("markerMode"),
+    lineDash: shared("lineDash"),
+    lineWidth: shared("lineWidth"),
+    lineShape: shared("lineShape"),
+    markerSymbol: shared("markerSymbol"),
+    markerSize: shared("markerSize"),
+    markerOpen: shared("markerOpen"),
+    showInLegend: shared("showInLegend"),
+  };
+}
+
+/** What a field shows: its value, or an empty field marked Mixed when the lines behind it differ. */
+export function fieldState<T, B>(shared: SharedValue<T>, empty: B, fallback: T) {
+  return shared.mixed
+    ? { value: empty, placeholder: "Mixed" as const }
+    : { value: shared.value ?? fallback, placeholder: undefined };
+}
+
 function assign<T>(current: T, next: T | null | undefined): T {
   return next === null || next === undefined ? current : next;
 }

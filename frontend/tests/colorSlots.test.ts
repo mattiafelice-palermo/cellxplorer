@@ -52,6 +52,10 @@ test("an edit that keeps membership writes nothing", () => {
 });
 
 test("malformed, duplicate and stale values are repaired deterministically", () => {
+  for (const malformed of [null, undefined, [], "c1", 3, true] as unknown as ColorSlots[]) {
+    assert.deepEqual(reconcileColorSlots(malformed, [cell(4), cell(2)]), { c4: 0, c2: 1 });
+    assert.deepEqual(withColorSlots(spec([cell(4)], malformed)).color_slots, { c4: 0 });
+  }
   const broken = { c1: -1, c2: 1.5, c3: 0, c4: 0, c5: Number.NaN, c6: "2", gone: 4 } as unknown as ColorSlots;
   assert.deepEqual(
     reconcileColorSlots(broken, [1, 2, 3, 4, 5, 6].map(cell)),

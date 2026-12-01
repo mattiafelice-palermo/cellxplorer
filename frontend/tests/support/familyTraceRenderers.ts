@@ -43,7 +43,7 @@ export function loadFamilyRenderers(): Promise<FamilyRenderers> {
       }],
       optimizeDeps: { noDiscovery: true, include: [] },
       ssr: { noExternal: ["plotly.js-dist-min"] },
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, watch: null, ws: false },
       appType: "custom",
     });
     try {
@@ -54,24 +54,24 @@ export function loadFamilyRenderers(): Promise<FamilyRenderers> {
       const dcir = await load("dcir/DcirPlotCard.tsx");
       const chargeability = await load("chargeability/ChargeabilityPlotCard.tsx");
       const crate = await load("rate-capability/RateCapabilityPlotCard.tsx");
-      const base = await server.ssrLoadModule("/src/features/analyses/editor/plotting/seriesBaseStyle.ts");
       return {
         editor: {
           steps: {
             descriptors: (result, spec) => steps.stepsSeriesDescriptors(steps.stepsVisibleSeries(result, spec)),
-            baseFor: (result, style) => base.lineBaseFor(style, steps.stepsLineKeys(result.cell_series)),
+            baseFor: (result, style) => steps.stepsEditorBaseFor(result)(style),
           },
           dcir: {
             descriptors: (result, spec) => dcir.dcirSeriesDescriptors(dcir.dcirVisibleSeries(result, spec)),
-            baseFor: (result, style) => base.lineBaseFor(style, dcir.dcirLineKeys(result.cell_series)),
+            baseFor: (result, style) => dcir.dcirEditorBaseFor(result)(style),
           },
           chargeability: {
-            descriptors: (result) => chargeability.chargeabilitySeriesDescriptors(result.matches, result),
-            baseFor: (result, style) => base.lineBaseFor(style, chargeability.chargeabilityLineKeys(result.matches)),
+            descriptors: (result, spec) => chargeability.chargeabilitySeriesDescriptors(
+              chargeability.chargeabilityEditorMatches(result, spec), result),
+            baseFor: (result, style) => chargeability.chargeabilityEditorBaseFor(result)(style),
           },
           crate: {
             descriptors: (result, spec) => crate.rateCapabilitySeriesDescriptors(result, spec),
-            baseFor: (result, style) => base.rateCapabilityBaseFor(style, crate.rateCapabilityCellKeys(result)),
+            baseFor: (result, style) => crate.rateCapabilityEditorBaseFor(result)(style),
           },
         },
         cycles: cycles.cycleTracesForResult,

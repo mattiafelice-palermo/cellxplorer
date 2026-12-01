@@ -243,6 +243,10 @@ export function dcirSeriesDescriptors(items: DcirResultSeries[]): SeriesDescript
 /** Every line of the result, so hidden and empty lines keep their palette position. */
 export const dcirLineKeys = (items: readonly DcirResultSeries[]) => items.map((item) => `dcir-${item.series_id}`);
 
+/** The default styles this tab hands to Series appearance. */
+export const dcirEditorBaseFor = (result: DcirResult | undefined) => (style: PlotStyle) =>
+  lineBaseFor(style, dcirLineKeys(result?.cell_series ?? []));
+
 export function dcirTracesForResult(
   result: DcirResult,
   spec: AnalysisSpec,
@@ -1173,10 +1177,7 @@ export function DcirPlotCard({
     () => dcirSeriesDescriptors(visibleSeriesItems),
     [visibleSeriesItems]
   );
-  const seriesBaseFor = useCallback(
-    (style: PlotStyle) => lineBaseFor(style, dcirLineKeys(result.data?.cell_series ?? [])),
-    [result.data],
-  );
+  const seriesBaseFor = useMemo(() => dcirEditorBaseFor(result.data), [result.data]);
   const seriesVisibilityCandidates = useMemo(
     () =>
       result.data

@@ -129,7 +129,7 @@ import {
   currentPlotStyle,
   writeScopedStyle,
 } from "../../plotting/plotStyle";
-import { effectiveColorSlots } from "../../plotting/colorSlots";
+import { retainedRenderSpec, timeCapacityViewSignature } from "./timeCapacityRenderSpec";
 import { sampleSlotsForResult, timeCapacityBaseFor, type SeriesBaseFor } from "../../plotting/seriesBaseStyle";
 import { cycleShadedColor, cycleShadingSupported, resolvedCycleShading, withCycleShadingKey } from "../../plotting/cycleShading";
 import {
@@ -2491,19 +2491,7 @@ function TimeCapacityPlotCardView({
   const renderSpec =
     renderSpecBase === spec
       ? renderSpecBase
-      : {
-          ...renderSpecBase,
-          selection: spec.selection,
-          // Slots belong to the live membership above, not to the retained request.
-          color_slots: spec.color_slots,
-          // A retained/placeholder result may still use the previous request's
-          // computation, but display-only visibility belongs to the current
-          // draft and must respond immediately to a menu action.
-          presentation: {
-            ...renderSpecBase.presentation,
-            hidden_series_ids: spec.presentation.hidden_series_ids,
-          },
-        };
+      : retainedRenderSpec(renderSpecBase, spec);
   const renderCfg = timeCapacityConfig(renderSpec);
   useEffect(() => {
     if (!timeResult.isPlaceholderData && queryResult) {
@@ -2630,12 +2618,7 @@ function TimeCapacityPlotCardView({
   // Rebuild traces/layout only for fields they actually read (see cycles card).
   const viewSignature = useMemo(
     () =>
-      JSON.stringify({
-        cfg: renderCfg,
-        legend: renderSpec.presentation.legend,
-        colorSlots: effectiveColorSlots(renderSpec),
-        style: currentPlotStyle(renderSpec, "time_capacity"),
-      }),
+      timeCapacityViewSignature(renderSpec, renderCfg),
     [renderSpec]
   );
   // The interactive figure must not change its data-array length when the

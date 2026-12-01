@@ -2,7 +2,7 @@ import type { AnalysisSpec, ChargeBalanceSettings, PlotStyle, TimeCapacityResult
 import type { DataColumn, PlotDataXRange } from "../../plotting/plotExport.ts";
 import { isSeriesHidden } from "../../policies/analysisVisibility.ts";
 import { voltageChannelLabel, type VoltageChannel } from "../../policies/voltageChannelPolicy.ts";
-import { sampleSlotsForResult, timeCapacityBaseFor } from "../../plotting/seriesBaseStyle.ts";
+import { timeCapacityBaseFor } from "../../plotting/seriesBaseStyle.ts";
 import {
   resolveSeriesStyle,
   type SeriesDescriptor,
@@ -142,7 +142,8 @@ export function timeCapacityNativeExportPlan(
   const multipleChannels = selectedChannels.length > 1;
   const xTitle = style.x_title ?? xAxisTitle(config);
   const traces: TimeCapacityNativeExportPlan["traces"] = [];
-  const baseFor = timeCapacityBaseFor(style, sampleSlotsForResult(spec, result.cell_traces), { multipleChannels });
+  // Names and visibility only: no colour leaves this plan, so it resolves without slots.
+  const baseFor = timeCapacityBaseFor(style, {}, { multipleChannels });
   const appearanceFor = (descriptor: SeriesDescriptor) =>
     resolveSeriesStyle(baseFor(descriptor), descriptor, style.series_rules, style.series_overrides);
 
@@ -209,7 +210,7 @@ export function consecutiveTimeCapacityExportColumns(
   if (config.view === "charge_balance") {
     const columns: DataColumn[] = [];
     const percent = config.balance?.unit === "soc";
-    const baseFor = timeCapacityBaseFor(style, sampleSlotsForResult(spec, result.cell_traces));
+    const baseFor = timeCapacityBaseFor(style, {});
     for (const trace of result.cell_traces) {
       if (timeCapacityTraceIsHidden(trace, spec)) continue;
       const names = new Map(chargeBalanceSeriesDescriptors(trace, config).flatMap(d => {

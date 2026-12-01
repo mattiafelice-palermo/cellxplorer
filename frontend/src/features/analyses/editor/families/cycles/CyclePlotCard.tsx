@@ -82,7 +82,7 @@ import {
   hexToRgba,
   writeScopedStyle,
 } from "../../plotting/plotStyle";
-import { effectiveColorSlots } from "../../plotting/colorSlots";
+import { cycleViewSignature } from "./cycleViewSignature";
 import { cyclesBaseFor, sampleSlotsForResult } from "../../plotting/seriesBaseStyle";
 import {
   hiddenSeriesIdsAfterShowAll,
@@ -1561,28 +1561,7 @@ export function CyclePlotCard({
   // uirevision. A flag that changes the data but not these keys silently does
   // nothing.
   const viewSignature = useMemo(
-    () =>
-      JSON.stringify({
-        quantity: spec.presentation.quantity,
-        normalize: spec.presentation.normalize_by_mass ?? false,
-        cyclesXAxis: spec.presentation.cycles_x_axis ?? "cycle",
-        fecConvention: spec.computation.fec?.convention ?? "combined_throughput",
-        ce: spec.presentation.ce_overlay,
-        individual: spec.presentation.show_individual_cells,
-        legend: spec.presentation.legend,
-        hideDiagnostics: spec.presentation.hide_diagnostic_cycles ?? false,
-        reindexDiagnostics: spec.presentation.cycles_x_axis !== "fec" && (spec.presentation.reindex_diagnostic_cycles ?? false),
-        diagnosticTolerance: spec.presentation.diagnostic_tolerance ?? null,
-        formationCycles: spec.computation.formation_cycles,
-        retentionReference: spec.computation.retention_reference,
-        visibility: {
-          exclusions: spec.selection.exclusions,
-          hiddenReplicateGroups: spec.selection.hidden_replicate_group_ids ?? [],
-          hiddenSeries: spec.presentation.hidden_series_ids ?? [],
-        },
-        colorSlots: effectiveColorSlots(spec),
-        style: currentPlotStyle(spec, "cycles"),
-      }),
+    () => cycleViewSignature(spec),
     [spec],
   );
   // Build one canonical SVG-capable trace set, then change only the renderer

@@ -512,6 +512,10 @@ export function rateCapabilityCellKeys(result: Pick<RateCapabilityResult, "block
   return [...ids].sort((first, second) => first - second).map((id) => `rate-capability-cell-${id}`);
 }
 
+/** The default styles this tab hands to Series appearance. */
+export const rateCapabilityEditorBaseFor = (result: RateCapabilityResult | undefined) => (style: PlotStyle) =>
+  rateCapabilityBaseFor(style, result ? rateCapabilityCellKeys(result) : []);
+
 export function rateCapabilityTracesForResult(
   result: RateCapabilityResult,
   spec: AnalysisSpec,
@@ -1514,10 +1518,7 @@ export function RateCapabilityPlotCard({
         : [],
     [result.data, spec]
   );
-  const seriesBaseFor = useCallback(
-    (style: PlotStyle) => rateCapabilityBaseFor(style, result.data ? rateCapabilityCellKeys(result.data) : []),
-    [result.data],
-  );
+  const seriesBaseFor = useMemo(() => rateCapabilityEditorBaseFor(result.data), [result.data]);
   const seriesVisibilityCandidates = useMemo(
     () =>
       seriesDescriptors

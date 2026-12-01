@@ -196,7 +196,7 @@ import {
   DebouncedNumberInput,
   DebouncedTextInput,
 } from "../../../components/DebouncedInputs";
-import { carryColorSlots, withColorSlots } from "./plotting/colorSlots";
+import { deadGroupIds, editedSpec, persistableSpec, withoutDeadGroups } from "./policies/analysisSpecLifecycle";
 import { PlotStylePanel } from "./plotting/PlotStylePanel";
 import {
   copyRememberedPlotStyleSections,
@@ -4185,70 +4185,11 @@ function AnalysisEditorView({
   // editors still hold the old selection until we drop those dead entries.
   useEffect(() => {
     if (!spec || !groupsQuery.isSuccess) return;
-    const liveGroupIds = new Set(groupsQuery.data.map((group) => group.id));
-    const deadGroupIds = new Set(
-      (spec.selection.entries ?? [])
-        .filter(
-          (entry) =>
-            entry.kind === "replicate_group" && !liveGroupIds.has(entry.ref_id),
-        )
-        .map((entry) => entry.ref_id),
-    );
-    if (deadGroupIds.size === 0) return;
-
+    const dead = deadGroupIds(spec, new Set(groupsQuery.data.map((group) => group.id)));
+    if (dead.size === 0) return;
     const serverSpec = analysis.data ? normalizeSpec(analysis.data.spec) : null;
-    const serverAlreadyClean =
-      serverSpec != null &&
-      !(serverSpec.selection.entries ?? []).some(
-        (entry) =>
-          entry.kind === "replicate_group" && deadGroupIds.has(entry.ref_id),
-      );
-
-    setSpec((current) => {
-      if (!current) return current;
-      if (serverAlreadyClean && serverSpec) {
-        const next = clone(current);
-        next.selection = clone(serverSpec.selection);
-        next.saved_plots = clone(serverSpec.saved_plots ?? []);
-        carryColorSlots(current, next);
-        return next;
-      }
-      const next = clone(current);
-      next.selection.entries = (next.selection.entries ?? []).filter(
-        (entry) =>
-          !(entry.kind === "replicate_group" && deadGroupIds.has(entry.ref_id)),
-      );
-      next.selection.exclusions = (next.selection.exclusions ?? []).filter(
-        (exclusion) =>
-          !(
-            exclusion.entry_kind === "replicate_group" &&
-            exclusion.entry_ref_id != null &&
-            deadGroupIds.has(exclusion.entry_ref_id)
-          ),
-      );
-      next.selection.hidden_replicate_group_ids = (
-        next.selection.hidden_replicate_group_ids ?? []
-      ).filter((groupId) => !deadGroupIds.has(groupId));
-      next.saved_plots = (next.saved_plots ?? []).map((plot) => ({
-        ...plot,
-        selection: {
-          ...plot.selection,
-          exclusions: (plot.selection?.exclusions ?? []).filter(
-            (exclusion) =>
-              !(
-                exclusion.entry_kind === "replicate_group" &&
-                exclusion.entry_ref_id != null &&
-                deadGroupIds.has(exclusion.entry_ref_id)
-              ),
-          ),
-          hidden_replicate_group_ids: (
-            plot.selection?.hidden_replicate_group_ids ?? []
-          ).filter((groupId) => !deadGroupIds.has(groupId)),
-        },
-      }));
-      carryColorSlots(current, next);
-      return next;
-    });
+    const { serverAlreadyClean } = withoutDeadGroups(spec, dead, serverSpec);
+    setSpec((current) => (current ? withoutDeadGroups(current, dead, serverSpec).spec : current));
     setDirty(!serverAlreadyClean);
     if (serverAlreadyClean) setSaveStatus("saved");
   }, [analysis.data, groupsQuery.data, groupsQuery.isSuccess, spec]);
@@ -4267,10 +4208,7 @@ function AnalysisEditorView({
       if (!s) return s;
       // spec is normalized once on load (and saved plots when opened); a
       // plain clone keeps the per-edit cost low
-      const next = clone(s);
-      fn(next);
-      carryColorSlots(s, next);
-      return next;
+      return editedSpec(s, fn);
     });
     setPlotWorkspaceTouched(true);
     setDirty(true);
@@ -4402,7 +4340,7 @@ function AnalysisEditorView({
     setSaveStatus("saving");
     return put<AnalysisFull>(`/api/analyses/${aid}`, {
       title: persistTitle,
-      spec: withColorSlots(persistSpec),
+      spec: persistableSpec(persistSpec),
     })
       .then((saved) => {
         setSaveStatus("saved");

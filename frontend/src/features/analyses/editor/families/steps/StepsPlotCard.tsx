@@ -747,6 +747,10 @@ export function stepsSeriesDescriptors(items: StepSeries[]): SeriesDescriptor[] 
 /** Every line of the result, so hidden and empty lines keep their palette position. */
 export const stepsLineKeys = (items: readonly StepSeries[]) => items.map((item) => `steps-${item.series_id}`);
 
+/** The default styles this tab hands to Series appearance. */
+export const stepsEditorBaseFor = (result: StepsResult | undefined) => (style: PlotStyle) =>
+  lineBaseFor(style, stepsLineKeys(result?.cell_series ?? []));
+
 export function stepsTracesForResult(result: StepsResult, spec: AnalysisSpec): Plotly.Data[] {
   const view = readStepsView(spec);
   const style = currentPlotStyle(spec, "steps");
@@ -874,10 +878,7 @@ export function StepsPlotCard({
     () => stepsSeriesDescriptors(visibleSeriesItems),
     [visibleSeriesItems]
   );
-  const seriesBaseFor = useCallback(
-    (style: PlotStyle) => lineBaseFor(style, stepsLineKeys(data?.cell_series ?? [])),
-    [data],
-  );
+  const seriesBaseFor = useMemo(() => stepsEditorBaseFor(data), [data]);
   const seriesVisibilityCandidates = useMemo(
     () =>
       data

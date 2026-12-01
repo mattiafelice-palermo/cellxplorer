@@ -1,0 +1,78 @@
+/**
+ * The three ways the analysis editor changes or stores its spec, as pure functions (spec 120).
+ *
+ * Each has to keep every sample's palette slot. They live outside the editor component so that a test
+ * can prove it: a forgotten slot shows up only later, as plots that change colour after a reload.
+ */
+import type { AnalysisSpec } from "../../../../api";
+import { carryColorSlots, effectiveColorSlots, withColorSlots } from "../plotting/colorSlots.ts";
+
+function clone<T>(value: T): T {
+  if (typeof structuredClone === "function") return structuredClone(value);
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+/** An editor edit. The current spec is never modified, and removed samples free only their own slot. */
+export function editedSpec(current: AnalysisSpec, edit: (next: AnalysisSpec) => void): AnalysisSpec {
+  const next = clone(current);
+  edit(next);
+  carryColorSlots(current, next);
+  return next;
+}
+
+/** What is sent to the server. The first save of an older analysis fixes its samples' colours. */
+export function persistableSpec(spec: AnalysisSpec): AnalysisSpec {
+  return withColorSlots(spec);
+}
+
+/** Replicate groups the spec still selects although they no longer exist. */
+export function deadGroupIds(spec: AnalysisSpec, liveGroupIds: ReadonlySet<number>): Set<number> {
+  return new Set(
+    (spec.selection.entries ?? [])
+      .filter((entry) => entry.kind === "replicate_group" && !liveGroupIds.has(entry.ref_id))
+      .map((entry) => entry.ref_id),
+  );
+}
+
+/**
+ * Drop groups that were deleted elsewhere while this editor stayed mounted.
+ *
+ * When the server has already dropped them, its selection, saved plots and slots are adopted together
+ * and nothing needs saving, so this editor shows exactly what a reload would. Otherwise the groups are
+ * removed here, the remaining samples keep their slots, and the result has to be saved.
+ */
+export function withoutDeadGroups(
+  current: AnalysisSpec,
+  dead: ReadonlySet<number>,
+  serverSpec: AnalysisSpec | null,
+): { spec: AnalysisSpec; serverAlreadyClean: boolean } {
+  const serverAlreadyClean = serverSpec !== null && !(serverSpec.selection.entries ?? []).some(
+    (entry) => entry.kind === "replicate_group" && dead.has(entry.ref_id),
+  );
+  const next = clone(current);
+  if (serverAlreadyClean) {
+    next.selection = clone(serverSpec.selection);
+    next.saved_plots = clone(serverSpec.saved_plots ?? []);
+    next.color_slots = effectiveColorSlots(serverSpec);
+    return { spec: next, serverAlreadyClean };
+  }
+  const keepsExclusion = (exclusion: AnalysisSpec["selection"]["exclusions"][number]) =>
+    !(exclusion.entry_kind === "replicate_group" && exclusion.entry_ref_id != null && dead.has(exclusion.entry_ref_id));
+  next.selection.entries = (next.selection.entries ?? []).filter(
+    (entry) => !(entry.kind === "replicate_group" && dead.has(entry.ref_id)),
+  );
+  next.selection.exclusions = (next.selection.exclusions ?? []).filter(keepsExclusion);
+  next.selection.hidden_replicate_group_ids = (next.selection.hidden_replicate_group_ids ?? []).filter(
+    (groupId) => !dead.has(groupId),
+  );
+  next.saved_plots = (next.saved_plots ?? []).map((plot) => ({
+    ...plot,
+    selection: {
+      ...plot.selection,
+      exclusions: (plot.selection?.exclusions ?? []).filter(keepsExclusion),
+      hidden_replicate_group_ids: (plot.selection?.hidden_replicate_group_ids ?? []).filter((groupId) => !dead.has(groupId)),
+    },
+  }));
+  carryColorSlots(current, next);
+  return { spec: next, serverAlreadyClean };
+}
