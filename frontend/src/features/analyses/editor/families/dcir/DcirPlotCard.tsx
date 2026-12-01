@@ -65,7 +65,6 @@ import {
   currentPlotStyle,
   writeScopedStyle,
   markerSymbol,
-  plotPalette,
 } from "../../plotting/plotStyle";
 import {
   hiddenSeriesIdsAfterShowAll,
@@ -90,7 +89,7 @@ import {
   useDelayedRecognitionProgress,
   useSharedRecognitionToken,
 } from "../../recognition/recognitionProgress";
-import { paletteColorAt, paletteOverflowMode } from "../../plotting/paletteDraft";
+import { lineBaseFor } from "../../plotting/seriesBaseStyle";
 import Plot from "../../../../../components/Plot";
 import {
   ProtocolSegmentsPanel,
@@ -201,8 +200,8 @@ export function dcirXTitle(axis: DcirViewSpec["x_axis"]) {
 /**
  * The series that actually draw: they have measurements and none of the three
  * visibility layers (cell hidden in the sidebar, DCIR segment hidden, or this
- * line individually hidden) is switched off. The plot and the sidebar row
- * swatches both palette over this list so their colours stay in lock-step.
+ * line individually hidden) is switched off. Never a source of colour positions:
+ * filtering must not recolour the lines that remain.
  */
 export function dcirVisibleSeries(
   result: DcirResult,
@@ -241,38 +240,27 @@ export function dcirSeriesDescriptors(items: DcirResultSeries[]): SeriesDescript
   }));
 }
 
+/** Every line of the result, so hidden and empty lines keep their palette position. */
+export const dcirLineKeys = (items: readonly DcirResultSeries[]) => items.map((item) => `dcir-${item.series_id}`);
+
 export function dcirTracesForResult(
   result: DcirResult,
   spec: AnalysisSpec,
 ): Plotly.Data[] {
   const view = dcirViewFor(spec);
   const style = currentPlotStyle(spec, "dcir");
-  const palette = plotPalette(style);
   const yColumn = view.quantity === "relative" ? "dcir_change_pct" : "dcir_mohm";
   const yTitle = view.quantity === "relative" ? "DCIR change from first (%)" : "DCIR (mΩ)";
   const defaultXTitle = dcirXTitle(view.x_axis);
   const visibleSeries = dcirVisibleSeries(result, spec);
   const descriptors = dcirSeriesDescriptors(visibleSeries);
   const legendRanks = seriesLegendRanks(descriptors, style.series_order);
-  const paletteOverflow = paletteOverflowMode(style.palette_overflow_mode);
+  const baseFor = lineBaseFor(style, dcirLineKeys(result.cell_series ?? []));
   return visibleSeries
     .map((item, index) => {
       const descriptor = descriptors[index];
-      const color =
-        style.custom_colors[`dcir-${item.series_id}`] ??
-        paletteColorAt(palette, index, paletteOverflow);
-      const baseStyle = {
-        color,
-        lineWidth: style.line_width,
-        lineDash: style.line_dash,
-        markerMode: style.marker_mode,
-        markerSymbol: style.marker_symbol,
-        markerSize: style.marker_size,
-        markerOpen: style.marker_open,
-        opacity: style.individual_opacity,
-      };
       const resolved = resolveSeriesStyle(
-        baseStyle,
+        baseFor(descriptor),
         descriptor,
         style.series_rules,
         style.series_overrides
@@ -617,23 +605,12 @@ export function DcirSettings({
     error: string | null;
   }>({ open: false, id: null, cellId: null, segmentId: null, error: null });
 
-  // Colour each series row with the exact swatch the plot draws for it. The
-  // plot palettes over the *visible* series (drawable and not hidden by any
-  // layer), so the dot only matches if it reads that same filtered order.
+  // Match each row's dot to the default colour the plot draws.
   const seriesColor = useMemo(() => {
-    const style = currentPlotStyle(spec, "dcir");
-    const palette = plotPalette(style);
-    const paletteOverflow = paletteOverflowMode(style.palette_overflow_mode);
-    const map = new Map<string, string>();
-    (result.data ? dcirVisibleSeries(result.data, spec) : []).forEach(
-      (item, index) => {
-        map.set(
-          item.series_id,
-          style.custom_colors[`dcir-${item.series_id}`] ??
-            paletteColorAt(palette, index, paletteOverflow)
-        );
-      });
-    return map;
+    const items = result.data?.cell_series ?? [];
+    const baseFor = lineBaseFor(currentPlotStyle(spec, "dcir"), dcirLineKeys(items));
+    return new Map(dcirSeriesDescriptors(items).map((descriptor, index) =>
+      [items[index].series_id, baseFor(descriptor).color]));
   }, [result.data, spec]);
 
   const openSeriesEditor = (item: DcirSeriesSpec | null) => {
