@@ -1,15 +1,15 @@
 {
-  "version": "0.29.0-alpha.54",
-  "notes": "### New features\n\n- Give every counted cycle its own exact Time/Capacity shade across the full selected Cell range. Use a pale-to-intense fade in the series colour or custom two-colour endpoints, with linear, early or late emphasis.\n- Adjust the gradient's low and high bounds and midpoint with draggable handles, keyboard controls or exact inputs. Inspect colour hex values and opacity at each point, and sample the result with Preview at without changing the plot.\n\n### Bug fixes\n\n- Preserve individual cycle shades after zooming, closing the appearance editor and exporting PNGs, including the plot camera export.\n- Keep Series appearance open when Escape cancels an exact shade-value edit.",
-  "pub_date": "2026-11-30T21:59:30.31Z",
+  "version": "0.29.0-alpha.55",
+  "notes": "### Bug fixes\n\n- Fix blank Time/Capacity plots, including voltage vs time, when cycle Shades are off. This affected Alpha.54 only; saved data and analyses were not changed.",
+  "pub_date": "2026-12-01T18:44:43.796Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTaHZwUmlOSEZXSWVQb1BsZmV4bUR5d3RIVlZGQzM0YVNRT2lwOFNpbzNzaUpkZnRNS2NuY3VKNnlBWnpDMElsblU0UWtSWlVmZ1FYK1lPVlhDWmxjQkZvMjV4OFR6UWdNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDc1OTY1CWZpbGU6Q2VsbFhwbG9yZXIgQWxwaGFfMC4yOS4wLWFscGhhLjU0X3g2NC1zZXR1cC5leGUKcnFjQWlNdGwvbGJUY3lLeXpXZEs5VzB2TjVRTkNvSmVBaUFwZGdpOFd0dCtuMENwREpHU1ZTbm5NLzBvSTJUT2ZDV2t4Z20xb3d6MWtMYW1YakVVQ0E9PQo=",
-      "url": "https://github.com/mattiafelice-palermo/cellxplorer/releases/download/v0.29.0-alpha.54/CellXplorer.Alpha_0.29.0-alpha.54_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTaHZwUmlOSEZXSVUwUDNtR0pmY294Zks5TGFlS1R5YUhCM3N5Ri9yQ0I3V3pTMjhJOHpVWDd5MmtWdlA4YU1WejZCaERjZGlaMzJqeDdvajA5Tm1Fc29sRlJjTTlSQWdzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MTUwNjc3CWZpbGU6Q2VsbFhwbG9yZXIgQWxwaGFfMC4yOS4wLWFscGhhLjU1X3g2NC1zZXR1cC5leGUKSUJ5bDlRNGdZTlNRb2M2bEF4VTRhd0lDWWdET2I1cXh1MWdtYUlid2d2L0sxaFV0c29RTEZBeHdwSmlLMDJIY2F0TFF0R1NGUVQzSkloWjE2cWFtQmc9PQo=",
+      "url": "https://github.com/mattiafelice-palermo/cellxplorer/releases/download/v0.29.0-alpha.55/CellXplorer.Alpha_0.29.0-alpha.55_x64-setup.exe"
     },
     "windows-x86_64-nsis": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTaHZwUmlOSEZXSWVQb1BsZmV4bUR5d3RIVlZGQzM0YVNRT2lwOFNpbzNzaUpkZnRNS2NuY3VKNnlBWnpDMElsblU0UWtSWlVmZ1FYK1lPVlhDWmxjQkZvMjV4OFR6UWdNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDc1OTY1CWZpbGU6Q2VsbFhwbG9yZXIgQWxwaGFfMC4yOS4wLWFscGhhLjU0X3g2NC1zZXR1cC5leGUKcnFjQWlNdGwvbGJUY3lLeXpXZEs5VzB2TjVRTkNvSmVBaUFwZGdpOFd0dCtuMENwREpHU1ZTbm5NLzBvSTJUT2ZDV2t4Z20xb3d6MWtMYW1YakVVQ0E9PQo=",
-      "url": "https://github.com/mattiafelice-palermo/cellxplorer/releases/download/v0.29.0-alpha.54/CellXplorer.Alpha_0.29.0-alpha.54_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTaHZwUmlOSEZXSVUwUDNtR0pmY294Zks5TGFlS1R5YUhCM3N5Ri9yQ0I3V3pTMjhJOHpVWDd5MmtWdlA4YU1WejZCaERjZGlaMzJqeDdvajA5Tm1Fc29sRlJjTTlSQWdzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MTUwNjc3CWZpbGU6Q2VsbFhwbG9yZXIgQWxwaGFfMC4yOS4wLWFscGhhLjU1X3g2NC1zZXR1cC5leGUKSUJ5bDlRNGdZTlNRb2M2bEF4VTRhd0lDWWdET2I1cXh1MWdtYUlid2d2L0sxaFV0c29RTEZBeHdwSmlLMDJIY2F0TFF0R1NGUVQzSkloWjE2cWFtQmc9PQo=",
+      "url": "https://github.com/mattiafelice-palermo/cellxplorer/releases/download/v0.29.0-alpha.55/CellXplorer.Alpha_0.29.0-alpha.55_x64-setup.exe"
     }
   }
 }
