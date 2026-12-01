@@ -1,7 +1,9 @@
 /** Load the six production trace builders once, without a DOM or Plotly. */
 import { fileURLToPath } from "node:url";
 
-import type { AnalysisSpec } from "../../src/api.ts";
+import type { AnalysisSpec, PlotStyle } from "../../src/api.ts";
+import type { SeriesBaseFor } from "../../src/features/analyses/editor/plotting/seriesBaseStyle.ts";
+import type { SeriesDescriptor } from "../../src/features/analyses/editor/plotting/seriesStyling.ts";
 
 type Build = (result: unknown, spec: AnalysisSpec, ...rest: unknown[]) => Record<string, any>[];
 
@@ -12,6 +14,11 @@ export interface FamilyRenderers {
   dcir: Build;
   chargeability: Build;
   crate: Build;
+  /** The rows and default styles these tabs hand to the appearance editor. */
+  editor: Record<string, {
+    descriptors: (result: any, spec: AnalysisSpec) => SeriesDescriptor[];
+    baseFor: (result: any, style: PlotStyle) => SeriesBaseFor;
+  }>;
 }
 
 let loaded: Promise<FamilyRenderers> | undefined;
@@ -47,7 +54,26 @@ export function loadFamilyRenderers(): Promise<FamilyRenderers> {
       const dcir = await load("dcir/DcirPlotCard.tsx");
       const chargeability = await load("chargeability/ChargeabilityPlotCard.tsx");
       const crate = await load("rate-capability/RateCapabilityPlotCard.tsx");
+      const base = await server.ssrLoadModule("/src/features/analyses/editor/plotting/seriesBaseStyle.ts");
       return {
+        editor: {
+          steps: {
+            descriptors: (result, spec) => steps.stepsSeriesDescriptors(steps.stepsVisibleSeries(result, spec)),
+            baseFor: (result, style) => base.lineBaseFor(style, steps.stepsLineKeys(result.cell_series)),
+          },
+          dcir: {
+            descriptors: (result, spec) => dcir.dcirSeriesDescriptors(dcir.dcirVisibleSeries(result, spec)),
+            baseFor: (result, style) => base.lineBaseFor(style, dcir.dcirLineKeys(result.cell_series)),
+          },
+          chargeability: {
+            descriptors: (result) => chargeability.chargeabilitySeriesDescriptors(result.matches, result),
+            baseFor: (result, style) => base.lineBaseFor(style, chargeability.chargeabilityLineKeys(result.matches)),
+          },
+          crate: {
+            descriptors: (result, spec) => crate.rateCapabilitySeriesDescriptors(result, spec),
+            baseFor: (result, style) => base.rateCapabilityBaseFor(style, crate.rateCapabilityCellKeys(result)),
+          },
+        },
         cycles: cycles.cycleTracesForResult,
         timeCapacity: timeCapacity.timeCapacityTracesForResult,
         steps: steps.stepsTracesForResult,

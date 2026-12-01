@@ -1513,6 +1513,10 @@ export function RateCapabilityPlotCard({
         : [],
     [result.data, spec]
   );
+  const seriesBaseFor = useCallback(
+    (style: PlotStyle) => rateCapabilityBaseFor(style, result.data ? rateCapabilityCellKeys(result.data) : []),
+    [result.data],
+  );
   const seriesVisibilityCandidates = useMemo(
     () =>
       seriesDescriptors
@@ -1777,6 +1781,7 @@ export function RateCapabilityPlotCard({
         plotKey={plotKey ?? `analysis:${analysisId}:crate`}
         xAxisNumeric={view.x_spacing !== "equal"}
         seriesDescriptors={seriesDescriptors}
+        seriesBaseFor={seriesBaseFor}
         buildSeriesPreview={buildSeriesPreview}
       />
     </Group>

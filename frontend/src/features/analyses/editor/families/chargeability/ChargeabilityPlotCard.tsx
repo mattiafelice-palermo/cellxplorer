@@ -756,6 +756,10 @@ export function ChargeabilityPlotCard({
         : [],
     [visibleSeriesItems, result.data]
   );
+  const seriesBaseFor = useCallback(
+    (style: PlotStyle) => lineBaseFor(style, chargeabilityLineKeys(result.data?.matches ?? [])),
+    [result.data],
+  );
   const seriesVisibilityCandidates = useMemo(
     () => seriesDescriptors.map(({ key, label }) => ({ key, label })),
     [seriesDescriptors],
@@ -970,6 +974,7 @@ export function ChargeabilityPlotCard({
         axisScope="chargeability"
         plotKey={plotKey ?? `analysis:${analysisId}:chargeability`}
         seriesDescriptors={seriesDescriptors}
+        seriesBaseFor={seriesBaseFor}
         buildSeriesPreview={buildSeriesPreview}
       />
     </Group>

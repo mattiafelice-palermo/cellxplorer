@@ -2,15 +2,14 @@ import type { AnalysisSpec, ChargeBalanceSettings, PlotStyle, TimeCapacityResult
 import type { DataColumn, PlotDataXRange } from "../../plotting/plotExport.ts";
 import { isSeriesHidden } from "../../policies/analysisVisibility.ts";
 import { voltageChannelLabel, type VoltageChannel } from "../../policies/voltageChannelPolicy.ts";
-import { plotPalette } from "../../plotting/plotStyle.ts";
-import { paletteColorAt, paletteOverflowMode } from "../../plotting/paletteDraft.ts";
+import { sampleSlotsForResult, timeCapacityBaseFor } from "../../plotting/seriesBaseStyle.ts";
 import {
   resolveSeriesStyle,
+  type SeriesDescriptor,
   chargeBalanceSeriesDescriptors,
   timeCapacitySeriesDescriptor,
   timeCapacityVoltageSeriesDescriptor,
   timeCapacityCurrentSeriesDescriptors,
-  timeCapacityCurrentBaseStyle,
   timeCapacityCurrentAxisLabel as currentAxisLabel,
 } from "../../plotting/seriesStyling.ts";
 import { timeCapacitySourceAt } from "./timeCapacityProvenance.ts";
@@ -130,13 +129,6 @@ function hasFinite(values: readonly (number | null)[]): boolean {
   return values.some((value) => value !== null && Number.isFinite(value));
 }
 
-function sampleAppearance(trace: TimeCapacityTrace, style: PlotStyle, color: string) {
-  return resolveSeriesStyle({
-    color, lineWidth: style.line_width, lineDash: style.line_dash, markerMode: style.marker_mode,
-    markerSymbol: style.marker_symbol, markerSize: style.marker_size, markerOpen: style.marker_open, opacity: 1,
-  }, timeCapacitySeriesDescriptor(trace), style.series_rules, style.series_overrides);
-}
-
 /** Resolve visibility and presentation names once from the live plotted result. */
 export function timeCapacityNativeExportPlan(
   result: TimeCapacityResult,
@@ -146,23 +138,19 @@ export function timeCapacityNativeExportPlan(
 ): TimeCapacityNativeExportPlan | null {
   if (config.view !== "voltage_current" || config.display_mode !== "consecutive") return null;
 
-  const palette = plotPalette(style);
-  const paletteOverflow = paletteOverflowMode(style.palette_overflow_mode);
   const selectedChannels = config.voltage_channels;
   const multipleChannels = selectedChannels.length > 1;
   const xTitle = style.x_title ?? xAxisTitle(config);
   const traces: TimeCapacityNativeExportPlan["traces"] = [];
-  const colors = new Map<string, string>();
-  let colorIndex = 0;
+  const baseFor = timeCapacityBaseFor(style, sampleSlotsForResult(spec, result.cell_traces), { multipleChannels });
+  const appearanceFor = (descriptor: SeriesDescriptor) =>
+    resolveSeriesStyle(baseFor(descriptor), descriptor, style.series_rules, style.series_overrides);
 
   for (const trace of result.cell_traces) {
     if (timeCapacityTraceIsHidden(trace, spec)) continue;
     const seriesKey = trace.group_id ? `g${trace.group_id}` : `c${trace.cell_id}`;
     if (!multipleChannels && isSeriesHidden(spec, timeCapacityVisibilityKey(seriesKey))) continue;
-    if (!colors.has(seriesKey)) colors.set(seriesKey, style.custom_colors[seriesKey] ??
-      paletteColorAt(palette, colorIndex++, paletteOverflow));
-    const color = colors.get(seriesKey)!;
-    const resolved = sampleAppearance(trace, style, color);
+    const resolved = appearanceFor(timeCapacitySeriesDescriptor(trace));
     if (resolved.hidden) continue;
     if (trace.display_x?.length !== trace.cycle.length) return null;
     const visibleChannels = new Set(
@@ -179,13 +167,7 @@ export function timeCapacityNativeExportPlan(
       const channelDescriptor = multipleChannels
         ? timeCapacityVoltageSeriesDescriptor(trace, channel)
         : timeCapacitySeriesDescriptor(trace, channel);
-      const channelKey = `${seriesKey}|${channel}`;
-      const channelResolved = resolveSeriesStyle(
-            { ...resolved, color: multipleChannels ? style.custom_colors[channelKey] ?? resolved.color : resolved.color },
-            channelDescriptor,
-            style.series_rules,
-            style.series_overrides,
-          );
+      const channelResolved = appearanceFor(channelDescriptor);
       if (channelResolved.hidden) continue;
       if (!hasFinite(voltageValues(trace, channel, config.voltage_channel))) continue;
       voltageSeries.push({
@@ -196,9 +178,7 @@ export function timeCapacityNativeExportPlan(
     }
     const currentSeries = timeCapacityCurrentSeriesDescriptors(trace, config, resolved.name).flatMap((descriptor) => {
       if (isSeriesHidden(spec, descriptor.visibilityKey!)) return [];
-      const appearance = resolveSeriesStyle(timeCapacityCurrentBaseStyle({
-        ...resolved, color: style.custom_colors[descriptor.key] ?? color,
-      }, descriptor.currentPanel!), descriptor, style.series_rules, style.series_overrides);
+      const appearance = appearanceFor(descriptor);
       return appearance.hidden ? [] : [{ panel: descriptor.currentPanel!, name: appearance.name }];
     });
     if (!voltageSeries.length && !currentSeries.length) continue;
@@ -229,11 +209,11 @@ export function consecutiveTimeCapacityExportColumns(
   if (config.view === "charge_balance") {
     const columns: DataColumn[] = [];
     const percent = config.balance?.unit === "soc";
+    const baseFor = timeCapacityBaseFor(style, sampleSlotsForResult(spec, result.cell_traces));
     for (const trace of result.cell_traces) {
       if (timeCapacityTraceIsHidden(trace, spec)) continue;
-      const base = sampleAppearance(trace, style, "");
       const names = new Map(chargeBalanceSeriesDescriptors(trace, config).flatMap(d => {
-        const appearance = resolveSeriesStyle(base, d, style.series_rules, style.series_overrides);
+        const appearance = resolveSeriesStyle(baseFor(d), d, style.series_rules, style.series_overrides);
         return appearance.hidden || isSeriesHidden(spec, d.visibilityKey!) ? [] : [[d.balanceRole!, appearance.name] as const];
       }));
       if (!names.size) continue;

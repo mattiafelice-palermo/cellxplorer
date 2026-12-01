@@ -129,6 +129,7 @@ import {
   currentPlotStyle,
   writeScopedStyle,
 } from "../../plotting/plotStyle";
+import { effectiveColorSlots } from "../../plotting/colorSlots";
 import { sampleSlotsForResult, timeCapacityBaseFor, type SeriesBaseFor } from "../../plotting/seriesBaseStyle";
 import { cycleShadedColor, cycleShadingSupported, resolvedCycleShading, withCycleShadingKey } from "../../plotting/cycleShading";
 import {
@@ -2493,6 +2494,8 @@ function TimeCapacityPlotCardView({
       : {
           ...renderSpecBase,
           selection: spec.selection,
+          // Slots belong to the live membership above, not to the retained request.
+          color_slots: spec.color_slots,
           // A retained/placeholder result may still use the previous request's
           // computation, but display-only visibility belongs to the current
           // draft and must respond immediately to a menu action.
@@ -2630,6 +2633,7 @@ function TimeCapacityPlotCardView({
       JSON.stringify({
         cfg: renderCfg,
         legend: renderSpec.presentation.legend,
+        colorSlots: effectiveColorSlots(renderSpec),
         style: currentPlotStyle(renderSpec, "time_capacity"),
       }),
     [renderSpec]

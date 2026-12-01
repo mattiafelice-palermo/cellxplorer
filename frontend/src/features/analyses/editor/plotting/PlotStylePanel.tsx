@@ -47,16 +47,8 @@ import {
   DebouncedNumberInput,
   DebouncedTextInput,
 } from "../../../../components/DebouncedInputs";
-import { normalizeVoltageChannels } from "../policies/voltageChannelPolicy";
 import { applyPlotStylePreset } from "./plotStylePresets";
-import {
-  cyclesSeriesDescriptors,
-  seriesPaletteSlots,
-  timeCapacityVoltageChannelPaletteIndex,
-  timeCapacitySeriesDescriptors,
-  timeCapacitySeriesBaseStyle,
-  type SeriesDescriptor,
-} from "./seriesStyling";
+import { type SeriesDescriptor } from "./seriesStyling";
 import { SeriesStyleModal, type SeriesPreviewBuilder } from "./SeriesStyleModal";
 import { shadeCoordinate } from "./seriesShades";
 import { ReferenceLinesEditor } from "./ReferenceLinesEditor";
@@ -69,7 +61,13 @@ import {
   normalizePlotStyle,
   plotStylePresetFamilyForTab,
 } from "./plotStyle";
-import { paletteColorAt, paletteOverflowMode } from "./paletteDraft";
+import { lineBaseFor, type SeriesBaseFor } from "./seriesBaseStyle";
+import {
+  cyclesEditorBaseFor,
+  cyclesEditorDescriptors,
+  timeCapacityEditorBaseFor,
+  timeCapacityEditorDescriptors,
+} from "./seriesEditorModel";
 import {
   readRememberedPlotStyleSections,
   rememberPlotStyleSections,
@@ -110,6 +108,7 @@ export function PlotStylePanel({
   yTitlePlaceholder,
   xTitlePlaceholder,
   seriesDescriptors: seriesDescriptorsProp,
+  seriesBaseFor: seriesBaseForStyle,
   cycleShadingSupported = false,
   availableCycleMaximum = null,
 }: {
@@ -144,6 +143,8 @@ export function PlotStylePanel({
    * instead.
    */
   seriesDescriptors?: SeriesDescriptor[];
+  /** The plot's own default-style resolver, for tabs that supply their own descriptors. */
+  seriesBaseFor?: (style: PlotStyle) => SeriesBaseFor;
   /** Cycle shading belongs only to the Voltage/Capacity view. */
   cycleShadingSupported?: boolean;
   /** Full selected-sample scientific extent, never the navigated window. */
@@ -174,7 +175,9 @@ export function PlotStylePanel({
   const [expandedSections, setExpandedSections] = useState<string[]>(() =>
     readRememberedPlotStyleSections(plotKey),
   );
-  const style = currentPlotStyle(spec, axisScope);
+  // Normalising builds a new object each call, so an unmemoised style re-resolved every series on
+  // every render of the panel.
+  const style = useMemo(() => currentPlotStyle(spec, axisScope), [spec, axisScope]);
   const computeResult = result && "cell_traces" in result ? undefined : result;
   const showRightAxisControls = ceOverlayActive || timeCapacityStacked;
   useEffect(() => {
@@ -200,88 +203,17 @@ export function PlotStylePanel({
   // `cell_series` — so the editor lists exactly what is on screen.
   const timeCapacityResult = result && "cell_traces" in result ? result : undefined;
   const computedSeriesDescriptors = useMemo(() => {
-    if (timeCapacityResult) {
-      const timeCapacity = timeCapacityResult.settings;
-      const selectedVoltageChannels = normalizeVoltageChannels(
-        timeCapacity.voltage_channels,
-        timeCapacity.voltage_channel,
-      );
-      return timeCapacitySeriesDescriptors(
-        timeCapacityResult.cell_traces,
-        timeCapacity.view === "voltage_current" ? selectedVoltageChannels : [],
-        { ...timeCapacity, ...spec.computation.time_capacity },
-      );
-    }
-    if (computeResult) {
-      return cyclesSeriesDescriptors(
-        computeResult.aggregates,
-        computeResult.cell_series,
-        spec.presentation.show_individual_cells,
-        ceOverlayActive,
-        yTitlePlaceholder,
-      );
-    }
+    if (timeCapacityResult) return timeCapacityEditorDescriptors(spec, timeCapacityResult);
+    if (computeResult) return cyclesEditorDescriptors(spec, computeResult, ceOverlayActive, yTitlePlaceholder);
     return [];
   }, [timeCapacityResult, computeResult, spec, ceOverlayActive, yTitlePlaceholder]);
   const seriesDescriptors = seriesDescriptorsProp ?? computedSeriesDescriptors;
-  // Resolved once per style change rather than per render: plotPalette returns
-  // a fresh array each call, so an inline callback changed identity constantly
-  // and re-resolved every series on every render.
-  const seriesBaseDefaults = useMemo(
-    () => ({
-      palette: plotPalette(style),
-      paletteOverflow: paletteOverflowMode(style.palette_overflow_mode),
-      customColors: style.custom_colors,
-      lineWidth: style.line_width,
-      lineDash: style.line_dash,
-      markerMode: style.marker_mode,
-      markerSymbol: style.marker_symbol,
-      markerSize: style.marker_size,
-      markerOpen: style.marker_open,
-      individualOpacity: style.individual_opacity,
-      ceLineWidth: style.ce_line_width,
-      ceLineDash: style.ce_line_dash,
-      ceMarkerMode: style.ce_marker_mode,
-      ceMarkerSymbol: style.ce_marker_symbol,
-      ceMarkerSize: style.ce_marker_size,
-      ceMarkerOpen: style.ce_marker_open,
-      ceOpacity: style.ce_opacity,
-    }),
-    [style],
-  );
-  const seriesKeyOrder = useMemo(() => seriesPaletteSlots(seriesDescriptors), [seriesDescriptors]);
-  const seriesBaseFor = useCallback(
-    (descriptor: SeriesDescriptor) => {
-      const index = seriesKeyOrder.get(descriptor.key) ?? 0;
-      const { palette, paletteOverflow } = seriesBaseDefaults;
-      const isCe = descriptor.measure === "coulombic_efficiency";
-      const legacyColor = descriptor.sourceKey && !descriptor.balanceRole
-        ? seriesBaseDefaults.customColors[descriptor.sourceKey]
-        : undefined;
-      const colorIndex = descriptor.channel
-        ? timeCapacityVoltageChannelPaletteIndex(descriptor.channel)
-        : index;
-      const base = {
-        color:
-          seriesBaseDefaults.customColors[descriptor.key] ??
-          legacyColor ??
-          paletteColorAt(palette, colorIndex, paletteOverflow),
-        lineWidth: isCe ? seriesBaseDefaults.ceLineWidth : seriesBaseDefaults.lineWidth,
-        lineDash: isCe ? seriesBaseDefaults.ceLineDash : seriesBaseDefaults.lineDash,
-        markerMode: isCe ? seriesBaseDefaults.ceMarkerMode : seriesBaseDefaults.markerMode,
-        markerSymbol: isCe ? seriesBaseDefaults.ceMarkerSymbol : seriesBaseDefaults.markerSymbol,
-        markerSize: isCe ? seriesBaseDefaults.ceMarkerSize : seriesBaseDefaults.markerSize,
-        markerOpen: isCe ? seriesBaseDefaults.ceMarkerOpen : seriesBaseDefaults.markerOpen,
-        opacity: isCe
-          ? seriesBaseDefaults.ceOpacity
-          : axisScope === "cycles" || descriptor.balanceRole
-            ? 1
-            : seriesBaseDefaults.individualOpacity,
-      };
-      return timeCapacitySeriesBaseStyle(base, descriptor);
-    },
-    [seriesKeyOrder, seriesBaseDefaults, axisScope],
-  );
+  const seriesBaseFor = useMemo<SeriesBaseFor>(() => {
+    if (seriesBaseForStyle) return seriesBaseForStyle(style);
+    if (timeCapacityResult) return timeCapacityEditorBaseFor(spec, timeCapacityResult, style);
+    if (computeResult) return cyclesEditorBaseFor(spec, computeResult, style);
+    return lineBaseFor(style, []);
+  }, [style, spec, seriesBaseForStyle, timeCapacityResult, computeResult]);
   const customisedSeriesCount = Object.keys(style.series_overrides ?? {}).length;
   const seriesRuleCount = (style.series_rules ?? []).length;
   const seriesStyleSummary =

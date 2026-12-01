@@ -1173,6 +1173,10 @@ export function DcirPlotCard({
     () => dcirSeriesDescriptors(visibleSeriesItems),
     [visibleSeriesItems]
   );
+  const seriesBaseFor = useCallback(
+    (style: PlotStyle) => lineBaseFor(style, dcirLineKeys(result.data?.cell_series ?? [])),
+    [result.data],
+  );
   const seriesVisibilityCandidates = useMemo(
     () =>
       result.data
@@ -1375,6 +1379,7 @@ export function DcirPlotCard({
         axisScope="dcir"
         plotKey={plotKey ?? `analysis:${analysisId}:dcir`}
         seriesDescriptors={seriesDescriptors}
+        seriesBaseFor={seriesBaseFor}
         buildSeriesPreview={buildSeriesPreview}
       />
     </Group>

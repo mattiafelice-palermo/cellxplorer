@@ -874,6 +874,10 @@ export function StepsPlotCard({
     () => stepsSeriesDescriptors(visibleSeriesItems),
     [visibleSeriesItems]
   );
+  const seriesBaseFor = useCallback(
+    (style: PlotStyle) => lineBaseFor(style, stepsLineKeys(data?.cell_series ?? [])),
+    [data],
+  );
   const seriesVisibilityCandidates = useMemo(
     () =>
       data
@@ -1071,6 +1075,7 @@ export function StepsPlotCard({
         axisScope="steps"
         plotKey={plotKey ?? `analysis:${analysisId}:steps`}
         seriesDescriptors={seriesDescriptors}
+        seriesBaseFor={seriesBaseFor}
         buildSeriesPreview={buildSeriesPreview}
       />
     </Group>

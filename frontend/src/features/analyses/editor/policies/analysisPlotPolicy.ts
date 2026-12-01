@@ -1,8 +1,9 @@
+import { effectiveColorSlots } from "../plotting/colorSlots.ts";
 import type { AnalysisSpec, SavedAnalysisPlot } from "../../../../api";
 
 // Increment when thumbnail generation changes in a way that makes persisted
 // PNG/SVG artifacts visually incompatible with the live plot renderer.
-export const SAVED_PLOT_THUMBNAIL_RENDER_VERSION = 10;
+export const SAVED_PLOT_THUMBNAIL_RENDER_VERSION = 11;
 export const SAVED_PLOT_NAME_MAX_LENGTH = 120;
 
 export function shouldOpenSavedPlotCardFromKey(
@@ -115,6 +116,7 @@ export function savedPlotPreviewSignature(base: AnalysisSpec, plot: SavedAnalysi
       ? { balance_series_revision: 1 } : {}),
     saved_plot_modified_at: plot.modified_at,
     selection: previewSpec.selection,
+    color_slots: effectiveColorSlots(previewSpec),
     protocol_segments: previewSpec.protocol_segments ?? [],
     dcir_segments: previewSpec.dcir_segments ?? [],
     computation: previewSpec.computation,

@@ -1,4 +1,5 @@
 import type { AnalysisSpec, AnalysisTabKey, SavedAnalysisPlot } from "../../../../api";
+import { effectiveColorSlots } from "../plotting/colorSlots.ts";
 import { plotViewSignature } from "./analysisPlotPolicy.ts";
 
 export const FAMILY_PRELOAD_MEMORY_BUDGET_BYTES = 100 * 1024 * 1024;
@@ -62,6 +63,7 @@ export function familyPlotViewSignature(spec: AnalysisSpec) {
   return JSON.stringify({
     view: plotViewSignature(spec),
     entries: spec.selection.entries,
+    color_slots: effectiveColorSlots(spec),
     protocol_segments: spec.protocol_segments ?? [],
   });
 }

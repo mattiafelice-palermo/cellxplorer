@@ -82,6 +82,7 @@ import {
   hexToRgba,
   writeScopedStyle,
 } from "../../plotting/plotStyle";
+import { effectiveColorSlots } from "../../plotting/colorSlots";
 import { cyclesBaseFor, sampleSlotsForResult } from "../../plotting/seriesBaseStyle";
 import {
   hiddenSeriesIdsAfterShowAll,
@@ -1579,6 +1580,7 @@ export function CyclePlotCard({
           hiddenReplicateGroups: spec.selection.hidden_replicate_group_ids ?? [],
           hiddenSeries: spec.presentation.hidden_series_ids ?? [],
         },
+        colorSlots: effectiveColorSlots(spec),
         style: currentPlotStyle(spec, "cycles"),
       }),
     [spec],

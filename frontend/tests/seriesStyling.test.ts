@@ -1,3 +1,5 @@
+import { cyclesBaseFor } from "../src/features/analyses/editor/plotting/seriesBaseStyle.ts";
+import { DEFAULT_PLOT_STYLE } from "../src/features/analyses/editor/plotting/plotStyle.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -22,7 +24,6 @@ import {
   resolveSeriesStyle,
   seriesSelectionModifiers,
   seriesMatchesRule,
-  seriesPaletteSlots,
   seriesPlotlyMode,
   seriesPlotlySymbol,
   seriesRuleError,
@@ -486,50 +487,6 @@ test("a populated result never yields an empty series list", () => {
   assert.ok(timeCapacitySeriesDescriptors(cells).length > 0);
 });
 
-// The trace builders colour per cell/replicate group, so a cell's primary and
-// its CE overlay share one palette slot. Numbering descriptors in order instead
-// gave the CE the next palette colour, and the swatch in the series list then
-// showed a colour the plot never drew.
-test("a secondary series shares its primary's palette slot", () => {
-  const ceKey = composeSeriesKey({ sourceKey: "c1", axis: "y2", measure: "coulombic_efficiency" });
-  const slots = seriesPaletteSlots([
-    cell({ key: "c1", sourceKey: "c1" }),
-    cell({ key: ceKey, sourceKey: "c1", axis: "y2", measure: "coulombic_efficiency" }),
-    cell({ key: "c2", sourceKey: "c2" }),
-  ]);
-
-  assert.equal(slots.get("c1"), 0);
-  assert.equal(slots.get(ceKey), 0, "CE takes its primary's slot, not the next one");
-  assert.equal(slots.get("c2"), 1, "the next primary still gets the next slot");
-});
-
-test("palette slots follow primary order regardless of where secondaries sit", () => {
-  const ce1 = composeSeriesKey({ sourceKey: "c1", axis: "y2", measure: "coulombic_efficiency" });
-  const ce2 = composeSeriesKey({ sourceKey: "c2", axis: "y2", measure: "coulombic_efficiency" });
-  const slots = seriesPaletteSlots([
-    cell({ key: "c1", sourceKey: "c1" }),
-    cell({ key: ce1, sourceKey: "c1", axis: "y2", measure: "coulombic_efficiency" }),
-    cell({ key: "c2", sourceKey: "c2" }),
-    cell({ key: ce2, sourceKey: "c2", axis: "y2", measure: "coulombic_efficiency" }),
-  ]);
-
-  assert.deepEqual(
-    [slots.get("c1"), slots.get(ce1), slots.get("c2"), slots.get(ce2)],
-    [0, 0, 1, 1],
-  );
-});
-
-test("a secondary with no primary in the list gets a slot of its own", () => {
-  const orphan = composeSeriesKey({ sourceKey: "c9", axis: "y2", measure: "coulombic_efficiency" });
-  const slots = seriesPaletteSlots([
-    cell({ key: "c1", sourceKey: "c1" }),
-    cell({ key: orphan, sourceKey: "c9", axis: "y2", measure: "coulombic_efficiency" }),
-  ]);
-
-  assert.equal(slots.get("c1"), 0);
-  assert.equal(slots.get(orphan), 1, "an orphan must not borrow another series' colour");
-});
-
 test("long source filenames are truncated in the middle for hover labels", () => {
   const long = "UU_BVL_TOP_SK_LE_39714_01_C3D3_25C_10uL_NewLi__variant_0313.ndax";
   const short = shortSourceName(long);
@@ -783,13 +740,11 @@ test("panel row order does not change palette slots keyed by trace identity", ()
   ];
   const storedOrder = ["c2", "c1"];
   const rows = orderedSeriesDescriptorsByGroup(descriptors, storedOrder);
-  const slotsBefore = seriesPaletteSlots(descriptors);
-  // The trace builders continue to resolve palette slots from canonical
-  // descriptor identity; only the panel/legend presentation order changes.
-  const slotsAfter = seriesPaletteSlots(descriptors);
+  // Default colours come from a sample's slot, so only the panel/legend presentation order changes.
+  const baseFor = cyclesBaseFor(DEFAULT_PLOT_STYLE, { c1: 0, c2: 1 });
 
   assert.deepEqual(rows.map((descriptor) => descriptor.key), ["c2", "c1"]);
-  assert.deepEqual([...slotsBefore.entries()], [...slotsAfter.entries()]);
+  assert.deepEqual(rows.map((row) => baseFor(row).color), descriptors.map((row) => baseFor(row).color).reverse());
 });
 
 // --- resolveAllSeriesStyles ----------------------------------------------

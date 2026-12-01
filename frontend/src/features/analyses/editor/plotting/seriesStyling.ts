@@ -651,47 +651,6 @@ export function linkedSecondarySeriesKeys(
     .map((descriptor) => descriptor.key);
 }
 
-/**
- * Which palette slot each series draws its default colour from.
- *
- * The trace builders hand out palette colours per cell/replicate group, so a
- * cell's primary series and its secondary (the CE overlay) share one slot.
- * Numbering every descriptor in order instead would give a CE series the *next*
- * palette colour, and anything resolving colours from these slots — the swatch
- * in the series list, the starting colour in the per-series editor — would then
- * disagree with what is actually drawn on the plot.
- *
- * A secondary whose primary is not in the list still gets its own slot, so an
- * orphan is never silently drawn in another series' colour.
- */
-export function seriesPaletteSlots(descriptors: SeriesDescriptor[]): Map<string, number> {
-  const slots = new Map<string, number>();
-  if (descriptors.some(descriptor => descriptor.balanceRole)) {
-    const sources = new Map([...new Set(descriptors.map(d => d.sourceKey ?? d.key))].map((key, i) => [key, i]));
-    for (const d of descriptors) {
-      const offset = d.balanceRole === "current" ? 2 : d.balanceRole === "voltage" ? 1 : 0;
-      slots.set(d.key, sources.get(d.sourceKey ?? d.key)! + offset * sources.size);
-    }
-    return slots;
-  }
-  let next = 0;
-  for (const descriptor of descriptors) {
-    if (descriptor.currentPanel || isSecondarySeries(descriptor)) continue;
-    slots.set(descriptor.key, next++);
-  }
-  for (const descriptor of descriptors) {
-    if (!isSecondarySeries(descriptor)) continue;
-    const primaryKey = primarySeriesKeyFor(descriptor);
-    const primarySlot = primaryKey === null ? undefined : slots.get(primaryKey);
-    slots.set(descriptor.key, primarySlot ?? next++);
-  }
-  const sources = [...new Set(descriptors.map((descriptor) => descriptor.sourceKey ?? descriptor.key))];
-  for (const descriptor of descriptors) {
-    if (descriptor.currentPanel) slots.set(descriptor.key, sources.indexOf(descriptor.sourceKey ?? descriptor.key));
-  }
-  return slots;
-}
-
 export const SERIES_RULE_FIELDS: { value: SeriesRuleField; label: string }[] = [
   { value: "label", label: "Series name" },
   { value: "cell_name", label: "Cell name" },
