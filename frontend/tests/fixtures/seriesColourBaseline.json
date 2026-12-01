@@ -668,7 +668,11 @@
     "Cell 3 — Charge capability axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle",
     "Cell 3 — Discharge capability axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
   ],
-  "crate: asymmetry": [],
+  "crate: asymmetry": [
+    "Cell 1 axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
+    "Cell 2 axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",
+    "Cell 3 axis=y colour=#E63946 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#E63946/5/circle"
+  ],
   "crate: charge only": [
     "Cell 1 — Charge capability axis=y colour=#12b886 fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#12b886/5/circle",
     "Cell 2 — Charge capability axis=y colour=#2E86AB fill=- opacity=0.35 width=2.5 dash=solid shape=linear mode=lines marker=#2E86AB/5/circle",

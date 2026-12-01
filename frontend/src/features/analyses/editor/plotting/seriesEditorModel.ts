@@ -9,7 +9,12 @@ import type { AnalysisSpec, ComputeResult, PlotStyle, TimeCapacityResult } from 
 import { isAnalysisSampleHidden } from "../policies/analysisVisibility.ts";
 import { normalizeVoltageChannels } from "../policies/voltageChannelPolicy.ts";
 import { cyclesBaseFor, sampleSlotsForResult, timeCapacityBaseFor, type SeriesBaseFor } from "./seriesBaseStyle.ts";
-import { cyclesSeriesDescriptors, timeCapacitySeriesDescriptors, type SeriesDescriptor } from "./seriesStyling.ts";
+import {
+  cyclesSeriesDescriptors,
+  timeCapacitySeriesDescriptor,
+  timeCapacitySeriesDescriptors,
+  type SeriesDescriptor,
+} from "./seriesStyling.ts";
 
 /** Hidden samples are not listed. Their colours stay reserved: see the base resolvers below. */
 export function cyclesEditorDescriptors(
@@ -42,12 +47,31 @@ function voltageChannels(result: Pick<TimeCapacityResult, "settings">) {
     : [];
 }
 
+/**
+ * A replicate group is one row here because its members share one key. The row is named after the
+ * group, not its first member, and carries every member so rules are judged as the plot applies them.
+ */
 export function timeCapacityEditorDescriptors(spec: AnalysisSpec, result: TimeCapacityResult): SeriesDescriptor[] {
-  return timeCapacitySeriesDescriptors(
-    result.cell_traces.filter((trace) => !isAnalysisSampleHidden(spec, trace)),
-    voltageChannels(result),
-    { ...result.settings, ...spec.computation.time_capacity },
-  );
+  const visible = result.cell_traces.filter((trace) => !isAnalysisSampleHidden(spec, trace));
+  const channels = voltageChannels(result);
+  const config = { ...result.settings, ...spec.computation.time_capacity };
+  const perTrace = visible.map((trace) => ({
+    trace,
+    sampleLabel: timeCapacitySeriesDescriptor(trace).label,
+    rows: timeCapacitySeriesDescriptors([trace], channels, config),
+  }));
+  return timeCapacitySeriesDescriptors(visible, channels, config).map((descriptor) => {
+    if (descriptor.kind !== "group") return descriptor;
+    const owners = perTrace.filter(({ rows }) => rows.some((row) => row.key === descriptor.key));
+    const first = owners[0];
+    if (!first) return descriptor;
+    const suffix = descriptor.label.startsWith(first.sampleLabel) ? descriptor.label.slice(first.sampleLabel.length) : "";
+    return {
+      ...descriptor,
+      listLabel: `${descriptor.groupName} (${owners.length} ${owners.length === 1 ? "Cell" : "Cells"})${suffix}`,
+      members: owners.flatMap(({ rows }) => rows.filter((row) => row.key === descriptor.key)),
+    };
+  });
 }
 
 export function timeCapacityEditorBaseFor(spec: AnalysisSpec, result: TimeCapacityResult, style: PlotStyle): SeriesBaseFor {

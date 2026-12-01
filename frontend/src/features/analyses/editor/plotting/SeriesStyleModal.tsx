@@ -95,12 +95,13 @@ import {
   isEmptyOverride,
   isSecondarySeries,
   linkedSecondarySeriesKeys,
-  matchingRules,
   moveSeriesWithinGroup,
   orderedSeriesDescriptors,
   seriesQuantityGroupKey,
   pruneOverrides,
   resolveAllSeriesStyles,
+  rowMatchingRules,
+  rowResolvedStyles,
   seriesSelectionModifiers,
   seriesSelectionResult,
   seriesRuleError,
@@ -726,6 +727,15 @@ export function SeriesStyleModal({
   );
 
 
+  /** Every drawn line behind each row. A replicate-group row can stand for lines a rule styles differently. */
+  const rowStyles = useMemo(
+    () => new Map(descriptors.flatMap((descriptor) => {
+      const own = resolvedByKey.get(descriptor.key);
+      return own ? [[descriptor.key, rowResolvedStyles(descriptor, own, baseFor, draftRules, draftOverrides)] as const] : [];
+    })),
+    [descriptors, resolvedByKey, baseFor, draftRules, draftOverrides],
+  );
+
   /**
    * Series grouped by plot, then by quantity label or axis, in that order.
    *
@@ -832,9 +842,8 @@ export function SeriesStyleModal({
   const bulkResolvedStyles = useMemo(
     () =>
       bulkTargetKeys
-        .map((key) => resolvedByKey.get(key))
-        .filter((style): style is ResolvedSeriesStyle => Boolean(style)),
-    [bulkTargetKeys, resolvedByKey],
+        .flatMap((key) => rowStyles.get(key) ?? []),
+    [bulkTargetKeys, rowStyles],
   );
 
   const bulkResolved = useMemo(
@@ -1219,7 +1228,8 @@ export function SeriesStyleModal({
   const shownChannel = active?.kind === "cell" && active?.channel && channelNaming.invert_electrode_labels && active.channel !== "voltage"
     ? active.channel === "working_potential" ? "counter_potential" : "working_potential" : active?.channel;
   const activeResolved = active ? resolvedByKey.get(active.key) : null;
-  const activeRules = active ? matchingRules(active, draftRules) : [];
+  const activeColors = active ? [...new Set((rowStyles.get(active.key) ?? []).map((style) => style.color))] : [];
+  const activeRules = active ? rowMatchingRules(active, draftRules) : [];
   const markerMode = activeResolved?.markerMode ?? "none";
   const lineEnabled = markerMode !== "points";
   const markersEnabled = markerMode !== "none";
@@ -1384,6 +1394,7 @@ export function SeriesStyleModal({
                             key={descriptor.key}
                             descriptor={descriptor}
                             resolvedStyle={resolvedByKey.get(descriptor.key)}
+                            colors={[...new Set((rowStyles.get(descriptor.key) ?? []).map((style) => style.color))]}
                             customised={!isEmptyOverride(draftOverrides[descriptor.key])}
                             selected={selectedKeys.has(descriptor.key)}
                             seriesCollapsed={seriesCollapsed}
@@ -1482,7 +1493,7 @@ export function SeriesStyleModal({
 
                 {draftRules.map((rule, index) => {
                   const error = seriesRuleError(rule);
-                  const matched = descriptors.filter((d) => matchingRules(d, [rule]).length > 0);
+                  const matched = descriptors.filter((d) => rowMatchingRules(d, [rule]).length > 0);
                   return (
                     <Paper key={rule.id} withBorder p="xs">
                       <Stack gap="xs">
@@ -2231,8 +2242,8 @@ export function SeriesStyleModal({
             <ScrollArea style={{ flex: 1, minHeight: 0 }} type="auto" offsetScrollbars>
               <Stack gap="sm" p="xs">
                 <Group justify="space-between" wrap="nowrap">
-                  <Text size="sm" fw={700} truncate title={active.label}>
-                    {active.label}
+                  <Text size="sm" fw={700} truncate title={active.listLabel ?? active.label}>
+                    {active.listLabel ?? active.label}
                   </Text>
                   <Button
                     size="compact-xs"
@@ -2244,6 +2255,12 @@ export function SeriesStyleModal({
                     Reset
                   </Button>
                 </Group>
+
+                {active.members && (
+                  <Text size="xs" c="dimmed">
+                    Changes apply to every Cell in this group: {active.members.map((line) => line.cellName).join(", ")}.
+                  </Text>
+                )}
 
                 {activeRules.length > 0 && (
                   <Alert color="blue" p="xs">
@@ -2297,7 +2314,12 @@ export function SeriesStyleModal({
                       label={activeOverride.shades?.enabled ? "Base colour" : "Colour"}
                       format="hex"
                       disabled={baseAppearanceLocked || (activeIsSecondary && activeLinkColor)}
-                      value={activeResolved?.color ?? "#000000"}
+                      // A fresh field per row, and no repair on blur while mixed: passing focus
+                      // through must never write a colour nobody chose.
+                      key={active.key}
+                      fixOnBlur={activeColors.length <= 1}
+                      placeholder={activeColors.length > 1 ? "Mixed" : undefined}
+                      value={activeColors.length > 1 ? "" : activeResolved?.color ?? "#000000"}
                       onChange={(value) => setOverride(active.key, { color: value })}
                     />
                     {activeIsSecondary && activeLinkColor && (
@@ -2571,6 +2593,7 @@ const LegendNameInput = memo(function LegendNameInput({
 function SortableSeriesRow({
   descriptor,
   resolvedStyle,
+  colors,
   customised,
   selected,
   seriesCollapsed,
@@ -2582,6 +2605,8 @@ function SortableSeriesRow({
 }: {
   descriptor: SeriesDescriptor;
   resolvedStyle: ResolvedSeriesStyle | undefined;
+  /** Distinct colours of the lines this row stands for. More than one only for a mixed replicate group. */
+  colors: string[];
   customised: boolean;
   selected: boolean;
   seriesCollapsed: boolean;
@@ -2593,7 +2618,8 @@ function SortableSeriesRow({
 }) {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } =
     useSortable({ id: descriptor.key });
-  const label = resolvedStyle?.name ?? descriptor.label;
+  const named = resolvedStyle !== undefined && resolvedStyle.name !== descriptor.label;
+  const label = named ? resolvedStyle.name : descriptor.listLabel ?? descriptor.label;
   const selectionGesture = useRef<SeriesSelectionModifiers | null>(null);
   const suppressNativeCheckboxChange = useRef(false);
 
@@ -2723,7 +2749,10 @@ function SortableSeriesRow({
             height: 3,
             borderRadius: 2,
             flex: "none",
-            background: resolvedStyle?.color ?? "#888",
+            background: colors.length > 1
+              ? `linear-gradient(to right, ${colors.map((color, index) =>
+                `${color} ${(index / colors.length) * 100}% ${((index + 1) / colors.length) * 100}%`).join(", ")})`
+              : resolvedStyle?.color ?? "#888",
           }}
         />
         {!seriesCollapsed && (

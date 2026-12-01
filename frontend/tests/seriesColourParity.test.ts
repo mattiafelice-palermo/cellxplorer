@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import type { AnalysisSpec, PlotStyle } from "../src/api.ts";
+import type { AnalysisSpec, PlotStyle, SeriesStyleRule } from "../src/api.ts";
 import { carryColorSlots, effectiveColorSlots } from "../src/features/analyses/editor/plotting/colorSlots.ts";
 import { currentPlotStyle } from "../src/features/analyses/editor/plotting/plotStyle.ts";
 import {
@@ -12,7 +12,9 @@ import {
 import {
   cyclesEditorBaseFor, cyclesEditorDescriptors, timeCapacityEditorBaseFor, timeCapacityEditorDescriptors,
 } from "../src/features/analyses/editor/plotting/seriesEditorModel.ts";
-import { resolveAllSeriesStyles, type SeriesDescriptor } from "../src/features/analyses/editor/plotting/seriesStyling.ts";
+import {
+  resolveAllSeriesStyles, rowMatchingRules, rowResolvedStyles, type SeriesDescriptor,
+} from "../src/features/analyses/editor/plotting/seriesStyling.ts";
 import { savedPlotPreviewSignature, plotViewSignature } from "../src/features/analyses/editor/policies/analysisPlotPolicy.ts";
 import { familyPlotViewSignature } from "../src/features/analyses/editor/policies/analysisFamilyRetention.ts";
 import { loadFamilyRenderers, type FamilyRenderers } from "./support/familyTraceRenderers.ts";
@@ -216,6 +218,81 @@ test("only the shared resolver indexes the palette", () => {
     .filter((file) => /\bpaletteColorAt\(/.test(readFileSync(root + "/" + file, "utf8")))
     .map((file) => file.replaceAll("\\", "/").split("/").pop());
   assert.deepEqual(callers.sort(), ["paletteDraft.ts", "seriesBaseStyle.ts"]);
+});
+
+test("C-rate lists exactly the lines each view draws", async () => {
+  const renderers = await loadFamilyRenderers();
+  for (const rate_capability_view of [
+    {}, { y_axis: "asymmetry_ratio" }, { show_charge: false }, { show_discharge: false }, { y_axis: "retention_pct" },
+  ]) {
+    for (const hideCells of [[], [1]]) {
+      const options = { presentation: { rate_capability_view }, hideCells };
+      const rows = editorRows(renderers, "crate", options).map(({ style }) => style.name);
+      const lines = render(renderers, { family: "crate", options }).map((trace) => trace.name);
+      assert.deepEqual(rows, lines, JSON.stringify(options));
+      assert.ok(rows.length > 0);
+    }
+  }
+});
+
+test("overrides of the C-rate rows a view does not list survive, and apply when it returns", async () => {
+  const renderers = await loadFamilyRenderers();
+  const style = { series_overrides: { "rate-capability-cell-1": { color: "#ff00ff" }, "rate-capability-b1-charge": { color: "#00ffff" } } };
+  const at = (y_axis: string) => colours(render(renderers, {
+    family: "crate", options: { style, presentation: { rate_capability_view: { y_axis } } },
+  }));
+  assert.equal(at("asymmetry_ratio").get("Cell 1"), "#ff00ff");
+  assert.equal(at("capacity_mah").get("Cell 1 — Charge capability"), "#00ffff");
+});
+
+const RULE = [{ id: "r", enabled: true, field: "cell_name", operator: "equals", value: "Cell 12", style: { color: "#00ffff" } }] as SeriesStyleRule[];
+
+test("a Time/Capacity group row is named after its group and carries every member", () => {
+  const options: CaseOptions = { entries: [groupEntry(7), cellEntry(1)], computation: { stacked: true } };
+  const spec = makeSpec("timeCapacity", options);
+  const result = { ...(makeResult("timeCapacity", options) as object), settings: spec.computation.time_capacity } as any;
+  const rows = timeCapacityEditorDescriptors(spec, result);
+  const [voltage, current, cell] = rows;
+  assert.equal(voltage.listLabel, "Group 7 (2 Cells)");
+  assert.equal(current.listLabel, "Group 7 (2 Cells) Current (mA)");
+  assert.deepEqual(voltage.members!.map((line) => line.cellName), ["Cell 11", "Cell 12"]);
+  assert.deepEqual(current.members!.map((line) => line.key), [current.key, current.key]);
+  // Legend, hover and rule text stay what the plot uses.
+  assert.equal(voltage.label, "Cell 11 (Group 7)");
+  assert.equal(cell.listLabel, undefined);
+  assert.equal(cell.members, undefined);
+  const oneHidden = makeSpec("timeCapacity", { ...options, hideCells: [11] });
+  const [only] = timeCapacityEditorDescriptors(oneHidden, result);
+  assert.equal(only.listLabel, "Group 7 (1 Cell)");
+  assert.deepEqual(only.members!.map((line) => line.cellName), ["Cell 12"]);
+});
+
+test("every voltage channel of a group gets its own named row", () => {
+  const options: CaseOptions = { entries: [groupEntry(7)], computation: { voltage_channels: ["voltage", "working_potential"] } };
+  const spec = makeSpec("timeCapacity", options);
+  const result = { ...(makeResult("timeCapacity", options) as object), settings: spec.computation.time_capacity } as any;
+  const rows = timeCapacityEditorDescriptors(spec, result);
+  assert.deepEqual(rows.map((row) => row.listLabel), ["Group 7 (2 Cells) — Cell voltage", "Group 7 (2 Cells) — Working potential"]);
+});
+
+test("a rule naming only a later member counts for its group, and the row resolves as mixed", async () => {
+  const renderers = await loadFamilyRenderers();
+  const options: CaseOptions = { entries: [groupEntry(7), cellEntry(1)], style: { series_rules: RULE } };
+  const spec = makeSpec("timeCapacity", options);
+  const result = { ...(makeResult("timeCapacity", options) as object), settings: spec.computation.time_capacity } as any;
+  const style = currentPlotStyle(spec, "time_capacity");
+  const [group, cell] = timeCapacityEditorDescriptors(spec, result);
+  assert.equal(rowMatchingRules(group, RULE).length, 1);
+  assert.equal(rowMatchingRules(cell, RULE).length, 0);
+  const baseFor = timeCapacityEditorBaseFor(spec, result, style);
+  const own = resolveAllSeriesStyles({ descriptors: [group], baseFor, rules: RULE }).get(group.key)!;
+  const shown = rowResolvedStyles(group, own, baseFor, RULE, undefined).map((item) => item.color);
+  const plot = colours(render(renderers, { family: "timeCapacity", options }));
+  assert.deepEqual(shown, [plot.get("Cell 11 (Group 7)"), plot.get("Cell 12 (Group 7)")]);
+  assert.equal(new Set(shown).size, 2);
+  // A direct edit on the row is final for every member.
+  const edited = rowResolvedStyles(group, own, baseFor, RULE, { g7: { color: "#123456" } }).map((item) => item.color);
+  assert.deepEqual(edited, ["#123456", "#123456"]);
 });
 
 test("the simple resolvers prefer custom colours over palette positions", () => {

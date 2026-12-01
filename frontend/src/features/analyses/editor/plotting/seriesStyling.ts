@@ -70,6 +70,13 @@ export interface SeriesDescriptor {
    * replicate member is drawn in its group's colour, and so is its CE.
    */
   colorKey?: string;
+  /** Editor-only row text. Never a legend, hover or trace name. */
+  listLabel?: string;
+  /**
+   * Editor-only: the lines one row stands for, when a replicate group is styled as a whole. The plot
+   * matches rules per member, so the editor has to as well.
+   */
+  members?: SeriesDescriptor[];
   /**
    * Stable application visibility identity. Secondary and helper traces can
    * point at their primary series here so one visibility action controls a
@@ -743,6 +750,26 @@ export function matchingRules(
   rules: SeriesStyleRule[] | undefined,
 ): SeriesStyleRule[] {
   return (rules ?? []).filter((rule) => seriesMatchesRule(descriptor, rule));
+}
+
+/** Rules that apply to an editor row: to the series itself, or to any member it stands for. */
+export function rowMatchingRules(
+  descriptor: SeriesDescriptor,
+  rules: SeriesStyleRule[] | undefined,
+): SeriesStyleRule[] {
+  const lines = descriptor.members ?? [descriptor];
+  return (rules ?? []).filter((rule) => lines.some((line) => seriesMatchesRule(line, rule)));
+}
+
+/** The style of every line an editor row stands for. */
+export function rowResolvedStyles(
+  descriptor: SeriesDescriptor,
+  own: ResolvedSeriesStyle,
+  baseFor: (line: SeriesDescriptor) => BaseSeriesStyle,
+  rules: SeriesStyleRule[] | undefined,
+  overrides: Record<string, SeriesStyleOverride> | undefined,
+): ResolvedSeriesStyle[] {
+  return descriptor.members?.map((line) => resolveSeriesStyle(baseFor(line), line, rules, overrides)) ?? [own];
 }
 
 function assign<T>(current: T, next: T | null | undefined): T {

@@ -322,15 +322,32 @@ function finite(value: number | null | undefined): value is number {
 }
 
 /**
- * Per-series appearance descriptors for the style editor. Maps Rate Capability result
- * blocks and cells to their stable keys and display labels. Produces both block-level
- * descriptors (one per block) and cell-level descriptors (one per visible cell).
+ * The lines the current view draws: one per Cell for the asymmetry ratio, one per block otherwise.
+ * Overrides stored for the other kind stay in the spec and apply again when that view returns.
  */
 export function rateCapabilitySeriesDescriptors(
   result: RateCapabilityResult,
   spec: AnalysisSpec,
 ): SeriesDescriptor[] {
   const view = rateCapabilityViewFor(spec);
+  if (view.y_axis === "asymmetry_ratio") {
+    // The ratio compares two blocks, so it lives on the comparison points. Blocks have no Y here.
+    const cellIds = new Set((result.comparison?.points ?? [])
+      .filter((point) => finite(point.asymmetry_ratio) &&
+        !isCellHiddenInAnalysis(spec, point.cell_id, result.selection_contexts))
+      .map((point) => point.cell_id));
+    return [...cellIds].sort((a, b) => a - b).map((cellId) => {
+      const cellName = result.blocks.find((block) => block.cell_id === cellId)?.cell_name ?? `Cell ${cellId}`;
+      return {
+        key: `rate-capability-cell-${cellId}`,
+        kind: "cell",
+        label: cellName,
+        cellName,
+        groupName: null,
+        visibilityKey: `rate-capability-cell-${cellId}`,
+      };
+    });
+  }
   const visibleFamilies = new Set([
     ...(view.show_charge ? ["charge"] : []),
     ...(view.show_discharge ? ["discharge"] : []),
@@ -360,22 +377,6 @@ export function rateCapabilitySeriesDescriptors(
       groupName: null,
       colorKey: `rate-capability-cell-${block.cell_id}`,
       visibilityKey: `rate-capability-${block.id}`,
-    });
-  }
-
-  // Add descriptors for each visible cell
-  const cellIds = [
-    ...new Set(visibleBlocks.map((block) => block.cell_id)),
-  ].sort((a, b) => a - b);
-  for (const cellId of cellIds) {
-    const cellName = visibleBlocks.find((b) => b.cell_id === cellId)?.cell_name ?? `Cell ${cellId}`;
-    descriptors.push({
-      key: `rate-capability-cell-${cellId}`,
-      kind: "cell",
-      label: cellName,
-      cellName,
-      groupName: null,
-      visibilityKey: `rate-capability-cell-${cellId}`,
     });
   }
 

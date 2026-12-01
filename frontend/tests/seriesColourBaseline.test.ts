@@ -7,9 +7,6 @@ import { CASES, appearance, render } from "./support/seriesColourCases.ts";
 
 const FILE = new URL("./fixtures/seriesColourBaseline.json", import.meta.url);
 
-/** Recorded as drawing nothing. The asymmetry rows are built from block points, which have no ratio. */
-const KNOWN_EMPTY = new Set(["crate: asymmetry"]);
-
 /**
  * Drawn colour, opacity, width, dash and marker of every line in every case (spec 120, T1).
  *
@@ -22,9 +19,7 @@ test("every plot family draws its recorded series appearance", async () => {
     Object.entries(CASES).map(([name, item]) => [name, appearance(render(renderers, item))]),
   );
   // An empty case would pass forever without protecting anything.
-  for (const [name, lines] of Object.entries(actual)) {
-    assert.equal(lines.length === 0, KNOWN_EMPTY.has(name), name + " line count");
-  }
+  for (const [name, lines] of Object.entries(actual)) assert.ok(lines.length > 0, name + " draws nothing");
   if (process.env.UPDATE_SERIES_COLOURS === "1") writeFileSync(FILE, JSON.stringify(actual, null, 2) + "\n");
   const expected = JSON.parse(readFileSync(FILE, "utf8"));
   assert.deepEqual(Object.keys(actual), Object.keys(expected));
