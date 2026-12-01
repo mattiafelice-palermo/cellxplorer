@@ -304,6 +304,7 @@ Cellxplorer/
 │   │   │       │   │                seriesBaseStyle.ts (the only default-style resolver) and
 │   │   │       │   │                seriesEditorModel.ts (Series appearance rows) (Spec 120)
 │   │   │       │   ├── policies/   Analysis draft, plot, visibility, multi-source, and sample-picker policies
+│   │   │       │   │                analysisSpecLifecycle.ts (editor edits, saves and dead-group cleanup) (Spec 120)
 │   │   │       │   ├── protocol/   Protocol selection, normalization, and read-only structure views
 │   │   │       │   ├── portable/   Portable report estimate, preflight, export, and share flow
 │   │   │       │   ├── recognition/ Recognition job progress hooks and presentation

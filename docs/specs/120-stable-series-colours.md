@@ -3,7 +3,7 @@
 **Status:** Implemented on the branch; review pending.
 **Branch:** `feature/stable-series-colours`, from current `main`.
 **Depends on:** None. Read 046 (series manager), 055.3 (Show only), 069 (cycle shading) and 117 (Shades).
-**Review document:** None yet.
+**Review document:** [120 review](reviews/120-stable-series-colours-review.md).
 
 Read [`../agent-knowledge/visual-style-guide.md`](../agent-knowledge/visual-style-guide.md) and
 [`../agent-knowledge/state-and-performance.md`](../agent-knowledge/state-and-performance.md) first.
@@ -68,7 +68,9 @@ Opening an analysis derives slots and must not mark it unsaved. Write the comple
 
 - in the editor's `update` path when `selection.entries` changes. Reconcile from the map before
   the edit, so removing a sample first fixes the slots of those that remain;
-- in the dead-group cleanup effect, which calls `setSpec` directly;
+- in the dead-group cleanup effect, which calls `setSpec` directly. If the server has already dropped
+  the group, adopt its slots with its selection and saved plots, so the editor shows what a reload
+  would. (Amendment from review 1.);
 - in the payload of any analysis save, so the first save of an older analysis fixes its colours.
 
 If the backend strips a deleted group from an analysis that was never saved with a map, the remaining
@@ -274,6 +276,17 @@ Amendments made while implementing, beyond the two recorded in T1:
 - Series appearance no longer lists hidden samples in Time/Capacity, where a retained result kept them.
 - The audit that each simple family applies the Cells opacity now checks the shared resolver.
 
+- The editor's spec edits, saves and dead-group cleanup, the card view signatures, the retained
+  Time/Capacity render spec and each tab's editor resolver are pure functions, so tests can exercise
+  the wiring and not only the resolver (review 1).
+- The native Time/Capacity export plan resolves without slots: it holds names and visibility only.
+
+**Correction.** The first browser pass compared `graphDiv.data` in Time/Capacity and did not look at the
+live drawing, which Alpha.54 left blank (fixed separately on this branch). Time/Capacity was rechecked
+on drawn pixels: time, capacity, dQ/dV, stacked current and charge balance with each of two samples
+hidden, removal, reload, an added sample, and a mixed group row. The stacked view does not redraw a
+sample that is hidden and shown again; Alpha.54 does the same, so it is left for its own change.
+
 Browser verification used an isolated library built from the public fixtures, with 8642 and 5173
 blocked. P1-P7 were reproduced on Alpha.54 and confirmed fixed. After removing the first sample, the
 live plot, reloaded saved plot, thumbnail, downloaded PNG and opened portable report agreed, Time/Capacity
@@ -281,5 +294,5 @@ agreed with Cycles, and an added sample took the freed colour. Steps and DCIR we
 plots. C-rate asymmetry drew no lines on Alpha.54 and three lines on this branch. Dark theme and
 1366x768 were inspected for the group row.
 
-Not exercised live: the installed desktop app, real app zoom, charge balance, derivatives, several
-voltage channels, and a legacy plot with `custom_colors`. Automated tests cover the last four.
+Not exercised live: the installed desktop app, real app zoom, several voltage channels, and a legacy
+plot with `custom_colors`. Automated tests cover the last two.
