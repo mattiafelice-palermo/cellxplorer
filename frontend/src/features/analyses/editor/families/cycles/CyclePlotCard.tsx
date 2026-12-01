@@ -79,12 +79,10 @@ import {
 } from "../../plotting/plotRuntime";
 import {
   currentPlotStyle,
-  cePalette,
   hexToRgba,
-  plotPalette,
   writeScopedStyle,
 } from "../../plotting/plotStyle";
-import { paletteColorAt, paletteOverflowMode } from "../../plotting/paletteDraft";
+import { cyclesBaseFor, sampleSlotsForResult } from "../../plotting/seriesBaseStyle";
 import {
   hiddenSeriesIdsAfterShowAll,
   hiddenSeriesIdsAfterShowOnly,
@@ -103,7 +101,6 @@ import {
   seriesPlotlySymbol,
   shortSourceName,
   compactHoverName,
-  type BaseSeriesStyle,
   type ResolvedSeriesStyle,
   type SeriesDescriptor,
 } from "../../plotting/seriesStyling";
@@ -622,27 +619,7 @@ export function cycleTracesForResult(
   const showCeOverlay =
     !compact && (spec.presentation.ce_overlay ?? false) && CAPACITY_LIKE_KEYS.has(quantity);
   const style = currentPlotStyle(spec, "cycles");
-  const palette = plotPalette(style);
-  const secondaryPalette = cePalette(style);
   const out: Plotly.Data[] = [];
-  const colorFor = new Map<string, string>();
-  const paletteOverflow = paletteOverflowMode(style.palette_overflow_mode);
-  let ci = 0;
-  const pick = (key: string) => {
-    if (!colorFor.has(key)) {
-      colorFor.set(key, style.custom_colors[key] ?? paletteColorAt(palette, ci++, paletteOverflow));
-    }
-    return colorFor.get(key)!;
-  };
-  let ceIndex = 0;
-  const pickCe = (key: string) => {
-    if (style.ce_custom_colors[key]) return style.ce_custom_colors[key];
-    if (style.ce_palette_mode === "single") return style.ce_single_color ?? "#495057";
-    if (style.ce_palette_mode === "secondary") {
-      return secondaryPalette[ceIndex++ % secondaryPalette.length];
-    }
-    return pick(key);
-  };
 
   const soloOrIndividual = (s: ComputeResult["cell_series"][number]) =>
     compact || cycleCellIsDisplayed(result, s, Boolean(spec.presentation.show_individual_cells));
@@ -661,19 +638,16 @@ export function cycleTracesForResult(
     axis: "y2",
     measure: "coulombic_efficiency",
     sourceKey,
+    ...(primary.colorKey ? { colorKey: primary.colorKey } : {}),
     visibilityKey: cycleCeVisibilityKey(sourceKey),
     secondarySuffix: " CE",
   });
 
-  // Every stylable series, primary and CE, in draw order — the same order the
-  // trace-building loops below walk, so baseFor reproduces the legacy palette
-  // cycling call order exactly.
+  // Every stylable series, primary and CE, in draw order.
   const descriptors: SeriesDescriptor[] = [];
-  const colorKeyFor = new Map<string, string>();
   for (const agg of result.aggregates) {
     const aggDescriptor = aggregateSeriesDescriptor(agg, compact);
     aggDescriptor.visibilityKey = cycleVisibilityKey(aggDescriptor.key);
-    colorKeyFor.set(aggDescriptor.key, `g${agg.group_id}`);
     descriptors.push(aggDescriptor);
     if (showCeOverlay && agg.quantities[column] && agg.quantities["coulombic_efficiency_pct"]) {
       descriptors.push(ceDescriptorFor(aggDescriptor, `g${agg.group_id}`, `${agg.group_name} CE`));
@@ -681,54 +655,19 @@ export function cycleTracesForResult(
   }
   for (const s of result.cell_series) {
     if (cycleSeriesIsHidden(s, spec) || !soloOrIndividual(s)) continue;
-    const grouped = s.group_id !== null;
     const descriptor = cellSeriesDescriptor(s);
     descriptor.visibilityKey = cycleVisibilityKey(descriptor.key);
-    colorKeyFor.set(descriptor.key, grouped ? `g${s.group_id}` : `c${s.cell_id}`);
     descriptors.push(descriptor);
     if (showCeOverlay && s.quantities["coulombic_efficiency_pct"]?.some((value) => value !== null && Number.isFinite(value))) {
       descriptors.push(ceDescriptorFor(descriptor, `c${s.cell_id}`, `${s.label} CE`));
     }
   }
 
-  const baseFor = (d: SeriesDescriptor): BaseSeriesStyle => {
-    if (d.measure === "coulombic_efficiency") {
-      return {
-        color: pickCe(d.sourceKey ?? ""),
-        lineWidth: style.ce_line_width,
-        lineDash: style.ce_line_dash,
-        markerMode: style.ce_marker_mode,
-        markerSymbol: style.ce_marker_symbol,
-        markerSize: style.ce_marker_size,
-        markerOpen: style.ce_marker_open,
-        opacity: style.ce_opacity,
-      };
-    }
-    const color = pick(colorKeyFor.get(d.key) ?? d.key);
-    if (d.kind === "group") {
-      return {
-        color,
-        lineWidth: compact ? 2 : style.line_width,
-        lineDash: compact ? "solid" : style.line_dash,
-        markerMode: style.marker_mode,
-        markerSymbol: style.marker_symbol,
-        markerSize: compact ? 3 : style.marker_size,
-        markerOpen: style.marker_open,
-        opacity: 1,
-      };
-    }
-    const grouped = d.groupName !== null;
-    return {
-      color,
-      lineWidth: compact ? 1.3 : grouped ? Math.max(1, style.line_width - 1.2) : style.line_width,
-      lineDash: compact ? "solid" : style.line_dash,
-      markerMode: style.marker_mode,
-      markerSymbol: style.marker_symbol,
-      markerSize: compact ? 3 : style.marker_size,
-      markerOpen: style.marker_open,
-      opacity: compact ? 0.45 : grouped ? style.individual_opacity : 0.95,
-    };
-  };
+  const baseFor = cyclesBaseFor(
+    style,
+    sampleSlotsForResult(spec, result.cell_series, result.aggregates),
+    compact,
+  );
 
   const resolvedStyles = resolveAllSeriesStyles({
     descriptors,
@@ -963,7 +902,7 @@ export function cycleTracesForResult(
     );
     const values = s.quantities[column] ?? [];
     if (cellEmission.primary && resolved) {
-      const color = grouped ? pick(`g${s.group_id}`) : pick(cellKey);
+      const color = baseFor(cellSeriesDescriptor(s)).color;
       const customdata = scientificCycles.map((cycle, index) => [
         cycle,
         sourceCycle[index] ?? "",

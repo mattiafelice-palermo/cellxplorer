@@ -66,6 +66,11 @@ export interface SeriesDescriptor {
   /** Identity within a plot/axis/measure, e.g. "c12", "g3", "dcir-abc". */
   sourceKey?: string;
   /**
+   * The sample whose slot supplies the default colour, when it differs from `sourceKey ?? key`. A
+   * replicate member is drawn in its group's colour, and so is its CE.
+   */
+  colorKey?: string;
+  /**
    * Stable application visibility identity. Secondary and helper traces can
    * point at their primary series here so one visibility action controls a
    * complete user-facing series rather than a fragile trace index. Distinct
@@ -215,6 +220,7 @@ export function cellSeriesDescriptor(s: CellSeriesLike): SeriesDescriptor {
     label: s.group_name ? `${s.label} (${s.group_name})` : s.label,
     cellName: s.cell_name,
     groupName: s.group_name,
+    ...(s.group_id !== null && s.group_id !== undefined ? { colorKey: `g${s.group_id}` } : {}),
   };
 }
 
@@ -298,6 +304,7 @@ export function cyclesSeriesDescriptors(
         axis: "y2",
         measure: "coulombic_efficiency",
         sourceKey,
+        ...(primary.colorKey ? { colorKey: primary.colorKey } : {}),
         visibilityKey: `cycles:${composeSeriesKey({
           sourceKey,
           axis: "y2",
