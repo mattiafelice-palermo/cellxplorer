@@ -1,6 +1,6 @@
 # 121 — Alpha 0.29.0-alpha.55 release
 
-Status: Release verification in progress.
+Status: Complete; published and independently verified.
 
 Hotfix for published Alpha .54, whose live Time/Capacity plots were blank unless
 cycle Shades were on. Spec number 120 belongs to the unmerged
@@ -44,5 +44,27 @@ cycle Shades were on. Spec number 120 belongs to the unmerged
   `test_cancel_during_large_transfer_is_bounded` measured 2.510 s against 2.5 s. No test
   or limit was changed; the release commit needs its own passing run before tagging.
 
-Publication and signed-workflow evidence pending. Record the final outcome in a
-separate documentation commit without moving the published release tag.
+## Release outcome
+
+- Release source and annotated tag target:
+  `19cddbf32ce3762077b793d02253228e68a940b5` (`v0.29.0-alpha.55`).
+  Exact-main [Windows preflight 46715319640](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/46715319640)
+  passed on its first attempt before the tag was pushed.
+- [Signed release workflow 46716530344](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/46716530344)
+  passed packaged-backend smoke, runtime/frozen-science audit, updater manifest,
+  installation-registry/NSIS policy, mandatory native upgrade/reinstall, and final
+  draft-asset recheck gates before publication and channel-pointer update.
+- [Alpha 0.29.0-alpha.55](https://github.com/mattiafelice-palermo/cellxplorer/releases/tag/v0.29.0-alpha.55)
+  was published as a non-draft prerelease at `2026-12-01T18:48:32Z`
+  (19:48:32 Europe/Paris). Release ID: `465239580`.
+- Independently downloaded all three public assets, matched sizes and SHA-256
+  digests against release metadata, and verified the installer bytes with the
+  embedded updater public key; a one-bit change was rejected. Notes and manifest match
+  the exact changelog section; the public Alpha feed is byte-identical to the released
+  manifest. Stable, Beta and README channel-branch blob identities remained unchanged.
+- Public installer SHA-256:
+  `cada4e05e9b75eddb64410069ee1d52a5ae1b042981a085e1256f85bb7ab7746`.
+  Public manifest SHA-256:
+  `e2638e4f599cc38e83b22a17ac609911b589302dae5d09c61dbf6b8c66e635d6`.
+- Not verified: the plots inside the installed desktop app, interactive UAC, and a
+  real Alpha .54 installation updating itself.
