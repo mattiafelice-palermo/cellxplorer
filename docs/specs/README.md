@@ -1,7 +1,7 @@
 # Feature specs
 
 - [122 — Smooth plot opening](122-smooth-plot-opening.md).
-  **Planned.** New Time/Capacity plots open on their final window in one request; a brief
+  **Implemented and review-clean; owner test and merge pending.** New Time/Capacity plots open on their final window in one request; a brief
   first-draw fade with series appearing in turn.
 
 - [121 — Alpha 0.29.0-alpha.55 release](121-alpha55-release.md).

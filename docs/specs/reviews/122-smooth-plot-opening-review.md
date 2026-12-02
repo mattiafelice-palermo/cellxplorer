@@ -31,3 +31,25 @@ Not verified: the declined path in a browser, multi-source and BioLogic reconstr
 first-draw comparison with `main`, retained hidden panels, a forced draw error in a real browser,
 portable export or Save as while a plot opens, whether the warm-up shortens the first opening, and
 Tauri/WebView2.
+
+## Round 2 — `83006f99`. Verdict: **clean**
+
+Every round 1 fix was rechecked: after the entrance the WebGL canvas equals a cleared redraw (F1);
+a `maximum` of 5000 or 222 on a 221-cycle selection is declined while 221 gives 192-221 (F2); all
+warm-up contexts are lost right after it (F3); removing the server's data check, its persist or
+origin condition, the surface animation's end hook, its fallback timer, its pointer listener or the
+1.5 s safety reveal each fails a test (F2, F5, entrance). The declined path was exercised in a
+browser by inflating the library total: two live requests, then the seeded ordinary query, as on
+`main`.
+
+| Id | Severity | Finding | Disposition |
+|---|---|---|---|
+| R1 | minor | The warm-up is still one main-thread task, about 190 ms, in the first idle period after 5 s; an idle period can fall between keystrokes. | Accepted for now: it is the owner's chosen trade of moving that cost out of the first plot opening. Reported to the owner. |
+| R2 | nit | The context release is pinned by a source assertion only; emptying the list of canvases passes every test. | Accepted. A behavioural test would need Plotly and WebGL in the test runner. |
+
+Not verified: multi-source and BioLogic reconstructed Cells (the new check compares the client total
+with the plan segments' last cycle; if a library total legitimately exceeds it, the plot opens in two
+steps as on `main`), an A/B first-draw comparison with `main`, retained hidden panels, a forced draw
+error in a real browser, export or Save as while a plot opens, whether the warm-up shortens the first
+opening, and Tauri/WebView2.
+
