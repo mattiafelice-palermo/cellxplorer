@@ -102,7 +102,7 @@ export function replacementActiveIndex(
 }
 
 export function continuedImportIsBlocked(drafts: readonly ImportDraftLike[]): boolean {
-  return drafts.some((draft) => draft.import_match?.kind === "exact_duplicate");
+  return drafts.some(isRegisteredExactDuplicate);
 }
 
 export function separateImportRequestEntries<T extends ImportDraftLike & ImportRequestEntry>(

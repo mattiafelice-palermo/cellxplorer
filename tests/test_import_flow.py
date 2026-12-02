@@ -2098,6 +2098,53 @@ class ImportFlowTests(unittest.TestCase):
         )
         self.assertEqual(result["parent_path"], str(root.resolve().parent))
 
+    def test_reimport_retained_source_after_cell_deletion(self):
+        self.enterContext(patch.object(files, "start_import_cache_jobs", return_value={}))
+        with TemporaryDirectory() as tmp, self.make_session() as db:
+            path = Path(tmp).resolve() / "run.mpr"
+            _write_importable_biologic_mpr(path)
+            source_paths = [str(path)]
+            hint_request = files.ImportHeaderHintsRequest(paths=source_paths)
+            def import_request(name):
+                return files.ImportCellsRequest(cells=[files.ImportCellDraft(
+                    staged_name=path.name, source_path=str(path), filename=path.name, cell_name=name,
+                )])
+
+            files._create_imported_cells_impl(import_request("Original"), db)
+            original = db.query(SourceFile).one()
+            original_id = original.id
+            original.location_status = "offline"
+            db.commit()
+            db.expunge_all()
+            deleted = library.delete_cell_from_library(db, db.query(Cell).one())
+            db.commit()
+            self.assertEqual(deleted["preserved_source_file_ids"], [original_id])
+            db.expire_all()
+
+            self.assertFalse(files.inspect_import_header_hints(hint_request, db)["files"][0]["registered"])
+            scan = files.list_import_sources([], [tmp], db=db, screen_sources=True)
+            self.assertEqual([row["path"] for row in scan["files"]], source_paths)
+            inspected = files.inspect_import_paths(files.ImportPathInspectRequest(paths=source_paths), db)
+            self.assertFalse(inspected["files"][0]["import_match"]["registered"])
+
+            copy = path.with_name("copy.mpr")
+            shutil.copyfile(path, copy)
+            repeated = import_request("First copy")
+            repeated.cells.append(files.ImportCellDraft(
+                staged_name=copy.name, source_path=str(copy), filename=copy.name, cell_name="Second copy",
+            ))
+            with self.assertRaises(HTTPException) as duplicate:
+                files._create_imported_cells_impl(repeated, db)
+            self.assertEqual(duplicate.exception.detail["code"], "duplicate_submitted_source")
+            self.assertEqual(db.query(Cell).count(), 0)
+            files._create_imported_cells_impl(import_request("Recovered"), db)
+            self.assertEqual(db.query(SourceFile).one().id, original_id)
+            self.assertEqual(db.query(TestFile).one().file_id, original_id)
+            hint, = files.inspect_import_header_hints(hint_request, db)["files"]
+            self.assertTrue(hint["registered"])
+            self.assertEqual(hint["cells"], [{"id": db.query(Cell).one().id, "name": "Recovered"}])
+            self.assertEqual(files.list_import_sources(source_paths, [], db=db, screen_sources=True)["skipped"]["registered"], 1)
+
     def test_long_source_paths_survive_browsing_screening_inspection_and_registration(self):
         from app.services.source_paths import display_source_path, source_io_path
 

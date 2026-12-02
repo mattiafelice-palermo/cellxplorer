@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..models import SourceFile
 from ..models import AppSetting
+from ..services.source_registration import cell_owned_sources
 from ..services.import_search_catalog import path_key
 from ..services.import_search_filters import filtered_search, library_snapshot, validate_filters
 import json
@@ -131,7 +132,7 @@ def results(q: str = Query("", max_length=512), root_id: str | None = None,
         # Keep Unicode casefold and Windows alias semantics; SQLite lower() is ASCII-only.
         connection = db.connection().connection.driver_connection
         connection.create_function("search_path_key", 1, path_key, deterministic=True)
-        registered = {path_key(path) for path, in db.query(SourceFile.path).filter(func.search_path_key(SourceFile.path).in_(candidates))}
+        registered = {path_key(path) for path, in cell_owned_sources(db, SourceFile.path).filter(func.search_path_key(SourceFile.path).in_(candidates))}
     for item, aliases in zip(result["items"], aliases_by_item):
         item["registered"] = bool(aliases & registered)
     result["roots"] = list(states.values())

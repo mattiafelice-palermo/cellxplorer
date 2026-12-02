@@ -68,6 +68,11 @@ handlers after dispatch cleanup, with intervening state changes and cancellation
 
 ## Import readability and source identity
 
+Import discovery checks Cell ownership before disabling a source. Removing a Cell can
+retain a source row and cache if its original file was offline or changed. Once
+accessible, the picker can select that file and registration reuses the row by hash.
+Folder screening, header hints and indexed search share the same ownership query.
+
 Header hints remain cheap and provisional. A terminal adapter `SourceFormatError`
 from canonical parsing is retained in the bounded, process-local
 `source_readability.py` registry, tied to resolved path, size, mtime, ctime and

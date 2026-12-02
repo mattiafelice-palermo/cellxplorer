@@ -72,3 +72,9 @@ test("continued mode blocks duplicate identity and late preview cannot restore r
   assert.equal(latePreviewBelongsToStagedDraft([draft("b")], "a"), false);
   assert.deepEqual(cleanupStagedReplicateGroups(groups, new Set(["a"])), []);
 });
+
+test("an unowned source can be reused in either import mode", () => {
+  const sources = [{ ...draft("retained"), import_match: { kind: "exact_duplicate" as const, registered: false } }];
+  assert.equal(continuedImportIsBlocked(sources), false);
+  assert.deepEqual(includedSeparateCellDrafts(sources), sources);
+});

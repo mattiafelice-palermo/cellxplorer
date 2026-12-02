@@ -11,7 +11,8 @@ import threading
 import time
 from collections import defaultdict
 
-from ..models import Analysis, Cell, CellMetadata, ReplicateGroup, ReplicateGroupCell, SourceFile, Test, TestFile
+from ..models import Analysis, Cell, CellMetadata, ReplicateGroup, ReplicateGroupCell, SourceFile
+from .source_registration import cell_owned_sources
 from .import_search_catalog import Catalog, METADATA_FIELDS, path_key, relative_location, query_variants
 
 TEXT_FIELDS = ("any", "filename", "path", "folder", "barcode", "remarks", "part_number", "technique",
@@ -140,9 +141,8 @@ def _read_library_snapshot(db, roots):
                 members.update(group_cells.get(ref, ()))
         for member in members:
             cell_analyses[member].append(item)
-    rows = db.query(SourceFile.path, SourceFile.size, SourceFile.observed_mtime_ns, SourceFile.cycle_count,
-                    SourceFile.active_mass_mg, SourceFile.nominal_capacity_mah, SourceFile.parse_status, SourceFile.location_status, Test.cell_id
-                    ).outerjoin(TestFile, TestFile.file_id == SourceFile.id).outerjoin(Test, Test.id == TestFile.test_id)
+    rows = cell_owned_sources(db, SourceFile.path, SourceFile.size, SourceFile.observed_mtime_ns, SourceFile.cycle_count,
+                    SourceFile.active_mass_mg, SourceFile.nominal_capacity_mah, SourceFile.parse_status, SourceFile.location_status, Cell.id)
     facts = {}
     for path, size, mtime, cycles, mass, capacity, status, location_status, cell_id in rows:
         canonical = path_key(path)

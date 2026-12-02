@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Callable, Literal
 
 from ..services.process_priority import apply_background_thread_priority, process_pool_executor
+from ..services.source_registration import cell_owned_sources
 from ..services import import_inspection
 from ..services import import_file_hints
 from ..services import header_io
@@ -2409,7 +2410,7 @@ def _screen_import_source_candidates(
         for start in range(0, len(requested_keys), 500):
             chunk = requested_keys[start : start + 500]
             rows = (
-                db.query(SourceFile.path)
+                cell_owned_sources(db, SourceFile.path)
                 .filter(func.lower(SourceFile.path).in_(chunk))
                 .all()
             )
@@ -5338,10 +5339,7 @@ def inspect_import_header_hints(
         from ..services.import_search_catalog import path_key
         requested = {path_key(os.path.abspath(os.path.expanduser(path))) for path in req.paths}
         from sqlalchemy import or_
-        rows = (db.query(SourceFile.size, SourceFile.hash, SourceFile.path, Cell.id, Cell.name)
-            .outerjoin(TestFile, TestFile.file_id == SourceFile.id)
-            .outerjoin(Test, Test.id == TestFile.test_id)
-            .outerjoin(Cell, Cell.id == Test.cell_id)
+        rows = (cell_owned_sources(db, SourceFile.size, SourceFile.hash, SourceFile.path, Cell.id, Cell.name)
             .filter(or_(SourceFile.size.in_(candidate_sizes), func.lower(SourceFile.path).in_(requested)))
             .all()) if requested else []
         hashes_by_size: dict[int, set[str]] = {}
@@ -5351,9 +5349,8 @@ def inspect_import_header_hints(
             hashes_by_size.setdefault(int(size), set()).add(str(file_hash).lower())
             path_cells = by_path.setdefault(path_key(path), {})
             hash_cells = by_hash.setdefault(str(file_hash).lower(), {})
-            if cell_id is not None:
-                path_cells[int(cell_id)] = cell_name
-                hash_cells[int(cell_id)] = cell_name
+            path_cells[int(cell_id)] = cell_name
+            hash_cells[int(cell_id)] = cell_name
         files = import_file_hints.inspect_header_hints(req.paths, hash_sizes=set(hashes_by_size))
         for item in files:
             item_hash = item.pop("_hash", None)
@@ -5641,29 +5638,22 @@ def _create_imported_cells_impl_raw(
             )
         }
 
-    prepared_by_hash: dict[str, dict] = {}
+    staged_name_by_hash: dict[str, str] = {}
     for staged_name, prepared in prepared_sources_by_staged_name.items():
-        existing = existing_sources_by_hash.get(prepared["hash"])
-        if existing is None:
-            previous = prepared_by_hash.get(prepared["hash"])
-            if previous is not None:
-                raise HTTPException(
-                    409,
-                    {
-                        "code": "duplicate_submitted_source",
-                        "message": "The same source file was submitted more than once.",
-                        "filenames": [previous["filename"], prepared["filename"]],
-                        "staged_names": [
-                            next(
-                                key
-                                for key, value in prepared_sources_by_staged_name.items()
-                                if value is previous
-                            ),
-                            staged_name,
-                        ],
-                    },
-                )
-            prepared_by_hash[prepared["hash"]] = prepared
+        file_hash = prepared["hash"]
+        if file_hash in staged_name_by_hash:
+            previous_name = staged_name_by_hash[file_hash]
+            raise HTTPException(
+                409,
+                {
+                    "code": "duplicate_submitted_source",
+                    "message": "The same source file was submitted more than once.",
+                    "filenames": [prepared_sources_by_staged_name[previous_name]["filename"], prepared["filename"]],
+                    "staged_names": [previous_name, staged_name],
+                },
+            )
+        staged_name_by_hash[file_hash] = staged_name
+        existing = existing_sources_by_hash.get(file_hash)
         _complete_prepared_import_source_file(prepared, existing)
 
     # End the read transaction before Stage B starts. The prepared dictionaries

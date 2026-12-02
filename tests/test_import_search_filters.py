@@ -204,6 +204,11 @@ class FilterTests(unittest.TestCase):
         with Session(engine) as db:
             source = SourceFile(hash="old", path="Z:\\source.ndax", filename="source.ndax", size=10, ext="ndax", parse_status="parsed", cycle_count=200, active_mass_mg=10, observed_mtime_ns=2, location_status="changed")
             db.add(source); db.commit()
+            facts, _ = library_snapshot(db, [])
+            self.assertNotIn(path_key(source.path), facts)
+            owner = Test(cell=Cell(name="Existing cell"), name="internal")
+            db.add(owner); db.flush()
+            db.add(TestFile(test_id=owner.id, file_id=source.id, position=0)); db.commit()
             facts, _ = library_snapshot(db, [dict(path="Z:\\", canonical_root="\\\\server\\share")])
             info = facts[path_key("\\\\server\\share\\source.ndax")]
             self.assertTrue(info["registered"])

@@ -170,7 +170,7 @@ class ImportedCellOwnershipTests(unittest.TestCase):
                     self.assertTrue(item["registered"])
                     self.assertEqual(item["cells"], [dict(id=cell.id, name="Renamed Cell")])
                     self.assertNotIn("_hash", item)
-                self.assertTrue(result[3]["registered"])
+                self.assertFalse(result[3]["registered"])
                 self.assertEqual(result[3]["cells"], [])
                 cell.name = "Renamed again"; db.commit()
                 self.assertEqual(inspect_import_header_hints(ImportHeaderHintsRequest(paths=list(map(str, paths))), db)["files"][0]["cells"][0]["name"], "Renamed again")
