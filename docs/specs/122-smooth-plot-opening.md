@@ -130,9 +130,10 @@ and the changes they led to:
   initialized event held a drawn plot back by up to a second. The entrance now starts in the first
   frame Plotly has drawn, and the surface is hidden at opacity 0.01, not 0, so the browser paints it
   while hidden (at 0 the 140-160 ms first paint landed on the fade's first frame).
-- **Series timing:** 18 ms apart was not perceptible. Series now start up to 60 ms apart with a
-  180 ms fade each (spread capped at 360 ms). A late frame pauses the sequence instead of showing
-  every line at once; every line is whole within 1 s. Owner decision.
+- **Series fade removed (owner decision):** 18 ms apart was not perceptible; at 60 ms apart with a
+  180 ms fade each, pausing on late frames, it ran (measured line by line) but the owner still found
+  it barely visible and asked to drop it. Only the surface fade remains. Decision 3 above is
+  withdrawn, and the per-series parts of the design, tasks and tests below no longer apply.
 - **Draft thumbnail after the plot (owner decision):** its 300-410 ms of main-thread work now waits
   until every opening plot's entrance has finished (capped at 2 s).
 - **Shader warm-up (owner suggestion):** compiled shaders already persist on disk across restarts;

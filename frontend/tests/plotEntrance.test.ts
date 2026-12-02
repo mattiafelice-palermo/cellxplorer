@@ -3,48 +3,15 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
-  PLOT_ENTRANCE_MAX_SPREAD_MS,
   PLOT_ENTRANCE_HIDDEN_OPACITY,
   PLOT_ENTRANCE_SAFETY_MS,
-  PLOT_ENTRANCE_SERIES_FADE_MS,
+  PLOT_ENTRANCE_SETTLE_LIMIT_MS,
   PLOT_ENTRANCE_SURFACE_MS,
   hidePlotSurface,
   holdPlotOpening,
-  whenPlotOpeningsSettle,
-  PLOT_ENTRANCE_SETTLE_LIMIT_MS,
-  plotEntranceDuration,
-  plotEntranceOrder,
-  plotEntranceSeriesFactor,
-  plotEntranceStagger,
   startPlotEntrance,
+  whenPlotOpeningsSettle,
 } from "../src/features/analyses/editor/plotting/plotEntrance.ts";
-
-test("series start 60 ms apart, and a long legend is compressed to finish within 0.55 s", () => {
-  assert.equal(plotEntranceStagger(1), 0);
-  assert.equal(plotEntranceStagger(3), 60);
-  assert.equal(plotEntranceStagger(7), 60);
-  assert.ok(plotEntranceStagger(14) < 30, "14 series share the same 360 ms spread");
-  for (const count of [1, 3, 14, 60, 500]) {
-    const spread = (count - 1) * plotEntranceStagger(count);
-    assert.ok(spread <= PLOT_ENTRANCE_MAX_SPREAD_MS + 1e-9, `${count}: ${spread}`);
-    assert.ok(plotEntranceDuration(count) <= 550, `${count}: ${plotEntranceDuration(count)}`);
-  }
-  assert.equal(plotEntranceDuration(1), Math.max(PLOT_ENTRANCE_SURFACE_MS, PLOT_ENTRANCE_SERIES_FADE_MS));
-});
-
-test("each series fades from 0 to 1 after its own delay, and the order follows the legend", () => {
-  assert.equal(plotEntranceSeriesFactor(0, 0, 60), 0);
-  assert.equal(plotEntranceSeriesFactor(59, 1, 60), 0);
-  assert.ok(plotEntranceSeriesFactor(60 + 90, 1, 60) > 0.5);
-  assert.equal(plotEntranceSeriesFactor(60 + PLOT_ENTRANCE_SERIES_FADE_MS, 1, 60), 1);
-  for (let t = 0; t < 700; t += 7) {
-    const value = plotEntranceSeriesFactor(t, 2, 60);
-    assert.ok(value >= 0 && value <= 1);
-    assert.ok(plotEntranceSeriesFactor(t + 7, 2, 60) >= value, "never fades back out");
-  }
-  assert.deepEqual(plotEntranceOrder([2, undefined, 0, 1]), [2, 3, 0, 1]);
-  assert.deepEqual(plotEntranceOrder([undefined, undefined]), [0, 1]);
-});
 
 type Listener = () => void;
 function fakeEnvironment() {
@@ -84,115 +51,79 @@ function fakeEnvironment() {
   return { advance, stall, advanceTimersOnly, restore, pendingFrames: () => frames.length };
 }
 
-function fakeGraph(options: { lineOpacity?: number[]; svgTraces?: number; brokenScene?: boolean } = {}) {
-  const lineOpacity = options.lineOpacity ?? [1, 0.5, 1];
-  const updates: number[][] = [];
-  let draws = 0;
-  const animations: Array<{ keyframes: unknown; options: { delay?: number }; cancelled: boolean }> = [];
-  const animate = (keyframes: unknown, opts: { delay?: number }) => {
-    const record = { keyframes, options: opts, cancelled: false };
+function fakeGraph() {
+  const animations: Array<{ keyframes: unknown; options: { duration?: number }; cancelled: boolean; end(): void }> = [];
+  const animate = (keyframes: unknown, opts: { duration?: number }) => {
+    let end!: () => void;
+    const finished = new Promise<void>((resolve) => { end = resolve; });
+    const record = { keyframes, options: opts, cancelled: false, end };
     animations.push(record);
-    return { cancel: () => { record.cancelled = true; }, finished: new Promise(() => {}) };
-  };
-  const scene = {
-    lineOptions: lineOpacity.map((opacity) => ({ opacity })),
-    markerOptions: lineOpacity.map(() => null),
-    line2d: options.brokenScene ? undefined : {
-      update: (next: Array<{ opacity: number } | null>) => updates.push(next.map((item) => item?.opacity ?? Number.NaN)),
-    },
-    draw: () => { draws++; },
+    return { cancel: () => { record.cancelled = true; }, finished };
   };
   const listeners: Record<string, Listener[]> = {};
-  const svg = Array.from({ length: options.svgTraces ?? 0 }, () => ({ animate }));
   const graph = {
-    style: { opacity: "0" },
+    style: { opacity: PLOT_ENTRANCE_HIDDEN_OPACITY },
     animate,
     addEventListener: (type: string, fn: Listener) => { (listeners[type] ??= []).push(fn); },
     removeEventListener: (type: string, fn: Listener) => { listeners[type] = (listeners[type] ?? []).filter((f) => f !== fn); },
-    querySelectorAll: () => svg,
-    _fullLayout: { _plots: { xy: { _scene: lineOpacity.length ? scene : null } } },
-    calcdata: lineOpacity.map((_, index) => [{ trace: { type: "scattergl", legendrank: lineOpacity.length - index }, t: { index } }]),
   };
   const fire = (type: string) => (listeners[type] ?? []).slice().forEach((fn) => fn());
-  return { graph: graph as unknown as HTMLElement, scene, updates, draws: () => draws, animations, fire, listeners };
+  return { graph: graph as unknown as HTMLElement, animations, fire, listeners };
 }
 
-test("WebGL lines fade in legend order and end at exactly the opacity Plotly asked for", () => {
+test("the surface fades in once, from the hidden opacity, and ends at full opacity", async () => {
   const env = fakeEnvironment();
   try {
-    const fake = fakeGraph({ lineOpacity: [1, 0.5, 1] });
-    startPlotEntrance(fake.graph, false);
+    const fake = fakeGraph();
+    const entrance = startPlotEntrance(fake.graph, false);
     assert.equal(fake.graph.style.opacity, "", "begins at once: the surface itself is animated, never left hidden");
-    assert.deepEqual(fake.animations[0].keyframes, [{ opacity: 0.01 }, { opacity: 1 }]);
-    assert.equal(fake.updates.length, 0, "lines stay whole until the next frame");
-    env.advance(16);
-    // Legend ranks are 3, 2, 1: the last trace starts first.
-    const first = fake.updates[0];
-    assert.ok(first[2] > 0 && first[1] === 0 && first[0] === 0, `${first}`);
-    env.advance(30);
-    const early = fake.updates.at(-1)!;
-    assert.ok(early[2] > early[1] && early[1] >= early[0], `ordered by legend: ${early}`);
-    env.advance(800);
-    assert.deepEqual(fake.updates.at(-1), [1, 0.5, 1], "restores each line's requested opacity");
-    assert.equal(env.pendingFrames(), 0, "stops redrawing once done");
-    assert.ok(fake.draws() > 5 && fake.draws() < 60, `${fake.draws()} redraws`);
+    assert.equal(fake.animations.length, 1, "one animation: the surface");
+    assert.deepEqual(fake.animations[0].keyframes, [{ opacity: Number(PLOT_ENTRANCE_HIDDEN_OPACITY) }, { opacity: 1 }]);
+    assert.equal(fake.animations[0].options.duration, PLOT_ENTRANCE_SURFACE_MS);
+    let ended = false;
+    void entrance.done.then(() => { ended = true; });
+    fake.animations[0].end();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(ended, true, "done when the fade finishes");
     assert.deepEqual(fake.listeners.pointerdown, [], "listeners are removed");
+    assert.equal(fake.animations[0].cancelled, true, "the finished animation is released");
+
+    // If the animation never reports its end, a timer still ends the entrance.
+    const silent = fakeGraph();
+    const stuck = startPlotEntrance(silent.graph, false);
+    let stuckEnded = false;
+    void stuck.done.then(() => { stuckEnded = true; });
+    env.advance(PLOT_ENTRANCE_SURFACE_MS + 250);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(stuckEnded, true);
+    assert.equal(silent.graph.style.opacity, "");
   } finally {
     env.restore();
   }
 });
 
-test("interaction, a missing scene API or reduced motion end the entrance at full opacity", () => {
+test("interaction or reduced motion end the entrance at full opacity", () => {
   const env = fakeEnvironment();
   try {
     const interrupted = fakeGraph();
     startPlotEntrance(interrupted.graph, false);
-    env.advance(32);
-    interrupted.scene.lineOptions[1].opacity = 0.25; // Plotly replaced the figure meanwhile.
     interrupted.fire("pointerdown");
-    assert.deepEqual(interrupted.updates.at(-1), [1, 0.25, 1], "restores from what Plotly holds now");
-    assert.ok(interrupted.animations.every((animation) => animation.cancelled));
-    const drawsAfterCancel = interrupted.draws();
-    env.advance(500);
-    assert.equal(interrupted.draws(), drawsAfterCancel, "nothing runs after cancellation");
-
-    // A late frame means a busy main thread: the sequence pauses for that time, then continues.
-    const stalled = fakeGraph({ lineOpacity: [1, 0.5, 1] });
-    startPlotEntrance(stalled.graph, false);
-    env.advance(32);
-    const before = stalled.updates.at(-1)!;
-    assert.ok(before.some((value, index) => value < [1, 0.5, 1][index]), "fading");
-    env.stall(300);
-    env.advance(16);
-    const after = stalled.updates.at(-1)!;
-    assert.ok(after.some((value, index) => value < [1, 0.5, 1][index]), "still fading after the pause");
-    assert.ok(after.every((value, index) => value >= before[index]), "and never fades back");
-    env.advance(800);
-    assert.deepEqual(stalled.updates.at(-1), [1, 0.5, 1]);
-    assert.equal(env.pendingFrames(), 0);
-
-    // However busy the page, every line is whole within PLOT_ENTRANCE_MAX_MS.
-    const busy = fakeGraph({ lineOpacity: [1, 1, 1] });
-    startPlotEntrance(busy.graph, false);
-    for (let i = 0; i < 12; i++) { env.stall(150); env.advance(16); }
-    assert.deepEqual(busy.updates.at(-1), [1, 1, 1]);
-    assert.equal(env.pendingFrames(), 0);
-
-    const broken = fakeGraph({ brokenScene: true, svgTraces: 2 });
-    assert.doesNotThrow(() => startPlotEntrance(broken.graph, false));
-    assert.equal(broken.updates.length, 0, "an unknown scene keeps only the surface fade");
-    assert.equal(broken.animations.length, 3, "surface plus the two SVG traces");
-    assert.deepEqual(broken.animations.slice(1).map((animation) => animation.options.delay), [0, 60]);
+    assert.equal(interrupted.animations[0].cancelled, true);
+    assert.equal(interrupted.graph.style.opacity, "");
+    assert.deepEqual(interrupted.listeners.wheel, []);
 
     const reduced = fakeGraph();
-    reduced.graph.style.opacity = "0";
     startPlotEntrance(reduced.graph, true);
     assert.equal(reduced.graph.style.opacity, "");
     assert.equal(reduced.animations.length, 0);
-    assert.equal(reduced.updates.length, 0);
   } finally {
     env.restore();
   }
+});
+
+test("the per-series fade is gone: the entrance touches neither the Plotly scene nor the traces", () => {
+  const source = read("../src/features/analyses/editor/plotting/plotEntrance.ts");
+  assert.doesNotMatch(source, /line2d|scatter2d|_scene|scatterlayer|requestAnimationFrame/);
 });
 
 test("a hidden surface is shown after the safety delay even if Plotly never draws", () => {

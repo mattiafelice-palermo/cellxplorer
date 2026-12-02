@@ -432,10 +432,10 @@ preview surfaces preserve the same axes, borders, spacing, markers, and CE behav
   animation, menu transitions, and modal transitions are sufficient. Do not add decorative
   bouncing, pulsing, or long easing sequences.
 - **Owner exception (spec 122, 2026-12-02):** the live plot of an analysis family card fades in on
-  its first draw (160 ms) while its series appear in legend order, up to 60 ms apart with a 180 ms
-  fade each, the spread capped at 360 ms. Every line is whole within 1 s, however busy the page. It runs only when that plot surface mounts, never for refreshes,
+  its first draw (160 ms). It runs only when that plot surface mounts, never for refreshes,
   navigation, zoom, thumbnails, exports or previews, and never with reduced motion. Use
-  `<Plot entrance>` for it; do not add other entrance effects.
+  `<Plot entrance>` for it; do not add other entrance effects. A per-series fade was tried and
+  removed by the owner: it was not visible enough.
 - Maintain usable contrast in Auto, Light, and Dark. Selected, disabled, warning, and error states
   all need to remain legible in both schemes.
 

@@ -895,13 +895,10 @@ window is adopted. Do not drop the extra key part or the seeding: the first lets
 to remove.
 
 **Plot entrance (spec 122).** `<Plot entrance>` hides the surface in a layout effect, before the
-browser paints Plotly's first frame, and `plotEntrance.ts` reveals it from the next animation frame
-after the first completed draw: a Web Animations fade on the surface, Web Animations on SVG traces,
-and for WebGL a per-frame `line2d`/`scatter2d.update({opacity})` plus one `scene.draw()` on the
-scene Plotly already built (about 0.5 ms per frame measured, never `Plotly.restyle`/`react`/
-`relayout`). The requested opacity is read from `scene.lineOptions`/`markerOptions` on every frame
-and on restore, because Plotly may have replaced the figure. The scene fields are Plotly internals
-behind one capability check; fills, error bars or a missing method keep the surface fade only.
+browser paints Plotly's first frame, and `plotEntrance.ts` fades it in with one compositor-only
+Web Animations opacity animation once Plotly has drawn. A per-series fade (redrawing Plotly's WebGL
+scene with per-line opacity, about 0.5 ms per frame) worked but was removed by the owner as not
+visible enough: the editor's busy spell after opening takes most of its frames.
 
 Measured pitfalls, each of which made the fade invisible or slowed opening:
 - A CSS animation started at mount runs while Plotly blocks the main thread.
@@ -910,16 +907,13 @@ Measured pitfalls, each of which made the fade invisible or slowed opening:
 - The editor is busy for up to about a second after a plot opens. Waiting for smooth frames before
   fading held a drawn plot back by that long; the fade therefore starts on the first frame, and when
   that work blocks painting the plot simply appears as it would without the entrance.
-- The WebGL series fade needs the main thread. A frame more than 100 ms late pauses the sequence
-  for that time instead of skipping it (skipping made every line appear at once on every opening),
-  and every line is whole within `PLOT_ENTRANCE_MAX_MS` (1 s) however busy the page.
 - The surface hold starts in the first frame Plotly has drawn into the surface
   (`_fullLayout`), not on react-plotly's initialized event, which came up to a second later on a
   busy page and held a drawn plot back that long.
 
-A new figure, purge, draw error, pointer input, wheel or unmount ends the entrance at full opacity;
-no frame within 300 ms (a background tab) shows the plot without animation; and a surface whose
-first draw does not arrive within 1.5 s is shown anyway, so a failed draw can never stay hidden.
+A new figure, purge, draw error, pointer input, wheel or unmount ends the entrance at full opacity,
+and a surface whose first draw does not arrive within 1.5 s is shown anyway, so a failed draw can
+never stay hidden.
 
 **Opening budget (spec 122, measured on a second opening in one session, production build).**
 Plotly draws in about 190 ms and the editor re-renders in about 22 React commits totalling about

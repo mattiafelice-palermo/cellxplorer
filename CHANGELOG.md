@@ -23,11 +23,12 @@ summarizes their accumulated changes since published Alpha.3.
 
 ### New features
 
-- Fade plots in when they first open, with their series appearing one after another. Reduce motion in your system settings to turn it off.
+- Fade plots in when they first open. Reduce motion in your system settings to turn it off.
 
 ### Bug fixes
 
 - Open new Time/Capacity plots directly on the latest 30 cycles, without first drawing cycles 1–3.
+- Open plots with less delay: thumbnails of new drafts are built once the plot is on screen, and graphics are prepared shortly after the app starts.
 
 ## 0.29.0-alpha.56 - 2026-12-02
 
