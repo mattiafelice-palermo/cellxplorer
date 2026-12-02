@@ -2,7 +2,7 @@
 
 - [122 — Smooth plot opening](122-smooth-plot-opening.md).
   **Implemented and review-clean; owner test and merge pending.** New Time/Capacity plots open on their final window in one request; a brief
-  first-draw fade with series appearing in turn.
+  first-draw fade; draft thumbnails wait for the plot; idle WebGL warm-up.
 
 - [121 — Alpha 0.29.0-alpha.55 release](121-alpha55-release.md).
   **Complete; published and independently verified.** Hotfix for blank Time/Capacity plots
