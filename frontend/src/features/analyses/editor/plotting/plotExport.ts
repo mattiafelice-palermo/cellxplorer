@@ -53,6 +53,24 @@ function valuesAtIndices<T>(values: readonly T[], indices: readonly number[] | n
   return indices === null ? (values as T[]) : indices.map((index) => values[index]);
 }
 
+/** Spec 123 D9: the export keeps every Nth row; anything invalid means every row. */
+export function normalizedRowStride(value: unknown): number {
+  const stride = Math.round(Number(value));
+  return Number.isFinite(stride) ? Math.min(1000, Math.max(1, stride)) : 1;
+}
+
+/** Keep every Nth value of each column, always with its first and last value. */
+export function strideColumns<T extends { values: unknown[] }>(columns: T[], stride: number): T[] {
+  const step = normalizedRowStride(stride);
+  if (step === 1) return columns;
+  return columns.map((column) => {
+    const count = column.values.length;
+    if (count === 0) return column;
+    const values = column.values.filter((_, index) => index % step === 0 || index === count - 1);
+    return { ...column, values } as T;
+  });
+}
+
 export function tracesToColumns(
   traces: Plotly.Data[],
   layout: Partial<Plotly.Layout>,

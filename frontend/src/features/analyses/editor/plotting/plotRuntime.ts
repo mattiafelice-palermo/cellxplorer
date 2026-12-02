@@ -1,6 +1,8 @@
 import PlotlyLib from "plotly.js-dist-min";
 import { useEffect, useRef, useState } from "react";
 
+import { createZoomArmLatch, type ZoomArmLatch } from "./zoomArmLatch";
+
 export function useDelayedFlag(active: boolean, delay = 250, minimum = 400): boolean {
   const [visible, setVisible] = useState(false);
   const shownAt = useRef(0);
@@ -265,24 +267,23 @@ export function useZoomMemory(signature: string, enabled = true): ZoomMemory {
   // (an autosize echo after Plots.resize once recorded the plain autorange
   // as if it were a zoom; every later rebuild then pinned it and other
   // quantities rendered "empty"). Only pointer-armed events are recorded.
-  const armed = useRef(false);
   // Omitting previously injected ranges from the next layout is NOT enough
   // to bring autorange back (plotly keeps the last explicit range), so
   // withdrawal must set autorange:true exactly once.
   const injected = useRef(false);
 
-  const armOnPointerDown = () => {
-    armed.current = true;
-  };
+  const latch = useRef<ZoomArmLatch | null>(null);
+  latch.current ??= createZoomArmLatch();
+  const armOnPointerDown = () => latch.current!.arm();
 
   const reset = () => {
     stored.current = null;
-    armed.current = false;
+    latch.current!.disarm();
   };
 
   const onRelayout = (event: Readonly<Plotly.PlotRelayoutEvent>) => {
     const ev = event as Record<string, unknown>;
-    const pointerDriven = armed.current;
+    const pointerDriven = latch.current!.armed();
     if (
       ev["xaxis.autorange"] === true ||
       ev["xaxis2.autorange"] === true ||
@@ -290,7 +291,7 @@ export function useZoomMemory(signature: string, enabled = true): ZoomMemory {
       ev["yaxis2.autorange"] === true
     ) {
       stored.current = null; // double-click / modebar autoscale
-      armed.current = false;
+      latch.current!.disarm();
       return pointerDriven;
     }
     if (!pointerDriven) return false; // programmatic echo â€” never record
@@ -303,7 +304,7 @@ export function useZoomMemory(signature: string, enabled = true): ZoomMemory {
     const hasX = typeof xr0 === "number" && typeof xr1 === "number";
     const hasY = typeof yr0 === "number" && typeof yr1 === "number";
     if (!hasX && !hasY) return false;
-    armed.current = false;
+    latch.current!.disarm();
     if (!enabled) return true;
     const prev = stored.current?.signature === signature ? stored.current : null;
     stored.current = {

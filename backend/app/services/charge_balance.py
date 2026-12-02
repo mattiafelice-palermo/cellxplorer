@@ -90,12 +90,33 @@ def trajectory(raw: pd.DataFrame, *, include_half_cycle: bool = False) -> pd.Dat
             cp = raw.get("measurement_type", pd.Series("", index=raw.index)).eq("biologic_cp").fillna(False).to_numpy(dtype=bool)
             gap |= same_source & changed & ~cp[1:]
     valid[1:] &= ~(gap & ~same_step)
+    carried = np.zeros(len(raw), dtype=bool)
+    transfer = numeric("biologic_mb_boundary_dq_mah")
     if "biologic_mb_time_s" in raw:
+        # Spec 123 D1: an MB operation change is supported only by the
+        # instrument's measured increment for the boundary interval. Its sign
+        # must agree with the polarity of the operation before or after it.
+        polarity = np.where(charge, 1, np.where(discharge, -1, 0))
+        sign = np.sign(transfer[1:])
+        measured = np.isfinite(transfer[1:]) & (
+            (np.abs(transfer[1:]) < 1e-7) | (sign == polarity[:-1]) | (sign == polarity[1:]))
+        change = same_source & ~same_step
         mb_clock = numeric("biologic_mb_time_s")
-        valid[1:] &= ~(same_source & ~same_step & (np.diff(mb_clock) > 0))
-    delta[~valid] = np.nan
+        valid[1:] &= ~(change & (np.diff(mb_clock) > 0) & ~measured)
+        carried[1:] = change & measured
+        carried &= valid
+    signed = np.where(discharge, -delta, delta)
+    half_delta = delta.copy()
+    if carried.any():
+        moved = transfer[carried]
+        signed[carried] = moved
+        delta[carried] = np.abs(moved)
+        # A tail of the previous operation is not part of the new half-cycle.
+        own = np.where(charge[carried], moved > 0, discharge[carried] & (moved < 0))
+        half_delta[carried] = np.where(own, np.abs(moved), 0.)
+    delta[~valid] = signed[~valid] = half_delta[~valid] = np.nan
     result = raw.assign(
-        charge_balance_mah=np.cumsum(np.where(discharge, -delta, delta)),
+        charge_balance_mah=np.cumsum(signed),
         charge_throughput_mah=np.cumsum(delta),
         _balance_row=np.arange(len(raw)),
     )
@@ -107,10 +128,10 @@ def trajectory(raw: pd.DataFrame, *, include_half_cycle: bool = False) -> pd.Dat
         rows = np.flatnonzero(active)
         if len(rows):
             direction = phases[rows]
-            local_delta = delta[rows].copy()
+            local_delta = half_delta[rows].copy()
             # An unknown phase between known readings cannot establish a new
             # half-cycle origin. Carry the uncertainty to the next observed reversal.
-            unknown = np.cumsum(~active & ~np.isfinite(delta))
+            unknown = np.cumsum(~active & ~np.isfinite(half_delta))
             local_delta[np.diff(unknown[rows], prepend=0) > 0] = np.nan
             changes = np.flatnonzero(direction[1:] != direction[:-1]) + 1
             for run in np.split(np.arange(len(rows)), changes):

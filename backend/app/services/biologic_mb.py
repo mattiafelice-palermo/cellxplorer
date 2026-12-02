@@ -163,8 +163,16 @@ def map_mb_to_canonical(document) -> pd.DataFrame:
             charge, discharge = _step_capacity(time, dq, counter, direction, boundary)
         except _QuantityUnavailable as exc:
             limitations["capacity"] = str(exc)
+    boundary_dq = np.full(len(time), np.nan)
     if "capacity" in limitations:
         charge = discharge = np.full(len(time), np.nan)
+    else:
+        # Spec 123 D1: the boundary row's recorded increment measures the
+        # interval since the previous retained record, including the old
+        # operation's tail. An excluded EIS execution between them is a gap.
+        joins = boundary & ~breaks
+        joins[0] = False
+        boundary_dq[joins] = dq[joins]
     try:
         cycle, complete = _cycle_labels(half, direction)
     except _QuantityUnavailable as exc:
@@ -185,6 +193,7 @@ def map_mb_to_canonical(document) -> pd.DataFrame:
         "mpr_acquisition_segment": 1 + np.cumsum(breaks),
         "voltage_v": voltage, "current_ma": current,
         "charge_capacity_mah": charge, "discharge_capacity_mah": discharge,
+        "biologic_mb_boundary_dq_mah": boundary_dq,
         "cycle_complete": complete,
         "measurement_type": "biologic_mb",
     })

@@ -52,7 +52,7 @@ from .source_format_errors import (
 # active-to-active returns after an interrupted phase, without inventing rest.
 # gcpl17 omits only fully matched, adjacent replayed measurement blocks.
 # Older source caches must be re-inspected before receiving this identity.
-BIOLOGIC_GCPL_ADAPTER_REVISION = "gcpl21"
+BIOLOGIC_GCPL_ADAPTER_REVISION = "gcpl22"
 
 # Spec 041.3's supported settings contract remains deliberately explicit. The
 # registry below separates source-family recognition from the common parameter

@@ -1,20 +1,27 @@
 import { ActionIcon, Group, Popover, Text } from "@mantine/core";
-import { useReducedMotion } from "@mantine/hooks";
+import { useReducedMotion, useWindowEvent } from "@mantine/hooks";
 import { IconInfoCircle, IconX } from "@tabler/icons-react";
 import { useRef, useState } from "react";
 
 export function NegativeTimeNotice({ cycle }: { cycle: number | null }) {
   const [dismissedCycle, setDismissedCycle] = useState<number | null>(null);
   const button = useRef<HTMLButtonElement>(null);
+  const dropdown = useRef<HTMLDivElement>(null);
   const reducedMotion = useReducedMotion();
-  if (cycle === null) return null;
-  const opened = dismissedCycle !== cycle;
-  function dismiss() {
+  const opened = cycle !== null && dismissedCycle !== cycle;
+  // Focus returns to the trigger only when it was inside the notice; an
+  // outside click must not pull focus away from what the user clicked.
+  function dismiss(returnFocus: boolean) {
     setDismissedCycle(cycle);
-    button.current?.focus({ preventScroll: true });
+    if (returnFocus) button.current?.focus({ preventScroll: true });
   }
+  const focusInside = () => Boolean(dropdown.current?.contains(document.activeElement));
+  useWindowEvent("keydown", (event) => {
+    if (opened && event.key === "Escape") dismiss(focusInside());
+  });
+  if (cycle === null) return null;
   return (
-    <Popover opened={opened} onClose={dismiss} closeOnClickOutside={false}
+    <Popover opened={opened} onChange={(next) => { if (!next) dismiss(focusInside()); }}
       position="bottom" withArrow arrowSize={10} width={290} shadow="sm"
       transitionProps={{ transition: "fade", duration: reducedMotion ? 0 : 150 }}
       styles={{ arrow: { borderColor: "var(--mantine-color-orange-6)" }, dropdown: {
@@ -23,14 +30,14 @@ export function NegativeTimeNotice({ cycle }: { cycle: number | null }) {
       } }}>
       <Popover.Target>
         <ActionIcon ref={button} size="sm" variant="light" color="orange" aria-label="Why does time start below zero?"
-          onClick={() => opened ? dismiss() : setDismissedCycle(null)}>
+          onClick={() => opened ? dismiss(true) : setDismissedCycle(null)}>
           <IconInfoCircle size={16} />
         </ActionIcon>
       </Popover.Target>
-      <Popover.Dropdown p="xs">
+      <Popover.Dropdown p="xs" ref={dropdown}>
         <Group gap="xs" wrap="nowrap" align="flex-start">
           <Text size="sm" role="status">Some measurements were recorded before cycle {cycle} began. That cycle starts at time zero on this plot, so the earlier measurements appear at negative times.</Text>
-          <ActionIcon size="sm" variant="subtle" color="orange" aria-label="Close time explanation" onClick={dismiss}>
+          <ActionIcon size="sm" variant="subtle" color="orange" aria-label="Close time explanation" onClick={() => dismiss(true)}>
             <IconX size={15} />
           </ActionIcon>
         </Group>

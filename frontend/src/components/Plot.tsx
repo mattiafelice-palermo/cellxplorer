@@ -279,8 +279,15 @@ function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLay
           ? nextLayout !== appliedVisibilityLayoutRef.current
           : nextLayoutKey !== appliedVisibilityLayoutKeyRef.current;
         const changed: Array<{ index: number; hidden: boolean }> = [];
+        // Plotly.restyle mutates the resident trace objects, and a figure update
+        // that keeps the same data reuses them. After such an update a shown
+        // trace can still carry an earlier hide (Spec 123 D3), so compare with
+        // what is resident, not only with the requested hidden set.
+        const resident = (graphDiv as PlotlyGraphDiv & { data?: Array<{ opacity?: number }> }).data;
+        const residentHidden = (index: number) =>
+          resident?.[index]?.opacity === 0 && (baseVisibilityStylesRef.current[index]?.opacity ?? 1) !== 0;
         next.forEach((value, index) => {
-          if (previous === null ? value !== true : previous[index] !== value) {
+          if (previous === null ? value !== true || residentHidden(index) : previous[index] !== value) {
             changed.push({ index, hidden: value === false });
           }
         });
@@ -396,6 +403,10 @@ function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLay
     figureUpdatePendingRef.current = false;
     figureVersionRef.current += 1;
     appliedVisibilityRef.current = null;
+    // Spec 123 D3: Plotly autorange counts hidden (opacity 0) traces again
+    // after every update, so the visible-sample fit is reapplied as on mount.
+    appliedVisibilityLayoutRef.current = undefined;
+    appliedVisibilityLayoutKeyRef.current = undefined;
     for (const frameHold of frameHoldsRef.current) frameHold.remove();
     frameHoldsRef.current.clear();
     setPlotGeneration((generation) => generation + 1);
@@ -425,6 +436,8 @@ function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLay
       layout={passiveLayout}
       config={referenceConfig}
       onRelayout={(event) => {
+        // Spec 123 D3: the wrapper's own visibility refit is not a user zoom.
+        if (internalVisibilityUpdateDepthRef.current > 0) return;
         props.onRelayout?.(event);
         const graphDiv = graphDivRef.current as PlotlyGraphDiv | null;
         if (!onReferenceLabelMove || !graphDiv || internalVisibilityUpdateDepthRef.current > 0 || figureUpdatePendingRef.current) return;

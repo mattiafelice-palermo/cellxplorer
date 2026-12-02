@@ -65,6 +65,31 @@ class ChargeBalanceTests(unittest.TestCase):
         raw.loc[0, "status"] = "Unverified"
         self.assertTrue(charge_balance.trajectory(raw).charge_balance_mah.isna().all())
 
+    def test_mb_operation_change_carries_only_a_measured_consistent_increment(self):
+        """Spec 123 D1: charge -> rest -> discharge, with the discharge tail recorded on the rest row."""
+        raw = pd.DataFrame({
+            "segment": [0] * 6, "record_index": range(1, 7), "step": [1, 1, 2, 2, 3, 3],
+            "biologic_mb_time_s": [0, 10, 20, 30, 40, 50],
+            "status": ["CC_Chg", "CC_Chg", "Rest", "Rest", "CC_DChg", "CC_DChg"],
+            "current_ma": [1, 1, 0, 0, -1, -1],
+            "charge_capacity_mah": [0, 2, 0, 0, 0, 0], "discharge_capacity_mah": [0, 0, 0, 0, 0, 1],
+            "biologic_mb_boundary_dq_mah": [np.nan, np.nan, 0.25, np.nan, -0.5, np.nan],
+        })
+        result = charge_balance.trajectory(raw, include_half_cycle=True)
+        self.assertEqual(result.charge_balance_mah.tolist(), [0, 2, 2.25, 2.25, 1.75, 0.75])
+        self.assertEqual(result.charge_throughput_mah.tolist(), [0, 2, 2.25, 2.25, 2.75, 3.75])
+        # The charge tail on the rest row is not part of any later half-cycle.
+        np.testing.assert_allclose(result.half_cycle_mah, [0, 2, np.nan, np.nan, 0.5, 1.5], equal_nan=True)
+
+        # A sign that contradicts both neighbouring operations is not a measurement of this change.
+        contradicted = raw.assign(biologic_mb_boundary_dq_mah=[np.nan, np.nan, 0.25, np.nan, 0.5, np.nan])
+        balance = charge_balance.trajectory(contradicted).charge_balance_mah
+        self.assertEqual(balance.iloc[:4].tolist(), [0, 2, 2.25, 2.25])
+        self.assertTrue(balance.iloc[4:].isna().all())
+        # Without the column (older caches, other formats) the change still ends the balance.
+        unmeasured = charge_balance.trajectory(raw.drop(columns="biologic_mb_boundary_dq_mah")).charge_balance_mah
+        self.assertTrue(unmeasured.iloc[2:].isna().all())
+
     def test_per_cell_calibration_mass_units_and_portable_identity(self):
         references = {"7": {"start_soc_pct": 60, "capacity_mah": 100},
                       "8": {"start_soc_pct": 0, "basis": "mass", "mass_mg": 10}}

@@ -1,5 +1,5 @@
 import { ActionIcon, Button, Group, Popover, Stack, Text } from "@mantine/core";
-import { useReducedMotion } from "@mantine/hooks";
+import { useReducedMotion, useWindowEvent } from "@mantine/hooks";
 import { IconArrowLeft, IconInfoCircle, IconX } from "@tabler/icons-react";
 import { useRef, useState } from "react";
 
@@ -25,15 +25,23 @@ export function OutOfWindowCellsNotice({
 }) {
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
   const button = useRef<HTMLButtonElement>(null);
+  const dropdown = useRef<HTMLDivElement>(null);
   const reducedMotion = useReducedMotion();
+  const opened = info !== null && dismissedKey !== info.dismissKey;
+  // Focus returns to the trigger only when it was inside the notice; an
+  // outside click must not pull focus away from what the user clicked.
+  const dismiss = (returnFocus: boolean) => {
+    if (info === null) return;
+    setDismissedKey(info.dismissKey);
+    if (returnFocus) button.current?.focus({ preventScroll: true });
+  };
+  const focusInside = () => Boolean(dropdown.current?.contains(document.activeElement));
+  useWindowEvent("keydown", (event) => {
+    if (opened && event.key === "Escape") dismiss(focusInside());
+  });
 
   if (info === null) return null;
 
-  const opened = dismissedKey !== info.dismissKey;
-  const dismiss = () => {
-    setDismissedKey(info.dismissKey);
-    button.current?.focus({ preventScroll: true });
-  };
   const count = info.cells.length;
   const heading =
     count === 1
@@ -52,8 +60,9 @@ export function OutOfWindowCellsNotice({
   return (
     <Popover
       opened={opened}
-      onClose={dismiss}
-      closeOnClickOutside={false}
+      onChange={(next) => {
+        if (!next) dismiss(focusInside());
+      }}
       position="bottom"
       withArrow
       arrowSize={10}
@@ -76,12 +85,12 @@ export function OutOfWindowCellsNotice({
           variant="light"
           color="blue"
           aria-label="Why are some selected cells not shown?"
-          onClick={() => (opened ? dismiss() : setDismissedKey(null))}
+          onClick={() => (opened ? dismiss(true) : setDismissedKey(null))}
         >
           <IconInfoCircle size={16} />
         </ActionIcon>
       </Popover.Target>
-      <Popover.Dropdown p="xs">
+      <Popover.Dropdown p="xs" ref={dropdown}>
         <Group gap="xs" wrap="nowrap" align="flex-start">
           <Stack gap={6} style={{ flex: 1, minWidth: 0 }} role="status">
             <Text size="sm" fw={600}>
@@ -111,7 +120,7 @@ export function OutOfWindowCellsNotice({
             variant="subtle"
             color="blue"
             aria-label="Close earlier cycles notice"
-            onClick={dismiss}
+            onClick={() => dismiss(true)}
           >
             <IconX size={15} />
           </ActionIcon>

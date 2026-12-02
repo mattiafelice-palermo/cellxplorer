@@ -19,6 +19,7 @@ import * as rateDisplayCategories from "../src/features/analyses/editor/families
 import * as paletteDraft from "../src/features/analyses/editor/plotting/paletteDraft.ts";
 import * as seriesBaseStyle from "../src/features/analyses/editor/plotting/seriesBaseStyle.ts";
 import * as visibility from "../src/features/analyses/editor/policies/analysisVisibility.ts";
+import * as dcirUnit from "../src/features/analyses/editor/families/dcir/dcirUnitPolicy.ts";
 
 /** Evaluate the actual family module; UI/query hooks are not invoked by layout builders. */
 function family(name: string, file: string): Record<string, any> {
@@ -30,6 +31,7 @@ function family(name: string, file: string): Record<string, any> {
     ["mprReadNotice", mprReadNotice], ["plotStyle", plotStyle], ["plotLayout", plotLayout], ["plotAxisLayout", axisLayout], ["plotReferenceLines", referenceLines], ["cycleShading", cycleShading],
     ["voltageChannelPolicy", voltage], ["timeCapacityQueryPolicy", timePolicy], ["timeCapacityVisibility", timeVisibility], ["analysisVisibility", visibility], ["cycleEnergyBasis", cycleEnergyBasis],
     ["seriesStyling", seriesStyling], ["rateDisplayCategories", rateDisplayCategories], ["paletteDraft", paletteDraft], ["seriesBaseStyle", seriesBaseStyle],
+    ["dcirUnitPolicy", dcirUnit],
   ]);
   runInNewContext(compiled, { exports: module.exports, require(id: string) {
     const base = id.split("/").pop()!.replace(/\.tsx?$/, "");

@@ -1,6 +1,6 @@
 # 123 — Plot feedback fixes
 
-**Status:** In progress.
+**Status:** Implemented; in review.
 **Branch:** `feature/plot-feedback-fixes`, from `main` at `02dc6ed2`.
 **Depends on:** 122 (smooth plot opening, merged). Read 099 (BioLogic MB), the charge-balance notes in
 `canonical-cycling-data.md`, the Time/Capacity refinement and zoom-memory notes in
@@ -20,7 +20,7 @@ The owner reported six issues on 2026-12-02. Each was investigated before this s
 | P3 | DCIR is shown only in mΩ. | `dcir_mohm` is the only presented unit. |
 | P4 | The "cycles not shown" notice stays open over everything, even when other menus open. | `OutOfWindowCellsNotice` and `NegativeTimeNotice` set `closeOnClickOutside={false}`. |
 | P5 | The "how is this plot calculated" button sits far from the subtitle it explains, and its equations are plain text. | `PlotHeader` places the button in the right action group. `plotExplainers.ts` stores formulas as prose strings. |
-| P6a | After Plotly autoscale, zooming in again no longer loads finer data. | Not yet reproduced. Leading suspect: the `armed` latch from P2 classifies relayouts wrongly, so a later zoom is skipped as already loaded. |
+| P6a | After Plotly autoscale, zooming in again no longer loads finer data. | Not reproduced after the D3 changes (see D7). Most likely the `armed` latch from P2 and the wrapper's own refit relayouts being treated as user zooms, so a later zoom was compared with a wrong saved range. |
 | P6b | Image exports (PNG/SVG/PDF) look coarse, also when zoomed. | `exportTraces` always rebuilds from the decimated overview result (`currentResult`), never from refined or full data, while the layout keeps the zoomed range. |
 | P6c | The owner wants CSV to contain all data regardless of plot resolution, with an optional stride. | CSV/Parquet already export every row (`precision: "full"`). There is no stride option. |
 
@@ -63,26 +63,37 @@ so an EIS gap is real missing data and must keep stopping the balance.
   rejected-capacity rules are unchanged.
 - Half-cycle capacity counts a boundary transfer only when its sign matches the new operation's
   phase; a tail of the previous operation is not moved into the new half.
-- Bump `BIOLOGIC_GCPL_ADAPTER_REVISION` (re-parses `.mpr` caches) and `CALC_VERSION`.
+- Bump `BIOLOGIC_GCPL_ADAPTER_REVISION` to `gcpl22`, so `.mpr` raw caches and every analysis result
+  keyed on the per-source parser identity are rebuilt. `CALC_VERSION` stays: the balance is computed
+  at request time from raw rows, and no other format's results change, so a bump would only force
+  needless Neware rebuilds.
 - Update the MB section of `canonical-cycling-data.md` and the AGENTS summary.
 
 ### D2 — Where the balance stops is visible (P1)
 
-- The Time/Capacity response already carries `charge_balance_incomplete`. Add the stop's x position
-  per affected Cell so the plot can draw a short dashed vertical marker in the Cell's colour at the
-  last supported sample, with a hover label "Balance ends here: charge after this point is not
-  supported by the recording".
-- The text badge moves into a compact, dismissible notice in the plot's notice row, the same place
-  and style as the out-of-window notice, so its position no longer depends on other blocks.
+- The Time/Capacity response already carries `charge_balance_incomplete`. It now adds `stop_x`, the
+  drawn x of the Cell's last supported sample, when that sample is inside the shown window. The plot
+  draws a dotted full-height vertical line there in the Cell's colour, labelled "Balance ends"
+  (a Plotly shape label; shapes have no hover).
+- The text badge moves into a compact notice in the plot's title row (a yellow warning icon that
+  opens a popover listing the affected Cells), the same place and style as the out-of-window notice,
+  so its position no longer depends on other blocks. When the stop is outside the shown cycles the
+  popover says so and no line is drawn.
 
 ### D3 — Automatic axes fit the shown samples (P2)
 
-- Auto axes with no user zoom put an explicit padded range of the visible traces into the declarative
-  layout (all x and y axes in use), so hidden samples and later `Plotly.react` calls cannot widen it.
-- Zoom memory resets when sample membership or visibility changes (add the visible-sample signature to
-  the zoom signature), in every Time/Capacity mode.
-- The `armed` latch clears on pointer-up and pointer-cancel; only a relayout that a drag, scroll or
-  modebar action produced is saved as a user zoom.
+- **Adding or removing a sample** resets zoom memory: sample membership (entries and exclusions) is part
+  of `zoomSignature` and of `uirevision`, in every Time/Capacity mode.
+- **Hiding a sample** is not a membership change. It keeps a mouse zoom and refits only Auto axes that
+  have no explicit range, to the visible traces, through the wrapper's visibility relayout. The refit is
+  reapplied after every figure update, because Plotly autorange counts opacity-0 traces again.
+- Implementation note: an explicit visible-fit range in the declarative layout (the first design) was
+  dropped. Together with a visibility-dependent `uirevision` it sent a `Plotly.react` on every
+  hide/show, which reused trace objects `Plotly.restyle` had already set to opacity 0, so a re-shown
+  sample stayed invisible. The wrapper now also compares with the resident opacity.
+- The `armed` latch (`zoomArmLatch.ts`) disarms 1.5 s after pointer-up or pointer-cancel; only a
+  relayout that a drag, scroll or modebar action produced is saved as a user zoom. The wrapper's own
+  refit relayout is never forwarded to `onRelayout`.
 - Manual axis ranges (style `mode: "manual"`) are never touched.
 
 ### D4 — DCIR in Ω (P3)
@@ -105,34 +116,44 @@ popovers. Their content and triggers are unchanged.
   WebView2/Chromium engine) through a small in-house builder (`plotEquations.ts`) that creates
   elements with `React.createElement`, never from HTML strings. No new dependency. Prose formulas
   that are definitions rather than equations stay text.
+- Worded quantities are emitted as upright `mi`, not `mtext`: MathML Core treats `mtext` as
+  space-like, so `mtext, mo, mtext` forms one embellished operator and Chromium drew the minus sign
+  with no spacing. Operators carry explicit MathML Core spacing. The popover is up to 460 px wide and
+  a long fraction scrolls inside it instead of running past its edge.
 
 ### D7 — Refinement after autoscale (P6a)
 
-Reproduce in the browser with relayout logging (`armed`, `pointerDriven`, event keys,
-`requestedViewport`) before changing code. Fix the confirmed cause; add a regression test for the
-exact event sequence (zoom, autoscale, zoom).
+Checked in the browser on the stacked view after the D3 changes, with a probe counting points in the
+shown x range: zoom refines; autoscale then zoom refines again; double-click then zoom refines
+(1 140 points in view); Reset axes then zoom refines. The original failure did not reproduce, so the
+fix is the D3 latch and the suppressed internal relayouts. Regression tests cover the latch
+(disarm after the grace period, re-arm on a new pointer) and the wrapper's early return for its own
+relayouts. Reproducing on `main` was not done; it would need a separate built frontend.
 
 ### D8 — Image exports at full detail (P6b)
 
-- PNG/SVG/PDF exports of Time/Capacity request `precision: "full"` for the exported x range only
-  (the visible window, or the zoomed viewport), then keep each trace's minimum and maximum per output
-  pixel column at the export width × scale. The result is visually identical to plotting every
-  point while staying small. The export never uses the overview when finer data is obtainable.
-- When the full request fails or the range is too large to fetch, the export falls back to the
-  best data on screen (refined if present) and says so in the export notice.
+- PNG/SVG/PDF exports of Time/Capacity post the render spec to
+  `POST /analyses/{id}/time-capacity/figure` with the drawn x range (the zoomed viewport, or the shown
+  window) and `max_points_per_cell = min(250 000, max(20 000, 10 × export pixel width))`. The route
+  skips the screen's worker path, keeps every row inside the range plus one neighbour on each side up
+  to that budget, and keeps each trace's min/max envelope above it. Values use standard precision,
+  which is far below a pixel.
+- When that request fails, the export falls back to the data on screen and shows a yellow
+  notification.
 
 ### D9 — CSV stride (P6c)
 
 - The data export keeps every row by default. A "Keep every Nth row" number input (1 to 1000,
-  default 1) adds an optional `stride` to the native export route and the fallback. The first and
-  last row of each Cell are always kept.
+  default 1) adds `row_stride` to the native export route and applies the same rule in the browser
+  fallback. The first and last exported row of each Cell are always kept.
 
 ## Verification
 
 - Backend unit tests: MB boundary transfer mapping (including EIS exclusion and capacity
   limitations), balance continuity, sign rejection, gap stop, half-cycle attribution, export stride.
 - The owner's three MB files re-measured: balance reaches the end for RDO and EGU, and stops at the
-  first EIS gap for ISL.
+  first EIS gap for ISL. In the app, RDO's balance runs to its last sample (no notice); ISL's line is
+  drawn at 602 min, which is 10.0 h after its first record (94.6 h on the instrument's MB clock).
 - Frontend: direct tests for zoom-memory reset, latch clearing, DCIR unit conversion, equation
   rendering and export decimation; in-app browser check at desktop width in light and dark themes.
 - `python scripts\preflight.py --no-cache`.

@@ -102,6 +102,33 @@ class TimeCapacityWorkerTests(unittest.TestCase):
         ])
         self.assertEqual(rows[1][-4:], ["1", "10", "1", "0.2"])
 
+    def test_row_stride_keeps_every_nth_row_and_each_cells_last_row(self):
+        """Spec 123 D9: an optional lighter export; the default keeps every row."""
+        result, plan, settings = self._export_fixture()
+        trace = result["cell_traces"][0]
+        count = 8
+        for key, values in list(trace.items()):
+            if isinstance(values, list) and len(values) == 3:
+                trace[key] = [values[min(i, 2)] for i in range(count)]
+        trace["display_x"] = [float(i) for i in range(count)]
+        for stride, expected in ((1, list(range(8))), (3, [0, 3, 6, 7]), (4, [0, 4, 7]), (1000, [0, 7])):
+            with self.subTest(stride=stride), TemporaryDirectory() as temporary:
+                destination = Path(temporary) / "stride.csv"
+                summary = workers.write_time_capacity_data_export(
+                    result, plan, settings, destination, export_format="csv", row_stride=stride,
+                )
+                with destination.open("r", encoding="utf-8-sig", newline="") as source:
+                    rows = list(csv.reader(source))[1:]
+                self.assertEqual(summary["rows"], len(expected))
+                self.assertEqual([float(row[6]) for row in rows], expected)
+        with TemporaryDirectory() as temporary:
+            destination = Path(temporary) / "range-stride.csv"
+            workers.write_time_capacity_data_export(
+                result, plan, settings, destination, export_format="csv", x_range=(2, 6), row_stride=3,
+            )
+            with destination.open("r", encoding="utf-8-sig", newline="") as source:
+                self.assertEqual([float(row[6]) for row in list(csv.reader(source))[1:]], [2, 5, 6])
+
     def test_native_export_uses_only_the_current_panels_selected_by_the_plot(self):
         result, plan, settings = self._export_fixture()
         plan["traces"][0]["current_series"] = [{"panel": "right", "name": "Normalized current"}]
