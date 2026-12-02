@@ -1,6 +1,6 @@
 # 122 — Smooth plot opening
 
-**Status:** Implemented and review-clean (two rounds). Owner test and merge to `main` pending.
+**Status:** Complete. Review-clean (two rounds); tested by the owner and merged to `main` on 2026-12-02.
 **Branch:** `feature/smooth-plot-opening`, from `main` at `a66cf103`, after 120 was merged.
 **Depends on:** 120 (series colours, merged to `main` on 2026-12-02). Read 052.2 (virgin last-30 window),
 058 (reusable Time/Capacity data) and the refinement crossfade in `state-and-performance.md`.
