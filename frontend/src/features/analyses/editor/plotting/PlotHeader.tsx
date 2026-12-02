@@ -32,8 +32,10 @@ import {
 } from "../../../../api";
 import { DebouncedNumberInput } from "../../../../components/DebouncedInputs";
 import { sanitizeExportFilename } from "../../../../exportFilenames";
-import { resolveExportPlan } from "./plotExport";
+import { normalizedRowStride, resolveExportPlan } from "./plotExport";
 import { type PlotExplainer } from "./plotExplainers";
+import { PlotEquationView } from "./PlotEquationView";
+import { type PlotEquation } from "./plotEquations";
 import { DEFAULT_PLOT_STYLE, normalizePlotStyle } from "./plotStyle";
 
 const ASPECT_RATIO_OPTIONS: { value: PlotAspectRatioKey; label: string }[] = [
@@ -87,14 +89,55 @@ export function ComputeProgress({ job, label }: { job: BackgroundJob | undefined
   );
 }
 
+/** An equation (with its optional note) when present, otherwise the prose formula. */
+function ExplainerFormula({
+  formula,
+  equation,
+  note,
+  mt,
+}: {
+  formula: string;
+  equation?: PlotEquation;
+  note?: string;
+  mt?: number;
+}) {
+  if (!equation) {
+    return (
+      <Text size="sm" c="dimmed" mt={mt}>
+        {formula}
+      </Text>
+    );
+  }
+  return (
+    <Box mt={mt}>
+      {/* A long fraction scrolls inside the popover instead of running past its edge. */}
+      <Box fz="sm" style={{ overflowX: "auto", overflowY: "hidden" }}>
+        <PlotEquationView equation={equation} />
+      </Box>
+      {note ? (
+        <Text size="sm" c="dimmed">
+          {note}
+        </Text>
+      ) : null}
+    </Box>
+  );
+}
+
+/** Subtle info button placed right after the plot subtitle it explains. */
 function PlotExplainerButton({ explainer }: { explainer?: PlotExplainer }) {
   if (!explainer) return null;
   return (
-    <Popover withinPortal position="bottom-end" shadow="md" width={360}>
+    <Popover withinPortal position="bottom-start" shadow="md" width="min(460px, calc(100vw - 24px))">
       <Popover.Target>
         <Tooltip label="How this plot is calculated">
-          <ActionIcon size={30} variant="subtle" color="var(--mantine-primary-color-6)" aria-label="Plot explainer">
-            <IconInfoCircle size={18} />
+          <ActionIcon
+            size="sm"
+            variant="subtle"
+            color="var(--mantine-primary-color-6)"
+            aria-label="Plot explainer"
+            style={{ verticalAlign: "middle", marginLeft: 4, marginTop: -2 }}
+          >
+            <IconInfoCircle size={15} />
           </ActionIcon>
         </Tooltip>
       </Popover.Target>
@@ -102,13 +145,18 @@ function PlotExplainerButton({ explainer }: { explainer?: PlotExplainer }) {
         <Stack gap="xs">
           <div>
             <Text fw={800}>{explainer.title}</Text>
-            <Text size="sm" c="dimmed">
-              {explainer.formula}
-            </Text>
+            <ExplainerFormula
+              formula={explainer.formula}
+              equation={explainer.equation}
+              note={explainer.formulaNote}
+            />
             {explainer.secondaryFormula && (
-              <Text size="sm" c="dimmed" mt={4}>
-                {explainer.secondaryFormula}
-              </Text>
+              <ExplainerFormula
+                formula={explainer.secondaryFormula}
+                equation={explainer.secondaryEquation}
+                note={explainer.secondaryFormulaNote}
+                mt={4}
+              />
             )}
           </div>
           {explainer.requires.length > 0 && (
@@ -316,8 +364,9 @@ export function PlotHeader({
             </Badge>
           ) : null}
         </Group>
-        <Text size="sm" c="dimmed">
+        <Text size="sm" c="dimmed" component="div">
           {subtitle}
+          <PlotExplainerButton explainer={explainer} />
         </Text>
         {dataExporting ? (
           <Box mt={4} w="min(280px, 100%)" role="status" aria-live="polite" aria-busy="true">
@@ -332,7 +381,6 @@ export function PlotHeader({
         ) : null}
       </div>
       <Group gap="xs" align="start">
-        <PlotExplainerButton explainer={explainer} />
         {onDataExport && style && (
           <Button.Group>
             <Button
@@ -412,6 +460,21 @@ export function PlotHeader({
                       )
                     }
                   />
+                  {dataExportScopeEnabled && (
+                    <DebouncedNumberInput
+                      label="Keep every Nth row"
+                      description="1 keeps every recorded row. Each cell's first and last row are always kept."
+                      min={1}
+                      max={1000}
+                      step={1}
+                      allowDecimal={false}
+                      value={normalizedRowStride(exportStyle.data_row_stride ?? 1)}
+                      onCommit={(value) =>
+                        value !== null &&
+                        setExportStyle((next) => void (next.data_row_stride = normalizedRowStride(value)))
+                      }
+                    />
+                  )}
                   {exportStyle.data_export_format === "csv" && (
                     <>
                       <Select

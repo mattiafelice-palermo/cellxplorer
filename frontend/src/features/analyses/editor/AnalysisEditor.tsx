@@ -251,6 +251,7 @@ import {
   filterAndSortDcirSampleItems,
   type DcirSampleSort,
 } from "./families/dcir/dcirSampleListPolicy";
+import { dcirQuantityLabel, dcirUnitOf } from "./families/dcir/dcirUnitPolicy";
 import { normalizeProtocolGroups } from "./protocol/protocolGroupPolicy";
 import {
   ChargeabilityPlotCard,
@@ -616,8 +617,7 @@ function plotSubtitle(tab: AnalysisTabKey, result: ComputeResult | undefined, sp
   if (tab === "cycles") return `${cycleQuantityLabel(result, spec)} vs ${spec.presentation.cycles_x_axis === "fec" ? "FEC" : "cycle"}`;
   if (tab === "dcir") {
     const view = { ...DEFAULT_DCIR_VIEW, ...(spec.presentation.dcir_view ?? {}) };
-    const quantity =
-      view.quantity === "relative" ? "DCIR change from first (%)" : "DCIR (mΩ)";
+    const quantity = dcirQuantityLabel(view.quantity, dcirUnitOf(view));
     const axis =
       view.x_axis === "cycle"
         ? "cycle"

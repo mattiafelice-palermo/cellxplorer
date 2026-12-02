@@ -281,6 +281,19 @@ ordinary-operation counters and half-cycle pairing. A regressing MB half-cycle o
 polarities in a half-cycle suppresses cycle assignment while preserving measured curves and
 independently verified step capacities. Unknown impedance layouts still fail admission.
 
+MB capacity counters restart at every ordinary operation change, so the charge moved across the
+boundary interval is not in either counter. The boundary row's own `raw_dq_mAh` is the
+instrument's measured charge since the previous retained record (verified on a real file: the sum
+of boundary `dq` equals the sum of the half-cycle counter changes over the same boundaries). The
+adapter (`gcpl22`) carries it as `biologic_mb_boundary_dq_mah` on same-segment boundary rows only;
+after an EIS exclusion or an omitted record it is NaN, and capacity limitations make the whole
+column NaN. `charge_balance.trajectory` continues the balance across an MB operation change only
+with that finite value whose sign matches the polarity of the operation before or after it (or a
+magnitude below 1e-7 mAh). Half-cycle capacity counts it only when its sign matches the new
+row's own phase. An EIS gap moves the counter by up to 2.5 mAh in real data, so it remains a real
+stop. The Time/Capacity response reports the stop's drawn x as `charge_balance_incomplete.stop_x`
+when it lies in the shown window (Spec 123).
+
 A Rest block can interrupt the loop's final active sequence. Resuming the
 same programmed `Ns` changes the executed block and restores its current.
 The next cycle starts at the validated return to the loop start. The raw

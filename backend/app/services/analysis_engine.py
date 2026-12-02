@@ -4176,7 +4176,13 @@ def compute_time_capacity(
     refinement_viewport_x_min: float | None = None,
     refinement_viewport_x_max: float | None = None,
     request_context: AnalysisRequestContext | None = None,
+    display_x_range: tuple[float, float] | None = None,
+    display_max_points: int | None = None,
 ) -> dict:
+    # Spec 123 D8: an image export asks for the rows drawn inside its x range,
+    # with a per-Cell point budget sized to the output image instead of the screen.
+    if display_x_range is not None:
+        display_x_range = (float(min(display_x_range)), float(max(display_x_range)))
     # Capacity-axis refinement is display-only and must remain bounded to the
     # requested cycle window.  The exact per-cycle origin is supplied by the
     # owner-resolved overview response; replaying a large raw prefix here
@@ -4214,7 +4220,9 @@ def compute_time_capacity(
         == "voltage_current"
     )
     shade_quantities = time_capacity_shades.requested_quantities(spec)
-    if not shade_quantities and ((precision == "standard" and compact) or full_voltage_current_export):
+    # An image export (Spec 123 D8) uses the exact serial path, which honours its range and budget.
+    figure_export = display_x_range is not None or display_max_points is not None
+    if not shade_quantities and not figure_export and ((precision == "standard" and compact) or full_voltage_current_export):
         from . import time_capacity_workers
 
         optimized = time_capacity_workers.try_compute_time_capacity(
@@ -4287,6 +4295,8 @@ def compute_time_capacity(
             visible_cell_count,
         )
     )
+    if display_max_points is not None:
+        display_max = max(100, int(display_max_points))
     navigation_maximum = 0
     has_paired_navigation = analysis_cycle_pairing.enabled(computation)
     total_returned_points = 0
@@ -4616,6 +4626,7 @@ def compute_time_capacity(
                 )
             continue
 
+        balance_badge, balance_stop_row = None, None
         if balance_view or time_capacity_shades.INVENTORY.intersection(shade_quantities):
             raw = charge_balance.trajectory(raw, include_half_cycle="half_cycle_mah" in shade_quantities)
             balance_settings = (computation.get("time_capacity") or {}).get("balance") or {}
@@ -4625,10 +4636,16 @@ def compute_time_capacity(
                 if start_soc is not None and reference_mah is not None else np.nan
             )
             if balance_view and raw["charge_balance_mah"].isna().any():
-                badges.append({
+                balance_badge = {
                     "kind": "charge_balance_incomplete", "cell_id": cell.id, "cell_name": cell.name,
                     "detail": "Charge balance ends where recorded charge transfer can no longer be established.",
-                })
+                }
+                badges.append(balance_badge)
+                # The balance is cumulative: it is unknown from its first gap on (Spec 123 D2).
+                first_unknown = int(np.flatnonzero(raw["charge_balance_mah"].isna().to_numpy())[0])
+                balance_stop_row = first_unknown - 1 if first_unknown > 0 else None
+                if first_unknown == 0:
+                    balance_badge["unknown_from_start"] = True
 
         if shade_quantities:
             raw, shade_domains, shade_catalogue = time_capacity_shades.project(
@@ -5005,6 +5022,11 @@ def compute_time_capacity(
                 else:
                     factor = time_capacity_derived.SECONDS_PER_PLOT_TIME_UNIT.get(settings.get("time_unit"), 1.0)
                     display_x = (raw["time_s"].to_numpy(dtype=float) - (display_origin_time_s or 0.)) / factor
+                if balance_badge is not None and balance_stop_row is not None:
+                    # Where the last supported sample is drawn, when it is inside the shown window.
+                    stop = np.flatnonzero((raw["_balance_row"].to_numpy() == balance_stop_row) & ~plot_mask)
+                    if stop.size and np.isfinite(display_x[stop[0]]):
+                        balance_badge["stop_x"] = float(display_x[stop[0]])
             else:
                 coordinate_capacities = (
                     (capacity, capacity_g, capacity_area)
@@ -5076,7 +5098,23 @@ def compute_time_capacity(
         # omits arrays that the exporter does not consume.
         selected_display_count = len(raw)
         shade_unknown_before = {}
-        if len(raw) > display_max and not (precision == "full" or not compact):
+        export_rows = None
+        if display_x_range is not None and not (precision == "full" or not compact):
+            # Keep one neighbour outside the range on each side so lines reach the frame.
+            inside = np.isfinite(display_x) & (display_x >= display_x_range[0]) & (display_x <= display_x_range[1])
+            export_rows = inside.copy()
+            export_rows[1:] |= inside[:-1]
+            export_rows[:-1] |= inside[1:]
+            # A curve that leaves the range and re-enters it must not be joined
+            # across the omitted rows, as in viewport refinement.
+            kept = np.flatnonzero(export_rows)
+            reentries = kept[1:][np.diff(kept) != 1]
+            if reentries.size:
+                window_break_rows = (
+                    reentries if window_break_rows is None
+                    else np.union1d(np.asarray(window_break_rows, dtype="int64"), reentries)
+                )
+        if (len(raw) > display_max or export_rows is not None) and not (precision == "full" or not compact):
             envelope_series = (
                 [derivative_x, derivative_y]
                 if settings["view"] != "voltage_current"
@@ -5096,9 +5134,16 @@ def compute_time_capacity(
             else:
                 visible_values = ~plot_mask & np.isfinite(primary_values)
             with time_capacity_path.timed_stage(cell_diagnostics, "display_downsampling"):
-                take = _downsample_indices(
-                    len(raw), display_max, visible_values, envelope_series
-                )
+                if export_rows is None:
+                    take = _downsample_indices(
+                        len(raw), display_max, visible_values, envelope_series
+                    )
+                else:
+                    rows = np.flatnonzero(export_rows)
+                    take = rows[_downsample_indices(
+                        len(rows), display_max, visible_values[rows],
+                        [np.asarray(values)[rows] for values in envelope_series],
+                    )] if rows.size else rows
             with time_capacity_path.timed_stage(
                 profile_diagnostics, "display_post_downsample_materialization"
             ):
@@ -5111,11 +5156,14 @@ def compute_time_capacity(
                     measured_current = np.isfinite(current)
                     current_edges = np.flatnonzero(measured_current[1:] != measured_current[:-1]) + 1
                     boundaries = np.union1d(np.union1d(boundaries, balance_breaks), current_edges)
-                take = np.union1d(take, time_capacity_boundary_sample_rows(raw, boundaries))
+                extra = np.asarray(time_capacity_boundary_sample_rows(raw, boundaries), dtype="int64")
                 if settings["view"] == "voltage_current" and settings["display_mode"] != "consecutive":
-                    take = np.union1d(take, time_capacity_overlap_endpoints(
+                    extra = np.union1d(extra, time_capacity_overlap_endpoints(
                         raw["cycle"], phases, display_x, visible_values, display_max,
                     ))
+                if export_rows is not None:
+                    extra = extra[export_rows[extra]]
+                take = np.union1d(take, extra).astype("int64")
                 if shade_quantities:
                     shade_unknown_before = time_capacity_shades.unknown_intervals(raw, shade_columns, take)
                 raw = raw.iloc[take]

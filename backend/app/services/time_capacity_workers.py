@@ -1757,6 +1757,7 @@ def _time_capacity_export_columns(
     plan: dict[str, Any],
     settings: dict[str, Any],
     x_range: tuple[float, float] | None,
+    row_stride: int = 1,
 ) -> list[tuple[str, list[Any]]]:
     traces = result.get("cell_traces") if isinstance(result.get("cell_traces"), list) else []
     by_identity = {
@@ -1785,6 +1786,12 @@ def _time_capacity_export_columns(
             indices = np.flatnonzero(np.isfinite(x_array) & (x_array >= low) & (x_array <= high))
             if len(indices) == 0:
                 continue
+        if row_stride > 1 and count:
+            # Spec 123 D9: an optional lighter export keeps every Nth row and
+            # always each Cell's first and last exported row.
+            rows = indices if indices is not None else np.arange(count)
+            strided = rows[::row_stride]
+            indices = strided if strided[-1] == rows[-1] else np.append(strided, rows[-1])
         selected_x = _export_take(x_values, indices, count)
         voltage_by_channel = trace.get("voltage_v_by_channel")
         for voltage_series in planned.get("voltage_series", []):
@@ -1863,6 +1870,7 @@ def write_time_capacity_data_export(
     decimal_separator: Literal["point", "comma"] = "point",
     delimiter: Literal["comma", "semicolon", "tab"] = "comma",
     x_range: tuple[float, float] | None = None,
+    row_stride: int = 1,
 ) -> dict[str, int]:
     """Write a native full-resolution export without a JSON/browser round trip."""
 
@@ -1871,7 +1879,7 @@ def write_time_capacity_data_export(
     import pyarrow.csv as pa_csv
     import pyarrow.parquet as pq
 
-    columns = _time_capacity_export_columns(result, plan, settings, x_range)
+    columns = _time_capacity_export_columns(result, plan, settings, x_range, row_stride)
     if not columns:
         raise ValueError("No data is available in the requested Time/Capacity export range")
     row_count = max(len(values) for _, values in columns)

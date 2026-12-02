@@ -19,6 +19,22 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.60 - 2026-12-02
+
+### New features
+
+- Show DCIR in Ω as well as mΩ.
+- Image exports of Time/Capacity plots now use the full recorded data for the shown range, not the on-screen sample.
+- Data exports can keep only every Nth row for a lighter file. All rows are kept by default.
+- The "how is this plot calculated" button now sits next to the plot subtitle, and its equations are typeset.
+
+### Bug fixes
+
+- The charge balance of BioLogic MB files no longer stops at the first change of operation. It now ends only at a real gap, such as an impedance measurement, and the plot marks where it ends.
+- Removing a cell from a plot now resets automatic axes to the remaining cells. Hiding a cell refits automatic axes without losing your zoom.
+- Zooming in after using Plotly's autoscale loads finer data again.
+- The notices about cycles outside the shown window now close when you click elsewhere or press Escape.
+
 ## 0.29.0-alpha.59 - 2026-12-02
 
 ### Bug fixes

@@ -4518,6 +4518,120 @@ class MultiVoltageTimeCapacityTests(unittest.TestCase):
         self.assertEqual(trace["current_ma"][gap - 1:gap + 2], [raw.current_ma.iloc[90], None, raw.current_ma.iloc[92]])
         self.assertIsNotNone(trace["charge_balance_mah"][gap])
 
+    def test_incomplete_balance_reports_where_its_last_supported_sample_is_drawn(self):
+        """Spec 123 D2: the badge carries the stop's x, only when that sample is in the window."""
+        ref = engine.stitch.CachedSourceRef(self.HASHES["three"], parsing.parser_identity("three.ndax"))
+        raw, segments, missing = engine.stitch.stitch_raw([ref])
+        stop = 60
+        raw["capacity_verified"] = True
+        raw.iloc[stop + 1, raw.columns.get_loc("capacity_verified")] = False
+        raw.iloc[stop + 1, raw.columns.get_loc("status")] = "CC_Chg"
+        cfg = {"view": "charge_balance", "cycle_end": None}
+        spec = self.spec_with([{"kind": "cell", "ref_id": self.cells["three"].id}], time_capacity=cfg)
+
+        def compute():
+            return engine.compute_time_capacity(self.db, spec, None, precision="full", compact=True)
+
+        with patch.object(engine.stitch, "stitch_raw", return_value=(raw, segments, missing)):
+            result = compute()
+            trace = result["cell_traces"][0]
+            badge = next(b for b in result["badges"] if b["kind"] == "charge_balance_incomplete")
+            supported = [i for i, value in enumerate(trace["charge_balance_mah"]) if value is not None]
+            self.assertEqual(supported[-1], stop)
+            self.assertEqual(badge["stop_x"], trace["display_x"][stop])
+            cfg.update(cycle_start=int(raw.cycle.max()), cycle_end=None)
+            late = next(b for b in compute()["badges"] if b["kind"] == "charge_balance_incomplete")
+            self.assertNotIn("stop_x", late)
+            self.assertNotIn("unknown_from_start", late)
+
+        # Review 1, F7: unknown from the very first sample there is no point to mark.
+        first = raw.copy()
+        first.iloc[0, first.columns.get_loc("capacity_verified")] = False
+        first.iloc[0, first.columns.get_loc("status")] = "CC_Chg"
+        cfg.update(cycle_start=1, cycle_end=None)
+        with patch.object(engine.stitch, "stitch_raw", return_value=(first, segments, missing)):
+            badge = next(b for b in compute()["badges"] if b["kind"] == "charge_balance_incomplete")
+        self.assertTrue(badge["unknown_from_start"])
+        self.assertNotIn("stop_x", badge)
+
+    def test_figure_export_returns_every_row_in_its_range_at_the_image_budget(self):
+        """Spec 123 D8: the export range gets full rows, independent of the screen budget."""
+        spec = self.spec_with([{"kind": "cell", "ref_id": self.cells["three"].id}], time_capacity={
+            "cycle_end": None, "max_points_per_cell": 100,
+        })
+        full = engine.compute_time_capacity(self.db, spec, None, precision="full", compact=True)["cell_traces"][0]
+        screen = engine.compute_time_capacity(self.db, spec, None, compact=True)["cell_traces"][0]
+        xs = full["display_x"]
+        self.assertGreater(len(xs), 150)
+        low, high = xs[len(xs) // 4], xs[len(xs) // 2]
+        inside = [x for x in xs if low <= x <= high]
+        self.assertLess(sum(1 for x in screen["display_x"] if low <= x <= high), len(inside))
+        figure = engine.compute_time_capacity(
+            self.db, spec, None, compact=True, display_x_range=(high, low), display_max_points=100_000,
+        )["cell_traces"][0]
+        drawn = figure["display_x"]
+        self.assertEqual([x for x in drawn if low <= x <= high], inside)
+        self.assertLessEqual(len(drawn) - len(inside), 2)  # one neighbour on each side
+        np.testing.assert_allclose(figure["voltage_v"], [full["voltage_v"][xs.index(x)] for x in drawn], atol=1e-6)
+        tight = engine.compute_time_capacity(
+            self.db, spec, None, compact=True, display_x_range=(low, high), display_max_points=100,
+        )["cell_traces"][0]
+        self.assertLessEqual(len(tight["display_x"]), 110)
+        self.assertTrue(all(xs[xs.index(low) - 1] <= x <= xs[xs.index(high) + 1] for x in tight["display_x"]))
+        empty = engine.compute_time_capacity(
+            self.db, spec, None, compact=True, display_x_range=(xs[-1] + 1e6, xs[-1] + 2e6), display_max_points=1000,
+        )["cell_traces"]
+        self.assertTrue(all(len(trace["display_x"]) == 0 for trace in empty))
+
+    def test_figure_export_breaks_a_curve_where_it_leaves_and_reenters_the_range(self):
+        """Review 1, F5: overlapping cycles re-enter the range; the omitted rows are a break, not a line."""
+        spec = self.spec_with([{"kind": "cell", "ref_id": self.cells["three"].id}], time_capacity={
+            "cycle_end": None, "x_axis": "capacity_mah", "display_mode": "overlap",
+        })
+        full = engine.compute_time_capacity(self.db, spec, None, precision="full", compact=True)["cell_traces"][0]
+        xs = np.asarray([np.nan if x is None else x for x in full["display_x"]], dtype=float)
+        low, high = 0.7 * np.nanmax(xs), 0.9 * np.nanmax(xs)  # the fixture steps between 0 and ~0.8
+        figure = engine.compute_time_capacity(
+            self.db, spec, None, compact=True, display_x_range=(low, high), display_max_points=100_000,
+        )["cell_traces"][0]
+        drawn = np.asarray([np.nan if x is None else x for x in figure["display_x"]], dtype=float)
+        breaks = set(figure["display_break_before"])
+        self.assertTrue(breaks)
+        # Two consecutive drawn rows that are both outside the range would be a line across omitted data.
+        for index in range(1, len(drawn)):
+            outside = lambda x: np.isfinite(x) and not (low <= x <= high)
+            if outside(drawn[index - 1]) and outside(drawn[index]):
+                self.assertIn(index, breaks, f"rows {index - 1} and {index} are joined outside the range")
+
+    def test_figure_export_route_validates_its_request(self):
+        """Review 1, F8: bounds, unknown analysis, a non-finite range, and the per-Cell rows it returns."""
+        from fastapi import HTTPException
+        from pydantic import ValidationError
+
+        spec = self.spec_with([{"kind": "cell", "ref_id": self.cells["three"].id}], time_capacity={"cycle_end": None})
+        for bad in (999, 250_001):
+            with self.assertRaises(ValidationError):
+                analyses_router.TimeCapacityFigureExportRequest(spec=spec, max_points_per_cell=bad)
+        for stride in (0, 1001):
+            with self.assertRaises(ValidationError):
+                analyses_router.TimeCapacityDataExportRequest(
+                    spec=spec, format="csv", row_stride=stride, plan={"x_title": "x", "traces": []})
+        request = analyses_router.TimeCapacityFigureExportRequest(spec=spec, x_range=(0.0, 1e12), max_points_per_cell=1000)
+        with self.assertRaises(HTTPException) as missing:
+            analyses_router.time_capacity_figure_export_data(987_654, request, self.db)
+        self.assertEqual(missing.exception.status_code, 404)
+        analysis = Analysis(title="Figure export", spec=spec)
+        self.db.add(analysis)
+        self.db.commit()
+        infinite = analyses_router.TimeCapacityFigureExportRequest(spec=spec, x_range=(0.0, float("inf")), max_points_per_cell=1000)
+        with self.assertRaises(HTTPException) as bad_range:
+            analyses_router.time_capacity_figure_export_data(analysis.id, infinite, self.db)
+        self.assertEqual(bad_range.exception.status_code, 422)
+        response = analyses_router.time_capacity_figure_export_data(analysis.id, request, self.db)
+        body = json.loads(bytes(response.body))
+        self.assertEqual(len(body["cell_traces"]), 1)
+        self.assertLessEqual(len(body["cell_traces"][0]["display_x"]), 1000 + 64)
+
     def test_working_potential_request_returns_correct_values_and_availability(self):
         spec = self.spec_with([{"kind": "cell", "ref_id": self.cells["three"].id}])
         spec["computation"]["time_capacity"] = {"voltage_channel": "working_potential"}

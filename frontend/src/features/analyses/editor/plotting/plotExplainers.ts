@@ -1,9 +1,48 @@
+import {
+  equation,
+  frac,
+  mi,
+  mn,
+  mo,
+  mtext,
+  row,
+  sub,
+  type EquationNode,
+  type PlotEquation,
+} from "./plotEquations.ts";
+
 export interface PlotExplainer {
   title: string;
+  /** Plain-text formula or definition; shown when there is no `equation`. */
   formula: string;
+  /** Rendered as MathML in place of `formula` when the formula is an equation. */
+  equation?: PlotEquation;
+  /** Prose that adds to `equation` (symbol meanings, starting point). */
+  formulaNote?: string;
   secondaryFormula?: string;
+  secondaryEquation?: PlotEquation;
+  secondaryFormulaNote?: string;
   requires: string[];
   notes: string[];
+}
+
+/** A unit suffix such as ` (%)`; the no-break space survives MathML whitespace trimming. */
+const unitSuffix = (value: string): EquationNode => mtext(`\u00a0(${value})`);
+const withUnit = (name: string, units: string): EquationNode => row(mtext(name), unitSuffix(units));
+const percentOf = (numerator: EquationNode, denominator: EquationNode): EquationNode =>
+  row(frac(numerator, denominator), mo("×"), mn(100));
+
+/** `Name (out) = name (in) / active material mass (g)` as text and as an equation. */
+function massNormalized(name: string, lower: string, outUnits: string, inUnits: string) {
+  const formula = `${name} (${outUnits}) = ${lower} (${inUnits}) / active material mass (g).`;
+  return {
+    formula,
+    equation: equation(
+      formula,
+      withUnit(name, outUnits),
+      frac(withUnit(lower, inUnits), withUnit("active material mass", "g")),
+    ),
+  };
 }
 
 const CYCLE_EXPLAINERS: Record<string, PlotExplainer> = {
@@ -26,6 +65,11 @@ const CYCLE_EXPLAINERS: Record<string, PlotExplainer> = {
   coulombic_efficiency: {
     title: "Coulombic efficiency",
     formula: "CE (%) = discharge capacity / charge capacity x 100.",
+    equation: equation(
+      "CE (%) = discharge capacity / charge capacity × 100",
+      row(mi("CE"), unitSuffix("%")),
+      percentOf(mtext("discharge capacity"), mtext("charge capacity")),
+    ),
     requires: ["charge_capacity_mah", "discharge_capacity_mah"],
     notes: ["Undefined values are left empty when the charge capacity is zero or missing."],
   },
@@ -44,12 +88,22 @@ const CYCLE_EXPLAINERS: Record<string, PlotExplainer> = {
   energy_efficiency: {
     title: "Energy efficiency",
     formula: "EE (%) = discharge energy / charge energy x 100.",
+    equation: equation(
+      "EE (%) = discharge energy / charge energy × 100",
+      row(mi("EE"), unitSuffix("%")),
+      percentOf(mtext("discharge energy"), mtext("charge energy")),
+    ),
     requires: ["charge_energy_mwh", "discharge_energy_mwh"],
     notes: ["Undefined values are left empty when the charge energy is zero or missing."],
   },
   voltaic_efficiency: {
     title: "Voltaic efficiency",
     formula: "VE (%) = energy efficiency / coulombic efficiency x 100.",
+    equation: equation(
+      "VE (%) = EE / CE × 100",
+      row(mi("VE"), unitSuffix("%")),
+      percentOf(mi("EE"), mi("CE")),
+    ),
     requires: ["energy_efficiency_pct", "coulombic_efficiency_pct"],
     notes: ["This is derived from the cached CE and EE values for each cycle."],
   },
@@ -68,6 +122,12 @@ const CYCLE_EXPLAINERS: Record<string, PlotExplainer> = {
   polarization: {
     title: "Polarization (DeltaV)",
     formula: "DeltaV = selected charge voltage - selected discharge voltage.",
+    equation: equation(
+      "ΔV = V charge − V discharge",
+      mi("ΔV"),
+      row(sub(mi("V"), mtext("charge")), mo("−"), sub(mi("V"), mtext("discharge"))),
+    ),
+    formulaNote: "V charge and V discharge are the voltages selected in the Polarization settings.",
     requires: ["voltage_v", "status"],
     notes: [
       "The voltage-pair definition is controlled by the Polarization settings.",
@@ -77,6 +137,12 @@ const CYCLE_EXPLAINERS: Record<string, PlotExplainer> = {
   polarization_pct: {
     title: "Polarization (% DeltaV)",
     formula: "% DeltaV = DeltaV / selected reference voltage x 100.",
+    equation: equation(
+      "%ΔV = ΔV / V ref × 100",
+      mi("%ΔV"),
+      percentOf(mi("ΔV"), sub(mi("V"), mtext("ref"))),
+    ),
+    formulaNote: "V ref is the reference voltage selected in the Polarization settings.",
     requires: ["voltage_v", "status"],
     notes: [
       "DeltaV is calculated from charge and discharge voltages in the same cycle.",
@@ -86,6 +152,11 @@ const CYCLE_EXPLAINERS: Record<string, PlotExplainer> = {
   capacity_retention: {
     title: "Capacity retention / SoH",
     formula: "SoH (%) = discharge capacity / selected reference discharge capacity x 100.",
+    equation: equation(
+      "SoH (%) = discharge capacity / reference discharge capacity × 100",
+      row(mi("SoH"), unitSuffix("%")),
+      percentOf(mtext("discharge capacity"), mtext("reference discharge capacity")),
+    ),
     requires: ["discharge_capacity_mah"],
     notes: [
       "The reference is either the maximum within the first N cycles or a specific reference cycle.",
@@ -94,18 +165,34 @@ const CYCLE_EXPLAINERS: Record<string, PlotExplainer> = {
   discharge_capacity_loss: {
     title: "Discharge capacity loss",
     formula: "Loss (mAh/cycle) = reference discharge capacity - discharge capacity.",
+    equation: equation(
+      "Loss (mAh/cycle) = reference discharge capacity − discharge capacity",
+      withUnit("Loss", "mAh/cycle"),
+      row(mtext("reference discharge capacity"), mo("−"), mtext("discharge capacity")),
+    ),
     requires: ["discharge_capacity_mah"],
     notes: ["The reference follows the Retention reference setting in the Cycles section."],
   },
   charge_capacity_loss: {
     title: "Charge capacity loss",
     formula: "Loss (mAh/cycle) = reference charge capacity - charge capacity.",
+    equation: equation(
+      "Loss (mAh/cycle) = reference charge capacity − charge capacity",
+      withUnit("Loss", "mAh/cycle"),
+      row(mtext("reference charge capacity"), mo("−"), mtext("charge capacity")),
+    ),
     requires: ["charge_capacity_mah"],
     notes: ["The reference follows the Retention reference setting in the Cycles section."],
   },
   cycle_duration: {
     title: "Cycle duration",
     formula: "Cycle duration (h) = last timestamp in cycle - first timestamp in cycle.",
+    equation: equation(
+      "Cycle duration (h) = t last − t first",
+      withUnit("Cycle duration", "h"),
+      row(sub(mi("t"), mtext("last")), mo("−"), sub(mi("t"), mtext("first"))),
+    ),
+    formulaNote: "t first and t last are the first and last timestamps in the cycle.",
     requires: ["timestamp", "cycle"],
     notes: ["Reported in hours from the cached per-cycle summary."],
   },
@@ -139,6 +226,11 @@ const CYCLE_EXPLAINERS: Record<string, PlotExplainer> = {
   cv_charge_fraction: {
     title: "CV charge fraction",
     formula: "CV fraction (%) = CV charge capacity / total charge capacity x 100.",
+    equation: equation(
+      "CV fraction (%) = CV charge capacity / total charge capacity × 100",
+      withUnit("CV fraction", "%"),
+      percentOf(mtext("CV charge capacity"), mtext("total charge capacity")),
+    ),
     requires: ["cv_charge_capacity_mah", "charge_capacity_mah"],
     notes: ["Undefined when total charge capacity is zero or missing."],
   },
@@ -156,17 +248,18 @@ const CYCLE_EXPLAINERS: Record<string, PlotExplainer> = {
   },
 };
 
-const NORMALIZED: Record<string, string> = {
-  discharge_capacity: "Discharge capacity (mAh/g) = discharge capacity (mAh) / active material mass (g).",
-  charge_capacity: "Charge capacity (mAh/g) = charge capacity (mAh) / active material mass (g).",
-  discharge_energy: "Discharge energy (mWh/g) = discharge energy (mWh) / active material mass (g).",
-  charge_energy: "Charge energy (mWh/g) = charge energy (mWh) / active material mass (g).",
-  discharge_capacity_loss:
-    "Discharge capacity loss (mAh/g/cycle) = discharge capacity loss (mAh/cycle) / active material mass (g).",
-  charge_capacity_loss:
-    "Charge capacity loss (mAh/g/cycle) = charge capacity loss (mAh/cycle) / active material mass (g).",
-  cv_charge_capacity:
-    "CV charge capacity (mAh/g) = CV charge capacity (mAh) / active material mass (g).",
+const NORMALIZED: Record<string, { formula: string; equation: PlotEquation }> = {
+  discharge_capacity: massNormalized("Discharge capacity", "discharge capacity", "mAh/g", "mAh"),
+  charge_capacity: massNormalized("Charge capacity", "charge capacity", "mAh/g", "mAh"),
+  discharge_energy: massNormalized("Discharge energy", "discharge energy", "mWh/g", "mWh"),
+  charge_energy: massNormalized("Charge energy", "charge energy", "mWh/g", "mWh"),
+  discharge_capacity_loss: massNormalized(
+    "Discharge capacity loss", "discharge capacity loss", "mAh/g/cycle", "mAh/cycle",
+  ),
+  charge_capacity_loss: massNormalized(
+    "Charge capacity loss", "charge capacity loss", "mAh/g/cycle", "mAh/cycle",
+  ),
+  cv_charge_capacity: massNormalized("CV charge capacity", "CV charge capacity", "mAh/g", "mAh"),
 };
 
 export function getCycleQuantityExplainer(quantity: string, normalizeByMass: boolean, fecConvention = "combined_throughput"): PlotExplainer {
@@ -179,6 +272,20 @@ export function getCycleQuantityExplainer(quantity: string, normalizeByMass: boo
     formula: fecConvention === "discharge"
       ? "FEC = cumulative discharge capacity / effective nominal capacity."
       : "FEC = cumulative (charge + discharge) capacity / (2 × effective nominal capacity).",
+    equation: fecConvention === "discharge"
+      ? equation(
+          "FEC = cumulative discharge capacity / effective nominal capacity",
+          mi("FEC"),
+          frac(mtext("cumulative discharge capacity"), mtext("effective nominal capacity")),
+        )
+      : equation(
+          "FEC = cumulative (charge + discharge) capacity / (2 × effective nominal capacity)",
+          mi("FEC"),
+          frac(
+            mtext("cumulative (charge + discharge) capacity"),
+            row(mn(2), mo("×"), mtext("effective nominal capacity")),
+          ),
+        ),
     requires: ["nominal_capacity_mah", "discharge_capacity_mah", ...(fecConvention === "discharge" ? [] : ["charge_capacity_mah"])],
     notes: [...fullHistoryNotes, "The positive nominal reference is fixed per Cell. Missing references disable FEC only. Group FEC uses the member mean at indexed-cycle alignment."],
   };
@@ -203,7 +310,9 @@ export function getCycleQuantityExplainer(quantity: string, normalizeByMass: boo
   if (!normalizeByMass || !(quantity in NORMALIZED)) return base;
   return {
     ...base,
-    formula: NORMALIZED[quantity],
+    formula: NORMALIZED[quantity].formula,
+    equation: NORMALIZED[quantity].equation,
+    formulaNote: undefined,
     requires: Array.from(new Set([...base.requires, "active_material_mg"])),
     notes: [
       ...base.notes,
@@ -222,7 +331,24 @@ export function getTimeCapacityExplainer(
   if (view === "charge_balance") return {
     title: "Charge balance and estimated SOC",
     formula: "Charge balance = recorded charge in − recorded charge out, starting at the first sample.",
+    equation: equation(
+      "Charge balance = recorded charge in − recorded charge out",
+      mtext("Charge balance"),
+      row(mtext("recorded charge in"), mo("−"), mtext("recorded charge out")),
+    ),
+    formulaNote: "Both are accumulated from the first sample.",
     secondaryFormula: "Estimated SOC (%) = starting SOC + 100 × charge balance / reference capacity.",
+    secondaryEquation: equation(
+      "Estimated SOC (%) = starting SOC + 100 × charge balance / reference capacity",
+      withUnit("Estimated SOC", "%"),
+      row(
+        mtext("starting SOC"),
+        mo("+"),
+        mn(100),
+        mo("×"),
+        frac(mtext("charge balance"), mtext("reference capacity")),
+      ),
+    ),
     requires: ["charge_capacity_mah", "discharge_capacity_mah"],
     notes: [
       "Capacity on the horizontal axis counts both charge and discharge as positive throughput. Choosing another cycle window preserves the accumulated balance.",
@@ -275,6 +401,20 @@ export function getTimeCapacityExplainer(
               formula: "Specific capacity (mAh/g) = capacity (mAh) / active material mass (g).",
               requires: ["capacity_mah", "active_material_mg", "voltage_v", "current_ma"],
             };
+  const xEquation =
+    xAxis === "capacity_mah_cm2"
+      ? equation(
+          "Areal capacity (mAh/cm²) = capacity (mAh) / electrode area (cm²)",
+          withUnit("Areal capacity", "mAh/cm²"),
+          frac(withUnit("capacity", "mAh"), withUnit("electrode area", "cm²")),
+        )
+      : xAxis === "capacity_mah_g"
+        ? equation(
+            "Specific capacity (mAh/g) = capacity (mAh) / active material mass (g)",
+            withUnit("Specific capacity", "mAh/g"),
+            frac(withUnit("capacity", "mAh"), withUnit("active material mass", "g")),
+          )
+        : undefined;
 
   const currentFormula =
     currentAxis === "current_density"
@@ -282,10 +422,26 @@ export function getTimeCapacityExplainer(
       : currentAxis === "c_rate"
         ? "C-rate (C) = current (mA) / nominal capacity (mAh)."
         : undefined;
+  const currentEquation =
+    currentAxis === "current_density"
+      ? equation(
+          "Current density (mA/cm²) = current (mA) / electrode area (cm²)",
+          withUnit("Current density", "mA/cm²"),
+          frac(withUnit("current", "mA"), withUnit("electrode area", "cm²")),
+        )
+      : currentAxis === "c_rate"
+        ? equation(
+            "C-rate (C) = current (mA) / nominal capacity (mAh)",
+            withUnit("C-rate", "C"),
+            frac(withUnit("current", "mA"), withUnit("nominal capacity", "mAh")),
+          )
+        : undefined;
 
   return {
     ...xInfo,
+    equation: xEquation,
     secondaryFormula: currentFormula,
+    secondaryEquation: currentEquation,
     requires:
       currentAxis === "current_density"
         ? Array.from(new Set([...xInfo.requires, "electrode_area_cm2"]))
@@ -295,6 +451,48 @@ export function getTimeCapacityExplainer(
     notes: [
       "Reset starts each half-cycle at zero. Mirrored discharge starts at the end of the charge assigned by Cycle pairing and runs left by its measured time or capacity.",
       "The current panel is optional and can use current, current density, or C-rate.",
+    ],
+  };
+}
+
+/** DCIR tab explainer; the unit is display-only (Spec 123 D4). */
+export function getDcirExplainer(
+  quantity: "absolute" | "relative",
+  unit: "mohm" | "ohm",
+): PlotExplainer {
+  const symbol = unit === "ohm" ? "Ω" : "mΩ";
+  const requires = ["voltage_v", "current_ma", "status"];
+  const pairing = "Each point pairs a rest step with the charge or discharge pulse that immediately follows it.";
+  if (quantity === "relative") {
+    const first = sub(mi("DCIR"), mtext("first"));
+    return {
+      title: "DCIR change from first",
+      formula: "DCIR change (%) = (DCIR − first DCIR) / first DCIR × 100.",
+      equation: equation(
+        "DCIR change (%) = (DCIR − DCIR first) / DCIR first × 100",
+        withUnit("DCIR change", "%"),
+        percentOf(row(mi("DCIR"), mo("−"), first), first),
+      ),
+      formulaNote: "DCIR first is the first valid measurement of the same line.",
+      requires,
+      notes: [pairing],
+    };
+  }
+  return {
+    title: "Direct-current internal resistance (DCIR)",
+    formula: `DCIR (${symbol}) = ΔV / I pulse.`,
+    equation: equation(
+      `DCIR (${symbol}) = ΔV / I pulse`,
+      withUnit("DCIR", symbol),
+      frac(mi("ΔV"), sub(mi("I"), mtext("pulse"))),
+    ),
+    formulaNote:
+      "ΔV is the change from the final rest voltage to the final pulse voltage, signed by the pulse " +
+      "direction; I pulse is the median absolute pulse current.",
+    requires,
+    notes: [
+      pairing,
+      "The unit only changes the display. Computed values and data exports stay in mΩ.",
     ],
   };
 }

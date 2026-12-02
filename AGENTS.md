@@ -16,7 +16,9 @@ Invalid capacity counters leave independently verified current and cycles availa
 settings and data, instrument errors, and unsupported layouts still fail shared validation.
 Verified BioLogic MB layouts provide voltage/time and voltage/capacity, excluding entire
 frequency-identified EIS executions and preserving acquisition gaps. MB capacity uses measured
-increments inside ordinary operations; unassignable boundary intervals are omitted. Classic MB
+increments inside ordinary operations; unassignable boundary intervals are omitted. The charge
+balance crosses an ordinary operation change only with the boundary row's recorded increment
+(Spec 123); EIS gaps still end it. Classic MB
 LOG/settings offsets are not GCPL metadata. See Spec 099 and `biologic_mb.py`.
 BioLogic `.mpt` files remain validation artifacts rather than user-imported sources. MPR/MPT parity
 is deferred future validation, not a Parent 041 merge blocker under the user's 2026-08-16
@@ -294,18 +296,23 @@ Cellxplorer/
 │   │   │       │   ├── RetainedAnalysisPanel.tsx  Frozen family views and bounded idle preparation
 │   │   │       │   ├── artifacts/  Saved previews, artifacts, draft cards, and cache warmup
 │   │   │       │   ├── families/   Analysis-family adapters and diagnostic-cycle policy
-│   │   │       │   │   └── time-capacity/ Time/Capacity navigation includes
-│   │   │       │   │                       timeCapacityWarmupPolicy.ts and
-│   │   │       │   │                       useTimeCapacityProgressiveWarmup.ts (Spec 058)
-│   │   │       │   │                       timeCapacityWarmupDebug.ts (temporary diagnostics)
-│   │   │       │   │                       timeCapacityRefinementReveal.ts (bounded rendered-frame crossfade)
-│   │   │       │   │                       timeCapacityDefaultWindow.ts (one-request default window, Spec 122)
+│   │   │       │   │   ├── time-capacity/ Time/Capacity navigation includes
+│   │   │       │   │   │                   timeCapacityWarmupPolicy.ts and
+│   │   │       │   │   │                   useTimeCapacityProgressiveWarmup.ts (Spec 058)
+│   │   │       │   │   │                   timeCapacityWarmupDebug.ts (temporary diagnostics)
+│   │   │       │   │   │                   timeCapacityRefinementReveal.ts (bounded rendered-frame crossfade)
+│   │   │       │   │   │                   timeCapacityDefaultWindow.ts (one-request default window, Spec 122)
+│   │   │       │   │   │                   timeCapacityBalanceStop.ts and BalanceEndNotice.tsx (balance end, Spec 123)
+│   │   │       │   │   │                   timeCapacityZoomScope.ts (samples that reset zoom memory, Spec 123)
+│   │   │       │   │   └── dcir/  DCIR card and policies, including dcirUnitPolicy.ts (mΩ/Ω display, Spec 123)
 │   │   │       │   ├── plotting/   Shared plot presentation, export, runtime, and style modules,
 │   │   │       │   │               including plotEntrance.ts (first-draw entrance, Spec 122)
 │   │   │       │   │               and plotWarmup.ts (idle WebGL shader warm-up, Spec 122),
 │   │   │       │   │                colorSlots.ts (palette position owned by each sample),
 │   │   │       │   │                seriesBaseStyle.ts (the only default-style resolver) and
-│   │   │       │   │                seriesEditorModel.ts (Series appearance rows) (Spec 120)
+│   │   │       │   │                seriesEditorModel.ts (Series appearance rows) (Spec 120),
+│   │   │       │   │                zoomArmLatch.ts (user-zoom pointer latch), plotEquations.ts and
+│   │   │       │   │                PlotEquationView.tsx (element-built MathML explainers) (Spec 123)
 │   │   │       │   ├── policies/   Analysis draft, plot, visibility, multi-source, and sample-picker policies
 │   │   │       │   │                analysisSpecLifecycle.ts (editor edits, saves and dead-group cleanup) (Spec 120)
 │   │   │       │   ├── protocol/   Protocol selection, normalization, and read-only structure views

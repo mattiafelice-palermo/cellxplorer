@@ -102,6 +102,15 @@ import {
   dcirIgnoreEmptyRestPauseForSegment,
   dcirTargetFromSteps,
 } from "./dcirProtocolPolicy";
+import {
+  dcirAxisUnits,
+  dcirQuantityLabel,
+  dcirStyleForUnitChange,
+  dcirUnitOf,
+  dcirValuesInUnit,
+  type DcirUnit,
+} from "./dcirUnitPolicy";
+import { getDcirExplainer } from "../../plotting/plotExplainers";
 
 interface DcirCandidate extends DcirSegmentTarget {
   id: string;
@@ -253,8 +262,8 @@ export function dcirTracesForResult(
 ): Plotly.Data[] {
   const view = dcirViewFor(spec);
   const style = currentPlotStyle(spec, "dcir");
-  const yColumn = view.quantity === "relative" ? "dcir_change_pct" : "dcir_mohm";
-  const yTitle = view.quantity === "relative" ? "DCIR change from first (%)" : "DCIR (mΩ)";
+  const unit = dcirUnitOf(view);
+  const yTitle = dcirQuantityLabel(view.quantity, unit);
   const defaultXTitle = dcirXTitle(view.x_axis);
   const visibleSeries = dcirVisibleSeries(result, spec);
   const descriptors = dcirSeriesDescriptors(visibleSeries);
@@ -280,7 +289,10 @@ export function dcirTracesForResult(
         type: "scatter",
         mode: seriesPlotlyMode(resolved),
         x,
-        y: item.quantities[yColumn],
+        y:
+          view.quantity === "relative"
+            ? item.quantities.dcir_change_pct
+            : dcirValuesInUnit(item.quantities.dcir_mohm, unit),
         name: resolved.name,
         showlegend: resolved.showInLegend,
         legendrank: legendRanks.get(descriptor.key),
@@ -302,18 +314,40 @@ export function dcirLayoutForSpec(
 ): Partial<Plotly.Layout> {
   const view = dcirViewFor(spec);
   const style = currentPlotStyle(spec, "dcir");
-  const yTitle = view.quantity === "relative" ? "DCIR change from first (%)" : "DCIR (mΩ)";
+  const unit = dcirUnitOf(view);
+  const yTitle = dcirQuantityLabel(view.quantity, unit);
   const defaultXTitle = dcirXTitle(view.x_axis);
   return simpleCartesianLayout(style, spec, {
     referenceAxes: [
       referenceAxis("x", `dcir:${view.x_axis}`, view.x_axis === "time" ? "h" : "", defaultXTitle),
-      referenceAxis("y", `dcir:${view.quantity}`, view.quantity === "relative" ? "%" : "mΩ", yTitle),
+      referenceAxis("y", `dcir:${view.quantity}`, dcirAxisUnits(view.quantity, unit), yTitle),
     ],
     traces,
     xTitle: defaultXTitle,
     yTitle,
     baseMargin: { l: 72, r: 20, t: 12, b: 56 },
   });
+}
+
+/**
+ * The spec whose traces and layout feed DCIR data files. Exports keep the
+ * computed table's milliohms; when the plot shows ohms, the y header is the
+ * milliohm default so a custom title written for ohms cannot mislabel values.
+ */
+export function dcirSpecForDataExport(spec: AnalysisSpec): AnalysisSpec {
+  const view = dcirViewFor(spec);
+  if (view.quantity !== "absolute" || dcirUnitOf(view) === "mohm") return spec;
+  return {
+    ...spec,
+    presentation: {
+      ...spec.presentation,
+      dcir_view: { ...view, unit: "mohm" },
+      plot_styles: {
+        ...(spec.presentation.plot_styles ?? {}),
+        dcir: { ...currentPlotStyle(spec, "dcir"), y_title: null },
+      },
+    },
+  };
 }
 
 export function useDcirResult(
@@ -585,6 +619,23 @@ export function DcirSettings({
         },
         ...patch,
       };
+    });
+
+  const setUnit = (next: DcirUnit) =>
+    update((draft) => {
+      const current = dcirViewFor(draft);
+      const from = dcirUnitOf(current);
+      if (from === next) return;
+      draft.presentation.dcir_view = { ...current, unit: next };
+      // Keep the same view: a stored y range and bound reference lines follow the unit.
+      const style = currentPlotStyle(draft, "dcir");
+      const converted = dcirStyleForUnitChange(style, current.quantity, from, next);
+      if (converted !== style) {
+        draft.presentation.plot_styles = {
+          ...(draft.presentation.plot_styles ?? {}),
+          dcir: converted,
+        };
+      }
     });
 
   const writeSeries = (next: DcirSeriesSpec[]) =>
@@ -1030,18 +1081,31 @@ export function DcirSettings({
         <Stack gap="sm">
           <Box>
             <Text size="sm" fw={500} mb={4}>Value</Text>
-            <SegmentedControl
-              fullWidth
-              size="xs"
-              value={view.quantity}
-              data={[
-                { value: "absolute", label: "DCIR (mΩ)" },
-                { value: "relative", label: "Change (%)" },
-              ]}
-              onChange={(value) =>
-                patchView({ quantity: value as DcirViewSpec["quantity"] })
-              }
-            />
+            <Group gap={6} wrap="nowrap">
+              <SegmentedControl
+                size="xs"
+                style={{ flex: 1 }}
+                value={view.quantity}
+                data={[
+                  { value: "absolute", label: dcirQuantityLabel("absolute", dcirUnitOf(view)) },
+                  { value: "relative", label: "Change (%)" },
+                ]}
+                onChange={(value) =>
+                  patchView({ quantity: value as DcirViewSpec["quantity"] })
+                }
+              />
+              <SegmentedControl
+                size="xs"
+                aria-label="DCIR unit"
+                disabled={view.quantity === "relative"}
+                value={dcirUnitOf(view)}
+                data={[
+                  { value: "mohm", label: "mΩ" },
+                  { value: "ohm", label: "Ω" },
+                ]}
+                onChange={(value) => setUnit(value as DcirUnit)}
+              />
+            </Group>
           </Box>
           <Select
             label="X axis"
@@ -1143,8 +1207,10 @@ export function DcirPlotCard({
   const style = currentPlotStyle(spec, "dcir");
   const result = useDcirResult(analysisId, spec);
   const series = seriesFor(spec);
-  const yTitle = view.quantity === "relative" ? "DCIR change from first (%)" : "DCIR (mΩ)";
+  const unit = dcirUnitOf(view);
+  const yTitle = dcirQuantityLabel(view.quantity, unit);
   const defaultXTitle = dcirXTitle(view.x_axis);
+  const explainer = getDcirExplainer(view.quantity, unit);
   const viewSignature = useMemo(() => familyPlotViewSignature(spec), [spec]);
   const plotConfig = useMemo(() => ({ displaylogo: false, responsive: true }), []);
   const traces = useMemo(
@@ -1266,7 +1332,12 @@ export function DcirPlotCard({
 
   const dataExport = async (baseName: string, exportStyle: PlotStyle = style) => {
     try {
-      await downloadDataExport(tracesToColumns(traces, layout), exportStyle, baseName);
+      // Data files keep the computed table's mΩ whatever unit the plot shows.
+      const exportSpec = dcirSpecForDataExport(spec);
+      const exportTraces =
+        exportSpec === spec || !result.data ? traces : dcirTracesForResult(result.data, exportSpec);
+      const exportLayout = exportSpec === spec ? layout : dcirLayoutForSpec(exportSpec, exportTraces);
+      await downloadDataExport(tracesToColumns(exportTraces, exportLayout), exportStyle, baseName);
     } catch (error) {
       notifications.show({
         color: "red",
@@ -1287,6 +1358,7 @@ export function DcirPlotCard({
           tabName="DCIR"
           plotName={plotName}
           subtitle={`${yTitle} vs ${defaultXTitle.toLowerCase()}`}
+          explainer={explainer}
           quantityName={yTitle}
           xAxisName={style.x_title ?? defaultXTitle}
           sampleSummary={`${traces.length} ${traces.length === 1 ? "series" : "series"}`}

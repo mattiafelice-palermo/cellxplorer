@@ -107,6 +107,27 @@ class BiologicMbTests(unittest.TestCase):
         self.assertTrue(calc.per_cycle(frame).empty)
         self.assertEqual(frame.charge_capacity_mah.tolist(), [0, 1])
 
+    def test_operation_boundary_keeps_its_recorded_increment_except_after_eis(self):
+        """Spec 123 D1: the boundary row's dq is the measured charge since the previous record."""
+        from app.services import charge_balance
+
+        rows = eis_rows()
+        rows[7] = dict(rows[7], dq=-0.5)
+        frame = parsing.parse_timeseries(write_mb(self.directory / "eis.mpr", rows))
+        # Row 2 follows the excluded EIS execution: a gap, not a measured boundary.
+        np.testing.assert_allclose(frame.biologic_mb_boundary_dq_mah, [np.nan] * 4 + [-0.5, np.nan], equal_nan=True)
+        self.assertTrue(charge_balance.trajectory(frame.assign(segment=0)).charge_balance_mah.iloc[2:].isna().all())
+
+        plain = [dict(time=100, q=0), dict(time=110, dq=1, q=1),
+                 dict(time=120, ns=1, current=-1, half=1, dq=-0.5, q=-0.5),
+                 dict(time=130, ns=1, current=-1, half=1, dq=-2, q=-2.5)]
+        frame = parsing.parse_timeseries(write_mb(self.directory / "plain.mpr", plain, frequency=False))
+        self.assertEqual(frame.discharge_capacity_mah.tolist(), [0, 0, 0, 2])  # capacity is unchanged
+        result = charge_balance.trajectory(frame.assign(segment=0), include_half_cycle=True)
+        self.assertEqual(result.charge_balance_mah.tolist(), [0, 1, 0.5, -1.5])
+        self.assertEqual(result.charge_throughput_mah.tolist(), [0, 1, 1.5, 3.5])
+        self.assertEqual(result.half_cycle_mah.tolist(), [0, 1, 0.5, 2.5])
+
     def test_independent_scientific_checks_in_both_modes_preserve_eis_exclusion(self):
         for name, mutate in [
             ("clock", lambda r: r[1].update(time=90)),

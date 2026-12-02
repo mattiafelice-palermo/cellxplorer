@@ -2,6 +2,8 @@ import { postTimeCapacity, supportsDayCoordinates } from "../../../../../api";
 import { withMprReadNotice } from "../../plotting/mprReadNotice";
 import { PLOT_TIME_UNITS, secondsPerPlotTimeUnit } from "../../../../../plotTimeUnits";
 import { NegativeTimeNotice } from "./NegativeTimeNotice";
+import { BalanceEndNotice } from "./BalanceEndNotice";
+import { balanceStopShapes } from "./timeCapacityBalanceStop";
 import { ChargeBalanceControls } from "./ChargeBalanceControls";
 import { timeCapacityShadeRenderer, withSeriesShadeKeys } from "./timeCapacityShadeTraces";
 import { liveCycleShadeTraces } from "./liveCycleShades";
@@ -108,8 +110,12 @@ import {
   pngWithPpi,
   resolveExportPlan,
   slugFilename,
+  normalizedRowStride,
+  strideColumns,
+  timeCapacityExportPointBudget,
   tracesToColumns,
 } from "../../plotting/plotExport";
+import { autoFitForUnheldAxes, sampleMembershipSignature as membershipSignature } from "./timeCapacityZoomScope";
 import {
   axisGapDelta,
   draggedLegendPoint,
@@ -973,6 +979,12 @@ function timeCapacityTraceVisibleForSpec(trace: Plotly.Data, spec: AnalysisSpec)
     cellxplorer_analysis_sample?: TimeCapacityAnalysisSampleReference;
   }).cellxplorer_analysis_sample;
   return sample ? !timeCapacityTraceIsHidden(sample, spec) : true;
+}
+
+function textSignature(text: string): string {
+  let hash = 5381;
+  for (let index = 0; index < text.length; index += 1) hash = ((hash * 33) ^ text.charCodeAt(index)) >>> 0;
+  return hash.toString(36);
 }
 
 export function timeCapacityLayout(
@@ -2699,6 +2711,16 @@ function TimeCapacityPlotCardView({
     () => plotTraces.map((trace) => timeCapacityTraceVisibleForSpec(trace, spec)),
     [plotTraces, spec],
   );
+  const balanceStops = useMemo(() => balanceStopShapes(incompleteBalance, (cellId) => {
+    for (const trace of plotTraces as Array<Record<string, any>>) {
+      if (trace.cellxplorer_analysis_sample?.cell_id === cellId && (trace.yaxis ?? "y") === "y") {
+        return typeof trace.line?.color === "string" ? trace.line.color : undefined;
+      }
+    }
+    return undefined;
+  }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [JSON.stringify(incompleteBalance), plotTraces]);
   const visiblePlotTraces = useMemo(
     () => plotTraces.filter((_, index) => plotTraceVisibility[index] !== false),
     [plotTraceVisibility, plotTraces],
@@ -2844,6 +2866,9 @@ function TimeCapacityPlotCardView({
     hiddenSeriesIds: [...(spec.presentation.hidden_series_ids ?? [])].sort(),
     hiddenAnalysisSegmentIds: [...(spec.presentation.hidden_analysis_segment_ids ?? [])].sort(),
   });
+  // Spec 123 D3: which samples the analysis contains, regardless of hiding.
+  // Review 1, F1: hiding a Cell is stored as an exclusion and must keep the zoom.
+  const sampleMembershipSignature = membershipSignature(spec.selection);
   const visibleAutoFitSignature = JSON.stringify({
     plotKey,
     sampleVisibilitySignature,
@@ -2858,7 +2883,7 @@ function TimeCapacityPlotCardView({
     stacked: cfg.stacked,
   });
   const lastVisibleAutoFitSignatureRef = useRef<string | null>(null);
-  const zoomSignature = `${plotKey ?? analysisId}|${cfg.view}|${cfg.view === "charge_balance" ? JSON.stringify(cfg.balance) : ""}|${cfg.x_axis}|${cfg.time_unit}|${cfg.display_mode}|${cfg.time_reference ?? "selected_range"}|${plotAxisStyle.x_axis.mode}|${plotAxisStyle.y_axis.mode}|${plotAxisStyle.y2_axis.mode}`;
+  const zoomSignature = `${plotKey ?? analysisId}|${cfg.view}|${cfg.view === "charge_balance" ? JSON.stringify(cfg.balance) : ""}|${cfg.x_axis}|${cfg.time_unit}|${cfg.display_mode}|${cfg.time_reference ?? "selected_range"}|${plotAxisStyle.x_axis.mode}|${plotAxisStyle.y_axis.mode}|${plotAxisStyle.y2_axis.mode}|${sampleMembershipSignature}`;
   const zoom = useZoomMemory(zoomSignature, !cfg.stacked || (cfg.view !== "voltage_current" && cfg.view !== "charge_balance"));
   const zoomResetRef = useRef(zoom.reset);
   zoomResetRef.current = zoom.reset;
@@ -2869,9 +2894,13 @@ function TimeCapacityPlotCardView({
     x?: [number, number];
     y?: [number, number];
   } | null>(null);
-  const stackedViewportFitSignatureRef = useRef(visibleAutoFitSignature);
-  if (stackedViewportFitSignatureRef.current !== visibleAutoFitSignature) {
-    stackedViewportFitSignatureRef.current = visibleAutoFitSignature;
+  // Review 2, G1: like zoom memory, a stacked viewport belongs to the sample
+  // membership and axis setup (`zoomSignature`); hiding a sample keeps it.
+  // Review 3, H1: leaving the stacked layout drops it too.
+  const stackedViewportScope = `${zoomSignature}|${cfg.stacked ? "stacked" : "single"}`;
+  const stackedViewportFitSignatureRef = useRef(stackedViewportScope);
+  if (stackedViewportFitSignatureRef.current !== stackedViewportScope) {
+    stackedViewportFitSignatureRef.current = stackedViewportScope;
     stackedViewportRef.current = null;
   }
 
@@ -2943,7 +2972,10 @@ function TimeCapacityPlotCardView({
     // Auto ranges are applied with Plotly.relayout alongside the trace restyle.
     const base = zoom.apply(timeCapacityLayout(plotResult, scientificRenderSpec, plotTraces));
     const next = { ...base } as Record<string, unknown>;
-    if (base.uirevision != null && plotKey) next.uirevision = `${plotKey}|${base.uirevision}`;
+    // Spec 123 D3: adding or removing a sample is a new UI revision, so Plotly
+    // drops a mouse range kept from the previous samples. Hiding is not: it
+    // keeps the user's zoom and refits only Auto axes (see the visibility fit).
+    if (base.uirevision != null && plotKey) next.uirevision = `${plotKey}|${base.uirevision}|${textSignature(sampleMembershipSignature)}`;
     const rememberedViewport = stackedViewportRef.current;
     const retainedY = panFrozenYRef.current ?? (
       cfg.stacked && rememberedViewport?.signature === zoomSignature
@@ -2975,6 +3007,9 @@ function TimeCapacityPlotCardView({
         next.xaxis2 = { ...(base.xaxis2 ?? {}), range: [...liveX], autorange: false };
       }
     }
+    if (balanceStops.length) {
+      next.shapes = [...((base as { shapes?: unknown[] }).shapes ?? []), ...balanceStops];
+    }
     if (!retainedY) return next as typeof base;
     next.yaxis = { ...(base.yaxis ?? {}), range: [...retainedY], autorange: false };
     return next as typeof base;
@@ -2992,6 +3027,8 @@ function TimeCapacityPlotCardView({
       activeRefinedResult,
       refinementLifecycle,
       zoomSignature,
+      balanceStops,
+      sampleMembershipSignature,
     ]
   );
 
@@ -3210,8 +3247,31 @@ function TimeCapacityPlotCardView({
   );
   // Keep the complete previous figure together while a different scientific request loads.
   // It is display-only. Exports, navigation and styling continue to use the requested result.
-  const figure = { data: traces, layout, config: plotConfig, traceVisibility, traceVisibilityLayoutUpdate,
-    traceVisibilityLayoutKey: visibleAutoFitSignature };
+  // Spec 123 D3: the wrapper refits Auto axes to the shown samples after a
+  // visibility edit and after every later figure update. An axis that carries
+  // the user's zoom or a retained viewport keeps it.
+  const plotVisibilityLayoutUpdate = useMemo(() => {
+    const heldAxes = new Set<string>();
+    const remembered = zoom.held();
+    // Stacked x axes are matched, and the fit names the bottom one.
+    if (remembered.x) heldAxes.add("xaxis").add("xaxis2");
+    if (remembered.y) heldAxes.add("yaxis");
+    const stackedViewport = stackedViewportRef.current;
+    if (stackedViewport?.signature === zoomSignature) {
+      if (stackedViewport.x) heldAxes.add("xaxis").add("xaxis2");
+      if (stackedViewport.y) heldAxes.add("yaxis");
+    }
+    if (cfg.stacked && activeRefinedResult && refinementLifecycle.displayed?.viewport) heldAxes.add("xaxis").add("xaxis2");
+    if (panPresentationActive) heldAxes.add("xaxis").add("xaxis2");
+    if (frozenY) heldAxes.add("yaxis");
+    return autoFitForUnheldAxes(traceVisibilityLayoutUpdate, heldAxes) as Partial<Plotly.Layout>;
+    // The zoom lives in refs; every pointer-driven relayout bumps plotViewportChangeKey.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [traceVisibilityLayoutUpdate, plotViewportChangeKey, zoomSignature,
+    cfg.stacked, activeRefinedResult, refinementLifecycle, panPresentationActive, frozenY]);
+  const figure = { data: traces, layout, config: plotConfig, traceVisibility,
+    traceVisibilityLayoutUpdate: plotVisibilityLayoutUpdate,
+    traceVisibilityLayoutKey: `${visibleAutoFitSignature}|${Object.keys(plotVisibilityLayoutUpdate).sort().join(",")}` };
   const previousFigure = useRef<typeof figure>();
   useLayoutEffect(() => {
     if (calibrationNeeded || (!loadingWithoutResult && !traces.length)) previousFigure.current = undefined;
@@ -3350,6 +3410,16 @@ function TimeCapacityPlotCardView({
     const viewport = axisPrefixes.map(readRange).find((value) => value !== null) ?? null;
     const yViewport = cfg.stacked ? readRange("yaxis") : null;
     if (axisPrefixes.some((prefix) => relayout[`${prefix}.autorange`] === true)) {
+      if (pointerDriven && plotTraceVisibility.some((visible) => visible === false)) {
+        // Spec 123 D3: Plotly's autoscale counts hidden (opacity 0) samples.
+        const fit = Object.fromEntries(Object.entries(traceVisibilityLayoutUpdate).filter(([key]) => key.endsWith(".range")));
+        const div = plotDivRef.current;
+        if (div && Object.keys(fit).length) {
+          requestAnimationFrame(() => {
+            if (plotDivRef.current === div) void Promise.resolve(PlotlyLib.relayout(div as never, fit as never)).catch(() => undefined);
+          });
+        }
+      }
       if (pointerDriven) {
         stackedViewportRef.current = null;
         setPlotViewportCycleRange(null);
@@ -3613,6 +3683,7 @@ function TimeCapacityPlotCardView({
             decimal_separator: exportStyle.data_decimal_separator,
             delimiter: exportStyle.data_delimiter,
             x_range: livePlotXRange,
+            row_stride: normalizedRowStride(exportStyle.data_row_stride ?? 1),
             plan: nativePlan,
           },
         );
@@ -3693,6 +3764,7 @@ function TimeCapacityPlotCardView({
         markExportStage("trace_build_ms", traceStarted);
         columns = tracesToColumns(fullTraces, layout, livePlotXRange);
       }
+      columns = strideColumns(columns, normalizedRowStride(exportStyle.data_row_stride ?? 1));
       markExportStage("column_build_ms", columnStarted);
       if (columns.length === 0) {
         throw new Error("No data is available for the selected voltage quantity.");
@@ -3743,6 +3815,38 @@ function TimeCapacityPlotCardView({
           ? `Saving ${statusFormat} file…`
           : undefined;
 
+  /**
+   * Spec 123 D8: an image export redraws the shown x range from the recorded
+   * rows at the output image's resolution, not from the screen's overview.
+   * Returns null when the detail cannot be loaded; the caller then uses the
+   * data on screen and says so.
+   */
+  const fullDetailExportTraces = async (pixelWidth: number): Promise<Plotly.Data[] | null> => {
+    if (analysisId == null) return null;
+    const fullLayout = (plotDivRef.current as unknown as {
+      _fullLayout?: Record<string, { range?: unknown[]; type?: string } | undefined>;
+    } | null)?._fullLayout;
+    const axis = fullLayout?.[cfg.stacked ? "xaxis2" : "xaxis"] ?? fullLayout?.xaxis;
+    const range = axis?.type !== "log" && Array.isArray(axis?.range) && axis.range.length === 2 &&
+      axis.range.every((value) => typeof value === "number" && Number.isFinite(value))
+      ? [axis.range[0] as number, axis.range[1] as number]
+      : null;
+    try {
+      const detail = await postTimeCapacity<TimeCapacityResult>(
+        `/api/analyses/${analysisId}/time-capacity/figure`,
+        {
+          spec: scientificRenderSpec,
+          x_range: range,
+          max_points_per_cell: timeCapacityExportPointBudget(pixelWidth, currentResult?.cell_traces?.length ?? 1),
+        },
+      );
+      const traces = timeCapacityTracesForResult(detail, renderSpec);
+      return traces.length ? traces : null;
+    } catch {
+      return null;
+    }
+  };
+
   const exportPlot = async (
     format: PlotExportFormat,
     baseName: string,
@@ -3753,7 +3857,16 @@ function TimeCapacityPlotCardView({
       const plan = resolveExportPlan(exportStyle, currentViewSize(), layout);
       const ppi = Math.max(36, exportStyle.export_ppi ?? 96);
       const filename = slugFilename(baseName);
-      const outputTraces = format === "png" ? exportInteractiveTraces : exportTraces;
+      const detailTraces = await fullDetailExportTraces(plan.pixelWidth);
+      if (!detailTraces) {
+        notifications.show({
+          message: "The full-detail data could not be loaded, so the image uses the detail shown on screen.",
+          color: "yellow",
+        });
+      }
+      const outputTraces = detailTraces
+        ? (format === "png" ? interactivePlotTraces(detailTraces) : detailTraces)
+        : (format === "png" ? exportInteractiveTraces : exportTraces);
       const figure = exportFigure(outputTraces, layout, exportStyle, plotName, plan);
       const toImage = (
         PlotlyLib as unknown as { toImage: (fig: unknown, options: unknown) => Promise<string> }
@@ -3846,9 +3959,11 @@ function TimeCapacityPlotCardView({
   );
   const negativeCycle = active ? negativeTimeOriginCycle(renderCfg, visibleXAxisExtent?.[0]) : null;
   const activeOutOfWindow = active && !loadingWithoutResult ? outOfWindowNotice : null;
+  const activeBalanceEnd = active && !loadingWithoutResult ? incompleteBalance : [];
   const titleNotice =
-    negativeCycle === null && activeOutOfWindow === null ? null : (
+    negativeCycle === null && activeOutOfWindow === null && activeBalanceEnd.length === 0 ? null : (
       <Group gap={6} wrap="nowrap">
+        <BalanceEndNotice badges={activeBalanceEnd} />
         <NegativeTimeNotice key={`${plotKey}:neg`} cycle={negativeCycle} />
         <OutOfWindowCellsNotice
           key={`${plotKey}:oow`}
@@ -3956,10 +4071,6 @@ function TimeCapacityPlotCardView({
             </Group>
           </Alert>
         )}
-        {incompleteBalance.length > 0 && <Text size="xs" c="dimmed">
-          Charge transfer is uncertain after a gap or an unverified reading in {incompleteBalance.map(b => b.cell_name).join(", ")}.
-          {" "}The balance ends at the last supported sample.
-        </Text>}
         {missingCalibration.length > 0 && missingCalibration.length < balanceCells.length && <Text size="xs" c="dimmed">
           Set a starting SOC and a capacity reference for {missingCalibration.map(trace => trace.cell_name).join(", ")}.
         </Text>}

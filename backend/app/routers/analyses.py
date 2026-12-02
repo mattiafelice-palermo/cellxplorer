@@ -498,7 +498,16 @@ class TimeCapacityDataExportRequest(BaseModel):
     decimal_separator: Literal["point", "comma"] = "point"
     delimiter: Literal["comma", "semicolon", "tab"] = "comma"
     x_range: tuple[float, float] | None = None
+    row_stride: int = Field(default=1, ge=1, le=1000)
     plan: TimeCapacityExportPlan
+
+
+class TimeCapacityFigureExportRequest(BaseModel):
+    """Spec 123 D8: rows for an image export, never cached or persisted."""
+
+    spec: dict
+    x_range: tuple[float, float] | None = None
+    max_points_per_cell: int = Field(ge=1_000, le=250_000)
 
 
 class TimeCapacityRefinementRequest(BaseModel):
@@ -1813,6 +1822,46 @@ def compute_time_capacity_analysis(analysis_id: int, req: ComputeRequest, db: Se
         raise
 
 
+@router.post("/analyses/{analysis_id}/time-capacity/figure")
+def time_capacity_figure_export_data(
+    analysis_id: int,
+    req: TimeCapacityFigureExportRequest,
+    db: Session = Depends(get_db),
+):
+    """Return the drawn rows inside an image export's x range at the image's resolution.
+
+    Every row in the range is returned up to the per-Cell budget; above it the
+    min/max envelope keeps each narrow excursion. The screen's display budget,
+    which depends on the plot's on-screen width, does not apply.
+    """
+
+    analysis = db.get(Analysis, analysis_id)
+    if analysis is None:
+        raise HTTPException(404, "No such analysis")
+    x_range = req.x_range
+    if x_range is not None and not all(math.isfinite(value) for value in x_range):
+        raise HTTPException(422, "The exported plot range is not finite")
+    spec = req.spec
+    request_context = engine.build_analysis_request_context(
+        db,
+        spec,
+        analysis.provenance,
+        use_current_versions=False,
+    )
+    _guard_canonical_cycling(db, spec, request_context=request_context)
+    result = engine.compute_time_capacity(
+        db,
+        spec,
+        analysis.provenance,
+        precision="standard",
+        compact=True,
+        request_context=request_context,
+        display_x_range=x_range,
+        display_max_points=req.max_points_per_cell,
+    )
+    return fast_json(result)
+
+
 @router.post("/analyses/{analysis_id}/time-capacity/export")
 def export_time_capacity_data(
     analysis_id: int,
@@ -1868,6 +1917,7 @@ def export_time_capacity_data(
             decimal_separator=req.decimal_separator,
             delimiter=req.delimiter,
             x_range=x_range,
+            row_stride=req.row_stride,
         )
     except ValueError as exc:
         export_path.unlink(missing_ok=True)

@@ -1017,6 +1017,8 @@ export interface DcirViewSpec {
   quantity: "absolute" | "relative";
   x_axis: "occurrence" | "cycle" | "time";
   candidate_filter: DcirCandidateFilter;
+  /** Display-only unit of absolute DCIR; absent means mΩ. Data stays in mΩ. */
+  unit?: "mohm" | "ohm";
 }
 
 export interface ChargeabilityComputationSpec {
@@ -1377,6 +1379,8 @@ export interface PlotStyle {
   data_precision: "standard" | "full";
   data_decimal_separator: "point" | "comma";
   data_delimiter: "comma" | "semicolon" | "tab";
+  /** Spec 123 D9: keep every Nth row of a Time/Capacity data export (1 = all rows). */
+  data_row_stride?: number;
   export_settings_version: number;
   export_format: PlotExportFormat;
   export_aspect_ratio: PlotAspectRatioKey;
@@ -1810,6 +1814,10 @@ export interface Badge {
   limitations?: MprReadPresentation["interpretation_warnings"];
   cell_id?: number;
   cell_name?: string;
+  /** Spec 123 D2: display x of the last supported charge-balance sample, when shown. */
+  stop_x?: number;
+  /** The balance is unknown from the Cell's first sample (Spec 123 review 1, F7). */
+  unknown_from_start?: boolean;
   file?: string;
   added_cell_ids?: number[];
   removed_cell_ids?: number[];

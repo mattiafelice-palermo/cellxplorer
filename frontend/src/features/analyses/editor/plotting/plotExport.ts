@@ -53,6 +53,39 @@ function valuesAtIndices<T>(values: readonly T[], indices: readonly number[] | n
   return indices === null ? (values as T[]) : indices.map((index) => values[index]);
 }
 
+/**
+ * Points per Cell for an image export (Spec 123 D8): about ten per output pixel
+ * column, so the min/max envelope is visually identical to every row. Review 1,
+ * F4: a shared total keeps an export of many Cells bounded; the server never
+ * accepts fewer than 1 000 per Cell.
+ */
+export const TIME_CAPACITY_EXPORT_TOTAL_POINTS = 1_000_000;
+
+export function timeCapacityExportPointBudget(pixelWidth: number, cellCount = 1): number {
+  const width = Number.isFinite(pixelWidth) && pixelWidth > 0 ? pixelWidth : 1200;
+  const perCell = Math.min(250_000, Math.max(20_000, Math.ceil(width * 10)));
+  const cells = Number.isFinite(cellCount) && cellCount > 1 ? Math.floor(cellCount) : 1;
+  return Math.max(1_000, Math.min(perCell, Math.floor(TIME_CAPACITY_EXPORT_TOTAL_POINTS / cells)));
+}
+
+/** Spec 123 D9: the export keeps every Nth row; anything invalid means every row. */
+export function normalizedRowStride(value: unknown): number {
+  const stride = Math.round(Number(value));
+  return Number.isFinite(stride) ? Math.min(1000, Math.max(1, stride)) : 1;
+}
+
+/** Keep every Nth value of each column, always with its first and last value. */
+export function strideColumns<T extends { values: unknown[] }>(columns: T[], stride: number): T[] {
+  const step = normalizedRowStride(stride);
+  if (step === 1) return columns;
+  return columns.map((column) => {
+    const count = column.values.length;
+    if (count === 0) return column;
+    const values = column.values.filter((_, index) => index % step === 0 || index === count - 1);
+    return { ...column, values } as T;
+  });
+}
+
 export function tracesToColumns(
   traces: Plotly.Data[],
   layout: Partial<Plotly.Layout>,
