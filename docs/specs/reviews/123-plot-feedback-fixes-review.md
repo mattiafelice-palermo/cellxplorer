@@ -217,3 +217,96 @@ line is drawn for any Cell. Fix: send a distinct flag (for example `stop_x: null
 | F7 | Fixed. The badge carries `unknown_from_start`; the notice says "The dotted line marks that point" only when a line is drawn and names Cells whose balance is unknown from the first sample separately from those whose stop is outside the shown cycles. |
 | F8 | Added: figure route bounds, 404, non-finite range and response size; `row_stride` bounds; same-polarity MB change, rest → rest, a rejected carried row; `unknown_from_start`; export re-entry break. |
 | F9 | Fixed: knowledge doc and spec describe the latch as armed by a pointer press only, the hide/refit rules and the shared budget; AGENTS tree guides restored and the new file listed. The notices' window-level Escape listener is kept: they are transient hints, and Escape closing them from anywhere matches the owner's request that they never stay on top. |
+
+## Review 2 (2026-12-02)
+
+Reviewed `git diff 3a53e05e 29cc184e` and the response table above. The Python suite and preflight
+were not run; `spec123PlotFeedback.test.ts` and `plotVisibilityLifecycle.test.ts` pass (23 tests).
+**Verdict: one important finding left (G1); otherwise the review 1 fixes hold.** F2, F3, F4, F5 and
+F7 are resolved as described. F1 is resolved as written (membership no longer contains
+exclusions), but the behaviour it was meant to deliver, "hiding keeps a mouse zoom", still fails in
+the most common order of actions, for a reason F2 already pointed at: the card decides which axes
+the wrapper may refit from the declarative `layout`, and a mouse zoom does not reach that object.
+F6, F8 and F9 are accepted as handled.
+
+### G1 — important — Zoom, then hide: the wrapper's fit still overrides the zoom, because the filter reads `layout`, not the zoom state
+
+`TimeCapacityPlotCard.tsx` `plotVisibilityLayoutUpdate` (the memo over `[layout, traceVisibilityLayoutUpdate]`).
+
+The filter drops an axis from the fit only when `layout[axis].range` is set. A mouse zoom stores its
+range in refs (`useZoomMemory.stored`, `stackedViewportRef`) and Plotly keeps it through
+`uirevision`; the `layout` memo is not rebuilt, because none of its dependencies change on a zoom
+(`plotViewportChangeKey` is not one, `refinementLifecycle` is a stable ref). It is rebuilt only when
+a refined result arrives or is cleared, or the result, style or pan state changes. Hiding does not
+rebuild it either: `scientificRenderSpec` depends on `[currentResult, viewSignature]`, and
+`timeCapacityViewSignature` is visibility-neutral by design.
+
+Scenario: two Cells, x and y on Auto, a view or zoom that does not produce a refinement (capacity
+axis, a small Cell already at full detail, or a zoom not "worthwhile"). Drag-zoom, then hide one
+Cell. `traceVisibility` changes, so `changed.length > 0`; the layout key changes with
+`sampleVisibilitySignature`; `layout.xaxis.range` and `layout.yaxis.range` are still unset, so the
+update holds the full visible extent for both axes and the wrapper relayouts to it. The zoom is
+gone on screen, while zoom memory still holds it and re-applies it at the next layout rebuild.
+Before the F1 fix this path was hidden by the zoom reset; now it is what the user gets.
+The same root cause answers the coordinator's replacement question in one narrow case: a
+replacement that does not rebuild `layout` (a config-only `Plotly.react`, for example when the
+modebar button list changes) now counts as `completesReplacement`, resets the fit and refits a
+zoomed axis. A replacement that brings new data or a refined result does rebuild `layout`, the zoom
+is injected (`zoom.apply`, `retainedX`/`retainedY`), the axis is filtered out, and the held zoom
+survives. That case is fine.
+
+From reading the code; not run in the browser.
+
+Fix: decide from the zoom state itself instead of the last built layout. For example give
+`useZoomMemory` a `held(): { x: boolean; y: boolean }` reader for the current signature and have
+`plotVisibilityLayoutUpdate` drop an axis when the declarative layout has a range **or** zoom
+memory holds one for it **or** `stackedViewportRef` holds one for the current `zoomSignature`.
+The memo re-runs on a hide because the visible extents change, so reading the refs there is
+current; add `plotViewportChangeKey` to its dependencies to be safe. Add a card-level policy test:
+"zoom held on x and y → hide yields an empty fit; zoom held on x only → fit contains only y".
+
+### G2 — nit — Renaming a sample resets the zoom
+
+`timeCapacityZoomScope.ts`: the signature is `JSON.stringify(selection.entries)`, and an entry
+carries `label_override`. Editing a sample's label is not a membership change but changes
+`zoomSignature` and `uirevision`. Fix: map entries to `${kind}:${ref_id}` before joining, as review
+1 suggested.
+
+### Checked and fine in round 2
+
+- `isOwnRelayout` and Plotly's key forms: in the bundled plotly.js 2.35 `_relayout` builds the
+  event data as a deep copy of the update object it was given (`extendDeepAll({}, aobj)`, taken
+  before any implied edits), so the wrapper's own event has exactly the fit's keys and values
+  (`"xaxis.range": [a, b]`, `"xaxis.autorange": false`). A user zoom reports `xaxis.range[0]` /
+  `[1]` keys, which are not in the fit, and passes through. The only false match is a user
+  autoscale that lands during a fit whose content is itself only `autorange: true`; negligible.
+- The own-relayout ref is set only around `Plotly.relayout` and the event is emitted before that
+  promise resolves, so the echo is always withheld and nothing else is.
+- F2: an event-driven `onUpdate` no longer resets the fit (harness: relayout stays at 1); a
+  replacement figure with a hidden sample refits once (harness: 2). No feedback loop: the echo's
+  `onUpdate` is still ignored while the depth is above zero.
+- F4: `timeCapacityExportPointBudget(width, cells)` caps the total at 1 000 000 and never goes
+  below the route's 1 000 minimum. It counts hidden Cells too, which only makes it more
+  conservative. Hidden Cells still being computed is accepted as deferred.
+- F5: re-entries are taken on raw row indices before downsampling and merged with the balance
+  breaks; `time_capacity_sampling_metadata` maps them to the next kept row, so a dropped re-entry
+  row still yields a break.
+- F7: `unknown_from_start` is set only when the first row is unsupported; the notice names the
+  three groups separately and mentions the dotted line only when one is drawn.
+
+## Response to review 2 (2026-12-02)
+
+| Finding | Outcome |
+|---|---|
+| G1 | Fixed. `useZoomMemory` gains `held()`, and the card builds the held axes from it, the stacked viewport (now scoped by `zoomSignature`, so hiding keeps it), an accepted stacked refinement viewport, a live pan and a frozen pan y. `autoFitForUnheldAxes` drops held axes. A held x covers `xaxis` and `xaxis2` (matched stacked axes; the fit names `xaxis2`). The memo re-runs on every pointer-driven relayout (`plotViewportChangeKey`). |
+| G1, follow-up found in the browser | The first G1 fix also kept the layout check ("drop an axis whose layout has a range"). That emptied the fit for every axis: Plotly writes its computed `range` back into the layout object it receives (keeping `autorange: true`), so after the first draw every Auto axis looked fixed, and hiding never refit; after an autoscale, the memoized layout also still carried the released zoom. The layout is no longer consulted; Manual axes were already absent from the fit (`fit()` returns for `mode !== "auto"`). |
+| G2 | Fixed. Membership maps entries to `kind:ref_id`; renaming a sample keeps the zoom (test). |
+
+Browser check (stacked charge balance, five Cells, hiding LFP-25C-01, the longest): with no zoom the
+wrapper relayouts x to the remaining Cells (`xaxis2` 0–57 844 padded) and y to 57 mAh; after a
+drag-zoom it relayouts only the unzoomed current axis, and x and y keep 13 470–46 138 / 37.6–91.2;
+after a double-click autoscale it again relayouts x and y to the remaining Cells. Before the
+follow-up the fit was `{"yaxis3.autorange": true}` alone. The in-app pane was hidden, so the browser
+never fired animation frames and Plotly completed each relayout only at the next input; the check
+therefore reads the relayout the wrapper issued.
+

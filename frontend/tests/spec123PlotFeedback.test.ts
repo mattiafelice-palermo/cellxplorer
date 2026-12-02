@@ -10,7 +10,10 @@ import {
 } from "../src/features/analyses/editor/plotting/plotExport.ts";
 import { createZoomArmLatch, ZOOM_ARM_GRACE_MS } from "../src/features/analyses/editor/plotting/zoomArmLatch.ts";
 import { balanceEndSummary, balanceStopShapes } from "../src/features/analyses/editor/families/time-capacity/timeCapacityBalanceStop.ts";
-import { sampleMembershipSignature } from "../src/features/analyses/editor/families/time-capacity/timeCapacityZoomScope.ts";
+import {
+  autoFitForUnheldAxes,
+  sampleMembershipSignature,
+} from "../src/features/analyses/editor/families/time-capacity/timeCapacityZoomScope.ts";
 
 test("a data export stride keeps every Nth row and each column's last row", () => {
   const columns = [
@@ -84,6 +87,22 @@ test("adding or removing a sample changes the zoom scope; hiding one does not", 
   assert.equal(sampleMembershipSignature(hidden), base);
   assert.notEqual(sampleMembershipSignature({ entries: entries.slice(0, 1) }), base);
   assert.notEqual(sampleMembershipSignature({ entries: [...entries, { kind: "cell", ref_id: 3 }] }), base);
+  // Review 2, G2: renaming a sample is not a membership change.
+  assert.equal(sampleMembershipSignature({ entries: [{ ...entries[0], label_override: "Renamed" }, entries[1]] } as never), base);
+});
+
+test("hiding a sample refits only axes that hold no user zoom", () => {
+  // Review 2, G1: a mouse zoom is held in zoom memory, not always in the layout.
+  const fit = {
+    "xaxis.range": [0, 10], "xaxis.autorange": false,
+    "xaxis2.range": [0, 10], "xaxis2.autorange": false,
+    "yaxis.range": [1, 2], "yaxis.autorange": false,
+    "yaxis2.autorange": true,
+  };
+  assert.deepEqual(autoFitForUnheldAxes(fit, new Set()), fit);
+  assert.deepEqual(Object.keys(autoFitForUnheldAxes(fit, new Set(["xaxis", "xaxis2"]))),
+    ["yaxis.range", "yaxis.autorange", "yaxis2.autorange"]);
+  assert.deepEqual(Object.keys(autoFitForUnheldAxes(fit, new Set(["xaxis", "xaxis2", "yaxis"]))), ["yaxis2.autorange"]);
 });
 
 test("the card scopes zoom memory and Plotly UI state by sample membership", () => {
@@ -92,6 +111,14 @@ test("the card scopes zoom memory and Plotly UI state by sample membership", () 
     "utf8",
   );
   assert.match(source, /const sampleMembershipSignature = membershipSignature\(spec\.selection\);/);
+  // The fit skips held axes and is recomputed after every pointer-driven zoom.
+  // Only held axes are filtered. Plotly writes computed ranges into the layout
+  // it receives, so the layout cannot tell an Auto axis from a fixed one.
+  assert.match(source, /return autoFitForUnheldAxes\(traceVisibilityLayoutUpdate, heldAxes\)/);
+  assert.match(source, /if \(remembered\.x\) heldAxes\.add\("xaxis"\)\.add\("xaxis2"\);/);
+  assert.match(source, /\}, \[traceVisibilityLayoutUpdate, plotViewportChangeKey, zoomSignature,/);
+  // The stacked viewport is scoped like zoom memory, not by visibility.
+  assert.match(source, /if \(stackedViewportFitSignatureRef\.current !== zoomSignature\) \{/);
   assert.match(source, /plotAxisStyle\.y2_axis\.mode\}\|\$\{sampleMembershipSignature\}`;\r?\n  const zoom = useZoomMemory\(/);
   assert.match(source, /next\.uirevision = `\$\{plotKey\}\|\$\{base\.uirevision\}\|\$\{textSignature\(sampleMembershipSignature\)\}`/);
 });

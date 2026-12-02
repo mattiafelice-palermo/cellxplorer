@@ -1009,8 +1009,15 @@ click that produced no relayout cannot turn a later programmatic range into a re
 Sample membership is `selection.entries` only (`timeCapacityZoomScope.ts`) and is part of both
 `zoomSignature` and `uirevision`: adding or removing a sample resets the zoom. The eye stores a
 hidden Cell in `selection.exclusions` (and groups/series in their own hidden lists), so those must
-stay out of the signature. Hiding keeps a mouse zoom and refits only Auto axes that have no
-explicit range.
+stay out of the signature. Hiding keeps a mouse zoom and refits only Auto axes that hold no zoom.
+Decide "held" from the zoom state (`useZoomMemory().held()`, the stacked viewport, the refinement
+viewport, pan state), never from `layout.<axis>.range`: Plotly writes its computed `range` into the
+layout object it is given while leaving `autorange: true`, so after the first draw every Auto axis
+looks fixed, and a memoized layout can still carry a zoom that autoscale has released. Manual axes
+are already absent from the fit. Stacked x axes are matched and the fit names `xaxis2`, so a held
+x covers both. When checking this in a hidden in-app browser pane, note that `requestAnimationFrame`
+never fires there: a relayout issued after a scattergl restyle stays pending until the next input,
+so the drawn range lags one action behind. Check the relayout the wrapper issues instead.
 Do not put visible-fit ranges into the declarative layout or make `uirevision` depend on hidden
 state: either sends a `Plotly.react` on every hide/show, which reuses the resident trace objects
 that `Plotly.restyle` already mutated, and a re-shown trace then keeps opacity 0. The wrapper

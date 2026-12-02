@@ -255,6 +255,8 @@ type ZoomMemory = {
   armOnPointerDown: () => void;
   /** Forget a user viewport before application-owned navigation. */
   reset: () => void;
+  /** Which axes hold a remembered user zoom for the current signature. */
+  held: () => { x: boolean; y: boolean };
 };
 
 export function useZoomMemory(signature: string, enabled = true): ZoomMemory {
@@ -337,7 +339,12 @@ export function useZoomMemory(signature: string, enabled = true): ZoomMemory {
     return layout;
   };
 
-  return { onRelayout, apply, armOnPointerDown, reset };
+  const held = () => {
+    const mem = enabled && stored.current?.signature === signature ? stored.current : null;
+    return { x: Boolean(mem?.x), y: Boolean(mem?.y) };
+  };
+
+  return { onRelayout, apply, armOnPointerDown, reset, held };
 }
 
 export function usePlotSizeSync(plotDivRef: { current: HTMLElement | null }) {

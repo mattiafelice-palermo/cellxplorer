@@ -86,7 +86,10 @@ so an EIS gap is real missing data and must keep stopping the balance.
   `timeCapacityZoomScope.ts`) is part of `zoomSignature` and of `uirevision`, in every Time/Capacity
   mode. A hidden Cell is stored in `selection.exclusions`, so exclusions are not membership.
 - **Hiding a sample** is not a membership change. It keeps a mouse zoom and refits only Auto axes that
-  have no explicit range, to the visible traces, through the wrapper's visibility relayout. The refit is
+  hold no zoom, to the visible traces, through the wrapper's visibility relayout. An axis is held when
+  zoom memory, the stacked viewport, an accepted stacked refinement viewport, a live pan or a frozen
+  pan y holds a range for it; the held state is read from that state, never from the layout object,
+  because Plotly writes its computed ranges back into the layout it receives. The refit is
   reapplied after every new declarative figure, because Plotly autorange counts opacity-0 traces
   again, but never after the user's own zoom or pan.
 - Implementation note: an explicit visible-fit range in the declarative layout (the first design) was

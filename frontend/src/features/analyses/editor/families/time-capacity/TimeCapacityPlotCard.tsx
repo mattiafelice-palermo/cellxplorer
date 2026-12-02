@@ -115,7 +115,7 @@ import {
   timeCapacityExportPointBudget,
   tracesToColumns,
 } from "../../plotting/plotExport";
-import { sampleMembershipSignature as membershipSignature } from "./timeCapacityZoomScope";
+import { autoFitForUnheldAxes, sampleMembershipSignature as membershipSignature } from "./timeCapacityZoomScope";
 import {
   axisGapDelta,
   draggedLegendPoint,
@@ -2894,9 +2894,11 @@ function TimeCapacityPlotCardView({
     x?: [number, number];
     y?: [number, number];
   } | null>(null);
-  const stackedViewportFitSignatureRef = useRef(visibleAutoFitSignature);
-  if (stackedViewportFitSignatureRef.current !== visibleAutoFitSignature) {
-    stackedViewportFitSignatureRef.current = visibleAutoFitSignature;
+  // Review 2, G1: like zoom memory, a stacked viewport belongs to the sample
+  // membership and axis setup (`zoomSignature`); hiding a sample keeps it.
+  const stackedViewportFitSignatureRef = useRef(zoomSignature);
+  if (stackedViewportFitSignatureRef.current !== zoomSignature) {
+    stackedViewportFitSignatureRef.current = zoomSignature;
     stackedViewportRef.current = null;
   }
 
@@ -3247,10 +3249,24 @@ function TimeCapacityPlotCardView({
   // visibility edit and after every later figure update. An axis that carries
   // the user's zoom or a retained viewport keeps it.
   const plotVisibilityLayoutUpdate = useMemo(() => {
-    const explicit = layout as Record<string, { range?: unknown } | undefined>;
-    return Object.fromEntries(Object.entries(traceVisibilityLayoutUpdate).filter(([key]) =>
-      explicit[key.split(".")[0]]?.range == null)) as Partial<Plotly.Layout>;
-  }, [layout, traceVisibilityLayoutUpdate]);
+    const heldAxes = new Set<string>();
+    const remembered = zoom.held();
+    // Stacked x axes are matched, and the fit names the bottom one.
+    if (remembered.x) heldAxes.add("xaxis").add("xaxis2");
+    if (remembered.y) heldAxes.add("yaxis");
+    const stackedViewport = stackedViewportRef.current;
+    if (stackedViewport?.signature === zoomSignature) {
+      if (stackedViewport.x) heldAxes.add("xaxis").add("xaxis2");
+      if (stackedViewport.y) heldAxes.add("yaxis");
+    }
+    if (cfg.stacked && activeRefinedResult && refinementLifecycle.displayed?.viewport) heldAxes.add("xaxis").add("xaxis2");
+    if (panPresentationActive) heldAxes.add("xaxis").add("xaxis2");
+    if (frozenY) heldAxes.add("yaxis");
+    return autoFitForUnheldAxes(traceVisibilityLayoutUpdate, heldAxes) as Partial<Plotly.Layout>;
+    // The zoom lives in refs; every pointer-driven relayout bumps plotViewportChangeKey.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [traceVisibilityLayoutUpdate, plotViewportChangeKey, zoomSignature,
+    cfg.stacked, activeRefinedResult, refinementLifecycle, panPresentationActive, frozenY]);
   const figure = { data: traces, layout, config: plotConfig, traceVisibility,
     traceVisibilityLayoutUpdate: plotVisibilityLayoutUpdate,
     traceVisibilityLayoutKey: `${visibleAutoFitSignature}|${Object.keys(plotVisibilityLayoutUpdate).sort().join(",")}` };
