@@ -1459,8 +1459,11 @@ worker, so a later process reusing the PID cannot be mistaken for the parent. Th
 scientific-preparation pool in `scanner.py` keeps normal priority and passes
 `install_parent_death_watchdog` as its initializer. Every dedicated `multiprocessing.Process` entry
 point calls it first: the indexed-search scanner, change scanner, header readers, folder watcher and
-regex search child. `tests/test_process_priority.py` lists every pool and process the backend
-creates, so a new one fails there until it is watched.
+regex search child. `tests/test_process_priority.py` lists every `ProcessPoolExecutor(...)` call and
+every `Process(target=...)` call in the backend, so a new one fails there until it is watched. It does
+not see `multiprocessing` `Pool` objects or a positional target, and it trusts that the `reader` and
+`self.worker` parameters keep their default entry points: keep new process code to the two checked
+forms.
 
 A worker that exits this way abandons any `.<uuid>.tmp` file it was writing: cache publishes are
 temp-then-`os.replace`, so nothing is corrupted, but no sweeper removes the temp file. This is the same
