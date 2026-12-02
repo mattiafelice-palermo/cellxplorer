@@ -19,7 +19,7 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
-## 0.29.0-alpha.55 - 2026-12-01
+## 0.29.0-alpha.56 - 2026-12-02
 
 ### New features
 
@@ -30,8 +30,13 @@ summarizes their accumulated changes since published Alpha.3.
 
 - Show the colours and opacity the plot actually draws in Series appearance, and keep the preview, thumbnails and portable figures in step with the plot when something is hidden.
 - Draw coulombic efficiency of replicate members in their group's colour. Some plots with hidden samples, mixed Cells and groups, a separate CE palette, undrawn lines or deleted Cells get different default colours. Colours you chose never change.
-- Draw Time/Capacity plots again when cycle Shades are off. Alpha.54 left them blank.
 - List only the lines a C-rate plot draws, and draw the rate-capability asymmetry lines, which were missing.
+
+## 0.29.0-alpha.55 - 2026-12-01
+
+### Bug fixes
+
+- Fix blank Time/Capacity plots, including voltage vs time, when cycle Shades are off. This affected Alpha.54 only; saved data and analyses were not changed.
 
 ## 0.29.0-alpha.54 - 2026-11-30
 
