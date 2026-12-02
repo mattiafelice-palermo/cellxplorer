@@ -20,6 +20,9 @@ test("the warm-up is scheduled late and at low priority, and cancelled with the 
   assert.match(app, /const cancelWarmup = scheduleWebGlWarmup\(\);[\s\S]{0,260}cancelWarmup\(\);/);
   const warmup = readFileSync(new URL("../src/features/analyses/editor/plotting/plotWarmup.ts", import.meta.url), "utf8");
   assert.match(warmup, /export function scheduleWebGlWarmup\(delayMs = 5000\)/);
-  assert.match(warmup, /requestIdleCallback\(run, \{ timeout: 5000 \}\)/);
-  assert.match(warmup, /Plotly\.purge\(host\);[\s\S]{0,120}host\.remove\(\);/);
+  // Review 1, F3: only real idle time, never a timeout that runs it on a busy page.
+  assert.match(warmup, /window\.requestIdleCallback\(run\);/);
+  assert.doesNotMatch(warmup, /timeout:/);
+  assert.match(warmup, /getExtension\("WEBGL_lose_context"\)\?\.loseContext\(\)/);
+  assert.match(warmup, /Plotly\.purge\(host\);[\s\S]{0,400}host\.remove\(\);/);
 });

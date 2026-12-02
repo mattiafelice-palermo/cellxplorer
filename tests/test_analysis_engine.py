@@ -1708,6 +1708,29 @@ class AnalysisEngineTests(unittest.TestCase):
         for latest, maximum in ((0, 50), (30, 0)):
             self.assertIsNone(engine.time_capacity_default_window(spec, context, latest=latest, maximum=maximum))
 
+    def test_default_window_is_declined_beyond_the_servers_own_data(self):
+        """Review 1, F2: a stale-high library total must not be adopted as an empty final window."""
+        one = self.spec_with([{"kind": "cell", "ref_id": self.cells["c1"].id}])  # 50 cycles
+        both = self.spec_with([{"kind": "cell", "ref_id": self.cells["c1"].id},
+                               {"kind": "cell", "ref_id": self.cells["c2"].id}])  # 50 and 30
+        for spec in (one, both):
+            context = engine.build_analysis_request_context(self.db, spec, None, use_current_versions=False)
+            self.assertEqual(engine.time_capacity_default_window(spec, context, latest=30, maximum=50),
+                             {"start": 21, "end": 50})
+            self.assertIsNone(engine.time_capacity_default_window(spec, context, latest=30, maximum=51))
+            self.assertIsNone(engine.time_capacity_default_window(spec, context, latest=30, maximum=5000))
+
+    def test_default_window_is_ignored_on_previews_and_anchored_requests(self):
+        """Review 1, F5: only an ordinary persisted overview can be a new plot's first request."""
+        virgin = self._with_window(self.spec_with([{"kind": "cell", "ref_id": self.cells["c1"].id}]), 1, 3)
+        window = {"latest": 30, "maximum": 50}
+        for name, extra in (("preview", {"persist": False}), ("anchored", {"absolute_time_origin_cycle": 1})):
+            with self.subTest(name):
+                (first,), computed, _ = self._time_capacity_route_calls(
+                    f"Ignored {name}", virgin, [{"spec": virgin, "default_window": window, **extra}])
+                self.assertNotIn("resolved_window", first)
+                self.assertEqual(first["window"], [1, 3])
+
     def test_time_capacity_route_source_signature_is_stable_across_render_modes_and_cache_paths(self):
         spec = self.spec_with([{"kind": "cell", "ref_id": self.cells["c1"].id}])
         analysis = Analysis(title="Time route", spec=spec)

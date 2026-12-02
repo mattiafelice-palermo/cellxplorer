@@ -1645,7 +1645,9 @@ def compute_time_capacity_analysis(analysis_id: int, req: ComputeRequest, db: Se
         with time_capacity_profiling.profiled_stage(request_profile, "canonical_capability_guard"):
             _guard_canonical_cycling(db, spec, request_context=request_context)
         resolved_extra: dict[str, object] = {}
-        if req.default_window is not None:
+        # Only an ordinary persisted overview can be a new plot's first request; a preview or a
+        # request anchored to another origin owns its own range (review 1, F5).
+        if req.default_window is not None and req.persist and req.absolute_time_origin_cycle is None:
             with time_capacity_profiling.profiled_stage(request_profile, "default_window"):
                 window = engine.time_capacity_default_window(
                     spec,

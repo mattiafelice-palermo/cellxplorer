@@ -4,7 +4,7 @@
 **Branch:** `feature/smooth-plot-opening`, from `main` at `a66cf103`, after 120 was merged.
 **Depends on:** 120 (series colours, merged to `main` on 2026-12-02). Read 052.2 (virgin last-30 window),
 058 (reusable Time/Capacity data) and the refinement crossfade in `state-and-performance.md`.
-**Review document:** None yet.
+**Review document:** [122 review](reviews/122-smooth-plot-opening-review.md).
 
 Read [`../agent-knowledge/visual-style-guide.md`](../agent-knowledge/visual-style-guide.md) and
 [`../agent-knowledge/state-and-performance.md`](../agent-knowledge/state-and-performance.md) first.

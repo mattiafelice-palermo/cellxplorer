@@ -1851,6 +1851,8 @@ def time_capacity_default_window(
     Cell can report a different, paired extent (``paired_cycle_max``). Pairing is decided from the
     source plans alone (memoized, no raw rows), so any doubt returns ``None`` and the client keeps
     its two-step behaviour. The returned window never depends on anything the client cannot see.
+    A ``maximum`` beyond the last cycle in the source plans (a stale library total) is declined too
+    (review 1, F2): adopting it would produce an empty window.
     """
     computation = spec.get("computation", {})
     if latest < 1 or maximum < 1 or analysis_cycle_pairing.enabled(computation):
@@ -1858,6 +1860,7 @@ def time_capacity_default_window(
     settings = time_capacity_settings(computation)
     if settings["cycles"] or settings["cycle_start"] is None:
         return None
+    data_maximum = 0
     for unit in request_context.units:
         cell = unit["cell"]
         versions = request_context.parser_versions_by_cell.get(cell.id)
@@ -1870,6 +1873,10 @@ def time_capacity_default_window(
         # An incomplete cache is reparsed by the compute path, which may then find paired cycles.
         if not plan.complete or analysis_cycle_pairing.needs_cycle_check(plan):
             return None
+        # The same per-Cell extent the indexed compute path reports as its navigation maximum.
+        data_maximum = max(data_maximum, max((segment.get("cycle_end") or 0 for segment in plan.segments), default=0))
+    if maximum > data_maximum:
+        return None
     width = min(latest, maximum)
     return {"start": maximum - width + 1, "end": maximum}
 

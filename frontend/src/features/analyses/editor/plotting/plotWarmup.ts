@@ -6,6 +6,10 @@
  * cache is filled). Later plots reuse the compiled shaders. Drawing one tiny line-and-marker plot off
  * screen while the app is idle moves that cost out of the first opening. Nothing is shown, nothing
  * is stored, and every failure is ignored: the first real plot then simply pays the cost as before.
+ *
+ * Review 1 (F3): the warm-up itself is one main-thread task (about 350 ms measured on an empty browser
+ * profile), so it runs only when the browser reports idle time, never on a timeout, and it releases
+ * its WebGL contexts at once instead of leaving them to garbage collection.
  */
 
 let warmed = false;
@@ -30,7 +34,15 @@ export async function warmPlotlyWebGl(): Promise<void> {
     ], { width: 64, height: 64, margin: { l: 0, r: 0, t: 0, b: 0 }, showlegend: false }, {
       staticPlot: true, displayModeBar: false,
     });
+    const canvases = Array.from(host.querySelectorAll("canvas"));
     Plotly.purge(host);
+    for (const canvas of canvases) {
+      try {
+        (canvas.getContext("webgl") ?? canvas.getContext("webgl2"))?.getExtension("WEBGL_lose_context")?.loseContext();
+      } catch {
+        // Already released.
+      }
+    }
   } catch {
     // Best effort only.
   } finally {
@@ -38,13 +50,15 @@ export async function warmPlotlyWebGl(): Promise<void> {
   }
 }
 
-/** Run the warm-up a few seconds after startup, when the browser is idle. Returns a canceller. */
+/**
+ * Run the warm-up a few seconds after startup, only once the browser reports idle time. Without
+ * `requestIdleCallback` it does not run at all. Returns a canceller.
+ */
 export function scheduleWebGlWarmup(delayMs = 5000): () => void {
   let idle: number | null = null;
   const timer = window.setTimeout(() => {
     const run = () => { void warmPlotlyWebGl(); };
-    if ("requestIdleCallback" in window) idle = window.requestIdleCallback(run, { timeout: 5000 });
-    else run();
+    if ("requestIdleCallback" in window) idle = window.requestIdleCallback(run);
   }, delayMs);
   return () => {
     window.clearTimeout(timer);

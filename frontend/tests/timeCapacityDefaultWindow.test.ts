@@ -61,6 +61,10 @@ test("the card sends the request, seeds the settled query and stops navigation's
   // The seeded key must be exactly the ordinary key the settled range asks for.
   assert.match(card, /queryClient\.setQueryData\(\[\s*"time-capacity",\s*analysisId,\s*timeCapacityCompatibilitySignature\(settledSpec, settledCfg, viewportWidth\),\s*timeCapacityDataSignature\(settledSpec, settledCfg, viewportWidth, null\),\s*\], result\);/);
   assert.match(card, /isVirgin=\{isVirginNavigation && !defaultWindowAdopted\}/);
+  // Review 1, F4: once this navigation session has its answer, no later request asks again.
+  assert.match(card, /const defaultWindowSettled = defaultWindowAnswer\?\.session === navigationResetKey;/);
+  assert.match(card, /virgin: isVirginNavigation,\s*settled: defaultWindowSettled,/);
+  assert.match(card, /setDefaultWindowAnswer\(\{ session: navigationResetKey, adopted: window !== null \}\);/);
   assert.match(card, /if \(!timeCapacityDefaultWindowStillApplies\(next, asked\)\) return;/);
   // The ordinary key used after adoption has no extra part.
   assert.match(card, /timeCapacityDataSignature\(\s*scientificRequestSpec,\s*requestCfg,\s*viewportWidth,\s*panBufferRequestActive && panRequest \? panRequest\.window\.start : null,\s*\)/);
