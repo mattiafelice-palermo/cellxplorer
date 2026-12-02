@@ -1,0 +1,138 @@
+# 123 — Plot feedback fixes
+
+**Status:** In progress.
+**Branch:** `feature/plot-feedback-fixes`, from `main` at `02dc6ed2`.
+**Depends on:** 122 (smooth plot opening, merged). Read 099 (BioLogic MB), the charge-balance notes in
+`canonical-cycling-data.md`, the Time/Capacity refinement and zoom-memory notes in
+`state-and-performance.md`, and 051/052 (Time/Capacity navigation).
+**Review document:** [123 review](reviews/123-plot-feedback-fixes-review.md).
+
+Read [`../agent-knowledge/visual-style-guide.md`](../agent-knowledge/visual-style-guide.md) first.
+
+## Problem
+
+The owner reported six issues on 2026-12-02. Each was investigated before this spec was written.
+
+| # | Observed | Cause |
+|---|---|---|
+| P1 | "Charge transfer is uncertain after a gap or an unverified reading in RDO_19901_Cell1_16_MB_C05. The balance ends at the last supported sample." appears on top of the plot, in a varying position. | `charge_balance.trajectory` invalidates every BioLogic MB operation change (`same_source & ~same_step & clock advancing`). The invalid row becomes NaN and the cumulative sum stays NaN, so the balance of almost every MB file ends at its first operation change (RDO: row 16 of 1538). The badge text sits after the header, navigation and error blocks, whose heights vary. Nothing on the plot shows where the balance stopped. |
+| P2 | Removing (or hiding) a long Cell does not shrink an automatic axis range to the remaining Cells. | Time/Capacity zoom memory survives a sample change (`zoomSignature` excludes the selection), Plotly `uirevision` keeps a mouse range across the new result, and the `armed` pointer latch survives a click that produced no relayout, so the next programmatic range is saved as a user zoom. Hidden samples stay in the Plotly data and autorange counts them again after any later `Plotly.react`. |
+| P3 | DCIR is shown only in mΩ. | `dcir_mohm` is the only presented unit. |
+| P4 | The "cycles not shown" notice stays open over everything, even when other menus open. | `OutOfWindowCellsNotice` and `NegativeTimeNotice` set `closeOnClickOutside={false}`. |
+| P5 | The "how is this plot calculated" button sits far from the subtitle it explains, and its equations are plain text. | `PlotHeader` places the button in the right action group. `plotExplainers.ts` stores formulas as prose strings. |
+| P6a | After Plotly autoscale, zooming in again no longer loads finer data. | Not yet reproduced. Leading suspect: the `armed` latch from P2 classifies relayouts wrongly, so a later zoom is skipped as already loaded. |
+| P6b | Image exports (PNG/SVG/PDF) look coarse, also when zoomed. | `exportTraces` always rebuilds from the decimated overview result (`currentResult`), never from refined or full data, while the layout keeps the zoomed range. |
+| P6c | The owner wants CSV to contain all data regardless of plot resolution, with an optional stride. | CSV/Parquet already export every row (`precision: "full"`). There is no stride option. |
+
+### P1 measurement (2026-12-02, the owner's three MB files, read only)
+
+The MB adapter maps capacity from the recorded increments `raw_dq_mAh` inside each operation. The
+boundary row's own `raw_dq_mAh` is the instrument's measured charge for the interval since the
+previous retained record, including the part of that interval in the old operation.
+
+| File | Rows | Operation changes | Recorded charge at changes | Throughput |
+|---|---|---|---|---|
+| RDO_19901_Cell1_16_MB_C05 | 1 538 | 44 | 0.0000 mAh | 16.9 mAh |
+| EGU_4078_40-100SOC_EOL_04_MB_CB1 | 117 834 | 453 | 1.31 mAh total, max 0.011 mAh | 113 446 mAh |
+| ISL_BVL_LE_32916_…_08_MB_CE4 | 31 469 | 285 (+24 EIS gaps) | 0.0017 mAh total | 242 mAh |
+
+In EGU the sum of boundary `dq` equals the sum of the half-cycle counter `raw_q_charge_discharge_mAh`
+changes over the same boundaries (1.3143 mAh both), which independently confirms `dq` as the
+boundary transfer. Across the 24 excluded EIS executions in ISL the counter moves by up to 2.5 mAh,
+so an EIS gap is real missing data and must keep stopping the balance.
+
+## Owner decisions (2026-12-02)
+
+1. **The MB balance carries across ordinary operation changes** using the measured charge, after the
+   measurement above. Genuine gaps (omitted records, excluded EIS executions, unverified readings)
+   still end it.
+2. All six items are in scope, in one spec and one branch, with a Fable review cycle.
+
+## Design
+
+### D1 — MB charge balance across operation changes (P1)
+
+- `biologic_mb.map_mb_to_canonical` adds the optional canonical column
+  `biologic_mb_boundary_dq_mah`: the recorded signed `raw_dq_mAh` on each operation-boundary row
+  that follows a retained record of the same acquisition segment, when capacity is available;
+  NaN everywhere else. Capacity limitations leave the whole column NaN.
+- `charge_balance.trajectory`: on a same-segment MB operation change, a finite boundary transfer whose
+  sign agrees with the polarity of the old or the new operation (or whose magnitude is below
+  1e-7 mAh) makes the row valid. Its signed value enters the balance, its magnitude the throughput.
+  Without such a value the row stays invalid, as today. The gap, unverified-reading and
+  rejected-capacity rules are unchanged.
+- Half-cycle capacity counts a boundary transfer only when its sign matches the new operation's
+  phase; a tail of the previous operation is not moved into the new half.
+- Bump `BIOLOGIC_GCPL_ADAPTER_REVISION` (re-parses `.mpr` caches) and `CALC_VERSION`.
+- Update the MB section of `canonical-cycling-data.md` and the AGENTS summary.
+
+### D2 — Where the balance stops is visible (P1)
+
+- The Time/Capacity response already carries `charge_balance_incomplete`. Add the stop's x position
+  per affected Cell so the plot can draw a short dashed vertical marker in the Cell's colour at the
+  last supported sample, with a hover label "Balance ends here: charge after this point is not
+  supported by the recording".
+- The text badge moves into a compact, dismissible notice in the plot's notice row, the same place
+  and style as the out-of-window notice, so its position no longer depends on other blocks.
+
+### D3 — Automatic axes fit the shown samples (P2)
+
+- Auto axes with no user zoom put an explicit padded range of the visible traces into the declarative
+  layout (all x and y axes in use), so hidden samples and later `Plotly.react` calls cannot widen it.
+- Zoom memory resets when sample membership or visibility changes (add the visible-sample signature to
+  the zoom signature), in every Time/Capacity mode.
+- The `armed` latch clears on pointer-up and pointer-cancel; only a relayout that a drag, scroll or
+  modebar action produced is saved as a user zoom.
+- Manual axis ranges (style `mode: "manual"`) are never touched.
+
+### D4 — DCIR in Ω (P3)
+
+- `presentation.dcir_view.unit?: "mohm" | "ohm"` (default `"mohm"`). Display only; the backend,
+  caches and exports of the computed table keep mΩ.
+- Values divide by 1000 for Ω; axis title, subtitle, hover and reference lines follow the unit.
+  Switching the unit converts a manual y range so the view stays the same.
+
+### D5 — Notices close on outside click (P4)
+
+`OutOfWindowCellsNotice` and `NegativeTimeNotice` close on an outside click and Escape, like other
+popovers. Their content and triggers are unchanged.
+
+### D6 — Explainer next to the subtitle, with rendered equations (P5)
+
+- The info button moves into the subtitle line, right after the subtitle text, as a subtle icon
+  button with the same tooltip and accessible name.
+- Explainers gain an optional structured `equation`, rendered as native MathML (supported by the
+  WebView2/Chromium engine) through a small in-house builder (`plotEquations.ts`) that creates
+  elements with `React.createElement`, never from HTML strings. No new dependency. Prose formulas
+  that are definitions rather than equations stay text.
+
+### D7 — Refinement after autoscale (P6a)
+
+Reproduce in the browser with relayout logging (`armed`, `pointerDriven`, event keys,
+`requestedViewport`) before changing code. Fix the confirmed cause; add a regression test for the
+exact event sequence (zoom, autoscale, zoom).
+
+### D8 — Image exports at full detail (P6b)
+
+- PNG/SVG/PDF exports of Time/Capacity request `precision: "full"` for the exported x range only
+  (the visible window, or the zoomed viewport), then keep each trace's minimum and maximum per output
+  pixel column at the export width × scale. The result is visually identical to plotting every
+  point while staying small. The export never uses the overview when finer data is obtainable.
+- When the full request fails or the range is too large to fetch, the export falls back to the
+  best data on screen (refined if present) and says so in the export notice.
+
+### D9 — CSV stride (P6c)
+
+- The data export keeps every row by default. A "Keep every Nth row" number input (1 to 1000,
+  default 1) adds an optional `stride` to the native export route and the fallback. The first and
+  last row of each Cell are always kept.
+
+## Verification
+
+- Backend unit tests: MB boundary transfer mapping (including EIS exclusion and capacity
+  limitations), balance continuity, sign rejection, gap stop, half-cycle attribution, export stride.
+- The owner's three MB files re-measured: balance reaches the end for RDO and EGU, and stops at the
+  first EIS gap for ISL.
+- Frontend: direct tests for zoom-memory reset, latch clearing, DCIR unit conversion, equation
+  rendering and export decimation; in-app browser check at desktop width in light and dark themes.
+- `python scripts\preflight.py --no-cache`.

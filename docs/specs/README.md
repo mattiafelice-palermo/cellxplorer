@@ -1,5 +1,10 @@
 # Feature specs
 
+- [123 — Plot feedback fixes](123-plot-feedback-fixes.md).
+  **In progress.** MB charge balance across operation changes with a visible stop marker; automatic axes fit
+  the shown samples; DCIR in Ω; closable notices; explainer beside the subtitle with MathML equations;
+  zoom refinement after autoscale; full-detail image exports and an optional CSV stride.
+
 - [122 — Smooth plot opening](122-smooth-plot-opening.md).
   **Complete; review-clean, owner-tested and merged.** New Time/Capacity plots open on their final window in one request; a brief
   first-draw fade; draft thumbnails wait for the plot; idle WebGL warm-up.
