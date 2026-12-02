@@ -811,6 +811,20 @@ Both readers use `maccor_cycling.py` for executed steps, measured spans and
 complete-cycle eligibility. Auxiliary VAR channels, full procedure settings
 and CV classification have no verified binary mapping.
 
+For parser profiling, time the structured NumPy read, `_decode`,
+`_assign_cycles`, and `canonical_records` separately. The native reader
+validates mode, step and range fields within each 16,384-record block, then
+resolves transitions and cycle completeness across the whole section.
+Block boundaries affect error precedence. For example, a bad channel in one
+block is reported before an unknown mode in the next. Combining the blocks
+can change both the error message and the rejection class.
+
+Measure the first staged capacity preview separately from a fresh cache
+build. `build_capacity_preview` waits for parsing and cycle calculation
+and starts the Parquet writes and Time/Capacity preparation in the
+background. Use `cache.wait_for_pending` to time the remaining work. A
+previously built application cache and a warm OS file cache are independent.
+
 Run `python scripts/verify_maccor_binary_pair.py channel.060 export.txt` on a
 matched pair. The verifier checks every core record after Parquet reload,
 full-resolution plots, and independent cycle summaries from the text. In the

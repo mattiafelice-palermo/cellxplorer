@@ -74,7 +74,8 @@ def _stop_lane(lane):
 
 def header_reader(incoming: str, outgoing: str, metadata_enabled: bool):
     """One request at a time; no catalog connection or nested children."""
-    from .process_priority import apply_background_process_priority
+    from .process_priority import apply_background_process_priority, install_parent_death_watchdog
+    install_parent_death_watchdog()  # never outlive a killed backend
     apply_background_process_priority()
     logging.disable(logging.CRITICAL)
     requests, results = BatchSpool(incoming), BatchSpool(outgoing)

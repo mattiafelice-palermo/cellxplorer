@@ -19,6 +19,12 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.59 - 2026-12-02
+
+### Bug fixes
+
+- Stop background worker processes when the app is closed unexpectedly, so they no longer keep running and using memory.
+
 ## 0.29.0-alpha.58 - 2026-12-02
 
 - Files that no longer belong to a cell can be selected and imported again, including BioLogic files retained after a cell was removed.
