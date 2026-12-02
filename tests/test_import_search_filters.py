@@ -198,6 +198,35 @@ class FilterTests(unittest.TestCase):
             self.assertFalse(library[path_key("Z:\\data\\source0.ndax")]["analyses"])
         engine.dispose()
 
+    def test_search_results_mark_only_sources_owned_by_a_cell_as_registered(self):
+        """A source left behind by a deleted Cell can be selected again in indexed search."""
+        from types import SimpleNamespace
+        from backend.app.routers import import_search as search_router
+
+        engine = create_engine("sqlite://")
+        Base.metadata.create_all(engine)
+        owned_path, retained_path = "C:\\cycling\\owned.ndax", "C:\\cycling\\retained.ndax"
+        items = [dict(path=path, canonical=path_key(path)) for path in (owned_path, retained_path)]
+        catalog = SimpleNamespace(
+            search=lambda *args, **kwargs: {"items": [dict(item) for item in items]},
+            roots=lambda counts=False: [],
+            techniques=lambda config, root_id: [],
+        )
+        with Session(engine) as db, \
+                patch.object(search_router, "get_indexer", return_value=SimpleNamespace(catalog=catalog)), \
+                patch.object(search_router, "load_config", return_value={"roots": []}):
+            owned = SourceFile(hash="owned", path=owned_path, filename="owned.ndax", size=1, ext="ndax")
+            retained = SourceFile(hash="retained", path=retained_path, filename="retained.ndax", size=1, ext="ndax")
+            db.add_all([owned, retained]); db.flush()
+            owner = Test(cell=Cell(name="Owner"), name="internal")
+            db.add(owner); db.flush()
+            db.add(TestFile(test_id=owner.id, file_id=owned.id, position=0)); db.commit()
+            result = search_router.results(q="", root_id=None, extension=None, supplier=None, technique=None,
+                                           offset=0, limit=100, db=db)
+            registered = {item["path"]: item["registered"] for item in result["items"]}
+            self.assertEqual(registered, {owned_path: True, retained_path: False})
+        engine.dispose()
+
     def test_changed_sources_and_mapped_drive_root(self):
         engine = create_engine("sqlite://")
         Base.metadata.create_all(engine)
