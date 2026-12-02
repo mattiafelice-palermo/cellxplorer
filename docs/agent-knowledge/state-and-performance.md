@@ -1448,16 +1448,23 @@ mark a paused queue as completed.
 
 ## Background worker processes outlive a killed backend
 
-Every pool worker created through `process_priority.process_pool_executor` or the Time/Capacity
-`_new_pool` runs `background_pool_initializer`, which starts a parent-death watchdog: a daemon thread
+Every pool worker created through `process_priority.process_pool_executor` (on Windows, where it
+sets the initializer) or the Time/Capacity `_new_pool` runs `background_pool_initializer`, which
+starts a parent-death watchdog: a daemon thread
 waiting on `multiprocessing.parent_process().sentinel` that calls `os._exit(0)` when the parent is
 gone. A backend killed by a crash, Task Manager or an installer replacing the app runs no shutdown
 code, and its workers otherwise lived on as stray Python processes holding CPU, memory and open
 files. Use the sentinel, not the parent PID: multiprocessing opens it at the very start of the
-worker, so a later process reusing the PID cannot be mistaken for the parent. Any new
-`ProcessPoolExecutor` must use the same initializer, and every dedicated `multiprocessing.Process`
-entry point must call `install_parent_death_watchdog()` first, as the indexed-search scanner,
-change scanner, header readers and folder watcher do.
+worker, so a later process reusing the PID cannot be mistaken for the parent. The foreground
+scientific-preparation pool in `scanner.py` keeps normal priority and passes
+`install_parent_death_watchdog` as its initializer. Every dedicated `multiprocessing.Process` entry
+point calls it first: the indexed-search scanner, change scanner, header readers, folder watcher and
+regex search child. `tests/test_process_priority.py` lists every pool and process the backend
+creates, so a new one fails there until it is watched.
+
+A worker that exits this way abandons any `.<uuid>.tmp` file it was writing: cache publishes are
+temp-then-`os.replace`, so nothing is corrupted, but no sweeper removes the temp file. This is the same
+outcome as any hard kill of a worker.
 
 An `atexit` hook that shuts a pool down is not a substitute: on a kill no hook runs, and on a normal
 interpreter exit `concurrent.futures` joins its pools before `atexit` handlers, so the hook found

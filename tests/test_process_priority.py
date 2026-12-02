@@ -49,29 +49,90 @@ class ProcessPriorityTests(unittest.TestCase):
                 self.assertTrue(pool.submit(_watchdog_running).result(timeout=60))
 
     def test_every_dedicated_background_process_starts_the_watchdog(self):
-        """Indexed search runs its own processes, not pools; each entry point must install it too."""
+        """Indexed search runs its own processes, not pools; each entry point must install it first."""
+        import ast
         import inspect
-        from backend.app.services import import_search_headers, import_search_watch, import_search_worker
+        import textwrap
+        from backend.app.services import (import_search_filters, import_search_headers, import_search_watch,
+                                          import_search_worker)
 
         for entry in (import_search_headers.header_reader, import_search_worker.scan_root,
-                      import_search_worker.scan_changes, import_search_watch.watch_root):
+                      import_search_worker.scan_changes, import_search_watch.watch_root,
+                      import_search_filters._regex_job):
             with self.subTest(entry.__name__):
-                self.assertIn("install_parent_death_watchdog()", inspect.getsource(entry))
+                body = ast.parse(textwrap.dedent(inspect.getsource(entry))).body[0].body
+                calls = [node.value.func.id for node in body[:4] if isinstance(node, ast.Expr)
+                         and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name)]
+                self.assertIn("install_parent_death_watchdog", calls, "must be among the first statements")
+
+    def test_every_process_the_backend_starts_is_known_and_watched(self):
+        """Review 1, F1/F2: a new pool or process fails here until it never outlives a killed backend."""
+        import ast
+
+        backend = Path(__file__).resolve().parent.parent / "backend" / "app"
+        pools, processes = [], []
+        for path in sorted(backend.rglob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf8"))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", None)
+                where = f"{path.relative_to(backend).as_posix()}:{node.lineno}"
+                if name == "ProcessPoolExecutor":
+                    keywords = {kw.arg: ast.unparse(kw.value) for kw in node.keywords}
+                    pools.append((where.split(":")[0], keywords.get("initializer", ast.unparse(node))))
+                elif name == "Process" and any(kw.arg == "target" for kw in node.keywords):
+                    target = next(ast.unparse(kw.value) for kw in node.keywords if kw.arg == "target")
+                    processes.append((where.split(":")[0], target))
+        self.assertEqual(sorted(pools), [
+            ("services/process_priority.py", "ProcessPoolExecutor(**kwargs)"),  # initializer set just above
+            ("services/scanner.py", "install_parent_death_watchdog"),
+            ("services/time_capacity_workers.py", "background_pool_initializer"),
+        ])
+        self.assertIn('kwargs["initializer"] = background_pool_initializer',
+                      (backend / "services" / "process_priority.py").read_text(encoding="utf8"))
+        # Each target is an entry point checked by the test above (`reader` and `self.worker` default to them).
+        self.assertEqual(sorted(processes), [
+            ("services/import_search_filters.py", "_regex_job"),
+            ("services/import_search_headers.py", "reader"),
+            ("services/import_search_index.py", "scan_changes"),
+            ("services/import_search_index.py", "self.worker"),
+            ("services/import_search_live.py", "self.worker"),
+        ])
 
     @unittest.skipUnless(os.name == "nt", "Windows-only orphan prevention check")
     def test_worker_exits_when_parent_is_killed_on_windows(self):
-        for name, pool in (("shared executor", "process_priority.process_pool_executor(1)"),
-                           ("Time/Capacity pool", "time_capacity_workers._new_pool(1)")):
+        start_pool = "print(ex.submit(os.getpid).result(), flush=True); "
+        for name, setup in (
+            ("shared executor", "ex = process_priority.process_pool_executor(1); " + start_pool),
+            ("Time/Capacity pool", "ex = time_capacity_workers._new_pool(1); " + start_pool),
+            ("preparation pool", "from concurrent.futures import ProcessPoolExecutor; "
+                                 "ex = ProcessPoolExecutor(1, initializer=process_priority.install_parent_death_watchdog); "
+                                 + start_pool),
+            # A real dedicated process: the folder watcher, given a second to reach its watchdog.
+            ("folder watcher", "import multiprocessing, tempfile; "
+                               "from backend.app.services.import_search_watch import watch_root; "
+                               "ctx = multiprocessing.get_context('spawn'); "
+                               "p = ctx.Process(target=watch_root, args=(tempfile.gettempdir(), ctx.Queue(), ctx.Event(), "
+                               "ctx.Event()), daemon=True); p.start(); time.sleep(2); print(p.pid, flush=True); "),
+        ):
             with self.subTest(name):
-                self._assert_worker_exits_with_killed_parent(pool)
+                self._assert_worker_exits_with_killed_parent(setup)
 
-    def _assert_worker_exits_with_killed_parent(self, pool_expression: str):
+    @unittest.skipUnless(os.name == "nt", "Windows-only orphan prevention check")
+    def test_a_worker_with_a_live_parent_keeps_working(self):
+        """No false exit: the same worker keeps answering while its parent is alive."""
+        with process_priority.process_pool_executor(1) as pool:
+            first = pool.submit(os.getpid).result(timeout=60)
+            time.sleep(1.5)
+            self.assertEqual(pool.submit(os.getpid).result(timeout=60), first)
+
+    def _assert_worker_exits_with_killed_parent(self, setup: str):
         repo_root = str(Path(__file__).resolve().parent.parent)
         script = (
             "import os, time; "
             "from backend.app.services import process_priority, time_capacity_workers; "
-            f"ex = {pool_expression}; "
-            "print(ex.submit(os.getpid).result(), flush=True); "
+            f"{setup}"
             "time.sleep(30)"
         )
         proc = subprocess.Popen(

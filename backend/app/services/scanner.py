@@ -972,7 +972,10 @@ def _run_adaptive_capacity_preparation(
         executor: ProcessPoolExecutor | None = None
         try:
             try:
-                executor = ProcessPoolExecutor(max_workers=worker_count)
+                # Normal priority by design, but never outliving a killed backend (review 1, F1).
+                from .process_priority import install_parent_death_watchdog
+
+                executor = ProcessPoolExecutor(max_workers=worker_count, initializer=install_parent_death_watchdog)
             except Exception as exc:
                 raise _ForegroundPreparationPoolUnavailable from exc
             with _capacity_backfill_lock:

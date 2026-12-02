@@ -371,6 +371,8 @@ def _query(catalog_path, config, q, filters, offset, limit, library):
 
 
 def _regex_job(output, args):
+    from .process_priority import install_parent_death_watchdog
+    install_parent_death_watchdog()  # never outlive a killed backend
     try:
         output.put((True, _query(*args)))
     except Exception as exc:
