@@ -1,6 +1,6 @@
 # 123 — Plot feedback fixes
 
-**Status:** Implemented; in review.
+**Status:** Implemented; review complete (three Fable rounds), awaiting merge approval.
 **Branch:** `feature/plot-feedback-fixes`, from `main` at `02dc6ed2`.
 **Depends on:** 122 (smooth plot opening, merged). Read 099 (BioLogic MB), the charge-balance notes in
 `canonical-cycling-data.md`, the Time/Capacity refinement and zoom-memory notes in

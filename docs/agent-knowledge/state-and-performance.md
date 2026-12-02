@@ -1015,7 +1015,9 @@ viewport, pan state), never from `layout.<axis>.range`: Plotly writes its comput
 layout object it is given while leaving `autorange: true`, so after the first draw every Auto axis
 looks fixed, and a memoized layout can still carry a zoom that autoscale has released. Manual axes
 are already absent from the fit. Stacked x axes are matched and the fit names `xaxis2`, so a held
-x covers both. When checking this in a hidden in-app browser pane, note that `requestAnimationFrame`
+x covers both. Only `yaxis` holds a stacked y zoom: a zoom drawn in the stacked current panel keeps
+x on a hide, but `yaxis2`/`yaxis3` refit, as they already do on any layout rebuild. The stacked
+viewport is scoped by `zoomSignature` plus the stacked flag. When checking this in a hidden in-app browser pane, note that `requestAnimationFrame`
 never fires there: a relayout issued after a scattergl restyle stays pending until the next input,
 so the drawn range lags one action behind. Check the relayout the wrapper issues instead.
 Do not put visible-fit ranges into the declarative layout or make `uirevision` depend on hidden

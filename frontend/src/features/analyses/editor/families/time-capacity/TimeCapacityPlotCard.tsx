@@ -2896,9 +2896,11 @@ function TimeCapacityPlotCardView({
   } | null>(null);
   // Review 2, G1: like zoom memory, a stacked viewport belongs to the sample
   // membership and axis setup (`zoomSignature`); hiding a sample keeps it.
-  const stackedViewportFitSignatureRef = useRef(zoomSignature);
-  if (stackedViewportFitSignatureRef.current !== zoomSignature) {
-    stackedViewportFitSignatureRef.current = zoomSignature;
+  // Review 3, H1: leaving the stacked layout drops it too.
+  const stackedViewportScope = `${zoomSignature}|${cfg.stacked ? "stacked" : "single"}`;
+  const stackedViewportFitSignatureRef = useRef(stackedViewportScope);
+  if (stackedViewportFitSignatureRef.current !== stackedViewportScope) {
+    stackedViewportFitSignatureRef.current = stackedViewportScope;
     stackedViewportRef.current = null;
   }
 

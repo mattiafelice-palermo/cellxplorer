@@ -118,7 +118,9 @@ test("the card scopes zoom memory and Plotly UI state by sample membership", () 
   assert.match(source, /if \(remembered\.x\) heldAxes\.add\("xaxis"\)\.add\("xaxis2"\);/);
   assert.match(source, /\}, \[traceVisibilityLayoutUpdate, plotViewportChangeKey, zoomSignature,/);
   // The stacked viewport is scoped like zoom memory, not by visibility.
-  assert.match(source, /if \(stackedViewportFitSignatureRef\.current !== zoomSignature\) \{/);
+  // Review 3, H1: switching the stacked layout off and on drops it as well.
+  assert.match(source, /const stackedViewportScope = `\$\{zoomSignature\}\|\$\{cfg\.stacked \? "stacked" : "single"\}`;/);
+  assert.match(source, /if \(stackedViewportFitSignatureRef\.current !== stackedViewportScope\) \{/);
   assert.match(source, /plotAxisStyle\.y2_axis\.mode\}\|\$\{sampleMembershipSignature\}`;\r?\n  const zoom = useZoomMemory\(/);
   assert.match(source, /next\.uirevision = `\$\{plotKey\}\|\$\{base\.uirevision\}\|\$\{textSignature\(sampleMembershipSignature\)\}`/);
 });

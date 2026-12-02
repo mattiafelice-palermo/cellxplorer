@@ -310,3 +310,77 @@ follow-up the fit was `{"yaxis3.autorange": true}` alone. The in-app pane was hi
 never fired animation frames and Plotly completed each relayout only at the next input; the check
 therefore reads the relayout the wrapper issued.
 
+
+## Review 3 (2026-12-03)
+
+Reviewed `git diff 29cc184e 17284ee3` and the response to review 2. The Python suite and preflight
+were not run by me; `spec123PlotFeedback.test.ts` and `plotVisibilityLifecycle.test.ts` pass
+(24 tests). Nothing was run in the browser. **Verdict: ready to merge.** G1 and G2 are resolved.
+Two small items remain (H1 minor, H2 nit); neither blocks.
+
+### H1 — minor — A stacked viewport now survives switching the stacked view off and on
+
+`TimeCapacityPlotCard.tsx:2897-2903` (reset of `stackedViewportRef` keyed on `zoomSignature`).
+
+The reset used to key on `visibleAutoFitSignature`, which contains `stacked`. `zoomSignature` does
+not. The ref is only written while stacked (`pointerDriven && cfg.stacked`), and is cleared by a
+pointer autoscale, a navigation reset or a signature change. Scenario: stacked voltage/current,
+drag-zoom, switch the current panel off (not stacked), do not autoscale, switch it on again. The
+ref still matches `zoomSignature`, so `retainedX`/`retainedY` put the old zoom back and the fit
+treats x and y as held, although the unstacked plot in between showed the full range. Before this
+commit the toggle cleared it. Fix: add `cfg.stacked` to the key the reset compares
+(for example `${zoomSignature}|${cfg.stacked}`), or to `zoomSignature` itself.
+
+### H2 — nit — Held axes do not cover the stacked current panels
+
+`plotVisibilityLayoutUpdate`: only `xaxis`, `xaxis2` and `yaxis` can be held. The stacked viewport
+records y for `yaxis` only (`readRange("yaxis")`), so a box zoom drawn in the current panel keeps
+its x on a hide but `yaxis2`/`yaxis3` are refit. This matches what the declarative layout already
+does on any rebuild (it never retains `yaxis2`), so it is consistent, not a regression. Worth one
+sentence in the knowledge doc so nobody reads it as a missed case.
+
+### Answers to the three questions
+
+(a) Held sources.
+- Zoom memory, the stacked viewport, the stacked refinement viewport and the live pan mirror
+  exactly what the `layout` memo injects (`zoom.apply`, `retainedX`, `refinementViewport`, `liveX`),
+  so the fit and the declarative figure cannot disagree about x. None is over-broad: a pointer
+  autoscale clears zoom memory and the stacked viewport and clears the displayed refinement, and
+  each of those bumps `plotViewportChangeKey` or changes `activeRefinedResult`.
+- `frozenY`: at the render of a hide it is still set, so the first fit omits `yaxis`. The
+  `visibleAutoFitSignature` effect then clears it (y Auto). The second fit, now with `yaxis`, is
+  not applied by the visibility effect on its own (no trace changed). It is applied because
+  `frozenY` is a dependency of the `layout` memo: the layout is rebuilt, `Plotly.react` runs, the
+  update completes a replacement, the wrapper resets its fit and, with a hidden trace present,
+  refits all unheld axes including y. So y is refit after a hide, one figure update later. When the
+  action was a show and nothing is hidden any more, no relayout follows, and none is needed: the
+  rebuilt layout has no y range and Plotly's autorange then counts only shown traces. With y Manual
+  `frozenY` is not cleared, and the fit has no `yaxis` entry anyway.
+- Missing: only H2.
+
+(b) Dependencies. Sufficient. The refs are read during render, and every way the held state can
+change while a fit could be issued re-runs the memo: a pointer zoom or autoscale
+(`plotViewportChangeKey`), a refined result arriving or leaving (`activeRefinedResult`), pan and
+frozen y, a signature change. A non-pointer reset (`resetPlotViewportForNavigation`) does not bump
+the key, but a fit is only issued on a visibility change or a replacement figure, and both produce
+a new `traceVisibilityLayoutUpdate` (the visible extents are rebuilt from the traces), which
+re-runs the memo with current refs. `refinementLifecycle` is a stable ref and adds nothing as a
+dependency; harmless.
+
+(c) Rest of the diff.
+- Dropping the layout check is right: an Auto axis and a Plotly-written range cannot be told apart
+  there, and Manual axes never enter the fit. A changed key with no visibility change issues no
+  relayout (the wrapper requires a changed trace), so a zoom alone cannot trigger a fit.
+- `held()` reads the same signature gate as `apply`, and returns false when zoom memory is
+  disabled (stacked), where the stacked viewport takes over.
+- G2: `kind:ref_id` is stable under rename and reorder-insensitive only to labels, as intended.
+- Tests: `autoFitForUnheldAxes` and the membership signature have behaviour tests. The card wiring
+  is again asserted by source regex; acceptable as a tripwire, but it would not catch H1.
+
+## Response to review 3 (2026-12-03)
+
+| Finding | Outcome |
+|---|---|
+| H1 | Fixed. The stacked viewport reset is keyed on `zoomSignature` plus the stacked flag, so stacked zoom → unstack → restack starts from Auto. |
+| H2 | Documented in `state-and-performance.md`: only `yaxis` holds a stacked y zoom; the current panels refit on a hide as on any rebuild. |
+
