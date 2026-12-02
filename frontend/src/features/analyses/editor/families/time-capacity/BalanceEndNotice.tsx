@@ -1,13 +1,12 @@
 import { ActionIcon, Popover, Stack, Text } from "@mantine/core";
 import { IconAlertTriangle } from "@tabler/icons-react";
 
-import type { BalanceStopBadge } from "./timeCapacityBalanceStop";
+import { balanceEndSummary, type BalanceStopBadge } from "./timeCapacityBalanceStop";
 
 /** Spec 123 D2: a fixed, closable explanation of an incomplete charge balance. */
 export function BalanceEndNotice({ badges }: { badges: readonly BalanceStopBadge[] }) {
   if (badges.length === 0) return null;
-  const names = badges.map((badge) => badge.cell_name ?? `Cell ${badge.cell_id}`);
-  const outside = badges.filter((badge) => typeof badge.stop_x !== "number").map((badge) => badge.cell_name);
+  const { names, drawn, fromStart, outside } = balanceEndSummary(badges);
   return (
     <Popover position="bottom" withArrow width={320} shadow="sm">
       <Popover.Target>
@@ -23,8 +22,18 @@ export function BalanceEndNotice({ badges }: { badges: readonly BalanceStopBadge
           <Text size="xs">
             The recording of {names.join(", ")} has a gap, an excluded impedance measurement or an unverified
             reading. Charge passed there is unknown, so the balance stops at the last supported sample instead
-            of drifting. The dotted line marks that point.
+            of drifting.{drawn.length > 0 ? " The dotted line marks that point." : ""}
           </Text>
+          {drawn.length > 0 && drawn.length < names.length && (
+            <Text size="xs" c="dimmed">
+              Marked on the plot: {drawn.join(", ")}.
+            </Text>
+          )}
+          {fromStart.length > 0 && (
+            <Text size="xs" c="dimmed">
+              For {fromStart.join(", ")} no balance can be established from the first sample.
+            </Text>
+          )}
           {outside.length > 0 && (
             <Text size="xs" c="dimmed">
               For {outside.join(", ")} the point is outside the shown cycles.

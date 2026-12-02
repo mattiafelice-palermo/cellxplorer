@@ -297,12 +297,13 @@ Cellxplorer/
 │   │   │       │   ├── artifacts/  Saved previews, artifacts, draft cards, and cache warmup
 │   │   │       │   ├── families/   Analysis-family adapters and diagnostic-cycle policy
 │   │   │       │   │   ├── time-capacity/ Time/Capacity navigation includes
-│   │   │       │   │                       timeCapacityWarmupPolicy.ts and
-│   │   │       │   │                       useTimeCapacityProgressiveWarmup.ts (Spec 058)
-│   │   │       │   │                       timeCapacityWarmupDebug.ts (temporary diagnostics)
-│   │   │       │   │                       timeCapacityRefinementReveal.ts (bounded rendered-frame crossfade)
-│   │   │       │   │                       timeCapacityDefaultWindow.ts (one-request default window, Spec 122)
-│   │   │       │   │                       timeCapacityBalanceStop.ts and BalanceEndNotice.tsx (balance end, Spec 123)
+│   │   │       │   │   │                   timeCapacityWarmupPolicy.ts and
+│   │   │       │   │   │                   useTimeCapacityProgressiveWarmup.ts (Spec 058)
+│   │   │       │   │   │                   timeCapacityWarmupDebug.ts (temporary diagnostics)
+│   │   │       │   │   │                   timeCapacityRefinementReveal.ts (bounded rendered-frame crossfade)
+│   │   │       │   │   │                   timeCapacityDefaultWindow.ts (one-request default window, Spec 122)
+│   │   │       │   │   │                   timeCapacityBalanceStop.ts and BalanceEndNotice.tsx (balance end, Spec 123)
+│   │   │       │   │   │                   timeCapacityZoomScope.ts (samples that reset zoom memory, Spec 123)
 │   │   │       │   │   └── dcir/  DCIR card and policies, including dcirUnitPolicy.ts (mΩ/Ω display, Spec 123)
 │   │   │       │   ├── plotting/   Shared plot presentation, export, runtime, and style modules,
 │   │   │       │   │               including plotEntrance.ts (first-draw entrance, Spec 122)

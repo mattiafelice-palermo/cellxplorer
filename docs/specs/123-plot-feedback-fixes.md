@@ -82,18 +82,20 @@ so an EIS gap is real missing data and must keep stopping the balance.
 
 ### D3 — Automatic axes fit the shown samples (P2)
 
-- **Adding or removing a sample** resets zoom memory: sample membership (entries and exclusions) is part
-  of `zoomSignature` and of `uirevision`, in every Time/Capacity mode.
+- **Adding or removing a sample** resets zoom memory: sample membership (`selection.entries` only,
+  `timeCapacityZoomScope.ts`) is part of `zoomSignature` and of `uirevision`, in every Time/Capacity
+  mode. A hidden Cell is stored in `selection.exclusions`, so exclusions are not membership.
 - **Hiding a sample** is not a membership change. It keeps a mouse zoom and refits only Auto axes that
   have no explicit range, to the visible traces, through the wrapper's visibility relayout. The refit is
-  reapplied after every figure update, because Plotly autorange counts opacity-0 traces again.
+  reapplied after every new declarative figure, because Plotly autorange counts opacity-0 traces
+  again, but never after the user's own zoom or pan.
 - Implementation note: an explicit visible-fit range in the declarative layout (the first design) was
   dropped. Together with a visibility-dependent `uirevision` it sent a `Plotly.react` on every
   hide/show, which reused trace objects `Plotly.restyle` had already set to opacity 0, so a re-shown
   sample stayed invisible. The wrapper now also compares with the resident opacity.
 - The `armed` latch (`zoomArmLatch.ts`) disarms 1.5 s after pointer-up or pointer-cancel; only a
-  relayout that a drag, scroll or modebar action produced is saved as a user zoom. The wrapper's own
-  refit relayout is never forwarded to `onRelayout`.
+  relayout that a pointer press (drag, double-click or modebar click) produced is saved as a user
+  zoom. Only the echo of the wrapper's own refit is withheld from `onRelayout`.
 - Manual axis ranges (style `mode: "manual"`) are never touched.
 
 ### D4 — DCIR in Ω (P3)
@@ -134,10 +136,12 @@ relayouts. Reproducing on `main` was not done; it would need a separate built fr
 
 - PNG/SVG/PDF exports of Time/Capacity post the render spec to
   `POST /analyses/{id}/time-capacity/figure` with the drawn x range (the zoomed viewport, or the shown
-  window) and `max_points_per_cell = min(250 000, max(20 000, 10 × export pixel width))`. The route
+  window) and `max_points_per_cell = min(250 000, max(20 000, 10 × export pixel width))`, lowered so that all
+  Cells together stay within 1 000 000 points (never below 1 000 per Cell). The route
   skips the screen's worker path, keeps every row inside the range plus one neighbour on each side up
-  to that budget, and keeps each trace's min/max envelope above it. Values use standard precision,
-  which is far below a pixel.
+  to that budget, and keeps each trace's min/max envelope above it. A curve that leaves the range and
+  re-enters it is broken there, as in viewport refinement. Values use standard precision, which is
+  far below a pixel.
 - When that request fails, the export falls back to the data on screen and shows a yellow
   notification.
 

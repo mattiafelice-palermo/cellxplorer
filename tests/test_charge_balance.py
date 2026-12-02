@@ -90,6 +90,36 @@ class ChargeBalanceTests(unittest.TestCase):
         unmeasured = charge_balance.trajectory(raw.drop(columns="biologic_mb_boundary_dq_mah")).charge_balance_mah
         self.assertTrue(unmeasured.iloc[2:].isna().all())
 
+    def test_mb_change_within_one_polarity_rest_changes_and_rejected_rows(self):
+        """Review 1, F8: CC -> CV charge, rest -> rest, and a carried row that is otherwise invalid."""
+        def frame(status, current, charge, dq, **extra):
+            n = len(status)
+            return pd.DataFrame({
+                "segment": [0] * n, "record_index": range(1, n + 1), "step": [1, 1, 2, 2][:n],
+                "biologic_mb_time_s": [0, 10, 20, 30][:n], "status": status, "current_ma": current,
+                "charge_capacity_mah": charge, "discharge_capacity_mah": [0.] * n,
+                "biologic_mb_boundary_dq_mah": dq, **extra,
+            })
+
+        # A charge continuing in a new operation carries its increment into the same half-cycle.
+        cccv = frame(["CC_Chg"] * 4, [1, 1, 0.5, 0.5], [0, 2, 0, 0.5], [np.nan, np.nan, 0.3, np.nan])
+        result = charge_balance.trajectory(cccv, include_half_cycle=True)
+        np.testing.assert_allclose(result.charge_balance_mah, [0, 2, 2.3, 2.8])
+        np.testing.assert_allclose(result.half_cycle_mah, [0, 2, 2.3, 2.8])
+
+        # Between two rests no polarity confirms a non-zero increment, so the balance stops
+        # (deliberately fail-closed); a zero increment is carried.
+        rests = frame(["Rest"] * 4, [0] * 4, [0.] * 4, [np.nan, np.nan, 0.2, np.nan])
+        self.assertTrue(charge_balance.trajectory(rests).charge_balance_mah.iloc[2:].isna().all())
+        quiet = rests.assign(biologic_mb_boundary_dq_mah=[np.nan, np.nan, 0., np.nan])
+        np.testing.assert_allclose(charge_balance.trajectory(quiet).charge_balance_mah, [0, 0, 0, 0])
+
+        # A recorded increment never revives a row whose own capacity was rejected.
+        rejected = cccv.assign(capacity_verified=[True, True, False, True])
+        balance = charge_balance.trajectory(rejected).charge_balance_mah
+        np.testing.assert_allclose(balance.iloc[:2], [0, 2])
+        self.assertTrue(balance.iloc[2:].isna().all())
+
     def test_per_cell_calibration_mass_units_and_portable_identity(self):
         references = {"7": {"start_soc_pct": 60, "capacity_mah": 100},
                       "8": {"start_soc_pct": 0, "basis": "mass", "mass_mg": 10}}

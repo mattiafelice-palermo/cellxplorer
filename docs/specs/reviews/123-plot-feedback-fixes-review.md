@@ -1,0 +1,219 @@
+# 123 — Plot feedback fixes: review 1
+
+Reviewed `git diff 02dc6ed2` plus the untracked files on `feature/plot-feedback-fixes` (2026-12-02).
+The Python suite and preflight were not run (a preflight was running concurrently); the four
+relevant frontend test files were run and pass (27 tests). **Verdict: not ready to merge.** The
+backend science (D1), the balance-stop report (D2), DCIR units (D4), explainers (D6) and the
+stride (D9) read correct. The D3 axis-fit work has two real defects in the "sample hidden" state:
+hiding a Cell resets the zoom (F1), and while any sample is hidden the wrapper re-applies its fit
+after every user zoom or pan (F2). Both contradict the spec, the knowledge base and the changelog.
+The rest are smaller.
+
+## Findings
+
+### F1 — important — Hiding a Cell resets the zoom, because exclusions are the hidden state
+
+`frontend/src/features/analyses/editor/families/time-capacity/TimeCapacityPlotCard.tsx:2877-2880`
+(`sampleMembershipSignature`), used at `:2895` (`zoomSignature`) and `:2983` (`uirevision`).
+
+`sampleMembershipSignature` is `{entries, exclusions}`. But `selection.exclusions` is where hiding
+a Cell is stored: `setCellVisibilityInDraft` in `AnalysisEditor.tsx:3065-3085` pushes
+`{cell_id, entry_kind, entry_ref_id, excluded_at}` on hide and removes it on show, and
+`isCellHiddenInAnalysis` reads it. Removing a sample edits `entries` (and drops its exclusions).
+
+Scenario: two Cells, drag-zoom into a region, then hide one Cell from the legend or sample list.
+`exclusions` changes, so `zoomSignature` changes (the stored zoom no longer matches and
+`zoom.apply` restores autorange once) and `uirevision` changes (Plotly drops the mouse range).
+The zoom is lost. D3 says "Hiding a sample is not a membership change. It keeps a mouse zoom", the
+knowledge doc says "Do not … make `uirevision` depend on hidden state", and the changelog says
+"Hiding a cell refits automatic axes without losing your zoom". Hiding a replicate group
+(`hidden_replicate_group_ids`) does keep the zoom, so the two hide paths now differ.
+It also sends the `Plotly.react` on every hide/show that the implementation note says was removed.
+
+Fix: build the membership signature from `selection.entries` only (kind and ref id, not the whole
+objects). The source-regex test in `spec123PlotFeedback.test.ts` currently locks this defect in;
+replace it with a behavioural one (see F8).
+
+### F2 — important — With a hidden sample, every user zoom or pan is followed by the wrapper's fit relayout
+
+`frontend/src/components/Plot.tsx:406-409` (reset of `appliedVisibilityLayoutRef` /
+`appliedVisibilityLayoutKeyRef` in `handlePlotUpdated`).
+
+react-plotly.js calls `onUpdate` for `plotly_relayout`, `plotly_relayouting`, `plotly_restyle` and
+`plotly_doubleclick`, not only after `Plotly.react`. `handlePlotUpdated` therefore runs after every
+user zoom. It already reset `appliedVisibilityRef`; it now also resets the applied layout key, so
+the visibility effect sees `layoutChanged === true`, and with any hidden trace `changed.length > 0`,
+so it calls `Plotly.relayout(graphDiv, traceVisibilityLayoutUpdate)` again.
+
+The card only removes an axis from that update when the declarative `layout` carries a range for it
+(`plotVisibilityLayoutUpdate`, `TimeCapacityPlotCard.tsx:3259-3262`). A mouse zoom does not put one
+there: `zoom.apply` reads a ref, and the `layout` memo does not depend on anything a zoom changes
+unless a refinement result arrives or is cleared. So the update still holds the full visible extent.
+
+Scenario: Cells A and B, B hidden, x and y on Auto, no refinement shown. Drag-zoom on A.
+Plotly applies the zoom and emits `plotly_relayout`; `handlePlotUpdated` bumps the generation; the
+effect restyles B to opacity 0 again and relayouts `xaxis.range`/`yaxis.range` to the full visible
+extent. The plot snaps back to the unzoomed view. Zoom memory still holds the user's range, so the
+next layout rebuild jumps back in. During a pan drag the same restyle + relayout runs on every
+`plotly_relayouting` tick.
+
+Verified at wrapper level with the existing harness from `plotVisibilityLifecycle.test.ts`
+(mount `[false, true]`, then `emitRelayout` + `emitUpdate` as react-plotly does): relayout calls go
+1 → 2 on this branch and stay at 1 with `Plot.tsx` from `02dc6ed2`. The card-level consequence is
+from reading the code; it was not run in the browser.
+
+Fix: reset the applied layout key only when the update completes a figure replacement
+(`completesReplacement`, i.e. after `Plotly.react`), not for event-driven `onUpdate` calls. Add the
+wrapper test above with the assertion `relayout === 1`.
+
+### F3 — minor — A user relayout that lands during the wrapper's own update is now dropped
+
+`frontend/src/components/Plot.tsx:438-440`.
+
+The early return keys on `internalVisibilityUpdateDepthRef > 0`, which is true for the whole
+awaited restyle + relayout, not only for the wrapper's own event. Before, `props.onRelayout` was
+always called. A user gesture that finishes inside that window (most likely just after a refined
+figure arrives while a sample is hidden, when the restyle of large scattergl traces takes a while)
+is never seen by the card: no zoom memory, no viewport cycle range, no refinement request. With F2
+fixed the window is much rarer. Reference-label drags are not newly affected; they were already
+skipped while the depth was above zero.
+
+Fix: mark the wrapper's own relayout by its payload (compare the event keys with the update just
+sent) or by a flag set only around the `Plotly.relayout` call, instead of the whole operation.
+
+### F4 — minor — The image-export point budget is per Cell with a 20 000 floor and no share across Cells
+
+`TimeCapacityPlotCard.tsx:986-989` (`timeCapacityExportPointBudget`),
+`backend/app/routers/analyses.py:505-510`, `analysis_engine.py:4298-4299`.
+
+The on-screen budget is divided across visible Cells (`time_capacity_display_budget`). The export
+budget is not: every Cell gets at least 20 000 points. Scenario: an analysis with 60 visible Cells
+exported as SVG or PDF at 1600 px gets 1.2 million vertices per series (voltage and current), where
+the screen had a few thousand in total. The JSON response is tens of megabytes, `Plotly.toImage`
+builds an SVG of similar size, and the route runs the serial full-raw path for every Cell (hidden
+ones too, although their traces are then discarded) with no progress and no cancel. The export
+blocks on this request before anything is shown. Nothing is scientifically wrong; the cost is
+time, memory and file size.
+
+Fix: cap the total (for example `max(4 × width, min(budget, 2 000 000 / visible Cells))`), skip
+excluded units in the figure route, and show the existing export progress state while it loads.
+
+### F5 — minor (uncertain) — The export range does not report where the curve leaves and re-enters it
+
+`analysis_engine.py:5099-5105` and `:5241`.
+
+The refinement window sets `window_break_rows` from the gaps in its row selection so the renderer
+breaks the line where the curve leaves the x window and comes back
+(`time_capacity_sampling_metadata`). The export selection drops rows the same way but leaves
+`window_break_rows` unchanged, so two runs inside one renderer segment are joined by a straight
+line. For the time axis and the balance view x is monotonic and there is one run, so nothing shows.
+It can show where x is not monotonic within a segment: dQ/dV or dV/dQ zoomed to a voltage band, or
+an overlap capacity view, if the renderer does not split charge from discharge. I did not confirm
+a visible artefact; the neighbours kept on each side lie just outside the frame in most cases.
+
+Fix: set `window_break_rows = rows[np.flatnonzero(np.diff(rows) != 1) + 1]` for the export
+selection, as the refinement branch does, and add a dQ/dV case to the figure-export test.
+
+### F6 — minor — A neutral-to-neutral MB operation change with a tiny recorded increment still ends the balance
+
+`backend/app/services/charge_balance.py:99-105`.
+
+A boundary transfer is accepted when `|dq| < 1e-7 mAh` or its sign matches the polarity of the old
+or new operation. For rest → rest (an `Ns` change with zero current on both sides) both polarities
+are 0, so only the magnitude test can pass. The adapter treats `|I| ≤ 1e-6 mA` as rest
+(`biologic_mb.py:144`), so a rest interval longer than 0.1 h at that noise level records
+`|dq| ≥ 1e-7 mAh`. Scenario: OCV step (30 min sampling) followed by a second rest sequence, with
+`dq = 3e-7 mAh` on the boundary row: `measured` is False, the row is invalid, and the balance is NaN
+from there on, the same symptom as P1. Inside a rest the same noise is ignored (the adapter allows
+it only up to 1e-7, so this needs a boundary interval longer than the interior ones).
+Not seen in the owner's three files (their boundary sums are consistent), so it is an edge case.
+
+Fix: when both neighbouring operations are neutral, accept a finite transfer up to a noise bound
+scaled by the interval (for example `1e-6 mA × Δt`), or state the limit in the knowledge doc and add
+a test that pins the chosen behaviour.
+
+### F7 — nit — The balance notice says "outside the shown cycles" when the balance is unknown from the first sample
+
+`analysis_engine.py:4644-4646`, `BalanceEndNotice.tsx:10,27-31`.
+
+`balance_stop_row` is `None` when the first row is already unsupported, so no `stop_x` is sent and
+the popover lists the Cell under "the point is outside the shown cycles". It is not outside; there
+is no supported sample at all. The text "The dotted line marks that point" is also shown when no
+line is drawn for any Cell. Fix: send a distinct flag (for example `stop_x: null` with
+`"stop": "none"`) and word the three cases separately.
+
+### F8 — minor — Tests: the D3 tests assert source text, and several behaviours have no test
+
+- `frontend/tests/spec123PlotFeedback.test.ts:79-88` matches regexes against the source of
+  `TimeCapacityPlotCard.tsx` and `Plot.tsx`. It passes with F1 and F2 present and would fail on a
+  correct refactor. Replace with: (a) a pure function for the membership signature tested with
+  "hide changes nothing, remove changes it"; (b) the wrapper-harness case from F2; (c) a wrapper case
+  showing a user relayout outside the internal update is forwarded and one inside the wrapper's own
+  relayout is not.
+- No route test for `POST /analyses/{id}/time-capacity/figure` (404, non-finite `x_range` → 422,
+  `max_points_per_cell` bounds) or for `row_stride` bounds on the export route.
+- `charge_balance`: no case for a same-polarity change (CC → CV charge, transfer counted in the
+  half-cycle), for rest → rest (F6), or for a carried row that is otherwise invalid
+  (`capacity_verified == False` on the boundary row, which `carried &= valid` must reject).
+- Figure export: only the consecutive time axis is tested. Add the balance view and one
+  non-monotonic x view (F5).
+- `stop_x`: no case for a first-row stop (F7) or for the capacity (throughput) x axis.
+
+### F9 — nit — Documentation details
+
+- `docs/agent-knowledge/state-and-performance.md` (Spec 123 paragraph) and `CHANGELOG.md`
+  0.29.0-alpha.60 state that hiding keeps the zoom. That is false until F1 and F2 are fixed.
+- The same paragraph says the latch is armed by "a real pointer, wheel or modebar action". Only
+  `pointerdown` arms it (`TimeCapacityPlotCard.tsx:4096-4099`); a wheel event does not.
+- `AGENTS.md` tree: the continuation lines under `├── time-capacity/` lost their `│` guide when
+  `└── dcir/` was added, so the listed files read as children of nothing. The entries themselves
+  are accurate.
+- `OutOfWindowCellsNotice` and `NegativeTimeNotice` listen for Escape on the window, so Escape
+  pressed anywhere (closing a menu, a modal, a text field) also dismisses the notice. Acceptable,
+  but it is broader than "like other popovers".
+
+## Checked and fine
+
+- D1 sign convention: `raw_dq_mAh` is signed with charge positive; the carried row enters the
+  balance signed and the throughput as a magnitude. The boundary row's own counter is 0
+  (`_step_capacity` zeroes the first increment), so the transfer is not double counted.
+- D1 gaps: the column is NaN on the first row, after an EIS exclusion (`breaks`) and when capacity
+  is limited; `trajectory` additionally keeps the `record_index` / `mpr_acquisition_segment` gap
+  rule, and `carried &= valid` stops a carried row from overriding any earlier invalidation.
+- Non-MB formats: every new branch is inside `"biologic_mb_time_s" in raw` or needs a finite
+  transfer; a mixed MB + Neware chain has NaN in both columns for the Neware rows and is unchanged.
+  The half-cycle rewrite (`half_delta`) is identical to the old `delta` when nothing is carried.
+- Caches: the balance view always reads the full stitched raw (`indexed_path` is off for it), so
+  the new column is not lost to `TIME_CAPACITY_OPTIONAL_COLUMNS`. Result keys include the per-source
+  parser identity, so `gcpl22` separates new results; capacity columns and per-cycle values are
+  unchanged, so not bumping `CALC_VERSION` leaves nothing stale. Analyses pinned to `gcpl21`
+  provenance keep the old raw and the old stop until updated, which is the established behaviour.
+- D2: `stop_x` is taken before downsampling from the row's own drawn x and only when that row is
+  in the window and not masked. Balance shapes are appended after reference shapes and
+  `shapePosition` stays off, so they cannot be dragged or shift reference-label indices.
+- Zoom latch: the relayout of a drag or double-click is emitted before the 1.5 s timer can fire;
+  `reset`, autoscale and a recorded zoom all disarm it. No listener is left on the window.
+- No relayout loop: the wrapper's relayout is ignored by `handlePlotUpdated` while the depth is
+  above zero, and the card's own autoscale refit is not pointer-driven, so it is not recorded.
+  A relayout on the pure mount path (no hidden trace) is still not issued.
+- D4: mΩ → Ω divides by 1000 with 12 significant digits; manual range, tick step and bound
+  reference lines convert; data export stays in mΩ with the default header. The DCIR explainer
+  matches `dcir.py` (ΔV signed by direction, median absolute pulse current).
+- D8 values: the export path selects rows only; no value is recomputed. Request bounds
+  (`max_points_per_cell` 1 000 to 250 000, finite `x_range`, `row_stride` 1 to 1000) are enforced
+  in the backend. Hidden samples are not drawn in the exported image.
+- D9: backend and browser stride agree (range first, then every Nth row, last row kept).
+
+## Response to review 1 (2026-12-02)
+
+| Finding | Outcome |
+|---|---|
+| F1 | Fixed. Membership is `selection.entries` only (`timeCapacityZoomScope.ts`); hiding a Cell, group or series no longer changes `zoomSignature` or `uirevision`. A behaviour test replaces the source-regex check that locked F1 in. |
+| F2 | Fixed. `Plot.tsx` resets the applied visibility fit only when an update completes a new declarative figure, never after the user's own relayout. Regression test in `plotVisibilityLifecycle.test.ts` (fails on the previous code), plus a test that a new figure still refits. |
+| F3 | Fixed. The wrapper withholds only the echo of its own fit (`isOwnRelayout`: every reported key carries the fit's value); a user relayout during the fit reaches the card. Harness test added. |
+| F4 | Fixed in part. All Cells share a 1 000 000-point total (`timeCapacityExportPointBudget(width, cells)`, never below the server's 1 000 per Cell). Hidden Cells are still computed by the route; skipping them and a cancel/progress UI are left for later. |
+| F5 | Fixed. Re-entries into the export range are added to `window_break_rows`. Test with overlapping capacity cycles (fails without the fix). |
+| F6 | Kept by design and now tested: a non-zero increment between two rests has no polarity to confirm it, so the balance stops (fail-closed); a zero increment is carried. |
+| F7 | Fixed. The badge carries `unknown_from_start`; the notice says "The dotted line marks that point" only when a line is drawn and names Cells whose balance is unknown from the first sample separately from those whose stop is outside the shown cycles. |
+| F8 | Added: figure route bounds, 404, non-finite range and response size; `row_stride` bounds; same-polarity MB change, rest → rest, a rejected carried row; `unknown_from_start`; export re-entry break. |
+| F9 | Fixed: knowledge doc and spec describe the latch as armed by a pointer press only, the hide/refit rules and the shared budget; AGENTS tree guides restored and the new file listed. The notices' window-level Escape listener is kept: they are transient hints, and Escape closing them from anywhere matches the owner's request that they never stay on top. |

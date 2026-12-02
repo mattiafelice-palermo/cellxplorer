@@ -112,8 +112,10 @@ import {
   slugFilename,
   normalizedRowStride,
   strideColumns,
+  timeCapacityExportPointBudget,
   tracesToColumns,
 } from "../../plotting/plotExport";
+import { sampleMembershipSignature as membershipSignature } from "./timeCapacityZoomScope";
 import {
   axisGapDelta,
   draggedLegendPoint,
@@ -977,15 +979,6 @@ function timeCapacityTraceVisibleForSpec(trace: Plotly.Data, spec: AnalysisSpec)
     cellxplorer_analysis_sample?: TimeCapacityAnalysisSampleReference;
   }).cellxplorer_analysis_sample;
   return sample ? !timeCapacityTraceIsHidden(sample, spec) : true;
-}
-
-/**
- * Points per Cell for an image export (Spec 123 D8): about ten per output pixel
- * column, so the min/max envelope is visually identical to every row.
- */
-export function timeCapacityExportPointBudget(pixelWidth: number): number {
-  const width = Number.isFinite(pixelWidth) && pixelWidth > 0 ? pixelWidth : 1200;
-  return Math.min(250_000, Math.max(20_000, Math.ceil(width * 10)));
 }
 
 function textSignature(text: string): string {
@@ -2874,10 +2867,8 @@ function TimeCapacityPlotCardView({
     hiddenAnalysisSegmentIds: [...(spec.presentation.hidden_analysis_segment_ids ?? [])].sort(),
   });
   // Spec 123 D3: which samples the analysis contains, regardless of hiding.
-  const sampleMembershipSignature = JSON.stringify({
-    entries: spec.selection.entries,
-    exclusions: spec.selection.exclusions,
-  });
+  // Review 1, F1: hiding a Cell is stored as an exclusion and must keep the zoom.
+  const sampleMembershipSignature = membershipSignature(spec.selection);
   const visibleAutoFitSignature = JSON.stringify({
     plotKey,
     sampleVisibilitySignature,
@@ -3828,7 +3819,7 @@ function TimeCapacityPlotCardView({
         {
           spec: scientificRenderSpec,
           x_range: range,
-          max_points_per_cell: timeCapacityExportPointBudget(pixelWidth),
+          max_points_per_cell: timeCapacityExportPointBudget(pixelWidth, currentResult?.cell_traces?.length ?? 1),
         },
       );
       const traces = timeCapacityTracesForResult(detail, renderSpec);

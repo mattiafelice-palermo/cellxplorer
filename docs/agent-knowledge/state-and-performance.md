@@ -1003,22 +1003,29 @@ zoom interaction unresponsive. Keep the supplemental relayout guarded by a non-e
 change.
 
 Time/Capacity zoom memory (Spec 123) saves a relayout as a user zoom only while
-`zoomArmLatch.ts` is armed by a real pointer, wheel or modebar action. The latch disarms 1.5 s
-after pointer-up or pointer-cancel, so a click that produced no relayout cannot turn a later
-programmatic range into a remembered zoom. Sample membership (entries and exclusions) is part of
-both `zoomSignature` and `uirevision`: adding or removing a sample resets the zoom. Hiding a sample
-is not membership; it keeps a mouse zoom and refits only Auto axes that have no explicit range.
+`zoomArmLatch.ts` is armed by a pointer press on the plot (a drag, a double-click or a modebar
+click; wheel zoom does not arm it). The latch disarms 1.5 s after pointer-up or pointer-cancel, so a
+click that produced no relayout cannot turn a later programmatic range into a remembered zoom.
+Sample membership is `selection.entries` only (`timeCapacityZoomScope.ts`) and is part of both
+`zoomSignature` and `uirevision`: adding or removing a sample resets the zoom. The eye stores a
+hidden Cell in `selection.exclusions` (and groups/series in their own hidden lists), so those must
+stay out of the signature. Hiding keeps a mouse zoom and refits only Auto axes that have no
+explicit range.
 Do not put visible-fit ranges into the declarative layout or make `uirevision` depend on hidden
 state: either sends a `Plotly.react` on every hide/show, which reuses the resident trace objects
 that `Plotly.restyle` already mutated, and a re-shown trace then keeps opacity 0. The wrapper
-instead compares with the resident opacity, refits after every figure update (Plotly autorange
-counts opacity-0 traces again) and never forwards its own refit relayout to `onRelayout`.
+instead compares with the resident opacity and refits after every new declarative figure (Plotly
+autorange counts opacity-0 traces again). It must not refit after other updates: react-plotly
+reports the user's own zoom as an update too, and refitting then snaps the zoom back. Only the
+echo of its own fit (an event whose every key carries the value the fit set) is withheld from
+`onRelayout`; a user gesture during the fit still passes.
 
 Image exports of Time/Capacity do not reuse the on-screen traces. They post the render spec to
 `POST /analyses/{id}/time-capacity/figure` with the drawn x range and a per-Cell budget of
-`min(250 000, max(20 000, 10 × export pixel width))`. That route bypasses the optimised worker
-path, keeps every row inside the range (plus one neighbour each side) up to the budget, and
-min/max-envelopes above it. On failure the export falls back to the screen data and says so.
+`min(250 000, max(20 000, 10 × export pixel width))`, reduced so all Cells together stay within
+1 000 000 points (`timeCapacityExportPointBudget` in `plotExport.ts`). That route bypasses the
+optimised worker path, keeps every row inside the range (plus one neighbour each side) up to the
+budget, min/max-envelopes above it, and reports a re-entry into the range as a display break. On failure the export falls back to the screen data and says so.
 Data exports accept `row_stride` (1 to 1000), which keeps every Nth row and always each Cell's
 first and last exported row.
 

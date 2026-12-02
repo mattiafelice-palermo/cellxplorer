@@ -4644,6 +4644,8 @@ def compute_time_capacity(
                 # The balance is cumulative: it is unknown from its first gap on (Spec 123 D2).
                 first_unknown = int(np.flatnonzero(raw["charge_balance_mah"].isna().to_numpy())[0])
                 balance_stop_row = first_unknown - 1 if first_unknown > 0 else None
+                if first_unknown == 0:
+                    balance_badge["unknown_from_start"] = True
 
         if shade_quantities:
             raw, shade_domains, shade_catalogue = time_capacity_shades.project(
@@ -5103,6 +5105,15 @@ def compute_time_capacity(
             export_rows = inside.copy()
             export_rows[1:] |= inside[:-1]
             export_rows[:-1] |= inside[1:]
+            # A curve that leaves the range and re-enters it must not be joined
+            # across the omitted rows, as in viewport refinement.
+            kept = np.flatnonzero(export_rows)
+            reentries = kept[1:][np.diff(kept) != 1]
+            if reentries.size:
+                window_break_rows = (
+                    reentries if window_break_rows is None
+                    else np.union1d(np.asarray(window_break_rows, dtype="int64"), reentries)
+                )
         if (len(raw) > display_max or export_rows is not None) and not (precision == "full" or not compact):
             envelope_series = (
                 [derivative_x, derivative_y]

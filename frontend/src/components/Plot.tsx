@@ -133,6 +133,18 @@ type PlotProps = PlotParams & {
   entrance?: boolean;
 };
 
+/**
+ * Whether a relayout event is the echo of the axis fit this wrapper is applying:
+ * every key it reports must carry the value that fit set. A user gesture that
+ * lands while the fit is in flight reports other keys or values and passes on.
+ */
+export function isOwnRelayout(event: Record<string, unknown>, applying: Record<string, unknown> | null): boolean {
+  if (!applying) return false;
+  const keys = Object.keys(event);
+  return keys.length > 0 && keys.every((key) =>
+    key in applying && JSON.stringify(event[key]) === JSON.stringify(applying[key]));
+}
+
 function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLayoutKey, onReferenceLabelMove, entrance, ...props }: PlotProps) {
   const graphDivRef = useRef<HTMLElement | null>(null);
   const shadeScope = "cxplot" + useId().replace(/[^a-zA-Z0-9_-]/g, "");
@@ -195,6 +207,9 @@ function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLay
   const baseVisibilityStylesRef = useRef<PlotTraceVisibilityStyle[]>([]);
   const visibilityUpdateRef = useRef(Promise.resolve());
   const internalVisibilityUpdateDepthRef = useRef(0);
+  // Review 1, F3: the axis fit this wrapper is applying, so only its own
+  // relayout event is withheld from the card's zoom handling.
+  const internalRelayoutRef = useRef<Record<string, unknown> | null>(null);
   const frameHoldsRef = useRef(new Set<PlotFrameHold>());
   const latestVisibilityLayoutRef = useRef(traceVisibilityLayoutUpdate);
   latestVisibilityLayoutRef.current = traceVisibilityLayoutUpdate;
@@ -353,7 +368,12 @@ function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLay
           // refit axes after a trace visibility restyle; issuing it on the
           // mount path leaves Plotly's drag/zoom interaction in a broken state.
           if (layoutChanged && nextLayout && changed.length > 0 && graphIsCurrent()) {
-            await Plotly.relayout(graphDiv as never, nextLayout as never);
+            internalRelayoutRef.current = nextLayout as Record<string, unknown>;
+            try {
+              await Plotly.relayout(graphDiv as never, nextLayout as never);
+            } finally {
+              internalRelayoutRef.current = null;
+            }
             layoutApplied = true;
           }
         } finally {
@@ -403,10 +423,14 @@ function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLay
     figureUpdatePendingRef.current = false;
     figureVersionRef.current += 1;
     appliedVisibilityRef.current = null;
-    // Spec 123 D3: Plotly autorange counts hidden (opacity 0) traces again
-    // after every update, so the visible-sample fit is reapplied as on mount.
-    appliedVisibilityLayoutRef.current = undefined;
-    appliedVisibilityLayoutKeyRef.current = undefined;
+    if (completesReplacement) {
+      // Spec 123 D3: Plotly autorange counts hidden (opacity 0) traces again
+      // after a new figure, so the visible-sample fit is reapplied as on mount.
+      // Review 1, F2: never after the user's own zoom or pan, which react-plotly
+      // also reports as an update; refitting then would undo that zoom.
+      appliedVisibilityLayoutRef.current = undefined;
+      appliedVisibilityLayoutKeyRef.current = undefined;
+    }
     for (const frameHold of frameHoldsRef.current) frameHold.remove();
     frameHoldsRef.current.clear();
     setPlotGeneration((generation) => generation + 1);
@@ -437,7 +461,7 @@ function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLay
       config={referenceConfig}
       onRelayout={(event) => {
         // Spec 123 D3: the wrapper's own visibility refit is not a user zoom.
-        if (internalVisibilityUpdateDepthRef.current > 0) return;
+        if (isOwnRelayout(event as Record<string, unknown>, internalRelayoutRef.current)) return;
         props.onRelayout?.(event);
         const graphDiv = graphDivRef.current as PlotlyGraphDiv | null;
         if (!onReferenceLabelMove || !graphDiv || internalVisibilityUpdateDepthRef.current > 0 || figureUpdatePendingRef.current) return;

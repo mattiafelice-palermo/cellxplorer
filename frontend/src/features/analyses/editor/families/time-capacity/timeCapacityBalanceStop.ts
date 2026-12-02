@@ -9,6 +9,30 @@ export interface BalanceStopBadge {
   cell_id?: number;
   cell_name?: string;
   stop_x?: number | null;
+  unknown_from_start?: boolean;
+}
+
+export interface BalanceEndSummary {
+  names: string[];
+  /** Cells whose stop is drawn as a line. */
+  drawn: string[];
+  /** Cells whose balance is unknown from their first sample. */
+  fromStart: string[];
+  /** Cells whose stop lies outside the shown cycles. */
+  outside: string[];
+}
+
+/** Sorts the affected Cells by what the plot can show for them. */
+export function balanceEndSummary(badges: readonly BalanceStopBadge[]): BalanceEndSummary {
+  const summary: BalanceEndSummary = { names: [], drawn: [], fromStart: [], outside: [] };
+  for (const badge of badges) {
+    const name = badge.cell_name ?? `Cell ${badge.cell_id ?? "?"}`;
+    summary.names.push(name);
+    if (typeof badge.stop_x === "number" && Number.isFinite(badge.stop_x)) summary.drawn.push(name);
+    else if (badge.unknown_from_start) summary.fromStart.push(name);
+    else summary.outside.push(name);
+  }
+  return summary;
 }
 
 export const BALANCE_STOP_FALLBACK_COLOR = "#868e96";

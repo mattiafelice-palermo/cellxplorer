@@ -430,3 +430,36 @@ test("the entrance begins in the first frame Plotly has drawn, not on its late i
   await harness.initialize();
   assert.equal(harness.entrance.started.length, 1, "the initialized event does not start a second one");
 });
+
+test("Spec 123 review 1, F2: a user zoom with a hidden sample is not followed by another axis fit", async () => {
+  const harness = makePlotHarness();
+  const zooms: unknown[] = [];
+  await harness.mount([false, true], undefined, { onRelayout: (event: unknown) => zooms.push(event) });
+  assert.equal(harness.calls.relayout, 1);
+  assert.equal(zooms.length, 0, "the wrapper's own fit is not reported as a zoom");
+  // react-plotly reports the user's zoom as a relayout and then as an update.
+  harness.emitRelayout({ "xaxis.range[0]": 0.5, "xaxis.range[1]": 1 });
+  harness.emitUpdate();
+  await harness.settle();
+  assert.equal(harness.calls.relayout, 1, "the zoom must not snap back to the visible fit");
+  assert.deepEqual(zooms, [{ "xaxis.range[0]": 0.5, "xaxis.range[1]": 1 }]);
+});
+
+test("Spec 123 D3: a new figure with a hidden sample refits the axes again", async () => {
+  const harness = makePlotHarness();
+  await harness.mount([false, true]);
+  assert.equal(harness.calls.relayout, 1);
+  harness.queueFigure([{ type: "scatter", opacity: 0.4 }, { type: "scatter" }]);
+  harness.completeFigure();
+  await harness.settle();
+  assert.equal(harness.calls.relayout, 2);
+  assert.equal(harness.graph.data[0].opacity, 0);
+});
+
+test("Spec 123 review 1, F3: only the wrapper's own fit is withheld from relayout listeners", async () => {
+  const harness = makePlotHarness();
+  const zooms: unknown[] = [];
+  harness.pauseRestyle(async () => { harness.emitRelayout({ "xaxis.range": [3, 4] }); });
+  await harness.mount([false, true], undefined, { onRelayout: (event: unknown) => zooms.push(event) });
+  assert.deepEqual(zooms, [{ "xaxis.range": [3, 4] }], "a user zoom during the fit still reaches the card");
+});

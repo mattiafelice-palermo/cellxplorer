@@ -1816,6 +1816,8 @@ export interface Badge {
   cell_name?: string;
   /** Spec 123 D2: display x of the last supported charge-balance sample, when shown. */
   stop_x?: number;
+  /** The balance is unknown from the Cell's first sample (Spec 123 review 1, F7). */
+  unknown_from_start?: boolean;
   file?: string;
   added_cell_ids?: number[];
   removed_cell_ids?: number[];
