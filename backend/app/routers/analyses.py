@@ -426,6 +426,13 @@ def delete_analysis(analysis_id: int, db: Session = Depends(get_db)):
     return {"ok": True}
 
 
+class TimeCapacityDefaultWindow(BaseModel):
+    """Spec 122: ask for the last ``latest`` of ``maximum`` cycles instead of the stored range."""
+
+    latest: int = Field(ge=1, le=10000)
+    maximum: int = Field(ge=1, le=10_000_000)
+
+
 class ComputeRequest(BaseModel):
     spec: dict | None = None  # compute unsaved edits without persisting
     recompute: bool = False  # explicit: use current parser/calc versions
@@ -453,6 +460,10 @@ class ComputeRequest(BaseModel):
     # test start or the first selected cycle. An override changes
     # coordinates and therefore participates in the render cache identity.
     absolute_time_origin_cycle: int | None = Field(default=None, ge=1)
+    # Spec 122: only a new, untouched Time/Capacity plot sends this. When the server can prove the
+    # window is final it computes that window, which then owns the cache identity, and returns it
+    # as ``resolved_window``. Otherwise it computes ``spec`` unchanged and omits the field.
+    default_window: TimeCapacityDefaultWindow | None = None
 
 
 class TimeCapacityExportVoltageSeries(BaseModel):
@@ -1633,6 +1644,19 @@ def compute_time_capacity_analysis(analysis_id: int, req: ComputeRequest, db: Se
             )
         with time_capacity_profiling.profiled_stage(request_profile, "canonical_capability_guard"):
             _guard_canonical_cycling(db, spec, request_context=request_context)
+        resolved_extra: dict[str, object] = {}
+        if req.default_window is not None:
+            with time_capacity_profiling.profiled_stage(request_profile, "default_window"):
+                window = engine.time_capacity_default_window(
+                    spec,
+                    request_context,
+                    latest=req.default_window.latest,
+                    maximum=req.default_window.maximum,
+                )
+            if window is not None:
+                # The selection is unchanged, so the request context stays valid for the new spec.
+                spec = engine.time_capacity_spec_with_window(spec, window)
+                resolved_extra = {"resolved_window": window}
         with time_capacity_profiling.profiled_stage(request_profile, "source_data_signature"):
             source_data_signature, key = analysis_cache.time_capacity_keys(
                 db,
@@ -1674,6 +1698,7 @@ def compute_time_capacity_analysis(analysis_id: int, req: ComputeRequest, db: Se
                         cache_extra_fields={
                             "data_signature": key,
                             "source_data_signature": source_data_signature,
+                            **resolved_extra,
                         },
                         request_profile=request_profile,
                     )
@@ -1685,6 +1710,7 @@ def compute_time_capacity_analysis(analysis_id: int, req: ComputeRequest, db: Se
                         {
                             "data_signature": key,
                             "source_data_signature": source_data_signature,
+                            **resolved_extra,
                         },
                     ),
                     media_type="application/json",
@@ -1761,6 +1787,8 @@ def compute_time_capacity_analysis(analysis_id: int, req: ComputeRequest, db: Se
         with time_capacity_profiling.profiled_stage(request_profile, "owner_finalization"):
             result["data_signature"] = key
             result["source_data_signature"] = source_data_signature
+            # Added after persistence: a stored result belongs to its window, not to how it was asked for.
+            result.update(resolved_extra)
             _finish_job(job_id, cached=cached)
         if req.profile:
             with time_capacity_profiling.profiled_stage(

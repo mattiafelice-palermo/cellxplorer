@@ -2051,6 +2051,8 @@ export interface TimeCapacityBackendProfile {
 
 export interface TimeCapacityResult {
   paired_cycle_max?: number;
+  /** Spec 122: the window the server chose for a default-window request, when it is final. */
+  resolved_window?: { start: number; end: number };
   computed_at: string;
   type: string;
   parser_version: string;

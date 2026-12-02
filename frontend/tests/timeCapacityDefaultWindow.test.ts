@@ -1,0 +1,67 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+import {
+  timeCapacityDefaultWindowKey,
+  timeCapacityDefaultWindowRequest,
+  timeCapacityDefaultWindowStillApplies,
+  timeCapacityResolvedWindow,
+  type TimeCapacityDefaultWindowInput,
+} from "../src/features/analyses/editor/families/time-capacity/timeCapacityDefaultWindow.ts";
+
+const virgin: TimeCapacityDefaultWindowInput = {
+  virgin: true, settled: false, specificCycles: false, continuousTime: false,
+  rangeOwnedElsewhere: false, recordedMaximum: 221,
+};
+
+test("only an untouched plot with a known maximum asks for its default window", () => {
+  assert.deepEqual(timeCapacityDefaultWindowRequest(virgin), { latest: 30, maximum: 221 });
+  assert.deepEqual(timeCapacityDefaultWindowRequest({ ...virgin, recordedMaximum: 221.7 }), { latest: 30, maximum: 221 });
+  for (const [name, change] of Object.entries({
+    "saved plot or edited draft": { virgin: false },
+    "already answered this session": { settled: true },
+    "specific cycles": { specificCycles: true },
+    "continuous time": { continuousTime: true },
+    "preview, panning or committed navigation": { rangeOwnedElsewhere: true },
+    "unknown maximum": { recordedMaximum: null },
+    "no cycles": { recordedMaximum: 0 },
+    "not a number": { recordedMaximum: Number.NaN },
+  } as Record<string, Partial<TimeCapacityDefaultWindowInput>>)) {
+    assert.equal(timeCapacityDefaultWindowRequest({ ...virgin, ...change }), null, name);
+  }
+});
+
+test("a default-window request never shares a cache entry with the stored range", () => {
+  assert.deepEqual(timeCapacityDefaultWindowKey(null), []);
+  assert.deepEqual(timeCapacityDefaultWindowKey({ latest: 30, maximum: 221 }), ["default-window:30:221"]);
+  assert.notDeepEqual(timeCapacityDefaultWindowKey({ latest: 30, maximum: 221 }),
+    timeCapacityDefaultWindowKey({ latest: 30, maximum: 222 }));
+});
+
+test("only a usable resolved window is adopted", () => {
+  assert.deepEqual(timeCapacityResolvedWindow({ resolved_window: { start: 192, end: 221 } }), { start: 192, end: 221 });
+  for (const window of [undefined, { start: 0, end: 3 }, { start: 5, end: 4 }, { start: 1.5, end: 3 }])
+    assert.equal(timeCapacityResolvedWindow({ resolved_window: window as never }), null, JSON.stringify(window));
+  assert.equal(timeCapacityResolvedWindow(null), null);
+});
+
+test("a range the user moved while the request was in flight is kept", () => {
+  const asked = { start: 1, end: 3 };
+  assert.equal(timeCapacityDefaultWindowStillApplies({ cycle_start: 1, cycle_end: 3, cycles: [] }, asked), true);
+  assert.equal(timeCapacityDefaultWindowStillApplies({ cycle_start: 2, cycle_end: 4, cycles: [] }, asked), false);
+  assert.equal(timeCapacityDefaultWindowStillApplies({ cycle_start: 1, cycle_end: 3, cycles: [2] }, asked), false);
+});
+
+test("the card sends the request, seeds the settled query and stops navigation's own default", () => {
+  const card = readFileSync(new URL(
+    "../src/features/analyses/editor/families/time-capacity/TimeCapacityPlotCard.tsx", import.meta.url), "utf8");
+  assert.match(card, /queryKey: \["time-capacity", analysisId, compatibilitySignature, dataSignature,\s*\.\.\.timeCapacityDefaultWindowKey\(defaultWindow\)\]/);
+  assert.match(card, /\.\.\.\(defaultWindow \? \{ default_window: defaultWindow \} : \{\}\),\s*\}, \{ signal \}\);\s*if \(defaultWindow\) settleDefaultWindow\(result\);/);
+  // The seeded key must be exactly the ordinary key the settled range asks for.
+  assert.match(card, /queryClient\.setQueryData\(\[\s*"time-capacity",\s*analysisId,\s*timeCapacityCompatibilitySignature\(settledSpec, settledCfg, viewportWidth\),\s*timeCapacityDataSignature\(settledSpec, settledCfg, viewportWidth, null\),\s*\], result\);/);
+  assert.match(card, /isVirgin=\{isVirginNavigation && !defaultWindowAdopted\}/);
+  assert.match(card, /if \(!timeCapacityDefaultWindowStillApplies\(next, asked\)\) return;/);
+  // The ordinary key used after adoption has no extra part.
+  assert.match(card, /timeCapacityDataSignature\(\s*scientificRequestSpec,\s*requestCfg,\s*viewportWidth,\s*panBufferRequestActive && panRequest \? panRequest\.window\.start : null,\s*\)/);
+});

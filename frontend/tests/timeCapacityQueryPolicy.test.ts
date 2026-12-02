@@ -339,12 +339,13 @@ test("live and saved-preview Time/Capacity queries forward React Query cancellat
   );
 
   assert.match(liveSource, /queryFn: async \(\{ signal \}\) =>/);
-  assert.match(liveSource, /compact: true,\s*\n\s*\}, \{ signal \}\);/);
+  // Spec 122 adds only the optional default-window field after `compact`.
+  assert.match(liveSource, /compact: true,\s*\n(?:\s*\.\.\.\(defaultWindow \? \{ default_window: defaultWindow \} : \{\}\),\s*\n)?\s*\}, \{ signal \}\);/);
   assert.match(liveSource, /timeCapacityPlotExportReady/);
   assert.match(liveSource, /timeCapacityScientificRequestSpec/);
   assert.match(liveSource, /const plotConfig = useMemo\(/);
   assert.match(liveSource, /const figure = \{ data: traces, layout, config: plotConfig,/);
-  assert.match(liveSource, /<Plot\s+\{\.\.\.\(heldFigure \?\? figure\)\}/);
+  assert.match(liveSource, /<Plot\s+(?:entrance\s+)?\{\.\.\.\(heldFigure \?\? figure\)\}/);
   assert.match(liveSource, /voltageChannelAvailabilitySignature\(scientificRequestSpec,/);
   const queryStart = liveSource.indexOf("const timeResult = useQuery");
   assert.ok(queryStart >= 0);

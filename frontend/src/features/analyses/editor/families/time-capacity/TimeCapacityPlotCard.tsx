@@ -204,6 +204,12 @@ import {
   type TimeCapacityPreviewSchedulerState,
 } from "./timeCapacityCycleNavigationPolicy";
 import {
+  timeCapacityDefaultWindowKey,
+  timeCapacityDefaultWindowRequest,
+  timeCapacityDefaultWindowStillApplies,
+  timeCapacityResolvedWindow,
+} from "./timeCapacityDefaultWindow";
+import {
   buildTimeCapacityCycleXIndex,
   interpolatedXRangeForCycleIndex,
   nextTimeCapacityPanMotion,
@@ -1726,6 +1732,13 @@ function TimeCapacityPlotCardView({
   const pairingMode = spec.computation.cycle_pairing ?? "programmed";
   const pairingSelection = JSON.stringify([spec.selection.entries, pairingMode]);
   const [pairedMaximum, setPairedMaximum] = useState<{ selection: string; maximum: number | null } | null>(null);
+  // Spec 122: one answer per navigation session. `adopted` means the server chose the final window,
+  // so navigation must not apply its own last-30 default on top of it.
+  const [defaultWindowAnswer, setDefaultWindowAnswer] = useState<
+    { session: string | number | undefined; adopted: boolean } | null
+  >(null);
+  const defaultWindowSettled = defaultWindowAnswer?.session === navigationResetKey;
+  const defaultWindowAdopted = Boolean(defaultWindowSettled && defaultWindowAnswer?.adopted);
   const extentConfirmed = pairedMaximum?.selection === pairingSelection;
   const maxAvailableCycle = (extentConfirmed ? pairedMaximum.maximum : null)
     ?? (pairingMode === "programmed" ? programmedMaximum : null);
@@ -2195,6 +2208,14 @@ function TimeCapacityPlotCardView({
   dataSignatureRef.current = dataSignature;
   const voltageChannelRef = useRef<VoltageChannel[]>(requestCfg.voltage_channels);
   voltageChannelRef.current = requestCfg.voltage_channels;
+  const defaultWindow = timeCapacityDefaultWindowRequest({
+    virgin: isVirginNavigation,
+    settled: defaultWindowSettled,
+    specificCycles: requestCfg.cycles.length > 0,
+    continuousTime: timeCapacityUsesContinuousTime(requestCfg),
+    rangeOwnedElsewhere: transientPreviewRequest || committedNavigationRange !== null,
+    recordedMaximum: programmedMaximum,
+  });
   const profileEnabled = timeCapacityPerformanceProfiler.isEnabled();
   const profileContext = useMemo<TimeCapacityPerformanceContext>(
     () => ({
@@ -2229,8 +2250,32 @@ function TimeCapacityPlotCardView({
         : null,
     [dataSignature, profileEnabled],
   );
+  // Spec 122: seed the query the settled range will ask for, so adopting the server's window or
+  // keeping the stored one never sends a second request, then record the answer for this session.
+  const settleDefaultWindow = (result: TimeCapacityResult) => {
+    const window = timeCapacityResolvedWindow(result);
+    const asked = { start: requestCfg.cycle_start, end: requestCfg.cycle_end };
+    const settledSpec = window ? timeCapacitySpecWithCycleRange(scientificRequestSpec, window) : scientificRequestSpec;
+    const settledCfg = timeCapacityConfig(settledSpec);
+    queryClient.setQueryData([
+      "time-capacity",
+      analysisId,
+      timeCapacityCompatibilitySignature(settledSpec, settledCfg, viewportWidth),
+      timeCapacityDataSignature(settledSpec, settledCfg, viewportWidth, null),
+    ], result);
+    setDefaultWindowAnswer({ session: navigationResetKey, adopted: window !== null });
+    if (!window) return;
+    update((s) => {
+      const next = timeCapacityConfig(s);
+      if (!timeCapacityDefaultWindowStillApplies(next, asked)) return;
+      next.cycle_start = window.start;
+      next.cycle_end = window.end;
+      s.computation.time_capacity = next;
+    });
+  };
   const timeResult = useQuery({
-    queryKey: ["time-capacity", analysisId, compatibilitySignature, dataSignature],
+    queryKey: ["time-capacity", analysisId, compatibilitySignature, dataSignature,
+      ...timeCapacityDefaultWindowKey(defaultWindow)],
     meta: { cacheOnly: familyActivity.cacheOnly },
     queryFn: async ({ signal }) => {
       // The server opens an activity entry only if the cache misses, so send a
@@ -2271,7 +2316,9 @@ function TimeCapacityPlotCardView({
               }
             : {}),
           compact: true,
+          ...(defaultWindow ? { default_window: defaultWindow } : {}),
         }, { signal });
+        if (defaultWindow) settleDefaultWindow(result);
         if (profileRequest) {
           timeCapacityPerformanceProfiler.response(
             profileRequest.requestId,
@@ -3213,6 +3260,8 @@ function TimeCapacityPlotCardView({
   ]);
   const applyCommittedCycleRange = useCallback(
     (range: TimeCapacityCycleRange, clearSpecificCycles = false) => {
+      setDefaultWindowAnswer((answer) => answer?.session === navigationResetKey
+        ? answer : { session: navigationResetKey, adopted: false });
       resetPlotViewportForNavigation(false);
       if (panActiveRef.current) {
         panSettlingWindowRef.current = { ...range };
@@ -3232,7 +3281,7 @@ function TimeCapacityPlotCardView({
         s.computation.time_capacity = next;
       });
     },
-    [resetPlotViewportForNavigation, scheduleCommittedNavigationRange, update],
+    [navigationResetKey, resetPlotViewportForNavigation, scheduleCommittedNavigationRange, update],
   );
   const commitCycleRange = useCallback(
     (range: TimeCapacityCycleRange) => applyCommittedCycleRange(range, false),
@@ -3876,7 +3925,7 @@ function TimeCapacityPlotCardView({
             ? { ...cfg, cycle_end: maxAvailableCycle } : cfg}
           maxAvailableCycle={maxAvailableCycle}
           viewportCycleRange={plotViewportCycleRange}
-          isVirgin={isVirginNavigation}
+          isVirgin={isVirginNavigation && !defaultWindowAdopted}
           defaultExtentReady={extentConfirmed}
           navigationResetKey={navigationResetKey}
           viewportChangeKey={plotViewportChangeKey}
@@ -3972,6 +4021,7 @@ function TimeCapacityPlotCardView({
             </Text>}
             <Box {...(heldFigure ? { inert: "" } : {})} style={{ opacity: heldFigure ? 0.55 : 1 }}>
               <Plot
+                entrance
                 {...(heldFigure ?? figure)}
                 onReferenceLabelMove={(moves) => update((draft) => writeScopedStyle(draft, "time_capacity", (next) => applyReferenceLabelMoves(next, moves)))}
                 style={{ width: "100%" }}

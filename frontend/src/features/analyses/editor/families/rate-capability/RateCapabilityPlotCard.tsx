@@ -1754,6 +1754,7 @@ export function RateCapabilityPlotCard({
               }}
             >
               <Plot
+                entrance
                 data={traces}
                 layout={layout}
                 config={plotConfig}

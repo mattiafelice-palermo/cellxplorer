@@ -299,7 +299,10 @@ Cellxplorer/
 │   │   │       │   │                       useTimeCapacityProgressiveWarmup.ts (Spec 058)
 │   │   │       │   │                       timeCapacityWarmupDebug.ts (temporary diagnostics)
 │   │   │       │   │                       timeCapacityRefinementReveal.ts (bounded rendered-frame crossfade)
-│   │   │       │   ├── plotting/   Shared plot presentation, export, runtime, and style modules
+│   │   │       │   │                       timeCapacityDefaultWindow.ts (one-request default window, Spec 122)
+│   │   │       │   ├── plotting/   Shared plot presentation, export, runtime, and style modules,
+│   │   │       │   │               including plotEntrance.ts (first-draw entrance, Spec 122)
+│   │   │       │   │               and plotWarmup.ts (idle WebGL shader warm-up, Spec 122),
 │   │   │       │   │                colorSlots.ts (palette position owned by each sample),
 │   │   │       │   │                seriesBaseStyle.ts (the only default-style resolver) and
 │   │   │       │   │                seriesEditorModel.ts (Series appearance rows) (Spec 120)

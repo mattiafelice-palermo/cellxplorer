@@ -12,6 +12,15 @@ type Props = Record<string, any>;
 
 /** Run the production wrapper with hooks and Plotly's actual update-event contract. */
 function makePlotHarness() {
+  // Spec 122: the entrance runtime has its own tests; here it is a spy, so the wrapper's wiring
+  // (hide before paint, start on the first draw, end on any change) is what is exercised.
+  const entrance = {
+    hidden: [] as Props[], started: [] as unknown[], revealed: 0, released: 0, cancelled: 0,
+    opening: 0, openingEnded: 0,
+    reducedMotion: false,
+  };
+  const surface: Props = { style: { opacity: "" } };
+  let frames: Array<() => void> = [];
   const slots: any[] = [];
   let cursor = 0;
   let dirty = false;
@@ -47,7 +56,8 @@ function makePlotHarness() {
     },
     useState(value: unknown) {
       const index = cursor++;
-      if (!(index in slots)) slots[index] = value;
+      // Like React, a function is a lazy initialiser, called once.
+      if (!(index in slots)) slots[index] = typeof value === "function" ? (value as () => unknown)() : value;
       return [slots[index], (next: any) => {
         const value = typeof next === "function" ? next(slots[index]) : next;
         if (!Object.is(value, slots[index])) dirty = true;
@@ -103,6 +113,27 @@ function makePlotHarness() {
       installPlotlyCssZoomHoverCompensation() {},
       disposePlotlyCssZoomHoverCompensation() {},
     },
+    "../features/analyses/editor/plotting/plotEntrance": {
+      prefersReducedMotion: () => entrance.reducedMotion,
+      holdPlotOpening() {
+        entrance.opening++;
+        let ended = false;
+        return () => { if (!ended) { ended = true; entrance.openingEnded++; } };
+      },
+      hidePlotSurface(element: Props) {
+        entrance.hidden.push(element);
+        element.style.opacity = "0";
+        return {
+          reveal() { entrance.revealed++; element.style.opacity = ""; },
+          release() { entrance.released++; },
+        };
+      },
+      startPlotEntrance(graphDiv: unknown) {
+        entrance.started.push(graphDiv);
+        // Like the real entrance, which owns the hidden surface: ending it always shows the plot.
+        return { cancel() { entrance.cancelled++; surface.style.opacity = ""; }, done: Promise.resolve() };
+      },
+    },
     "../features/analyses/editor/policies/analysisVisibility": {
       disablePlotlyLegendVisibility: (layout: unknown) => layout,
       blockPlotlyLegendVisibility: () => false,
@@ -115,6 +146,11 @@ function makePlotHarness() {
   const module = { exports: {} as { default?: (props: Props) => Props } };
   runInNewContext(compiled, {
     exports: module.exports,
+    requestAnimationFrame: (callback: () => void) => frames.push(callback),
+    cancelAnimationFrame: () => { frames = []; },
+    document: {
+      getElementsByClassName: (name: string) => (String(figureProps?.className ?? "").split(" ").includes(name) ? [surface] : []),
+    },
     console: { error: (...values: unknown[]) => reports.push(values) },
     require(id: string) {
       assert.ok(id in stubs, `unexpected dependency ${id}`);
@@ -144,6 +180,11 @@ function makePlotHarness() {
   return {
     calls,
     graph,
+    entrance,
+    surface,
+    purge() { figureProps.onPurge({ data: graph.data, layout: graph.layout }, graph); },
+    /** Run one animation frame. */
+    frame() { const run = frames; frames = []; run.forEach((callback) => callback()); },
     async mount(visibility: boolean[], data = [{ type: "scatter", opacity: 0.6, showlegend: true }, { type: "scatter" }], extra: Props = {}) {
       props = {
         data,
@@ -159,6 +200,17 @@ function makePlotHarness() {
       graph.layout = props.layout;
       render();
       figureProps.onInitialized({ data, layout: graph.layout }, graph);
+      await settle();
+    },
+    mountWithoutInitializing(visibility: boolean[], extra: Props = {}) {
+      const data = [{ type: "scatter" }, { type: "scatter" }];
+      props = { data, layout: {}, config: {}, traceVisibility: visibility, ...extra };
+      graph.data = data;
+      graph.layout = props.layout;
+      render();
+    },
+    async initialize() {
+      figureProps.onInitialized({ data: graph.data, layout: graph.layout }, graph);
       await settle();
     },
     async visibility(value: boolean[]) {
@@ -316,4 +368,65 @@ test("the Time/Capacity plot always gives Plotly lists of modebar buttons", () =
   const options = source.match(/modeBarButtonsTo(?:Remove|Add):[^\n]+/g) ?? [];
   assert.ok(options.length >= 2);
   for (const option of options) assert.doesNotMatch(option, /undefined|null/);
+});
+
+test("an entrance hides the surface before the first draw and starts only on it", async () => {
+  const harness = makePlotHarness();
+  await harness.mount([true, true], undefined, { entrance: true });
+  assert.equal(harness.entrance.hidden.length, 1, "hidden once, on mount");
+  assert.equal(harness.entrance.hidden[0], harness.surface);
+  assert.deepEqual(harness.entrance.started, [harness.graph]);
+  assert.equal(harness.entrance.released, 1, "the entrance takes over the hidden surface");
+  assert.equal(harness.entrance.opening, 1, "background work is held while the plot opens");
+  await harness.settle();
+  assert.equal(harness.entrance.openingEnded, 1, "and released when the entrance is done");
+  assert.equal(harness.entrance.revealed, 0, "and nothing shows it before the entrance does");
+
+  // A replacement figure ends a running entrance before Plotly redraws, and never starts another.
+  harness.queueFigure([{ type: "scatter" }]);
+  assert.equal(harness.entrance.cancelled, 1);
+  harness.completeFigure();
+  await harness.settle();
+  assert.equal(harness.entrance.started.length, 1);
+  assert.equal(harness.entrance.hidden.length, 1);
+});
+
+test("a plot that never asked for an entrance, or prefers reduced motion, is never hidden", async () => {
+  const plain = makePlotHarness();
+  await plain.mount([true, true]);
+  assert.deepEqual(plain.entrance.hidden, []);
+  assert.deepEqual(plain.entrance.started, []);
+
+  const reduced = makePlotHarness();
+  reduced.entrance.reducedMotion = true;
+  await reduced.mount([true, true], undefined, { entrance: true });
+  assert.deepEqual(reduced.entrance.hidden, []);
+  assert.deepEqual(reduced.entrance.started, []);
+});
+
+test("a draw error or a purge shows the surface at once", async () => {
+  for (const end of ["error", "purge"] as const) {
+    const harness = makePlotHarness();
+    await harness.mount([true, true], undefined, { entrance: true });
+    const before = harness.entrance.cancelled;
+    if (end === "error") harness.failToDraw(new Error("broken figure"));
+    else harness.purge();
+    assert.equal(harness.entrance.cancelled, before + 1, end);
+    assert.equal(harness.surface.style.opacity, "", end);
+    assert.equal(harness.entrance.openingEnded, 1, `${end}: the hold is released exactly once`);
+  }
+});
+
+test("the entrance begins in the first frame Plotly has drawn, not on its late initialized event", async () => {
+  const harness = makePlotHarness();
+  harness.mountWithoutInitializing([true, true], { entrance: true });
+  assert.equal(harness.entrance.hidden.length, 1);
+  harness.frame();
+  assert.deepEqual(harness.entrance.started, [], "nothing drawn yet");
+  harness.surface._fullLayout = {};
+  harness.frame();
+  assert.deepEqual(harness.entrance.started, [harness.surface], "began in the first drawn frame");
+  assert.equal(harness.entrance.released, 1);
+  await harness.initialize();
+  assert.equal(harness.entrance.started.length, 1, "the initialized event does not start a second one");
 });

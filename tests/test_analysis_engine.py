@@ -1153,6 +1153,10 @@ class AnalysisEngineTests(unittest.TestCase):
                 if not compact:
                     self.assertEqual(trace["source_hash"], ["2" * 64] * 4)
                 self.assertAlmostEqual(result["quantities"]["discharge_capacity_mah"][1], 3.0 * .99)
+            # Spec 122: this Cell's navigable extent comes from paired cycles, so the library's recorded
+            # maximum is not final and the server must not choose a default window from it.
+            context = engine.build_analysis_request_context(self.db, spec, None, use_current_versions=False)
+            self.assertIsNone(engine.time_capacity_default_window(spec, context, latest=30, maximum=2))
 
     def test_trailing_uncounted_measurements_keep_their_acquisition_position(self):
         raw = synth_raw(3, 2.0, 0.0)
@@ -1599,6 +1603,110 @@ class AnalysisEngineTests(unittest.TestCase):
             )
             self.assertEqual(json.loads(served.body)["cache_status"], "hit")
             self.assertEqual(store.call_count, 1, "a cache hit must not re-persist")
+
+    def _time_capacity_route_calls(self, title, spec, requests, stored_bodies=None):
+        """Run route requests against a fake engine and an in-memory result cache."""
+        analysis = self.db.query(Analysis).filter_by(title=title).one_or_none()
+        if analysis is None:
+            analysis = Analysis(title=title, spec=spec)
+            self.db.add(analysis)
+            self.db.commit()
+        stored_bodies = {} if stored_bodies is None else stored_bodies
+        computed_specs: list[dict] = []
+
+        def fake_compute(_db, compute_spec, _provenance, **_options):
+            computed_specs.append(compute_spec)
+            cfg = compute_spec["computation"].get("time_capacity") or {}
+            return {"cell_traces": [], "rendering": {}, "window": [cfg.get("cycle_start"), cfg.get("cycle_end")]}
+
+        def fake_load_body(_kind, key):
+            body = stored_bodies.get(key)
+            return (body, []) if body is not None else None
+
+        def fake_store(_kind, key, result):
+            value = dict(result)
+            value.pop("cache_status", None)
+            value.pop("badges", None)
+            stored_bodies[key] = json.dumps(value, separators=(",", ":")).encode()
+
+        responses = []
+        with patch.object(analyses_router.engine, "compute_time_capacity", side_effect=fake_compute), \
+                patch.object(analysis_cache, "load_result_body", side_effect=fake_load_body), \
+                patch.object(analysis_cache, "load_result", return_value=None), \
+                patch.object(analysis_cache, "store_result", side_effect=fake_store), \
+                patch.object(analyses_router.engine, "availability_badges", return_value=[]):
+            for request in requests:
+                body = {"precision": "standard", "compact": True, **request}
+                responses.append(json.loads(analyses_router.compute_time_capacity_analysis(
+                    analysis.id, analyses_router.ComputeRequest(**body), self.db).body))
+        return responses, computed_specs, stored_bodies
+
+    def _with_window(self, spec, start, end, **extra):
+        changed = deepcopy(spec)
+        changed["computation"]["time_capacity"] = {"cycle_start": start, "cycle_end": end, **extra}
+        return changed
+
+    def test_new_time_capacity_plot_resolves_its_default_window_in_one_request(self):
+        """Spec 122: the server computes the last cycles instead of the stored 1-3."""
+        virgin = self._with_window(self.spec_with([{"kind": "cell", "ref_id": self.cells["c1"].id}]), 1, 3)
+        window = {"latest": 30, "maximum": 50}
+        (first,), computed, stored = self._time_capacity_route_calls(
+            "Default window", virgin, [{"spec": virgin, "default_window": window, "job_token": "open"}])
+        self.assertEqual(first["resolved_window"], {"start": 21, "end": 50})
+        self.assertEqual(first["window"], [21, 50])
+        self.assertEqual(len(computed), 1, "one computation, never the stored 1-3 range")
+        self.assertEqual(len(stored), 1)
+        self.assertNotIn("resolved_window", next(iter(stored.values())).decode(),
+                         "a stored result belongs to its window, not to how it was asked for")
+
+        # The resolved window owns the cache entry: an explicit request for it is a hit with the same
+        # data, and asking for the default again is a hit that still reports the window.
+        explicit_spec = self._with_window(virgin, 21, 50)
+        (explicit, again), recomputed, _ = self._time_capacity_route_calls(
+            "Default window", virgin,
+            [{"spec": explicit_spec}, {"spec": virgin, "default_window": window}], stored)
+        self.assertEqual(recomputed, [])
+        self.assertEqual(explicit["cache_status"], "hit")
+        self.assertEqual(explicit["window"], [21, 50])
+        self.assertNotIn("resolved_window", explicit)
+        self.assertEqual(explicit["data_signature"], first["data_signature"])
+        self.assertEqual(again["cache_status"], "hit")
+        self.assertEqual(again["resolved_window"], {"start": 21, "end": 50})
+
+    def test_default_window_is_the_whole_history_when_it_is_shorter(self):
+        virgin = self._with_window(self.spec_with([{"kind": "cell", "ref_id": self.cells["c1"].id}]), 1, 3)
+        (first,), _, _ = self._time_capacity_route_calls(
+            "Short history", virgin, [{"spec": virgin, "default_window": {"latest": 30, "maximum": 12}}])
+        self.assertEqual(first["resolved_window"], {"start": 1, "end": 12})
+        self.assertEqual(first["window"], [1, 12])
+
+    def test_default_window_is_declined_when_another_extent_could_apply(self):
+        """Paired cycles, specific cycles and continuous time keep the request exactly as sent."""
+        cell = [{"kind": "cell", "ref_id": self.cells["c1"].id}]
+        cases = {
+            "paired": self._with_window(self.spec_with(cell, cycle_pairing="discharge_charge"), 1, 3),
+            "specific cycles": self._with_window(self.spec_with(cell), 4, 9, cycles=[4, 9]),
+            "continuous time": self._with_window(self.spec_with(cell), 1, 3, time_reference="test_start"),
+        }
+        for name, spec in cases.items():
+            with self.subTest(name):
+                (first,), computed, _ = self._time_capacity_route_calls(
+                    f"Declined {name}", spec, [{"spec": spec, "default_window": {"latest": 30, "maximum": 50}}])
+                self.assertNotIn("resolved_window", first)
+                self.assertEqual(len(computed), 1)
+                self.assertEqual(computed[0]["computation"]["time_capacity"],
+                                 spec["computation"]["time_capacity"], "the request is computed unchanged")
+
+    def test_default_window_is_declined_for_an_incomplete_cache(self):
+        spec = self.spec_with([{"kind": "cell", "ref_id": self.cells["c1"].id}])
+        context = engine.build_analysis_request_context(self.db, spec, None, use_current_versions=False)
+        self.assertEqual(engine.time_capacity_default_window(spec, context, latest=30, maximum=50),
+                         {"start": 21, "end": 50})
+        incomplete = SimpleNamespace(complete=False)
+        with patch.object(engine.time_capacity_path, "build_time_capacity_stitch_plan", return_value=incomplete):
+            self.assertIsNone(engine.time_capacity_default_window(spec, context, latest=30, maximum=50))
+        for latest, maximum in ((0, 50), (30, 0)):
+            self.assertIsNone(engine.time_capacity_default_window(spec, context, latest=latest, maximum=maximum))
 
     def test_time_capacity_route_source_signature_is_stable_across_render_modes_and_cache_paths(self):
         spec = self.spec_with([{"kind": "cell", "ref_id": self.cells["c1"].id}])

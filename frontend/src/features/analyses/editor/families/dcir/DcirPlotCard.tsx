@@ -1352,6 +1352,7 @@ export function DcirPlotCard({
               }}
             >
               <Plot
+                entrance
                 data={traces}
                 layout={layout}
                 config={plotConfig}

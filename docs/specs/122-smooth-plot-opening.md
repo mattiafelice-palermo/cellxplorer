@@ -120,6 +120,27 @@ the same budget: no dropped frames during the entrance and no measurable delay t
 - **A dark plot paper in dark mode:** a separate presentation decision. The fade softens the change
   without altering exported or thumbnail appearance.
 
+## Amendments after measurement (2026-12-02)
+
+The owner tested the branch and saw the fade, but not the series appearing in turn. Measured causes
+and the changes they led to:
+
+- **The editor is busy for about 0.75 s after a plot opens** (1.3 s for the first plot after the
+  browser profile is empty), so a fade that waited for quiet frames or for react-plotly's
+  initialized event held a drawn plot back by up to a second. The entrance now starts in the first
+  frame Plotly has drawn, and the surface is hidden at opacity 0.01, not 0, so the browser paints it
+  while hidden (at 0 the 140-160 ms first paint landed on the fade's first frame).
+- **Series timing:** 18 ms apart was not perceptible. Series now start up to 60 ms apart with a
+  180 ms fade each (spread capped at 360 ms). A late frame pauses the sequence instead of showing
+  every line at once; every line is whole within 1 s. Owner decision.
+- **Draft thumbnail after the plot (owner decision):** its 300-410 ms of main-thread work now waits
+  until every opening plot's entrance has finished (capped at 2 s).
+- **Shader warm-up (owner suggestion):** compiled shaders already persist on disk across restarts;
+  a low-priority off-screen warm-up 5 s after startup covers the remaining first-plot cost.
+- **Fewer React commits: not done.** Profiling showed the avoidable part at about 50-80 ms per
+  opening, mostly the Time/Capacity card itself; changing `AnalysisEditor` for that was not worth the
+  risk. Recorded here for a later spec.
+
 ## Tasks
 
 ### T1 — Server default window

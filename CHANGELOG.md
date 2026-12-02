@@ -19,6 +19,16 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.57 - 2026-12-02
+
+### New features
+
+- Fade plots in when they first open, with their series appearing one after another. Reduce motion in your system settings to turn it off.
+
+### Bug fixes
+
+- Open new Time/Capacity plots directly on the latest 30 cycles, without first drawing cycles 1–3.
+
 ## 0.29.0-alpha.56 - 2026-12-02
 
 ### New features

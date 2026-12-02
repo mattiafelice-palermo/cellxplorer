@@ -1936,6 +1936,7 @@ export function CyclePlotCard({
             <style>{`.cycle-selection-surface .hoverlayer { pointer-events: none !important; }
               .cycle-selection-surface[data-cycle-selecting] .hoverlayer { visibility: hidden; }`}</style>
             <Plot
+              entrance
               data={traces}
               layout={layout}
               config={plotConfig}

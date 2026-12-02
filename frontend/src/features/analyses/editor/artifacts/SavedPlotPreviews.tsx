@@ -67,6 +67,7 @@ import {
 } from "../plotting/plotRuntime";
 import { textFromDataUrl } from "../plotting/plotExport";
 import { resolveWarmup } from "./warmupCompletion";
+import { whenPlotOpeningsSettle } from "../plotting/plotEntrance";
 
 function clone<T>(value: T): T {
   if (typeof structuredClone === "function") return structuredClone(value);
@@ -1101,6 +1102,8 @@ function queuedPortableArtifactImages(
   figure: NonNullable<PortablePlotSnapshot["figure"]>
 ): Promise<{ svg: string; thumbnail: string; preview_thumbnail: string }> {
   const task = portableSvgQueue.then(async () => {
+    // Spec 122: a plot that is opening gets its frames first; this runs once it is on screen.
+    await whenPlotOpeningsSettle();
     await afterPaint();
     const svg = await portableSvg(figure);
     const thumbnail = await savedRowThumbnail(svg);
@@ -1119,6 +1122,7 @@ function queuedPortableThumbnails(
   figure: NonNullable<PortablePlotSnapshot["figure"]>,
 ): Promise<{ thumbnail: string; preview_thumbnail: string }> {
   const task = portableSvgQueue.then(async () => {
+    await whenPlotOpeningsSettle();
     await afterPaint();
     return {
       thumbnail: await savedRowThumbnail(svg),

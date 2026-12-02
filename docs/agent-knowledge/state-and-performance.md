@@ -879,6 +879,63 @@ backpressure and a mildly reduced point budget in Cycle-aligned mode. Placeholde
 previous complete figure until the matching window arrives. Each newly selected window starts
 at its own zero; no old figure is relabelled while the replacement request is pending.
 
+**Default window in one request (spec 122).** A new, untouched Time/Capacity plot sends
+`default_window: {latest: 30, maximum}` with its stored `1-3` spec, where `maximum` is the library's
+recorded total the client would otherwise use. The server answers with `resolved_window` only when
+that window is final: no cycle pairing, no specific cycles, no continuous time, and every Cell's
+memoized source plan is complete and needs no paired-cycle check (`needs_cycle_check`). It then
+computes the resolved window, whose spec alone owns the result-cache key, and adds
+`resolved_window` to the response after persistence, never to the stored body. Otherwise it computes
+the request unchanged and the client falls back to 052.2's two-step default. The client keys the
+request with an extra `default-window:<latest>:<maximum>` part so the answer never lands in the
+ordinary `1-3` entry, seeds the ordinary query for the settled range before adopting it, and only
+adopts over the range it asked about. Navigation's own last-30 default is disabled once the server's
+window is adopted. Do not drop the extra key part or the seeding: the first lets a later explicit
+`1-3` request read a 192-221 result for 30 minutes, the second sends the second request this exists
+to remove.
+
+**Plot entrance (spec 122).** `<Plot entrance>` hides the surface in a layout effect, before the
+browser paints Plotly's first frame, and `plotEntrance.ts` reveals it from the next animation frame
+after the first completed draw: a Web Animations fade on the surface, Web Animations on SVG traces,
+and for WebGL a per-frame `line2d`/`scatter2d.update({opacity})` plus one `scene.draw()` on the
+scene Plotly already built (about 0.5 ms per frame measured, never `Plotly.restyle`/`react`/
+`relayout`). The requested opacity is read from `scene.lineOptions`/`markerOptions` on every frame
+and on restore, because Plotly may have replaced the figure. The scene fields are Plotly internals
+behind one capability check; fills, error bars or a missing method keep the surface fade only.
+
+Measured pitfalls, each of which made the fade invisible or slowed opening:
+- A CSS animation started at mount runs while Plotly blocks the main thread.
+- A surface hidden at opacity 0 is not painted, so its whole first paint (140-160 ms) landed on the
+  fade's first frame. Hide at `PLOT_ENTRANCE_HIDDEN_OPACITY` (0.01) so it is painted while hidden.
+- The editor is busy for up to about a second after a plot opens. Waiting for smooth frames before
+  fading held a drawn plot back by that long; the fade therefore starts on the first frame, and when
+  that work blocks painting the plot simply appears as it would without the entrance.
+- The WebGL series fade needs the main thread. A frame more than 100 ms late pauses the sequence
+  for that time instead of skipping it (skipping made every line appear at once on every opening),
+  and every line is whole within `PLOT_ENTRANCE_MAX_MS` (1 s) however busy the page.
+- The surface hold starts in the first frame Plotly has drawn into the surface
+  (`_fullLayout`), not on react-plotly's initialized event, which came up to a second later on a
+  busy page and held a drawn plot back that long.
+
+A new figure, purge, draw error, pointer input, wheel or unmount ends the entrance at full opacity;
+no frame within 300 ms (a background tab) shows the plot without animation; and a surface whose
+first draw does not arrive within 1.5 s is shown anyway, so a failed draw can never stay hidden.
+
+**Opening budget (spec 122, measured on a second opening in one session, production build).**
+Plotly draws in about 190 ms and the editor re-renders in about 22 React commits totalling about
+300 ms; most of that is the Time/Capacity card building its figure, which is necessary. The draft
+thumbnail (a second hidden Plotly render plus a PNG, 300-410 ms on the main thread) is not part of
+opening: `holdPlotOpening()` marks every opening surface and the portable-artifact queue awaits
+`whenPlotOpeningsSettle()` (capped at 2 s) before its idle wait. Do not start thumbnail or export
+rendering inside a plot's opening.
+
+**WebGL shader warm-up (spec 122).** The first WebGL plot of a session compiles Plotly's shaders
+(about 165 ms on an empty browser profile, about 30 ms once the profile's on-disk shader cache is
+filled; Chromium and WebView2 keep that cache across restarts) and creates a context. Later plots
+reuse them. `scheduleWebGlWarmup()` draws one 64 px off-screen line-and-marker scattergl plot 5 s
+after startup at idle priority and purges it, unless a WebGL plot is already on screen. It is best
+effort and must never block or show anything.
+
 Ordinary committed cycle navigation has a separate request-admission boundary: the first selected
 range remains the only in-flight query and subsequent button/jump/history selections replace one
 latest pending range. The parent analysis spec is still updated for the intentional dirty state, so

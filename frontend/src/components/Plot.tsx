@@ -7,6 +7,13 @@ import { resolvePlotlyFactory } from "./plotFactory";
 import { referenceDragConfig, referenceLabelMoves, type ReferenceLabelMove } from "../features/analyses/editor/plotting/plotReferenceLines";
 import { liveCycleShadeCss } from "../features/analyses/editor/families/time-capacity/liveCycleShades";
 import {
+  hidePlotSurface,
+  holdPlotOpening,
+  prefersReducedMotion,
+  startPlotEntrance,
+  type PlotEntrance,
+} from "../features/analyses/editor/plotting/plotEntrance";
+import {
   disposePlotlyCssZoomHoverCompensation,
   installPlotlyCssZoomHoverCompensation,
 } from "../features/analyses/editor/plotting/plotRuntime";
@@ -119,11 +126,65 @@ type PlotProps = PlotParams & {
   traceVisibilityLayoutUpdate?: Partial<Plotly.Layout>;
   /** Changes only when a visibility or axis-mode edit requests a new fit. */
   traceVisibilityLayoutKey?: string;
+  /**
+   * Spec 122: fade this surface in on its first draw, with its series in turn. Read once, when the
+   * surface mounts; only the live plot of an analysis family card passes it.
+   */
+  entrance?: boolean;
 };
 
-function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLayoutKey, onReferenceLabelMove, ...props }: PlotProps) {
+function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLayoutKey, onReferenceLabelMove, entrance, ...props }: PlotProps) {
   const graphDivRef = useRef<HTMLElement | null>(null);
   const shadeScope = "cxplot" + useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  // Spec 122: decided once per mounted surface. The surface is hidden before the browser can paint
+  // Plotly's first frame and revealed by the entrance, or at once on any failure.
+  const [entranceOnMount] = useState(() => Boolean(entrance) && !prefersReducedMotion());
+  const hiddenSurfaceRef = useRef<ReturnType<typeof hidePlotSurface> | null>(null);
+  const entranceRef = useRef<PlotEntrance | null>(null);
+  // While this surface is opening, thumbnails and similar background work wait (spec 122).
+  const openingRef = useRef<(() => void) | null>(null);
+  const endEntrance = () => {
+    entranceRef.current?.cancel();
+    entranceRef.current = null;
+    hiddenSurfaceRef.current?.reveal();
+    hiddenSurfaceRef.current = null;
+    openingRef.current?.();
+    openingRef.current = null;
+  };
+  // Hand the hidden surface to the entrance as soon as Plotly has drawn into it.
+  const beginEntrance = (graph: HTMLElement) => {
+    if (!hiddenSurfaceRef.current) return;
+    // The entrance owns the opacity from here and always ends visible.
+    const entrance = startPlotEntrance(graph);
+    entranceRef.current = entrance;
+    hiddenSurfaceRef.current.release();
+    hiddenSurfaceRef.current = null;
+    const release = openingRef.current;
+    void entrance.done.then(() => release?.());
+  };
+  useLayoutEffect(() => {
+    if (!entranceOnMount) return;
+    // react-plotly.js has created its div (children mount first) but the browser has not painted.
+    const surface = document.getElementsByClassName(shadeScope)[0] as HTMLElement | undefined;
+    if (!surface) return;
+    hiddenSurfaceRef.current = hidePlotSurface(surface);
+    openingRef.current = holdPlotOpening();
+    // Begin in the first frame the plot is drawn. Plotly's initialized event can come a second later
+    // on a busy page, and waiting for it was measured to hold a drawn plot back that long.
+    let frame = 0;
+    const whenDrawn = () => {
+      frame = 0;
+      if (!hiddenSurfaceRef.current) return;
+      if ((surface as PlotlyGraphDiv)._fullLayout) beginEntrance(surface);
+      else frame = requestAnimationFrame(whenDrawn);
+    };
+    frame = requestAnimationFrame(whenDrawn);
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      endEntrance();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const shadeCss = useMemo(() => liveCycleShadeCss(shadeScope, props.data), [shadeScope, props.data]);
   const latestVisibilityRef = useRef<PlotTraceVisibility | undefined>(traceVisibility);
   latestVisibilityRef.current = traceVisibility;
@@ -184,6 +245,8 @@ function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLay
       previous &&
       (previous.data !== props.data || previous.layout !== passiveLayout || previous.config !== referenceConfig)
     ) {
+      // A new figure is never animated: end any entrance before Plotly replaces what it drew.
+      endEntrance();
       // Wait until react-plotly.js has completed its Plotly.react call before
       // restyling visibility; otherwise a result replacement could race the
       // old graph and briefly apply indices to the wrong figure.
@@ -318,6 +381,7 @@ function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLay
     frameHoldsRef.current.clear();
     setPlotGeneration((generation) => generation + 1);
     installPlotlyCssZoomHoverCompensation(graphDiv as HTMLElement);
+    beginEntrance(graphDiv as HTMLElement);
     props.onInitialized?.(figure, graphDiv);
   };
 
@@ -340,6 +404,7 @@ function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLay
   };
 
   const handlePlotPurged = (figure: Readonly<Figure>, graphDiv: Readonly<HTMLElement>) => {
+    endEntrance();
     figureVersionRef.current += 1;
     graphDivRef.current = null;
     appliedVisibilityRef.current = null;
@@ -356,7 +421,7 @@ function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLay
     {shadeCss && <style>{shadeCss}</style>}
     <PlotlyComponent
       {...props}
-      className={shadeCss ? [props.className, shadeScope].filter(Boolean).join(" ") : props.className}
+      className={shadeCss || entranceOnMount ? [props.className, shadeScope].filter(Boolean).join(" ") : props.className}
       layout={passiveLayout}
       config={referenceConfig}
       onRelayout={(event) => {
@@ -377,6 +442,7 @@ function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLay
       onError={(error) => {
         // react-plotly.js swallows drawing errors, which turns a broken figure into a silent blank one.
         console.error("Plotly could not draw this figure.", error);
+        endEntrance();
         props.onError?.(error);
       }}
       onInitialized={handlePlotInitialized}

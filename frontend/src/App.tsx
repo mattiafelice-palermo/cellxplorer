@@ -56,6 +56,7 @@ import { LibraryPage } from "./pages/LibraryPage";
 import { ANALYSIS_LEAVE_EVENT, type AnalysisLeaveRequestDetail } from "./navigationEvents";
 import { startupQueryPersistence } from "./startupQueryPersistence";
 import { APP_BRANDING } from "./appChannel";
+import { scheduleWebGlWarmup } from "./features/analyses/editor/plotting/plotWarmup";
 
 const AnalysisWorkspaceContent = lazy(() =>
   import("./features/analyses/workspace/AnalysisWorkspaceContent").then((module) => ({
@@ -183,11 +184,14 @@ export default function App({
         prefetchAnalysisEditor();
       }
     }, 2000);
+    // Spec 122: compile Plotly's WebGL shaders later still, so the first plot opens faster.
+    const cancelWarmup = scheduleWebGlWarmup();
     return () => {
       window.clearTimeout(timerId);
       if (idleId !== null && "cancelIdleCallback" in window) {
         window.cancelIdleCallback(idleId);
       }
+      cancelWarmup();
     };
   }, [databaseStatus.data?.compatible, bootstrapBlocking]);
   useEffect(() => {

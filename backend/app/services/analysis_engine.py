@@ -1837,6 +1837,54 @@ def time_capacity_settings(computation: dict, *, preserve_cycle_window: bool = F
     }
 
 
+def time_capacity_default_window(
+    spec: dict,
+    request_context: AnalysisRequestContext,
+    *,
+    latest: int,
+    maximum: int,
+) -> dict[str, int] | None:
+    """The last ``latest`` cycles of ``maximum``, or ``None`` when that may not be the final window.
+
+    Spec 122: a new plot asks for its default window in one request. The client sends the selection's
+    recorded maximum, which is the extent it would otherwise use. That extent is final only when no
+    Cell can report a different, paired extent (``paired_cycle_max``). Pairing is decided from the
+    source plans alone (memoized, no raw rows), so any doubt returns ``None`` and the client keeps
+    its two-step behaviour. The returned window never depends on anything the client cannot see.
+    """
+    computation = spec.get("computation", {})
+    if latest < 1 or maximum < 1 or analysis_cycle_pairing.enabled(computation):
+        return None
+    settings = time_capacity_settings(computation)
+    if settings["cycles"] or settings["cycle_start"] is None:
+        return None
+    for unit in request_context.units:
+        cell = unit["cell"]
+        versions = request_context.parser_versions_by_cell.get(cell.id)
+        files = request_context.files_by_cell.get(cell.id, ())
+        if versions is None or any(source.hash not in versions for source in files):
+            return None
+        plan = time_capacity_path.build_time_capacity_stitch_plan(
+            [stitch.CachedSourceRef(source.hash, versions[source.hash]) for source in files]
+        )
+        # An incomplete cache is reparsed by the compute path, which may then find paired cycles.
+        if not plan.complete or analysis_cycle_pairing.needs_cycle_check(plan):
+            return None
+    width = min(latest, maximum)
+    return {"start": maximum - width + 1, "end": maximum}
+
+
+def time_capacity_spec_with_window(spec: dict, window: dict[str, int]) -> dict:
+    """A copy of ``spec`` whose Time/Capacity cycle range is ``window``."""
+    computation = dict(spec.get("computation") or {})
+    computation["time_capacity"] = {
+        **(computation.get("time_capacity") or {}),
+        "cycle_start": int(window["start"]),
+        "cycle_end": int(window["end"]),
+    }
+    return {**spec, "computation": computation}
+
+
 def time_capacity_origin_cycle(settings: dict) -> int:
     """Resolve the overview origin; refinements retain this same anchor."""
     if settings.get("time_reference") == "test_start":
