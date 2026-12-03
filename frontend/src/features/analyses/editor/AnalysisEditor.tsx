@@ -203,6 +203,7 @@ import {
   plotStyleKeyFor,
 } from "./plotting/plotStyleSession";
 import { SavedPlotsPanel } from "./artifacts/SavedPlotsPanel";
+import { savedPlotsAfterDelete } from "./policies/savedPlotSelection";
 import { PortableReportFlow } from "./portable/PortableReportFlow";
 import {
   CyclePlotCard,
@@ -5589,17 +5590,18 @@ function AnalysisEditorView({
     );
   };
 
-  const deleteSavedPlot = (plotId: string) => {
+  // Spec 125 D3: a batch delete is one spec save and follows the single-delete rule.
+  const deleteSavedPlots = (plotIds: string[]) => {
     if (!spec || saveStatus === "saving") return;
     const next = clone(spec);
-    const target = (next.saved_plots ?? []).find((plot) => plot.id === plotId);
-    if (!target) return;
-    next.saved_plots = (next.saved_plots ?? []).filter((plot) => plot.id !== plotId);
+    const { remaining, deleted, replacement, activeDeleted } = savedPlotsAfterDelete(
+      next.saved_plots ?? [],
+      new Set(plotIds),
+      activeSavedPlotId,
+    );
+    if (deleted.length === 0) return;
+    next.saved_plots = remaining;
     const persistTitle = title;
-    const replacement =
-      activeSavedPlotId === plotId
-        ? (next.saved_plots ?? []).find((plot) => plot.tab === target.tab) ?? null
-        : null;
     const localSpec = replacement ? specForSavedPlot(next, replacement) : next;
     const persistSpec = buildPersistPayload(localSpec) ?? stripDraftPlots(localSpec);
 
@@ -5611,7 +5613,7 @@ function AnalysisEditorView({
       setPlotWorkspaceTouched(false);
       setPlotSessionActive(true);
       setActiveTab(replacement.tab);
-    } else if (activeSavedPlotId === plotId) {
+    } else if (activeDeleted) {
       setActiveSavedPlotId(null);
       setActivePlotBaselineSignature(null);
       setPlotWorkspaceTouched(false);
@@ -5659,7 +5661,7 @@ function AnalysisEditorView({
         }
         onOpen={openSavedPlot}
         onRename={renameSavedPlot}
-        onDelete={deleteSavedPlot}
+        onDelete={deleteSavedPlots}
         allowPreviewGeneration={!hasMetadataOnlySources && (
           tab === "time_capacity"
             ? timeCapacityReady
