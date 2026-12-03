@@ -1,5 +1,13 @@
 # Feature specs
 
+- [126 — Driving CellXplorer analyses through MCP](126-mcp-analysis-sessions.md).
+  **Proposed for owner review.** Concurrent background Time/Capacity tasks, live action history,
+  switchable plot views, native figures in chat and scientist takeover.
+  Implementation order is [126.1 — Session runtime](126.1-mcp-session-runtime.md),
+  [126.2 — Scientific tools and figures](126.2-mcp-scientific-tools.md),
+  [126.3 — Activity Center and live views](126.3-mcp-live-activity.md), then
+  [126.4 — Windows delivery and acceptance](126.4-mcp-desktop-delivery.md).
+
 - [125 — Managing many saved plots](125-saved-plots-management.md).
   **Implemented; one review round resolved, awaiting owner testing.** Scrollable Saved plots list with
   selection, batch delete, style groups for presets and applying a style to selected plots, batch image
