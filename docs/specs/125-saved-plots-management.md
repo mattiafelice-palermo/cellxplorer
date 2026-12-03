@@ -52,7 +52,9 @@ Saved plots section became too long to navigate. The owner also reported two def
 - Clicking the card body still opens the plot. Only the checkbox toggles selection. Shift-click on
   a checkbox selects the range from the last clicked checkbox, using the same rule as the import
   browser.
-- Selection is per tab and is cleared when the tab changes or when the selected plots disappear.
+- Selection belongs to its tab. Each tab's panel stays mounted while another tab is shown, so a
+  tab's selection is still there when the user returns to it; selected plots that disappear are
+  dropped from it.
 - When at least one plot is selected, the header shows "N selected", then **Export images**,
   **Apply style**, **Delete** and a **Clear selection** control. The Save new plot button stays.
 
@@ -130,8 +132,10 @@ save.
 Image export is built inside each plot card today. Batch export needs the same figure for plots
 that are not open. One function per family builds the export figure from a saved plot's spec and
 its computed result, using the builders the cards and thumbnails already use. Each card's own
-export calls that same function, so single and batch exports cannot drift. A test builds both for
-each family from the same inputs and requires identical figure JSON.
+export uses the same builders with the same arguments, and every image, single or batch, is drawn
+by one function (`renderPlotImage`), so single and batch exports cannot drift. The node test runner
+cannot import the `.tsx` card modules, so parity is checked in the browser instead: with equal
+settings the batch PNG must be byte-identical to the card's own PNG.
 
 Saved plots carry no on-screen zoom, so a batch image shows each plot as saved: its Manual axis
 ranges, otherwise the full automatic extent. Time/Capacity plots fetch full-detail data per image
@@ -153,7 +157,11 @@ while the preview has focus.
 - One plot gives one file, as today. Several give one ZIP named `<analysis> - <tab> plots.zip`
   containing `<plot name>.<ext>`; names are made safe for Windows and duplicates get ` (2)`,
   ` (3)`. The ZIP is written client-side with stored (uncompressed) entries; PNG, SVG and PDF need
-  no recompression and no new dependency is added. A ZIP over 4 GB is refused before rendering.
+  no recompression and no new dependency is added. Image sizes are not known before rendering, so
+  the export stops with a message as soon as the rendered images pass 4 GB (no ZIP64), before
+  anything is saved.
+- If the open plot is among the selected and has unsaved edits, the dialog says that its saved
+  version is exported.
 - The ZIP goes through the normal download path, so it is one Save dialog, or one file in the
   default folder, and one entry in the download center.
 - Progress shows "Rendering 3 of 7: <name>" with **Cancel**. Cancel stops after the current plot
@@ -168,11 +176,27 @@ pixel size against the canvas limits and, for WebGL figures, the GPU's maximum r
 and says plainly what is too large and what the largest possible size is, instead of a generic
 failure. The single and batch exports share this check.
 
+**Result (2026-12-03, in-app browser, Chromium, isolated data): the owner's 4000 px failure was
+not reproduced.** Cycles at 4000 × 4040 px (1.6 MB) and a stacked Time/Capacity WebGL plot at
+4000 × 4834 px (1.9 MB, traces present) exported correctly. Two real defects were found instead:
+
+- Above Chromium's canvas area limit (268 435 456 px) Plotly's `toImage` does not fail: it returns
+  an empty image, which was saved as a broken PNG (16 000 and 20 000 px wide at a portrait shape;
+  12 000 px was fine). Fixed: the size is checked before drawing, the width field turns red with
+  "Too large to draw: … The largest width at this shape is N px", Download is disabled, and an empty
+  result is reported instead of saved. The suggested largest width (15 403 × 17 425 px) draws.
+- WebGL traces were drawn at twice the layout size and then scaled up, so large Time/Capacity PNGs
+  had soft lines. They are now drawn at the export scale (Plotly's `plotGlPixelRatio`, 2–4, within
+  the GPU's buffer limit), which is visibly sharper.
+
+The desktop app (WebView2 with the GPU) may have lower limits than the in-app browser. Asked the
+owner for the exact error text, tab and size to replay their case.
+
 ## Verification
 
 - Node tests: group coverage and default equivalence (D4), group application, ZIP writer (a ZIP
   that Python's `zipfile` reads back byte-identically), unique file names, selection range policy,
-  size-limit check, figure parity per family (D7).
+  size-limit check. Figure parity (D7) in the browser: batch and card PNGs byte-identical.
 - In-app browser at desktop width, isolated data: a tab with 12 saved plots (scroll, filter,
   lazy thumbnails, select all, shift range, batch delete with the open plot dirty, apply style with
   Undo, batch export of PNG/SVG/PDF to a ZIP whose contents are checked), and the D5 and D9

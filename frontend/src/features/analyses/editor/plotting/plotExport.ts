@@ -2,6 +2,13 @@ import { notifications } from "@mantine/notifications";
 import type { PlotAspectRatioKey, PlotExportFormat, PlotStyle } from "../../../../api";
 import type { SourceExportColumn, SourceExportValue } from "./sourceChainPlot";
 import type { SourceNoteLayout } from "./mprReadNotice";
+import {
+  figureUsesWebgl,
+  glPixelRatioForExport,
+  isEmptyImageDataUrl,
+  rasterSizeProblem,
+} from "./imageSizeLimits.ts";
+import { crc32 } from "./storedZip.ts";
 
 export type DataColumn = SourceExportColumn;
 
@@ -342,15 +349,6 @@ function cloneExportInput<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
-function crc32(bytes: Uint8Array): number {
-  let crc = 0xffffffff;
-  for (const byte of bytes) {
-    crc ^= byte;
-    for (let bit = 0; bit < 8; bit += 1) crc = crc & 1 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
 function uint32Bytes(value: number): Uint8Array {
   return new Uint8Array([(value >>> 24) & 255, (value >>> 16) & 255, (value >>> 8) & 255, value & 255]);
 }
@@ -432,7 +430,7 @@ function aspectRatioValue(aspect: PlotAspectRatioKey, fallback: number): number 
   return fallback;
 }
 
-type ExportPlan = {
+export type ExportPlan = {
   layoutWidth: number;
   layoutHeight: number;
   pixelWidth: number;
@@ -558,6 +556,86 @@ export async function styledPlotExportPreview(
   });
 }
 
+let glMaxSideMemo: number | null | undefined;
+
+/** The GPU's largest WebGL drawing buffer side, or null when it cannot be read. */
+export function webglMaxSide(): number | null {
+  if (glMaxSideMemo !== undefined) return glMaxSideMemo;
+  glMaxSideMemo = null;
+  try {
+    const canvas = document.createElement("canvas");
+    const gl = (canvas.getContext("webgl2") ?? canvas.getContext("webgl")) as WebGLRenderingContext | null;
+    if (gl) {
+      const viewport = gl.getParameter(gl.MAX_VIEWPORT_DIMS) as Int32Array | number[] | null;
+      const renderbuffer = Number(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));
+      const sides = [renderbuffer, ...(viewport ? Array.from(viewport) : [])].filter(
+        (value) => Number.isFinite(value) && value > 0,
+      );
+      glMaxSideMemo = sides.length ? Math.min(...sides) : null;
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+    }
+  } catch {
+    glMaxSideMemo = null;
+  }
+  return glMaxSideMemo;
+}
+
+/** Spec 125 D9: the reason this export cannot be drawn, before trying. */
+export function plotExportSizeProblem(format: PlotExportFormat, plan: ExportPlan): string | null {
+  return format === "png" ? rasterSizeProblem(plan.pixelWidth, plan.pixelHeight) : null;
+}
+
+/**
+ * Draw one export figure as a file. Every image export, single or batch,
+ * goes through here, so they share the size check, the WebGL resolution and
+ * the empty-image guard.
+ */
+export async function renderPlotImage(
+  figure: ReturnType<typeof exportFigure>,
+  format: PlotExportFormat,
+  plan: ExportPlan,
+  style: PlotStyle,
+): Promise<Blob> {
+  if (format === "pdf") {
+    const svgUrl = await plotlyToImage(figure, {
+      format: "svg",
+      width: plan.layoutWidth,
+      height: plan.layoutHeight,
+    });
+    return makeVectorPdf(svgUrl, plan.pixelWidth / plan.pixelHeight, style.export_aspect_ratio);
+  }
+  if (format === "svg") {
+    const svgUrl = await plotlyToImage(figure, {
+      format: "svg",
+      width: plan.layoutWidth,
+      height: plan.layoutHeight,
+    });
+    return blobFromDataUrl(svgUrl, "image/svg+xml");
+  }
+  const problem = plotExportSizeProblem(format, plan);
+  if (problem) throw new Error(`The image is too large to draw: ${problem}`);
+  const rendered = figureUsesWebgl(figure.data as unknown[])
+    ? {
+        ...figure,
+        config: {
+          plotGlPixelRatio: glPixelRatioForExport(plan.scale, plan.layoutWidth, plan.layoutHeight, webglMaxSide()),
+        },
+      }
+    : figure;
+  const dataUrl = await plotlyToImage(rendered, {
+    format: "png",
+    width: plan.layoutWidth,
+    height: plan.layoutHeight,
+    scale: plan.scale,
+  });
+  if (isEmptyImageDataUrl(dataUrl)) {
+    throw new Error(
+      `The image could not be drawn at ${plan.pixelWidth} × ${plan.pixelHeight} px. Try a smaller width.`,
+    );
+  }
+  return pngWithPpi(dataUrl, Math.max(36, style.export_ppi ?? 96));
+}
+
 export async function downloadStyledPlotExport(
   traces: Plotly.Data[],
   layout: Partial<Plotly.Layout>,
@@ -570,31 +648,6 @@ export async function downloadStyledPlotExport(
   if (traces.length === 0) return;
   const plan = resolveExportPlan(style, viewSize, layout);
   const figure = exportFigure(traces, layout, style, plotName, plan);
-  if (format === "pdf") {
-    const svgUrl = await plotlyToImage(figure, {
-      format: "svg",
-      width: plan.layoutWidth,
-      height: plan.layoutHeight,
-    });
-    await downloadBlob(
-      await makeVectorPdf(
-        svgUrl,
-        plan.pixelWidth / plan.pixelHeight,
-        style.export_aspect_ratio,
-      ),
-      `${slugFilename(baseName)}.pdf`,
-    );
-    return;
-  }
-  const dataUrl = await plotlyToImage(figure, {
-    format,
-    width: plan.layoutWidth,
-    height: plan.layoutHeight,
-    scale: plan.scale,
-  });
-  const blob =
-    format === "png"
-      ? pngWithPpi(dataUrl, Math.max(36, style.export_ppi ?? 96))
-      : blobFromDataUrl(dataUrl, "image/svg+xml");
+  const blob = await renderPlotImage(figure, format, plan, style);
   await downloadBlob(blob, `${slugFilename(baseName)}.${format}`);
 }

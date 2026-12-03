@@ -22,6 +22,21 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.62 - 2026-12-03
+
+### New features
+
+- The Saved plots list now shows about four plots and scrolls, with a name filter once a tab has more than eight plots.
+- Select several saved plots with the checkboxes (Shift-click selects a range) to delete them together, export them as images or apply a style to them.
+- Export the selected plots as PNG, SVG or PDF in one go, with one set of settings or each plot's own; several images are saved as one ZIP file.
+- Choose what a style preset applies, such as only text sizes or only axes and frame. By default it applies the same as before.
+- Copy a style from a preset or from the open plot to the selected plots, with Undo.
+
+### Bug fixes
+
+- Very large PNG exports no longer save an empty file: the export now says the size is too large and gives the largest width that works.
+- Large PNG exports of Time/Capacity plots have sharp lines instead of soft ones.
+
 ## 0.29.0-alpha.61 - 2026-12-03
 
 ### New features

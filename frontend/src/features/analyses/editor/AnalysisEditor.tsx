@@ -211,6 +211,7 @@ import {
   type SavedPlotStyleSnapshot,
 } from "./policies/savedPlotStyleBatch";
 import { ApplyStyleToPlotsModal } from "./artifacts/ApplyStyleToPlotsModal";
+import { BatchImageExportModal } from "./artifacts/BatchImageExportModal";
 import { applyPlotStyleGroups, type PlotStyleGroupId } from "./plotting/plotStyleGroups";
 import { PortableReportFlow } from "./portable/PortableReportFlow";
 import {
@@ -595,6 +596,23 @@ function uid(): string {
 function fmt(v: number | null | undefined, digits = 2): string {
   if (v === null || v === undefined || Number.isNaN(v)) return "-";
   return v.toFixed(digits);
+}
+
+/**
+ * The size of the plot shown in this editor, which a plot's own image export
+ * uses as its layout reference (Spec 125 D7).
+ */
+function tabPlotViewSize(
+  analysisId: number | string | null | undefined,
+  tab: AnalysisTabKey,
+): { width: number; height: number } | null {
+  const editor = document.querySelector(`[data-analysis-editor="${analysisId}"]`);
+  const panel = editor?.querySelector(`[data-retained-family="${tab}"]`);
+  for (const element of Array.from(panel?.querySelectorAll<HTMLElement>(".js-plotly-plot") ?? [])) {
+    const rect = element.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) return { width: Math.round(rect.width), height: Math.round(rect.height) };
+  }
+  return null;
 }
 
 function tabLabel(tab: AnalysisTabKey): string {
@@ -4047,6 +4065,10 @@ function AnalysisEditorView({
   const [addOpen, setAddOpen] = useState(false);
   // Spec 125 D6: the saved plots a style is being applied to, and the latest undo handler.
   const [applyStyleTargets, setApplyStyleTargets] = useState<SavedAnalysisPlot[] | null>(null);
+  const [exportImageTargets, setExportImageTargets] = useState<{
+    plots: SavedAnalysisPlot[];
+    viewSize: { width: number; height: number } | null;
+  } | null>(null);
   const undoSavedPlotStylesRef = useRef<(batch: SavedPlotStyleBatchUndo) => void>(() => {});
   const [saveDraft, setSaveDraft] = useState<{
     name: string;
@@ -5789,6 +5811,11 @@ function AnalysisEditorView({
         onRename={renameSavedPlot}
         onDelete={deleteSavedPlots}
         onApplyStyle={(plots) => setApplyStyleTargets(plots)}
+        onExportImages={
+          tab === "recap"
+            ? undefined
+            : (plots) => setExportImageTargets({ plots, viewSize: tabPlotViewSize(aid, tab) })
+        }
         allowPreviewGeneration={!hasMetadataOnlySources && (
           tab === "time_capacity"
             ? timeCapacityReady
@@ -5818,6 +5845,24 @@ function AnalysisEditorView({
         onClose={() => setApplyStyleTargets(null)}
         onApply={applyStyleToSelectedPlots}
       />
+      {aid !== undefined && aid !== null ? (
+        <BatchImageExportModal
+          opened={exportImageTargets !== null}
+          analysisId={aid}
+          analysisTitle={title.trim() || "Analysis"}
+          tab={exportImageTargets?.plots[0]?.tab ?? activeTab}
+          tabLabel={tabLabel(exportImageTargets?.plots[0]?.tab ?? activeTab)}
+          baseSpec={spec}
+          plots={exportImageTargets?.plots ?? []}
+          openPlotDirty={
+            activePlotDirty && activePlot && exportImageTargets?.plots.some((plot) => plot.id === activePlot.id)
+              ? activePlot.name
+              : null
+          }
+          viewSize={exportImageTargets?.viewSize ?? null}
+          onClose={() => setExportImageTargets(null)}
+        />
+      ) : null}
       <Group justify="space-between" align="start">
         <TextInput
           value={title}
