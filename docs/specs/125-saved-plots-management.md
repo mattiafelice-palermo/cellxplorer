@@ -1,0 +1,175 @@
+# 125 — Managing many saved plots
+
+**Status:** Draft; implementation in progress.
+**Branch:** `feature/saved-plots-management`, from `main` at `859971b3`.
+**Depends on:** 120 (series styles and the default-style resolver), 123 (full-detail image exports).
+Read `docs/agent-knowledge/visual-style-guide.md` before any UI work, and the saved-plot and
+autosave notes in `docs/agent-knowledge/state-and-performance.md` before touching
+`AnalysisEditor.tsx`.
+
+## Problem
+
+The owner reported on 2026-12-03 that a colleague saved many plots in one analysis tab and the
+Saved plots section became too long to navigate. The owner also reported two defects.
+
+| # | Observed | Cause (from reading the code on `859971b3`) |
+|---|---|---|
+| P1 | The Saved plots list grows without limit, so finding a plot means scrolling the whole page. | `SavedPlotsPanel` renders every saved plot of the tab in a plain `Stack`. It also queues a thumbnail job for every plot, visible or not. |
+| P2 | Plots can only be deleted or exported one at a time. | Every action is per card, and image export lives inside each open plot card. |
+| P3 | Applying a style preset reset the CE overlay style the owner had set. | `applyPlotStylePreset` replaces the entire plot style with the preset's: CE colours, lines and markers, `series_overrides`, `series_rules`, palette, custom colours, titles, reference lines, legend and export settings. Only axis ranges and tick spacing can be kept (two checkboxes, off by default) and `series_order` is kept. |
+| P4 | Applying a preset to set the axis-label size, tick-label size, border and grid "did nothing". The analysis had been imported from a portable report shared by a colleague. | Not explained by reading: the preset copies `tick_font_size`, `axis_title_size`, `show_grid` and the frame fields, and an imported analysis is an ordinary remapped analysis. To be reproduced (D5). |
+| P5 | A PNG export at about 4000 px wide failed with an error. | Not yet reproduced. The width field has no upper limit; Chromium refuses canvases above 32 767 px a side or about 268 million pixels, and WebGL plots (Time/Capacity) are also bound by the GPU's maximum renderbuffer size. A failed full-detail fetch only falls back with a yellow notice, so a red error comes from drawing or saving the image (D9). |
+
+## Owner decisions (2026-12-03)
+
+1. All of this is one spec on one branch.
+2. Preset behaviour must not change for existing users unless it is wrong. Applying a preset keeps
+   today's result by default: everything is applied except axis ranges and tick spacing. The user
+   can untick groups to apply less.
+3. Many images are exported as one ZIP file (recommended and accepted), not a self-extracting
+   archive.
+4. "Apply style to selected" copies chosen style groups from a preset or from the open plot. There
+   is no multi-plot edit panel with mixed values.
+
+## Design
+
+### D1 — A bounded, scrollable Saved plots list (P1)
+
+- The Saved plots header (title, count, Save new plot, and the selection bar of D2) stays fixed.
+  The card list below it scrolls inside the panel.
+- The list's maximum height shows four and a half cards, so the cut card shows there is more. With
+  five plots or fewer the list has no inner scroll and looks as today.
+- Opening a plot scrolls its card into view inside the list (nearest edge, no page jump).
+- Thumbnails are generated only for cards that are in, or within one card of, the visible part of
+  the list. Today's priority for the open plot is kept. Cached thumbnails still show immediately.
+- With more than eight plots in the tab, a name filter appears in the header. It filters by name,
+  subtitle and description, case-insensitive, and is cleared when the tab changes.
+
+### D2 — Selecting plots (P2)
+
+- Each card gets a checkbox on its left. The header gets a select-all checkbox, indeterminate when
+  some but not all of the shown cards are selected. Select-all acts on the cards the filter shows.
+- Clicking the card body still opens the plot. Only the checkbox toggles selection. Shift-click on
+  a checkbox selects the range from the last clicked checkbox, using the same rule as the import
+  browser.
+- Selection is per tab and is cleared when the tab changes or when the selected plots disappear.
+- When at least one plot is selected, the header shows "N selected", then **Export images**,
+  **Apply style**, **Delete** and a **Clear selection** control. The Save new plot button stays.
+
+### D3 — Deleting several plots (P2)
+
+- Delete opens a confirmation: "Delete N saved plots?", a list of their names (scrollable after
+  eight), and "This cannot be undone." The buttons are **No** and **Delete**; **No** has focus, so
+  Enter or Escape cancels. The existing single-plot delete gets the same focus.
+- If the open plot is among them and has unsaved edits, the dialog says "The open plot … has
+  unsaved changes, which will be lost."
+- Deleting follows today's single-delete rule: if the open plot is deleted, the workspace moves to
+  the first remaining saved plot of the tab, or to the empty state when none remains. The deletion
+  is one spec save, not N.
+
+### D4 — Style groups for presets (P3)
+
+Every `PlotStyle` field belongs to exactly one group. A test enumerates the default style's fields
+(including the nested axis fields) and fails when a field is in no group or in two.
+
+| Group | Fields | Applied by default |
+|---|---|---|
+| Text sizes | tick, axis-title and legend font sizes | yes |
+| Axes and frame | grid, zero line, frame, frame colour and width, tick marks, tick length and width, title and tick-label standoffs | yes |
+| Backgrounds | plot and paper background | yes |
+| Legend | every legend field | yes |
+| Axis titles | x, y, y2 titles and the dormant per-tab `axis_scopes` | yes |
+| Series appearance | palette, custom colours, line, markers, opacities, low-n styling, shading, CE overlay styling, `series_overrides`, `series_rules` | yes |
+| Reference lines | reference lines | yes |
+| Export settings | image and data export preferences | yes |
+| Axis ranges | axis mode, min, max | no (today's "Apply ranges") |
+| Tick spacing | tick mode, step, count | no (today's "Apply ticks") |
+
+`series_order` is not a group: it stays as today (the plot's own order wins).
+
+- The style panel's preset section shows the preset picker, then "Applies: everything except axis
+  ranges and tick spacing" with a **Choose…** control that opens the group checklist. The two
+  existing checkboxes become the last two rows of that checklist. With the default ticks the result
+  is byte-identical to today's `applyPlotStylePreset`; a test proves this.
+- The ticks reset to the defaults whenever the panel is opened, so a narrowed choice never applies
+  silently later.
+
+### D5 — Reproduce and fix "the preset did nothing" (P4)
+
+Before changing presets, reproduce with isolated data: make an analysis, export it as a portable
+report, import it, save a preset from another plot with different text sizes, grid and frame, and
+apply it to a saved plot of the imported analysis. Check the live plot, the saved state after a
+reload, and the thumbnail. Record the cause and the fix here. If it cannot be reproduced, record
+exactly what was tried and ask the owner for the preset and the report.
+
+### D6 — Apply a style to selected plots (P2, P3)
+
+**Apply style** opens a dialog:
+
+- Source: a preset of this family, or "The open plot" when a plot of this tab is open.
+- The D4 group checklist, with the same defaults.
+- **Apply to N plots**.
+
+It writes each selected saved plot's style for this tab with the same function as D4, in one spec
+save. Thumbnails update through their normal signature change. If the open plot is a target, the
+open view shows the new style at once and its existing unsaved edits stay unsaved edits on top. A
+notification offers **Undo** for 15 seconds, which restores every target's previous style in one
+save.
+
+### D7 — A headless export figure for saved plots (P2)
+
+Image export is built inside each plot card today. Batch export needs the same figure for plots
+that are not open. One function per family builds the export figure from a saved plot's spec and
+its computed result, using the builders the cards and thumbnails already use. Each card's own
+export calls that same function, so single and batch exports cannot drift. A test builds both for
+each family from the same inputs and requires identical figure JSON.
+
+Saved plots carry no on-screen zoom, so a batch image shows each plot as saved: its Manual axis
+ranges, otherwise the full automatic extent. Time/Capacity plots fetch full-detail data per image
+exactly as the single export does (Spec 123 D8). The layout reference size is the size of the
+tab's plot area on screen, which is what a single export of the same plot uses, so the same
+settings give the same image. Plots are rendered one at a time and the WebGL context of each render
+is released before the next.
+
+### D8 — Batch image export (P2)
+
+**Export images** opens a dialog with the single export's controls (format PNG/SVG/PDF, aspect,
+width, height, PPI, include title) and its preview. Under the preview, `‹ 2 / 7 ›` steps through
+the selected plots; the arrows are buttons with labels, and the left and right arrow keys work
+while the preview has focus.
+
+- Settings start from the first selected plot's export settings and apply to every plot. A
+  checkbox "Use each plot's own export settings" switches to the per-plot settings, and the preview
+  then shows each plot's own size. The batch never writes its settings back into the plots.
+- One plot gives one file, as today. Several give one ZIP named `<analysis> - <tab> plots.zip`
+  containing `<plot name>.<ext>`; names are made safe for Windows and duplicates get ` (2)`,
+  ` (3)`. The ZIP is written client-side with stored (uncompressed) entries; PNG, SVG and PDF need
+  no recompression and no new dependency is added. A ZIP over 4 GB is refused before rendering.
+- The ZIP goes through the normal download path, so it is one Save dialog, or one file in the
+  default folder, and one entry in the download center.
+- Progress shows "Rendering 3 of 7: <name>" with **Cancel**. Cancel stops after the current plot
+  and saves nothing. If one plot fails, the others are still exported; the ZIP contains
+  `export-errors.txt` and a notification names the failed plots.
+
+### D9 — Large exports (P5)
+
+Reproduce a PNG export at 4000 px and above on Cycles and Time/Capacity with several Cells, record
+the error and fix its cause. Independently, before rendering, the export checks the requested
+pixel size against the canvas limits and, for WebGL figures, the GPU's maximum renderbuffer size,
+and says plainly what is too large and what the largest possible size is, instead of a generic
+failure. The single and batch exports share this check.
+
+## Verification
+
+- Node tests: group coverage and default equivalence (D4), group application, ZIP writer (a ZIP
+  that Python's `zipfile` reads back byte-identically), unique file names, selection range policy,
+  size-limit check, figure parity per family (D7).
+- In-app browser at desktop width, isolated data: a tab with 12 saved plots (scroll, filter,
+  lazy thumbnails, select all, shift range, batch delete with the open plot dirty, apply style with
+  Undo, batch export of PNG/SVG/PDF to a ZIP whose contents are checked), and the D5 and D9
+  reproductions.
+- `python scripts\preflight.py`.
+
+## Review document
+
+To be created by the first review round: `reviews/125-saved-plots-management-review.md`.
