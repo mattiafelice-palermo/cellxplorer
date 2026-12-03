@@ -605,10 +605,13 @@ export async function renderPlotImage(
     return makeVectorPdf(svgUrl, plan.pixelWidth / plan.pixelHeight, style.export_aspect_ratio);
   }
   if (format === "svg") {
+    // The scale sets the SVG's nominal width and height to the export size,
+    // as before; the drawing stays vector.
     const svgUrl = await plotlyToImage(figure, {
       format: "svg",
       width: plan.layoutWidth,
       height: plan.layoutHeight,
+      scale: plan.scale,
     });
     return blobFromDataUrl(svgUrl, "image/svg+xml");
   }

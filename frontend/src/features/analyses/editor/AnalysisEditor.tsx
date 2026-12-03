@@ -599,20 +599,49 @@ function fmt(v: number | null | undefined, digits = 2): string {
 }
 
 /**
- * The size of the plot shown in this editor, which a plot's own image export
- * uses as its layout reference (Spec 125 D7).
+ * The fixed on-screen plot height of each family's card; Time/Capacity uses
+ * its layout height (0 lets the export plan fall back to it).
+ */
+const CARD_PLOT_HEIGHT: Partial<Record<AnalysisTabKey, number>> = {
+  cycles: 500,
+  steps: 470,
+  dcir: 470,
+  chargeability: 470,
+  crate: 470,
+  time_capacity: 0,
+};
+
+const lastTabPlotViewSize = new Map<string, { width: number; height: number }>();
+
+/**
+ * The size of this tab's plot on screen, which a plot's own image export uses
+ * as its layout reference (Spec 125 D7). With no plot open on the tab, the
+ * last size seen there, or else the empty workspace's width and the card's
+ * plot height. Inactive tabs stay mounted with `visibility: hidden`, so the
+ * probe is scoped to the tab's own panel.
  */
 function tabPlotViewSize(
   analysisId: number | string | null | undefined,
   tab: AnalysisTabKey,
 ): { width: number; height: number } | null {
+  const key = `${analysisId}|${tab}`;
   const editor = document.querySelector(`[data-analysis-editor="${analysisId}"]`);
   const panel = editor?.querySelector(`[data-retained-family="${tab}"]`);
   for (const element of Array.from(panel?.querySelectorAll<HTMLElement>(".js-plotly-plot") ?? [])) {
     const rect = element.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) return { width: Math.round(rect.width), height: Math.round(rect.height) };
+    if (rect.width > 0 && rect.height > 0) {
+      const size = { width: Math.round(rect.width), height: Math.round(rect.height) };
+      lastTabPlotViewSize.set(key, size);
+      return size;
+    }
   }
-  return null;
+  const remembered = lastTabPlotViewSize.get(key);
+  if (remembered) return remembered;
+  const empty = panel?.querySelector<HTMLElement>("[data-plot-workspace-empty]");
+  const width = empty ? empty.getBoundingClientRect().width : 0;
+  if (width <= 0) return null;
+  // The card's plot fills the same Paper, inside its padding and border (25 px measured).
+  return { width: Math.round(width - 25), height: CARD_PLOT_HEIGHT[tab] ?? 0 };
 }
 
 function tabLabel(tab: AnalysisTabKey): string {
@@ -3883,6 +3912,7 @@ function PlotWorkspaceEmpty({
       onKeyDown={handleKeyDown}
       onMouseEnter={() => hasSamples && setHovered(true)}
       onMouseLeave={() => setHovered(false)}
+      data-plot-workspace-empty
     >
       <Group justify="flex-end" mb="md">
         <Button
@@ -4032,6 +4062,11 @@ function AnalysisEditorView({
   const [activeTab, setActiveTab] = useState<AnalysisTabKey>(
     workspaceState?.activeTab ?? "time_capacity",
   );
+  // Counts visits to tabs, so the Saved plots panel starts afresh on each one.
+  const tabVisitRef = useRef({ tab: activeTab, visit: 0 });
+  if (tabVisitRef.current.tab !== activeTab) {
+    tabVisitRef.current = { tab: activeTab, visit: tabVisitRef.current.visit + 1 };
+  }
   const [timeCapacityVisited, setTimeCapacityVisited] = useState(
     workspaceState?.timeCapacityVisited ?? workspaceState?.activeTab === "time_capacity",
   );
@@ -4069,7 +4104,7 @@ function AnalysisEditorView({
     plots: SavedAnalysisPlot[];
     viewSize: { width: number; height: number } | null;
   } | null>(null);
-  const undoSavedPlotStylesRef = useRef<(batch: SavedPlotStyleBatchUndo) => void>(() => {});
+  const undoSavedPlotStylesRef = useRef<(batch: SavedPlotStyleBatchUndo) => boolean>(() => false);
   const [saveDraft, setSaveDraft] = useState<{
     name: string;
     description: string;
@@ -5632,15 +5667,20 @@ function AnalysisEditorView({
   };
 
   // Spec 125 D3: a batch delete is one spec save and follows the single-delete rule.
-  const deleteSavedPlots = (plotIds: string[]) => {
-    if (!spec || saveStatus === "saving") return;
+  const deleteSavedPlots = (plotIds: string[]): boolean => {
+    if (!spec) return false;
+    if (saveStatus === "saving") {
+      notifications.show({ message: "The analysis is still saving. Try deleting again in a moment.", color: "yellow" });
+      return false;
+    }
     const next = clone(spec);
     const { remaining, deleted, replacement, activeDeleted } = savedPlotsAfterDelete(
       next.saved_plots ?? [],
       new Set(plotIds),
       activeSavedPlotId,
     );
-    if (deleted.length === 0) return;
+    // The plots are already gone: the selection may drop them.
+    if (deleted.length === 0) return true;
     next.saved_plots = remaining;
     const persistTitle = title;
     const localSpec = replacement ? specForSavedPlot(next, replacement) : next;
@@ -5664,6 +5704,7 @@ function AnalysisEditorView({
     void persistAnalysisSpec(persistSpec, persistTitle).catch(() => {
       setDirty(true);
     });
+    return true;
   };
 
   // Spec 125 D6: one save for every target; the open plot shows the result at once.
@@ -5729,8 +5770,8 @@ function AnalysisEditorView({
             size="compact-xs"
             variant="subtle"
             onClick={() => {
-              notifications.hide(notificationId);
-              undoSavedPlotStylesRef.current(batch);
+              // Keep the Undo offer while a save is still in flight, so it can be retried.
+              if (undoSavedPlotStylesRef.current(batch)) notifications.hide(notificationId);
             }}
           >
             Undo
@@ -5742,10 +5783,10 @@ function AnalysisEditorView({
 
   // Reassigned every render so Undo acts on the analysis as it is when clicked.
   undoSavedPlotStylesRef.current = (batch) => {
-    if (!spec) return;
+    if (!spec) return false;
     if (saveStatus === "saving") {
-      notifications.show({ message: "The analysis is still saving, so the style was not undone. Try again.", color: "yellow" });
-      return;
+      notifications.show({ message: "The analysis is still saving. Try Undo again in a moment.", color: "yellow" });
+      return false;
     }
     const next = clone(spec);
     next.saved_plots = restoreSavedPlotStyles(next.saved_plots ?? [], batch.previous);
@@ -5771,6 +5812,7 @@ function AnalysisEditorView({
     void persistAnalysisSpec(persistSpec, title).catch(() => {
       setDirty(true);
     });
+    return true;
   };
 
   const savedPlotsPanelFor = (tab: AnalysisTabKey) => {
@@ -5780,6 +5822,9 @@ function AnalysisEditorView({
     }
     return (
       <SavedPlotsPanel
+        // A new panel per visit: a retained (frozen) tab would otherwise keep
+        // its selection, and an unretained one would lose it (Spec 125 D2).
+        key={`saved-plots-${tab}-${tabVisitRef.current.visit}`}
         analysisId={aid}
         activeTab={tab}
         baseSpec={spec}

@@ -1,6 +1,6 @@
 # 125 — Managing many saved plots
 
-**Status:** Draft; implementation in progress.
+**Status:** Implemented on the branch; review 1 resolved; awaiting owner testing.
 **Branch:** `feature/saved-plots-management`, from `main` at `859971b3`.
 **Depends on:** 120 (series styles and the default-style resolver), 123 (full-detail image exports).
 Read `docs/agent-knowledge/visual-style-guide.md` before any UI work, and the saved-plot and
@@ -52,9 +52,9 @@ Saved plots section became too long to navigate. The owner also reported two def
 - Clicking the card body still opens the plot. Only the checkbox toggles selection. Shift-click on
   a checkbox selects the range from the last clicked checkbox, using the same rule as the import
   browser.
-- Selection belongs to its tab. Each tab's panel stays mounted while another tab is shown, so a
-  tab's selection is still there when the user returns to it; selected plots that disappear are
-  dropped from it.
+- Selection is per tab and is cleared when the tab changes or when the selected plots disappear.
+  The editor mounts a new Saved plots panel on every visit to a tab, because a retained (frozen)
+  tab would otherwise keep its selection and an unretained one would lose it.
 - When at least one plot is selected, the header shows "N selected", then **Export images**,
   **Apply style**, **Delete** and a **Clear selection** control. The Save new plot button stays.
 
@@ -205,4 +205,4 @@ owner for the exact error text, tab and size to replay their case.
 
 ## Review document
 
-To be created by the first review round: `reviews/125-saved-plots-management-review.md`.
+Review document: [`reviews/125-saved-plots-management-review.md`](reviews/125-saved-plots-management-review.md).

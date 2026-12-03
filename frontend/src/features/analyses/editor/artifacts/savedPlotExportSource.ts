@@ -73,7 +73,7 @@ function manualXRange(layout: Partial<Plotly.Layout>, stacked: boolean): [number
 async function timeCapacitySource(
   analysisId: number,
   spec: AnalysisSpec,
-  pixelWidth: number,
+  pixelWidth: number | null,
   signal?: AbortSignal,
 ): Promise<SavedPlotExportSource> {
   const scientific = timeCapacityScientificRequestSpec(spec);
@@ -109,6 +109,11 @@ async function timeCapacitySource(
   if (stops.length) {
     layout = { ...layout, shapes: [...((layout as { shapes?: unknown[] }).shapes ?? []), ...stops] } as Partial<Plotly.Layout>;
   }
+  // A preview, like the card's, draws the overview data.
+  if (pixelWidth === null) {
+    const traces = timeCapacityTracesForResult(result, spec);
+    return { traces, pngTraces: interactivePlotTraces(traces), layout };
+  }
   // Spec 123 D8: redraw from the recorded rows at the image's resolution.
   let detailTraces: Plotly.Data[] | null = null;
   try {
@@ -127,11 +132,15 @@ async function timeCapacitySource(
   return { traces, pngTraces: interactivePlotTraces(traces), layout, usedOverviewData: detailTraces === null };
 }
 
+/**
+ * `pixelWidth` is the image's width; null builds a preview, which for
+ * Time/Capacity skips the full-detail fetch.
+ */
 export async function buildSavedPlotExportSource(
   analysisId: number,
   baseSpec: AnalysisSpec,
   plot: SavedAnalysisPlot,
-  pixelWidth: number,
+  pixelWidth: number | null,
   signal?: AbortSignal,
 ): Promise<SavedPlotExportSource> {
   const spec = specForSavedPlotView(baseSpec, plot);

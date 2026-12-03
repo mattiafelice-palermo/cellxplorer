@@ -1,8 +1,9 @@
 # Feature specs
 
 - [125 — Managing many saved plots](125-saved-plots-management.md).
-  **In progress.** Scrollable Saved plots list with selection, batch delete, style groups for presets
-  and applying a style to selected plots, batch image export to one ZIP, and large-export limits.
+  **Implemented; one review round resolved, awaiting owner testing.** Scrollable Saved plots list with
+  selection, batch delete, style groups for presets and applying a style to selected plots, batch image
+  export to one ZIP, and large-export limits. [Review 1](reviews/125-saved-plots-management-review.md).
 
 - [124 — Alpha 0.29.0-alpha.61 release](124-alpha61-release.md).
   **Complete; published and independently verified.** Publishes the merged changes since Alpha .55 (unpublished .56–.60).

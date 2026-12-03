@@ -95,7 +95,7 @@ export function BatchImageExportModal({
   const previewSource = (plot: SavedAnalysisPlot): Promise<SavedPlotExportSource> => {
     let source = sourcesRef.current.get(plot.id);
     if (!source) {
-      source = buildSavedPlotExportSource(analysisId, baseSpec, plot, viewSize?.width ?? 1200);
+      source = buildSavedPlotExportSource(analysisId, baseSpec, plot, null);
       source.catch(() => sourcesRef.current.delete(plot.id));
       sourcesRef.current.set(plot.id, source);
     }
@@ -155,6 +155,7 @@ export function BatchImageExportModal({
     abortRef.current = new AbortController();
     const files: { name: string; extension: string; data: Uint8Array }[] = [];
     const failures: { name: string; message: string }[] = [];
+    const overview: string[] = [];
     let bytes = 0;
     try {
       for (let i = 0; i < plots.length; i += 1) {
@@ -174,6 +175,7 @@ export function BatchImageExportModal({
               ? await buildSavedPlotExportSource(analysisId, baseSpec, plot, plan.pixelWidth, abortRef.current.signal)
               : cached;
           if (cancelRef.current) return;
+          if (source.usedOverviewData) overview.push(plot.name);
           const figure = exportFigure(
             plotFormat === "png" ? source.pngTraces : source.traces,
             source.layout,
@@ -219,6 +221,14 @@ export function BatchImageExportModal({
         }
         const zipName = uniqueFileNamesFor([{ name: `${analysisTitle} - ${tabLabel} plots`, extension: "zip" }])[0];
         await downloadBlob(buildStoredZip(entries), zipName);
+      }
+      if (overview.length) {
+        notifications.show({
+          color: "yellow",
+          message: `The full-detail data could not be loaded for ${overview.join(", ")}, so ${
+            overview.length === 1 ? "its image uses" : "their images use"
+          } the detail shown on screen.`,
+        });
       }
       if (failures.length) {
         notifications.show({

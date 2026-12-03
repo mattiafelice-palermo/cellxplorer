@@ -4,11 +4,18 @@ import { applyPlotStyleGroups, type PlotStyleGroupId } from "../plotting/plotSty
 
 // Spec 125 D6: copy chosen style groups into several saved plots, and undo it.
 
-/** What a batch changed in one saved plot, enough to restore it exactly. */
+/**
+ * What a batch changed in one saved plot: its style for one tab. Undo puts
+ * back only that, so a later save of the plot's other tabs, or of anything
+ * else, is not reverted with it.
+ */
 export interface SavedPlotStyleSnapshot {
-  plotStyles: AnalysisSpec["presentation"]["plot_styles"];
+  tab: AnalysisTabKey;
+  tabStyle: Partial<PlotStyle> | undefined;
+  hadTabStyle: boolean;
   hadPlotStyles: boolean;
   modifiedAt: string;
+  appliedAt: string;
 }
 
 const clone = <T,>(value: T): T => (value === undefined ? value : structuredClone(value));
@@ -29,17 +36,21 @@ export function applyStyleToSavedPlots(
   const previous: Record<string, SavedPlotStyleSnapshot> = {};
   const next = plots.map((plot) => {
     if (!targetIds.has(plot.id) || plot.tab !== tab) return plot;
+    const styles = plot.presentation.plot_styles;
     previous[plot.id] = {
-      plotStyles: clone(plot.presentation.plot_styles),
+      tab,
+      tabStyle: clone(styles?.[tab]),
+      hadTabStyle: Boolean(styles && tab in styles),
       hadPlotStyles: "plot_styles" in plot.presentation,
       modifiedAt: plot.modified_at,
+      appliedAt: modifiedAt,
     };
     const applied = applyPlotStyleGroups(savedPlotStyle(plot, tab), source, groups);
     return {
       ...plot,
       presentation: {
         ...plot.presentation,
-        plot_styles: { ...(plot.presentation.plot_styles ?? {}), [tab]: applied },
+        plot_styles: { ...(styles ?? {}), [tab]: applied },
       },
       modified_at: modifiedAt,
     };
@@ -56,8 +67,13 @@ export function restoreSavedPlotStyles(
     const snapshot = previous[plot.id];
     if (!snapshot) return plot;
     const presentation = { ...plot.presentation };
-    if (snapshot.hadPlotStyles) presentation.plot_styles = clone(snapshot.plotStyles);
-    else delete presentation.plot_styles;
-    return { ...plot, presentation, modified_at: snapshot.modifiedAt };
+    const styles = { ...(presentation.plot_styles ?? {}) } as Record<string, PlotStyle>;
+    if (snapshot.hadTabStyle) styles[snapshot.tab] = clone(snapshot.tabStyle) as PlotStyle;
+    else delete styles[snapshot.tab];
+    if (!snapshot.hadPlotStyles && Object.keys(styles).length === 0) delete presentation.plot_styles;
+    else presentation.plot_styles = styles as AnalysisSpec["presentation"]["plot_styles"];
+    // A plot saved again after the batch keeps its newer time.
+    const modified_at = plot.modified_at === snapshot.appliedAt ? snapshot.modifiedAt : plot.modified_at;
+    return { ...plot, presentation, modified_at };
   });
 }

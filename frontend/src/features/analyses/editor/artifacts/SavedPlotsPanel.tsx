@@ -194,7 +194,8 @@ export function SavedPlotsPanel({
   onOpen: (plot: SavedAnalysisPlot) => void;
   onRename: (plotId: string, name: string) => void;
   /** Spec 125 D3: one call, and one save, for every deleted plot. */
-  onDelete: (plotIds: string[]) => void;
+  /** False when nothing was deleted (for example while a save is in flight). */
+  onDelete: (plotIds: string[]) => boolean | void;
   onExportImages?: (plots: SavedAnalysisPlot[]) => void;
   onApplyStyle?: (plots: SavedAnalysisPlot[]) => void;
   allowPreviewGeneration: boolean;
@@ -238,12 +239,8 @@ export function SavedPlotsPanel({
     return () => window.cancelAnimationFrame(frame);
   }, [renamePlot]);
 
-  // Selection and the filter belong to one tab.
-  useEffect(() => {
-    setSelected(new Set());
-    setSelectionAnchor(null);
-    setFilter("");
-  }, [activeTab]);
+  // Selection and the filter belong to one visit of one tab: the editor
+  // mounts a new panel each time a tab is shown, so they start empty.
   useEffect(() => {
     setSelected((current) => pruneSavedPlotSelection(current, tabPlotKey ? tabPlotKey.split("|") : []));
   }, [tabPlotKey]);
@@ -358,6 +355,8 @@ export function SavedPlotsPanel({
   }, [activeSavedPlotId, allowPreviewGeneration, tabPlotKey, nearOrder]);
 
   // D3: the safe answer has focus, and unsaved edits to the open plot are named.
+  const onDeleteRef = useRef(onDelete);
+  onDeleteRef.current = onDelete;
   const confirmDelete = (targets: SavedAnalysisPlot[]) => {
     if (targets.length === 0) return;
     const single = targets.length === 1;
@@ -401,7 +400,8 @@ export function SavedPlotsPanel({
       cancelProps: { "data-autofocus": "true" },
       onConfirm: () => {
         const ids = targets.map((plot) => plot.id);
-        onDelete(ids);
+        // The dialog may stay open across renders: call the current handler.
+        if (onDeleteRef.current(ids) === false) return;
         setSelected((current) => new Set([...current].filter((id) => !ids.includes(id))));
       },
     });

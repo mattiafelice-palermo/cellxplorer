@@ -57,3 +57,21 @@ test("undo restores exactly what was there, including an absent per-tab style", 
   assert.deepEqual(afterDelete.map((p) => p.id), ["b", "c", "d"]);
   assert.equal(savedPlotStyle(afterDelete[0], "cycles").tick_font_size, 9);
 });
+
+test("undo reverts only the batch's tab style, not a later save of the plot", () => {
+  const result = applyStyleToSavedPlots(plots, new Set(["a"]), "cycles", source, DEFAULT_PLOT_STYLE_GROUPS, "2026-12-03T00:00:00Z");
+  // The user then saves the plot again: a style for another tab and a new time.
+  const resaved = result.plots.map((p) =>
+    p.id === "a"
+      ? {
+          ...p,
+          presentation: { ...p.presentation, plot_styles: { ...p.presentation.plot_styles, steps: normalizePlotStyle({ tick_font_size: 30 }) } },
+          modified_at: "2026-12-03T00:00:05Z",
+        }
+      : p,
+  );
+  const [a] = restoreSavedPlotStyles(resaved, result.previous);
+  assert.deepEqual(a.presentation.plot_styles?.cycles, plots[0].presentation.plot_styles?.cycles);
+  assert.equal(a.presentation.plot_styles?.steps?.tick_font_size, 30);
+  assert.equal(a.modified_at, "2026-12-03T00:00:05Z");
+});
