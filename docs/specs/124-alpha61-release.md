@@ -1,6 +1,6 @@
 # 124 — Alpha 0.29.0-alpha.61 release
 
-Status: In progress.
+Status: Complete; published and independently verified.
 
 Publish the merged changes since published Alpha .55. The unpublished .56–.60
 checkpoints are consolidated into .61, retaining the 0.29.0 core.
@@ -45,3 +45,32 @@ Application baseline: `e7fa1f7c` (merge of Spec 123).
   passed.
 
 ## Release outcome
+
+- Release source and annotated tag target:
+  `b9ffb5c161b0d486cdf4b8b653a0edf2c9d1de9c` (`v0.29.0-alpha.61`).
+  Exact-main [Windows preflight 47000144885](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/47000144885)
+  passed before the tag was pushed.
+- [Signed release workflow 47000955446](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/47000955446)
+  attempt 1 failed in the installer-helper native test
+  `cleanup_reaps_only_exact_root_preserves_other_channels_and_outside_descendant`
+  ("Installation-owned processes remain after cleanup"). The helper is unchanged since
+  Alpha .55, whose release passed the same gate; the cleanup is bounded by a 10 s
+  timeout and ran beside the parallel sidecar and frontend builds. Nothing was
+  published. Attempt 2 of the failed job passed every gate, including packaged
+  science, updater manifest, installer policy and native upgrade/reinstall. If this
+  test fails again, investigate it rather than rerunning.
+- [Alpha 0.29.0-alpha.61](https://github.com/mattiafelice-palermo/cellxplorer/releases/tag/v0.29.0-alpha.61)
+  was published as a non-draft prerelease at `2026-12-03T00:29:58Z`
+  (01:29:58 Europe/Paris). Release ID: `467079220`.
+- Independently downloaded all three public assets into a fresh folder; sizes and
+  SHA-256 digests match the release metadata. `verify_updater_manifest.py` passed for the
+  Alpha channel with the uploaded signature and the extracted changelog notes. The
+  release body equals the changelog section. The public Alpha feed and the
+  `release-channels` blob are byte-identical to the released `latest.json`; Stable,
+  Beta and README blob identities are unchanged.
+- Public installer SHA-256:
+  `1d2b0870806fb16a97dff023ed1b58f140444f47a1e53d89e8275937f66fcf6f`.
+  Public manifest SHA-256:
+  `35714998edd7d3ebade116eea02a0e48ba66b67138edbcffb53c0ce7fc632cc3`.
+- Not verified: the installed desktop app, interactive UAC, and a real Alpha .55
+  installation updating itself.

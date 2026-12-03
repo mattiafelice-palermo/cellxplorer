@@ -1,7 +1,7 @@
 # Feature specs
 
 - [124 — Alpha 0.29.0-alpha.61 release](124-alpha61-release.md).
-  **In progress.** Publishes the merged changes since Alpha .55 (unpublished .56–.60).
+  **Complete; published and independently verified.** Publishes the merged changes since Alpha .55 (unpublished .56–.60).
 
 - [123 — Plot feedback fixes](123-plot-feedback-fixes.md).
   **Complete; three review rounds, merged.** MB charge balance across operation changes with a visible stop marker; automatic axes fit
