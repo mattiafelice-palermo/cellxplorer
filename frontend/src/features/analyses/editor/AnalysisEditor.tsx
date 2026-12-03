@@ -118,6 +118,7 @@ import {
   ReplicateGroupSummary,
   SavedAnalysisPlot,
   SelectionEntry,
+  PlotStyle,
   PlotStylePresetSettings,
   TimeCapacityResult,
   Tree,
@@ -204,6 +205,13 @@ import {
 } from "./plotting/plotStyleSession";
 import { SavedPlotsPanel } from "./artifacts/SavedPlotsPanel";
 import { savedPlotsAfterDelete } from "./policies/savedPlotSelection";
+import {
+  applyStyleToSavedPlots,
+  restoreSavedPlotStyles,
+  type SavedPlotStyleSnapshot,
+} from "./policies/savedPlotStyleBatch";
+import { ApplyStyleToPlotsModal } from "./artifacts/ApplyStyleToPlotsModal";
+import { applyPlotStyleGroups, type PlotStyleGroupId } from "./plotting/plotStyleGroups";
 import { PortableReportFlow } from "./portable/PortableReportFlow";
 import {
   CyclePlotCard,
@@ -1003,6 +1011,14 @@ function normalizeSpec(input: AnalysisSpec): AnalysisSpec {
   spec.draft_plot = null;
   return spec;
 }
+
+/** Spec 125 D6: what Undo needs after a style was applied to several saved plots. */
+type SavedPlotStyleBatchUndo = {
+  tab: AnalysisTabKey;
+  previous: Record<string, SavedPlotStyleSnapshot>;
+  /** The open plot had unsaved edits, so the batch also changed its live style. */
+  workspace: { plotId: string; appliedStyle: string; plotStyles: AnalysisSpec["presentation"]["plot_styles"]; hadPlotStyles: boolean } | null;
+};
 
 function specForSavedPlot(base: AnalysisSpec, plot: SavedAnalysisPlot): AnalysisSpec {
   return specForSavedPlotView(normalizeSpec(base), plot);
@@ -4029,6 +4045,9 @@ function AnalysisEditorView({
       : {},
   );
   const [addOpen, setAddOpen] = useState(false);
+  // Spec 125 D6: the saved plots a style is being applied to, and the latest undo handler.
+  const [applyStyleTargets, setApplyStyleTargets] = useState<SavedAnalysisPlot[] | null>(null);
+  const undoSavedPlotStylesRef = useRef<(batch: SavedPlotStyleBatchUndo) => void>(() => {});
   const [saveDraft, setSaveDraft] = useState<{
     name: string;
     description: string;
@@ -5625,6 +5644,113 @@ function AnalysisEditorView({
     });
   };
 
+  // Spec 125 D6: one save for every target; the open plot shows the result at once.
+  const applyStyleToSelectedPlots = (source: PlotStyle, groups: Set<PlotStyleGroupId>) => {
+    const targets = applyStyleTargets;
+    setApplyStyleTargets(null);
+    if (!spec || !targets?.length) return;
+    if (saveStatus === "saving") {
+      notifications.show({ message: "The analysis is still saving. Try again in a moment.", color: "yellow" });
+      return;
+    }
+    const tab = targets[0].tab;
+    const next = clone(spec);
+    const { plots, previous } = applyStyleToSavedPlots(
+      next.saved_plots ?? [],
+      new Set(targets.map((plot) => plot.id)),
+      tab,
+      source,
+      groups,
+      new Date().toISOString(),
+    );
+    const changed = Object.keys(previous).length;
+    if (changed === 0) return;
+    next.saved_plots = plots;
+    const active = activeSavedPlotId && previous[activeSavedPlotId]
+      ? plots.find((plot) => plot.id === activeSavedPlotId) ?? null
+      : null;
+    let localSpec = next;
+    let workspace: SavedPlotStyleBatchUndo["workspace"] = null;
+    if (active) {
+      if (activePlotDirty) {
+        // Unsaved edits stay unsaved edits, with the applied groups on top.
+        const applied = applyPlotStyleGroups(currentPlotStyle(next, tab), source, groups);
+        workspace = {
+          plotId: active.id,
+          appliedStyle: JSON.stringify(applied),
+          plotStyles: structuredClone(next.presentation.plot_styles),
+          hadPlotStyles: "plot_styles" in next.presentation,
+        };
+        next.presentation.plot_styles = { ...(next.presentation.plot_styles ?? {}), [tab]: applied };
+      } else {
+        localSpec = specForSavedPlot(next, active);
+      }
+      setActivePlotBaselineSignature(snapshotSignature(specForSavedPlot(next, active)));
+    }
+    const persistSpec = buildPersistPayload(localSpec) ?? stripDraftPlots(localSpec);
+    setSpec(localSpec);
+    void persistAnalysisSpec(persistSpec, title).catch(() => {
+      setDirty(true);
+    });
+    const batch: SavedPlotStyleBatchUndo = { tab, previous, workspace };
+    const notificationId = `saved-plot-style-${Date.now()}`;
+    notifications.show({
+      id: notificationId,
+      color: "teal",
+      autoClose: 15_000,
+      message: (
+        <Group justify="space-between" wrap="nowrap" gap="sm">
+          <Text size="sm">
+            Style applied to {changed} saved plot{changed === 1 ? "" : "s"}.
+          </Text>
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            onClick={() => {
+              notifications.hide(notificationId);
+              undoSavedPlotStylesRef.current(batch);
+            }}
+          >
+            Undo
+          </Button>
+        </Group>
+      ),
+    });
+  };
+
+  // Reassigned every render so Undo acts on the analysis as it is when clicked.
+  undoSavedPlotStylesRef.current = (batch) => {
+    if (!spec) return;
+    if (saveStatus === "saving") {
+      notifications.show({ message: "The analysis is still saving, so the style was not undone. Try again.", color: "yellow" });
+      return;
+    }
+    const next = clone(spec);
+    next.saved_plots = restoreSavedPlotStyles(next.saved_plots ?? [], batch.previous);
+    const active = activeSavedPlotId && batch.previous[activeSavedPlotId]
+      ? next.saved_plots.find((plot) => plot.id === activeSavedPlotId) ?? null
+      : null;
+    let localSpec = next;
+    if (active) {
+      const workspace = batch.workspace?.plotId === active.id ? batch.workspace : null;
+      if (workspace) {
+        // Put the open plot's live style back only if nothing was edited since.
+        if (JSON.stringify(currentPlotStyle(next, batch.tab)) === workspace.appliedStyle) {
+          if (workspace.hadPlotStyles) next.presentation.plot_styles = structuredClone(workspace.plotStyles);
+          else delete next.presentation.plot_styles;
+        }
+      } else if (!activePlotDirty) {
+        localSpec = specForSavedPlot(next, active);
+      }
+      setActivePlotBaselineSignature(snapshotSignature(specForSavedPlot(next, active)));
+    }
+    const persistSpec = buildPersistPayload(localSpec) ?? stripDraftPlots(localSpec);
+    setSpec(localSpec);
+    void persistAnalysisSpec(persistSpec, title).catch(() => {
+      setDirty(true);
+    });
+  };
+
   const savedPlotsPanelFor = (tab: AnalysisTabKey) => {
     const policy = protocolPolicyForTab(tab);
     if (policy.family && !policy.supported) {
@@ -5662,6 +5788,7 @@ function AnalysisEditorView({
         onOpen={openSavedPlot}
         onRename={renameSavedPlot}
         onDelete={deleteSavedPlots}
+        onApplyStyle={(plots) => setApplyStyleTargets(plots)}
         allowPreviewGeneration={!hasMetadataOnlySources && (
           tab === "time_capacity"
             ? timeCapacityReady
@@ -5679,6 +5806,18 @@ function AnalysisEditorView({
 
   return (
     <Stack gap="sm" data-analysis-editor={aid}>
+      <ApplyStyleToPlotsModal
+        opened={applyStyleTargets !== null}
+        tab={applyStyleTargets?.[0]?.tab ?? activeTab}
+        targets={applyStyleTargets ?? []}
+        openPlot={
+          applyStyleTargets?.length && applyStyleTargets[0].tab === activeTab && activeTabPlotSession
+            ? { name: activePlot?.name ?? "Unsaved plot", style: currentPlotStyle(spec, activeTab) }
+            : null
+        }
+        onClose={() => setApplyStyleTargets(null)}
+        onApply={applyStyleToSelectedPlots}
+      />
       <Group justify="space-between" align="start">
         <TextInput
           value={title}

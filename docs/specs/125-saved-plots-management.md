@@ -102,6 +102,15 @@ apply it to a saved plot of the imported analysis. Check the live plot, the save
 reload, and the thumbnail. Record the cause and the fix here. If it cannot be reproduced, record
 exactly what was tried and ask the owner for the preset and the report.
 
+**Result (2026-12-03, branch code, isolated data): not reproduced.** A Cycles analysis whose saved
+plot still used the older shared `plot_style` (no per-tab style, as older shared analyses have) was
+exported as a portable report with its Cells and imported back. A preset with tick labels 20,
+axis titles 24, no grid and a 4 px frame was applied from the style panel to the imported saved
+plot: the live plot changed at once (Plotly tick font 20, title 24, grid off), **Update** saved
+`plot_styles.cycles` with those values, and they survived a reload. The same steps on the
+original, not imported, analysis behaved the same. Asked the owner for the preset and the shared
+report so the exact case can be replayed.
+
 ### D6 — Apply a style to selected plots (P2, P3)
 
 **Apply style** opens a dialog:
