@@ -4,6 +4,9 @@ This changelog is based on the git history after the initial CellXplorer baselin
 (`81b79a1`). Technical-only changes and test updates are summarized in terms of their
 user-facing impact.
 
+For 0.29.0, Alpha.56–60 are unpublished development checkpoints. Alpha.61
+summarizes their accumulated changes since published Alpha.55.
+
 For 0.29.0, Alpha.53 is an unpublished development checkpoint. Alpha.54
 summarizes its changes and follow-ups since published Alpha.52.
 
@@ -18,6 +21,31 @@ summarizes their accumulated changes since published Alpha.16.
 
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
+
+## 0.29.0-alpha.61 - 2026-12-03
+
+### New features
+
+- Keep each sample's default colour when you hide, show or reorder other samples. In Cycles and Time/Capacity, removing a sample also leaves the others alone, and both use the same colour for the same sample.
+- Name Time/Capacity replicate groups in Series appearance and show when a rule colours only some of their Cells.
+- Fade plots in when they first open. Reduce motion in your system settings to turn it off.
+- Show DCIR in Ω as well as mΩ.
+- Image exports of Time/Capacity plots use the full recorded data for the shown range, not the on-screen sample.
+- Data exports can keep only every Nth row for a lighter file. All rows are kept by default.
+- The "how is this plot calculated" button sits next to the plot subtitle, and its equations are typeset.
+
+### Bug fixes
+
+- The charge balance of BioLogic MB files no longer stops at the first change of operation. It ends only at a real gap, such as an impedance measurement, and the plot marks where it ends. BioLogic files are read again once after updating, so their Cells take longer to open the first time.
+- Removing a cell from a plot resets automatic axes to the remaining cells. Hiding a cell refits automatic axes without losing your zoom.
+- Zooming in after using Plotly's autoscale loads finer data again.
+- The notices about cycles outside the shown window close when you click elsewhere or press Escape.
+- Open new Time/Capacity plots directly on the latest 30 cycles, without first drawing cycles 1–3, and open plots with less delay.
+- Show the colours and opacity the plot actually draws in Series appearance, and keep the preview, thumbnails and portable figures in step with the plot when something is hidden.
+- Draw coulombic efficiency of replicate members in their group's colour. Some plots with hidden samples, mixed Cells and groups, a separate CE palette, undrawn lines or deleted Cells get different default colours. Colours you chose never change.
+- List only the lines a C-rate plot draws, and draw the rate-capability asymmetry lines, which were missing.
+- Files that no longer belong to a cell can be selected and imported again, including BioLogic files retained after a cell was removed.
+- Stop background worker processes when the app is closed unexpectedly, so they no longer keep running and using memory.
 
 ## 0.29.0-alpha.60 - 2026-12-02
 

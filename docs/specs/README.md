@@ -1,7 +1,10 @@
 # Feature specs
 
+- [124 — Alpha 0.29.0-alpha.61 release](124-alpha61-release.md).
+  **In progress.** Publishes the merged changes since Alpha .55 (unpublished .56–.60).
+
 - [123 — Plot feedback fixes](123-plot-feedback-fixes.md).
-  **In progress.** MB charge balance across operation changes with a visible stop marker; automatic axes fit
+  **Complete; three review rounds, merged.** MB charge balance across operation changes with a visible stop marker; automatic axes fit
   the shown samples; DCIR in Ω; closable notices; explainer beside the subtitle with MathML equations;
   zoom refinement after autoscale; full-detail image exports and an optional CSV stride.
 
