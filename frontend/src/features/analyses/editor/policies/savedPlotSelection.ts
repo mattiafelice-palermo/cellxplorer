@@ -25,18 +25,23 @@ export function filterSavedPlots<T extends SavedPlotSearchFields>(plots: readonl
 
 export type SelectAllState = "none" | "some" | "all";
 
+/**
+ * The header checkbox's look: checked when exactly the shown plots are
+ * selected, indeterminate when anything else is (Spec 125 Revision 1).
+ */
 export function savedPlotSelectAllState(shownIds: readonly string[], selected: ReadonlySet<string>): SelectAllState {
-  const count = shownIds.filter((id) => selected.has(id)).length;
-  if (count === 0) return "none";
-  return count === shownIds.length ? "all" : "some";
+  if (selected.size === 0) return "none";
+  const shownSelected = shownIds.filter((id) => selected.has(id)).length;
+  return shownSelected > 0 && shownSelected === shownIds.length && selected.size === shownSelected ? "all" : "some";
 }
 
-/** The header checkbox: selects every shown plot unless all already are, then clears them. */
+/**
+ * The header checkbox: with anything selected it clears the whole selection,
+ * including plots the filter hides; with nothing selected it selects every
+ * shown plot.
+ */
 export function toggleAllSavedPlots(shownIds: readonly string[], selected: ReadonlySet<string>): Set<string> {
-  const next = new Set(selected);
-  if (savedPlotSelectAllState(shownIds, selected) === "all") shownIds.forEach((id) => next.delete(id));
-  else shownIds.forEach((id) => next.add(id));
-  return next;
+  return selected.size > 0 ? new Set() : new Set(shownIds);
 }
 
 export interface SavedPlotSelectionUpdate {

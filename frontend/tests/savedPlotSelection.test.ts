@@ -25,15 +25,18 @@ test("the filter matches name, subtitle and description, ignoring case", () => {
   assert.deepEqual(filterSavedPlots(plots, "zzz"), []);
 });
 
-test("select all acts on the shown plots and reports a partial state", () => {
+test("the header checkbox selects the shown plots, and clears any selection", () => {
   assert.equal(savedPlotSelectAllState(ids, new Set()), "none");
   assert.equal(savedPlotSelectAllState(ids, new Set(["a"])), "some");
   assert.equal(savedPlotSelectAllState(ids, new Set(ids)), "all");
-  // A hidden (filtered-out) selected plot does not make the shown set partial.
-  assert.equal(savedPlotSelectAllState(["a", "b"], new Set(["a", "b", "z"])), "all");
-  assert.deepEqual([...toggleAllSavedPlots(["a", "b"], new Set(["z"]))].sort(), ["a", "b", "z"]);
-  assert.deepEqual([...toggleAllSavedPlots(["a", "b"], new Set(["a", "b", "z"]))], ["z"]);
+  // A selected plot the filter hides makes the state partial, so a click clears it too.
+  assert.equal(savedPlotSelectAllState(["a", "b"], new Set(["a", "b", "z"])), "some");
+  assert.equal(savedPlotSelectAllState(["a", "b"], new Set(["z"])), "some");
   assert.equal(savedPlotSelectAllState([], new Set()), "none");
+  assert.deepEqual([...toggleAllSavedPlots(["a", "b"], new Set())].sort(), ["a", "b"]);
+  // One click clears a partial selection, without selecting everything first.
+  assert.deepEqual([...toggleAllSavedPlots(ids, new Set(["c"]))], []);
+  assert.deepEqual([...toggleAllSavedPlots(["a", "b"], new Set(["a", "b", "z"]))], []);
 });
 
 test("shift-click selects or clears the range from the last clicked plot", () => {

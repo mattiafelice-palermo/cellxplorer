@@ -1,5 +1,4 @@
 import {
-  ActionIcon,
   Alert,
   Badge,
   Box,
@@ -13,7 +12,6 @@ import {
   Stack,
   Text,
   TextInput,
-  Tooltip,
 } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import {
@@ -23,7 +21,6 @@ import {
   IconPhoto,
   IconSearch,
   IconTrash,
-  IconX,
 } from "@tabler/icons-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -54,6 +51,19 @@ import {
   SavedPlotPreview,
   SavedTimeCapacityPreview,
 } from "./SavedPlotPreviews";
+
+/**
+ * The checkbox column of the header and of every card: the same width and a
+ * line on its right, so the select-all box sits above the card boxes.
+ */
+const CHECKBOX_COLUMN_STYLE: React.CSSProperties = {
+  width: 36,
+  flexShrink: 0,
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "flex-start",
+  borderRight: "1px solid var(--mantine-color-default-border)",
+};
 
 function tabLabel(tab: AnalysisTabKey): string {
   switch (tab) {
@@ -421,98 +431,87 @@ export function SavedPlotsPanel({
         onOpen={onOpenDraft}
       />
       <Paper p="sm" withBorder>
-      <Group justify="space-between" mb="xs" wrap="nowrap">
-        <Group gap="xs" wrap="nowrap">
+      <Group justify="space-between" mb="xs" wrap="wrap" gap="xs" data-saved-plot-header>
+        <Group gap={0} wrap="nowrap" align="stretch">
           {visiblePlots.length > 0 ? (
-            <Checkbox
-              size="xs"
-              aria-label={selectAllState === "all" ? "Clear selection of shown plots" : "Select all shown plots"}
-              checked={selectAllState === "all"}
-              indeterminate={selectAllState === "some"}
-              onChange={() => setSelected(toggleAllSavedPlots(shownIds, selected))}
-            />
+            <Box
+              style={{
+                ...CHECKBOX_COLUMN_STYLE,
+                // The cards' checkbox column starts inside their border and padding.
+                marginLeft: "calc(var(--mantine-spacing-xs) + 1px)",
+              }}
+            >
+              <Checkbox
+                size="sm"
+                radius="xs"
+                aria-label={selectedPlots.length > 0 ? "Clear the selection" : "Select all shown plots"}
+                checked={selectAllState === "all"}
+                indeterminate={selectAllState === "some"}
+                onChange={() => {
+                  setSelected(toggleAllSavedPlots(shownIds, selected));
+                  setSelectionAnchor(null);
+                }}
+              />
+            </Box>
           ) : null}
-          <div>
+          <div style={{ paddingLeft: visiblePlots.length > 0 ? "var(--mantine-spacing-md)" : undefined }}>
             <Text fw={700} size="sm">
               Saved plots
             </Text>
-            <Text size="xs" c="dimmed">
-              {tabLabel(activeTab)} ({tabPlots.length})
+            <Text size="xs" c="dimmed" data-saved-plot-header-summary>
+              {selectedPlots.length > 0
+                ? `${selectedPlots.length} of ${tabPlots.length} selected`
+                : `${tabLabel(activeTab)} (${tabPlots.length})`}
             </Text>
           </div>
         </Group>
-        <Group gap="xs">
-          <Button
-            size="xs"
-            leftSection={<IconDeviceFloppy size={14} />}
-            disabled={!hasSamples || !canSaveNew}
-            onClick={onSaveNew}
-          >
-            Save new plot
-          </Button>
+        <Group gap="xs" wrap="wrap" justify="flex-end">
+          {selectedPlots.length > 0 ? (
+            <Group gap="xs" wrap="wrap" justify="flex-end" data-saved-plot-selection-actions>
+              {onExportImages ? (
+                <Button
+                  size="xs"
+                  variant="default"
+                  leftSection={<IconPhoto size={14} />}
+                  onClick={() => onExportImages(selectedPlots)}
+                >
+                  Export images
+                </Button>
+              ) : null}
+              {onApplyStyle ? (
+                <Button
+                  size="xs"
+                  variant="default"
+                  leftSection={<IconPalette size={14} />}
+                  onClick={() => onApplyStyle(selectedPlots)}
+                >
+                  Apply style
+                </Button>
+              ) : null}
+              <Button
+                size="xs"
+                variant="light"
+                color="red"
+                leftSection={<IconTrash size={14} />}
+                onClick={() => confirmDelete(selectedPlots)}
+              >
+                Delete
+              </Button>
+            </Group>
+          ) : (
+            // Saves the open plot, not the selection, so it is hidden while
+            // plots are selected (Spec 125 Revision 1).
+            <Button
+              size="xs"
+              leftSection={<IconDeviceFloppy size={14} />}
+              disabled={!hasSamples || !canSaveNew}
+              onClick={onSaveNew}
+            >
+              Save as new plot
+            </Button>
+          )}
         </Group>
       </Group>
-      {selectedPlots.length > 0 ? (
-        <Group
-          justify="space-between"
-          wrap="nowrap"
-          gap="xs"
-          mb="xs"
-          px="xs"
-          py={4}
-          data-saved-plot-selection-bar
-          style={{ borderRadius: 8, background: "var(--mantine-color-teal-light)" }}
-        >
-          <Text size="xs" fw={600} style={{ whiteSpace: "nowrap" }}>
-            {selectedPlots.length} selected
-          </Text>
-          <Group gap={4} wrap="nowrap">
-            {onExportImages ? (
-              <Button
-                size="compact-xs"
-                variant="default"
-                leftSection={<IconPhoto size={14} />}
-                onClick={() => onExportImages(selectedPlots)}
-              >
-                Export images
-              </Button>
-            ) : null}
-            {onApplyStyle ? (
-              <Button
-                size="compact-xs"
-                variant="default"
-                leftSection={<IconPalette size={14} />}
-                onClick={() => onApplyStyle(selectedPlots)}
-              >
-                Apply style
-              </Button>
-            ) : null}
-            <Button
-              size="compact-xs"
-              variant="subtle"
-              color="red"
-              leftSection={<IconTrash size={14} />}
-              onClick={() => confirmDelete(selectedPlots)}
-            >
-              Delete
-            </Button>
-            <Tooltip label="Clear selection">
-              <ActionIcon
-                size="sm"
-                variant="subtle"
-                color="gray"
-                aria-label="Clear selection"
-                onClick={() => {
-                  setSelected(new Set());
-                  setSelectionAnchor(null);
-                }}
-              >
-                <IconX size={14} />
-              </ActionIcon>
-            </Tooltip>
-          </Group>
-        </Group>
-      ) : null}
       {filterAvailable ? (
         <TextInput
           size="xs"
@@ -585,9 +584,14 @@ export function SavedPlotsPanel({
                 }}
               >
                 <Group align="stretch" wrap="nowrap">
-                  <Center data-saved-plot-checkbox onClick={(event) => event.stopPropagation()}>
+                  <Box
+                    data-saved-plot-checkbox
+                    style={CHECKBOX_COLUMN_STYLE}
+                    onClick={(event) => event.stopPropagation()}
+                  >
                     <Checkbox
-                      size="xs"
+                      size="sm"
+                      radius="xs"
                       aria-label={`Select ${plot.name}`}
                       checked={checked}
                       onChange={(event) => {
@@ -597,7 +601,7 @@ export function SavedPlotsPanel({
                         setSelectionAnchor(update.anchor);
                       }}
                     />
-                  </Center>
+                  </Box>
                   <Box
                     className="cx-plot-thumbnail-frame"
                     w={260}

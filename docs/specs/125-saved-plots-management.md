@@ -1,6 +1,6 @@
 # 125 — Managing many saved plots
 
-**Status:** Implemented on the branch; review 1 resolved; awaiting owner testing.
+**Status:** Merged, including Revision 1 (header and selection layout); awaiting owner testing.
 **Branch:** `feature/saved-plots-management`, from `main` at `859971b3`.
 **Depends on:** 120 (series styles and the default-style resolver), 123 (full-detail image exports).
 Read `docs/agent-knowledge/visual-style-guide.md` before any UI work, and the saved-plot and
@@ -191,6 +191,35 @@ not reproduced.** Cycles at 4000 × 4040 px (1.6 MB) and a stacked Time/Capacity
 
 The desktop app (WebView2 with the GPU) may have lower limits than the in-app browser. Asked the
 owner for the exact error text, tab and size to replay their case.
+
+## Revision 1 — header and selection layout (owner feedback, 2026-12-04)
+
+After testing the merged branch the owner asked for a quieter, aligned header. This revision
+replaces the parts of D1 and D2 it contradicts.
+
+- **Checkboxes** are 20 px with small (2 px) corners instead of 16 px round ones.
+- **Checkbox column.** Each card's checkbox sits in a fixed-width column with a thin vertical line on
+  its right. The header's select-all checkbox sits in a column of the same width and inset, with the
+  same line, so it is exactly above the card checkboxes.
+- **No selection row.** While plots are selected the header's subtitle reads "N of M selected"
+  instead of the tab and count, and **Export images**, **Apply style** and **Delete** appear in the
+  header, left of the save button.
+- **Button style.** These actions use the analysis plot header's size (`xs`), as the style guide
+  asks: Export images and Apply style `default`, Delete `light` red. The save button reads
+  **Save as new plot**.
+- **Clearing.** The separate clear-selection control is removed. The header checkbox clears the
+  whole selection when anything is selected (also plots the filter hides); with nothing selected
+  it selects every shown plot. It is checked when exactly the shown plots are selected, and
+  indeterminate otherwise.
+- **Save as new plot is hidden while plots are selected.** It saves the plot open in the editor,
+  not the selection, so beside the selection actions it read as acting on them (owner decision,
+  2026-12-04). Clearing the selection brings it back; the plot header's own save buttons stay.
+- When the panel is narrow the actions wrap below the title rather than overflowing.
+
+**Verified (2026-12-04, in-app browser, dark theme, 1440 and 1024 px):** header and card checkboxes
+are both 20 px and line up within 0.3 px; with two plots selected the header reads "2 of 9
+selected" and shows the three actions at the plot header's button size, without the save button; one click on the indeterminate
+header checkbox clears the selection, the next selects all nine.
 
 ## Verification
 
