@@ -47,7 +47,8 @@ import {
   DebouncedNumberInput,
   DebouncedTextInput,
 } from "../../../../components/DebouncedInputs";
-import { applyPlotStylePreset } from "./plotStylePresets";
+import { applyPlotStyleGroups, DEFAULT_PLOT_STYLE_GROUPS, type PlotStyleGroupId } from "./plotStyleGroups";
+import { PlotStyleGroupPicker } from "./PlotStyleGroupPicker";
 import { type SeriesDescriptor } from "./seriesStyling";
 import { SeriesStyleModal, type SeriesPreviewBuilder } from "./SeriesStyleModal";
 import { shadeCoordinate } from "./seriesShades";
@@ -162,8 +163,11 @@ export function PlotStylePanel({
     staleTime: 5 * 60_000,
   });
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
-  const [applyPresetRanges, setApplyPresetRanges] = useState(false);
-  const [applyPresetTicks, setApplyPresetTicks] = useState(false);
+  // Spec 125 D4: what a preset applies; back to the released default whenever the panel opens.
+  const [presetGroups, setPresetGroups] = useState<ReadonlySet<PlotStyleGroupId>>(DEFAULT_PLOT_STYLE_GROUPS);
+  useEffect(() => {
+    if (opened) setPresetGroups(DEFAULT_PLOT_STYLE_GROUPS);
+  }, [opened]);
   const [savePresetOpen, setSavePresetOpen] = useState(false);
   const [presetName, setPresetName] = useState("");
   const [presetFamily, setPresetFamily] = useState<PlotStylePresetFamily>(() =>
@@ -340,12 +344,7 @@ export function PlotStylePanel({
     setStyle((next) => {
       Object.assign(
         next,
-        applyPlotStylePreset(
-          next,
-          normalizePlotStyle(preset.style),
-          applyPresetRanges,
-          applyPresetTicks,
-        ),
+        applyPlotStyleGroups(next, normalizePlotStyle(preset.style), presetGroups),
       );
     });
   };
@@ -410,25 +409,12 @@ export function PlotStylePanel({
           onChange={setSelectedPresetId}
           clearable
         />
-        <Group gap="md">
-          <Checkbox
-            size="xs"
-            label="Apply ranges"
-            checked={applyPresetRanges}
-            onChange={(event) => setApplyPresetRanges(event.currentTarget.checked)}
-          />
-          <Checkbox
-            size="xs"
-            label="Apply ticks"
-            checked={applyPresetTicks}
-            onChange={(event) => setApplyPresetTicks(event.currentTarget.checked)}
-          />
-        </Group>
+        <PlotStyleGroupPicker value={presetGroups} onChange={setPresetGroups} />
         <Group grow>
           <Button
             size="xs"
             variant="default"
-            disabled={!selectedPresetId}
+            disabled={!selectedPresetId || presetGroups.size === 0}
             onClick={applySelectedPreset}
           >
             Apply

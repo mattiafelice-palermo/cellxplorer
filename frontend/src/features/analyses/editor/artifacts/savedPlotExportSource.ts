@@ -1,0 +1,184 @@
+import {
+  post,
+  postTimeCapacity,
+  type AnalysisSpec,
+  type BackgroundJob,
+  type ComputeResult,
+  type SavedAnalysisPlot,
+  type TimeCapacityResult,
+} from "../../../../api";
+import { cyclePlotLayout, cycleTracesForResult } from "../families/cycles/CyclePlotCard";
+import { withoutCyclePointSelectionMetadata } from "../families/cycles/cyclePointSelectionPolicy";
+import { dcirLayoutForSpec, dcirTracesForResult, type DcirResult } from "../families/dcir/DcirPlotCard";
+import {
+  chargeabilityLayoutForSpec,
+  chargeabilityTracesForResult,
+  type ChargeabilityResult,
+} from "../families/chargeability/ChargeabilityPlotCard";
+import {
+  rateCapabilityLayoutForSpec,
+  rateCapabilityTracesForResult,
+  type RateCapabilityResult,
+} from "../families/rate-capability/RateCapabilityPlotCard";
+import { stepsLayoutForSpec, stepsTracesForResult, type StepsResult } from "../families/steps/StepsPlotCard";
+import {
+  timeCapacityConfig,
+  timeCapacityLayout,
+  timeCapacityTracesForResult,
+} from "../families/time-capacity/TimeCapacityPlotCard";
+import { balanceStopShapes } from "../families/time-capacity/timeCapacityBalanceStop";
+import { timeCapacityTraceIsHidden } from "../families/time-capacity/timeCapacityVisibility";
+import { specForSavedPlotView } from "../policies/analysisPlotPolicy";
+import { timeCapacityScientificRequestSpec } from "../policies/timeCapacityQueryPolicy";
+import { timeCapacityExportPointBudget } from "../plotting/plotExport";
+import { interactivePlotTraces } from "../plotting/plotRuntime";
+
+/**
+ * Spec 125 D7: the figure a plot card exports, built for a saved plot that is
+ * not open. Each family calls the same trace and layout builders, with the
+ * same arguments, as its card's own image export, shown as saved: no
+ * on-screen zoom, so Manual axis ranges or the full automatic extent.
+ */
+export interface SavedPlotExportSource {
+  /** Vector traces, for SVG and PDF. */
+  traces: Plotly.Data[];
+  /** The traces drawn into a PNG: WebGL where the card's plot uses it. */
+  pngTraces: Plotly.Data[];
+  layout: Partial<Plotly.Layout>;
+  /** Time/Capacity only: the full-detail data could not be loaded. */
+  usedOverviewData?: boolean;
+}
+
+async function compute<T>(analysisId: number, kind: string, path: string, spec: AnalysisSpec, signal?: AbortSignal) {
+  const job = await post<BackgroundJob>(`/api/analyses/${analysisId}/compute-jobs`, { kind, spec });
+  if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
+  return post<T>(`/api/analyses/${analysisId}/${path}`, { spec, job_id: job.id });
+}
+
+function same(traces: Plotly.Data[], layout: Partial<Plotly.Layout>): SavedPlotExportSource {
+  return { traces, pngTraces: traces, layout };
+}
+
+function manualXRange(layout: Partial<Plotly.Layout>, stacked: boolean): [number, number] | null {
+  const axis = ((stacked ? layout.xaxis2 : layout.xaxis) ?? layout.xaxis) as
+    | { range?: unknown[]; type?: string; autorange?: unknown }
+    | undefined;
+  if (!axis || axis.type === "log" || axis.autorange === true || !Array.isArray(axis.range)) return null;
+  const [low, high] = axis.range;
+  return typeof low === "number" && typeof high === "number" && Number.isFinite(low) && Number.isFinite(high)
+    ? [low, high]
+    : null;
+}
+
+async function timeCapacitySource(
+  analysisId: number,
+  spec: AnalysisSpec,
+  pixelWidth: number | null,
+  signal?: AbortSignal,
+): Promise<SavedPlotExportSource> {
+  const scientific = timeCapacityScientificRequestSpec(spec);
+  const job = await post<BackgroundJob>(`/api/analyses/${analysisId}/compute-jobs`, {
+    kind: "time_capacity",
+    spec: scientific,
+  });
+  if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
+  const result = await postTimeCapacity<TimeCapacityResult>(`/api/analyses/${analysisId}/time-capacity`, {
+    spec: scientific,
+    job_id: job.id,
+    viewport_width: 1200,
+    precision: "standard",
+    compact: true,
+  });
+  const cfg = timeCapacityConfig(spec);
+  const plotTraces = timeCapacityTracesForResult(result, scientific, false, true, false);
+  let layout = timeCapacityLayout(result, scientific, plotTraces) as Partial<Plotly.Layout>;
+  // The card's balance-end markers (Spec 123), for the visible samples.
+  const balanceCells =
+    cfg.view === "charge_balance" ? result.cell_traces.filter((trace) => !timeCapacityTraceIsHidden(trace, spec)) : [];
+  const incomplete = (result.badges ?? []).filter(
+    (badge) => badge.kind === "charge_balance_incomplete" && balanceCells.some((trace) => trace.cell_id === badge.cell_id),
+  );
+  const stops = balanceStopShapes(incomplete, (cellId) => {
+    for (const trace of plotTraces as Array<Record<string, any>>) {
+      if (trace.cellxplorer_analysis_sample?.cell_id === cellId && (trace.yaxis ?? "y") === "y") {
+        return typeof trace.line?.color === "string" ? trace.line.color : undefined;
+      }
+    }
+    return undefined;
+  });
+  if (stops.length) {
+    layout = { ...layout, shapes: [...((layout as { shapes?: unknown[] }).shapes ?? []), ...stops] } as Partial<Plotly.Layout>;
+  }
+  // A preview, like the card's, draws the overview data.
+  if (pixelWidth === null) {
+    const traces = timeCapacityTracesForResult(result, spec);
+    return { traces, pngTraces: interactivePlotTraces(traces), layout };
+  }
+  // Spec 123 D8: redraw from the recorded rows at the image's resolution.
+  let detailTraces: Plotly.Data[] | null = null;
+  try {
+    const detail = await postTimeCapacity<TimeCapacityResult>(`/api/analyses/${analysisId}/time-capacity/figure`, {
+      spec: scientific,
+      x_range: manualXRange(layout, cfg.stacked),
+      max_points_per_cell: timeCapacityExportPointBudget(pixelWidth, result.cell_traces?.length ?? 1),
+    });
+    const traces = timeCapacityTracesForResult(detail, spec);
+    detailTraces = traces.length ? traces : null;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    detailTraces = null;
+  }
+  const traces = detailTraces ?? timeCapacityTracesForResult(result, spec);
+  return { traces, pngTraces: interactivePlotTraces(traces), layout, usedOverviewData: detailTraces === null };
+}
+
+/**
+ * `pixelWidth` is the image's width; null builds a preview, which for
+ * Time/Capacity skips the full-detail fetch.
+ */
+export async function buildSavedPlotExportSource(
+  analysisId: number,
+  baseSpec: AnalysisSpec,
+  plot: SavedAnalysisPlot,
+  pixelWidth: number | null,
+  signal?: AbortSignal,
+): Promise<SavedPlotExportSource> {
+  const spec = specForSavedPlotView(baseSpec, plot);
+  switch (plot.tab) {
+    case "cycles": {
+      const result = await compute<ComputeResult>(analysisId, "cycles", "compute", spec, signal);
+      const traces = withoutCyclePointSelectionMetadata(cycleTracesForResult(result, spec, false, true));
+      return { traces, pngTraces: interactivePlotTraces(traces), layout: cyclePlotLayout(result, spec, traces) };
+    }
+    case "time_capacity":
+      return timeCapacitySource(analysisId, spec, pixelWidth, signal);
+    case "steps": {
+      const result = await compute<StepsResult>(analysisId, "steps", "steps", spec, signal);
+      const traces = stepsTracesForResult(result, spec);
+      return same(traces, stepsLayoutForSpec(spec, traces));
+    }
+    case "dcir": {
+      const result = await compute<DcirResult>(analysisId, "dcir", "dcir", spec, signal);
+      const traces = dcirTracesForResult(result, spec);
+      return same(traces, dcirLayoutForSpec(spec, traces));
+    }
+    case "chargeability": {
+      const result = await compute<ChargeabilityResult>(analysisId, "chargeability", "chargeability", spec, signal);
+      const traces = chargeabilityTracesForResult(result, spec);
+      return same(traces, chargeabilityLayoutForSpec(spec, result, traces));
+    }
+    case "crate": {
+      const result = await compute<RateCapabilityResult>(
+        analysisId,
+        "rate_capability",
+        "rate-capability",
+        spec,
+        signal,
+      );
+      const traces = rateCapabilityTracesForResult(result, spec);
+      return same(traces, rateCapabilityLayoutForSpec(spec, result, traces));
+    }
+    default:
+      throw new Error("This kind of plot cannot be exported as an image.");
+  }
+}

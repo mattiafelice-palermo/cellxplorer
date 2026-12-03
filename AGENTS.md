@@ -294,7 +294,10 @@ Cellxplorer/
 │   │   │       ├── editor/
 │   │   │       │   ├── AnalysisEditor.tsx  Single-analysis editor controller and composition
 │   │   │       │   ├── RetainedAnalysisPanel.tsx  Frozen family views and bounded idle preparation
-│   │   │       │   ├── artifacts/  Saved previews, artifacts, draft cards, and cache warmup
+│   │   │       │   ├── artifacts/  Saved previews, artifacts, draft cards, and cache warmup;
+│   │   │       │   │               SavedPlotsPanel.tsx (scrolling list, selection, batch actions),
+│   │   │       │   │               ApplyStyleToPlotsModal.tsx, BatchImageExportModal.tsx and
+│   │   │       │   │               savedPlotExportSource.ts (headless export figures) (Spec 125)
 │   │   │       │   ├── families/   Analysis-family adapters and diagnostic-cycle policy
 │   │   │       │   │   ├── time-capacity/ Time/Capacity navigation includes
 │   │   │       │   │   │                   timeCapacityWarmupPolicy.ts and
@@ -312,9 +315,13 @@ Cellxplorer/
 │   │   │       │   │                seriesBaseStyle.ts (the only default-style resolver) and
 │   │   │       │   │                seriesEditorModel.ts (Series appearance rows) (Spec 120),
 │   │   │       │   │                zoomArmLatch.ts (user-zoom pointer latch), plotEquations.ts and
-│   │   │       │   │                PlotEquationView.tsx (element-built MathML explainers) (Spec 123)
+│   │   │       │   │                PlotEquationView.tsx (element-built MathML explainers) (Spec 123),
+│   │   │       │   │                plotStyleGroups.ts and PlotStyleGroupPicker.tsx (style groups),
+│   │   │       │   │                ImageExportControls.tsx (shared export controls), imageSizeLimits.ts
+│   │   │       │   │                (canvas limits) and storedZip.ts (in-app ZIP writer) (Spec 125)
 │   │   │       │   ├── policies/   Analysis draft, plot, visibility, multi-source, and sample-picker policies
-│   │   │       │   │                analysisSpecLifecycle.ts (editor edits, saves and dead-group cleanup) (Spec 120)
+│   │   │       │   │                analysisSpecLifecycle.ts (editor edits, saves and dead-group cleanup) (Spec 120),
+│   │   │       │   │                savedPlotSelection.ts and savedPlotStyleBatch.ts (Spec 125)
 │   │   │       │   ├── protocol/   Protocol selection, normalization, and read-only structure views
 │   │   │       │   ├── portable/   Portable report estimate, preflight, export, and share flow
 │   │   │       │   ├── recognition/ Recognition job progress hooks and presentation

@@ -102,12 +102,10 @@ import {
   paddedAutoRange,
 } from "../../plotting/plotAxisLayout";
 import {
-  blobFromDataUrl,
   downloadBlob,
   downloadDataExport,
   exportFigure,
-  makeVectorPdf,
-  pngWithPpi,
+  renderPlotImage,
   resolveExportPlan,
   slugFilename,
   normalizedRowStride,
@@ -3855,7 +3853,6 @@ function TimeCapacityPlotCardView({
     if (!plotExportReady || !plotDivRef.current || !currentResult || selectedVoltageUnavailable) return;
     try {
       const plan = resolveExportPlan(exportStyle, currentViewSize(), layout);
-      const ppi = Math.max(36, exportStyle.export_ppi ?? 96);
       const filename = slugFilename(baseName);
       const detailTraces = await fullDetailExportTraces(plan.pixelWidth);
       if (!detailTraces) {
@@ -3868,33 +3865,7 @@ function TimeCapacityPlotCardView({
         ? (format === "png" ? interactivePlotTraces(detailTraces) : detailTraces)
         : (format === "png" ? exportInteractiveTraces : exportTraces);
       const figure = exportFigure(outputTraces, layout, exportStyle, plotName, plan);
-      const toImage = (
-        PlotlyLib as unknown as { toImage: (fig: unknown, options: unknown) => Promise<string> }
-      ).toImage;
-
-      if (format === "pdf") {
-        const svgUrl = await toImage(figure, {
-          format: "svg",
-          width: plan.layoutWidth,
-          height: plan.layoutHeight,
-        });
-        await downloadBlob(
-          await makeVectorPdf(
-            svgUrl,
-            plan.pixelWidth / plan.pixelHeight,
-            exportStyle.export_aspect_ratio
-          ),
-          `${filename}.pdf`
-        );
-        return;
-      }
-      const dataUrl = await toImage(figure, {
-        format,
-        width: plan.layoutWidth,
-        height: plan.layoutHeight,
-        scale: plan.scale,
-      });
-      const blob = format === "png" ? pngWithPpi(dataUrl, ppi) : blobFromDataUrl(dataUrl, "image/svg+xml");
+      const blob = await renderPlotImage(figure, format, plan, exportStyle);
       await downloadBlob(blob, `${filename}.${format}`);
     } catch (e) {
       notifications.show({

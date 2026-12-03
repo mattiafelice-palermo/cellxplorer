@@ -10,7 +10,6 @@ import {
   Progress,
   Select,
   Stack,
-  Switch,
   Text,
   TextInput,
   Tooltip,
@@ -26,33 +25,17 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import {
   type BackgroundJob,
-  type PlotAspectRatioKey,
   type PlotExportFormat,
   type PlotStyle,
 } from "../../../../api";
 import { DebouncedNumberInput } from "../../../../components/DebouncedInputs";
 import { sanitizeExportFilename } from "../../../../exportFilenames";
-import { normalizedRowStride, resolveExportPlan } from "./plotExport";
+import { normalizedRowStride, plotExportSizeProblem, resolveExportPlan } from "./plotExport";
+import { ExportPreviewFrame, exportPreviewLabel, ImageExportSettingsFields } from "./ImageExportControls";
 import { type PlotExplainer } from "./plotExplainers";
 import { PlotEquationView } from "./PlotEquationView";
 import { type PlotEquation } from "./plotEquations";
-import { DEFAULT_PLOT_STYLE, normalizePlotStyle } from "./plotStyle";
-
-const ASPECT_RATIO_OPTIONS: { value: PlotAspectRatioKey; label: string }[] = [
-  { value: "view", label: "Current view" },
-  { value: "square", label: "1:1 square" },
-  { value: "four_three", label: "4:3" },
-  { value: "sixteen_nine", label: "16:9" },
-  { value: "a4_landscape", label: "A4 landscape" },
-  { value: "a4_portrait", label: "A4 portrait" },
-  { value: "custom", label: "Custom" },
-];
-
-const EXPORT_FORMAT_OPTIONS: { value: PlotExportFormat; label: string }[] = [
-  { value: "png", label: "PNG" },
-  { value: "svg", label: "SVG" },
-  { value: "pdf", label: "PDF" },
-];
+import { normalizePlotStyle } from "./plotStyle";
 
 export type PlotDataExportScope = "full_series" | "plot_range";
 
@@ -273,26 +256,12 @@ export function PlotHeader({
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const exportPreviewSignature = JSON.stringify(exportStyle);
   const plan = resolveExportPlan(exportStyle, viewSize ?? null, layout ?? {});
-  const exportWidthValue = plan.pixelWidth;
-  const exportHeightValue = plan.pixelHeight;
-  const ppi = Math.max(36, exportStyle.export_ppi || DEFAULT_PLOT_STYLE.export_ppi);
-  const printWidthCm = (exportWidthValue / ppi) * 2.54;
-  const printHeightCm = (exportHeightValue / ppi) * 2.54;
+  const exportSizeProblem = plotExportSizeProblem(selectedFormat, plan);
   const setExportStyle = (fn: (style: PlotStyle) => void) => {
     setExportStyleState((current) => {
       const next = normalizePlotStyle(current);
       fn(next);
       return next;
-    });
-  };
-  const setAspect = (value: PlotAspectRatioKey) => {
-    setExportStyle((next) => {
-      next.export_aspect_ratio = value;
-    });
-  };
-  const setExportWidth = (value: number) => {
-    setExportStyle((next) => {
-      next.export_width = value;
     });
   };
   const defaultFilename = `${analysisTitle?.trim() || "Analysis"} - ${
@@ -590,117 +559,9 @@ export function PlotHeader({
                   }}
                 >
                   {getExportPreview && plotExportEnabled && (
-                    <Stack gap={6}>
-                      <Text size="xs" fw={600} c="dimmed">
-                        {selectedFormat === "png"
-                          ? `Preview | ${Math.round(exportWidthValue)} x ${Math.round(exportHeightValue)} px`
-                          : "Preview | Vector output"}
-                      </Text>
-                      <div
-                        style={{
-                          border: "1px solid var(--mantine-color-gray-3)",
-                          borderRadius: 4,
-                          padding: 2,
-                          background:
-                            "repeating-conic-gradient(#f1f3f5 0% 25%, #ffffff 0% 50%) 50% / 12px 12px",
-                          minHeight: 220,
-                          height: 300,
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          overflow: "hidden",
-                        }}
-                      >
-                        {previewUrl ? (
-                          <img
-                            src={previewUrl}
-                            alt="Export preview"
-                            style={{
-                              maxWidth: "100%",
-                              maxHeight: "100%",
-                              width: "auto",
-                              height: "auto",
-                              display: "block",
-                            }}
-                          />
-                        ) : (
-                          <Loader size={16} />
-                        )}
-                      </div>
-                      <Text size="10px" c="dimmed">
-                        The aspect ratio applies to the data rectangle; labels, margins, and outside legends are added around it.
-                      </Text>
-                    </Stack>
+                    <ExportPreviewFrame label={exportPreviewLabel(selectedFormat, plan)} url={previewUrl} />
                   )}
-                    <Stack gap="xs">
-                      <Select
-                        label="Format"
-                        data={EXPORT_FORMAT_OPTIONS}
-                        value={selectedFormat}
-                        comboboxProps={{ withinPortal: false }}
-                        onChange={(value) =>
-                          value && setExportStyle((next) => void (next.export_format = value as PlotExportFormat))
-                        }
-                      />
-                      <Select
-                        label="Aspect ratio"
-                        data={ASPECT_RATIO_OPTIONS}
-                        value={exportStyle.export_aspect_ratio}
-                        comboboxProps={{ withinPortal: false }}
-                        onChange={(value) => value && setAspect(value as PlotAspectRatioKey)}
-                      />
-                      {selectedFormat === "png" ? (
-                        <>
-                          <Group grow align="start">
-                            <DebouncedNumberInput
-                              label="Width (px)"
-                              min={320}
-                              step={100}
-                              value={exportWidthValue}
-                              onCommit={(value) => value !== null && setExportWidth(value)}
-                            />
-                            <DebouncedNumberInput
-                              label="Height (px)"
-                              min={240}
-                              step={100}
-                              disabled={exportStyle.export_aspect_ratio !== "custom"}
-                              value={exportHeightValue}
-                              onCommit={(value) =>
-                                value !== null && setExportStyle((next) => void (next.export_height = value))
-                              }
-                            />
-                          </Group>
-                          <DebouncedNumberInput
-                            label="Print density (PPI)"
-                            description="Sets physical print size; it does not change the pixel dimensions above."
-                            min={36}
-                            max={1200}
-                            step={24}
-                            value={exportStyle.export_ppi}
-                            onCommit={(value) =>
-                              setExportStyle(
-                                (next) => void (next.export_ppi = value ?? DEFAULT_PLOT_STYLE.export_ppi)
-                              )
-                            }
-                          />
-                          <Text size="10px" c="dimmed">
-                            Print size at {Math.round(ppi)} PPI: {printWidthCm.toFixed(1)} x {printHeightCm.toFixed(1)} cm
-                          </Text>
-                        </>
-                      ) : (
-                        <Text size="xs" c="dimmed">
-                          {selectedFormat.toUpperCase()} is vector-based, so it has no pixel resolution or PPI setting.
-                          It can be resized without losing sharpness.
-                        </Text>
-                      )}
-                      <Switch
-                        label="Include title in figure"
-                        checked={exportStyle.export_include_title}
-                        onChange={({ currentTarget: { checked } }) =>
-                          setExportStyle((next) => void (next.export_include_title = checked))
-                        }
-                      />
-                    </Stack>
+                  <ImageExportSettingsFields exportStyle={exportStyle} plan={plan} onChange={setExportStyle} />
                     <Stack
                       gap="xs"
                       style={{ gridColumn: "1 / -1" }}
@@ -729,7 +590,7 @@ export function PlotHeader({
                       <Button
                         fullWidth
                         leftSection={<IconDownload size={14} />}
-                        disabled={!plotExportEnabled}
+                        disabled={!plotExportEnabled || exportSizeProblem !== null}
                         onClick={exportPlot}
                       >
                         Download {selectedFormat.toUpperCase()}

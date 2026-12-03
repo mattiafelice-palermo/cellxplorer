@@ -1,18 +1,30 @@
 import {
+  ActionIcon,
   Alert,
   Badge,
   Box,
   Button,
   Center,
+  Checkbox,
+  CloseButton,
   Group,
   Modal,
   Paper,
   Stack,
   Text,
   TextInput,
+  Tooltip,
 } from "@mantine/core";
 import { modals } from "@mantine/modals";
-import { IconDeviceFloppy, IconPencil } from "@tabler/icons-react";
+import {
+  IconDeviceFloppy,
+  IconPalette,
+  IconPencil,
+  IconPhoto,
+  IconSearch,
+  IconTrash,
+  IconX,
+} from "@tabler/icons-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type {
@@ -27,6 +39,16 @@ import {
   shouldOpenSavedPlotCardFromKey,
   validateSavedPlotName,
 } from "../policies/analysisPlotPolicy";
+import {
+  filterSavedPlots,
+  pruneSavedPlotSelection,
+  SAVED_PLOT_FILTER_THRESHOLD,
+  SAVED_PLOT_VISIBLE_CARDS,
+  savedPlotListMaxHeight,
+  savedPlotSelectAllState,
+  toggleAllSavedPlots,
+  toggleSavedPlotSelection,
+} from "../policies/savedPlotSelection";
 import { DraftPlotCard } from "./DraftPlotCard";
 import {
   SavedPlotPreview,
@@ -134,6 +156,14 @@ function TabDraftPlotCard({
   );
 }
 
+
+/** Mantine's `xs` spacing, the gap between saved-plot cards. */
+const SAVED_PLOT_LIST_GAP = 10;
+
+function savedPlotCardElements(list: HTMLElement | null): HTMLElement[] {
+  return list ? Array.from(list.querySelectorAll<HTMLElement>("[data-saved-plot-id]")) : [];
+}
+
 export function SavedPlotsPanel({
   analysisId,
   activeTab,
@@ -145,6 +175,8 @@ export function SavedPlotsPanel({
   onOpen,
   onRename,
   onDelete,
+  onExportImages,
+  onApplyStyle,
   allowPreviewGeneration,
   hasSamples,
   canSaveNew,
@@ -161,7 +193,11 @@ export function SavedPlotsPanel({
   onSaveNew: () => void;
   onOpen: (plot: SavedAnalysisPlot) => void;
   onRename: (plotId: string, name: string) => void;
-  onDelete: (plotId: string) => void;
+  /** Spec 125 D3: one call, and one save, for every deleted plot. */
+  /** False when nothing was deleted (for example while a save is in flight). */
+  onDelete: (plotIds: string[]) => boolean | void;
+  onExportImages?: (plots: SavedAnalysisPlot[]) => void;
+  onApplyStyle?: (plots: SavedAnalysisPlot[]) => void;
   allowPreviewGeneration: boolean;
   hasSamples: boolean;
   canSaveNew: boolean;
@@ -169,9 +205,25 @@ export function SavedPlotsPanel({
   liveUnsaved: boolean;
   onOpenDraft: () => void;
 }) {
-  const visiblePlots = plots.filter((plot) => plot.tab === activeTab);
+  const tabPlots = useMemo(() => plots.filter((plot) => plot.tab === activeTab), [plots, activeTab]);
+  const tabPlotKey = tabPlots.map((plot) => plot.id).join("|");
+  const [filter, setFilter] = useState("");
+  const filterAvailable = tabPlots.length > SAVED_PLOT_FILTER_THRESHOLD;
+  const visiblePlots = useMemo(
+    () => (filterAvailable ? filterSavedPlots(tabPlots, filter) : tabPlots),
+    [filter, filterAvailable, tabPlots],
+  );
   const visiblePlotKey = visiblePlots.map((plot) => plot.id).join("|");
+  const shownIds = useMemo(() => (visiblePlotKey ? visiblePlotKey.split("|") : []), [visiblePlotKey]);
+  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
+  const [selectionAnchor, setSelectionAnchor] = useState<string | null>(null);
+  const selectedPlots = tabPlots.filter((plot) => selected.has(plot.id));
+  const selectAllState = savedPlotSelectAllState(shownIds, selected);
+  const listRef = useRef<HTMLDivElement>(null);
+  const [cardHeight, setCardHeight] = useState(0);
+  const [nearIds, setNearIds] = useState<ReadonlySet<string>>(() => new Set());
   const [generationPlotIds, setGenerationPlotIds] = useState<Set<string>>(new Set());
+  const generationRef = useRef(generationPlotIds);
   const [renamePlot, setRenamePlot] = useState<SavedAnalysisPlot | null>(null);
   const [renameName, setRenameName] = useState("");
   const renameInputRef = useRef<HTMLInputElement>(null);
@@ -187,6 +239,12 @@ export function SavedPlotsPanel({
     return () => window.cancelAnimationFrame(frame);
   }, [renamePlot]);
 
+  // Selection and the filter belong to one visit of one tab: the editor
+  // mounts a new panel each time a tab is shown, so they start empty.
+  useEffect(() => {
+    setSelected((current) => pruneSavedPlotSelection(current, tabPlotKey ? tabPlotKey.split("|") : []));
+  }, [tabPlotKey]);
+
   const closeRename = () => {
     setRenamePlot(null);
     setRenameName("");
@@ -198,30 +256,92 @@ export function SavedPlotsPanel({
     closeRename();
   };
 
+  // D1: the list shows four and a half cards, measured from the first card.
   useEffect(() => {
+    const first = savedPlotCardElements(listRef.current)[0];
+    if (!first || typeof ResizeObserver === "undefined") return;
+    const measure = () => setCardHeight(first.getBoundingClientRect().height);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(first);
+    return () => observer.disconnect();
+  }, [visiblePlotKey]);
+  const listMaxHeight = visiblePlots.length > Math.ceil(SAVED_PLOT_VISIBLE_CARDS)
+    ? savedPlotListMaxHeight(cardHeight, SAVED_PLOT_LIST_GAP)
+    : null;
+
+  // D1: only cards in or near the visible part of the list may generate a thumbnail.
+  useEffect(() => {
+    const list = listRef.current;
+    const cards = savedPlotCardElements(list);
+    if (!list || typeof IntersectionObserver === "undefined") {
+      setNearIds(new Set(shownIds));
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        setNearIds((current) => {
+          const next = new Set(current);
+          for (const entry of entries) {
+            const id = (entry.target as HTMLElement).dataset.savedPlotId;
+            if (!id) continue;
+            if (entry.isIntersecting) next.add(id);
+            else next.delete(id);
+          }
+          return next;
+        });
+      },
+      { root: list, rootMargin: "200px 0px" },
+    );
+    cards.forEach((card) => observer.observe(card));
+    return () => observer.disconnect();
+  }, [shownIds]);
+
+  // Opening a plot brings its card into view inside the list, never by scrolling the page.
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list || !activeSavedPlotId) return;
+    const card = savedPlotCardElements(list).find((element) => element.dataset.savedPlotId === activeSavedPlotId);
+    if (!card) return;
+    const top = card.offsetTop;
+    const bottom = top + card.offsetHeight;
+    if (top < list.scrollTop) list.scrollTop = top;
+    else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+  }, [activeSavedPlotId, listMaxHeight]);
+
+  useEffect(() => {
+    const ids = tabPlotKey ? tabPlotKey.split("|") : [];
+    const prioritized = activeSavedPlotId && ids.includes(activeSavedPlotId) ? activeSavedPlotId : null;
+    const initial = allowPreviewGeneration && prioritized ? new Set([prioritized]) : new Set<string>();
+    generationRef.current = initial;
+    setGenerationPlotIds(initial);
+  }, [activeSavedPlotId, allowPreviewGeneration, tabPlotKey]);
+
+  const nearOrder = shownIds.filter((id) => nearIds.has(id)).join("|");
+  useEffect(() => {
+    if (!allowPreviewGeneration) return;
+    const order = nearOrder ? nearOrder.split("|") : [];
     let cancelled = false;
     let timer: number | null = null;
     let idleCallback: number | null = null;
-    const ids = visiblePlotKey ? visiblePlotKey.split("|") : [];
-    const prioritized = activeSavedPlotId && ids.includes(activeSavedPlotId)
-      ? activeSavedPlotId
-      : null;
-    setGenerationPlotIds(allowPreviewGeneration && prioritized ? new Set([prioritized]) : new Set());
-    if (!allowPreviewGeneration) return;
-
-    const queue = ids.filter((id) => id !== prioritized);
+    const pending = () => order.filter((id) => !generationRef.current.has(id));
     const schedule = () => {
-      if (cancelled || queue.length === 0) return;
+      if (cancelled || pending().length === 0) return;
       const admitOne = () => {
+        idleCallback = null;
         if (cancelled) return;
-        const nextId = queue.shift();
-        if (nextId) setGenerationPlotIds((current) => new Set(current).add(nextId));
-        if (queue.length > 0) timer = window.setTimeout(schedule, 250);
+        const nextId = pending()[0];
+        if (nextId) {
+          const next = new Set(generationRef.current).add(nextId);
+          generationRef.current = next;
+          setGenerationPlotIds(next);
+        }
+        if (pending().length > 0) timer = window.setTimeout(schedule, 250);
       };
       if ("requestIdleCallback" in window) {
         idleCallback = window.requestIdleCallback(admitOne, { timeout: 1500 });
       } else {
-        timer = globalThis.setTimeout(admitOne, 250);
+        timer = globalThis.setTimeout(admitOne, 250) as unknown as number;
       }
     };
     schedule();
@@ -232,7 +352,60 @@ export function SavedPlotsPanel({
         window.cancelIdleCallback(idleCallback);
       }
     };
-  }, [activeSavedPlotId, allowPreviewGeneration, visiblePlotKey]);
+  }, [activeSavedPlotId, allowPreviewGeneration, tabPlotKey, nearOrder]);
+
+  // D3: the safe answer has focus, and unsaved edits to the open plot are named.
+  const onDeleteRef = useRef(onDelete);
+  onDeleteRef.current = onDelete;
+  const confirmDelete = (targets: SavedAnalysisPlot[]) => {
+    if (targets.length === 0) return;
+    const single = targets.length === 1;
+    const openDirty = activePlotDirty
+      ? targets.find((plot) => plot.id === activeSavedPlotId) ?? null
+      : null;
+    modals.openConfirmModal({
+      title: single ? "Delete this saved plot?" : `Delete ${targets.length} saved plots?`,
+      children: (
+        <Stack gap="xs">
+          {single ? (
+            <Text size="sm">&quot;{targets[0].name}&quot; will be removed from this analysis.</Text>
+          ) : (
+            <Box
+              component="ul"
+              className="cx-vertical-scroll"
+              m={0}
+              pl="md"
+              style={{ maxHeight: 8 * 22 }}
+              aria-label="Saved plots to delete"
+            >
+              {targets.map((plot) => (
+                <Text component="li" size="sm" key={plot.id} truncate title={plot.name}>
+                  {plot.name}
+                </Text>
+              ))}
+            </Box>
+          )}
+          {openDirty ? (
+            <Alert color="yellow" variant="light" p="xs">
+              <Text size="sm">
+                The open plot &quot;{openDirty.name}&quot; has unsaved changes, which will be lost.
+              </Text>
+            </Alert>
+          ) : null}
+          <Text size="sm">This cannot be undone.</Text>
+        </Stack>
+      ),
+      labels: { confirm: "Delete", cancel: "No" },
+      confirmProps: { color: "red" },
+      cancelProps: { "data-autofocus": "true" },
+      onConfirm: () => {
+        const ids = targets.map((plot) => plot.id);
+        // The dialog may stay open across renders: call the current handler.
+        if (onDeleteRef.current(ids) === false) return;
+        setSelected((current) => new Set([...current].filter((id) => !ids.includes(id))));
+      },
+    });
+  };
 
   if (activeTab === "settings") return null;
 
@@ -248,15 +421,26 @@ export function SavedPlotsPanel({
         onOpen={onOpenDraft}
       />
       <Paper p="sm" withBorder>
-      <Group justify="space-between" mb="xs">
-        <div>
-          <Text fw={700} size="sm">
-            Saved plots
-          </Text>
-          <Text size="xs" c="dimmed">
-            {tabLabel(activeTab)} ({visiblePlots.length})
-          </Text>
-        </div>
+      <Group justify="space-between" mb="xs" wrap="nowrap">
+        <Group gap="xs" wrap="nowrap">
+          {visiblePlots.length > 0 ? (
+            <Checkbox
+              size="xs"
+              aria-label={selectAllState === "all" ? "Clear selection of shown plots" : "Select all shown plots"}
+              checked={selectAllState === "all"}
+              indeterminate={selectAllState === "some"}
+              onChange={() => setSelected(toggleAllSavedPlots(shownIds, selected))}
+            />
+          ) : null}
+          <div>
+            <Text fw={700} size="sm">
+              Saved plots
+            </Text>
+            <Text size="xs" c="dimmed">
+              {tabLabel(activeTab)} ({tabPlots.length})
+            </Text>
+          </div>
+        </Group>
         <Group gap="xs">
           <Button
             size="xs"
@@ -268,39 +452,152 @@ export function SavedPlotsPanel({
           </Button>
         </Group>
       </Group>
-      {visiblePlots.length === 0 ? (
+      {selectedPlots.length > 0 ? (
+        <Group
+          justify="space-between"
+          wrap="nowrap"
+          gap="xs"
+          mb="xs"
+          px="xs"
+          py={4}
+          data-saved-plot-selection-bar
+          style={{ borderRadius: 8, background: "var(--mantine-color-teal-light)" }}
+        >
+          <Text size="xs" fw={600} style={{ whiteSpace: "nowrap" }}>
+            {selectedPlots.length} selected
+          </Text>
+          <Group gap={4} wrap="nowrap">
+            {onExportImages ? (
+              <Button
+                size="compact-xs"
+                variant="default"
+                leftSection={<IconPhoto size={14} />}
+                onClick={() => onExportImages(selectedPlots)}
+              >
+                Export images
+              </Button>
+            ) : null}
+            {onApplyStyle ? (
+              <Button
+                size="compact-xs"
+                variant="default"
+                leftSection={<IconPalette size={14} />}
+                onClick={() => onApplyStyle(selectedPlots)}
+              >
+                Apply style
+              </Button>
+            ) : null}
+            <Button
+              size="compact-xs"
+              variant="subtle"
+              color="red"
+              leftSection={<IconTrash size={14} />}
+              onClick={() => confirmDelete(selectedPlots)}
+            >
+              Delete
+            </Button>
+            <Tooltip label="Clear selection">
+              <ActionIcon
+                size="sm"
+                variant="subtle"
+                color="gray"
+                aria-label="Clear selection"
+                onClick={() => {
+                  setSelected(new Set());
+                  setSelectionAnchor(null);
+                }}
+              >
+                <IconX size={14} />
+              </ActionIcon>
+            </Tooltip>
+          </Group>
+        </Group>
+      ) : null}
+      {filterAvailable ? (
+        <TextInput
+          size="xs"
+          mb="xs"
+          aria-label="Filter saved plots"
+          placeholder="Filter by name, subtitle or description"
+          leftSection={<IconSearch size={14} />}
+          value={filter}
+          onChange={(event) => setFilter(event.currentTarget.value)}
+          rightSection={
+            filter ? (
+              <CloseButton size="sm" aria-label="Clear filter" onClick={() => setFilter("")} />
+            ) : null
+          }
+        />
+      ) : null}
+      {tabPlots.length === 0 ? (
         <Alert color="gray">No saved plots for this tab.</Alert>
+      ) : visiblePlots.length === 0 ? (
+        <Alert color="gray">No saved plots match the filter.</Alert>
       ) : (
-        <Stack gap="xs">
+        <Stack
+          ref={listRef}
+          gap={SAVED_PLOT_LIST_GAP}
+          className={listMaxHeight ? "cx-vertical-scroll" : undefined}
+          data-saved-plot-list
+          style={{
+            position: "relative",
+            maxHeight: listMaxHeight ?? undefined,
+            paddingRight: listMaxHeight ? 4 : undefined,
+          }}
+        >
           {visiblePlots.map((plot) => {
             const active = plot.id === activeSavedPlotId;
+            const checked = selected.has(plot.id);
             return (
               <Box
                 key={plot.id}
+                data-saved-plot-id={plot.id}
                 p="xs"
                 role="button"
                 tabIndex={0}
                 onMouseDownCapture={(event) => {
-                  if ((event.target as HTMLElement).closest("button")) return;
+                  const target = event.target as HTMLElement;
+                  if (target.closest("button") || target.closest("[data-saved-plot-checkbox]")) return;
                   onOpen(plot);
                 }}
                 onKeyDown={(event) => {
                   const originatedInNestedButton =
-                    event.target instanceof HTMLElement && event.target.closest("button") !== null;
+                    event.target instanceof HTMLElement &&
+                    (event.target.closest("button") !== null || event.target.closest("input") !== null);
                   if (!shouldOpenSavedPlotCardFromKey(event.key, originatedInNestedButton)) return;
                   event.preventDefault();
                   onOpen(plot);
                 }}
                 style={{
+                  flexShrink: 0,
                   border: active
                     ? "1px solid var(--mantine-primary-color-3)"
-                    : "1px solid var(--mantine-color-gray-2)",
-                  background: active ? "light-dark(var(--mantine-primary-color-0), var(--mantine-primary-color-9))" : "light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6))",
+                    : checked
+                      ? "1px solid var(--mantine-color-teal-4)"
+                      : "1px solid var(--mantine-color-gray-2)",
+                  background: active
+                    ? "light-dark(var(--mantine-primary-color-0), var(--mantine-primary-color-9))"
+                    : checked
+                      ? "var(--mantine-color-teal-light)"
+                      : "light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6))",
                   borderRadius: 8,
                   cursor: "pointer",
                 }}
               >
                 <Group align="stretch" wrap="nowrap">
+                  <Center data-saved-plot-checkbox onClick={(event) => event.stopPropagation()}>
+                    <Checkbox
+                      size="xs"
+                      aria-label={`Select ${plot.name}`}
+                      checked={checked}
+                      onChange={(event) => {
+                        const shiftKey = (event.nativeEvent as MouseEvent).shiftKey === true;
+                        const update = toggleSavedPlotSelection(plot.id, shownIds, selected, selectionAnchor, shiftKey);
+                        setSelected(update.selected);
+                        setSelectionAnchor(update.anchor);
+                      }}
+                    />
+                  </Center>
                   <Box
                     className="cx-plot-thumbnail-frame"
                     w={260}
@@ -338,7 +635,7 @@ export function SavedPlotsPanel({
                       <Badge size="xs" variant="light" color={active ? "var(--mantine-primary-color-6)" : "gray"}>
                         {tabLabel(plot.tab)}
                       </Badge>
-                      <Text fw={700} truncate>
+                      <Text fw={700} truncate title={plot.name}>
                         {plot.name}
                       </Text>
                       {active && activePlotDirty ? (
@@ -379,17 +676,7 @@ export function SavedPlotsPanel({
                       color="red"
                       onClick={(event) => {
                         event.stopPropagation();
-                        modals.openConfirmModal({
-                          title: "Delete this saved plot?",
-                          children: (
-                            <Text size="sm">
-                              &quot;{plot.name}&quot; will be removed from this analysis. This cannot be undone.
-                            </Text>
-                          ),
-                          labels: { confirm: "Delete", cancel: "Cancel" },
-                          confirmProps: { color: "red" },
-                          onConfirm: () => onDelete(plot.id),
-                        });
+                        confirmDelete([plot]);
                       }}
                     >
                       Delete

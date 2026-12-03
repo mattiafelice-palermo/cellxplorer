@@ -182,6 +182,9 @@ popover, and lists history from `GET /api/downloads/history`. File actions are d
 `open_download` / `reveal_download` Tauri commands (main.rs; reveal uses `explorer /select`), and
 delete goes through `DELETE /api/downloads/history/{id}?delete_file=…`. The web build shows history
 but hides open/reveal/delete-file. Any new export path must call `saveDownload` to appear here.
+Several files from one action go out as one stored (uncompressed) ZIP built in the app
+(`plotting/storedZip.ts`, no ZIP64, so under 4 GiB), so an `ask` download mode shows one Save
+dialog rather than one per file.
 
 Original cycler source files normally remain at their source paths. The database stores their provenance,
 checksums, parser state, and relationships. An installer upgrade or normal uninstall must not
