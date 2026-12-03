@@ -36,6 +36,7 @@ summarizes their accumulated changes since published Alpha.3.
 
 - Very large PNG exports no longer save an empty file: the export now says the size is too large and gives the largest width that works.
 - Large PNG exports of Time/Capacity plots have sharp lines instead of soft ones.
+- When the batch image export cannot preview or export a plot, it now says why (for example a server error, or an Estimated SOC plot without an SOC calibration) instead of "nothing to draw", and it falls back to vector drawing if WebGL cannot draw the image.
 
 ## 0.29.0-alpha.61 - 2026-12-03
 

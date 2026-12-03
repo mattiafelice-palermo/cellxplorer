@@ -16,8 +16,13 @@ import { ExportPreviewFrame, exportPreviewLabel, ImageExportSettingsFields } fro
 import { normalizePlotStyle } from "../plotting/plotStyle";
 import { PLOT_STYLE_FIELD_GROUPS } from "../plotting/plotStyleGroups";
 import { buildStoredZip, storedZipSize, uniqueFileNamesFor, ZIP_MAX_BYTES } from "../plotting/storedZip";
+import { specForSavedPlotView } from "../policies/analysisPlotPolicy";
 import { savedPlotStyle } from "../policies/savedPlotStyleBatch";
-import { buildSavedPlotExportSource, type SavedPlotExportSource } from "./savedPlotExportSource";
+import {
+  buildSavedPlotExportSource,
+  savedPlotEmptyReason,
+  type SavedPlotExportSource,
+} from "./savedPlotExportSource";
 
 /** The image-export fields of a plot style; data-export fields are not touched. */
 const IMAGE_EXPORT_FIELDS = (Object.keys(PLOT_STYLE_FIELD_GROUPS) as (keyof PlotStyle)[]).filter(
@@ -31,6 +36,12 @@ function withExportSettings(style: PlotStyle, exportSettings: PlotStyle): PlotSt
 }
 
 type Progress = { index: number; name: string };
+
+/** A failed preview's reason, as the end of "No preview: …". */
+function failureText(error: unknown): string {
+  const message = error instanceof Error ? error.message.trim() : "";
+  return message ? `the plot could not be drawn. ${message}` : "the plot could not be drawn.";
+}
 
 /**
  * Spec 125 D8: export the selected saved plots of one tab as images, one
@@ -65,7 +76,7 @@ export function BatchImageExportModal({
   const [useEach, setUseEach] = useState(false);
   const [common, setCommon] = useState<PlotStyle | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [previewFailed, setPreviewFailed] = useState(false);
+  const [previewFailure, setPreviewFailure] = useState<string | null>(null);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [currentLayout, setCurrentLayout] = useState<Partial<Plotly.Layout>>({});
   const cancelRef = useRef(false);
@@ -118,20 +129,34 @@ export function BatchImageExportModal({
     if (!opened || !current || !currentStyle) return;
     let cancelled = false;
     setPreviewUrl(null);
-    setPreviewFailed(false);
+    setPreviewFailure(null);
     const timer = window.setTimeout(() => {
       previewSource(current)
         .then(async (source) => {
           if (cancelled) return;
           setCurrentLayout(source.layout);
-          const traces = currentStyle.export_format === "png" ? source.pngTraces : source.traces;
-          const url = await styledPlotExportPreview(traces, source.layout, currentStyle, current.name, viewSize);
+          if (source.traces.length === 0) {
+            setPreviewFailure(savedPlotEmptyReason(specForSavedPlotView(baseSpec, current), current.tab));
+            return;
+          }
+          const draw = (traces: Plotly.Data[]) =>
+            styledPlotExportPreview(traces, source.layout, currentStyle, current.name, viewSize);
+          let url: string | null;
+          try {
+            url = await draw(currentStyle.export_format === "png" ? source.pngTraces : source.traces);
+          } catch (error) {
+            if (currentStyle.export_format !== "png" || source.pngTraces === source.traces) throw error;
+            // WebGL could not draw here; the vector traces show the same figure.
+            console.warn("Saved plot preview: WebGL drawing failed, using vector traces.", error);
+            url = await draw(source.traces);
+          }
           if (cancelled) return;
           setPreviewUrl(url);
-          setPreviewFailed(url === null);
+          setPreviewFailure(url ? null : savedPlotEmptyReason(specForSavedPlotView(baseSpec, current), current.tab));
         })
-        .catch(() => {
-          if (!cancelled) setPreviewFailed(true);
+        .catch((error: unknown) => {
+          console.error(`Saved plot preview failed for "${current.name}".`, error);
+          if (!cancelled) setPreviewFailure(failureText(error));
         });
     }, 200);
     return () => {
@@ -176,21 +201,32 @@ export function BatchImageExportModal({
               : cached;
           if (cancelRef.current) return;
           if (source.usedOverviewData) overview.push(plot.name);
-          const figure = exportFigure(
-            plotFormat === "png" ? source.pngTraces : source.traces,
-            source.layout,
-            style,
-            plot.name,
-            plan,
-          );
-          if ((figure.data as unknown[]).length === 0) throw new Error("The plot has nothing to draw.");
-          const blob = await renderPlotImage(figure, plotFormat, plan, style);
+          if (source.traces.length === 0) {
+            const reason = savedPlotEmptyReason(specForSavedPlotView(baseSpec, plot), plot.tab);
+            throw new Error(reason.charAt(0).toUpperCase() + reason.slice(1));
+          }
+          const figureOf = (traces: Plotly.Data[]) => exportFigure(traces, source.layout, style, plot.name, plan);
+          let blob: Blob;
+          try {
+            blob = await renderPlotImage(
+              figureOf(plotFormat === "png" ? source.pngTraces : source.traces),
+              plotFormat,
+              plan,
+              style,
+            );
+          } catch (error) {
+            if (plotFormat !== "png" || source.pngTraces === source.traces) throw error;
+            // WebGL could not draw this image; the vector traces draw the same figure.
+            console.warn(`Saved plot export: WebGL drawing failed for "${plot.name}", using vector traces.`, error);
+            blob = await renderPlotImage(figureOf(source.traces), plotFormat, plan, style);
+          }
           const data = new Uint8Array(await blob.arrayBuffer());
           bytes += data.length;
           if (bytes > ZIP_MAX_BYTES) throw new RangeError("The images add up to more than 4 GB, which one ZIP file cannot hold.");
           files.push({ name: plot.name, extension: plotFormat, data });
         } catch (error) {
           if (error instanceof RangeError) throw error;
+          console.error(`Saved plot export failed for "${plot.name}".`, error);
           failures.push({ name: plot.name, message: error instanceof Error ? error.message : "Export failed." });
         }
       }
@@ -288,7 +324,7 @@ export function BatchImageExportModal({
               <ExportPreviewFrame
                 label={exportPreviewLabel(format, plan)}
                 url={previewUrl}
-                failed={previewFailed}
+                failure={previewFailure}
                 footer={
                   <Group justify="center" gap={6} wrap="nowrap" data-batch-image-export-nav>
                     <ActionIcon
