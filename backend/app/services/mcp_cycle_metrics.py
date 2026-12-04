@@ -2,7 +2,8 @@
 
 The numbers are the ones the Cycles tab's recap table shows: they come from
 ``analysis_engine.cell_metrics`` through the shared Cycles compute path, and group
-rows use ``analysis_engine.aggregate_metrics``. Two values the app does not store
+rows follow ``analysis_engine.aggregate_metrics`` (mean, SD with n - 1, n across member
+cells) and add the standard error. Two values the app does not store
 are derived here from the same per-cycle values (``fade_pct_per_100_cycles`` and
 ``first_cycle_loss_mah``). Nothing here is a new scientific calculation except the
 descriptive statistics of ``compare_groups``, which makes no significance claim.

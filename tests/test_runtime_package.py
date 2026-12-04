@@ -43,6 +43,7 @@ class RuntimePackageTests(unittest.TestCase):
 
     def _bundle(self, root: Path) -> None:
         for name in ["cellxplorer-backend.exe", "_internal/app/assets/plotly.min.js",
+                     "_internal/app/assets/mcp_explainers.json",
                      "_internal/pyarrow/lib.pyd", "_internal/pyarrow/arrow.dll", "_internal/numpy/native.pyd",
                      "_internal/pandas/native.pyd", "_internal/tzdata.zip"]:
             path = root / name
@@ -56,8 +57,8 @@ class RuntimePackageTests(unittest.TestCase):
             report = inventory(root)
             validate(report)
             self.assertEqual(report, inventory(root))
-            self.assertEqual(report["files"], 7)
-            self.assertEqual(report["bytes"], 7 * len(b"test fixture"))
+            self.assertEqual(report["files"], 8)
+            self.assertEqual(report["bytes"], 8 * len(b"test fixture"))
             self.assertEqual(report["inventory"][0]["sha256"], hashlib.sha256(b"test fixture").hexdigest())
 
     def test_sdk_and_accidental_optional_dependencies_are_rejected(self):
