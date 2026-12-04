@@ -181,6 +181,13 @@ isolated library, run Vite on another port with `VITE_BACKEND_PORT` set to the i
 Starting the isolated backend through the preview tool also opens a tab on its built page: close it
 at once.
 
+**Keep an isolated data root's path short.** Cache files sit about 150 characters below the data
+root (`cache/<hash prefix>/<hash>/raw__...parquet.candidate-<uuid>` and
+`cache/analysis/results/<family>/...json.gz.tmp-<uuid>`), so a root under a long temporary folder
+passes Windows' 260-character limit: imports end with parse failures and calculations with
+`FileNotFoundError` on the temporary file, and DCIR then fails with `KeyError: 'segment'` on the
+empty raw frame (proven 2026-12-04). Use a root such as `%TEMP%\cx-<name>` for browser checks.
+
 Scope any DOM probe to the region under test. The header carries its own activity spinner, so a
 body-wide search for a loader reports a false positive that looks exactly like the bug you are
 hunting.
