@@ -30,7 +30,9 @@ CURATED_METADATA_KEYS = (
 
 
 def _page(limit: int, offset: int, total: int) -> dict:
-    return {"total": total, "limit": limit, "offset": offset, "returned_to": min(total, offset + limit)}
+    # next_offset is the offset of the next page, or None on the last page.
+    following = offset + limit
+    return {"total": total, "limit": limit, "offset": offset, "next_offset": following if following < total else None}
 
 
 def _escape_like(text: str) -> str:

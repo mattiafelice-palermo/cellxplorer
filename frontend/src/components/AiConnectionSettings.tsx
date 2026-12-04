@@ -92,6 +92,9 @@ export function AiConnectionSettings() {
           <Stack gap="md">
             <CopyBlock label="Add to Codex" value={data.bridge.codex_command} />
             <CopyBlock label="Other clients (mcpServers JSON)" value={data.bridge.mcp_servers_json} />
+            {!data.bridge.installed && (
+              <Text size="xs" c="dimmed">Development command: it runs the bridge from this source checkout.</Text>
+            )}
             <Text size="sm" c="dimmed">{describeLastContact(data)}</Text>
           </Stack>
         )}

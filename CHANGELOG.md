@@ -30,6 +30,7 @@ summarizes their accumulated changes since published Alpha.3.
 - The AI client can ask CellXplorer to draw a Cycles figure (PNG, SVG or PDF). The open app draws it in the background with the same plot builders as an export, without changing what you see.
 - Activity Center → AI activity lists what each AI task did. Open a copy turns a task into your own analysis, opened on its Cycles plot.
 - When you allow it in Settings → AI connection, the AI client can save its work as a new analysis. A repeated save request never creates a second analysis, and existing analyses are never changed.
+- The installed app gives a ready-to-paste AI client setup that runs CellXplorer's own connector, one per channel (Stable, Beta and Alpha can be connected side by side), and each reaches only the library of its channel.
 
 ### Security
 

@@ -457,6 +457,10 @@ export interface SourceMonitoringSettings {
 }
 
 export interface McpBridgeCommand {
+  /** "cellxplorer", "cellxplorer-beta" or "cellxplorer-alpha". */
+  server_name: string;
+  /** True for the installed app's sidecar command; false for a development checkout. */
+  installed: boolean;
   command: string;
   args: string[];
   env: Record<string, string>;

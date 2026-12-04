@@ -137,7 +137,18 @@ connection is on (off by default, `mcp.enabled` in `AppSetting`).
 - **The bridge only forwards** (`backend/app/mcp_bridge.py`, stdlib only; also `--mcp-bridge` in
   `packaging/backend_entry.py`, dispatched before any backend or uvicorn import). It must not
   import `app.db`, `app.main` or `app.config` (a test checks this), and re-reads the token file on
-  every call so a restart is picked up.
+  every call so a restart is picked up. A 401 retries once with a fresh read (the backend refused
+  before running anything), then asks for the connection to be turned off and on.
+- **Installed bridge command** (Spec 126.4). `mcp_connector.bridge_command()` gives the frozen
+  sidecar `cellxplorer-backend.exe --mcp-bridge` with `CELLXPLORER_CHANNEL` and `CELLXPLORER_DATA`
+  in `env`, so a client always reaches the library it was configured from; a source checkout gets
+  `python -m app.mcp_bridge` with `cwd=backend`. Server names are per channel (`cellxplorer`,
+  `cellxplorer-beta`, `cellxplorer-alpha`) so the channels can be configured side by side.
+- **The sidecar is a windowed executable.** Python may start it with `sys.stdin`/`stdout`/`stderr`
+  set to None even when the client passed pipes; `main()` reopens the inherited descriptors (or the
+  Win32 standard handles). `log()` must never call `print(file=None)`, which writes to stdout, the
+  protocol stream.
+- **Paged lists** return `next_offset` (None on the last page) rather than an end index.
 - **CORS** admits only `tauri://localhost`, `http(s)://tauri.localhost` and `http(s)://localhost` /
   `127.0.0.1` on any port. The general `/api` remains an unauthenticated loopback API.
 - **Figures: the backend queues, the open app draws** (Spec 126.3). Python cannot run the Plotly

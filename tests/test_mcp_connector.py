@@ -169,10 +169,30 @@ class ConnectorStateTests(ConnectorTestBase):
 
     def test_bridge_command_shape(self):
         command = mcp_connector.bridge_command()
+        self.assertFalse(command["installed"])
         self.assertEqual(command["env"]["CELLXPLORER_DATA"], str(Path(self.temp.name)))
         self.assertIn("codex mcp add cellxplorer", command["codex_command"])
         block = json.loads(command["mcp_servers_json"])
         self.assertEqual(block["mcpServers"]["cellxplorer"]["command"], command["command"])
+
+    def test_installed_bridge_command_uses_the_sidecar_and_channel(self):
+        exe = r"C:\Program Files\CellXplorer Alpha\binaries\backend\cellxplorer-backend.exe"
+        with mock.patch.dict(os.environ, {"CELLXPLORER_CHANNEL": "alpha"}):
+            command = mcp_connector.bridge_command(frozen=True, executable=exe)
+        self.assertTrue(command["installed"])
+        self.assertEqual((command["server_name"], command["command"], command["args"]), ("cellxplorer-alpha", exe, ["--mcp-bridge"]))
+        self.assertEqual(command["env"], {"CELLXPLORER_CHANNEL": "alpha", "CELLXPLORER_DATA": str(Path(self.temp.name))})
+        self.assertIsNone(command["cwd"])
+        self.assertIn(f'-- "{exe}" --mcp-bridge', command["codex_command"])
+        self.assertTrue(command["codex_command"].startswith("codex mcp add cellxplorer-alpha --env CELLXPLORER_CHANNEL=alpha"))
+        server = json.loads(command["mcp_servers_json"])["mcpServers"]["cellxplorer-alpha"]
+        self.assertEqual(server, {"command": exe, "args": ["--mcp-bridge"], "env": command["env"]})
+
+    def test_server_names_per_channel(self):
+        self.assertEqual(
+            [mcp_connector.server_name(c) for c in ("stable", "beta", "alpha")],
+            ["cellxplorer", "cellxplorer-beta", "cellxplorer-alpha"],
+        )
 
 
 class EndpointTests(ConnectorTestBase):
@@ -401,9 +421,47 @@ class BridgeTests(unittest.TestCase):
         self.write_file()
         self.assertEqual(self.call_error(self.bridge(ConnectionRefusedError())), "CellXplorer is not running.")
         self.assertIn("connection is off", self.call_error(self.bridge((403, {"detail": "x"}))))
-        self.assertIn("turned off and on again", self.call_error(self.bridge((401, {"detail": "x"}))))
+        self.assertIn("off and on again", self.call_error(self.bridge((401, {"detail": "x"}))))
+        self.assertEqual(len(self.backend.requests), 2)  # one retry with a fresh read
         self.assertEqual(self.rpc(self.bridge((403, {})), "tools/list")["result"], {"tools": []})
         self.assertIn("unexpected", self.call_error(self.bridge((500, None))))
+
+    def test_a_401_retries_once_with_the_rewritten_file(self):
+        self.write_file()
+        outcomes = iter([(401, {"detail": "x"}), (200, {"content": [], "isError": False})])
+        seen = []
+
+        def transport(method, url, headers, body, timeout):
+            seen.append(headers["Authorization"])
+            self.write_file(token="new")  # the app rotated the key meanwhile
+            return next(outcomes)
+
+        bridge = mcp_bridge.Bridge(self.file, transport)
+        result = self.rpc(bridge, "tools/call", {"name": "get_library_info"})["result"]
+        self.assertFalse(result["isError"])
+        self.assertEqual(seen, ["Bearer tok", "Bearer new"])
+
+    def test_log_never_writes_to_stdout_without_stderr(self):
+        stdout = io.StringIO()
+        with mock.patch.object(sys, "stderr", None), mock.patch.object(sys, "stdout", stdout):
+            mcp_bridge.log("hello")
+        self.assertEqual(stdout.getvalue(), "")
+
+    def test_windowed_start_without_std_streams_still_serves(self):
+        # A PyInstaller --noconsole executable can start with sys.stdin/stdout/
+        # stderr unset although the client passed pipes (Spec 126.4).
+        code = (
+            "import sys; sys.path.insert(0, sys.argv[1]);"
+            "sys.stdin = sys.stdout = sys.stderr = None;"
+            "from app.mcp_bridge import main; raise SystemExit(main())"
+        )
+        out = subprocess.run(
+            [sys.executable, "-c", code, str(ROOT / "backend")],
+            input='{"jsonrpc":"2.0","id":7,"method":"ping"}\n', capture_output=True,
+            text=True, env={**os.environ, "CELLXPLORER_DATA": self.temp.name}, timeout=30,
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout, '{"jsonrpc": "2.0", "id": 7, "result": {}}\n')
 
     def test_corrupt_connector_file_is_not_running(self):
         self.file.parent.mkdir(parents=True)

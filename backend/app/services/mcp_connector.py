@@ -36,6 +36,13 @@ TOKEN_HASH_KEY = "mcp.token_sha256"
 CONNECTOR_FILE_VERSION = 1
 DEFAULT_PORT = 8642
 SERVER_NAME = "cellxplorer"
+
+
+def server_name(channel: str | None = None) -> str:
+    """The client-side server name; channel-specific so editions can coexist."""
+    channel = channel or app_channel.app_channel()
+    return SERVER_NAME if channel == "stable" else f"{SERVER_NAME}-{channel}"
+
 SAVE_OFF_MESSAGE = "Saving new analyses is off in Settings → AI connection."
 OFF_MESSAGE = "The CellXplorer AI connection is off. Turn it on in Settings → AI connection."
 
@@ -210,34 +217,41 @@ def _quote(argument: str) -> str:
     return '"' + argument.replace('"', '\\"') + '"'
 
 
-def bridge_command() -> dict:
+def bridge_command(frozen: bool | None = None, executable: str | None = None) -> dict:
     """The command an AI client runs to start the stdio bridge.
 
-    Development form only runs ``python -m app.mcp_bridge`` from ``backend/``.
-    The frozen form uses the sidecar's ``--mcp-bridge`` switch; Spec 126.4
-    qualifies its delivery.
+    Installed (frozen): the running sidecar executable with ``--mcp-bridge``
+    (Spec 126.4). It pins the channel and this backend's exact data root, which
+    the desktop shell passes to the sidecar, so the bridge reaches this library.
+    Development: ``python -m app.mcp_bridge`` with ``backend/`` on the path.
     """
+    frozen = getattr(sys, "frozen", False) if frozen is None else frozen
+    executable = executable or sys.executable
+    channel = app_channel.app_channel()
+    name = server_name(channel)
     data_root = str(Path(config.APP_DATA_DIR))
-    env = {"CELLXPLORER_DATA": data_root}
-    if getattr(sys, "frozen", False):
-        command, args, cwd = sys.executable, ["--mcp-bridge"], None
+    if frozen:
+        command, args, cwd = executable, ["--mcp-bridge"], None
+        env = {"CELLXPLORER_CHANNEL": channel, "CELLXPLORER_DATA": data_root}
     else:
         backend_dir = str(Path(config.__file__).resolve().parents[1])
-        command, args, cwd = sys.executable, ["-m", "app.mcp_bridge"], backend_dir
-        env["PYTHONPATH"] = backend_dir
+        command, args, cwd = executable, ["-m", "app.mcp_bridge"], backend_dir
+        env = {"CELLXPLORER_DATA": data_root, "PYTHONPATH": backend_dir}
     server: dict = {"command": command, "args": args, "env": env}
     if cwd:
         server["cwd"] = cwd
     env_flags = " ".join(f"--env {_quote(f'{k}={v}')}" for k, v in env.items())
     codex_line = (
-        f"codex mcp add {SERVER_NAME} {env_flags} -- "
+        f"codex mcp add {name} {env_flags} -- "
         + " ".join(_quote(part) for part in [command, *args])
     )
     return {
+        "server_name": name,
+        "installed": bool(frozen),
         "command": command,
         "args": args,
         "env": env,
         "cwd": cwd,
         "codex_command": codex_line,
-        "mcp_servers_json": json.dumps({"mcpServers": {SERVER_NAME: server}}, indent=2),
+        "mcp_servers_json": json.dumps({"mcpServers": {name: server}}, indent=2),
     }
