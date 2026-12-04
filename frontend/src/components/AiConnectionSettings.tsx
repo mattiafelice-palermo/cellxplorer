@@ -92,6 +92,10 @@ export function AiConnectionSettings() {
           <Stack gap="md">
             <CopyBlock label="Add to Codex" value={data.bridge.codex_command} />
             <CopyBlock label="Other clients (mcpServers JSON)" value={data.bridge.mcp_servers_json} />
+            <Text size="sm" c="dimmed">
+              Each tool tells the client whether it only reads, and that none changes or deletes existing data. Clients use this to decide when to ask you before a call. To have Codex ask before anything other than reading (tasks, figures, saving), add{" "}
+              <Code>default_tools_approval_mode = "writes"</Code> under <Code>[mcp_servers.{data.bridge.server_name}]</Code> in Codex's <Code>config.toml</Code>.
+            </Text>
             {!data.bridge.installed && (
               <Text size="xs" c="dimmed">Development command: it runs the bridge from this source checkout.</Text>
             )}

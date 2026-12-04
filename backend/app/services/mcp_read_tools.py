@@ -479,6 +479,7 @@ def _validate_cycle_settings(db: Session, args: ValidateCycleSettingsInput) -> d
 READ_TOOLS: list[dict[str, Any]] = [
     {
         "name": "find_samples",
+        "read_only": True,
         "description": (
             "Find cells and replicate groups by part of their name. Returns IDs, names, archived "
             "state, number of sources and cycles for cells, and member count for groups. Paged."
@@ -488,6 +489,7 @@ READ_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "inspect_sample",
+        "read_only": True,
         "description": (
             "Describe one cell (ordered source files by file name, cycle count, curated metadata "
             "such as active mass and nominal capacity, replicate groups) or one replicate group "
@@ -498,12 +500,14 @@ READ_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "list_analyses",
+        "read_only": True,
         "description": "List analyses with their folder, number of samples and saved plots. Paged.",
         "input_model": ListAnalysesInput,
         "handler": _list_analyses,
     },
     {
         "name": "get_saved_plot",
+        "read_only": True,
         "description": (
             "Describe one saved plot of an analysis (family, samples, main settings) and, when a "
             "figure is already cached for its current data, return it as a PNG image and an SVG "
@@ -514,6 +518,7 @@ READ_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "get_cycle_values",
+        "read_only": True,
         "description": (
             "Calculate per-cycle values of one Cycles-tab quantity for 1-20 cells or replicate "
             "groups, exactly as the Cycles tab does (replicate mean with spread, optional "
@@ -525,6 +530,7 @@ READ_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "validate_cycle_settings",
+        "read_only": True,
         "description": (
             "Check Cycles settings without calculating: returns the effective settings after "
             "defaults and the exact problems (unknown quantity, end before start, missing mass)."

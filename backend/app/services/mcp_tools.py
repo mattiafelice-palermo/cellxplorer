@@ -47,7 +47,26 @@ class ToolSpec:
     description: str
     input_model: type[BaseModel]
     handler: Callable[[Session, Any], dict]
+    # Every tool states whether it changes anything (no default), because clients
+    # decide from the annotations whether to ask the scientist before a call.
+    read_only: bool
     requires_save: bool = False
+    idempotent: bool = False
+
+    def annotations(self) -> dict:
+        """MCP tool annotations (hints clients use to decide on approval).
+
+        No tool changes or deletes existing data (a save only adds a new analysis)
+        and none reaches outside the local library, so ``destructiveHint`` and
+        ``openWorldHint`` are false for all. A future tool that changes existing
+        data must say ``destructiveHint: true``.
+        """
+        return {
+            "readOnlyHint": self.read_only,
+            "destructiveHint": False,
+            "idempotentHint": self.read_only or self.idempotent,
+            "openWorldHint": False,
+        }
 
 
 def _text_result(structured: dict, *, is_error: bool = False) -> dict:
@@ -114,6 +133,7 @@ register(
         ),
         input_model=GetLibraryInfoInput,
         handler=_get_library_info,
+        read_only=True,
     )
 )
 
@@ -128,6 +148,7 @@ def _register_read_tools() -> None:
                 description=f"{tool['description']} {DATA_NOTE}",
                 input_model=tool["input_model"],
                 handler=tool["handler"],
+                read_only=tool["read_only"],
             )
         )
 
@@ -145,7 +166,9 @@ def _register_task_tools() -> None:
                 description=f"{tool['description']} {DATA_NOTE}",
                 input_model=tool["input_model"],
                 handler=tool["handler"],
+                read_only=tool["read_only"],
                 requires_save=tool["name"] == "save_as_new_analysis",
+                idempotent=tool.get("idempotent", False),
             )
         )
 
@@ -162,6 +185,7 @@ def list_tools() -> list[dict]:
             "name": spec.name,
             "description": spec.description,
             "inputSchema": spec.input_model.model_json_schema(),
+            "annotations": spec.annotations(),
         }
         for spec in _TOOLS.values()
     ]

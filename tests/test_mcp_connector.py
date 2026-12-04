@@ -290,6 +290,30 @@ class EndpointTests(ConnectorTestBase):
         self.assertEqual(tool["inputSchema"]["type"], "object")
         self.assertFalse(tool["inputSchema"].get("additionalProperties", True))
 
+    def test_tools_declare_annotations(self):
+        # Clients such as Codex decide from these hints whether to ask the
+        # scientist before a call: read-only tools run without asking, and with
+        # Codex's default mode the non-destructive local ones do too.
+        token = self.enable()
+        _, _, body = self.call("GET", "/api/mcp/tools", token=token)
+        hints = {t["name"]: t["annotations"] for t in body["tools"]}
+        read_only = {name for name, a in hints.items() if a["readOnlyHint"]}
+        self.assertEqual(
+            read_only,
+            {"get_library_info", "find_samples", "inspect_sample", "list_analyses", "get_saved_plot",
+             "get_cycle_values", "validate_cycle_settings", "get_task", "list_tasks"},
+        )
+        for name, a in hints.items():
+            self.assertEqual(set(a), {"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"}, name)
+            # No tool changes or deletes existing data, and none reaches outside the library.
+            self.assertFalse(a["destructiveHint"], name)
+            self.assertFalse(a["openWorldHint"], name)
+        # get_task_values records an action in the task, so it is not read-only.
+        self.assertFalse(hints["get_task_values"]["readOnlyHint"])
+        # A repeated save with the same request_id returns the same analysis.
+        self.assertTrue(hints["save_as_new_analysis"]["idempotentHint"])
+        self.assertFalse(hints["start_task"]["idempotentHint"])
+
     def test_get_library_info_values(self):
         token = self.enable()
         self.db.add_all([Cell(name="A"), Cell(name="B"), Cell(name="C", archived=True)])
@@ -334,7 +358,7 @@ class EndpointTests(ConnectorTestBase):
         def fail(db, args):
             raise FileNotFoundError("/data/private-share/secret-cell.nda")
 
-        broken = mcp_tools.ToolSpec(spec.name, spec.description, spec.input_model, fail)
+        broken = mcp_tools.ToolSpec(spec.name, spec.description, spec.input_model, fail, read_only=True)
         with mock.patch.dict(mcp_tools._TOOLS, {spec.name: broken}), self.assertLogs("app.services.mcp_tools"):
             status, _, body = self.call("POST", "/api/mcp/tools/call", token=token, body={"name": spec.name})
         self.assertEqual((status, body["isError"]), (200, True))
@@ -345,7 +369,8 @@ class EndpointTests(ConnectorTestBase):
     def test_save_gate(self):
         token = self.enable()
         tool = mcp_tools.ToolSpec(
-            "save_x", "d", mcp_tools.GetLibraryInfoInput, lambda db, a: {"ok": True}, requires_save=True
+            "save_x", "d", mcp_tools.GetLibraryInfoInput, lambda db, a: {"ok": True}, read_only=False,
+            requires_save=True,
         )
         with mock.patch.dict(mcp_tools._TOOLS, {"save_x": tool}):
             _, _, body = self.call("POST", "/api/mcp/tools/call", token=token, body={"name": "save_x"})

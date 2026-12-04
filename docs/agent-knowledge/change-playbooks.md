@@ -170,6 +170,17 @@ effect runs, not when it is created.
 
 ## Verifying UI in the browser
 
+**A built frontend served from any port other than 8642 talks to `127.0.0.1:8642`.**
+`apiUrl()` in `frontend/src/api.ts` keeps URLs relative only when the page is on port 8642 or is a
+Vite dev page; anything else (for example `run.py` with `CELLXPLORER_PORT=8661` serving
+`frontend/dist`) falls back to `http://127.0.0.1:8642`, which is usually the scientist's own
+running CellXplorer. The page then reads that library and drives its cache-warmup scheduling,
+while the isolated backend you started gets nothing (proven 2026-12-04). To verify UI against an
+isolated library, run Vite on another port with `VITE_BACKEND_PORT` set to the isolated backend
+(relative `/api` through the proxy), and check the network log for `8642` before trusting the page.
+Starting the isolated backend through the preview tool also opens a tab on its built page: close it
+at once.
+
 Scope any DOM probe to the region under test. The header carries its own activity spinner, so a
 body-wide search for a loader reports a false positive that looks exactly like the bug you are
 hunting.

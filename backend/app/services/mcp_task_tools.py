@@ -401,6 +401,7 @@ def _save_as_new_analysis(db: Session, args: SaveAnalysisInput) -> dict:
 TASK_TOOLS: list[dict[str, Any]] = [
     {
         "name": "start_task",
+        "read_only": False,
         "description": (
             "Start an assistant task: a sample set (cells or replicate groups, 1-20) and Cycles "
             "settings, validated like validate_cycle_settings. Returns the task snapshot with its "
@@ -411,6 +412,7 @@ TASK_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "update_task",
+        "read_only": False,
         "description": (
             "Change a task's settings and/or samples. Pass the revision you last saw; a stale "
             "revision returns an error with the current task. Returns the new snapshot."
@@ -420,24 +422,28 @@ TASK_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "get_task",
+        "read_only": True,
         "description": "Return one task: samples, settings, state and its last 20 actions (use after_seq for more).",
         "input_model": GetTaskInput,
         "handler": _get_task,
     },
     {
         "name": "list_tasks",
+        "read_only": True,
         "description": "List the tasks kept by CellXplorer (at most 20; idle ones expire after 24 hours).",
         "input_model": ListTasksInput,
         "handler": _list_tasks,
     },
     {
         "name": "get_task_values",
+        "read_only": False,
         "description": "Calculate the per-cycle values of a task's current revision (same as get_cycle_values).",
         "input_model": TaskIdInput,
         "handler": _get_task_values,
     },
     {
         "name": "render_figure",
+        "read_only": False,
         "description": (
             "Draw the task's Cycles figure with CellXplorer's own plot builders as a PNG, SVG or PDF "
             "(width 320-4000 px). The open CellXplorer window draws it, so CellXplorer must be "
@@ -449,6 +455,8 @@ TASK_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "save_as_new_analysis",
+        "read_only": False,
+        "idempotent": True,
         "description": (
             "Save the task as a NEW analysis with one saved plot. Only works when the scientist "
             "allowed saving in Settings. Repeating the same request_id returns the same analysis. "
@@ -459,6 +467,7 @@ TASK_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "finish_task",
+        "read_only": False,
         "description": "Mark a task finished. It stays listed until it expires.",
         "input_model": TaskIdInput,
         "handler": _finish_task,

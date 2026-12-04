@@ -503,6 +503,7 @@ class CycleToolTests(ReadToolsBase):
         call(self.db, "find_samples")
         call(self.db, "inspect_sample", kind="cell", id=self.cells["c1"].id)
         call(self.db, "list_analyses")
+        call(self.db, "validate_cycle_settings", samples=self.samples(), settings={"cycle_end": 3})
         self.assertEqual(writes, [])
 
     def test_background_priority_is_requested(self):
