@@ -1,6 +1,6 @@
 # 125 — Managing many saved plots
 
-**Status:** Merged, including Revision 1 (header and selection layout); awaiting owner testing.
+**Status:** Merged, including Revision 1 (header and selection layout); Revision 2 (preview failure reasons) on the branch; awaiting owner testing.
 **Branch:** `feature/saved-plots-management`, from `main` at `859971b3`.
 **Depends on:** 120 (series styles and the default-style resolver), 123 (full-detail image exports).
 Read `docs/agent-knowledge/visual-style-guide.md` before any UI work, and the saved-plot and
@@ -220,6 +220,26 @@ replaces the parts of D1 and D2 it contradicts.
 are both 20 px and line up within 0.3 px; with two plots selected the header reads "2 of 9
 selected" and shows the three actions at the plot header's button size, without the save button; one click on the indeterminate
 header checkbox clears the selection, the next selects all nine.
+
+## Revision 2 — say why a plot cannot be previewed (owner report, 2026-12-04)
+
+The owner saw "No preview: this plot has nothing to draw." for three Time/Capacity Estimated SOC
+plots in the batch export dialog. The dialog showed that sentence both for a figure without traces
+and for any error while building or drawing it, so the cause was hidden. It could not be reproduced
+on isolated data: three charge-balance SOC plots (cycle windows 1–5, 1–all and 3–8, stacked, with
+voltage, minutes/hours/days) all previewed and exported.
+
+- The preview names the reason: a building or drawing error is shown with its message ("the plot
+  could not be drawn. …") and logged to the console; a figure without traces says "this plot has
+  nothing to draw", except an Estimated SOC plot with no calibrated shown sample, which says that no
+  shown sample has an SOC calibration (the card asks for the calibration in that case).
+- The export's `export-errors.txt` and notification carry the same reasons.
+- If WebGL fails to draw a PNG preview or image, it is drawn again from the vector traces, which
+  describe the same figure.
+
+**Verified (2026-12-04, in-app browser, isolated data):** with three SOC plots, a working plot
+previews; a simulated server error shows "No preview: the plot could not be drawn. Simulated server
+failure"; a plot without calibration shows the calibration reason.
 
 ## Verification
 
