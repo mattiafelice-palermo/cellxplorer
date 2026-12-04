@@ -76,7 +76,8 @@ in the log. Tests check that a path in the exception reaches neither the result 
   now read-only. The shared Cycles compute path's `source_files.location_status` refresh is the
   same availability bookkeeping as opening the analysis in the editor and is accepted.
 - **F11 — Status lines claimed more than the evidence.** Resolved: the parent, 126.3, 126.4 and the
-  specs index now say real-client qualification and the minimised-window run are open; the parent's
+  specs index now say real-client qualification and the minimised-window run are open (the
+  minimised-window run has since passed in an installed build; see 126.4); the parent's
   D4 no longer lists an x axis setting; 126.2 and 126.3 record that the text block repeats the JSON
   and that the header badge polls while the connection is on. The PNG parity evidence compares
   against the export builders used by the card's export, not against a click on the card's button;

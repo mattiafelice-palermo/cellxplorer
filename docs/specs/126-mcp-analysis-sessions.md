@@ -3,7 +3,8 @@
 **Status** — Revised 2026-12-04 after owner review; accepted for implementation on
 `codex/spec-126-mcp-sessions`. This parent is not implementable on its own. Its four children are
 implemented in order on the shared branch, each with its own reviewed, pushed checkpoint.
-All four are implemented; real-client qualification and the minimised-window run remain open.
+All four are implemented, and the 10-minute minimised-window run passed in an installed build.
+Real-client qualification and an app update with a bridge connected remain open.
 Review document: [review 1](reviews/126-mcp-analysis-sessions-review.md).
 
 **Revision 1 (2026-12-04).** The first draft (commit `a6bdc050`) described the finished product:
@@ -88,8 +89,8 @@ The backend keeps a small render queue; the open CellXplorer window serves it wi
 connection is enabled, draws each request with the production saved-plot export path (the Cycles
 builders behind `buildSavedPlotExportSource`, then `exportFigure` and `renderPlotImage`), and
 uploads the bytes. This needs no new window, no mounted editor and no navigation. Drawing in a
-minimised window is measured in 126.3, not assumed (Tauri cannot turn off WebView2's background
-throttling). If no window picks up a request within 20 s, the tool returns "Open CellXplorer to
+minimised window is measured, not assumed (Tauri cannot turn off WebView2's background
+throttling); it was measured in the installed app (126.4): 11 of 11 figures over 10 minutes. If no window picks up a request within 20 s, the tool returns "Open CellXplorer to
 draw figures" and the numbers are still available. A figure of an *existing* saved plot is returned from its cached plot artifact (SVG and
 PNG thumbnail) without drawing.
 
