@@ -77,6 +77,11 @@ class Task:
     next_seq: int = 1
     saved_analysis_id: int | None = None
     last_result_key: str | None = None
+    # Settings of an analysis's plot the MCP model cannot express (Spec 126.6),
+    # laid under the task's own settings in every spec built for it.
+    kept: dict | None = None
+    kept_names: list[str] = field(default_factory=list)
+    source_analysis_id: int | None = None
 
     @property
     def state(self) -> str:
@@ -190,6 +195,8 @@ def _snapshot_locked(task: Task, after_seq: int | None = None) -> dict:
         ],
         "settings": task.settings.model_dump(),
         "saved_analysis_id": task.saved_analysis_id,
+        "source_analysis_id": task.source_analysis_id,
+        "kept_from_analysis": list(task.kept_names),
         "created_at": _iso(task.created),
         "updated_at": _iso(task.changed),
         "n_actions": task.next_seq - 1,
@@ -207,6 +214,10 @@ def create_task(
     samples: list[SampleRef],
     settings: CycleSettings,
     client_name: str | None,
+    *,
+    kept: dict | None = None,
+    kept_names: list[str] | None = None,
+    source_analysis_id: int | None = None,
 ) -> dict:
     _effective, problems, resolved = mcp_cycles.validate(db, samples, settings)
     if problems:
@@ -232,6 +243,9 @@ def create_task(
             created=now,
             touched=now,
             changed=now,
+            kept=kept,
+            kept_names=list(kept_names or []),
+            source_analysis_id=source_analysis_id,
         )
         _tasks[task.id] = task
         _append_locked(task, f"Started task '{task.title}'")
@@ -338,6 +352,13 @@ def current(task_id: str) -> tuple[list[SampleRef], CycleSettings, int, str]:
         return list(task.samples), task.settings, task.revision, task.title
 
 
+def kept_of(task_id: str) -> dict | None:
+    """The kept plot settings of a task started from an analysis, or None."""
+    with _lock:
+        task = _tasks.get(task_id)
+        return task.kept if task else None
+
+
 def revision_of(task_id: str) -> int | None:
     """The live revision, or None when the task is gone. Does not refresh idle time."""
     with _lock:
@@ -395,4 +416,5 @@ def full_task(task_id: str) -> dict[str, Any] | None:
             "title": task.title,
             "client_name": task.client_name,
             "last_result_key": task.last_result_key,
+            "kept": task.kept,
         }

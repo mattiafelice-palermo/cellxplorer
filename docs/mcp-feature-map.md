@@ -47,12 +47,12 @@ The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
 - [x] `inspect_sample`: a cell's or group's summary
 - [x] `list_analyses`: saved analyses by part of their title, with paging
 - [x] `get_saved_plot`: an existing saved plot's cached image without redrawing
-- [ ] Search by metadata (chemistry, active mass, instrument, channel, date, protocol)
-- [ ] Browse the folder and project tree
-- [ ] Source list of a cell without paths (number of sources, formats, dates, continuations)
-- [ ] Protocol and step structure of a cell (from protocol recognition)
-- [ ] Read an existing analysis's full settings, so the assistant can reproduce or vary it
-- [ ] Start a task from an existing analysis ("continue from this analysis")
+- [x] Search by metadata (active material, mass, nominal capacity, area, cycles, format, system, technique, dates, status, tags, folder, group, same protocol); instrument and channel stay private
+- [x] `browse_folders`: the folder tree one level at a time, with unfiled counts
+- [x] Source list of a cell without paths (formats, systems, techniques, dates, counts, availability)
+- [x] `get_protocol`: step structure of a cell source, without path or hash
+- [x] `get_analysis`: samples, per-plot visibility and every saved plot's settings (all six families)
+- [x] `start_task_from_analysis` (Cycles plots; settings the task cannot express are kept)
 
 ## 4. Calculations, by analysis family
 

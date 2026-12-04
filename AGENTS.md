@@ -222,7 +222,8 @@ Cellxplorer/
 │           ├── mcp_connector.py    AI connection state and connector token file (Spec 126.1)
 │           ├── mcp_tools.py        MCP tool registry and get_library_info (Spec 126.1)
 │           ├── mcp_read_tools.py   MCP find/inspect/list/saved-plot/cycle-value tools (Spec 126.2)
-│           ├── mcp_cycles.py       Cycles settings model, quantity list and cycles_spec() (Spec 126.2)
+│           ├── mcp_cycles.py       Cycles settings model, quantity list, cycles_spec() and kept plot settings (Spec 126.2/126.6)
+│           ├── mcp_discovery.py    MCP cell facts and filters, folder browsing, protocol memo, get_analysis (Spec 126.6)
 │           ├── mcp_tasks.py        In-memory AI tasks, revisions, action log and limits (Spec 126.3)
 │           ├── mcp_sessions.py     In-memory bridge sessions, session grants and bulk guard (Spec 126.5)
 │           ├── mcp_approvals.py    Pending approvals, waiting calls and decisions (Spec 126.5)
@@ -384,6 +385,7 @@ Cellxplorer/
 │   ├── test_mcp_read_tools.py      MCP read tools, route parity and privacy (Spec 126.2)
 │   ├── test_mcp_tasks.py           MCP tasks, render queue, saving and app routes (Spec 126.3)
 │   ├── test_mcp_approvals.py       MCP policies, approvals, session grants and bulk guard (Spec 126.5)
+│   ├── test_mcp_discovery.py       MCP metadata search, folders, protocol, get_analysis, start from analysis (Spec 126.6)
 │   ├── test_chargeability.py       Formula matching and raw-curve scientific tests
 │   ├── test_rate_capability.py     Sweep, CC-only, and common-rate normalization tests
 │   ├── test_neware_excel.py         Structured Neware Excel parser and analysis integration tests (Specs 039.1/039.4)

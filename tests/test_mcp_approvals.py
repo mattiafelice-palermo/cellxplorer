@@ -80,6 +80,7 @@ class CategoryAndPolicyTests(ApprovalBase):
         expected = {
             "start_task": "work", "update_task": "work", "get_task_values": "work",
             "render_figure": "work", "finish_task": "work", "save_as_new_analysis": "create",
+            "start_task_from_analysis": "work",
         }
         for name, category in expected.items():
             self.assertEqual(mcp_tools._TOOLS[name].category, category)

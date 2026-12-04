@@ -211,11 +211,72 @@ def validate(
 # ------------------------------------------------------------------- the spec
 
 
-def cycles_spec(samples: list[SampleRef], settings: CycleSettings, title: str) -> dict:
-    """An ordinary new-analysis spec for a Cycles plot of ``samples``."""
+# Plot sections a Cycles plot owns besides the selection entries.
+_KEPT_SECTIONS = ("computation", "aggregation", "presentation")
+# What the MCP settings model writes itself (Spec 126.2); everything else of a
+# saved plot is "kept" when a task starts from an analysis (Spec 126.6).
+_EXPRESSED = {
+    "computation": {"cycle_range", "retention_reference"},
+    "aggregation": {"mode"},
+    "presentation": {"quantity", "show_individual_cells", "normalize_by_mass"},
+}
+
+
+def kept_from_plot(plot: dict) -> tuple[dict, list[str]]:
+    """Plot settings the MCP model cannot express, and their ``section.key`` names.
+
+    The kept values are copied as they are so a later save reproduces the plot.
+    Only keys that differ from a new analysis's defaults are reported, so the
+    list names real choices (style, formation cycles, exclusions...).
+    """
+    import copy
+
+    from . import analysis_engine as engine
+
+    base = engine.default_spec("x")
+    kept: dict[str, Any] = {}
+    names: list[str] = []
+    for section in _KEPT_SECTIONS:
+        values = plot.get(section) or {}
+        if not isinstance(values, dict):
+            continue
+        extra = {key: copy.deepcopy(value) for key, value in values.items() if key not in _EXPRESSED[section]}
+        if not extra:
+            continue
+        kept[section] = extra
+        names += [
+            f"{section}.{key}"
+            for key, value in extra.items()
+            if base.get(section, {}).get(key, object()) != value
+        ]
+    selection = plot.get("selection") or {}
+    exclusions = copy.deepcopy(selection.get("exclusions") or [])
+    hidden = copy.deepcopy(selection.get("hidden_replicate_group_ids") or [])
+    if exclusions or hidden:
+        kept["selection"] = {"exclusions": exclusions, "hidden_replicate_group_ids": hidden}
+        if exclusions:
+            names.append("selection.exclusions")
+        if hidden:
+            names.append("selection.hidden_replicate_group_ids")
+    return kept, sorted(names)
+
+
+def cycles_spec(
+    samples: list[SampleRef], settings: CycleSettings, title: str, kept: dict | None = None
+) -> dict:
+    """An ordinary new-analysis spec for a Cycles plot of ``samples``.
+
+    ``kept`` (from ``kept_from_plot``) lays an existing plot's other settings
+    underneath the MCP-expressed fields, which always win.
+    """
+    import copy
+
     from . import analysis_engine as engine
 
     spec = engine.default_spec(title)
+    for section in _KEPT_SECTIONS:
+        spec[section].update(copy.deepcopy((kept or {}).get(section) or {}))
+    spec["selection"].update(copy.deepcopy((kept or {}).get("selection") or {}))
     spec["selection"]["entries"] = [
         {"kind": "replicate_group" if sample.kind == "group" else "cell", "ref_id": sample.id}
         for sample in samples

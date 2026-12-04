@@ -14,8 +14,8 @@ from pydantic import Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..models import Analysis, Cell, Folder, ReplicateGroup, ReplicateGroupCell
-from . import mcp_cycles
+from ..models import Analysis, Cell, Folder, FolderCell, ReplicateGroup, ReplicateGroupCell
+from . import mcp_cycles, mcp_discovery
 from .mcp_cycles import CycleSettings, SampleRef, ToolInputError, _Strict
 
 # Cell-level facts the app already shows that are safe to return. Everything
@@ -29,14 +29,9 @@ CURATED_METADATA_KEYS = (
 )
 
 
-def _page(limit: int, offset: int, total: int) -> dict:
-    # next_offset is the offset of the next page, or None on the last page.
-    following = offset + limit
-    return {"total": total, "limit": limit, "offset": offset, "next_offset": following if following < total else None}
-
-
-def _escape_like(text: str) -> str:
-    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+# next_offset is the offset of the next page, or None on the last page.
+_page = mcp_discovery.page
+_escape_like = mcp_discovery.escape_like
 
 
 # ----------------------------------------------------------------- find_samples
@@ -46,19 +41,26 @@ class FindSamplesInput(_Strict):
     query: str | None = Field(None, max_length=200, description="Case-insensitive part of a cell or group name.")
     kind: Literal["cell", "group", "any"] = "any"
     include_archived: bool = False
+    filters: mcp_discovery.SampleFilters | None = Field(
+        None,
+        description=(
+            "Scientific facts a cell must have (all must hold). Filters describe cells, so when "
+            "any filter is given only cells are returned."
+        ),
+    )
     limit: int = Field(25, ge=1, le=100)
     offset: int = Field(0, ge=0)
 
 
-def _cell_summary(db: Session, cell: Cell) -> dict:
+def _cell_summary(db: Session, cell: Cell, info: dict | None = None) -> dict:
     from ..routers import library
 
     try:
-        info = library.cell_dict(db, cell, tag_names=[], include_metadata=False)
-        sources, cycles = info["n_files"], (info["total_cycles"] if info["cycle_count_ready"] else None)
+        listing = library.cell_dict(db, cell, tag_names=[], include_metadata=False)
+        sources, cycles = listing["n_files"], (listing["total_cycles"] if listing["cycle_count_ready"] else None)
     except Exception:  # a Cell without its single source chain must not break a listing
         sources, cycles = 0, None
-    return {
+    summary = {
         "kind": "cell",
         "id": cell.id,
         "name": cell.name,
@@ -66,41 +68,52 @@ def _cell_summary(db: Session, cell: Cell) -> dict:
         "n_sources": sources,
         "n_cycles": cycles,
     }
+    if info is None:
+        info = mcp_discovery.cell_facts(db, [cell.id])[cell.id]
+    summary["facts"] = mcp_discovery.public_facts(info)
+    return summary
 
 
 def _find_samples(db: Session, args: FindSamplesInput) -> dict:
+    filters = args.filters
+    has_filters = filters is not None and bool(filters.model_dump(exclude_none=True))
+    cell_rows: list[tuple[int, str]] = []
+    loaded: dict[int, dict] = {}
+    if args.kind in ("cell", "any"):
+        cell_rows, loaded = mcp_discovery.find_cell_ids(
+            db, args.query, args.include_archived, filters if has_filters else None
+        )
     needle = (args.query or "").strip().lower()
     pattern = f"%{_escape_like(needle)}%" if needle else None
-    rows: list[tuple[str, str, int]] = []
-    if args.kind in ("cell", "any"):
-        query = select(Cell.id, Cell.name)
-        if not args.include_archived:
-            query = query.where(Cell.archived.is_(False))
-        if pattern:
-            query = query.where(func.lower(Cell.name).like(pattern, escape="\\"))
-        rows += [("cell", name, cid) for cid, name in db.execute(query)]
-    if args.kind in ("group", "any"):
+    rows: list[tuple[str, str, int]] = [("cell", name, cid) for cid, name in cell_rows]
+    if args.kind in ("group", "any") and not has_filters:
         query = select(ReplicateGroup.id, ReplicateGroup.name)
         if pattern:
             query = query.where(func.lower(ReplicateGroup.name).like(pattern, escape="\\"))
         rows += [("group", name, gid) for gid, name in db.execute(query)]
     rows.sort(key=lambda row: (row[1].lower(), row[0], row[2]))
     page = rows[args.offset : args.offset + args.limit]
+    missing = [ident for kind, _name, ident in page if kind == "cell" and ident not in loaded]
+    if missing:
+        loaded.update(mcp_discovery.cell_facts(db, missing))
     items: list[dict] = []
     for kind, name, ident in page:
         if kind == "cell":
             cell = db.get(Cell, ident)
-            items.append(_cell_summary(db, cell))
+            items.append(_cell_summary(db, cell, loaded[ident]))
         else:
             group = db.get(ReplicateGroup, ident)
             items.append(
                 {"kind": "group", "id": group.id, "name": group.name, "n_members": len(group.cell_links)}
             )
-    return {
+    result = {
         "summary": f"{len(rows)} sample(s) matched; showing {len(items)}.",
         **_page(args.limit, args.offset, len(rows)),
         "samples": items,
     }
+    if has_filters:
+        result["note"] = "Filters describe cells, so replicate groups are not listed."
+    return result
 
 
 # --------------------------------------------------------------- inspect_sample
@@ -151,6 +164,23 @@ def _inspect_cell(db: Session, cell: Cell) -> dict:
             .order_by(ReplicateGroup.name)
         )
     ]
+    detail = mcp_discovery.cell_facts(db, [cell.id])[cell.id]
+    by_position = {i: src for i, src in enumerate(detail["sources"], start=1)}
+    for source in sources:
+        extra = by_position.get(source["position"]) or {}
+        source["system"] = extra.get("system")
+        source["technique"] = extra.get("technique")
+        source["start_time"] = extra.get("start_time")
+    folders = [
+        {"id": fid, "name": name}
+        for fid, name in db.execute(
+            select(Folder.id, Folder.name)
+            .join(FolderCell, FolderCell.folder_id == Folder.id)
+            .where(FolderCell.cell_id == cell.id)
+            .order_by(Folder.name)
+        )
+    ]
+    facts = mcp_discovery.public_facts(detail)
     return {
         "summary": f"Cell '{cell.name}' with {len(sources)} source(s).",
         "kind": "cell",
@@ -160,6 +190,9 @@ def _inspect_cell(db: Session, cell: Cell) -> dict:
         "cycling_status": cell.cycling_status,
         "n_cycles": info["total_cycles"] if info["cycle_count_ready"] else None,
         "sources": sources,
+        "facts": facts,
+        "tags": detail["tags"],
+        "folders": folders,
         "metadata": metadata,
         "replicate_groups": groups,
     }
@@ -175,10 +208,22 @@ def _origin(value: dict) -> str:
 
 def _inspect_group(db: Session, group: ReplicateGroup) -> dict:
     members = []
-    for link in sorted(group.cell_links, key=lambda item: item.position):
-        cell = db.get(Cell, link.cell_id)
-        if cell is not None:
-            members.append({"id": cell.id, "name": cell.name, "archived": bool(cell.archived)})
+    ordered = [db.get(Cell, link.cell_id) for link in sorted(group.cell_links, key=lambda item: item.position)]
+    ordered = [cell for cell in ordered if cell is not None]
+    infos = mcp_discovery.cell_facts(db, [cell.id for cell in ordered])
+    for cell in ordered:
+        brief = mcp_discovery.public_facts(infos[cell.id])
+        members.append(
+            {
+                "id": cell.id,
+                "name": cell.name,
+                "archived": bool(cell.archived),
+                "active_mass_mg": brief["active_mass_mg"],
+                "nominal_capacity_mah": brief["nominal_capacity_mah"],
+                "n_cycles": brief["cycle_count"],
+                "source_formats": brief["source_formats"],
+            }
+        )
     return {
         "summary": f"Replicate group '{group.name}' with {len(members)} member(s).",
         "kind": "group",
@@ -206,12 +251,13 @@ def _inspect_sample(db: Session, args: InspectSampleInput) -> dict:
 
 class ListAnalysesInput(_Strict):
     query: str | None = Field(None, max_length=200, description="Case-insensitive part of the analysis title.")
+    folder_id: int | None = Field(None, ge=1, description="Only analyses filed in this folder.")
+    unfiled_only: bool = Field(False, description="Only analyses that are in no folder.")
     limit: int = Field(25, ge=1, le=100)
     offset: int = Field(0, ge=0)
 
 
-def _plot_family(plot: dict) -> str:
-    return "rate_capability" if plot.get("tab") == "crate" else str(plot.get("tab") or "cycles")
+_plot_family = mcp_discovery.plot_family
 
 
 def _list_analyses(db: Session, args: ListAnalysesInput) -> dict:
@@ -219,6 +265,12 @@ def _list_analyses(db: Session, args: ListAnalysesInput) -> dict:
     needle = (args.query or "").strip().lower()
     if needle:
         where.append(func.lower(Analysis.title).like(f"%{_escape_like(needle)}%", escape="\\"))
+    if args.folder_id is not None and args.unfiled_only:
+        raise ToolInputError("Use either folder_id or unfiled_only, not both.")
+    if args.folder_id is not None:
+        where.append(Analysis.folder_id == args.folder_id)
+    if args.unfiled_only:
+        where.append(Analysis.folder_id.is_(None))
     total = int(db.scalar(select(func.count()).select_from(Analysis).where(*where)) or 0)
     rows = db.scalars(
         select(Analysis)
@@ -286,11 +338,7 @@ def _plot_settings_in_plain_terms(plot: dict) -> dict:
     aggregation = plot.get("aggregation") or {}
     settings: dict[str, Any] = {"family": family}
     if family != "cycles":
-        quantity = presentation.get("quantity")
-        if quantity:
-            settings["quantity"] = quantity
-        settings["note"] = "Detailed settings are only summarized for Cycles plots."
-        return settings
+        return mcp_discovery.plain_settings(plot)
     catalog = mcp_cycles.quantity_catalog()
     quantity = presentation.get("quantity") or mcp_cycles.DEFAULT_QUANTITY
     entry = catalog.get(quantity)
@@ -422,14 +470,14 @@ class CycleValuesInput(_Strict):
     settings: CycleSettings = Field(default_factory=CycleSettings)
 
 
-def _get_cycle_values(db: Session, args: CycleValuesInput) -> dict:
+def _get_cycle_values(db: Session, args: CycleValuesInput, kept: dict | None = None) -> dict:
     from . import analysis_engine as engine
     from .cycles_compute import compute_cycles_result
 
     effective, problems, resolved = mcp_cycles.validate(db, args.samples, args.settings)
     if problems:
         raise ToolInputError("Cannot calculate: " + " ".join(problems))
-    spec = mcp_cycles.cycles_spec(args.samples, args.settings, "MCP cycle values")
+    spec = mcp_cycles.cycles_spec(args.samples, args.settings, "MCP cycle values", kept)
     try:
         result = compute_cycles_result(db, spec, None, background=True)
     except engine.CanonicalCyclingUnavailable as error:
@@ -482,8 +530,11 @@ READ_TOOLS: list[dict[str, Any]] = [
         "read_only": True,
         "category": "read",
         "description": (
-            "Find cells and replicate groups by part of their name. Returns IDs, names, archived "
-            "state, number of sources and cycles for cells, and member count for groups. Paged."
+            "Find cells and replicate groups by part of their name and/or scientific facts (filters: "
+            "active material, active mass, nominal capacity, electrode area, cycle count, source "
+            "format, system, technique, start and update dates, cycling status, tags, folder, "
+            "replicate group, same protocol as another cell). Returns IDs, names, archived state, "
+            "number of sources and cycles and each cell's facts; member count for groups. Paged."
         ),
         "input_model": FindSamplesInput,
         "handler": _find_samples,
@@ -493,9 +544,10 @@ READ_TOOLS: list[dict[str, Any]] = [
         "read_only": True,
         "category": "read",
         "description": (
-            "Describe one cell (ordered source files by file name, cycle count, curated metadata "
-            "such as active mass and nominal capacity, replicate groups) or one replicate group "
-            "(members). Never returns file paths, raw headers or notes."
+            "Describe one cell (ordered source files by file name with format, system, technique, "
+            "start time, cycle and record counts and availability; scientific facts such as active "
+            "mass and nominal capacity; tags, folders, replicate groups) or one replicate group "
+            "(members with brief facts). Never returns file paths, raw headers or notes."
         ),
         "input_model": InspectSampleInput,
         "handler": _inspect_sample,
@@ -504,7 +556,7 @@ READ_TOOLS: list[dict[str, Any]] = [
         "name": "list_analyses",
         "read_only": True,
         "category": "read",
-        "description": "List analyses with their folder, number of samples and saved plots. Paged.",
+        "description": "List analyses with their folder, number of samples and saved plots; filter by title, folder or unfiled. Paged.",
         "input_model": ListAnalysesInput,
         "handler": _list_analyses,
     },
@@ -544,4 +596,5 @@ READ_TOOLS: list[dict[str, Any]] = [
         "input_model": ValidateCycleSettingsInput,
         "handler": _validate_cycle_settings,
     },
+    *mcp_discovery.DISCOVERY_TOOLS,
 ]

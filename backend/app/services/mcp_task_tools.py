@@ -57,7 +57,8 @@ def build_plot(db: Session, spec: dict, name: str, plot_id: str) -> dict:
     (``savedPlotStyle``, ``currentPlotStyle``) resolves the built-in default.
     """
     presentation = copy.deepcopy(spec["presentation"])
-    style = default_cycles_style(db)
+    # A plot started from an analysis keeps its own style; a new one gets the preset.
+    style = None if presentation.get("plot_style") else default_cycles_style(db)
     if style is not None:
         presentation["plot_style"] = style
         presentation["plot_styles"] = {"cycles": copy.deepcopy(style)}
@@ -70,8 +71,10 @@ def build_plot(db: Session, spec: dict, name: str, plot_id: str) -> dict:
         "description": None,
         "selection": {
             "entries": copy.deepcopy(spec["selection"]["entries"]),
-            "exclusions": [],
-            "hidden_replicate_group_ids": [],
+            "exclusions": copy.deepcopy(spec["selection"].get("exclusions") or []),
+            "hidden_replicate_group_ids": copy.deepcopy(
+                spec["selection"].get("hidden_replicate_group_ids") or []
+            ),
         },
         "computation": copy.deepcopy(spec["computation"]),
         "aggregation": copy.deepcopy(spec["aggregation"]),
@@ -90,7 +93,7 @@ def task_spec_and_plot(db: Session, task_id: str) -> tuple[dict, dict, dict]:
     task = mcp_tasks.full_task(task_id)
     if task is None:
         raise ToolInputError(f"Unknown task '{task_id}'.")
-    spec = mcp_cycles.cycles_spec(task["samples"], task["settings"], task["title"])
+    spec = mcp_cycles.cycles_spec(task["samples"], task["settings"], task["title"], task["kept"])
     plot = build_plot(db, spec, task["title"], plot_id_for(task_id, task["revision"]))
     return spec, plot, task
 
@@ -111,6 +114,79 @@ class StartTaskInput(_Strict):
 def _start_task(db: Session, args: StartTaskInput) -> dict:
     snapshot = mcp_tasks.create_task(db, args.title, args.samples, args.settings, _client())
     return {"summary": f"Started task {snapshot['task_id']} (revision 1).", **snapshot}
+
+
+class StartFromAnalysisInput(_Strict):
+    analysis_id: int = Field(ge=1)
+    plot_id: str = Field(min_length=1, max_length=200, description="ID of the saved plot, from get_analysis.")
+    title: str | None = Field(None, min_length=1, max_length=120, description="Task title; default names the plot.")
+
+
+def _settings_from_plot(plot: dict) -> CycleSettings:
+    computation = plot.get("computation") or {}
+    presentation = plot.get("presentation") or {}
+    cycle_range = computation.get("cycle_range") or {}
+    reference = computation.get("retention_reference")
+    try:
+        return CycleSettings(
+            quantity=presentation.get("quantity") or mcp_cycles.DEFAULT_QUANTITY,
+            cycle_start=cycle_range.get("start") or 1,
+            cycle_end=cycle_range.get("end"),
+            retention_reference=RetentionReference.model_validate(reference) if reference else None,
+            aggregate_replicates=(plot.get("aggregation") or {}).get("mode", "replicate_mean") == "replicate_mean",
+            show_individual_cells=bool(presentation.get("show_individual_cells", True)),
+            normalize_by_mass=bool(presentation.get("normalize_by_mass", False)),
+        )
+    except ValueError as error:  # pydantic ValidationError
+        raise ToolInputError(
+            "This plot's settings cannot be expressed as an assistant task: "
+            + "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in error.errors())
+        ) from None
+
+
+def _start_task_from_analysis(db: Session, args: StartFromAnalysisInput) -> dict:
+    from ..models import Analysis
+    from .mcp_discovery import plot_family
+
+    analysis = db.get(Analysis, args.analysis_id)
+    if analysis is None:
+        raise ToolInputError(f"No analysis with ID {args.analysis_id}.")
+    spec = analysis.spec or {}
+    plot = next((p for p in spec.get("saved_plots") or [] if str(p.get("id")) == args.plot_id), None)
+    if plot is None:
+        raise ToolInputError(f"Analysis {args.analysis_id} has no saved plot '{args.plot_id}'.")
+    family = plot_family(plot)
+    if family != "cycles":
+        raise ToolInputError("This family's tasks arrive in a later update. Only Cycles plots can start a task now.")
+    plot_entries = (plot.get("selection") or {}).get("entries") or []
+    # The analysis owns one shared sample set; a plot's own entries are only a fallback.
+    entries = (spec.get("selection") or {}).get("entries") or plot_entries
+    samples = [
+        SampleRef(kind="group" if e.get("kind") == "replicate_group" else "cell", id=e.get("ref_id"))
+        for e in entries
+        if isinstance(e, dict) and isinstance(e.get("ref_id"), int)
+    ]
+    if not samples:
+        raise ToolInputError("This plot has no samples.")
+    if len(samples) > mcp_cycles.MAX_SAMPLES:
+        raise ToolInputError(
+            f"This analysis has {len(samples)} samples; a task takes at most {mcp_cycles.MAX_SAMPLES}."
+        )
+    settings = _settings_from_plot(plot)
+    kept, names = mcp_cycles.kept_from_plot(plot)
+    title = (args.title or f"{analysis.title} - {plot.get('name') or 'Saved plot'}").strip()[:120] or "AI task"
+    snapshot = mcp_tasks.create_task(
+        db, title, samples, settings, _client(), kept=kept, kept_names=names, source_analysis_id=analysis.id
+    )
+    mcp_tasks.add_action(snapshot["task_id"], f"Started from saved plot of analysis {analysis.id}")
+    snapshot = mcp_tasks.get_task(snapshot["task_id"], touch=False)
+    return {
+        "summary": (
+            f"Started task {snapshot['task_id']} (revision 1) from the saved plot."
+            + (f" {len(names)} setting(s) are kept from the analysis." if names else "")
+        ),
+        **snapshot,
+    }
 
 
 class CycleSettingsPatch(_Strict):
@@ -173,7 +249,9 @@ def _get_task_values(db: Session, args: TaskIdInput) -> dict:
     mcp_tasks.begin_work(args.task_id)
     try:
         data = mcp_read_tools._get_cycle_values(
-            db, mcp_read_tools.CycleValuesInput(samples=samples, settings=settings)
+            db,
+            mcp_read_tools.CycleValuesInput(samples=samples, settings=settings),
+            mcp_tasks.kept_of(args.task_id),
         )
     except Exception as error:
         mcp_tasks.end_work(args.task_id, False)
@@ -210,7 +288,7 @@ def _render_figure(db: Session, args: RenderFigureInput) -> dict:
     effective, problems, _resolved = mcp_cycles.validate(db, samples, settings)
     if problems:
         raise ToolInputError("Cannot draw: " + " ".join(problems))
-    spec = mcp_cycles.cycles_spec(samples, settings, title)
+    spec = mcp_cycles.cycles_spec(samples, settings, title, mcp_tasks.kept_of(args.task_id))
     try:
         result = compute_cycles_result(db, spec, None, background=True)
     except engine.CanonicalCyclingUnavailable as error:
@@ -355,7 +433,7 @@ def _save_as_new_analysis(db: Session, args: SaveAnalysisInput) -> dict:
         effective, problems, _resolved = mcp_cycles.validate(db, samples, settings)
         if problems:
             raise ToolInputError("Cannot save: " + " ".join(problems))
-        spec = mcp_cycles.cycles_spec(samples, settings, title)
+        spec = mcp_cycles.cycles_spec(samples, settings, title, mcp_tasks.kept_of(args.task_id))
         try:
             result = compute_cycles_result(db, spec, None, background=True)
         except engine.CanonicalCyclingUnavailable as error:
@@ -405,6 +483,10 @@ def _describe_start(args: StartTaskInput) -> str:
     return f"Start an assistant task {_quoted(args.title)} on {count} sample{'' if count == 1 else 's'}"
 
 
+def _describe_start_from_analysis(args: StartFromAnalysisInput) -> str:
+    return f"Start an assistant task from saved plot {_quoted(args.plot_id)} of analysis {args.analysis_id}"
+
+
 def _describe_update(args: UpdateTaskInput) -> str:
     parts = []
     if args.settings is not None and args.settings.model_dump(exclude_unset=True):
@@ -443,6 +525,20 @@ TASK_TOOLS: list[dict[str, Any]] = [
         ),
         "input_model": StartTaskInput,
         "handler": _start_task,
+    },
+    {
+        "name": "start_task_from_analysis",
+        "category": "work",
+        "describe": _describe_start_from_analysis,
+        "read_only": False,
+        "description": (
+            "Start an assistant task from a saved Cycles plot of an existing analysis: the same "
+            "samples and settings. Settings the task model cannot express (style, formation "
+            "cycles, hidden samples...) are kept and named in kept_from_analysis, so a later save "
+            "reproduces the plot. Other families arrive later. The analysis is not changed."
+        ),
+        "input_model": StartFromAnalysisInput,
+        "handler": _start_task_from_analysis,
     },
     {
         "name": "update_task",
