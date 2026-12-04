@@ -1,12 +1,13 @@
 # Feature specs
 
 - [126 — Driving CellXplorer analyses through MCP](126-mcp-analysis-sessions.md).
-  **Proposed for owner review.** Concurrent background Time/Capacity tasks, live action history,
-  switchable plot views, native figures in chat and scientist takeover.
-  Implementation order is [126.1 — Session runtime](126.1-mcp-session-runtime.md),
-  [126.2 — Scientific tools and figures](126.2-mcp-scientific-tools.md),
-  [126.3 — Activity Center and live views](126.3-mcp-live-activity.md), then
-  [126.4 — Windows delivery and acceptance](126.4-mcp-desktop-delivery.md).
+  **Revision 1 accepted; in implementation.** A local MCP connection (off by default) lets an AI
+  client find samples, read saved analyses, calculate Cycles values, get figures drawn by the app
+  and, if allowed, save a new analysis. Activity Center lists AI tasks; Open a copy.
+  Implementation order is [126.1 — Connector access and bridge](126.1-mcp-connector-access.md),
+  [126.2 — Read and calculate tools](126.2-mcp-read-tools.md),
+  [126.3 — Tasks, figures and saving](126.3-mcp-tasks-figures.md), then
+  [126.4 — Desktop delivery and acceptance](126.4-mcp-desktop-delivery.md).
 
 - [125 — Managing many saved plots](125-saved-plots-management.md).
   **Merged with Revision 1 (header and selection layout); review 1 resolved; awaiting owner testing.** Scrollable Saved plots list with

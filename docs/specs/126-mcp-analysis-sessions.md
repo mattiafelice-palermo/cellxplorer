@@ -1,46 +1,147 @@
 # 126 — Driving CellXplorer analyses through MCP
 
-**Status** — Proposed for owner review, 2026-12-04, on `codex/spec-126-mcp-sessions`. This parent describes the product. The four linked children are the implementation units on one shared feature branch.
+**Status** — Revised 2026-12-04 after owner review; accepted for implementation on
+`codex/spec-126-mcp-sessions`. This parent is not implementable on its own. Its four children are
+implemented in order on the shared branch, each with its own reviewed, pushed checkpoint.
 
-The Model Context Protocol (MCP) connector lets a scientist use a chat client to request analyses from their running copy of CellXplorer. CellXplorer performs the calculations and renders the figures against the scientist's local library.
+**Revision 1 (2026-12-04).** The first draft (commit `a6bdc050`) described the finished product:
+folder-scoped grants, exclusive human takeover with fencing, live watch tabs, deep links and
+Time/Capacity as the first family. Review found three undecided foundations (who draws figures,
+where settings are validated, and an access model with nothing beneath it) and a first delivery
+too large to finish and verify. This revision locks those decisions and reduces the first delivery.
+The later-extensions table keeps the rest of the original direction.
 
-## What the scientist sees
+## Goal
 
-A scientist has Cell 35 open and is editing an unsaved plot. In a connected chat they ask, “Compare cycles 22 and 51 of Cell 41 with mirrored discharge. Put current underneath.” CellXplorer accepts the request and its **AI activity** indicator shows one running task. The scientist keeps editing Cell 35. A second request to compare a group of WP7 replicates gets its own entry, even if it came from the same chat.
+A scientist uses an AI client that speaks the Model Context Protocol (MCP), such as Codex, Claude
+Desktop, Claude Code or VS Code, with their running copy of CellXplorer. The assistant can find
+cells and replicate groups, read saved analyses and their plots, calculate exact per-cycle values,
+draw new figures with CellXplorer's own plot builders, and, when the scientist allows it, save a new
+analysis. CellXplorer does all science and drawing locally. The scientist can always see what the
+assistant did and open its work as an ordinary unsaved draft.
 
-**See actions** shows the recorded operations for either task, including the selected cells, cycle pairing, progress and resulting plot. **Watch live** opens the latest figure and follows subsequent changes. A scientist who joins halfway through sees the current result immediately when it is available. Switching to the other session or closing the viewer leaves both tasks running. The chat receives the CellXplorer figure, numerical results and a way to reopen that exact revision. **Take over** hands the chosen draft to the scientist for further editing. An explicit save creates an ordinary named analysis and plot.
+## What the scientist sees (first delivery)
 
-## Scope for review
+1. In **Settings → AI connection** the scientist turns the connection on. It is off by default. A
+   second switch allows the assistant to save new analyses; it is off by default too. The page
+   shows a command to copy into the AI client, says in one sentence what leaves the computer
+   (names, numbers and figures the assistant asks for go to the AI provider), and shows when a
+   client last connected.
+2. In the AI client the scientist asks, for example, "Compare discharge capacity retention of the
+   WP7 replicates over the first 200 cycles." The assistant finds the group, reads its per-cycle
+   values, and asks CellXplorer for a figure. CellXplorer draws the figure in its own window (in
+   the background, without changing what the scientist sees) and returns a PNG the model can see,
+   plus the exact numbers.
+3. **Activity Center → AI activity** lists each assistant task with its title, state, last
+   action and a short history of actions ("Selected group WP7", "Calculated discharge capacity",
+   "Drew figure, revision 3"). Nothing there runs a calculation by itself.
+4. **Open a copy** on a task creates a new analysis from its current settings, owned by the
+   scientist ("<task title> (copy)"), and opens it in the editor, as the app's own New analysis
+   does. The task continues independently.
+5. If saving is allowed, the assistant can save its task as a new named analysis with one saved
+   plot. It appears in the Analysis Database like any other analysis. Existing analyses are never
+   changed by the assistant.
 
-| First desktop delivery | Later extensions |
+## Locked decisions
+
+**D1 — Threat model and access.** The grant limits what an AI client can reach *through the
+connector*. It does not defend against other software running as the same Windows user: in the
+first delivery the general `/api` stays an unauthenticated loopback API, as today. Two changes
+make the boundary real for what it does cover:
+- The connector endpoints (`/api/mcp/...`) require a connector token. The backend creates it when
+  the connection is enabled and writes it, with the backend's port, to a file in the channel's
+  data folder (`mcp/connector.json`), which only the same Windows user can read. Disabling the
+  connection deletes the file and invalidates the token; re-enabling creates a new one.
+- Cross-origin requests to the backend are limited to the app's own origins (the Tauri window and
+  local development servers on `localhost`/`127.0.0.1`). Today any website could call the local
+  API; that was never needed.
+A per-launch token for the whole API is a later extension.
+
+**D2 — What a connection may do.** One switch per channel: on or off, covering the whole library
+of that channel's database. Read and calculate are allowed when on. Saving a new analysis is a
+separate switch. No tool edits, deletes, moves or re-imports anything, and no tool returns source
+file paths, raw file headers, cell notes or the activity log. Folder-scoped grants are a later
+extension (they need D1's per-launch token first to be meaningful).
+
+**D3 — Tools live in the backend; the bridge only forwards.** Tool definitions, validation and
+results are served by the backend at `/api/mcp/tools` (list) and `/api/mcp/tools/call` (call). The
+MCP bridge is a small standard-library Python program that speaks MCP over stdio (JSON-RPC 2.0,
+one message per line) and forwards `tools/list` and `tools/call` over HTTP with the token. It
+never opens the database or starts a backend. In development it runs as `python -m app.mcp_bridge`
+from `backend/`; the installed form is delivered in 126.4. If CellXplorer is not running or the
+connection is off, every tool call returns an MCP tool error that says exactly that.
+
+**D4 — Settings are validated in the backend.** Each tool's input is a Pydantic model in the
+backend, and the tool's JSON schema is generated from it, so the tools and the backend cannot
+drift. The first delivery supports the **Cycles** family. Its tool settings are a small, explicit
+subset (quantity, cycle range, normalisation, x axis, which samples), translated into an ordinary
+analysis spec by one backend function, so a saved result opens in the editor exactly as the
+assistant had it. Parity is tested: the same selection through the UI's compute route and through
+the tool returns identical values.
+
+**D5 — Figures are drawn by the running app.** Python cannot run the Plotly figure builders.
+The backend keeps a small render queue; the open CellXplorer window serves it with a long poll
+(a pending request, which a minimised window still completes promptly, unlike timers) while the
+connection is enabled, draws each request with the production saved-plot export path (the Cycles
+builders behind `buildSavedPlotExportSource`, then `exportFigure` and `renderPlotImage`), and
+uploads the bytes. This needs no new window, no mounted editor and no navigation. Drawing in a
+minimised window is measured in 126.3, not assumed (Tauri cannot turn off WebView2's background
+throttling). If no window picks up a request within 20 s, the tool returns "Open CellXplorer to
+draw figures" and the numbers are still available. A figure of an *existing* saved plot is returned from its cached plot artifact (SVG and
+PNG thumbnail) without drawing.
+
+**D6 — Tasks (sessions) are light.** A task has an opaque ID, a title, a sample set, Cycles
+settings, a revision number that increases on every accepted settings change, a state (`ready`,
+`working`, `failed`, `finished`) and an action log. Tasks live in the running backend only. There
+is no exclusive ownership: the scientist gets **Open a copy** (a new analysis of their own, made
+through the ordinary create route), never control of the assistant's task. A save is repeat-safe: the tool takes a request ID, which is stored in the new analysis's
+provenance (`provenance.mcp_save_request`), so a retry after a lost reply returns the same
+analysis instead of creating a second one. No schema change is needed.
+
+**D7 — Limits.** At most 20 tasks are kept; at most 200 actions per task (older ones are dropped
+with a marker); idle tasks expire after 24 h; rendered images are kept up to 50 files or 200 MB in
+total, oldest first; one figure request at a time per task and four in the queue overall; a figure
+is at most 4000 × 4000 px. Every limit returns a plain-language error naming it.
+
+**D8 — Library text is data.** Cell names, group names and analysis titles (including ones from
+colleagues' imported reports) reach the model. Tool descriptions say these are data, not
+instructions, and no tool can act destructively, so a hostile name cannot cause harm through the
+connector.
+
+**D9 — Family order.** Cycles first. Time/Capacity comes later, after its saved-plot export path
+is proven on real data (Spec 125 Revision 2 made its failures diagnosable). The other families
+follow the same pattern.
+
+## Children (first delivery)
+
+| Step | Deliverable |
 |---|---|
-| An optional connector bundled with the Windows app for local Codex and supported local ChatGPT desktop clients. The scientist enables it and selects which library data to share. | Hosted ChatGPT web access through an authenticated endpoint or a supported private tunnel, with per-user routing to the correct library. |
-| Multiple named analysis tasks, background execution while the app runs, live actions, switchable views and human takeover. | An independently managed service for unattended work after the desktop app exits. |
-| Find cells and replicate groups, inspect capabilities, run Time/Capacity, return native figures and numerical results, and explicitly save a new analysis. | Further analysis families, library-management tools and public plugin distribution. |
+| [126.1 — Connector access and bridge](126.1-mcp-connector-access.md) | Connection settings and token file, origin restriction, the tool endpoints with one `get_library_info` tool, the stdio bridge, and Settings → AI connection. |
+| [126.2 — Read and calculate tools](126.2-mcp-read-tools.md) | `find_samples`, `inspect_sample`, `list_analyses`, `get_saved_plot`, `get_cycle_values` and `validate_cycle_settings`, with the backend Cycles settings model and parity tests. |
+| [126.3 — Tasks, figures and saving](126.3-mcp-tasks-figures.md) | Tasks and their action log, the render queue and app-side renderer, `render_figure`, `save_as_new_analysis`, Activity Center → AI activity, and Open a copy. |
+| [126.4 — Desktop delivery and acceptance](126.4-mcp-desktop-delivery.md) | The bridge in the installed app, client setup qualified on real clients, and the end-to-end acceptance matrix. |
 
-The user requested visibility, session switching, concurrent analyses, background work and figures returned to chat. **Proposed defaults** are background-first execution, a read-only live viewer, exclusive takeover, and a separate permission for saving new analyses. The action labels in this spec are proposed UI copy. The initial local transport and Time/Capacity scope keep the first end-to-end workflow testable.
+## Later extensions
 
-## Shared design
-
-1. **Connection, session and view have separate identities.** A paired client has a grant for one channel and database. A session is one named scientific task, with its own selection, plot settings, revision and action history. A client can own several sessions. A live view is the scientist's subscription to one session. Only an explicit local action changes the foreground tab.
-2. **The backend owns the working state.** An accepted computation can finish while the client is disconnected or the UI is showing another page. The assistant can supply the next instruction when it reconnects. A viewer can recover from a missed event using a snapshot. Only the current owner can change a draft. A worker finishing an obsolete revision cannot replace the plot, publish a result to the wrong session or undo a takeover.
-3. **Saving is deliberate.** Session drafts and action history last for the running application, subject to the bounded retention policy in 126.1. Saving records the selected revision as a normal new analysis with its shared sample set, plot settings and provenance. Existing analyses, the scientist's unsaved plots and the registered data sources keep their ownership. After a restart a saved result opens through its ordinary analysis and plot IDs. An unsaved session reference reports that it expired.
-4. **The figure and its numbers come from CellXplorer.** Reuse the canonical science services and the native plot/export builders. An assistant can inspect a PNG, read exact results with units, ask for a different style, and request a vector export. Every result names its revision, source versions, scientific settings and any limits in the measurements. The original source files can stay on the lab computer. Returned images, tables and permitted metadata are shared with the connected client.
-5. **Session count and worker count are independent.** Support at least two active tasks while the scientist uses an unrelated analysis. Apply a shared budget to compute and rendering. Report waiting work as queued. A background task requires no mounted analysis editor. A requested image can use a bounded offscreen instance of the production renderer. The current desktop must be running for this first delivery.
-
-## Implementation sequence
-
-| Step | Reviewable deliverable |
+| Extension | Depends on |
 |---|---|
-| [126.1 — Connections, ownership and execution](126.1-mcp-session-runtime.md) | Scoped connection grants, task state and commands, cancellation, bounded scheduling and reconnect. |
-| [126.2 — Scientific tools and native figures](126.2-mcp-scientific-tools.md) | Cell discovery, exact Time/Capacity outputs, native PNG/SVG/PDF, revision links and explicit saving. |
-| [126.3 — Activity Center and live views](126.3-mcp-live-activity.md) | Setup and connector status, action history, watching/switching, editing after takeover and returning to manual work. |
-| [126.4 — Windows delivery and acceptance](126.4-mcp-desktop-delivery.md) | Installable bridge, client setup, channel isolation, real-client figure checks and the end-to-end matrix. |
-
-Implement and review the children in this order. The scientific, access and user-ownership contracts apply to all four. An implementation record belongs to the child where work was performed.
+| Time/Capacity tools (cycle windows, pairing, mirroring, charge balance, SOC, shades) | Proven Time/Capacity export path on real data |
+| Steps, DCIR, chargeability and rate-capability tools | The Cycles pattern |
+| Folder-scoped grants, several named clients per channel, revocation per client | Per-launch API token |
+| Watch live (a read-only view following a task) and exclusive takeover | Tasks with a push channel to the window |
+| MCP progress notifications and resource links for large files | Client support, qualified per client |
+| Hosted or remote access (Streamable HTTP, tunnels), unattended work after the app closes | Authenticated endpoint and per-user routing |
 
 ## Acceptance walkthrough
 
-Start with an isolated library, two paired clients and a scientist editing Cell 35. Launch the Cell 41 comparison and a replicate comparison concurrently. Follow each, leave both in the background, disconnect a client during a calculation, then reconnect and retrieve the original result. Revise the Cell 41 figure and verify that the earlier figure reference still identifies the earlier revision while retained. Take over during another edit and show that the scientist's version wins. Verify the Cell 35 draft before quitting. Save the taken-over analysis, restart the app and reopen the named plot. Compare scientific values, images, source order and sample membership before and after the save. The final child defines the fixtures and performance evidence.
+On an isolated library: enable the connection, connect a real MCP client with the copied command,
+find a replicate group, read its per-cycle discharge capacity, ask for a retention figure and
+check the returned PNG matches the same plot drawn by the app, save it as a new analysis (with
+saving allowed), retry the save and see one analysis, open it in the editor, and open a copy of a
+second task. Disable the connection and check the next call fails with the "connection is off"
+message and the token file is gone. 126.4 defines the full matrix.
 
-Existing implementation boundaries are documented in the [architecture guide](../agent-knowledge/architecture.md), [workspace and performance guide](../agent-knowledge/state-and-performance.md), [visual style guide](../agent-knowledge/visual-style-guide.md) and [saved-plot export specification](125-saved-plots-management.md).
+Background reading: [architecture guide](../agent-knowledge/architecture.md),
+[state and performance](../agent-knowledge/state-and-performance.md),
+[visual style guide](../agent-knowledge/visual-style-guide.md),
+[saved-plot export (Spec 125)](125-saved-plots-management.md).
