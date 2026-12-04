@@ -80,7 +80,7 @@ test("approval card buttons map to the four decisions", () => {
 
 test("approval notifications are bounded, single-line and announced once", () => {
   assert.deepEqual(approvalNotificationText(null, "Save a new analysis 'A'"), {
-    client: "An AI client", summary: "Save a new analysis 'A'",
+    client: "An AI client", summary: "save a new analysis 'A'",
   });
   const text = approvalNotificationText("Codex\n", `x\ny${"z".repeat(500)}`);
   assert.equal(text.client, "Codex");
@@ -93,7 +93,7 @@ test("approval notifications are bounded, single-line and announced once", () =>
 test("session grants are described", () => {
   assert.equal(grantsLabel("all"), "Everything allowed");
   assert.equal(grantsLabel([]), "No session grants");
-  assert.equal(grantsLabel(["create", "change"]), "creating new things, changing existing things allowed");
+  assert.equal(grantsLabel(["create", "change"]), "Allowed: creating new things, changing existing things");
 });
 
 test("the AI view shows when the connection is on or tasks exist", () => {

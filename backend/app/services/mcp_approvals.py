@@ -229,6 +229,27 @@ def cancel_session(session_id: str) -> int:
         return count
 
 
+def revoke_session(session_id: str) -> bool:
+    """Take a session's grants away, including grants hidden in answered approvals.
+
+    An approval answered "for this session" after its call stopped waiting stays
+    until the next identical call consumes it; without this, that call would
+    still run after the scientist revoked the grant. "Allow once" answers stay:
+    they cover exactly the one call the scientist saw.
+    """
+    revoked = mcp_sessions.revoke(session_id)
+    with _cond:
+        for approval in list(_approvals.values()):
+            if (
+                approval.session_id == session_id
+                and approval.state == "approved"
+                and approval.decision in ("category", "all")
+            ):
+                _approvals.pop(approval.approval_id, None)
+        _cond.notify_all()
+    return revoked
+
+
 def end_session(session_id: str) -> bool:
     """End a session: its grants go and its pending approvals are cancelled."""
     ended = mcp_sessions.end(session_id)

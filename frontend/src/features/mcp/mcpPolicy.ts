@@ -161,7 +161,9 @@ export function approvalButtons(
 /** Notification text: "<client> asks to <summary>". The summary is library-derived data. */
 export function approvalNotificationText(client: string | null, summary: string): { client: string; summary: string } {
   const clean = (value: string, limit: number) => value.replace(/\p{Cc}+/gu, " ").trim().slice(0, limit);
-  return { client: clean(client ?? "", 80) || "An AI client", summary: clean(summary, 240) };
+  // Summaries start with a verb ("Save a new analysis ..."); they follow "asks to".
+  const text = clean(summary, 240);
+  return { client: clean(client ?? "", 80) || "An AI client", summary: text.charAt(0).toLowerCase() + text.slice(1) };
 }
 
 /** Approval IDs not yet announced; `announced` is updated by the caller. */
@@ -176,7 +178,7 @@ export function unannouncedApprovals<T extends { approval_id: string }>(
 export function grantsLabel(grants: "all" | readonly ApprovalCategory[]): string {
   if (grants === "all") return "Everything allowed";
   if (grants.length === 0) return "No session grants";
-  return grants.map((category) => CATEGORY_NOUN[category]).join(", ") + " allowed";
+  return "Allowed: " + grants.map((category) => CATEGORY_NOUN[category]).join(", ");
 }
 
 export const POLICY_ROWS: {

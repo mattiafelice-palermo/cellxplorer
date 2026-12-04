@@ -257,6 +257,22 @@ class DecisionTests(ApprovalBase):
         self.assertTrue(self.call("create", "c")["isError"])
         self.assertFalse(mcp_sessions.revoke("no-such-session"))
 
+    def test_revoke_also_drops_late_session_answers(self):
+        # Answered "for this session" after the call stopped waiting: the
+        # answer must not run the repeated call once the grant is revoked.
+        first = self.call("create", "a")
+        mcp_approvals.decide(first["structuredContent"]["approval_id"], "category")
+        self.assertTrue(mcp_approvals.revoke_session(SESSION))
+        repeat = self.call("create", "a")
+        self.assertTrue(repeat["isError"])
+        self.assertEqual(repeat["structuredContent"]["state"], "pending")
+
+    def test_revoke_keeps_late_allow_once(self):
+        first = self.call("create", "a")
+        mcp_approvals.decide(first["structuredContent"]["approval_id"], "once")
+        mcp_approvals.revoke_session(SESSION)
+        self.assertFalse(self.call("create", "a")["isError"])
+
     def test_session_end_cancels_pending_and_drops_grants(self):
         mcp_approvals.WAIT_SECONDS = 5
         out = {}

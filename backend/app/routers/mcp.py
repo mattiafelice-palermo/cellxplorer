@@ -163,7 +163,7 @@ def decide_approval(approval_id: str, body: ApprovalDecision, db: Session = Depe
 
 @router.post("/sessions/{session_id}/revoke")
 def revoke_session(session_id: str):
-    if not mcp_sessions.revoke(session_id):
+    if not mcp_approvals.revoke_session(session_id):
         raise HTTPException(404, "This session is no longer active.")
     return {"revoked": True}
 

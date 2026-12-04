@@ -7,7 +7,7 @@ import {
   decideMcpApproval, revokeMcpSession,
   type McpApprovalDecision, type McpApprovals, type McpPendingApproval,
 } from "../../api";
-import { approvalButtons, grantsLabel } from "./mcpPolicy";
+import { approvalButtons, approvalNotificationText, grantsLabel } from "./mcpPolicy";
 
 export const MCP_APPROVALS_QUERY_KEY = ["mcp-approvals"];
 
@@ -19,13 +19,14 @@ function ageLabel(iso: string, now = Date.now()): string {
 function ApprovalCard({ approval, busy, onDecide }: {
   approval: McpPendingApproval; busy: boolean; onDecide: (decision: McpApprovalDecision) => void;
 }) {
+  const text = approvalNotificationText(approval.client_name, approval.summary);
   return (
     <Paper withBorder p="sm">
       <Stack gap="xs">
         <Group justify="space-between" wrap="nowrap" align="flex-start" gap="xs">
           <Box style={{ minWidth: 0 }}>
             <Text size="sm" fw={700}>
-              {approval.client_name ?? "An AI client"} asks to {approval.summary}
+              {text.client} asks to {text.summary}
             </Text>
             <Text size="xs" c="dimmed">
               {approval.reason === "bulk" ? "Many changes in a short time · " : ""}
