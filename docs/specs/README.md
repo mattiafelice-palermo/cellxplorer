@@ -9,6 +9,18 @@
   [126.3 — Tasks, figures and saving](126.3-mcp-tasks-figures.md), then
   [126.4 — Desktop delivery and acceptance](126.4-mcp-desktop-delivery.md).
   [Review 1](reviews/126-mcp-analysis-sessions-review.md).
+  **Amendment 2 (planned 2026-12-04):** approvals and session grants, then the remaining features in
+  four rounds. Round 1: [126.5 — Permissions and approvals](126.5-mcp-permissions-approvals.md),
+  [126.6 — Library discovery](126.6-mcp-library-discovery.md),
+  [126.7 — Cycles completion](126.7-mcp-cycles-completion.md). Round 2:
+  [126.8 — Family tasks](126.8-mcp-family-tasks.md),
+  [126.9 — Time/Capacity](126.9-mcp-time-capacity.md),
+  [126.10 — Figure style](126.10-mcp-figure-style.md). Round 3:
+  [126.11 — Library changes and exports](126.11-mcp-library-changes.md),
+  [126.12 — Scientist visibility](126.12-mcp-scientist-visibility.md). Round 4:
+  [126.13 — MCP protocol features](126.13-mcp-protocol-features.md),
+  [126.14 — Access hardening and clients](126.14-mcp-access-clients.md),
+  [126.15 — Qualification and help](126.15-mcp-qualification-help.md).
 
 - [125 — Managing many saved plots](125-saved-plots-management.md).
   **Merged with Revision 1 (header and selection layout); review 1 resolved; awaiting owner testing.** Scrollable Saved plots list with

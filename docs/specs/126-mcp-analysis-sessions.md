@@ -1,12 +1,20 @@
 # 126 — Driving CellXplorer analyses through MCP
 
 **Status** — Revised 2026-12-04 after owner review; accepted for implementation on
-`codex/spec-126-mcp-sessions`. This parent is not implementable on its own. Its four children are
+`codex/spec-126-mcp-sessions`. This parent is not implementable on its own. Its children are
 implemented in order on the shared branch, each with its own reviewed, pushed checkpoint.
-All four are implemented, the 10-minute minimised-window run passed in an installed build, and
-Codex is qualified as a real client. A second client and an app update with a bridge connected
-remain open.
+The first delivery (126.1–126.4) is implemented, the 10-minute minimised-window run passed in an
+installed build, and Codex is qualified as a real client. Amendment 2 adds children 126.5–126.15,
+which complete the feature in four rounds; none is implemented yet.
 Review document: [review 1](reviews/126-mcp-analysis-sessions-review.md).
+
+**Amendment 2 (2026-12-04, owner request).** The owner asked to complete the feature map
+([`docs/mcp-feature-map.md`](../mcp-feature-map.md)) on this branch, and for a way to give a
+standing approval for a session's next actions, or to let a second model decide when approval is
+strictly needed. This amendment changes D2 (the connection may now create and change library
+objects, behind approvals; it still never deletes), adds D10–D13, extends the children table with
+four rounds and replaces the later-extensions table. The branch is merged only after the last
+child and the final review.
 
 **Revision 1 (2026-12-04).** The first draft (commit `a6bdc050`) described the finished product:
 folder-scoped grants, exclusive human takeover with fencing, live watch tabs, deep links and
@@ -66,6 +74,11 @@ of that channel's database. Read and calculate are allowed when on. Saving a new
 separate switch. No tool edits, deletes, moves or re-imports anything, and no tool returns source
 file paths, raw file headers, cell notes or the activity log. Folder-scoped grants are a later
 extension (they need D1's per-launch token first to be meaningful).
+*Amended (Amendment 2):* tools fall into the four categories of D10. "Create" tools add new library
+objects or files and "change" tools alter existing ones (a cell's name, an analysis's plots or
+folder), each behind D10's approvals. **No tool ever deletes anything** or re-imports sources, and
+the privacy rules above stay: no source paths, raw headers, cell notes, user metadata entries,
+barcodes, remarks or device identifiers, and no activity log. Folder-scoped access is 126.14.
 
 **D3 — Tools live in the backend; the bridge only forwards.** Tool definitions, validation and
 results are served by the backend at `/api/mcp/tools` (list) and `/api/mcp/tools/call` (call). The
@@ -116,6 +129,49 @@ connector.
 **D9 — Family order.** Cycles first. Time/Capacity comes later, after its saved-plot export path
 is proven on real data (Spec 125 Revision 2 made its failures diagnosable). The other families
 follow the same pattern.
+*Amended (Amendment 2):* Steps, DCIR, chargeability and rate capability come in 126.8, then
+Time/Capacity in 126.9. 126.9 must show its export path on a real Time/Capacity recording before
+its figure tool is enabled; until then its values tools ship and its figures say they are not
+available yet.
+
+**D10 — Permissions and approvals belong to CellXplorer (Amendment 2).** Every tool declares one
+category: **read** (reads the library or tasks), **work** (the assistant's own temporary work:
+tasks, task calculations and figures), **create** (adds a new analysis, replicate group or exported
+file; never changes an existing one) or **change** (alters an existing cell name, analysis or
+folder placement). Settings → AI connection sets a policy per category: read is always allowed
+while the connection is on; work is Allow (default) or Ask; create and change are Allow, Ask
+(default) or Off. This replaces the "Allow saving" switch. When a call needs approval,
+CellXplorer shows it in its own window (an approval card in Activity Center → AI activity, the
+header badge, and a Windows notification), naming the client, the tool and what will happen in
+plain words. The scientist answers **Allow once**, **Allow <category> for this session**, **Allow
+everything for this session** or **Deny**. A *session* is one running bridge process (one client
+connection); its grants end when it disconnects, after 2 hours without calls, or when the scientist
+revokes them in Activity Center. A grant never covers a category whose policy is Off. Even with a
+grant or an Allow policy, CellXplorer asks again when one session makes more than 20 create or
+change calls within 10 minutes (the bulk guard). Clients may also show the approval themselves
+once the bridge supports MCP elicitation (126.13); CellXplorer stays the authority either way. MCP
+tool annotations stay honest (126.4): a client may run tools without its own prompt because
+CellXplorer asks where it matters.
+
+**D11 — No model inside CellXplorer decides approvals (Amendment 2).** CellXplorer does not call a
+language model to review the assistant's calls. It is local-first and has no provider account, a
+reviewer would send the library data out a second time, and MCP sampling would ask the same
+client's model, which is not an independent check. The "only when strictly necessary" rule is
+deterministic instead: D10's categories (reads and the assistant's own work never ask by default)
+and the bulk guard. A client-side reviewer, such as Codex's automatic approval review, can be
+layered on top by the scientist; the help page (126.15) explains how.
+
+**D12 — Changes to existing analyses are guarded (Amendment 2).** `PUT /api/analyses/{id}` today
+replaces the whole spec with no revision check, so an assistant's change would be lost at the
+editor's next autosave (and vice versa). Before any change tool touches an analysis, 126.11 adds a
+compare-and-swap precondition (`expected_modified_at`) to that route, sent by the editor, and a
+reload-and-notice path in the editor when it is refused. Change tools use the same precondition.
+
+**D13 — Files the assistant exports go to the scientist's Downloads (Amendment 2).** Exported
+values, figures and portable reports are written by the same backend path as the app's own
+"folder" download mode, into the configured download folder (or the Windows Downloads folder when
+none is set), never overwriting, and recorded in the header's Downloads list. The tool returns the
+file name, never a path.
 
 ## Children (first delivery)
 
@@ -126,16 +182,37 @@ follow the same pattern.
 | [126.3 — Tasks, figures and saving](126.3-mcp-tasks-figures.md) | Tasks and their action log, the render queue and app-side renderer, `render_figure`, `save_as_new_analysis`, Activity Center → AI activity, and Open a copy. |
 | [126.4 — Desktop delivery and acceptance](126.4-mcp-desktop-delivery.md) | The bridge in the installed app, client setup qualified on real clients, and the end-to-end acceptance matrix. |
 
+## Children (Amendment 2: completing the feature)
+
+Implemented strictly in this order, one child at a time, each implemented, reviewed against its
+spec, fixed and pushed before the next starts. A round ends with all its children reviewed; the
+final cumulative review runs after round 4.
+
+| Round | Step | Deliverable |
+|---|---|---|
+| 1 | [126.5 — Permissions and approvals](126.5-mcp-permissions-approvals.md) | Tool categories, per-category policies, bridge sessions, approval cards and notifications, session grants, bulk guard (D10). |
+| 1 | [126.6 — Library discovery](126.6-mcp-library-discovery.md) | Metadata search, folder tree, source summaries without paths, protocol structure, full analysis settings, start a task from an existing analysis. |
+| 1 | [126.7 — Cycles completion](126.7-mcp-cycles-completion.md) | FEC x axis, diagnostic cycles, dispersion, summary metrics, group comparison, calculation explainers. |
+| 2 | [126.8 — Family tasks: Steps, DCIR, chargeability, rate capability](126.8-mcp-family-tasks.md) | Tasks generalised to a family and several plots; values and figures for the four protocol-derived families. |
+| 2 | [126.9 — Time/Capacity tools](126.9-mcp-time-capacity.md) | Voltage curves, dQ/dV and dV/dQ, charge balance and SOC, cycle windows; figures after the real-data gate (D9). |
+| 2 | [126.10 — Figure style and export](126.10-mcp-figure-style.md) | Style settings, presets, log axes, plot titles, redraw of saved plots, and the 1-pixel PNG fix. |
+| 3 | [126.11 — Library changes and exports](126.11-mcp-library-changes.md) | D12's guard; add a plot to an analysis, file an analysis, create a replicate group, rename a cell; export values, figures and portable reports (D13). |
+| 3 | [126.12 — Scientist visibility](126.12-mcp-scientist-visibility.md) | Watch a task live, take it over, notes from the assistant and the scientist, what-was-sent record, tasks kept across restarts. |
+| 4 | [126.13 — MCP protocol features](126.13-mcp-protocol-features.md) | Concurrent bridge; approvals by elicitation; progress, cancellation and long calculations; resources and prompts. |
+| 4 | [126.14 — Access hardening and clients](126.14-mcp-access-clients.md) | Per-launch API token and Host check, folder-scoped access, pseudonymised names, opt-in metadata, named clients with revocation, connection test. |
+| 4 | [126.15 — Qualification and help](126.15-mcp-qualification-help.md) | A second real client, an update while connected, the full acceptance walkthrough, a question set for answer quality, and the help page. |
+
 ## Later extensions
 
-| Extension | Depends on |
+Not part of this feature; each needs a decision of its own.
+
+| Extension | Why it is not in this feature |
 |---|---|
-| Time/Capacity tools (cycle windows, pairing, mirroring, charge balance, SOC, shades) | Proven Time/Capacity export path on real data |
-| Steps, DCIR, chargeability and rate-capability tools | The Cycles pattern |
-| Folder-scoped grants, several named clients per channel, revocation per client | Per-launch API token |
-| Watch live (a read-only view following a task) and exclusive takeover | Tasks with a push channel to the window |
-| MCP progress notifications and resource links for large files | Client support, qualified per client |
-| Hosted or remote access (Streamable HTTP, tunnels), unattended work after the app closes | Authenticated endpoint and per-user routing |
+| Hosted or remote access (Streamable HTTP, tunnels), unattended work after the app closes | Needs an authenticated network endpoint and per-user routing; CellXplorer is local-first. |
+| Figures with no app window open (headless drawing) | Needs a second Plotly runtime outside the window (D5); the minimised window already works. |
+| Importing new source files through the assistant | Needs source paths, which D2 keeps from the AI provider; the app's import is quick. |
+| Editing cell notes | Notes are private by D2. |
+| Multi-panel figures | No figure builder composes several saved plots; a new plotting feature in the app first. |
 
 ## Acceptance walkthrough
 

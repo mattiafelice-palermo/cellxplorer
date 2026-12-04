@@ -1,0 +1,158 @@
+# CellXplorer AI connection (MCP): feature map
+
+Status on 2026-12-04, branch `codex/spec-126-mcp-sessions` (Spec 126, not yet merged).
+`[x]` is implemented and tested; `[ ]` is not built yet. Items marked *(risk)* change or export the
+scientist's data and need an explicit permission design before they are built.
+The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
+`docs/specs/README.md`); the permission design for *(risk)* items is 126.5 (D10).
+
+## 1. Connection and setup
+
+- [x] AI connection switch per channel (Stable, Beta, Alpha), off by default
+- [x] Separate "Allow saving new analyses" switch, off by default
+- [x] Connector token in a file only the Windows user can read, replaced every time the connection is turned on
+- [x] Settings → AI connection shows the command to copy (`codex mcp add` and `mcpServers` JSON)
+- [x] Settings shows when a client last connected
+- [x] Installed bridge inside the app's own backend program (no Python needed)
+- [x] Different server names per channel, so several editions can be used in one client
+- [x] A second backend on the same library cannot break the connection
+- [x] Tool annotations (`readOnlyHint` and others): Codex runs the tools without asking by default
+- [x] Settings explains Codex's stricter `writes` approval mode (ask before anything but reading)
+- [ ] Approval guidance for other clients (Claude Desktop, VS Code) once they are qualified
+- [ ] "Add to Claude Desktop / Codex / VS Code" button that writes the client's settings, with consent
+- [ ] "Test connection" button in Settings
+- [ ] Named clients, with a list of connected clients and revocation per client
+- [ ] Help page for scientists: what the assistant can do, what leaves the computer, example questions
+
+## 2. Security and privacy
+
+- [x] Only the app's own origins may call the backend; other websites are refused
+- [x] No tool returns source file paths, raw file headers, cell notes or the activity log
+- [x] Unexpected errors return a fixed message; paths and SQL text stay in the app's log
+- [x] Library text (cell, group, analysis names) is labelled as data, not instructions
+- [x] Read-only by design: no tool edits, deletes, moves or re-imports anything
+- [x] Limits: 20 tasks, 200 actions per task, 24 h idle expiry, figure queue and size limits
+- [ ] Token for the whole local API, not just the connector endpoints
+- [ ] Host check against DNS rebinding for the general API
+- [ ] Folder-scoped access (the assistant sees only chosen folders)
+- [ ] Permission per capability (for example values yes, figures no)
+- [ ] Pseudonymised names: send "Cell A", "Group 1" instead of real names
+- [ ] Opt-in sharing of selected metadata fields or cell notes
+- [ ] Per-task record of what was sent to the AI provider, exportable
+
+## 3. Finding and reading the library
+
+- [x] `get_library_info`: library identity, channel and counts
+- [x] `find_samples`: cells and replicate groups by part of their name, with paging
+- [x] `inspect_sample`: a cell's or group's summary
+- [x] `list_analyses`: saved analyses by part of their title, with paging
+- [x] `get_saved_plot`: an existing saved plot's cached image without redrawing
+- [ ] Search by metadata (chemistry, active mass, instrument, channel, date, protocol)
+- [ ] Browse the folder and project tree
+- [ ] Source list of a cell without paths (number of sources, formats, dates, continuations)
+- [ ] Protocol and step structure of a cell (from protocol recognition)
+- [ ] Read an existing analysis's full settings, so the assistant can reproduce or vary it
+- [ ] Start a task from an existing analysis ("continue from this analysis")
+
+## 4. Calculations, by analysis family
+
+### Cycles
+- [x] Per-cycle values: capacity, specific capacity, coulombic efficiency, retention and the other Cycles quantities
+- [x] Cycle range, retention reference (max of first n cycles, or a given cycle)
+- [x] Replicate mean and spread, with or without individual cells
+- [x] Normalisation by active mass
+- [x] `validate_cycle_settings`: check settings before calculating
+- [x] Values identical to the Cycles tab (parity tests)
+- [ ] X axis other than cycle number
+- [ ] Diagnostic-cycle handling (exclude or select check-up cycles)
+- [ ] Summary metrics: cycles to 80 % retention, fade per 100 cycles, first-cycle loss
+
+### Time/Capacity
+- [ ] Voltage against time or capacity for chosen cycles
+- [ ] Cycle windows, pairing, mirroring, charge balance, state of charge, shading
+- [ ] dQ/dV and dV/dQ
+
+### Other families
+- [ ] Steps
+- [ ] DCIR
+- [ ] Chargeability
+- [ ] Rate capability
+
+### Across families
+- [ ] Comparison between groups (differences with uncertainty)
+- [ ] Explain how a value was calculated (equations and settings, as the app's explainers show)
+
+## 5. Assistant tasks
+
+- [x] `start_task`, `update_task` with revision check, `get_task`, `list_tasks`, `get_task_values`, `finish_task`
+- [x] Action log per task, readable by the scientist
+- [x] Tasks expire and are limited, with plain-language errors
+- [ ] Tasks survive an app restart
+- [ ] Several plots or families in one task
+- [ ] A note from the assistant shown to the scientist (its reasoning or conclusion)
+- [ ] Scientist comments that the assistant can read back
+
+## 6. Figures
+
+- [x] PNG, SVG and PDF drawn by the app's own plot builders
+- [x] The scientist's window, tab and zoom are not disturbed
+- [x] Works with the window minimised (10-minute installed-app run: 11 of 11 figures)
+- [x] Queue limits and an "Open CellXplorer" message when no window is open
+- [ ] Style control: colours, line widths, fonts, legend, axis ranges, log axes, titles
+- [ ] Apply a saved style group or a journal preset
+- [ ] Multi-panel figures
+- [ ] Redraw an existing saved plot at a chosen size and format
+- [ ] Figures when no app window is open (headless drawing)
+- [ ] Measured with the window covered by another app
+- [ ] Fix the 1-pixel PNG export truncation (existing export bug, not specific to the AI connection)
+
+## 7. Saving and handing over
+
+- [x] `save_as_new_analysis`: a new analysis with one plot, safe to retry
+- [x] Saved analysis records that the assistant made it (provenance and activity entry)
+- [x] Open lists refresh when the assistant saves
+- [x] Open a copy: the scientist gets the task as their own analysis
+- [ ] Add a plot to an existing analysis *(risk)*
+- [ ] Put the saved analysis in a chosen folder
+- [ ] Create a replicate group *(risk)*
+- [ ] Rename cells or edit notes *(risk)*
+- [ ] Export values as CSV or Excel to a file the scientist chooses
+- [ ] Export a portable HTML report
+- [ ] Import new source files *(risk)*
+
+## 8. What the scientist sees
+
+- [x] Activity Center → AI activity: tasks, state, last action, history
+- [x] Badge in the header while tasks exist
+- [ ] Watch live: a read-only view that follows a task
+- [ ] Take over a task exclusively
+- [ ] Desktop notification when the assistant saves something
+
+## 9. MCP protocol features
+
+- [x] stdio transport, JSON-RPC 2.0, `tools/list` and `tools/call`
+- [x] Structured results plus a text summary
+- [x] PNG as image content; SVG and PDF as resources
+- [ ] Progress notifications for long calculations
+- [ ] Cancellation of a running call
+- [ ] Resources: the library, analyses and plots as browsable resources
+- [ ] Prompts: ready-made requests ("compare retention of a group", "summarise a cell")
+- [ ] Resource links for large files instead of inline bytes
+- [ ] Remote access (Streamable HTTP), work after the app is closed
+
+## 10. Reliability
+
+- [x] The bridge reconnects after the token changes, without restarting the client
+- [x] A window that closes mid-figure gives the figure back to the queue
+- [x] Clear messages when the app is closed or the connection is off
+- [ ] Update the app while a client keeps the bridge connected
+- [ ] Long cold calculations beyond the 180 s budget (progress or a background job)
+
+## 11. Qualification
+
+- [x] Unit, parity and privacy tests; preflight passes
+- [x] Installed-app checks: bridge, two libraries side by side, saving, limits, minimised window
+- [x] Codex qualified as a real client (all tools, PNG seen by the model, SVG/PDF as resources, repeat-safe save)
+- [ ] A second real client (Claude Desktop or VS Code) qualified
+- [ ] Full acceptance walkthrough with a real client (replicate group, turning the connection off)
+- [ ] A set of typical scientist questions to check the quality of the assistant's answers
