@@ -557,15 +557,21 @@ export interface McpTaskDetail {
   n_actions: number;
   earlier_actions_dropped: number;
   saved_analysis_id: number | null;
+  /** The task's analysis spec; `saved_plots` holds every plot of the task (Spec 126.8). */
   spec: AnalysisSpec;
+  /** The first plot of the task. */
   plot: SavedAnalysisPlot;
+  plots?: Array<{ plot_key: string; family: McpTaskFamily; name: string }>;
 }
 
 export const getMcpTasks = () => get<McpTaskList>("/api/mcp/tasks");
 export const getMcpTask = (taskId: string) => get<McpTaskDetail>(`/api/mcp/tasks/${encodeURIComponent(taskId)}`);
 
+export type McpTaskFamily = "cycles" | "steps" | "dcir" | "chargeability" | "rate_capability";
+
 export interface McpRenderRequest {
   id: string;
+  family?: McpTaskFamily;
   task_id: string;
   revision: number;
   spec: AnalysisSpec;
@@ -591,8 +597,9 @@ export async function nextMcpRenderRequest(waitSeconds: number, signal?: AbortSi
   return res.json();
 }
 
-export const getMcpRenderResult = (requestId: string) =>
-  get<ComputeResult>(`/api/mcp/render-queue/${encodeURIComponent(requestId)}/result`);
+/** The family's own result shape; the caller knows it from the request's family. */
+export const getMcpRenderResult = <T = ComputeResult>(requestId: string) =>
+  get<T>(`/api/mcp/render-queue/${encodeURIComponent(requestId)}/result`);
 
 /** Raw upload of a drawn figure; `variant: "model"` is the reduced PNG copy. */
 export async function uploadMcpRenderImage(

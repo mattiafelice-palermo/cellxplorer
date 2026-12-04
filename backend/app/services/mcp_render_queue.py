@@ -74,6 +74,8 @@ class RenderRequest:
     width: int
     height: int | None
     created: float
+    # The analysis family of the plot (Spec 126.8); the app draws it with that family's builders.
+    family: str = "cycles"
     state: str = "queued"
     claimed_at: float | None = None
     acknowledged: bool = False
@@ -92,6 +94,7 @@ class RenderRequest:
             "revision": self.revision,
             "spec": self.spec,
             "plot": self.plot,
+            "family": self.family,
             "result_key": self.result_key,
             "format": self.format,
             "width": self.width,
@@ -172,6 +175,7 @@ def submit(
     fmt: str,
     width: int,
     height: int | None,
+    family: str = "cycles",
 ) -> RenderRequest:
     if width > MAX_SIDE_PX or (height is not None and height > MAX_SIDE_PX):
         raise ToolInputError(f"A figure is at most {MAX_SIDE_PX} x {MAX_SIDE_PX} px.")
@@ -193,6 +197,7 @@ def submit(
             revision=revision,
             spec=spec,
             plot=plot,
+            family=family,
             result_key=result_key,
             format=fmt,
             width=width,

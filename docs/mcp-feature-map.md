@@ -52,7 +52,7 @@ The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
 - [x] Source list of a cell without paths (formats, systems, techniques, dates, counts, availability)
 - [x] `get_protocol`: step structure of a cell source, without path or hash
 - [x] `get_analysis`: samples, per-plot visibility and every saved plot's settings (all six families)
-- [x] `start_task_from_analysis` (Cycles plots; settings the task cannot express are kept)
+- [x] `start_task_from_analysis` (Cycles, Steps, DCIR, Chargeability and Rate capability plots; settings the task cannot express are kept)
 
 ## 4. Calculations, by analysis family
 
@@ -73,10 +73,10 @@ The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
 - [ ] dQ/dV and dV/dQ
 
 ### Other families
-- [ ] Steps
-- [ ] DCIR
-- [ ] Chargeability
-- [ ] Rate capability
+- [x] Steps (`family: "steps"`: segments and targets, quantity, direction, x axis; values capped at 5,000 per series)
+- [x] DCIR (`family: "dcir"` and `find_dcir_pulses` to see the candidate pulses before choosing)
+- [x] Chargeability (`family: "chargeability"`)
+- [x] Rate capability (`family: "rate_capability"`)
 
 ### Across families
 - [x] Comparison between groups (differences with uncertainty; `compare_groups`, no significance claims)
@@ -88,7 +88,7 @@ The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
 - [x] Action log per task, readable by the scientist
 - [x] Tasks expire and are limited, with plain-language errors
 - [ ] Tasks survive an app restart
-- [ ] Several plots or families in one task
+- [x] Several plots or families in one task (up to 8; `add_task_plot`, `remove_task_plot`, `plot_key`; saved into one analysis)
 - [ ] A note from the assistant shown to the scientist (its reasoning or conclusion)
 - [ ] Scientist comments that the assistant can read back
 

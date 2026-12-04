@@ -8,10 +8,22 @@ import {
   getMcpSettings,
   nextMcpRenderRequest,
   uploadMcpRenderImage,
+  type AnalysisSpec,
+  type AnalysisTabKey,
+  type ComputeResult,
   type McpRenderRequest,
+  type McpTaskFamily,
 } from "../../api";
 import { MCP_SETTINGS_QUERY_KEY } from "../../components/AiConnectionSettings";
-import { cyclesExportSource, savedPlotEmptyReason } from "../analyses/editor/artifacts/savedPlotExportSource";
+import {
+  chargeabilityExportSource,
+  cyclesExportSource,
+  dcirExportSource,
+  rateCapabilityExportSource,
+  savedPlotEmptyReason,
+  stepsExportSource,
+  type SavedPlotExportSource,
+} from "../analyses/editor/artifacts/savedPlotExportSource";
 import { exportFigure, plotExportSizeProblem, renderPlotImage, resolveExportPlan } from "../analyses/editor/plotting/plotExport";
 import { normalizePlotStyle } from "../analyses/editor/plotting/plotStyle";
 import { specForSavedPlotView } from "../analyses/editor/policies/analysisPlotPolicy";
@@ -62,20 +74,47 @@ async function downscalePng(blob: Blob, size: { width: number; height: number })
   }
 }
 
+/** The saved-plot tab each family is drawn and styled under. */
+const FAMILY_TAB: Record<McpTaskFamily, AnalysisTabKey> = {
+  cycles: "cycles",
+  steps: "steps",
+  dcir: "dcir",
+  chargeability: "chargeability",
+  rate_capability: "crate",
+};
+
+/** The family's figure, from the same builders as its saved-plot export (Spec 126.8). */
+function sourceFor(family: McpTaskFamily, result: unknown, spec: AnalysisSpec): SavedPlotExportSource {
+  switch (family) {
+    case "steps":
+      return stepsExportSource(result as Parameters<typeof stepsExportSource>[0], spec);
+    case "dcir":
+      return dcirExportSource(result as Parameters<typeof dcirExportSource>[0], spec);
+    case "chargeability":
+      return chargeabilityExportSource(result as Parameters<typeof chargeabilityExportSource>[0], spec);
+    case "rate_capability":
+      return rateCapabilityExportSource(result as Parameters<typeof rateCapabilityExportSource>[0], spec);
+    default:
+      return cyclesExportSource(result as ComputeResult, spec);
+  }
+}
+
 /**
  * Draw one request exactly as exporting its saved plot from the Cycles card
  * does (same builders, plan, figure and image renderer), then upload it.
  */
 async function drawRequest(request: McpRenderRequest): Promise<void> {
   try {
-    const result = await getMcpRenderResult(request.id);
+    const family = request.family ?? "cycles";
+    const tab = FAMILY_TAB[family];
+    const result = await getMcpRenderResult<unknown>(request.id);
     const spec = specForSavedPlotView(request.spec, request.plot);
-    const source = cyclesExportSource(result, spec);
+    const source = sourceFor(family, result, spec);
     if (source.traces.length === 0) {
-      const reason = savedPlotEmptyReason(spec, "cycles");
+      const reason = savedPlotEmptyReason(spec, tab);
       throw new Error(reason.charAt(0).toUpperCase() + reason.slice(1));
     }
-    const style = exportStyleForRequest(normalizePlotStyle(savedPlotStyle(request.plot, "cycles")), request);
+    const style = exportStyleForRequest(normalizePlotStyle(savedPlotStyle(request.plot, tab)), request);
     const plan = resolveExportPlan(style, CARD_VIEW_SIZE, source.layout);
     const problem = plotExportSizeProblem(request.format, plan);
     if (problem) throw new Error(`The image is too large to draw: ${problem}`);

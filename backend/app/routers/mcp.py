@@ -14,6 +14,7 @@ from ..responses import fast_json
 from ..services import (
     mcp_approvals,
     mcp_connector,
+    mcp_families,
     mcp_render_queue,
     mcp_sessions,
     mcp_task_tools,
@@ -114,10 +115,11 @@ def list_ai_tasks():
 def get_ai_task(task_id: str, db: Session = Depends(get_db)):
     try:
         snapshot = mcp_tasks.get_task(task_id, touch=False)
-        spec, plot, _task = mcp_task_tools.task_spec_and_plot(db, task_id)
+        spec, plots, _task, _specs = mcp_task_tools.task_specs_and_plots(db, task_id)
     except ToolInputError as error:
         raise HTTPException(404, str(error)) from error
-    return {**snapshot, "spec": spec, "plot": plot}
+    # ``plot`` stays the first plot (the single-plot contract); ``spec.saved_plots`` holds them all.
+    return {**snapshot, "spec": spec, "plot": plots[0]}
 
 
 # ---------------------------------------------------------- approvals (app)
@@ -210,16 +212,13 @@ def _claimed(request_id: str) -> mcp_render_queue.RenderRequest:
 
 @router.get("/render-queue/{request_id}/result")
 def render_request_result(request_id: str, db: Session = Depends(get_db)):
-    from ..services import analysis_engine as engine
-    from ..services.cycles_compute import compute_cycles_result
-
     _require_enabled(db)
     request = _claimed(request_id)
     # The window is working on it; an unacknowledged claim would go back to the queue.
     mcp_render_queue.acknowledge(request_id)
     try:
-        result = compute_cycles_result(db, request.spec, None, background=True)
-    except engine.CanonicalCyclingUnavailable as error:
+        result = mcp_families.compute_family(db, request.family, request.spec)
+    except ToolInputError as error:
         raise HTTPException(409, str(error)) from error
     finally:
         db.close()

@@ -153,6 +153,30 @@ export function cyclesExportSource(result: ComputeResult, spec: AnalysisSpec): S
   return { traces, pngTraces: interactivePlotTraces(traces), layout: cyclePlotLayout(result, spec, traces) };
 }
 
+/** The Steps figure of a result, built as the card's export is (Spec 126.8). */
+export function stepsExportSource(result: StepsResult, spec: AnalysisSpec): SavedPlotExportSource {
+  const traces = stepsTracesForResult(result, spec);
+  return same(traces, stepsLayoutForSpec(spec, traces));
+}
+
+/** The DCIR figure of a result, built as the card's export is (Spec 126.8). */
+export function dcirExportSource(result: DcirResult, spec: AnalysisSpec): SavedPlotExportSource {
+  const traces = dcirTracesForResult(result, spec);
+  return same(traces, dcirLayoutForSpec(spec, traces));
+}
+
+/** The Chargeability figure of a result, built as the card's export is (Spec 126.8). */
+export function chargeabilityExportSource(result: ChargeabilityResult, spec: AnalysisSpec): SavedPlotExportSource {
+  const traces = chargeabilityTracesForResult(result, spec);
+  return same(traces, chargeabilityLayoutForSpec(spec, result, traces));
+}
+
+/** The Rate capability figure of a result, built as the card's export is (Spec 126.8). */
+export function rateCapabilityExportSource(result: RateCapabilityResult, spec: AnalysisSpec): SavedPlotExportSource {
+  const traces = rateCapabilityTracesForResult(result, spec);
+  return same(traces, rateCapabilityLayoutForSpec(spec, result, traces));
+}
+
 /**
  * `pixelWidth` is the image's width; null builds a preview, which for
  * Time/Capacity skips the full-detail fetch.
@@ -174,18 +198,15 @@ export async function buildSavedPlotExportSource(
       return timeCapacitySource(analysisId, spec, pixelWidth, signal);
     case "steps": {
       const result = await compute<StepsResult>(analysisId, "steps", "steps", spec, signal);
-      const traces = stepsTracesForResult(result, spec);
-      return same(traces, stepsLayoutForSpec(spec, traces));
+      return stepsExportSource(result, spec);
     }
     case "dcir": {
       const result = await compute<DcirResult>(analysisId, "dcir", "dcir", spec, signal);
-      const traces = dcirTracesForResult(result, spec);
-      return same(traces, dcirLayoutForSpec(spec, traces));
+      return dcirExportSource(result, spec);
     }
     case "chargeability": {
       const result = await compute<ChargeabilityResult>(analysisId, "chargeability", "chargeability", spec, signal);
-      const traces = chargeabilityTracesForResult(result, spec);
-      return same(traces, chargeabilityLayoutForSpec(spec, result, traces));
+      return chargeabilityExportSource(result, spec);
     }
     case "crate": {
       const result = await compute<RateCapabilityResult>(
@@ -195,8 +216,7 @@ export async function buildSavedPlotExportSource(
         spec,
         signal,
       );
-      const traces = rateCapabilityTracesForResult(result, spec);
-      return same(traces, rateCapabilityLayoutForSpec(spec, result, traces));
+      return rateCapabilityExportSource(result, spec);
     }
     default:
       throw new Error("This kind of plot cannot be exported as an image.");

@@ -122,7 +122,7 @@ function AiTaskPanel({ task, onOpenAnalysis }: { task: McpTaskSummary; onOpenAna
           return await post<AnalysisFull>("/api/analyses", {
             title: copyTitle(current.title, attempt),
             folder_id: null,
-            spec: { ...current.spec, saved_plots: [current.plot] },
+            spec: current.spec,
           });
         } catch (error) {
           if (!(error instanceof ApiError && error.status === 409)) throw error;
@@ -134,7 +134,7 @@ function AiTaskPanel({ task, onOpenAnalysis }: { task: McpTaskSummary; onOpenAna
       await clearAnalysisQueryCache(queryClient, analysis.id);
       void queryClient.invalidateQueries({ queryKey: ["analyses"] });
       void queryClient.invalidateQueries({ queryKey: ["tree"] });
-      // Open the copy on its Cycles plot, not on the editor's first tab.
+      // Open the copy on its first plot, not on the editor's first tab.
       const plotId = analysis.spec.saved_plots?.[0]?.id;
       onOpenAnalysis(analysis.id, { ...(plotId ? { plot: plotId } : { tab: "cycles" }), title: analysis.title });
     },

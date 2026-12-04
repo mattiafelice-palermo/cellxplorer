@@ -509,7 +509,7 @@ class StartFromAnalysisTests(DiscoveryBase):
 
     def test_errors_and_other_families(self):
         analysis, plot = self.saved_analysis()
-        other = {**plot, "id": "plot-2", "tab": "steps"}
+        other = {**plot, "id": "plot-2", "tab": "time_capacity"}
         analysis.spec = {**analysis.spec, "saved_plots": [plot, other]}
         self.db.commit()
         for args, text in (

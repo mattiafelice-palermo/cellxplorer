@@ -17,7 +17,7 @@ from typing import Any, Literal
 from pydantic import Field
 from sqlalchemy.orm import Session
 
-from . import mcp_cycles, mcp_render_queue, mcp_tasks
+from . import mcp_cycles, mcp_families, mcp_render_queue, mcp_tasks
 from .mcp_cycles import CycleSettings, RetentionReference, SampleRef, ToolInputError, _Strict
 
 # Beyond this a figure is kept as a file but not sent inline to the client.
@@ -32,40 +32,46 @@ def _now_iso() -> str:
 # ----------------------------------------------------- plot / spec construction
 
 
-def default_cycles_style(db: Session) -> dict | None:
-    """The user's default style preset for a new Cycles plot, if one is set.
+def default_style(db: Session, tab: str) -> dict | None:
+    """The user's default style preset for a new plot of ``tab``, if one is set.
 
-    The editor's New plot applies ``defaultPlotStyleForTab("cycles", preset.style)``;
+    The editor's New plot applies ``defaultPlotStyleForTab(tab, preset.style)``;
     with no preset that is the built-in default, which a plot with no stored
-    style resolves to as well, so only a real preset needs writing.
+    style resolves to as well, so only a real preset needs writing. A preset of
+    family "all" applies to every tab.
     """
     from ..routers import settings as settings_router
 
     presets = settings_router._plot_style_presets(db).presets
-    for family in ("cycles", "all"):
+    for family in (tab, "all"):
         for preset in presets:
             if preset.is_default and preset.plot_family == family:
                 return copy.deepcopy(preset.style)
     return None
 
 
-def build_plot(db: Session, spec: dict, name: str, plot_id: str) -> dict:
-    """A ``SavedAnalysisPlot`` for the Cycles tab built from ``spec``.
+def default_cycles_style(db: Session) -> dict | None:
+    return default_style(db, "cycles")
+
+
+def build_plot(db: Session, spec: dict, name: str, plot_id: str, family: str = "cycles") -> dict:
+    """A ``SavedAnalysisPlot`` of ``family``'s tab built from ``spec``.
 
     No style is invented: a preset the scientist made default is applied as the
     editor does for a new plot; otherwise the plot stores none and every reader
     (``savedPlotStyle``, ``currentPlotStyle``) resolves the built-in default.
     """
+    tab = mcp_families.FAMILY_TAB[family]
     presentation = copy.deepcopy(spec["presentation"])
     # A plot started from an analysis keeps its own style; a new one gets the preset.
-    style = None if presentation.get("plot_style") else default_cycles_style(db)
+    style = None if presentation.get("plot_style") else default_style(db, tab)
     if style is not None:
         presentation["plot_style"] = style
-        presentation["plot_styles"] = {"cycles": copy.deepcopy(style)}
+        presentation["plot_styles"] = {tab: copy.deepcopy(style)}
     now = _now_iso()
     return {
         "id": plot_id,
-        "tab": "cycles",
+        "tab": tab,
         "name": name,
         "subtitle": "",
         "description": None,
@@ -84,17 +90,53 @@ def build_plot(db: Session, spec: dict, name: str, plot_id: str) -> dict:
     }
 
 
-def plot_id_for(task_id: str, revision: int) -> str:
-    return f"mcp-{task_id}-r{revision}"
+def plot_id_for(task_id: str, revision: int, plot_key: str | None = None) -> str:
+    """The first plot ("p1") keeps the single-plot ID; later plots add their key."""
+    if plot_key in (None, "p1"):
+        return f"mcp-{task_id}-r{revision}"
+    return f"mcp-{task_id}-{plot_key}-r{revision}"
+
+
+def _bundle(db: Session, view: dict, task_id: str, title: str, revision: int) -> tuple[dict, dict]:
+    """``(spec, plot)`` for one plot view (``mcp_tasks.current_plot``/``all_plots`` entry)."""
+    spec = mcp_families.family_spec(
+        db, view["family"], view["samples"], view["settings"], title, view["kept"], view["plot_key"]
+    )
+    plot = build_plot(
+        db, spec, view["name"], plot_id_for(task_id, revision, view["plot_key"]), view["family"]
+    )
+    return spec, plot
+
+
+def task_specs_and_plots(db: Session, task_id: str) -> tuple[dict, list[dict], dict, list[dict]]:
+    """``(analysis spec, plots, task, per-plot specs)`` for every plot at the task's current revision.
+
+    The analysis-level spec carries the first plot's sections and every plot's
+    Steps and DCIR segments, as the editor stores a multi-plot analysis.
+    """
+    data = mcp_tasks.all_plots(task_id)
+    specs, plots = [], []
+    for entry in data["plots"]:
+        spec, plot = _bundle(
+            db, {**entry, "samples": data["samples"]}, task_id, data["title"], data["revision"]
+        )
+        specs.append(spec)
+        plots.append(plot)
+    spec = copy.deepcopy(specs[0])
+    spec["protocol_segments"], spec["dcir_segments"] = mcp_families.merge_segments(specs)
+    spec["saved_plots"] = plots
+    return spec, plots, data, specs
 
 
 def task_spec_and_plot(db: Session, task_id: str) -> tuple[dict, dict, dict]:
-    """``(spec, plot, task)`` for the task's current revision."""
+    """``(spec, plot, task)`` for the task's first plot at its current revision."""
     task = mcp_tasks.full_task(task_id)
     if task is None:
         raise ToolInputError(f"Unknown task '{task_id}'.")
-    spec = mcp_cycles.cycles_spec(task["samples"], task["settings"], task["title"], task["kept"])
-    plot = build_plot(db, spec, task["title"], plot_id_for(task_id, task["revision"]))
+    first = task["plots"][0]
+    spec, plot = _bundle(
+        db, {**first, "samples": task["samples"]}, task_id, task["title"], task["revision"]
+    )
     return spec, plot, task
 
 
@@ -105,14 +147,35 @@ def _client() -> str | None:
 # ------------------------------------------------------------------ the tools
 
 
+FAMILY_NAMES = Literal["cycles", "steps", "dcir", "chargeability", "rate_capability"]
+
+
+def _settings_schema(schema: dict) -> None:
+    mcp_families.settings_schema(schema, patch=False)
+
+
+def _patch_schema(schema: dict) -> None:
+    mcp_families.settings_schema(schema, patch=True)
+
+
+SETTINGS_NOTE = (
+    "Settings of the plot's family (see the schema); omit for the family's defaults. Steps and DCIR "
+    "need segments built from get_protocol / find_dcir_pulses."
+)
+
+
 class StartTaskInput(_Strict):
     title: str = Field(min_length=1, max_length=120, description="Short title shown to the scientist.")
     samples: list[SampleRef] = Field(min_length=1, max_length=mcp_cycles.MAX_SAMPLES)
-    settings: CycleSettings = Field(default_factory=CycleSettings)
+    family: FAMILY_NAMES = Field("cycles", description="Family of the task's first plot.")
+    settings: dict[str, Any] | None = Field(None, description=SETTINGS_NOTE)
 
 
 def _start_task(db: Session, args: StartTaskInput) -> dict:
-    snapshot = mcp_tasks.create_task(db, args.title, args.samples, args.settings, _client())
+    settings = mcp_families.parse_settings(args.family, args.settings)
+    snapshot = mcp_tasks.create_task(
+        db, args.title, args.samples, settings, _client(), family=args.family
+    )
     return {"summary": f"Started task {snapshot['task_id']} (revision 1).", **snapshot}
 
 
@@ -171,8 +234,12 @@ def _start_task_from_analysis(db: Session, args: StartFromAnalysisInput) -> dict
     if plot is None:
         raise ToolInputError(f"Analysis {args.analysis_id} has no saved plot '{args.plot_id}'.")
     family = plot_family(plot)
-    if family != "cycles":
-        raise ToolInputError("This family's tasks arrive in a later update. Only Cycles plots can start a task now.")
+    if family not in mcp_families.TASK_FAMILIES:
+        raise ToolInputError(
+            "This family's tasks arrive in a later update. Only "
+            + ", ".join(mcp_families.FAMILY_LABEL[f] for f in mcp_families.TASK_FAMILIES)
+            + " plots can start a task now."
+        )
     plot_entries = (plot.get("selection") or {}).get("entries") or []
     # The analysis owns one shared sample set; a plot's own entries are only a fallback.
     entries = (spec.get("selection") or {}).get("entries") or plot_entries
@@ -187,11 +254,22 @@ def _start_task_from_analysis(db: Session, args: StartFromAnalysisInput) -> dict
         raise ToolInputError(
             f"This analysis has {len(samples)} samples; a task takes at most {mcp_cycles.MAX_SAMPLES}."
         )
-    settings = _settings_from_plot(plot)
-    kept, names = mcp_cycles.kept_from_plot(plot)
+    if family == "cycles":
+        settings = _settings_from_plot(plot)
+    else:
+        settings = mcp_families.settings_from_plot(family, plot, spec, samples)
+    kept, names = mcp_cycles.kept_from_plot(plot, family)
     title = (args.title or f"{analysis.title} - {plot.get('name') or 'Saved plot'}").strip()[:120] or "AI task"
     snapshot = mcp_tasks.create_task(
-        db, title, samples, settings, _client(), kept=kept, kept_names=names, source_analysis_id=analysis.id
+        db,
+        title,
+        samples,
+        settings,
+        _client(),
+        family=family,
+        kept=kept,
+        kept_names=names,
+        source_analysis_id=analysis.id,
     )
     mcp_tasks.add_action(snapshot["task_id"], f"Started from saved plot of analysis {analysis.id}")
     snapshot = mcp_tasks.get_task(snapshot["task_id"], touch=False)
@@ -204,31 +282,19 @@ def _start_task_from_analysis(db: Session, args: StartFromAnalysisInput) -> dict
     }
 
 
-class CycleSettingsPatch(_Strict):
-    quantity: str | None = Field(None, description="Quantity key, as in CycleSettings.")
-    cycle_start: int | None = Field(None, ge=1)
-    cycle_end: int | None = Field(None, ge=1, description="Set null for the last recorded cycle.")
-    retention_reference: RetentionReference | None = None
-    aggregate_replicates: bool | None = None
-    show_individual_cells: bool | None = None
-    normalize_by_mass: bool | None = None
-    x_axis: Literal["cycle", "fec"] | None = None
-    fec_convention: Literal["combined_throughput", "discharge"] | None = None
-    hide_diagnostic_cycles: bool | None = None
-    reindex_diagnostic_cycles: bool | None = None
-    diagnostic_tolerance: float | None = Field(None, ge=0.05, le=0.9)
-    ce_overlay: bool | None = None
-    dispersion: Literal["std", "sem", "minmax", "percentile"] | None = None
-    min_n_for_band: int | None = Field(None, ge=1, le=1000)
-    exclude_check_cycles_every_n: int | None = Field(None, ge=0, le=100000)
-    cycle_pairing: Literal["programmed", "charge_discharge", "discharge_charge"] | None = None
+PLOT_KEY_NOTE = "Which plot (its plot_key from the task snapshot); required when the task has several plots."
 
 
 class UpdateTaskInput(_Strict):
     task_id: str
     expected_revision: int = Field(ge=1, description="The revision you last saw; a stale one is refused.")
-    settings: CycleSettingsPatch | None = Field(
-        None, description="Only the settings to change; omitted ones keep their value."
+    plot_key: str | None = Field(None, max_length=40, description=PLOT_KEY_NOTE)
+    settings: dict[str, Any] | None = Field(
+        None,
+        description=(
+            "Only the settings to change, in the plot's family; omitted ones keep their value "
+            "(nested objects merge). Cycles keeps its settings object as before."
+        ),
     )
     samples: list[SampleRef] | None = Field(
         None, min_length=1, max_length=mcp_cycles.MAX_SAMPLES, description="Replaces the whole sample list."
@@ -236,9 +302,41 @@ class UpdateTaskInput(_Strict):
 
 
 def _update_task(db: Session, args: UpdateTaskInput) -> dict:
-    patch = args.settings.model_dump(exclude_unset=True) if args.settings else None
-    snapshot = mcp_tasks.update_task(db, args.task_id, args.expected_revision, patch, args.samples)
+    snapshot = mcp_tasks.update_task(
+        db, args.task_id, args.expected_revision, args.settings, args.samples, args.plot_key
+    )
     return {"summary": f"Task is now at revision {snapshot['revision']}.", **snapshot}
+
+
+class AddTaskPlotInput(_Strict):
+    task_id: str
+    expected_revision: int = Field(ge=1, description="The revision you last saw; a stale one is refused.")
+    family: FAMILY_NAMES
+    name: str | None = Field(None, min_length=1, max_length=200, description="Name of the saved plot; unique in the task.")
+    settings: dict[str, Any] | None = Field(None, description=SETTINGS_NOTE)
+
+
+def _add_task_plot(db: Session, args: AddTaskPlotInput) -> dict:
+    settings = mcp_families.parse_settings(args.family, args.settings)
+    snapshot = mcp_tasks.add_plot(db, args.task_id, args.expected_revision, args.family, args.name, settings)
+    return {
+        "summary": f"Task is now at revision {snapshot['revision']} with {len(snapshot['plots'])} plot(s).",
+        **snapshot,
+    }
+
+
+class RemoveTaskPlotInput(_Strict):
+    task_id: str
+    expected_revision: int = Field(ge=1, description="The revision you last saw; a stale one is refused.")
+    plot_key: str = Field(max_length=40, description="The plot to remove (its plot_key); a task keeps at least one.")
+
+
+def _remove_task_plot(db: Session, args: RemoveTaskPlotInput) -> dict:
+    snapshot = mcp_tasks.remove_plot(args.task_id, args.expected_revision, args.plot_key)
+    return {
+        "summary": f"Task is now at revision {snapshot['revision']} with {len(snapshot['plots'])} plot(s).",
+        **snapshot,
+    }
 
 
 class GetTaskInput(_Strict):
@@ -267,37 +365,68 @@ def _finish_task(db: Session, args: TaskIdInput) -> dict:
     return mcp_tasks.finish_task(args.task_id)
 
 
-def _get_task_values(db: Session, args: TaskIdInput) -> dict:
+class TaskValuesInput(_Strict):
+    task_id: str
+    plot_key: str | None = Field(None, max_length=40, description=PLOT_KEY_NOTE)
+
+
+def _family_values(db: Session, view: dict) -> dict:
+    family, settings = view["family"], view["settings"]
+    effective, problems, resolved = mcp_families.validate(db, family, view["samples"], settings)
+    if problems:
+        raise ToolInputError("Cannot calculate: " + " ".join(problems))
+    spec = mcp_families.family_spec(
+        db, family, view["samples"], settings, "MCP family values", view["kept"], view["plot_key"]
+    )
+    result = mcp_families.compute_family(db, family, spec)
+    shaped = mcp_families.shape_values(family, result, spec, settings)
+    return {
+        "summary": mcp_families.values_summary(family, shaped, len(resolved)),
+        "family": family,
+        "settings": effective,
+        "data_signature": result.get("data_signature"),
+        **shaped,
+    }
+
+
+def _get_task_values(db: Session, args: TaskValuesInput) -> dict:
     from . import mcp_read_tools
 
-    samples, settings, revision, _title = mcp_tasks.current(args.task_id)
+    view = mcp_tasks.current_plot(args.task_id, args.plot_key)
+    revision = view["revision"]
+    prefix = f"{view['name']}: " if view["multi"] else ""
     mcp_tasks.begin_work(args.task_id)
     try:
-        data = mcp_read_tools._get_cycle_values(
-            db,
-            mcp_read_tools.CycleValuesInput(samples=samples, settings=settings),
-            mcp_tasks.kept_of(args.task_id),
-        )
+        if view["family"] == "cycles":
+            data = mcp_read_tools._get_cycle_values(
+                db,
+                mcp_read_tools.CycleValuesInput(samples=view["samples"], settings=view["settings"]),
+                view["kept"],
+            )
+            label = (data.get("quantity") or {}).get("label") or view["settings"].quantity
+        else:
+            data = _family_values(db, view)
+            label = mcp_families.FAMILY_LABEL[view["family"]]
     except Exception as error:
         mcp_tasks.end_work(args.task_id, False)
         # Only a ToolInputError's text is meant for the model; anything else may
         # carry paths or SQL and stays in the log.
         reason = str(error) if isinstance(error, ToolInputError) else "internal error"
-        mcp_tasks.add_action(args.task_id, f"Calculation failed: {reason}", "failed")
+        mcp_tasks.add_action(args.task_id, f"{prefix}Calculation failed: {reason}", "failed")
         raise
     mcp_tasks.end_work(args.task_id, True)
     mcp_tasks.set_last_result_key(args.task_id, revision, data.get("data_signature"))
-    label = (data.get("quantity") or {}).get("label") or settings.quantity
-    mcp_tasks.add_action(args.task_id, f"Calculated {label}")
-    return {"task_id": args.task_id, "revision": revision, **data}
+    mcp_tasks.add_action(args.task_id, f"{prefix}Calculated {label}")
+    return {"task_id": args.task_id, "revision": revision, "plot_key": view["plot_key"], **data}
 
 
 class RenderFigureInput(_Strict):
     task_id: str
+    plot_key: str | None = Field(None, max_length=40, description=PLOT_KEY_NOTE)
     format: Literal["png", "svg", "pdf"] = "png"
     width_px: int = Field(1600, ge=320, le=mcp_render_queue.MAX_SIDE_PX)
     height_px: int | None = Field(
-        None, ge=240, le=mcp_render_queue.MAX_SIDE_PX, description="Omit for the Cycles card's aspect ratio."
+        None, ge=240, le=mcp_render_queue.MAX_SIDE_PX, description="Omit for the plot card's aspect ratio."
     )
 
 
@@ -306,21 +435,16 @@ def _b64(data: bytes) -> str:
 
 
 def _render_figure(db: Session, args: RenderFigureInput) -> dict:
-    from . import analysis_engine as engine
-    from .cycles_compute import compute_cycles_result
-
-    samples, settings, revision, title = mcp_tasks.current(args.task_id)
-    effective, problems, _resolved = mcp_cycles.validate(db, samples, settings)
+    view = mcp_tasks.current_plot(args.task_id, args.plot_key)
+    family, revision = view["family"], view["revision"]
+    effective, problems, _resolved = mcp_families.validate(db, family, view["samples"], view["settings"])
     if problems:
         raise ToolInputError("Cannot draw: " + " ".join(problems))
-    spec = mcp_cycles.cycles_spec(samples, settings, title, mcp_tasks.kept_of(args.task_id))
-    try:
-        result = compute_cycles_result(db, spec, None, background=True)
-    except engine.CanonicalCyclingUnavailable as error:
-        raise ToolInputError(str(error)) from error
+    spec, plot = _bundle(db, view, args.task_id, view["title"], revision)
+    result = mcp_families.compute_family(db, family, spec)
     key = result.get("data_signature")
     mcp_tasks.set_last_result_key(args.task_id, revision, key)
-    plot = build_plot(db, spec, title, plot_id_for(args.task_id, revision))
+    prefix = f"{view['name']}: " if view["multi"] else ""
     size_text = f"{args.width_px} px wide" if args.height_px is None else f"{args.width_px} × {args.height_px} px"
     fmt = args.format.upper()
     request = mcp_render_queue.submit(
@@ -328,25 +452,26 @@ def _render_figure(db: Session, args: RenderFigureInput) -> dict:
         revision=revision,
         spec=spec,
         plot=plot,
+        family=family,
         result_key=key,
         fmt=args.format,
         width=args.width_px,
         height=args.height_px,
     )
     mcp_tasks.begin_work(args.task_id)
-    mcp_tasks.add_action(args.task_id, f"Drawing {fmt} {size_text}")
+    mcp_tasks.add_action(args.task_id, f"{prefix}Drawing {fmt} {size_text}")
     # The wait can last 80 s; do not hold a pooled database connection through it.
     db.close()
     finished = mcp_render_queue.wait(request)
     if finished.state != "done":
         mcp_tasks.end_work(args.task_id, False)
         message = finished.message or "The figure could not be drawn."
-        mcp_tasks.add_action(args.task_id, f"Figure not drawn: {message}", "failed")
+        mcp_tasks.add_action(args.task_id, f"{prefix}Figure not drawn: {message}", "failed")
         raise ToolInputError(message)
     mcp_tasks.end_work(args.task_id, True)
     width = finished.pixel_width or args.width_px
     height = finished.pixel_height or args.height_px
-    mcp_tasks.add_action(args.task_id, f"Drew {fmt} {width} × {height or '?'} px")
+    mcp_tasks.add_action(args.task_id, f"{prefix}Drew {fmt} {width} × {height or '?'} px")
     files = mcp_render_queue.read_files(finished)
     full = files["full"]
     if full is None:
@@ -354,6 +479,7 @@ def _render_figure(db: Session, args: RenderFigureInput) -> dict:
     structured: dict[str, Any] = {
         "task_id": args.task_id,
         "revision": revision,
+        "plot_key": view["plot_key"],
         "format": args.format,
         "width_px": width,
         "height_px": height,
@@ -428,17 +554,43 @@ def _existing_save(db: Session, task_id: str, request_id: str):
 
 def _save_payload(analysis) -> dict:
     plots = (analysis.spec or {}).get("saved_plots") or []
-    return {
+    payload = {
         "analysis_id": analysis.id,
         "plot_id": plots[0]["id"] if plots else None,
         "title": analysis.title,
     }
+    if len(plots) > 1:
+        payload["plots"] = [{"plot_id": p["id"], "name": p["name"]} for p in plots]
+    return payload
+
+
+def _unique_plot_names(plots: list[dict], first_name: str | None) -> None:
+    """Saved-plot names are unique within an analysis; a clash gets a number."""
+    taken: set[str] = set()
+    for index, plot in enumerate(plots):
+        base = (first_name if index == 0 and first_name else plot["name"]).strip() or plot["name"]
+        name, number = base, 1
+        while name.casefold() in taken:
+            number += 1
+            name = f"{base} ({number})"
+        taken.add(name.casefold())
+        plot["name"] = name
+
+
+def _merged_provenance(engine, results: list[dict]) -> dict:
+    """Parser pins of every plot's result: the first result's header plus all cells' sources."""
+    provenance = engine.build_provenance(results[0])
+    sources = {entry["cell_id"]: entry for entry in provenance["sources"]}
+    for result in results[1:]:
+        for entry in result["sources"]:
+            sources.setdefault(entry["cell_id"], entry)
+    provenance["sources"] = list(sources.values())
+    return provenance
 
 
 def _save_as_new_analysis(db: Session, args: SaveAnalysisInput) -> dict:
     from . import analysis_engine as engine
     from .activity_log import record_activity
-    from .cycles_compute import compute_cycles_result
     from .entity_ids import next_analysis_id
     from ..models import Analysis
     from ..routers.analyses import analysis_name_exists
@@ -454,29 +606,32 @@ def _save_as_new_analysis(db: Session, args: SaveAnalysisInput) -> dict:
                 "already_saved": True,
                 **_save_payload(existing),
             }
-        samples, settings, revision, task_title = mcp_tasks.current(args.task_id)
-        effective, problems, _resolved = mcp_cycles.validate(db, samples, settings)
-        if problems:
-            raise ToolInputError("Cannot save: " + " ".join(problems))
-        spec = mcp_cycles.cycles_spec(samples, settings, title, mcp_tasks.kept_of(args.task_id))
-        try:
-            result = compute_cycles_result(db, spec, None, background=True)
-        except engine.CanonicalCyclingUnavailable as error:
-            raise ToolInputError(str(error)) from error
+        spec, plots, data, plot_specs = task_specs_and_plots(db, args.task_id)
+        results = []
+        for entry, plot_spec in zip(data["plots"], plot_specs):
+            _effective, problems, _resolved = mcp_families.validate(
+                db, entry["family"], data["samples"], entry["settings"]
+            )
+            if problems:
+                prefix = f"{entry['name']}: " if len(plots) > 1 else ""
+                raise ToolInputError("Cannot save: " + prefix + " ".join(problems))
+            try:
+                results.append(mcp_families.compute_family(db, entry["family"], plot_spec))
+            except ToolInputError as error:
+                prefix = f"{entry['name']}: " if len(plots) > 1 else ""
+                raise ToolInputError(prefix + str(error)) from None
         candidate, number = title, 1
         while analysis_name_exists(db, candidate, None):
             number += 1
             candidate = f"{title} ({number})"
         spec["title"] = candidate
-        plot = build_plot(
-            db, spec, (args.plot_name or task_title).strip() or task_title, plot_id_for(args.task_id, revision)
-        )
-        spec["saved_plots"] = [plot]
-        provenance = engine.build_provenance(result)
+        _unique_plot_names(plots, (args.plot_name or "").strip() or None)
+        spec["saved_plots"] = plots
+        provenance = _merged_provenance(engine, results)
         provenance["mcp_save_request"] = {
             "request_id": args.request_id,
             "task_id": args.task_id,
-            "revision": revision,
+            "revision": data["revision"],
             "client_name": _client(),
             "saved_at": _now_iso(),
         }
@@ -514,15 +669,23 @@ def _describe_start_from_analysis(args: StartFromAnalysisInput) -> str:
 
 def _describe_update(args: UpdateTaskInput) -> str:
     parts = []
-    if args.settings is not None and args.settings.model_dump(exclude_unset=True):
+    if args.settings:
         parts.append("settings")
     if args.samples is not None:
         parts.append("samples")
     return f"Change the {' and '.join(parts) or 'settings'} of the assistant's task"
 
 
-def _describe_values(args: TaskIdInput) -> str:
-    return "Calculate the per-cycle values of the assistant's task"
+def _describe_values(args: TaskValuesInput) -> str:
+    return "Calculate the values of the assistant's task"
+
+
+def _describe_add_plot(args: AddTaskPlotInput) -> str:
+    return f"Add a {mcp_families.FAMILY_LABEL[args.family]} plot to the assistant's task"
+
+
+def _describe_remove_plot(args: RemoveTaskPlotInput) -> str:
+    return "Remove a plot from the assistant's task"
 
 
 def _describe_render(args: RenderFigureInput) -> str:
@@ -534,19 +697,23 @@ def _describe_finish(args: TaskIdInput) -> str:
 
 
 def _describe_save(args: SaveAnalysisInput) -> str:
-    return f"Save a new analysis {_quoted(args.title)} with 1 plot"
+    count = mcp_tasks.plot_count(args.task_id) or 1
+    return f"Save a new analysis {_quoted(args.title)} with {count} plot{'' if count == 1 else 's'}"
 
 
 TASK_TOOLS: list[dict[str, Any]] = [
     {
         "name": "start_task",
+        "schema_hook": _settings_schema,
         "category": "work",
         "describe": _describe_start,
         "read_only": False,
         "description": (
-            "Start an assistant task: a sample set (cells or replicate groups, 1-20) and Cycles "
-            "settings, validated like validate_cycle_settings. Returns the task snapshot with its "
-            "ID and revision 1. The scientist sees the task in Activity Center."
+            "Start an assistant task: a sample set (cells or replicate groups, 1-20) and a first plot "
+            "of a family (cycles by default; steps, dcir, chargeability or rate_capability) with its "
+            "settings, validated like validate_cycle_settings. Steps and DCIR name protocol steps by "
+            "the signatures and step numbers from get_protocol / find_dcir_pulses. Returns the task "
+            "snapshot with its ID, plot_key and revision 1. The scientist sees the task in Activity Center."
         ),
         "input_model": StartTaskInput,
         "handler": _start_task,
@@ -557,25 +724,51 @@ TASK_TOOLS: list[dict[str, Any]] = [
         "describe": _describe_start_from_analysis,
         "read_only": False,
         "description": (
-            "Start an assistant task from a saved Cycles plot of an existing analysis: the same "
-            "samples and settings. Settings the task model cannot express (style, formation "
-            "cycles, hidden samples...) are kept and named in kept_from_analysis, so a later save "
-            "reproduces the plot. Other families arrive later. The analysis is not changed."
+            "Start an assistant task from a saved plot of an existing analysis (Cycles, Steps, DCIR, "
+            "chargeability or rate capability): the same samples and settings. Settings the task model "
+            "cannot express (style, formation cycles, hidden samples...) are kept and named in "
+            "kept_from_analysis, so a later save reproduces the plot. Time/Capacity arrives later. "
+            "The analysis is not changed."
         ),
         "input_model": StartFromAnalysisInput,
         "handler": _start_task_from_analysis,
     },
     {
         "name": "update_task",
+        "schema_hook": _patch_schema,
         "category": "work",
         "describe": _describe_update,
         "read_only": False,
         "description": (
-            "Change a task's settings and/or samples. Pass the revision you last saw; a stale "
-            "revision returns an error with the current task. Returns the new snapshot."
+            "Change one plot's settings and/or the task's samples. Pass the revision you last saw; a "
+            "stale revision returns an error with the current task; name the plot with plot_key when "
+            "the task has several. Returns the new snapshot."
         ),
         "input_model": UpdateTaskInput,
         "handler": _update_task,
+    },
+    {
+        "name": "add_task_plot",
+        "schema_hook": _settings_schema,
+        "category": "work",
+        "describe": _describe_add_plot,
+        "read_only": False,
+        "description": (
+            f"Add another plot (at most {mcp_families.MAX_PLOTS} per task) of any supported family to a "
+            "task; it shares the task's samples. Pass the revision you last saw. Returns the snapshot "
+            "with the new plot's plot_key."
+        ),
+        "input_model": AddTaskPlotInput,
+        "handler": _add_task_plot,
+    },
+    {
+        "name": "remove_task_plot",
+        "category": "work",
+        "describe": _describe_remove_plot,
+        "read_only": False,
+        "description": "Remove one plot from a task (a task keeps at least one). Pass the revision you last saw.",
+        "input_model": RemoveTaskPlotInput,
+        "handler": _remove_task_plot,
     },
     {
         "name": "get_task",
@@ -598,8 +791,13 @@ TASK_TOOLS: list[dict[str, Any]] = [
         "category": "work",
         "describe": _describe_values,
         "read_only": False,
-        "description": "Calculate the per-cycle values of a task's current revision (same as get_cycle_values).",
-        "input_model": TaskIdInput,
+        "description": (
+            "Calculate the values of one plot of a task's current revision: per-cycle values for "
+            "Cycles (same as get_cycle_values), per-occurrence lines for Steps and DCIR, curves for "
+            "chargeability and capacity per rate for rate capability, at most "
+            f"{mcp_families.MAX_VALUES} values per series."
+        ),
+        "input_model": TaskValuesInput,
         "handler": _get_task_values,
     },
     {
@@ -608,7 +806,7 @@ TASK_TOOLS: list[dict[str, Any]] = [
         "describe": _describe_render,
         "read_only": False,
         "description": (
-            "Draw the task's Cycles figure with CellXplorer's own plot builders as a PNG, SVG or PDF "
+            "Draw one plot's figure with CellXplorer's own plot builders as a PNG, SVG or PDF "
             "(width 320-4000 px). The open CellXplorer window draws it, so CellXplorer must be "
             "running; otherwise an error says so and get_task_values still works. PNG is returned "
             "as an image the model can see."
@@ -623,8 +821,8 @@ TASK_TOOLS: list[dict[str, Any]] = [
         "read_only": False,
         "idempotent": True,
         "description": (
-            "Save the task as a NEW analysis with one saved plot. Repeating the same request_id "
-            "returns the same analysis. Existing analyses are never changed."
+            "Save the task as a NEW analysis with all of its plots as saved plots. Repeating the same "
+            "request_id returns the same analysis. Existing analyses are never changed."
         ),
         "input_model": SaveAnalysisInput,
         "handler": _save_as_new_analysis,

@@ -284,7 +284,9 @@ class EndpointTests(ConnectorTestBase):
             ["get_library_info", "find_samples", "inspect_sample", "list_analyses",
              "get_saved_plot", "get_cycle_values", "validate_cycle_settings", "browse_folders", "get_protocol",
              "get_analysis", "get_cycle_metrics", "compare_groups", "explain_quantity",
-             "start_task", "start_task_from_analysis", "update_task", "get_task", "list_tasks",
+             "find_dcir_pulses",
+             "start_task", "start_task_from_analysis", "update_task", "add_task_plot", "remove_task_plot",
+             "get_task", "list_tasks",
              "get_task_values", "render_figure", "save_as_new_analysis", "finish_task"],
         )
         tool = body["tools"][0]
@@ -304,7 +306,7 @@ class EndpointTests(ConnectorTestBase):
             read_only,
             {"get_library_info", "find_samples", "inspect_sample", "list_analyses", "get_saved_plot",
              "get_cycle_values", "validate_cycle_settings", "browse_folders", "get_protocol", "get_analysis",
-             "get_cycle_metrics", "compare_groups", "explain_quantity", "get_task", "list_tasks"},
+             "get_cycle_metrics", "compare_groups", "explain_quantity", "find_dcir_pulses", "get_task", "list_tasks"},
         )
         for name, a in hints.items():
             self.assertEqual(set(a), {"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"}, name)
@@ -331,7 +333,7 @@ class EndpointTests(ConnectorTestBase):
         self.assertFalse(body["isError"])
         info = body["structuredContent"]
         self.assertEqual((info["cells"], info["replicate_groups"], info["analyses"]), (2, 1, 1))
-        self.assertEqual(info["supported_families"], ["cycles"])
+        self.assertEqual(info["supported_families"], ["cycles", "steps", "dcir", "chargeability", "rate_capability"])
         self.assertEqual(info["policies"]["create"], "ask")
         self.assertEqual(info["app_version"], config.APP_VERSION)
         self.assertEqual(json.loads(body["content"][0]["text"]), info)

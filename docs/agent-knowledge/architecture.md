@@ -134,6 +134,15 @@ connection is on (off by default, `mcp.enabled` in `AppSetting`).
   `analysis_engine.SELECTABLE_QUANTITIES` (what the Cycles tab's Quantity select shows); the per-gram
   form is the `<key>_specific` entry. `mcp_cycles.cycles_spec()` builds the spec the editor would.
   A handler may return `_extra_content` (image/resource items) which the registry appends to `content`.
+- **A task holds up to 8 plots of any of five families** (Spec 126.8). `mcp_tasks.Task.plots` is a list of
+  `TaskPlot` (key `p1`, `p2`, ...; the first plot's figure id keeps the pre-126.8 form). Per-family
+  settings models live in `mcp_families.py`, and `family_compute.compute_family_result` is the one
+  compute path for the Steps, DCIR, Chargeability and Rate capability routes and the tools. The protocol
+  segments and the series ids that a saved plot's `hidden_series_ids`, `hidden_analysis_segment_ids` and
+  `series_overrides` refer to are spec-level, so segments carry optional `segment_id`/`series_id` to
+  survive a round trip from an analysis. Pydantic cannot put `$ref`s into `json_schema_extra`, so a
+  tool's `settings` schema is patched by `ToolSpec.schema_hook` after `model_json_schema()`. The render
+  host draws each family through `savedPlotExportSource.*ExportSource`, the same builders as image export.
 - **A new Cycles setting touches five places** (Spec 126.7). Add the field to `mcp_cycles.CycleSettings`,
   write it in `cycles_spec()` only when the card writes it (absent-by-default keys stay absent so an
   untouched plot equals a new analysis's spec), add its keys to `mcp_cycles._EXPRESSED` (otherwise a task

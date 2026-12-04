@@ -1133,7 +1133,7 @@ def compute_steps_analysis(analysis_id: int, req: ComputeRequest, db: Session = 
     job_id = req.job_id
     try:
         if result is None:
-            from ..services.process_priority import background_thread_priority
+            from ..services import family_compute
 
             if job_id is None and req.job_token:
                 job_id = _open_compute_job(
@@ -1144,28 +1144,17 @@ def compute_steps_analysis(analysis_id: int, req: ComputeRequest, db: Session = 
                     req.job_token,
                     request_context=request_context,
                 )
-            with background_thread_priority(req.background):
-                from ..services import analysis_family_workers
-
-                progress = _progress_callback(job_id)
-                result = analysis_family_workers.try_compute_family(
-                    db,
-                    spec,
-                    a.provenance,
-                    family="steps",
-                    use_current_versions=req.recompute,
-                    request_context=request_context,
-                    progress=progress,
-                )
-                if result is None:
-                    result = engine.compute_steps(
-                        db,
-                        spec,
-                        a.provenance,
-                        use_current_versions=req.recompute,
-                        progress=progress,
-                        request_context=request_context,
-                    )
+            result = family_compute.compute_family_miss(
+                db,
+                "steps",
+                spec,
+                a.provenance,
+                request_context=request_context,
+                recompute=req.recompute,
+                background=req.background,
+                progress=_progress_callback(job_id),
+                engine_module=engine,
+            )
             result["cache_status"] = "miss"
             result["data_signature"] = key
             analysis_cache.store_result("steps", key, result)
@@ -1190,66 +1179,16 @@ def get_dcir_protocols(
     spec = req.spec or analysis.spec
     _guard_canonical_cycling(db, spec)
     _guard_protocol_analysis(db, spec, "dcir")
-    from ..services import dcir
-    from ..services import protocol as protocol_service
+    from ..services import family_compute
 
-    units, _missing = engine.resolve_selection(db, spec)
-    cells = list({unit["cell"].id: unit["cell"] for unit in units}.values())
-    engine.preload_cell_sources(db, cells)
-    scalar_metadata = engine.load_scalar_metadata(db, cells)
-    families: dict[str, dict] = {}
-    for cell in cells:
-        nominal = engine.cell_nominal_capacity_mah(
-            cell, scalar_metadata.get(cell.id)
-        )
-        _hashes, files = engine.cell_ordered_hashes(db, cell)
-        for source_file in files:
-            protocol = protocol_service.reconstruct_protocol(
-                source_file.header_meta, nominal
-            )
-            signature = str(protocol.get("signature") or "")
-            if not signature:
-                continue
-            family = families.setdefault(
-                signature,
-                {
-                    "signature": signature,
-                    "protocol": protocol,
-                    "cell_ids": [],
-                    "cell_names": [],
-                    "files": [],
-                },
-            )
-            if cell.id not in family["cell_ids"]:
-                family["cell_ids"].append(cell.id)
-                family["cell_names"].append(cell.name)
-            family["files"].append(
-                {
-                    "cell_id": cell.id,
-                    "cell_name": cell.name,
-                    "filename": source_file.filename,
-                }
-            )
-    candidates: list[dict] = []
-    for family in families.values():
-        for candidate in dcir.detect_candidates(
-            family["protocol"],
+    return fast_json(
+        family_compute.dcir_protocol_candidates(
+            db,
+            spec,
             min_rest_s=req.min_rest_s,
             max_pulse_s=req.max_pulse_s,
             min_ratio=req.min_ratio,
-        ):
-            candidates.append(
-                {
-                    **candidate,
-                    "compatible_cell_ids": family["cell_ids"],
-                    "compatible_cell_names": family["cell_names"],
-                }
-            )
-    return fast_json(
-        {
-            "protocols": list(families.values()),
-            "candidates": candidates,
-        }
+        )
     )
 
 
@@ -1316,7 +1255,7 @@ def compute_dcir_analysis(
     job_id = req.job_id
     try:
         if result is None:
-            from ..services.process_priority import background_thread_priority
+            from ..services import family_compute
 
             if job_id is None and req.job_token:
                 job_id = _open_compute_job(
@@ -1327,28 +1266,17 @@ def compute_dcir_analysis(
                     req.job_token,
                     request_context=request_context,
                 )
-            with background_thread_priority(req.background):
-                from ..services import analysis_family_workers
-
-                progress = _recognition_progress_callback(job_id)
-                result = analysis_family_workers.try_compute_family(
-                    db,
-                    spec,
-                    analysis.provenance,
-                    family="dcir",
-                    use_current_versions=req.recompute,
-                    request_context=request_context,
-                    progress=progress,
-                )
-                if result is None:
-                    result = engine.compute_dcir(
-                        db,
-                        spec,
-                        analysis.provenance,
-                        use_current_versions=req.recompute,
-                        progress=progress,
-                        request_context=request_context,
-                    )
+            result = family_compute.compute_family_miss(
+                db,
+                "dcir",
+                spec,
+                analysis.provenance,
+                request_context=request_context,
+                recompute=req.recompute,
+                background=req.background,
+                progress=_recognition_progress_callback(job_id),
+                engine_module=engine,
+            )
             result["cache_status"] = "miss"
             result["data_signature"] = key
             analysis_cache.store_result("dcir", key, result)
@@ -1383,7 +1311,6 @@ def compute_chargeability_analysis(
         "chargeability",
         request_context=request_context,
     )
-    from ..services import chargeability
     key = analysis_cache.result_key(
         db,
         "chargeability",
@@ -1428,7 +1355,7 @@ def compute_chargeability_analysis(
     job_id = req.job_id
     try:
         if result is None:
-            from ..services.process_priority import background_thread_priority
+            from ..services import family_compute
 
             if job_id is None and req.job_token:
                 job_id = _open_compute_job(
@@ -1439,15 +1366,17 @@ def compute_chargeability_analysis(
                     req.job_token,
                     request_context=request_context,
                 )
-            with background_thread_priority(req.background):
-                result = chargeability.compute(
-                    db,
-                    spec,
-                    analysis.provenance,
-                    use_current_versions=req.recompute,
-                    progress=_recognition_progress_callback(job_id),
-                    request_context=request_context,
-                )
+            result = family_compute.compute_family_miss(
+                db,
+                "chargeability",
+                spec,
+                analysis.provenance,
+                request_context=request_context,
+                recompute=req.recompute,
+                background=req.background,
+                progress=_recognition_progress_callback(job_id),
+                engine_module=engine,
+            )
             result["cache_status"] = "miss"
             result["data_signature"] = key
             analysis_cache.store_result("chargeability", key, result)
@@ -1482,7 +1411,6 @@ def compute_rate_capability_analysis(
         "rate_capability",
         request_context=request_context,
     )
-    from ..services import rate_capability
     key = analysis_cache.result_key(
         db,
         "rate_capability",
@@ -1527,7 +1455,7 @@ def compute_rate_capability_analysis(
     job_id = req.job_id
     try:
         if result is None:
-            from ..services.process_priority import background_thread_priority
+            from ..services import family_compute
 
             if job_id is None and req.job_token:
                 job_id = _open_compute_job(
@@ -1538,28 +1466,17 @@ def compute_rate_capability_analysis(
                     req.job_token,
                     request_context=request_context,
                 )
-            with background_thread_priority(req.background):
-                from ..services import analysis_family_workers
-
-                progress = _recognition_progress_callback(job_id)
-                result = analysis_family_workers.try_compute_family(
-                    db,
-                    spec,
-                    analysis.provenance,
-                    family="rate_capability",
-                    use_current_versions=req.recompute,
-                    request_context=request_context,
-                    progress=progress,
-                )
-                if result is None:
-                    result = rate_capability.compute(
-                        db,
-                        spec,
-                        analysis.provenance,
-                        use_current_versions=req.recompute,
-                        progress=progress,
-                        request_context=request_context,
-                    )
+            result = family_compute.compute_family_miss(
+                db,
+                "rate_capability",
+                spec,
+                analysis.provenance,
+                request_context=request_context,
+                recompute=req.recompute,
+                background=req.background,
+                progress=_recognition_progress_callback(job_id),
+                engine_module=engine,
+            )
             result["cache_status"] = "miss"
             result["data_signature"] = key
             analysis_cache.store_result("rate_capability", key, result)

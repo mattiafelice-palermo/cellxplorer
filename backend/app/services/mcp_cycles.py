@@ -275,9 +275,23 @@ _EXPRESSED = {
     },
 }
 DEFAULT_DIAGNOSTIC_TOLERANCE = 0.25
+# The family-task plots (Spec 126.8) express only their own family's sections; every other key
+# of the stored plot is kept. The Series/segment ids that hidden-series lists refer to are
+# preserved by the family settings themselves (``mcp_families``).
+_EXPRESSED_BY_FAMILY = {
+    "cycles": _EXPRESSED,
+    "steps": {"computation": {"steps"}, "aggregation": set(), "presentation": {"steps_view"}},
+    "dcir": {"computation": {"dcir"}, "aggregation": set(), "presentation": {"dcir_view"}},
+    "chargeability": {
+        "computation": {"chargeability"}, "aggregation": set(), "presentation": {"chargeability_view"},
+    },
+    "rate_capability": {
+        "computation": {"rate_capability"}, "aggregation": set(), "presentation": {"rate_capability_view"},
+    },
+}
 
 
-def kept_from_plot(plot: dict) -> tuple[dict, list[str]]:
+def kept_from_plot(plot: dict, family: str = "cycles") -> tuple[dict, list[str]]:
     """Plot settings the MCP model cannot express, and their ``section.key`` names.
 
     The kept values are copied as they are so a later save reproduces the plot.
@@ -295,7 +309,8 @@ def kept_from_plot(plot: dict) -> tuple[dict, list[str]]:
         values = plot.get(section) or {}
         if not isinstance(values, dict):
             continue
-        extra = {key: copy.deepcopy(value) for key, value in values.items() if key not in _EXPRESSED[section]}
+        expressed = _EXPRESSED_BY_FAMILY[family][section]
+        extra = {key: copy.deepcopy(value) for key, value in values.items() if key not in expressed}
         if not extra:
             continue
         kept[section] = extra

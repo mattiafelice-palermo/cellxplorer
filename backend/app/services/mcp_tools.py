@@ -23,7 +23,7 @@ from .mcp_cycles import ToolInputError
 
 logger = logging.getLogger(__name__)
 
-SUPPORTED_FAMILIES = ["cycles"]
+SUPPORTED_FAMILIES = ["cycles", "steps", "dcir", "chargeability", "rate_capability"]
 # Unexpected exception text can carry source paths or SQL (Spec 126 D2), so it
 # stays in the application log and the model gets this fixed message.
 UNEXPECTED_ERROR = (
@@ -55,6 +55,14 @@ class ToolSpec:
     idempotent: bool = False
     # Plain-language sentence for the approval card; library names in it are data.
     describe: Callable[[Any], str] | None = None
+    # Adjusts the generated JSON schema (Spec 126.8: a ``settings`` object that names every family's fields).
+    schema_hook: Callable[[dict], None] | None = None
+
+    def input_schema(self) -> dict:
+        schema = self.input_model.model_json_schema()
+        if self.schema_hook is not None:
+            self.schema_hook(schema)
+        return schema
 
     def annotations(self) -> dict:
         """MCP tool annotations (hints clients use to decide on approval).
@@ -185,6 +193,7 @@ def _register_task_tools() -> None:
                 category=tool["category"],
                 idempotent=tool.get("idempotent", False),
                 describe=tool.get("describe"),
+                schema_hook=tool.get("schema_hook"),
             )
         )
 
@@ -200,7 +209,7 @@ def list_tools() -> list[dict]:
         {
             "name": spec.name,
             "description": spec.description,
-            "inputSchema": spec.input_model.model_json_schema(),
+            "inputSchema": spec.input_schema(),
             "annotations": spec.annotations(),
         }
         for spec in _TOOLS.values()

@@ -15,7 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..models import Analysis, Cell, Folder, FolderCell, ReplicateGroup, ReplicateGroupCell
-from . import mcp_cycle_metrics, mcp_cycles, mcp_discovery, mcp_explain
+from . import mcp_cycle_metrics, mcp_cycles, mcp_discovery, mcp_explain, mcp_families
 from .mcp_cycles import CycleSettings, SampleRef, ToolInputError, _Strict
 
 # Cell-level facts the app already shows that are safe to return. Everything
@@ -612,4 +612,5 @@ READ_TOOLS: list[dict[str, Any]] = [
     *mcp_discovery.DISCOVERY_TOOLS,
     *mcp_cycle_metrics.CYCLE_TOOLS,
     *mcp_explain.EXPLAIN_TOOLS,
+    *mcp_families.FAMILY_TOOLS,
 ]

@@ -227,6 +227,8 @@ Cellxplorer/
 │           ├── mcp_discovery.py    MCP cell facts and filters, folder browsing, protocol memo, get_analysis (Spec 126.6)
 │           ├── mcp_cycle_metrics.py MCP summary metrics and group comparison (Spec 126.7)
 │           ├── mcp_explain.py     MCP explain_quantity over the generated explainer JSON (Spec 126.7)
+│           ├── mcp_families.py     MCP Steps/DCIR/Chargeability/Rate capability settings, validation, values, find_dcir_pulses (Spec 126.8)
+│           ├── family_compute.py   Shared Steps/DCIR/Chargeability/Rate capability compute path for routes and MCP (Spec 126.8)
 │           ├── mcp_tasks.py        In-memory AI tasks, revisions, action log and limits (Spec 126.3)
 │           ├── mcp_sessions.py     In-memory bridge sessions, session grants and bulk guard (Spec 126.5)
 │           ├── mcp_approvals.py    Pending approvals, waiting calls and decisions (Spec 126.5)
@@ -393,6 +395,7 @@ Cellxplorer/
 │   ├── test_mcp_approvals.py       MCP policies, approvals, session grants and bulk guard (Spec 126.5)
 │   ├── test_mcp_discovery.py       MCP metadata search, folders, protocol, get_analysis, start from analysis (Spec 126.6)
 │   ├── test_mcp_cycles_completion.py MCP Cycles settings, diagnostics, metrics, comparison, explainers (Spec 126.7)
+│   ├── test_mcp_family_tasks.py    MCP multi-plot tasks, family settings, parity, values, find_dcir_pulses (Spec 126.8)
 │   ├── test_chargeability.py       Formula matching and raw-curve scientific tests
 │   ├── test_rate_capability.py     Sweep, CC-only, and common-rate normalization tests
 │   ├── test_neware_excel.py         Structured Neware Excel parser and analysis integration tests (Specs 039.1/039.4)

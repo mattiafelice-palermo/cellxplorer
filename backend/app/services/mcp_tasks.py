@@ -1,7 +1,8 @@
 """In-memory AI assistant tasks and their action log (Spec 126.3).
 
-A task is one assistant working session: a sample set, Cycles settings, a
-revision that grows on every accepted change, a state and an action history.
+A task is one assistant working session: a sample set, one or more plots (each a
+family and its settings; Spec 126.8), a revision that grows on every accepted
+change, a state and an action history.
 Tasks live in the running backend only (nothing is stored in the library
 database). Limits come from Spec 126 D7. The clock is injectable so expiry can
 be tested without waiting.
@@ -19,7 +20,7 @@ from typing import Any, Callable
 
 from sqlalchemy.orm import Session
 
-from . import mcp_cycles
+from . import mcp_cycles, mcp_families
 from .mcp_cycles import CycleSettings, SampleRef, ToolInputError
 
 MAX_TASKS = 20
@@ -57,13 +58,27 @@ class TaskConflict(ToolInputError):
 
 
 @dataclass
+class TaskPlot:
+    """One plot of a task: a family, its settings, and what an analysis kept (Spec 126.6/126.8)."""
+
+    key: str
+    family: str
+    name: str
+    settings: Any
+    # Settings of an analysis's plot the MCP model cannot express, laid under the
+    # plot's own settings in every spec built for it.
+    kept: dict | None = None
+    kept_names: list[str] = field(default_factory=list)
+
+
+@dataclass
 class Task:
     id: str
     title: str
     client_name: str | None
     samples: list[SampleRef]
     sample_names: list[str]
-    settings: CycleSettings
+    plots: list[TaskPlot]
     created: float
     touched: float
     # Last action time: the app's ordering and "updated"; reading a task does not move it.
@@ -75,13 +90,24 @@ class Task:
     actions: list[dict] = field(default_factory=list)
     dropped: int = 0
     next_seq: int = 1
+    next_plot: int = 2
     saved_analysis_id: int | None = None
     last_result_key: str | None = None
-    # Settings of an analysis's plot the MCP model cannot express (Spec 126.6),
-    # laid under the task's own settings in every spec built for it.
-    kept: dict | None = None
-    kept_names: list[str] = field(default_factory=list)
     source_analysis_id: int | None = None
+
+    @property
+    def settings(self):
+        """The first Cycles plot's settings (the single-plot contract), else the first plot's."""
+        plot = next((p for p in self.plots if p.family == "cycles"), self.plots[0])
+        return plot.settings
+
+    @property
+    def kept(self) -> dict | None:
+        return self.plots[0].kept
+
+    @property
+    def kept_names(self) -> list[str]:
+        return [name for plot in self.plots for name in plot.kept_names]
 
     @property
     def state(self) -> str:
@@ -209,7 +235,18 @@ def _snapshot_locked(task: Task, after_seq: int | None = None) -> dict:
             {"kind": s.kind, "id": s.id, "name": name}
             for s, name in zip(task.samples, task.sample_names)
         ],
-        "settings": task.settings.model_dump(),
+        # The first Cycles plot's settings (the single-plot contract); null without a Cycles plot.
+        "settings": next((p.settings.model_dump() for p in task.plots if p.family == "cycles"), None),
+        "plots": [
+            {
+                "plot_key": plot.key,
+                "family": plot.family,
+                "name": plot.name,
+                "settings": plot.settings.model_dump(),
+                "kept_from_analysis": list(plot.kept_names),
+            }
+            for plot in task.plots
+        ],
         "saved_analysis_id": task.saved_analysis_id,
         "source_analysis_id": task.source_analysis_id,
         "kept_from_analysis": list(task.kept_names),
@@ -224,18 +261,35 @@ def _snapshot_locked(task: Task, after_seq: int | None = None) -> dict:
 # ---------------------------------------------------------------- public API
 
 
+def _plot_prefix(task: Task, plot: TaskPlot) -> str:
+    return f"{plot.name}: " if len(task.plots) > 1 else ""
+
+
+def _validate_all(db: Session, task_plots: list[TaskPlot], samples: list[SampleRef]) -> list[dict]:
+    """Validate every plot against ``samples``; the resolved samples of the last one."""
+    resolved: list[dict] = []
+    for plot in task_plots:
+        _effective, problems, resolved = mcp_families.validate(db, plot.family, samples, plot.settings)
+        if problems:
+            prefix = f"{plot.name}: " if len(task_plots) > 1 else ""
+            raise ToolInputError(prefix + " ".join(problems))
+    return resolved
+
+
 def create_task(
     db: Session,
     title: str,
     samples: list[SampleRef],
-    settings: CycleSettings,
+    settings: Any,
     client_name: str | None,
     *,
+    family: str = "cycles",
+    plot_name: str | None = None,
     kept: dict | None = None,
     kept_names: list[str] | None = None,
     source_analysis_id: int | None = None,
 ) -> dict:
-    _effective, problems, resolved = mcp_cycles.validate(db, samples, settings)
+    _effective, problems, resolved = mcp_families.validate(db, family, samples, settings)
     if problems:
         raise ToolInputError("Cannot start the task: " + " ".join(problems))
     with _lock:
@@ -249,24 +303,47 @@ def create_task(
                 )
             del _tasks[finished[0].id]
         now = _clock()
+        task_title = title.strip() or "AI task"
         task = Task(
             id="t_" + secrets.token_urlsafe(12),
-            title=title.strip() or "AI task",
+            title=task_title,
             client_name=client_name,
             samples=list(samples),
             sample_names=[item["name"] for item in resolved],
-            settings=settings,
+            plots=[
+                TaskPlot(
+                    key="p1",
+                    family=family,
+                    name=(plot_name or "").strip() or task_title,
+                    settings=settings,
+                    kept=kept,
+                    kept_names=list(kept_names or []),
+                )
+            ],
             created=now,
             touched=now,
             changed=now,
-            kept=kept,
-            kept_names=list(kept_names or []),
             source_analysis_id=source_analysis_id,
         )
         _tasks[task.id] = task
         _append_locked(task, f"Started task '{task.title}'")
+        if family != "cycles":
+            _append_locked(task, f"Added a {mcp_families.FAMILY_LABEL[family]} plot")
         _append_locked(task, describe_samples(resolved))
         return _snapshot_locked(task)
+
+
+def _plot_locked(task: Task, plot_key: str | None) -> TaskPlot:
+    if plot_key is None:
+        if len(task.plots) > 1:
+            keys = ", ".join(f"{p.key} ({p.name})" for p in task.plots)
+            raise ToolInputError(f"This task has several plots; name one with plot_key: {keys}.")
+        return task.plots[0]
+    for plot in task.plots:
+        if plot.key == plot_key:
+            return plot
+    keys = ", ".join(p.key for p in task.plots)
+    raise ToolInputError(f"This task has no plot '{plot_key}'. Its plots: {keys}.")
 
 
 def update_task(
@@ -275,6 +352,7 @@ def update_task(
     expected_revision: int,
     settings_patch: dict | None,
     samples: list[SampleRef] | None,
+    plot_key: str | None = None,
 ) -> dict:
     with _lock:
         task = _require_locked(task_id)
@@ -282,34 +360,108 @@ def update_task(
             raise ToolInputError("This task is finished; start a new task.")
         if expected_revision != task.revision:
             raise _conflict(task, expected_revision)
-        old_settings = task.settings
+        plot = _plot_locked(task, plot_key)
+        old_settings = plot.settings
+        target_key = plot.key
         new_samples = list(samples) if samples is not None else list(task.samples)
-        merged = {**old_settings.model_dump(), **(settings_patch or {})}
-        try:
-            new_settings = CycleSettings.model_validate(merged)
-        except Exception as error:  # pydantic ValidationError: say what is wrong
-            raise ToolInputError(f"Invalid settings. {error}") from error
+        new_settings = mcp_families.merge_settings(plot.family, old_settings, settings_patch)
+        others = [p for p in task.plots if p.key != target_key]
+        family = plot.family
+        name = plot.name
     # Validation reads the library, so it runs outside the task lock.
-    _effective, problems, resolved = mcp_cycles.validate(db, new_samples, new_settings)
-    if problems:
-        raise ToolInputError("Cannot apply the change: " + " ".join(problems))
+    probe = [TaskPlot(p.key, p.family, p.name, p.settings) for p in others]
+    probe.append(TaskPlot(target_key, family, name, new_settings))
+    if samples is None:
+        _effective, problems, resolved = mcp_families.validate(db, family, new_samples, new_settings)
+        if problems:
+            raise ToolInputError("Cannot apply the change: " + " ".join(problems))
+    else:
+        try:
+            resolved = _validate_all(db, probe, new_samples)
+        except ToolInputError as error:
+            raise ToolInputError("Cannot apply the change: " + str(error)) from None
     with _lock:
         task = _require_locked(task_id)
         if task.finished:
             raise ToolInputError("This task is finished; start a new task.")
         if task.revision != expected_revision:
             raise _conflict(task, expected_revision)
+        plot = _plot_locked(task, target_key)
         texts = []
         if samples is not None and new_samples != task.samples:
             texts.append(describe_samples(resolved))
-        texts += describe_settings_change(old_settings, new_settings)
+        texts += mcp_families.describe_change(plot.family, old_settings, new_settings)
         task.samples = new_samples
         task.sample_names = [item["name"] for item in resolved]
-        task.settings = new_settings
+        plot.settings = new_settings
         task.revision += 1
         task.failed = False
         task.last_result_key = None
-        _append_locked(task, "; ".join(texts) if texts else "Updated the task (no visible change)")
+        body = "; ".join(texts) if texts else "Updated the task (no visible change)"
+        _append_locked(task, _plot_prefix(task, plot) + body)
+        return _snapshot_locked(task)
+
+
+def add_plot(
+    db: Session,
+    task_id: str,
+    expected_revision: int,
+    family: str,
+    name: str | None,
+    settings: Any,
+) -> dict:
+    with _lock:
+        task = _require_locked(task_id)
+        if task.finished:
+            raise ToolInputError("This task is finished; start a new task.")
+        if expected_revision != task.revision:
+            raise _conflict(task, expected_revision)
+        if len(task.plots) >= mcp_families.MAX_PLOTS:
+            raise ToolInputError(
+                f"A task holds at most {mcp_families.MAX_PLOTS} plots; remove one with remove_task_plot first."
+            )
+        samples = list(task.samples)
+        taken = {p.name.casefold() for p in task.plots}
+        number = task.next_plot
+    label = (name or "").strip() or f"{mcp_families.FAMILY_LABEL[family]} plot {number}"
+    if label.casefold() in taken:
+        raise ToolInputError(f"This task already has a plot named '{label}'; choose another name.")
+    _effective, problems, _resolved = mcp_families.validate(db, family, samples, settings)
+    if problems:
+        raise ToolInputError("Cannot add the plot: " + " ".join(problems))
+    with _lock:
+        task = _require_locked(task_id)
+        if task.finished:
+            raise ToolInputError("This task is finished; start a new task.")
+        if task.revision != expected_revision:
+            raise _conflict(task, expected_revision)
+        if task.samples != samples:
+            raise _conflict(task, expected_revision)
+        plot = TaskPlot(key=f"p{task.next_plot}", family=family, name=label, settings=settings)
+        task.next_plot += 1
+        task.plots.append(plot)
+        task.revision += 1
+        task.failed = False
+        task.last_result_key = None
+        _append_locked(task, f"Added {mcp_families.FAMILY_LABEL[family]} plot '{plot.name}' ({plot.key})")
+        return _snapshot_locked(task)
+
+
+def remove_plot(task_id: str, expected_revision: int, plot_key: str) -> dict:
+    with _lock:
+        task = _require_locked(task_id)
+        if task.finished:
+            raise ToolInputError("This task is finished; start a new task.")
+        if expected_revision != task.revision:
+            raise _conflict(task, expected_revision)
+        plot = _plot_locked(task, plot_key)
+        if len(task.plots) == 1:
+            raise ToolInputError("A task keeps at least one plot; start a new task instead.")
+        task.plots.remove(plot)
+        task.revision += 1
+        task.failed = False
+        task.last_result_key = None
+        _append_locked(task, f"Removed plot '{plot.name}' ({plot.key})")
         return _snapshot_locked(task)
 
 
@@ -362,17 +514,62 @@ def finish_task(task_id: str) -> dict:
 
 
 def current(task_id: str) -> tuple[list[SampleRef], CycleSettings, int, str]:
-    """``(samples, settings, revision, title)`` for a calculation or figure."""
+    """``(samples, settings, revision, title)`` of the first Cycles plot (the single-plot contract)."""
     with _lock:
         task = _require_locked(task_id)
         return list(task.samples), task.settings, task.revision, task.title
 
 
-def kept_of(task_id: str) -> dict | None:
+def current_plot(task_id: str, plot_key: str | None = None) -> dict[str, Any]:
+    """One plot of a task for a calculation or figure: its family, settings and kept values."""
+    with _lock:
+        task = _require_locked(task_id)
+        plot = _plot_locked(task, plot_key)
+        return {
+            "samples": list(task.samples),
+            "plot_key": plot.key,
+            "family": plot.family,
+            "name": plot.name,
+            "settings": plot.settings,
+            "kept": plot.kept,
+            "revision": task.revision,
+            "title": task.title,
+            "multi": len(task.plots) > 1,
+        }
+
+
+def all_plots(task_id: str) -> dict[str, Any]:
+    """Every plot of a task, for saving or the app's Open a copy (reading never keeps a task alive)."""
+    with _lock:
+        task = _require_locked(task_id, touch=False)
+        return {
+            "samples": list(task.samples),
+            "title": task.title,
+            "revision": task.revision,
+            "plots": [
+                {"plot_key": p.key, "family": p.family, "name": p.name, "settings": p.settings, "kept": p.kept}
+                for p in task.plots
+            ],
+        }
+
+
+def kept_of(task_id: str, plot_key: str | None = None) -> dict | None:
     """The kept plot settings of a task started from an analysis, or None."""
     with _lock:
         task = _tasks.get(task_id)
-        return task.kept if task else None
+        if task is None:
+            return None
+        if plot_key is None:
+            return task.kept
+        return next((p.kept for p in task.plots if p.key == plot_key), None)
+
+
+def plot_count(task_id: str) -> int | None:
+    """Number of plots, or None when the task is gone. Does not refresh idle time."""
+    with _lock:
+        _purge_locked()
+        task = _tasks.get(task_id)
+        return len(task.plots) if task else None
 
 
 def revision_of(task_id: str) -> int | None:
@@ -433,4 +630,8 @@ def full_task(task_id: str) -> dict[str, Any] | None:
             "client_name": task.client_name,
             "last_result_key": task.last_result_key,
             "kept": task.kept,
+            "plots": [
+                {"plot_key": p.key, "family": p.family, "name": p.name, "settings": p.settings, "kept": p.kept}
+                for p in task.plots
+            ],
         }

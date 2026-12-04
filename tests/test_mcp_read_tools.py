@@ -455,7 +455,9 @@ class CycleToolTests(ReadToolsBase):
             {"get_library_info", "find_samples", "inspect_sample", "list_analyses",
              "get_saved_plot", "get_cycle_values", "validate_cycle_settings", "browse_folders", "get_protocol",
              "get_analysis", "get_cycle_metrics", "compare_groups", "explain_quantity",
-             "start_task", "start_task_from_analysis", "update_task", "get_task", "list_tasks",
+             "find_dcir_pulses",
+             "start_task", "start_task_from_analysis", "update_task", "add_task_plot", "remove_task_plot",
+             "get_task", "list_tasks",
              "get_task_values", "render_figure", "save_as_new_analysis", "finish_task"},
         )
         schema = tools["get_cycle_values"]["inputSchema"]
