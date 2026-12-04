@@ -26,8 +26,8 @@ summarizes their accumulated changes since published Alpha.3.
 
 ### New features
 
-- The Saved plots list now shows about four plots and scrolls, with a name filter once a tab has more than eight plots.
-- Select several saved plots with the checkboxes (Shift-click selects a range) to delete them together, export them as images or apply a style to them.
+- The Saved plots list now shows about four plots and scrolls, with a name filter once a tab has more than eight plots. "Save new plot" is now "Save as new plot".
+- Select several saved plots with the checkboxes (Shift-click selects a range) to delete them together, export them as images or apply a style to them. The actions appear in the Saved plots header, and its checkbox selects all plots or clears the selection.
 - Export the selected plots as PNG, SVG or PDF in one go, with one set of settings or each plot's own; several images are saved as one ZIP file.
 - Choose what a style preset applies, such as only text sizes or only axes and frame. By default it applies the same as before.
 - Copy a style from a preset or from the open plot to the selected plots, with Undo.
@@ -36,6 +36,7 @@ summarizes their accumulated changes since published Alpha.3.
 
 - Very large PNG exports no longer save an empty file: the export now says the size is too large and gives the largest width that works.
 - Large PNG exports of Time/Capacity plots have sharp lines instead of soft ones.
+- When the batch image export cannot preview or export a plot, it now says why (for example a server error, or an Estimated SOC plot without an SOC calibration) instead of "nothing to draw", and it falls back to vector drawing if WebGL cannot draw the image.
 
 ## 0.29.0-alpha.61 - 2026-12-03
 

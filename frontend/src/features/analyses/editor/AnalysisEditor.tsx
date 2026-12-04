@@ -6241,7 +6241,7 @@ function AnalysisEditorView({
         />
       )}
 
-      <Modal opened={saveDraft !== null} onClose={() => setSaveDraft(null)} title="Save new plot">
+      <Modal opened={saveDraft !== null} onClose={() => setSaveDraft(null)} title="Save as new plot">
         <Stack>
           {saveDraft && <SelectInitialTitleInput
             label="Title"
@@ -6344,7 +6344,7 @@ function AnalysisEditorView({
           leavePrompt?.stage === "details"
             ? leavePrompt.mode === "copy"
               ? "Save as a copy"
-              : "Save new plot"
+              : "Save as new plot"
             : leavePrompt?.mode === "update"
               ? "Unsaved edits"
               : "Unsaved plot"

@@ -49,6 +49,17 @@ export interface SavedPlotExportSource {
   usedOverviewData?: boolean;
 }
 
+/** Why a saved plot's figure has no traces, in the words of the export dialog. */
+export function savedPlotEmptyReason(spec: AnalysisSpec, tab: string): string {
+  if (tab === "time_capacity") {
+    const cfg = timeCapacityConfig(spec);
+    if (cfg.view === "charge_balance" && cfg.balance?.unit === "soc") {
+      return "no shown sample has an SOC calibration (starting SOC and reference capacity).";
+    }
+  }
+  return "this plot has nothing to draw.";
+}
+
 async function compute<T>(analysisId: number, kind: string, path: string, spec: AnalysisSpec, signal?: AbortSignal) {
   const job = await post<BackgroundJob>(`/api/analyses/${analysisId}/compute-jobs`, { kind, spec });
   if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");

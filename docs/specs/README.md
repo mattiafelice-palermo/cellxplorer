@@ -9,7 +9,7 @@
   [126.4 — Windows delivery and acceptance](126.4-mcp-desktop-delivery.md).
 
 - [125 — Managing many saved plots](125-saved-plots-management.md).
-  **Implemented; one review round resolved, awaiting owner testing.** Scrollable Saved plots list with
+  **Merged with Revision 1 (header and selection layout); review 1 resolved; awaiting owner testing.** Scrollable Saved plots list with
   selection, batch delete, style groups for presets and applying a style to selected plots, batch image
   export to one ZIP, and large-export limits. [Review 1](reviews/125-saved-plots-management-review.md).
 

@@ -28,13 +28,13 @@ export const EXPORT_FORMAT_OPTIONS: { value: PlotExportFormat; label: string }[]
 export function ExportPreviewFrame({
   label,
   url,
-  failed = false,
+  failure = null,
   footer,
 }: {
   label: string;
   url: string | null;
-  /** The preview could not be drawn: show a message instead of a spinner. */
-  failed?: boolean;
+  /** Why the preview could not be drawn, shown instead of the spinner. */
+  failure?: string | null;
   footer?: ReactNode;
 }) {
   return (
@@ -62,9 +62,9 @@ export function ExportPreviewFrame({
             alt="Export preview"
             style={{ maxWidth: "100%", maxHeight: "100%", width: "auto", height: "auto", display: "block" }}
           />
-        ) : failed ? (
-          <Text size="xs" c="dimmed" ta="center" px="md">
-            No preview: this plot has nothing to draw.
+        ) : failure ? (
+          <Text size="xs" c="dimmed" ta="center" px="md" data-export-preview-failure>
+            No preview: {failure}
           </Text>
         ) : (
           <Loader size={16} />
