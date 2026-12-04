@@ -15,7 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..models import Analysis, Cell, Folder, FolderCell, ReplicateGroup, ReplicateGroupCell
-from . import mcp_cycles, mcp_discovery
+from . import mcp_cycle_metrics, mcp_cycles, mcp_discovery, mcp_explain
 from .mcp_cycles import CycleSettings, SampleRef, ToolInputError, _Strict
 
 # Cell-level facts the app already shows that are safe to return. Everything
@@ -359,6 +359,15 @@ def _plot_settings_in_plain_terms(plot: dict) -> dict:
             "aggregate_replicates": aggregation.get("mode", "replicate_mean") == "replicate_mean",
             "show_individual_cells": bool(presentation.get("show_individual_cells", True)),
             "x_axis": presentation.get("cycles_x_axis") or "cycle",
+            "fec_convention": (computation.get("fec") or {}).get("convention", "combined_throughput"),
+            "hide_diagnostic_cycles": bool(presentation.get("hide_diagnostic_cycles", False)),
+            "reindex_diagnostic_cycles": bool(presentation.get("reindex_diagnostic_cycles", False)),
+            "diagnostic_tolerance": presentation.get("diagnostic_tolerance", mcp_cycles.DEFAULT_DIAGNOSTIC_TOLERANCE),
+            "ce_overlay": bool(presentation.get("ce_overlay", True)),
+            "dispersion": aggregation.get("dispersion", "std"),
+            "min_n_for_band": aggregation.get("min_n_for_band", 2),
+            "exclude_check_cycles_every_n": computation.get("exclude_check_cycles_every_n", 0),
+            "cycle_pairing": computation.get("cycle_pairing") or "programmed",
         }
     )
     return settings
@@ -482,7 +491,11 @@ def _get_cycle_values(db: Session, args: CycleValuesInput, kept: dict | None = N
         result = compute_cycles_result(db, spec, None, background=True)
     except engine.CanonicalCyclingUnavailable as error:
         raise ToolInputError(str(error)) from error
-    shaped = mcp_cycles.shape_result(result, resolved, effective, args.settings)
+    hidden = mcp_cycles.hidden_diagnostic_cycles(result, spec)
+    shown = mcp_cycles.without_diagnostic_cycles(result, set(hidden), bool(effective["reindex_diagnostic_cycles"]))
+    shaped = mcp_cycles.shape_result(shown, resolved, effective, args.settings)
+    if args.settings.hide_diagnostic_cycles:
+        shaped["diagnostic_cycles_hidden"] = hidden
     capped = any(
         block.get("truncated")
         for sample in shaped["samples"]
@@ -597,4 +610,6 @@ READ_TOOLS: list[dict[str, Any]] = [
         "handler": _validate_cycle_settings,
     },
     *mcp_discovery.DISCOVERY_TOOLS,
+    *mcp_cycle_metrics.CYCLE_TOOLS,
+    *mcp_explain.EXPLAIN_TOOLS,
 ]

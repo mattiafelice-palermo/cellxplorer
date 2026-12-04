@@ -689,9 +689,10 @@ def _browse_folders(db: Session, args: BrowseFoldersInput) -> dict:
 _FAMILY_KEYS: dict[str, dict[str, tuple[str, ...]]] = {
     "cycles": {
         "computation": ("cycle_range", "retention_reference", "exclude_check_cycles_every_n", "formation_cycles",
-                        "polarization", "protocol_filter"),
+                        "polarization", "protocol_filter", "fec", "cycle_pairing"),
         "aggregation": ("mode", "dispersion", "min_n_for_band"),
-        "presentation": ("quantity", "ce_overlay", "show_individual_cells", "normalize_by_mass", "cycles_x_axis"),
+        "presentation": ("quantity", "ce_overlay", "show_individual_cells", "normalize_by_mass", "cycles_x_axis",
+                         "hide_diagnostic_cycles", "reindex_diagnostic_cycles", "diagnostic_tolerance"),
     },
     "time_capacity": {
         "computation": ("time_capacity", "cycle_pairing", "cycle_range"),

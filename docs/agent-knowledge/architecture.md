@@ -134,6 +134,20 @@ connection is on (off by default, `mcp.enabled` in `AppSetting`).
   `analysis_engine.SELECTABLE_QUANTITIES` (what the Cycles tab's Quantity select shows); the per-gram
   form is the `<key>_specific` entry. `mcp_cycles.cycles_spec()` builds the spec the editor would.
   A handler may return `_extra_content` (image/resource items) which the registry appends to `content`.
+- **A new Cycles setting touches five places** (Spec 126.7). Add the field to `mcp_cycles.CycleSettings`,
+  write it in `cycles_spec()` only when the card writes it (absent-by-default keys stay absent so an
+  untouched plot equals a new analysis's spec), add its keys to `mcp_cycles._EXPRESSED` (otherwise a task
+  started from an analysis reports it as "kept"), read it back in `mcp_task_tools._settings_from_plot`,
+  and add it to `CycleSettingsPatch` and `mcp_tasks.describe_settings_change`. Then extend the parity
+  test against the compute route. Diagnostic cycles are judged by the frontend detector in the card;
+  `services/diagnostic_cycles.py` is its twin and `tests/test_mcp_cycles_completion.py` runs both over
+  `tests/fixtures/mcp_diagnostic_series.json` (through `frontend/scripts/diagnostic_cycle_marks.mjs`).
+- **Explainer text is generated, not copied** (Spec 126.7). `backend/app/assets/mcp_explainers.json` is
+  written by `node frontend/scripts/export_explainers.mjs` from `plotExplainers.ts` (Node loads the plain
+  `.ts` directly; `plotEquations.ts` imports must keep their `.ts` extension and the explainer files must
+  stay erasable TypeScript). Change an explainer, rerun the script; `frontend/tests/mcpExplainers.test.ts`
+  and the backend test fail while the JSON is stale. A new Cycles quantity must be added to
+  `CYCLE_EXPLAINER_QUANTITIES`. The JSON is bundled by the `--add-data` in `package.json` `build:backend`.
 - **The bridge only forwards** (`backend/app/mcp_bridge.py`, stdlib only; also `--mcp-bridge` in
   `packaging/backend_entry.py`, dispatched before any backend or uvicorn import). It must not
   import `app.db`, `app.main` or `app.config` (a test checks this), and re-reads the token file on

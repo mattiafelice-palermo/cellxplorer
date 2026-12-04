@@ -103,6 +103,38 @@ class CycleSettings(_Strict):
     aggregate_replicates: bool = Field(True, description="Add the replicate mean and spread for groups.")
     show_individual_cells: bool = Field(True, description="With aggregation on, also return each member cell.")
     normalize_by_mass: bool = Field(False, description="Per gram of active material where the quantity has that form.")
+    x_axis: Literal["cycle", "fec"] = Field(
+        "cycle",
+        description=(
+            "'cycle' (default) or 'fec' (equivalent full cycles; needs a nominal capacity on every "
+            "selected cell). Points always carry the cycle number; with 'fec' they also carry 'fec'."
+        ),
+    )
+    fec_convention: Literal["combined_throughput", "discharge"] = Field(
+        "combined_throughput",
+        description="How equivalent full cycles count capacity: charge + discharge over 2 x nominal, or discharge over nominal.",
+    )
+    hide_diagnostic_cycles: bool = Field(
+        False, description="Drop protocol support/diagnostic cycles (low-capacity outliers) from the values, as the Cycles tab does."
+    )
+    reindex_diagnostic_cycles: bool = Field(
+        False, description="With hide_diagnostic_cycles, renumber the remaining cycles 1..N. Not allowed with x_axis 'fec'."
+    )
+    diagnostic_tolerance: float = Field(
+        0.25, ge=0.05, le=0.9, description="A cycle is diagnostic when its lower phase capacity is this fraction below the local median."
+    )
+    ce_overlay: bool = Field(True, description="Show coulombic efficiency on a second axis in figures of capacity-like quantities.")
+    dispersion: Literal["std", "sem", "minmax", "percentile"] = Field(
+        "std", description="Replicate band: standard deviation, standard error, min-max or 10-90 percentile."
+    )
+    min_n_for_band: int = Field(2, ge=1, le=1000, description="Fewest cells at a cycle for the band to be returned.")
+    exclude_check_cycles_every_n: int = Field(
+        0, ge=0, le=100000, description="Skip every Nth cycle (check cycles); 0 skips none."
+    )
+    cycle_pairing: Literal["programmed", "charge_discharge", "discharge_charge"] = Field(
+        "programmed",
+        description="How a cycle is formed from steps: as programmed (default), or pairing charge then discharge, or discharge then charge.",
+    )
 
 
 def default_settings() -> CycleSettings:
@@ -176,7 +208,12 @@ def validate(
                     f"Active mass is missing for cell '{cell.name}' (ID {cell_id}); "
                     "per-gram values need it."
                 )
-    if settings.quantity == "fec" or (entry is not None and entry["key"] == "fec"):
+    if settings.x_axis == "fec" and settings.reindex_diagnostic_cycles:
+        problems.append(
+            "reindex_diagnostic_cycles cannot be combined with x_axis 'fec'; "
+            "the FEC axis already spaces cycles by throughput."
+        )
+    if settings.quantity == "fec" or settings.x_axis == "fec" or (entry is not None and entry["key"] == "fec"):
         from ..routers import library
 
         for cell_id, cell in named_cells.items():
@@ -204,6 +241,20 @@ def validate(
         "aggregate_replicates": settings.aggregate_replicates,
         "show_individual_cells": settings.show_individual_cells,
         "normalize_by_mass": normalized,
+        "x_axis": settings.x_axis,
+        "fec_convention": settings.fec_convention,
+        "hide_diagnostic_cycles": settings.hide_diagnostic_cycles,
+        "reindex_diagnostic_cycles": (
+            settings.reindex_diagnostic_cycles
+            and settings.hide_diagnostic_cycles
+            and settings.x_axis != "fec"
+        ),
+        "diagnostic_tolerance": settings.diagnostic_tolerance,
+        "ce_overlay": settings.ce_overlay,
+        "dispersion": settings.dispersion,
+        "min_n_for_band": settings.min_n_for_band,
+        "exclude_check_cycles_every_n": settings.exclude_check_cycles_every_n,
+        "cycle_pairing": settings.cycle_pairing,
     }
     return effective, problems, resolved
 
@@ -216,10 +267,14 @@ _KEPT_SECTIONS = ("computation", "aggregation", "presentation")
 # What the MCP settings model writes itself (Spec 126.2); everything else of a
 # saved plot is "kept" when a task starts from an analysis (Spec 126.6).
 _EXPRESSED = {
-    "computation": {"cycle_range", "retention_reference"},
-    "aggregation": {"mode"},
-    "presentation": {"quantity", "show_individual_cells", "normalize_by_mass"},
+    "computation": {"cycle_range", "retention_reference", "exclude_check_cycles_every_n", "fec", "cycle_pairing"},
+    "aggregation": {"mode", "dispersion", "min_n_for_band"},
+    "presentation": {
+        "quantity", "show_individual_cells", "normalize_by_mass", "cycles_x_axis", "ce_overlay",
+        "hide_diagnostic_cycles", "reindex_diagnostic_cycles", "diagnostic_tolerance",
+    },
 }
+DEFAULT_DIAGNOSTIC_TOLERANCE = 0.25
 
 
 def kept_from_plot(plot: dict) -> tuple[dict, list[str]]:
@@ -296,30 +351,137 @@ def cycles_spec(
     presentation["show_individual_cells"] = settings.show_individual_cells
     if settings.normalize_by_mass:
         presentation["normalize_by_mass"] = True
+    # Keys the Cycles card writes only when the choice differs from the default
+    # stay absent here too, so an untouched plot equals a new analysis's spec.
+    computation["exclude_check_cycles_every_n"] = settings.exclude_check_cycles_every_n
+    if settings.fec_convention != "combined_throughput":
+        computation["fec"] = {"convention": settings.fec_convention}
+    if settings.cycle_pairing != "programmed":
+        computation["cycle_pairing"] = settings.cycle_pairing
+    spec["aggregation"]["dispersion"] = settings.dispersion
+    spec["aggregation"]["min_n_for_band"] = settings.min_n_for_band
+    presentation["ce_overlay"] = settings.ce_overlay
+    if settings.x_axis == "fec":
+        presentation["cycles_x_axis"] = "fec"
+    if settings.hide_diagnostic_cycles:
+        presentation["hide_diagnostic_cycles"] = True
+        if settings.reindex_diagnostic_cycles and settings.x_axis != "fec":
+            presentation["reindex_diagnostic_cycles"] = True
+    if settings.diagnostic_tolerance != DEFAULT_DIAGNOSTIC_TOLERANCE:
+        presentation["diagnostic_tolerance"] = settings.diagnostic_tolerance
     return spec
+
+
+# ------------------------------------------------------ diagnostic cycles (Spec 126.7)
+
+
+def hidden_diagnostic_cycles(result: dict, spec: dict) -> list[int]:
+    """Cycles the Cycles tab hides for ``spec`` (empty when the option is off).
+
+    The tab judges this in the browser (``diagnosticCycles.ts``); the Python twin
+    ``diagnostic_cycles`` is kept identical to it and a parity test enforces that.
+    """
+    from . import diagnostic_cycles
+
+    presentation = spec["presentation"]
+    if not presentation.get("hide_diagnostic_cycles"):
+        return []
+    return diagnostic_cycles.find_across(
+        result,
+        tolerance=presentation.get("diagnostic_tolerance", DEFAULT_DIAGNOSTIC_TOLERANCE),
+        formation_cycles=int(spec["computation"].get("formation_cycles") or 0),
+    )
+
+
+def without_diagnostic_cycles(result: dict, hidden: set[int], reindex: bool) -> dict:
+    """A copy of ``result`` without the hidden cycles; mirrors ``withoutDiagnosticCycles``.
+
+    With ``reindex`` the surviving cycles are renumbered 1..N over the union
+    across every series, and each series keeps its real numbers in ``x_original``.
+    """
+    if not hidden:
+        return result
+
+    def keep(x: list) -> list[int]:
+        return [index for index, cycle in enumerate(x) if cycle not in hidden]
+
+    def take(values, indices: list[int]) -> list:
+        return [values[i] for i in indices] if isinstance(values, list) else []
+
+    remap = None
+    if reindex:
+        surviving = {c for s in result["cell_series"] for c in s["x"] if c not in hidden}
+        surviving |= {c for a in result["aggregates"] for c in a["x"] if c not in hidden}
+        remap = {cycle: number for number, cycle in enumerate(sorted(surviving), start=1)}
+
+    def renumber(x: list) -> list:
+        return [remap.get(cycle, cycle) for cycle in x] if remap else x
+
+    aggregates = []
+    for agg in result["aggregates"]:
+        indices = keep(agg["x"])
+        original = take(agg["x"], indices)
+        quantities = {
+            key: {
+                **q,
+                "mean": take(q["mean"], indices),
+                "band_low": take(q["band_low"], indices),
+                "band_high": take(q["band_high"], indices),
+                "n": take(q["n"], indices),
+            }
+            for key, q in agg["quantities"].items()
+        }
+        aggregates.append({**agg, "x": renumber(original), "x_original": original, "quantities": quantities})
+    series = []
+    for item in result["cell_series"]:
+        indices = keep(item["x"])
+        original = take(item["x"], indices)
+        series.append(
+            {
+                **item,
+                "x": renumber(original),
+                "x_original": original,
+                "quantities": {key: take(values, indices) for key, values in item["quantities"].items()},
+            }
+        )
+    return {**result, "aggregates": aggregates, "cell_series": series}
 
 
 # --------------------------------------------------------------- result shaping
 
 
-def _points(x: list, values: list, limit: int) -> tuple[list[dict], int, bool]:
-    points = [
-        {"cycle": int(cycle), "value": value}
-        for cycle, value in zip(x, values)
-        if value is not None
-    ]
+def _points(x: list, values: list, limit: int, original: list | None = None, fec: list | None = None):
+    points = []
+    for index, (cycle, value) in enumerate(zip(x, values)):
+        if value is None:
+            continue
+        point: dict[str, Any] = {"cycle": int(cycle), "value": value}
+        if original is not None:
+            point["original_cycle"] = int(original[index])
+        if fec is not None:
+            point["fec"] = fec[index] if index < len(fec) else None
+        points.append(point)
     total = len(points)
     return points[:limit], total, total > limit
 
 
-def _series_block(x: list, values: list, ce: list | None, limit: int | None = None) -> dict:
+def _series_block(
+    x: list,
+    values: list,
+    ce: list | None,
+    limit: int | None = None,
+    original: list | None = None,
+    fec: list | None = None,
+) -> dict:
     limit = MAX_VALUES_PER_SAMPLE if limit is None else limit
-    points, total, truncated = _points(x, values, limit)
+    points, total, truncated = _points(x, values, limit, original, fec)
     block: dict[str, Any] = {"points": points, "n_values": total, "truncated": truncated}
     if truncated:
         block["note"] = (
             f"Capped at {limit} values; narrow cycle_start/cycle_end to see the rest."
         )
+    if fec is not None and any(point["fec"] is None for point in points):
+        block["fec_note"] = "Points with fec null have no equivalent-full-cycle value (an earlier cycle lacks data)."
     if ce is not None:
         kept = {point["cycle"] for point in points}
         block["coulombic_efficiency_pct"] = [
@@ -330,10 +492,16 @@ def _series_block(x: list, values: list, ce: list | None, limit: int | None = No
     return block
 
 
+def _renumbered(settings: CycleSettings, effective: dict | None) -> bool:
+    return bool(effective and effective.get("reindex_diagnostic_cycles"))
+
+
 def shape_result(result: dict, resolved: list[dict], effective: dict, settings: CycleSettings) -> dict:
     """Plain per-sample values taken from a Cycles compute result."""
     column = effective["column"]
     with_ce = column != "coulombic_efficiency_pct"
+    use_fec = settings.x_axis == "fec"
+    renumbered = _renumbered(settings, effective)
     series = [s for s in result.get("cell_series", []) if not s.get("excluded")]
     aggregates = {a["group_id"]: a for a in result.get("aggregates", [])}
     samples: list[dict] = []
@@ -346,7 +514,7 @@ def shape_result(result: dict, resolved: list[dict], effective: dict, settings: 
             if entry is None:
                 block["note"] = "No data returned for this cell; see the badges."
             else:
-                block.update(_cell_block(entry, column, with_ce))
+                block.update(_cell_block(entry, column, with_ce, use_fec, renumbered))
             samples.append(block)
             continue
         members = [s for s in series if s["group_id"] == item["id"]]
@@ -354,7 +522,12 @@ def shape_result(result: dict, resolved: list[dict], effective: dict, settings: 
         aggregate = aggregates.get(item["id"]) if settings.aggregate_replicates else None
         if aggregate is not None:
             q = aggregate["quantities"][column]
-            mean = _series_block(aggregate["x"], q["mean"], None)
+            fec = (aggregate["quantities"].get("fec") or {}).get("mean") or [] if use_fec else None
+            mean = _series_block(
+                aggregate["x"], q["mean"], None,
+                original=aggregate.get("x_original") if renumbered else None,
+                fec=fec,
+            )
             low = dict(zip(aggregate["x"], q["band_low"]))
             high = dict(zip(aggregate["x"], q["band_high"]))
             count = dict(zip(aggregate["x"], q["n"]))
@@ -377,19 +550,21 @@ def shape_result(result: dict, resolved: list[dict], effective: dict, settings: 
             block["note"] = "No replicate mean could be formed (no member has cycle data)."
         if aggregate is None or settings.show_individual_cells:
             block["members"] = [
-                {"cell_id": s["cell_id"], "name": s["cell_name"], **_cell_block(s, column, with_ce)}
+                {"cell_id": s["cell_id"], "name": s["cell_name"], **_cell_block(s, column, with_ce, use_fec, renumbered)}
                 for s in members
             ]
         samples.append(block)
     return {"samples": samples}
 
 
-def _cell_block(entry: dict, column: str, with_ce: bool) -> dict:
+def _cell_block(entry: dict, column: str, with_ce: bool, use_fec: bool = False, renumbered: bool = False) -> dict:
     quantities = entry["quantities"]
     block = _series_block(
         entry["x"],
         quantities.get(column, []),
         quantities.get("coulombic_efficiency_pct") if with_ce else None,
+        original=entry.get("x_original") if renumbered else None,
+        fec=(quantities.get("fec") or []) if use_fec else None,
     )
     reference = entry.get("retention_reference_mah")
     if reference is not None:

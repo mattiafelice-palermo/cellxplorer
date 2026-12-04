@@ -63,9 +63,9 @@ The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
 - [x] Normalisation by active mass
 - [x] `validate_cycle_settings`: check settings before calculating
 - [x] Values identical to the Cycles tab (parity tests)
-- [ ] X axis other than cycle number
-- [ ] Diagnostic-cycle handling (exclude or select check-up cycles)
-- [ ] Summary metrics: cycles to 80 % retention, fade per 100 cycles, first-cycle loss
+- [x] X axis other than cycle number (equivalent full cycles, both conventions)
+- [x] Diagnostic-cycle handling (hide detected cycles, tolerance, reindex) and every other Cycles card setting (dispersion, minimum cells for a band, skip every Nth, cycle pairing, CE overlay)
+- [x] Summary metrics: cycles to 80 % retention, fade per 100 cycles, first-cycle loss (`get_cycle_metrics`)
 
 ### Time/Capacity
 - [ ] Voltage against time or capacity for chosen cycles
@@ -79,8 +79,8 @@ The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
 - [ ] Rate capability
 
 ### Across families
-- [ ] Comparison between groups (differences with uncertainty)
-- [ ] Explain how a value was calculated (equations and settings, as the app's explainers show)
+- [x] Comparison between groups (differences with uncertainty; `compare_groups`, no significance claims)
+- [x] Explain how a value was calculated (`explain_quantity`: Cycles, Time/Capacity and DCIR explainers, generated from the app's own)
 
 ## 5. Assistant tasks
 

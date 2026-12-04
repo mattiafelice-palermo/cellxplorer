@@ -136,6 +136,21 @@ def _settings_from_plot(plot: dict) -> CycleSettings:
             aggregate_replicates=(plot.get("aggregation") or {}).get("mode", "replicate_mean") == "replicate_mean",
             show_individual_cells=bool(presentation.get("show_individual_cells", True)),
             normalize_by_mass=bool(presentation.get("normalize_by_mass", False)),
+            x_axis=presentation.get("cycles_x_axis") or "cycle",
+            fec_convention=(computation.get("fec") or {}).get("convention") or "combined_throughput",
+            hide_diagnostic_cycles=bool(presentation.get("hide_diagnostic_cycles", False)),
+            # The card ignores reindexing with the FEC axis and offers it only with hiding on.
+            reindex_diagnostic_cycles=bool(
+                presentation.get("reindex_diagnostic_cycles", False)
+                and presentation.get("hide_diagnostic_cycles", False)
+                and (presentation.get("cycles_x_axis") or "cycle") != "fec"
+            ),
+            diagnostic_tolerance=presentation.get("diagnostic_tolerance", mcp_cycles.DEFAULT_DIAGNOSTIC_TOLERANCE),
+            ce_overlay=bool(presentation.get("ce_overlay", True)),
+            dispersion=(plot.get("aggregation") or {}).get("dispersion") or "std",
+            min_n_for_band=(plot.get("aggregation") or {}).get("min_n_for_band") or 2,
+            exclude_check_cycles_every_n=computation.get("exclude_check_cycles_every_n") or 0,
+            cycle_pairing=computation.get("cycle_pairing") or "programmed",
         )
     except ValueError as error:  # pydantic ValidationError
         raise ToolInputError(
@@ -197,6 +212,16 @@ class CycleSettingsPatch(_Strict):
     aggregate_replicates: bool | None = None
     show_individual_cells: bool | None = None
     normalize_by_mass: bool | None = None
+    x_axis: Literal["cycle", "fec"] | None = None
+    fec_convention: Literal["combined_throughput", "discharge"] | None = None
+    hide_diagnostic_cycles: bool | None = None
+    reindex_diagnostic_cycles: bool | None = None
+    diagnostic_tolerance: float | None = Field(None, ge=0.05, le=0.9)
+    ce_overlay: bool | None = None
+    dispersion: Literal["std", "sem", "minmax", "percentile"] | None = None
+    min_n_for_band: int | None = Field(None, ge=1, le=1000)
+    exclude_check_cycles_every_n: int | None = Field(None, ge=0, le=100000)
+    cycle_pairing: Literal["programmed", "charge_discharge", "discharge_charge"] | None = None
 
 
 class UpdateTaskInput(_Strict):

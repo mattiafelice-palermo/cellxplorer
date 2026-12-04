@@ -148,6 +148,22 @@ def describe_settings_change(old: CycleSettings, new: CycleSettings) -> list[str
         changes.append("Turned individual cells " + ("on" if new.show_individual_cells else "off"))
     if old.retention_reference != new.retention_reference:
         changes.append("Set the retention reference")
+    if old.x_axis != new.x_axis:
+        changes.append("Set the x axis to " + ("equivalent full cycles" if new.x_axis == "fec" else "cycle number"))
+    if old.fec_convention != new.fec_convention:
+        changes.append(f"Set the FEC convention to {new.fec_convention.replace('_', ' ')}")
+    if (old.hide_diagnostic_cycles, old.reindex_diagnostic_cycles, old.diagnostic_tolerance) != (
+        new.hide_diagnostic_cycles, new.reindex_diagnostic_cycles, new.diagnostic_tolerance
+    ):
+        changes.append("Changed how diagnostic cycles are hidden")
+    if old.ce_overlay != new.ce_overlay:
+        changes.append("Turned the coulombic efficiency overlay " + ("on" if new.ce_overlay else "off"))
+    if (old.dispersion, old.min_n_for_band) != (new.dispersion, new.min_n_for_band):
+        changes.append("Changed the replicate band")
+    if old.exclude_check_cycles_every_n != new.exclude_check_cycles_every_n:
+        changes.append("Changed which check cycles are skipped")
+    if old.cycle_pairing != new.cycle_pairing:
+        changes.append(f"Set cycle pairing to {new.cycle_pairing.replace('_', ' ')}")
     return changes
 
 

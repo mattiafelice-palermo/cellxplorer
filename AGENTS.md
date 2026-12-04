@@ -207,7 +207,8 @@ Cellxplorer/
 │   ├── requirements.txt
 │   └── app/
 │       ├── main.py, config.py, db.py, models.py, responses.py
-│       ├── assets/                 Bundled browser assets for portable reports
+│       ├── assets/                 Bundled browser assets for portable reports; mcp_explainers.json
+│       │                           is generated from the frontend explainers (Spec 126.7)
 │       ├── migrations/             Forward-only database migration registry and revisions
 │       ├── routers/                FastAPI `/api` endpoint modules
 │       │   ├── automation.py       Pause/resume for background automation
@@ -224,6 +225,8 @@ Cellxplorer/
 │           ├── mcp_read_tools.py   MCP find/inspect/list/saved-plot/cycle-value tools (Spec 126.2)
 │           ├── mcp_cycles.py       Cycles settings model, quantity list, cycles_spec() and kept plot settings (Spec 126.2/126.6)
 │           ├── mcp_discovery.py    MCP cell facts and filters, folder browsing, protocol memo, get_analysis (Spec 126.6)
+│           ├── mcp_cycle_metrics.py MCP summary metrics and group comparison (Spec 126.7)
+│           ├── mcp_explain.py     MCP explain_quantity over the generated explainer JSON (Spec 126.7)
 │           ├── mcp_tasks.py        In-memory AI tasks, revisions, action log and limits (Spec 126.3)
 │           ├── mcp_sessions.py     In-memory bridge sessions, session grants and bulk guard (Spec 126.5)
 │           ├── mcp_approvals.py    Pending approvals, waiting calls and decisions (Spec 126.5)
@@ -271,6 +274,8 @@ Cellxplorer/
 │                                   Indexed Time/Capacity raw planning and selective access (Spec 050.3)
 ├── frontend/
 │   ├── package.json, vite.config.ts, tsconfig.json, index.html
+│   ├── scripts/                    export_explainers.mjs (writes the MCP explainer JSON) and
+│   │                               diagnostic_cycle_marks.mjs (detector runner for parity) (Spec 126.7)
 │   ├── public/                     Static application assets, including whats-new/ MP4, poster and captions
 │   ├── vendor/tabler-icons-react/   Pinned licensed subset of used icons and upstream SVG parity references
 │   ├── src/
@@ -376,6 +381,7 @@ Cellxplorer/
 │   ├── test_golden_approval_checkpoints.py  Fail-closed scientific/privacy approval checks
 │   ├── test_golden_analysis.py     Full-source golden analysis regression tests
 │   ├── fixtures/
+│   │   ├── mcp_diagnostic_series.json  Synthetic series for the detector/Python-twin parity test (Spec 126.7)
 │   │   ├── golden_analysis/        Committed Neware sources + specs + expected JSON (Spec 015)
 │   │   └── rate_capability_corpus.json  Synthetic positive/negative protocol families
 │   ├── test_analysis_usage.py      Impact preview for cell/group removal
@@ -386,6 +392,7 @@ Cellxplorer/
 │   ├── test_mcp_tasks.py           MCP tasks, render queue, saving and app routes (Spec 126.3)
 │   ├── test_mcp_approvals.py       MCP policies, approvals, session grants and bulk guard (Spec 126.5)
 │   ├── test_mcp_discovery.py       MCP metadata search, folders, protocol, get_analysis, start from analysis (Spec 126.6)
+│   ├── test_mcp_cycles_completion.py MCP Cycles settings, diagnostics, metrics, comparison, explainers (Spec 126.7)
 │   ├── test_chargeability.py       Formula matching and raw-curve scientific tests
 │   ├── test_rate_capability.py     Sweep, CC-only, and common-rate normalization tests
 │   ├── test_neware_excel.py         Structured Neware Excel parser and analysis integration tests (Specs 039.1/039.4)
