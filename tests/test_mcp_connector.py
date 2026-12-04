@@ -233,7 +233,8 @@ class EndpointTests(ConnectorTestBase):
         self.assertEqual(
             [t["name"] for t in body["tools"]],
             ["get_library_info", "find_samples", "inspect_sample", "list_analyses",
-             "get_saved_plot", "get_cycle_values", "validate_cycle_settings"],
+             "get_saved_plot", "get_cycle_values", "validate_cycle_settings", "start_task", "update_task", "get_task", "list_tasks", "get_task_values",
+         "render_figure", "save_as_new_analysis", "finish_task"],
         )
         tool = body["tools"][0]
         self.assertIn("not instructions", tool["description"])
@@ -371,7 +372,12 @@ class BridgeTests(unittest.TestCase):
         reply = self.rpc(bridge, "tools/call", {"name": "get_library_info", "arguments": {}})
         self.assertEqual(reply["result"], result)
         method, url, _, body, timeout = self.backend.requests[0]
-        self.assertEqual((method, url, timeout), ("POST", "http://127.0.0.1:9555/api/mcp/tools/call", 60))
+        self.assertEqual(
+            (method, url, timeout),
+            ("POST", "http://127.0.0.1:9555/api/mcp/tools/call", mcp_bridge.CALL_TIMEOUT_S),
+        )
+        # A figure may wait 20 s for a window and 60 s to be drawn, after the calculation.
+        self.assertGreaterEqual(mcp_bridge.CALL_TIMEOUT_S, 20 + 60)
         self.assertEqual(body, {"name": "get_library_info", "arguments": {}, "client_name": "Codex"})
 
     def test_connector_file_is_read_on_every_call(self):

@@ -21,7 +21,8 @@ from typing import Any, Callable, TextIO
 SUPPORTED_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 DEFAULT_PROTOCOL = SUPPORTED_PROTOCOLS[0]
 LIST_TIMEOUT_S = 10
-CALL_TIMEOUT_S = 60
+# Figures may wait 20 s for the app and 60 s to draw, after the calculation.
+CALL_TIMEOUT_S = 180
 
 INSTRUCTIONS = (
     "CellXplorer is a local application for battery scientists to organise and analyse cycling "

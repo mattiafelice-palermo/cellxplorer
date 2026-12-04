@@ -1,0 +1,420 @@
+"""Figure render queue between the backend and the open app (Spec 126.3, D5).
+
+Python cannot run the Plotly figure builders, so ``render_figure`` queues a
+request that the running CellXplorer window serves with a long poll: it claims
+the oldest request, draws it with the production saved-plot export path and
+uploads the bytes. The backend only queues, hands out and stores; it never
+draws. Rendered files live under ``<data root>/mcp/renders/`` within Spec 126
+D7's limits and are removed on startup.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import secrets
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from .. import config
+from . import mcp_tasks
+from .mcp_cycles import ToolInputError
+
+WAIT_FOR_WINDOW_SECONDS = 20.0
+CLAIM_TIMEOUT_SECONDS = 60.0
+MAX_QUEUED = 4
+MAX_FILES = 50
+MAX_TOTAL_BYTES = 200 * 1024 * 1024
+MAX_UPLOAD_BYTES = 150 * 1024 * 1024
+MAX_SIDE_PX = 4000
+
+NO_WINDOW_MESSAGE = (
+    "Open CellXplorer to draw figures. The values are available with get_task_values."
+)
+FORMATS = {"png": "image/png", "svg": "image/svg+xml", "pdf": "application/pdf"}
+
+_monotonic: Callable[[], float] = time.monotonic
+_cond = threading.Condition()
+_requests: dict[str, "RenderRequest"] = {}
+_waiters: list[tuple[asyncio.AbstractEventLoop, "asyncio.Future[None]"]] = []
+
+TERMINAL = {"done", "failed", "withdrawn"}
+
+
+class RenderUploadRejected(Exception):
+    """An upload that cannot be accepted; ``status`` is the HTTP status to answer."""
+
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+@dataclass
+class RenderRequest:
+    id: str
+    task_id: str
+    revision: int
+    spec: dict
+    plot: dict
+    result_key: str | None
+    format: str
+    width: int
+    height: int | None
+    created: float
+    state: str = "queued"
+    claimed_at: float | None = None
+    message: str | None = None
+    full_path: Path | None = None
+    model_path: Path | None = None
+    nbytes: int = 0
+    pixel_width: int | None = None
+    pixel_height: int | None = None
+    extra: dict = field(default_factory=dict)
+
+    def app_payload(self) -> dict:
+        return {
+            "id": self.id,
+            "task_id": self.task_id,
+            "revision": self.revision,
+            "spec": self.spec,
+            "plot": self.plot,
+            "result_key": self.result_key,
+            "format": self.format,
+            "width": self.width,
+            "height": self.height,
+        }
+
+
+def render_dir() -> Path:
+    return Path(config.APP_DATA_DIR) / "mcp" / "renders"
+
+
+def set_monotonic_for_tests(clock: Callable[[], float] | None) -> None:
+    global _monotonic
+    _monotonic = clock or time.monotonic
+
+
+def reset_for_tests() -> None:
+    with _cond:
+        _requests.clear()
+        _waiters.clear()
+    set_monotonic_for_tests(None)
+
+
+# ------------------------------------------------------------------ wake-ups
+
+
+def _release(future: "asyncio.Future[None]") -> None:
+    if not future.done():
+        future.set_result(None)
+
+
+def _wake_waiters_locked() -> None:
+    for loop, future in list(_waiters):
+        try:
+            loop.call_soon_threadsafe(_release, future)
+        except RuntimeError:  # that loop has closed
+            pass
+
+
+# --------------------------------------------------------------------- queue
+
+
+def _active_locked() -> list[RenderRequest]:
+    return [r for r in _requests.values() if r.state in ("queued", "claimed")]
+
+
+def _sweep_locked() -> None:
+    now = _monotonic()
+    for request in list(_requests.values()):
+        if request.state == "claimed" and now - (request.claimed_at or now) >= CLAIM_TIMEOUT_SECONDS:
+            request.state = "failed"
+            request.message = (
+                f"CellXplorer did not return the figure within {CLAIM_TIMEOUT_SECONDS:g} s."
+            )
+    # Finished entries are only bookkeeping; keep the newest few for late uploads.
+    done = [r for r in _requests.values() if r.state in TERMINAL]
+    for stale in sorted(done, key=lambda r: r.created)[:-20]:
+        del _requests[stale.id]
+
+
+def submit(
+    *,
+    task_id: str,
+    revision: int,
+    spec: dict,
+    plot: dict,
+    result_key: str | None,
+    fmt: str,
+    width: int,
+    height: int | None,
+) -> RenderRequest:
+    if width > MAX_SIDE_PX or (height is not None and height > MAX_SIDE_PX):
+        raise ToolInputError(f"A figure is at most {MAX_SIDE_PX} x {MAX_SIDE_PX} px.")
+    with _cond:
+        _sweep_locked()
+        active = _active_locked()
+        if any(r.task_id == task_id for r in active):
+            raise ToolInputError(
+                "This task already has a figure being drawn; wait for it to finish (one figure "
+                "request at a time per task)."
+            )
+        if len(active) >= MAX_QUEUED:
+            raise ToolInputError(
+                f"{MAX_QUEUED} figures are already waiting to be drawn (the queue limit); try again shortly."
+            )
+        request = RenderRequest(
+            id="r_" + secrets.token_urlsafe(12),
+            task_id=task_id,
+            revision=revision,
+            spec=spec,
+            plot=plot,
+            result_key=result_key,
+            format=fmt,
+            width=width,
+            height=height,
+            created=_monotonic(),
+        )
+        _requests[request.id] = request
+        _cond.notify_all()
+        _wake_waiters_locked()
+        return request
+
+
+def get(request_id: str) -> RenderRequest | None:
+    with _cond:
+        _sweep_locked()
+        return _requests.get(request_id)
+
+
+def _try_claim_locked() -> RenderRequest | None:
+    _sweep_locked()
+    queued = sorted((r for r in _requests.values() if r.state == "queued"), key=lambda r: r.created)
+    if not queued:
+        return None
+    request = queued[0]
+    request.state = "claimed"
+    request.claimed_at = _monotonic()
+    _cond.notify_all()
+    return request
+
+
+def try_claim() -> RenderRequest | None:
+    with _cond:
+        return _try_claim_locked()
+
+
+async def claim_next(wait_seconds: float) -> RenderRequest | None:
+    """Claim the oldest queued request, waiting up to ``wait_seconds`` without a thread.
+
+    The waiter is a future on the running loop, completed from whichever thread
+    submits a request, so a pending long poll costs no threadpool thread.
+    """
+    loop = asyncio.get_running_loop()
+    end = loop.time() + max(0.0, wait_seconds)
+    while True:
+        future: asyncio.Future[None] = loop.create_future()
+        with _cond:
+            # Register before looking, so a request submitted in between wakes us.
+            _waiters.append((loop, future))
+            request = _try_claim_locked()
+        try:
+            if request is not None:
+                return request
+            remaining = end - loop.time()
+            if remaining <= 0:
+                return None
+            try:
+                await asyncio.wait_for(future, remaining)
+            except asyncio.TimeoutError:
+                with _cond:
+                    return _try_claim_locked()
+        finally:
+            with _cond:
+                try:
+                    _waiters.remove((loop, future))
+                except ValueError:
+                    pass
+
+
+# ------------------------------------------------------------------- waiting
+
+
+def wait(request: RenderRequest) -> RenderRequest:
+    """Block until the request is finished, failed or withdrawn (tool thread)."""
+    with _cond:
+        while request.state not in TERMINAL:
+            now = _monotonic()
+            if request.state == "queued":
+                limit = request.created + WAIT_FOR_WINDOW_SECONDS
+            else:
+                limit = (request.claimed_at or now) + CLAIM_TIMEOUT_SECONDS
+            if now >= limit:
+                if request.state == "queued":
+                    request.state = "withdrawn"
+                    request.message = NO_WINDOW_MESSAGE
+                else:
+                    request.state = "failed"
+                    request.message = (
+                        f"CellXplorer did not return the figure within {CLAIM_TIMEOUT_SECONDS:g} s."
+                    )
+                break
+            _cond.wait(min(limit - now, 0.5))
+        return request
+
+
+def cancel_all(reason: str) -> None:
+    with _cond:
+        for request in _active_locked():
+            request.state = "failed"
+            request.message = reason
+        _cond.notify_all()
+
+
+# ------------------------------------------------------------------- uploads
+
+
+def _extension(content_type: str) -> str | None:
+    base = content_type.split(";")[0].strip().lower()
+    for extension, mime in FORMATS.items():
+        if mime == base:
+            return extension
+    return None
+
+
+def _check_current_locked(request: RenderRequest) -> None:
+    if request.state != "claimed":
+        raise RenderUploadRejected(409, "This figure request is no longer waiting for an image.")
+    if mcp_tasks.revision_of(request.task_id) != request.revision:
+        request.state = "failed"
+        request.message = "The task changed while the figure was being drawn; ask for it again."
+        _cond.notify_all()
+        raise RenderUploadRejected(409, request.message)
+
+
+def store_image(
+    request_id: str,
+    *,
+    variant: str,
+    data: bytes,
+    content_type: str,
+    width: int | None,
+    height: int | None,
+) -> None:
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise RenderUploadRejected(413, "The image is larger than 150 MB.")
+    if not data:
+        raise RenderUploadRejected(422, "The image is empty.")
+    extension = _extension(content_type)
+    if extension is None:
+        raise RenderUploadRejected(415, f"Unsupported image type '{content_type}'.")
+    with _cond:
+        request = _requests.get(request_id)
+        if request is None:
+            raise RenderUploadRejected(404, "No such figure request.")
+        _check_current_locked(request)
+        if extension != request.format:
+            raise RenderUploadRejected(
+                422, f"The request asked for {request.format}, but {extension} was uploaded."
+            )
+    directory = render_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    if variant == "model":
+        if extension != "png":
+            raise RenderUploadRejected(422, "Only PNG figures have a reduced model copy.")
+        path = directory / f"{request_id}.model.png"
+    else:
+        path = directory / f"{request_id}.{extension}"
+    temp = path.with_name(path.name + ".part")
+    temp.write_bytes(data)
+    temp.replace(path)
+    with _cond:
+        request = _requests.get(request_id)
+        # The task may have changed while the bytes were written.
+        if request is None:
+            path.unlink(missing_ok=True)
+            raise RenderUploadRejected(404, "No such figure request.")
+        try:
+            _check_current_locked(request)
+        except RenderUploadRejected:
+            path.unlink(missing_ok=True)
+            raise
+        if variant == "model":
+            request.model_path = path
+            return
+        request.full_path = path
+        request.nbytes = len(data)
+        request.pixel_width = width
+        request.pixel_height = height
+        request.state = "done"
+        _cond.notify_all()
+    enforce_file_limits(keep={request_id})
+
+
+def fail(request_id: str, message: str) -> bool:
+    with _cond:
+        request = _requests.get(request_id)
+        if request is None or request.state not in ("queued", "claimed"):
+            return False
+        request.state = "failed"
+        request.message = (message or "CellXplorer could not draw the figure.")[:500]
+        _cond.notify_all()
+        return True
+
+
+# ------------------------------------------------------------------- storage
+
+
+def enforce_file_limits(keep: set[str] | None = None) -> None:
+    """Remove the oldest rendered files beyond 50 files or 200 MB in total."""
+    directory = render_dir()
+    if not directory.is_dir():
+        return
+    keep = keep or set()
+    entries = []
+    for path in directory.iterdir():
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        if path.is_file():
+            entries.append((stat.st_mtime, path, stat.st_size))
+    entries.sort(key=lambda item: item[0])
+    total = sum(size for _m, _p, size in entries)
+    count = len(entries)
+    for _mtime, path, size in entries:
+        if count <= MAX_FILES and total <= MAX_TOTAL_BYTES:
+            break
+        if any(path.name.startswith(f"{request_id}.") for request_id in keep):
+            continue
+        try:
+            path.unlink()
+        except OSError:
+            continue
+        count -= 1
+        total -= size
+
+
+def cleanup_on_startup() -> None:
+    directory = render_dir()
+    if not directory.is_dir():
+        return
+    for path in directory.iterdir():
+        try:
+            if path.is_file():
+                path.unlink()
+        except OSError:
+            pass
+
+
+def read_files(request: RenderRequest) -> dict[str, Any]:
+    """The stored bytes: ``{"full": bytes | None, "model": bytes | None}``."""
+    def read(path: Path | None) -> bytes | None:
+        try:
+            return path.read_bytes() if path else None
+        except OSError:
+            return None
+
+    return {"full": read(request.full_path), "model": read(request.model_path)}

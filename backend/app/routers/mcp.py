@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from ..db import get_db
-from ..services import mcp_connector, mcp_tools
+from ..responses import fast_json
+from ..services import mcp_connector, mcp_render_queue, mcp_task_tools, mcp_tasks, mcp_tools
+from ..services.mcp_cycles import ToolInputError
 
 router = APIRouter(prefix="/api/mcp", tags=["mcp"])
 
@@ -45,7 +48,9 @@ def get_mcp_settings(db: Session = Depends(get_db)):
 
 @router.put("/settings")
 def put_mcp_settings(req: McpSettingsUpdate, db: Session = Depends(get_db)):
-    mcp_connector.set_connector(db, enabled=req.enabled, allow_save=req.allow_save)
+    state = mcp_connector.set_connector(db, enabled=req.enabled, allow_save=req.allow_save)
+    if not state["enabled"]:
+        mcp_render_queue.cancel_all(mcp_connector.OFF_MESSAGE)
     return _settings_payload(db)
 
 
@@ -58,4 +63,105 @@ def list_mcp_tools():
 @router.post("/tools/call", dependencies=[Depends(require_connector)])
 def call_mcp_tool(req: ToolCallRequest, db: Session = Depends(get_db)):
     mcp_connector.record_contact(req.client_name)
-    return mcp_tools.call_tool(db, req.name, req.arguments)
+    return mcp_tools.call_tool(db, req.name, req.arguments, req.client_name)
+
+
+# ------------------------------------------------------------ AI activity (app)
+# App-side routes take no token, like the rest of the UI API (Spec 126 D1).
+
+
+@router.get("/tasks")
+def list_ai_tasks():
+    return {"tasks": mcp_tasks.summaries(), "working": mcp_tasks.working_count()}
+
+
+@router.get("/tasks/{task_id}")
+def get_ai_task(task_id: str, db: Session = Depends(get_db)):
+    try:
+        snapshot = mcp_tasks.get_task(task_id)
+        spec, plot, _task = mcp_task_tools.task_spec_and_plot(db, task_id)
+    except ToolInputError as error:
+        raise HTTPException(404, str(error)) from error
+    return {**snapshot, "spec": spec, "plot": plot}
+
+
+# ------------------------------------------------------------ render queue (app)
+
+
+def _require_enabled(db: Session) -> None:
+    enabled = mcp_connector.is_enabled(db)
+    # A long poll must not hold a database connection while it waits.
+    db.close()
+    if not enabled:
+        raise HTTPException(403, mcp_connector.OFF_MESSAGE)
+
+
+@router.get("/render-queue/next")
+async def next_render_request(wait: float = Query(25, ge=0, le=30), db: Session = Depends(get_db)):
+    await run_in_threadpool(_require_enabled, db)
+    request = await mcp_render_queue.claim_next(wait)
+    if request is None:
+        return Response(status_code=204)
+    return request.app_payload()
+
+
+def _claimed(request_id: str) -> mcp_render_queue.RenderRequest:
+    request = mcp_render_queue.get(request_id)
+    if request is None or request.state != "claimed":
+        raise HTTPException(404, "This figure request is no longer waiting.")
+    return request
+
+
+@router.get("/render-queue/{request_id}/result")
+def render_request_result(request_id: str, db: Session = Depends(get_db)):
+    from ..services import analysis_engine as engine
+    from ..services.cycles_compute import compute_cycles_result
+
+    _require_enabled(db)
+    request = _claimed(request_id)
+    try:
+        result = compute_cycles_result(db, request.spec, None, background=True)
+    except engine.CanonicalCyclingUnavailable as error:
+        raise HTTPException(409, str(error)) from error
+    finally:
+        db.close()
+    return fast_json(result)
+
+
+@router.post("/render-queue/{request_id}/image")
+async def upload_render_image(
+    request_id: str,
+    request: Request,
+    variant: str = Query("full", pattern="^(full|model)$"),
+    width: int | None = Query(None, ge=1, le=20000),
+    height: int | None = Query(None, ge=1, le=20000),
+    db: Session = Depends(get_db),
+):
+    await run_in_threadpool(_require_enabled, db)
+    data = await request.body()
+    try:
+        await run_in_threadpool(
+            lambda: mcp_render_queue.store_image(
+                request_id,
+                variant=variant,
+                data=data,
+                content_type=request.headers.get("content-type", ""),
+                width=width,
+                height=height,
+            )
+        )
+    except mcp_render_queue.RenderUploadRejected as error:
+        raise HTTPException(error.status, str(error)) from error
+    return {"accepted": True}
+
+
+class RenderFailure(BaseModel):
+    message: str = Field(default="", max_length=2000)
+
+
+@router.post("/render-queue/{request_id}/failed")
+def fail_render_request(request_id: str, body: RenderFailure, db: Session = Depends(get_db)):
+    _require_enabled(db)
+    if not mcp_render_queue.fail(request_id, body.message):
+        raise HTTPException(404, "This figure request is no longer waiting.")
+    return {"accepted": True}

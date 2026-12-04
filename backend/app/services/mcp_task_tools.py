@@ -1,0 +1,449 @@
+"""Task, figure and save tools for the MCP bridge (Spec 126.3).
+
+``mcp_tools`` registers ``TASK_TOOLS``. A figure is drawn by the open app
+through ``mcp_render_queue``; the backend only queues the request and returns
+the uploaded bytes. Saving creates a new analysis exactly as ``POST
+/api/analyses`` does and never touches an existing one.
+"""
+
+from __future__ import annotations
+
+import base64
+import copy
+import threading
+from datetime import datetime, timezone
+from typing import Any, Literal
+
+from pydantic import Field
+from sqlalchemy.orm import Session
+
+from . import mcp_cycles, mcp_render_queue, mcp_tasks
+from .mcp_cycles import CycleSettings, RetentionReference, SampleRef, ToolInputError, _Strict
+
+# Beyond this a figure is kept as a file but not sent inline to the client.
+MAX_INLINE_BYTES = 8 * 1024 * 1024
+_save_lock = threading.Lock()
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+# ----------------------------------------------------- plot / spec construction
+
+
+def default_cycles_style(db: Session) -> dict | None:
+    """The user's default style preset for a new Cycles plot, if one is set.
+
+    The editor's New plot applies ``defaultPlotStyleForTab("cycles", preset.style)``;
+    with no preset that is the built-in default, which a plot with no stored
+    style resolves to as well, so only a real preset needs writing.
+    """
+    from ..routers import settings as settings_router
+
+    presets = settings_router._plot_style_presets(db).presets
+    for family in ("cycles", "all"):
+        for preset in presets:
+            if preset.is_default and preset.plot_family == family:
+                return copy.deepcopy(preset.style)
+    return None
+
+
+def build_plot(db: Session, spec: dict, name: str, plot_id: str) -> dict:
+    """A ``SavedAnalysisPlot`` for the Cycles tab built from ``spec``.
+
+    No style is invented: a preset the scientist made default is applied as the
+    editor does for a new plot; otherwise the plot stores none and every reader
+    (``savedPlotStyle``, ``currentPlotStyle``) resolves the built-in default.
+    """
+    presentation = copy.deepcopy(spec["presentation"])
+    style = default_cycles_style(db)
+    if style is not None:
+        presentation["plot_style"] = style
+        presentation["plot_styles"] = {"cycles": copy.deepcopy(style)}
+    now = _now_iso()
+    return {
+        "id": plot_id,
+        "tab": "cycles",
+        "name": name,
+        "subtitle": "",
+        "description": None,
+        "selection": {
+            "entries": copy.deepcopy(spec["selection"]["entries"]),
+            "exclusions": [],
+            "hidden_replicate_group_ids": [],
+        },
+        "computation": copy.deepcopy(spec["computation"]),
+        "aggregation": copy.deepcopy(spec["aggregation"]),
+        "presentation": presentation,
+        "created_at": now,
+        "modified_at": now,
+    }
+
+
+def plot_id_for(task_id: str, revision: int) -> str:
+    return f"mcp-{task_id}-r{revision}"
+
+
+def task_spec_and_plot(db: Session, task_id: str) -> tuple[dict, dict, dict]:
+    """``(spec, plot, task)`` for the task's current revision."""
+    task = mcp_tasks.full_task(task_id)
+    if task is None:
+        raise ToolInputError(f"Unknown task '{task_id}'.")
+    spec = mcp_cycles.cycles_spec(task["samples"], task["settings"], task["title"])
+    plot = build_plot(db, spec, task["title"], plot_id_for(task_id, task["revision"]))
+    return spec, plot, task
+
+
+def _client() -> str | None:
+    return mcp_tasks.CURRENT_CLIENT.get()
+
+
+# ------------------------------------------------------------------ the tools
+
+
+class StartTaskInput(_Strict):
+    title: str = Field(min_length=1, max_length=120, description="Short title shown to the scientist.")
+    samples: list[SampleRef] = Field(min_length=1, max_length=mcp_cycles.MAX_SAMPLES)
+    settings: CycleSettings = Field(default_factory=CycleSettings)
+
+
+def _start_task(db: Session, args: StartTaskInput) -> dict:
+    snapshot = mcp_tasks.create_task(db, args.title, args.samples, args.settings, _client())
+    return {"summary": f"Started task {snapshot['task_id']} (revision 1).", **snapshot}
+
+
+class CycleSettingsPatch(_Strict):
+    quantity: str | None = Field(None, description="Quantity key, as in CycleSettings.")
+    cycle_start: int | None = Field(None, ge=1)
+    cycle_end: int | None = Field(None, ge=1, description="Set null for the last recorded cycle.")
+    retention_reference: RetentionReference | None = None
+    aggregate_replicates: bool | None = None
+    show_individual_cells: bool | None = None
+    normalize_by_mass: bool | None = None
+
+
+class UpdateTaskInput(_Strict):
+    task_id: str
+    expected_revision: int = Field(ge=1, description="The revision you last saw; a stale one is refused.")
+    settings: CycleSettingsPatch | None = Field(
+        None, description="Only the settings to change; omitted ones keep their value."
+    )
+    samples: list[SampleRef] | None = Field(
+        None, min_length=1, max_length=mcp_cycles.MAX_SAMPLES, description="Replaces the whole sample list."
+    )
+
+
+def _update_task(db: Session, args: UpdateTaskInput) -> dict:
+    patch = args.settings.model_dump(exclude_unset=True) if args.settings else None
+    snapshot = mcp_tasks.update_task(db, args.task_id, args.expected_revision, patch, args.samples)
+    return {"summary": f"Task is now at revision {snapshot['revision']}.", **snapshot}
+
+
+class GetTaskInput(_Strict):
+    task_id: str
+    after_seq: int | None = Field(None, ge=0, description="Return only actions after this sequence number.")
+
+
+def _get_task(db: Session, args: GetTaskInput) -> dict:
+    return mcp_tasks.get_task(args.task_id, args.after_seq)
+
+
+class ListTasksInput(_Strict):
+    pass
+
+
+def _list_tasks(db: Session, _args: ListTasksInput) -> dict:
+    tasks = mcp_tasks.list_tasks()
+    return {"summary": f"{len(tasks)} task(s).", "tasks": tasks}
+
+
+class TaskIdInput(_Strict):
+    task_id: str
+
+
+def _finish_task(db: Session, args: TaskIdInput) -> dict:
+    return mcp_tasks.finish_task(args.task_id)
+
+
+def _get_task_values(db: Session, args: TaskIdInput) -> dict:
+    from . import mcp_read_tools
+
+    samples, settings, revision, _title = mcp_tasks.current(args.task_id)
+    mcp_tasks.begin_work(args.task_id)
+    try:
+        data = mcp_read_tools._get_cycle_values(
+            db, mcp_read_tools.CycleValuesInput(samples=samples, settings=settings)
+        )
+    except Exception as error:
+        mcp_tasks.end_work(args.task_id, False)
+        mcp_tasks.add_action(args.task_id, f"Calculation failed: {error}", "failed")
+        raise
+    mcp_tasks.end_work(args.task_id, True)
+    mcp_tasks.set_last_result_key(args.task_id, revision, data.get("data_signature"))
+    label = (data.get("quantity") or {}).get("label") or settings.quantity
+    mcp_tasks.add_action(args.task_id, f"Calculated {label}")
+    return {"task_id": args.task_id, "revision": revision, **data}
+
+
+class RenderFigureInput(_Strict):
+    task_id: str
+    format: Literal["png", "svg", "pdf"] = "png"
+    width_px: int = Field(1600, ge=320, le=mcp_render_queue.MAX_SIDE_PX)
+    height_px: int | None = Field(
+        None, ge=240, le=mcp_render_queue.MAX_SIDE_PX, description="Omit for the Cycles card's aspect ratio."
+    )
+
+
+def _b64(data: bytes) -> str:
+    return base64.b64encode(data).decode("ascii")
+
+
+def _render_figure(db: Session, args: RenderFigureInput) -> dict:
+    from . import analysis_engine as engine
+    from .cycles_compute import compute_cycles_result
+
+    samples, settings, revision, title = mcp_tasks.current(args.task_id)
+    effective, problems, _resolved = mcp_cycles.validate(db, samples, settings)
+    if problems:
+        raise ToolInputError("Cannot draw: " + " ".join(problems))
+    spec = mcp_cycles.cycles_spec(samples, settings, title)
+    try:
+        result = compute_cycles_result(db, spec, None, background=True)
+    except engine.CanonicalCyclingUnavailable as error:
+        raise ToolInputError(str(error)) from error
+    key = result.get("data_signature")
+    mcp_tasks.set_last_result_key(args.task_id, revision, key)
+    plot = build_plot(db, spec, title, plot_id_for(args.task_id, revision))
+    size_text = f"{args.width_px} px wide" if args.height_px is None else f"{args.width_px} × {args.height_px} px"
+    fmt = args.format.upper()
+    request = mcp_render_queue.submit(
+        task_id=args.task_id,
+        revision=revision,
+        spec=spec,
+        plot=plot,
+        result_key=key,
+        fmt=args.format,
+        width=args.width_px,
+        height=args.height_px,
+    )
+    mcp_tasks.begin_work(args.task_id)
+    mcp_tasks.add_action(args.task_id, f"Drawing {fmt} {size_text}")
+    finished = mcp_render_queue.wait(request)
+    if finished.state != "done":
+        mcp_tasks.end_work(args.task_id, False)
+        message = finished.message or "The figure could not be drawn."
+        mcp_tasks.add_action(args.task_id, f"Figure not drawn: {message}", "failed")
+        raise ToolInputError(message)
+    mcp_tasks.end_work(args.task_id, True)
+    width = finished.pixel_width or args.width_px
+    height = finished.pixel_height or args.height_px
+    mcp_tasks.add_action(args.task_id, f"Drew {fmt} {width} × {height or '?'} px")
+    files = mcp_render_queue.read_files(finished)
+    full = files["full"]
+    if full is None:
+        raise ToolInputError("The figure was drawn but its file is no longer available; ask again.")
+    structured: dict[str, Any] = {
+        "task_id": args.task_id,
+        "revision": revision,
+        "format": args.format,
+        "width_px": width,
+        "height_px": height,
+        "bytes": len(full),
+    }
+    shown = files["model"] if (args.format == "png" and files["model"]) else full
+    if args.format == "png" and files["model"]:
+        structured["note"] = "The image shown is a reduced copy; the full-size file is kept by CellXplorer."
+    if len(shown) > MAX_INLINE_BYTES:
+        structured["note"] = (
+            "The figure is too large to return inline; open a copy of the task in CellXplorer "
+            "or ask for a smaller size."
+        )
+    elif args.format == "png":
+        structured["_extra_content"] = [
+            {"type": "image", "data": _b64(shown), "mimeType": "image/png"}
+        ]
+    elif args.format == "svg":
+        structured["_extra_content"] = [
+            {
+                "type": "resource",
+                "resource": {
+                    "uri": f"cellxplorer://task/{args.task_id}/figure-r{revision}.svg",
+                    "mimeType": "image/svg+xml",
+                    "text": full.decode("utf-8", errors="replace"),
+                },
+            }
+        ]
+    else:
+        structured["_extra_content"] = [
+            {
+                "type": "resource",
+                "resource": {
+                    "uri": f"cellxplorer://task/{args.task_id}/figure-r{revision}.pdf",
+                    "mimeType": "application/pdf",
+                    "blob": _b64(full),
+                },
+            }
+        ]
+    structured["summary"] = f"Drew {fmt} {width} × {height or '?'} px for revision {revision}."
+    return structured
+
+
+class SaveAnalysisInput(_Strict):
+    task_id: str
+    title: str = Field(min_length=1, max_length=200, description="Title of the new analysis.")
+    plot_name: str | None = Field(None, max_length=200, description="Name of its saved plot; default the task title.")
+    request_id: str = Field(
+        min_length=8, max_length=100, description="Client-generated ID; repeating it returns the same analysis."
+    )
+
+
+def _existing_save(db: Session, request_id: str):
+    from ..models import Analysis
+
+    for analysis in db.query(Analysis).filter(Analysis.provenance.isnot(None)):
+        marker = (analysis.provenance or {}).get("mcp_save_request")
+        if isinstance(marker, dict) and marker.get("request_id") == request_id:
+            return analysis
+    return None
+
+
+def _save_payload(analysis) -> dict:
+    plots = (analysis.spec or {}).get("saved_plots") or []
+    return {
+        "analysis_id": analysis.id,
+        "plot_id": plots[0]["id"] if plots else None,
+        "title": analysis.title,
+    }
+
+
+def _save_as_new_analysis(db: Session, args: SaveAnalysisInput) -> dict:
+    from . import analysis_engine as engine
+    from .activity_log import record_activity
+    from .cycles_compute import compute_cycles_result
+    from .entity_ids import next_analysis_id
+    from ..models import Analysis
+    from ..routers.analyses import analysis_name_exists
+    from . import mcp_connector
+
+    if not mcp_connector.is_save_allowed(db):
+        raise ToolInputError(mcp_connector.SAVE_OFF_MESSAGE)
+    with _save_lock:
+        existing = _existing_save(db, args.request_id)
+        if existing is not None:
+            return {
+                "summary": f"Already saved as analysis '{existing.title}'.",
+                "already_saved": True,
+                **_save_payload(existing),
+            }
+        samples, settings, revision, task_title = mcp_tasks.current(args.task_id)
+        effective, problems, _resolved = mcp_cycles.validate(db, samples, settings)
+        if problems:
+            raise ToolInputError("Cannot save: " + " ".join(problems))
+        title = args.title.strip()
+        spec = mcp_cycles.cycles_spec(samples, settings, title)
+        try:
+            result = compute_cycles_result(db, spec, None, background=True)
+        except engine.CanonicalCyclingUnavailable as error:
+            raise ToolInputError(str(error)) from error
+        candidate, number = title, 1
+        while analysis_name_exists(db, candidate, None):
+            number += 1
+            candidate = f"{title} ({number})"
+        spec["title"] = candidate
+        plot = build_plot(
+            db, spec, (args.plot_name or task_title).strip() or task_title, plot_id_for(args.task_id, revision)
+        )
+        spec["saved_plots"] = [plot]
+        provenance = engine.build_provenance(result)
+        provenance["mcp_save_request"] = {
+            "request_id": args.request_id,
+            "task_id": args.task_id,
+            "revision": revision,
+            "client_name": _client(),
+            "saved_at": _now_iso(),
+        }
+        analysis = Analysis(id=next_analysis_id(db), title=candidate, spec=spec, provenance=provenance)
+        db.add(analysis)
+        record_activity(
+            db,
+            category="analysis",
+            action="analysis_created_by_ai",
+            message=f"Analysis '{candidate}' was created by an AI client.",
+            entity_type="analysis",
+            entity_id=analysis.id,
+            details={"title": candidate, "client": _client()},
+        )
+        db.commit()
+        payload = _save_payload(analysis)
+    mcp_tasks.set_saved(args.task_id, analysis.id)
+    mcp_tasks.add_action(args.task_id, f"Saved as analysis '{candidate}'")
+    return {"summary": f"Saved as analysis '{candidate}'.", "already_saved": False, **payload}
+
+
+TASK_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "start_task",
+        "description": (
+            "Start an assistant task: a sample set (cells or replicate groups, 1-20) and Cycles "
+            "settings, validated like validate_cycle_settings. Returns the task snapshot with its "
+            "ID and revision 1. The scientist sees the task in Activity Center."
+        ),
+        "input_model": StartTaskInput,
+        "handler": _start_task,
+    },
+    {
+        "name": "update_task",
+        "description": (
+            "Change a task's settings and/or samples. Pass the revision you last saw; a stale "
+            "revision returns an error with the current task. Returns the new snapshot."
+        ),
+        "input_model": UpdateTaskInput,
+        "handler": _update_task,
+    },
+    {
+        "name": "get_task",
+        "description": "Return one task: samples, settings, state and its last 20 actions (use after_seq for more).",
+        "input_model": GetTaskInput,
+        "handler": _get_task,
+    },
+    {
+        "name": "list_tasks",
+        "description": "List the tasks kept by CellXplorer (at most 20; idle ones expire after 24 hours).",
+        "input_model": ListTasksInput,
+        "handler": _list_tasks,
+    },
+    {
+        "name": "get_task_values",
+        "description": "Calculate the per-cycle values of a task's current revision (same as get_cycle_values).",
+        "input_model": TaskIdInput,
+        "handler": _get_task_values,
+    },
+    {
+        "name": "render_figure",
+        "description": (
+            "Draw the task's Cycles figure with CellXplorer's own plot builders as a PNG, SVG or PDF "
+            "(width 320-4000 px). The open CellXplorer window draws it, so CellXplorer must be "
+            "running; otherwise an error says so and get_task_values still works. PNG is returned "
+            "as an image the model can see."
+        ),
+        "input_model": RenderFigureInput,
+        "handler": _render_figure,
+    },
+    {
+        "name": "save_as_new_analysis",
+        "description": (
+            "Save the task as a NEW analysis with one saved plot. Only works when the scientist "
+            "allowed saving in Settings. Repeating the same request_id returns the same analysis. "
+            "Existing analyses are never changed."
+        ),
+        "input_model": SaveAnalysisInput,
+        "handler": _save_as_new_analysis,
+    },
+    {
+        "name": "finish_task",
+        "description": "Mark a task finished. It stays listed until it expires.",
+        "input_model": TaskIdInput,
+        "handler": _finish_task,
+    },
+]

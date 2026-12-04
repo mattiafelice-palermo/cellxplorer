@@ -37,7 +37,7 @@ function isTauriRuntime(): boolean {
   return "__TAURI_INTERNALS__" in window;
 }
 
-async function apiUrl(url: string): Promise<string> {
+export async function apiUrl(url: string): Promise<string> {
   if (/^https?:\/\//i.test(url)) return url;
   const host = window.location.hostname;
   const isLocalhost = host === "127.0.0.1" || host === "localhost";
@@ -476,6 +476,93 @@ export interface McpSettings {
 }
 
 export const getMcpSettings = () => get<McpSettings>("/api/mcp/settings");
+
+// Spec 126.3: AI activity and the figure render queue.
+export type McpTaskState = "ready" | "working" | "failed" | "finished";
+
+export interface McpTaskAction {
+  seq: number;
+  at: string;
+  revision: number;
+  text: string;
+  outcome: "ok" | "failed";
+}
+
+export interface McpTaskSummary {
+  task_id: string;
+  title: string;
+  client_name: string | null;
+  state: McpTaskState;
+  revision: number;
+  updated_at: string;
+  last_action: McpTaskAction | null;
+  saved_analysis_id: number | null;
+}
+
+export interface McpTaskList {
+  tasks: McpTaskSummary[];
+  working: number;
+}
+
+export interface McpTaskDetail {
+  task_id: string;
+  title: string;
+  client_name: string | null;
+  state: McpTaskState;
+  revision: number;
+  actions: McpTaskAction[];
+  n_actions: number;
+  earlier_actions_dropped: number;
+  saved_analysis_id: number | null;
+  spec: AnalysisSpec;
+  plot: SavedAnalysisPlot;
+}
+
+export const getMcpTasks = () => get<McpTaskList>("/api/mcp/tasks");
+export const getMcpTask = (taskId: string) => get<McpTaskDetail>(`/api/mcp/tasks/${encodeURIComponent(taskId)}`);
+
+export interface McpRenderRequest {
+  id: string;
+  task_id: string;
+  revision: number;
+  spec: AnalysisSpec;
+  plot: SavedAnalysisPlot;
+  result_key: string | null;
+  format: "png" | "svg" | "pdf";
+  width: number;
+  height: number | null;
+}
+
+/** Long poll: the oldest queued figure request, or null after the wait (204). */
+export async function nextMcpRenderRequest(waitSeconds: number, signal?: AbortSignal): Promise<McpRenderRequest | null> {
+  const res = await fetch(await apiUrl(`/api/mcp/render-queue/next?wait=${waitSeconds}`), { signal });
+  if (res.status === 204) return null;
+  if (!res.ok) throw new ApiError(res.status, res.statusText);
+  return res.json();
+}
+
+export const getMcpRenderResult = (requestId: string) =>
+  get<ComputeResult>(`/api/mcp/render-queue/${encodeURIComponent(requestId)}/result`);
+
+/** Raw upload of a drawn figure; `variant: "model"` is the reduced PNG copy. */
+export async function uploadMcpRenderImage(
+  requestId: string,
+  blob: Blob,
+  options: { variant: "full" | "model"; contentType: string; width?: number; height?: number },
+): Promise<void> {
+  const query = new URLSearchParams({ variant: options.variant });
+  if (options.width) query.set("width", String(options.width));
+  if (options.height) query.set("height", String(options.height));
+  const res = await fetch(await apiUrl(`/api/mcp/render-queue/${encodeURIComponent(requestId)}/image?${query}`), {
+    method: "POST",
+    headers: { "Content-Type": options.contentType },
+    body: blob,
+  });
+  if (!res.ok) throw new ApiError(res.status, res.statusText);
+}
+
+export const failMcpRender = (requestId: string, message: string) =>
+  post<{ accepted: boolean }>(`/api/mcp/render-queue/${encodeURIComponent(requestId)}/failed`, { message });
 export const putMcpSettings = (body: { enabled?: boolean; allow_save?: boolean }) =>
   put<McpSettings>("/api/mcp/settings", body);
 

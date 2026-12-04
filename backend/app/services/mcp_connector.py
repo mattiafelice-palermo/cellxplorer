@@ -36,6 +36,7 @@ TOKEN_HASH_KEY = "mcp.token_sha256"
 CONNECTOR_FILE_VERSION = 1
 DEFAULT_PORT = 8642
 SERVER_NAME = "cellxplorer"
+SAVE_OFF_MESSAGE = "Saving new analyses is off in Settings → AI connection."
 OFF_MESSAGE = "The CellXplorer AI connection is off. Turn it on in Settings → AI connection."
 
 _lock = threading.Lock()

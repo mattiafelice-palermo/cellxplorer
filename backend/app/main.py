@@ -15,7 +15,7 @@ from .db import SessionLocal, initialize_database
 from . import models  # noqa: F401 — register tables
 from .routers import activity, analyses, automation, beta_bootstrap, cache_management, diagnostics, files, import_search, library, mcp, replicates, settings, tree
 from .services.activity_log import record_activity
-from .services import cache_maintenance, database_identity, import_search_index, mcp_connector, sessions, source_monitor
+from .services import cache_maintenance, database_identity, import_search_index, mcp_connector, mcp_render_queue, sessions, source_monitor
 
 logging.basicConfig(level=logging.INFO)
 
@@ -76,6 +76,7 @@ async def _lifespan(_app: FastAPI):
         source_monitor.start_source_monitor()
         cache_maintenance.start_cache_maintenance()
         import_search_index.start_search_index()
+        mcp_render_queue.cleanup_on_startup()
         _rotate_mcp_connector_token()
     try:
         yield

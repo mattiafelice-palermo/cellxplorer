@@ -27,6 +27,9 @@ summarizes their accumulated changes since published Alpha.3.
 ### New features
 
 - Connect an AI client (such as Codex) to CellXplorer: turn it on in Settings → AI connection, off by default. The client can find cells and replicate groups, list analyses, read saved plots and calculate per-cycle values from the Cycles tab, exactly as the app shows them.
+- The AI client can ask CellXplorer to draw a Cycles figure (PNG, SVG or PDF). The open app draws it in the background with the same plot builders as an export, without changing what you see.
+- Activity Center → AI activity lists what each AI task did. Open a copy turns a task into your own analysis, opened on its Cycles plot.
+- When you allow it in Settings → AI connection, the AI client can save its work as a new analysis. A repeated save request never creates a second analysis, and existing analyses are never changed.
 
 ### Security
 

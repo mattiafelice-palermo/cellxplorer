@@ -44,6 +44,7 @@ import { BackgroundActivityController } from "./components/BackgroundActivityCon
 import { CommandPalette } from "./components/CommandPalette";
 import { DiagnosticsModal } from "./components/DiagnosticsModal";
 import { DownloadsButton } from "./components/DownloadsButton";
+import { McpRenderHost } from "./features/mcp/McpRenderHost";
 import { NavigationWarmupDebugButton } from "./components/NavigationWarmupDebugButton";
 import { CacheWarmupCoordinator } from "./features/analyses/editor/artifacts/CacheWarmupCoordinator";
 import { BetaBootstrapCoordinator } from "./components/BetaBootstrapCoordinator";
@@ -460,6 +461,7 @@ export default function App({
           databaseStatus.data?.compatible === true && !automationPause.data?.paused
         }
       />
+      {databaseStatus.data?.compatible === true ? <McpRenderHost /> : null}
       <BetaBootstrapCoordinator
         backendReady={databaseStatus.data?.compatible === true}
         gateRequiredOnLaunch={betaBootstrapGateRequired}

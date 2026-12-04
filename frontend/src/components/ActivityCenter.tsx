@@ -3,12 +3,19 @@ import {
   Accordion, ActionIcon, Alert, Badge, Box, Button, Divider, Group, Modal,
   Paper, Progress, ScrollArea, Stack, Tabs, Text, Tooltip,
 } from "@mantine/core";
-import { IconActivity, IconArrowRight, IconChartLine, IconCheck, IconRefresh, IconAlertTriangle, IconSettings } from "@tabler/icons-react";
-import { useQuery } from "@tanstack/react-query";
+import { notifications } from "@mantine/notifications";
+import { IconActivity, IconArrowRight, IconChartLine, IconCheck, IconCopy, IconRefresh, IconAlertTriangle, IconSettings, IconSparkles } from "@tabler/icons-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
-import { get, type AnalysisUpdateNotice, type BackgroundJob } from "../api";
+import {
+  ApiError, get, getMcpSettings, getMcpTask, getMcpTasks, post,
+  type AnalysisFull, type AnalysisUpdateNotice, type BackgroundJob, type McpTaskSummary,
+} from "../api";
+import { clearAnalysisQueryCache } from "../features/analyses/workspace/analysisQueryCache";
+import { actionsOldestFirst, copyTitle, showAiActivity, taskStatePresentation } from "../features/mcp/mcpPolicy";
 import { importProgressCount, importProgressPercent } from "../importProgress";
+import { MCP_SETTINGS_QUERY_KEY } from "./AiConnectionSettings";
 
 const statusPresentation = {
   ready: { label: "Ready", color: "teal", detail: "Updated source data is available. Plots can be opened now." },
@@ -94,13 +101,123 @@ function UpdateEntries({ notices, onOpenAnalysis }: {
   );
 }
 
-export function ActivityCenter({ opened, onClose, jobs, loading, failed, onOpenAnalysis, onProcessingViewed, databaseId, onUpdatesViewed, onSettings }: {
+/** Open an analysis, optionally on a tab or a saved plot (the editor's deep link). */
+export type OpenAnalysis = (id: number, view?: { tab?: string; plot?: string; title?: string }) => void;
+
+const timeOf = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+function AiTaskPanel({ task, onOpenAnalysis }: { task: McpTaskSummary; onOpenAnalysis: OpenAnalysis }) {
+  const queryClient = useQueryClient();
+  const detail = useQuery({
+    queryKey: ["mcp-task", task.task_id, task.revision, task.last_action?.seq ?? 0],
+    queryFn: () => getMcpTask(task.task_id),
+  });
+  const openCopy = useMutation({
+    mutationFn: async () => {
+      const current = await getMcpTask(task.task_id);
+      // The copy is the scientist's own analysis, made through the ordinary create route.
+      for (let attempt = 1; attempt <= 25; attempt += 1) {
+        try {
+          return await post<AnalysisFull>("/api/analyses", {
+            title: copyTitle(current.title, attempt),
+            folder_id: null,
+            spec: { ...current.spec, saved_plots: [current.plot] },
+          });
+        } catch (error) {
+          if (!(error instanceof ApiError && error.status === 409)) throw error;
+        }
+      }
+      throw new Error("Could not find a free name for the copy.");
+    },
+    onSuccess: async (analysis) => {
+      await clearAnalysisQueryCache(queryClient, analysis.id);
+      void queryClient.invalidateQueries({ queryKey: ["analyses"] });
+      void queryClient.invalidateQueries({ queryKey: ["tree"] });
+      // Open the copy on its Cycles plot, not on the editor's first tab.
+      const plotId = analysis.spec.saved_plots?.[0]?.id;
+      onOpenAnalysis(analysis.id, { ...(plotId ? { plot: plotId } : { tab: "cycles" }), title: analysis.title });
+    },
+    onError: (error: Error) => notifications.show({ message: error.message, color: "red" }),
+  });
+  const actions = actionsOldestFirst(detail.data?.actions ?? []);
+  return (
+    <Stack gap="xs">
+      {detail.data?.earlier_actions_dropped ? (
+        <Text size="xs" c="dimmed">{detail.data.earlier_actions_dropped} earlier actions are not kept.</Text>
+      ) : null}
+      {detail.isError ? <Text size="xs" c="dimmed">This task is no longer available.</Text> : null}
+      <Stack gap={2}>
+        {actions.map((action) => (
+          <Group key={action.seq} gap="xs" wrap="nowrap" align="baseline">
+            <Text size="xs" c="dimmed" style={{ flexShrink: 0, minWidth: 64, whiteSpace: "nowrap" }}>{timeOf(action.at)}</Text>
+            <Text size="xs" c={action.outcome === "failed" ? "orange" : undefined}>{action.text}</Text>
+          </Group>
+        ))}
+      </Stack>
+      <Group justify="space-between" mt={4}>
+        <Text size="xs" c="dimmed">Revision {task.revision}</Text>
+        <Group gap="xs">
+          {task.saved_analysis_id != null ? (
+            <Button variant="subtle" size="compact-xs" onClick={() => onOpenAnalysis(task.saved_analysis_id as number, { tab: "cycles" })}>
+              Open saved analysis
+            </Button>
+          ) : null}
+          <Button variant="light" size="compact-xs" leftSection={<IconCopy size={13} />}
+            loading={openCopy.isPending} disabled={detail.isError} onClick={() => openCopy.mutate()}>
+            Open a copy
+          </Button>
+        </Group>
+      </Group>
+    </Stack>
+  );
+}
+
+function AiActivity({ tasks, onOpenAnalysis }: { tasks: McpTaskSummary[]; onOpenAnalysis: OpenAnalysis }) {
+  if (tasks.length === 0) {
+    return <Text size="sm" c="dimmed" py="md">No AI tasks yet. Work an AI client does in this library appears here.</Text>;
+  }
+  return (
+    <Accordion variant="separated" chevronPosition="right">
+      {tasks.map((task) => {
+        const state = taskStatePresentation(task.state);
+        return (
+          <Accordion.Item value={task.task_id} key={task.task_id}>
+            <Accordion.Control icon={<IconSparkles size={17} />}>
+              <Group justify="space-between" wrap="nowrap" gap="xs" pr="xs">
+                <Box style={{ minWidth: 0 }}>
+                  <Text size="sm" fw={700} truncate title={task.title}>{task.title}</Text>
+                  <Text size="xs" c="dimmed" mt={2} truncate>
+                    {task.client_name ? `${task.client_name} \u00b7 ` : ""}
+                    {task.last_action ? `${task.last_action.text} \u00b7 ${timeOf(task.last_action.at)}` : "No actions yet"}
+                  </Text>
+                </Box>
+                <Badge variant="light" color={state.color} size="sm" style={{ flexShrink: 0 }}>{state.label}</Badge>
+              </Group>
+            </Accordion.Control>
+            <Accordion.Panel><AiTaskPanel task={task} onOpenAnalysis={onOpenAnalysis} /></Accordion.Panel>
+          </Accordion.Item>
+        );
+      })}
+    </Accordion>
+  );
+}
+
+export function ActivityCenter({ opened, onClose, jobs, loading, failed, onOpenAnalysis, onProcessingViewed, databaseId, onUpdatesViewed, onSettings, initialTab = "updates" }: {
   opened: boolean; onClose: () => void; jobs: BackgroundJob[]; loading: boolean; failed: boolean;
-  onOpenAnalysis: (id: number) => void; onProcessingViewed: () => void;
+  onOpenAnalysis: OpenAnalysis; onProcessingViewed: () => void;
   databaseId: string | null; onUpdatesViewed: (notices: AnalysisUpdateNotice[]) => void;
-  onSettings: () => void;
+  onSettings: () => void; initialTab?: string;
 }) {
-  const [tab, setTab] = useState<string | null>("updates");
+  const [tab, setTab] = useState<string | null>(initialTab);
+  const mcpSettings = useQuery({ queryKey: MCP_SETTINGS_QUERY_KEY, queryFn: getMcpSettings, enabled: opened });
+  const aiTasks = useQuery({
+    queryKey: ["mcp-tasks"],
+    queryFn: getMcpTasks,
+    enabled: opened,
+    // Same cadence as the other views, and only while the panel is open.
+    refetchInterval: opened ? 2000 : false,
+  });
+  const aiVisible = showAiActivity(mcpSettings.data?.enabled === true, aiTasks.data?.tasks.length ?? 0);
   const notices = useQuery({
     queryKey: ["analysis-updates", databaseId],
     queryFn: () => get<AnalysisUpdateNotice[]>("/api/analysis-updates?limit=30"),
@@ -115,7 +232,7 @@ export function ActivityCenter({ opened, onClose, jobs, loading, failed, onOpenA
   // Reset while closed, before a future open render. Resetting on open lets
   // another effect observe the previous Processing tab and acknowledge failures
   // even though the user is being shown the default Updates tab.
-  useEffect(() => { if (!opened) setTab("updates"); }, [opened]);
+  useEffect(() => { if (!opened) setTab(initialTab); }, [opened, initialTab]);
   useEffect(() => { if (opened && tab === "processing") onProcessingViewed(); }, [opened, tab, onProcessingViewed]);
   const activeCount = jobs.filter((job) => job.status === "running" || job.status === "paused").length;
   const failedCount = jobs.filter((job) => job.status === "failed").length;
@@ -128,6 +245,10 @@ export function ActivityCenter({ opened, onClose, jobs, loading, failed, onOpenA
           <Tabs.Tab value="processing" leftSection={<IconActivity size={15} />}
             rightSection={failedCount ? <Badge variant="light" color="red" size="xs">{failedCount} failed</Badge> :
               activeCount ? <Badge variant="light" size="xs">{activeCount}</Badge> : undefined}>Processing</Tabs.Tab>
+          {aiVisible ? (
+            <Tabs.Tab value="ai" leftSection={<IconSparkles size={15} />}
+              rightSection={aiTasks.data?.working ? <Badge variant="light" size="xs">{aiTasks.data.working}</Badge> : undefined}>AI activity</Tabs.Tab>
+          ) : null}
         </Tabs.List>
         <Tabs.Panel value="updates">
           <Text size="xs" c="dimmed" mb="sm">New cell data affecting your analyses.</Text>
@@ -145,6 +266,16 @@ export function ActivityCenter({ opened, onClose, jobs, loading, failed, onOpenA
             <ProcessingJobs jobs={jobs} loading={loading} failed={failed} />
           </ScrollArea.Autosize>
         </Tabs.Panel>
+        {aiVisible ? (
+          <Tabs.Panel value="ai">
+            <Text size="xs" c="dimmed" mb="sm">Tasks AI clients have started. Open a copy to continue one yourself.</Text>
+            <ScrollArea.Autosize mah="65vh" type="auto" offsetScrollbars>
+              {aiTasks.isError ? <Alert color="red" title="Could not load AI activity">
+                <Button variant="subtle" size="compact-sm" onClick={() => void aiTasks.refetch()}>Try again</Button>
+              </Alert> : <AiActivity tasks={aiTasks.data?.tasks ?? []} onOpenAnalysis={onOpenAnalysis} />}
+            </ScrollArea.Autosize>
+          </Tabs.Panel>
+        ) : null}
       </Tabs>
     </Modal>
   );

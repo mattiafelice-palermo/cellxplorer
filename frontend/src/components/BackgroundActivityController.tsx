@@ -1,4 +1,4 @@
-import { Button, Group, Progress, Stack, Text } from "@mantine/core";
+import { Badge, Button, Group, Progress, Stack, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconActivity, IconLoader2 } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -15,7 +15,7 @@ import {
   readSeenUpdates,
   unreadUpdates,
 } from "../analysisUpdateNoticePolicy";
-import { get, type BackgroundJob, type SourceCheckJob } from "../api";
+import { get, getMcpSettings, getMcpTasks, type BackgroundJob, type SourceCheckJob } from "../api";
 import { APP_BRANDING } from "../appChannel";
 import { isTauriApp } from "../downloads";
 import {
@@ -27,6 +27,13 @@ import {
   importProgressCount,
   importProgressPercent,
 } from "../importProgress";
+import {
+  markAnalysisWorkspaceMounted,
+  openAnalysisWorkspaceTab,
+  showAnalysisWorkspaceView,
+} from "../features/analyses/workspace/analysisWorkspace";
+import { aiHeaderLabel } from "../features/mcp/mcpPolicy";
+import { MCP_SETTINGS_QUERY_KEY } from "./AiConnectionSettings";
 import { ActivityCenter } from "./ActivityCenter";
 import { AnalysisUpdateIndicator } from "./AnalysisUpdateIndicator";
 import { SearchIndexProgressBar } from "./SearchIndexProgress";
@@ -46,6 +53,23 @@ export function BackgroundActivityController({
 }) {
   const queryClient = useQueryClient();
   const [activityOpen, setActivityOpen] = useState(false);
+  const [activityTab, setActivityTab] = useState("updates");
+  const mcpSettings = useQuery({
+    queryKey: MCP_SETTINGS_QUERY_KEY,
+    queryFn: getMcpSettings,
+    enabled,
+    refetchInterval: 10_000,
+  });
+  // The header shows "AI · N working" only while a task works; polling is
+  // light (in-memory state) and only while the AI connection is on.
+  const aiWorking = useQuery({
+    queryKey: ["mcp-tasks", "working"],
+    queryFn: getMcpTasks,
+    enabled: enabled && mcpSettings.data?.enabled === true,
+    refetchInterval: 3000,
+    select: (data) => data.working,
+  });
+  const aiLabel = aiHeaderLabel(aiWorking.data ?? 0);
   const [acknowledgedFailedJobId, setAcknowledgedFailedJobId] = useState<number | null>(
     () => readAcknowledgedFailedJobId(window.localStorage),
   );
@@ -185,7 +209,7 @@ export function BackgroundActivityController({
       <AnalysisUpdateIndicator
         databaseId={databaseId}
         activityOpen={activityOpen}
-        onOpen={() => setActivityOpen(true)}
+        onOpen={() => { setActivityTab("updates"); setActivityOpen(true); }}
         onSettings={() => onNavigate("/settings/notifications")}
       >
         <Button
@@ -204,7 +228,7 @@ export function BackgroundActivityController({
               <IconActivity size={14} />
             )
           }
-          onClick={() => setActivityOpen(true)}
+          onClick={() => { setActivityTab("updates"); setActivityOpen(true); }}
         >
           {activeJob ? (
             <Stack gap={2} className="background-activity-content">
@@ -237,9 +261,16 @@ export function BackgroundActivityController({
           )}
         </Button>
       </AnalysisUpdateIndicator>
+      {aiLabel ? (
+        <Badge component="button" type="button" variant="light" size="sm" style={{ cursor: "pointer" }}
+          onClick={() => { setActivityTab("ai"); setActivityOpen(true); }}>
+          {aiLabel}
+        </Badge>
+      ) : null}
       {activityOpen ? (
         <ActivityCenter
           opened={activityOpen}
+          initialTab={activityTab}
           onSettings={() => {
             setActivityOpen(false);
             onNavigate("/settings/notifications");
@@ -254,9 +285,22 @@ export function BackgroundActivityController({
           }}
           loading={backgroundJobs.isLoading}
           failed={backgroundJobs.isError}
-          onOpenAnalysis={(id) => {
+          onOpenAnalysis={(id, view) => {
             setActivityOpen(false);
-            onNavigate(`/analyses/${id}`);
+            const query = new URLSearchParams();
+            if (view?.tab) query.set("tab", view.tab);
+            if (view?.plot) query.set("plot", view.plot);
+            const path = `/analyses/${id}${query.size ? `?${query}` : ""}`;
+            if (!query.size) {
+              onNavigate(path);
+              return;
+            }
+            // As the Analysis Database opens a plot: register the workspace tab
+            // with its deep link first, so the editor mounts once and sees it.
+            openAnalysisWorkspaceTab({ id, title: view?.title ?? `Analysis ${id}`, path });
+            markAnalysisWorkspaceMounted(id);
+            showAnalysisWorkspaceView(id);
+            window.requestAnimationFrame(() => onNavigate(path));
           }}
           onProcessingViewed={acknowledgeFailedJobs}
         />

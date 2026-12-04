@@ -25,7 +25,15 @@ _UNIT_PATTERN = re.compile(r"\(([^()]*)\)\s*$")
 
 
 class ToolInputError(Exception):
-    """A tool request that cannot be served; the message goes to the client."""
+    """A tool request that cannot be served; the message goes to the client.
+
+    ``structured`` optionally carries exact values (for example the current
+    task after a revision conflict) as the error's ``structuredContent``.
+    """
+
+    def __init__(self, message: str, structured: dict | None = None):
+        super().__init__(message)
+        self.structured = structured
 
 
 class _Strict(BaseModel):

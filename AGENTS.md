@@ -223,6 +223,9 @@ Cellxplorer/
 │           ├── mcp_tools.py        MCP tool registry and get_library_info (Spec 126.1)
 │           ├── mcp_read_tools.py   MCP find/inspect/list/saved-plot/cycle-value tools (Spec 126.2)
 │           ├── mcp_cycles.py       Cycles settings model, quantity list and cycles_spec() (Spec 126.2)
+│           ├── mcp_tasks.py        In-memory AI tasks, revisions, action log and limits (Spec 126.3)
+│           ├── mcp_task_tools.py   Task, render_figure and save_as_new_analysis tools (Spec 126.3)
+│           ├── mcp_render_queue.py Figure render queue, long-poll claim and render files (Spec 126.3)
 │           ├── cycles_compute.py   Cycles compute without an Analysis row, shared by route and MCP (Spec 126.2)
 │           ├── chargeability.py    Semantic chargeability matching and curve extraction
 │           ├── rate_capability.py  Rate-sweep recognition and CC capacity extraction
@@ -296,6 +299,7 @@ Cellxplorer/
 │   │   │   ├── FolderTrackingSettingsModal.tsx  Continued-Cell folder tracking settings (Spec 047.4)
 │   │   │   └── ImportProgressPanel.tsx  Staged import scan, inspection, and registration progress (Spec 035.6)
 │   │   ├── features/               Feature-owned frontend modules
+│   │   │   ├── mcp/                AI figure render host, queue loop and AI activity policy (Spec 126.3)
 │   │   │   └── analyses/
 │   │   │       ├── database/       Analysis Database collection and preview workflow
 │   │   │       ├── editor/
@@ -374,6 +378,7 @@ Cellxplorer/
 │   ├── test_automation.py          Automation pause endpoint and source-monitor skip
 │   ├── test_mcp_connector.py       AI connection token file, endpoints, bridge and CORS (Spec 126.1)
 │   ├── test_mcp_read_tools.py      MCP read tools, route parity and privacy (Spec 126.2)
+│   ├── test_mcp_tasks.py           MCP tasks, render queue, saving and app routes (Spec 126.3)
 │   ├── test_chargeability.py       Formula matching and raw-curve scientific tests
 │   ├── test_rate_capability.py     Sweep, CC-only, and common-rate normalization tests
 │   ├── test_neware_excel.py         Structured Neware Excel parser and analysis integration tests (Specs 039.1/039.4)

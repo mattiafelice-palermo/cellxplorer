@@ -140,6 +140,38 @@ connection is on (off by default, `mcp.enabled` in `AppSetting`).
   every call so a restart is picked up.
 - **CORS** admits only `tauri://localhost`, `http(s)://tauri.localhost` and `http(s)://localhost` /
   `127.0.0.1` on any port. The general `/api` remains an unauthenticated loopback API.
+- **Figures: the backend queues, the open app draws** (Spec 126.3). Python cannot run the Plotly
+  builders, so `render_figure` computes the result (cached), puts a request in
+  `services/mcp_render_queue.py` (max 4 queued, one per task) and waits 20 s for a window to claim it
+  (60 s more once claimed). `McpRenderHost` (mounted in `App.tsx` only while the connection is on)
+  long-polls `GET /api/mcp/render-queue/next?wait=25` (an `async def` route waiting on an asyncio
+  future, so it holds no threadpool thread; 204 on timeout), fetches the cached result, draws it with
+  the production export path (`cyclesExportSource` -> `resolveExportPlan` -> `exportFigure` ->
+  `renderPlotImage`, vector fallback if WebGL fails) and uploads raw bytes (`POST .../image`, with a
+  `variant=model` reduced PNG first when a side exceeds 1600 px). An upload for a task whose revision
+  moved is discarded. Files live under `<data root>/mcp/renders/` (50 files / 200 MB, oldest first,
+  cleared at startup). The request's `plot` is a `SavedAnalysisPlot` with no invented style: only the
+  scientist's default Cycles preset is written; otherwise the plot has no `plot_styles`, which
+  `savedPlotStyle`, the editor's `currentPlotStyle` and a new plot's default all resolve to the same
+  `DEFAULT_PLOT_STYLE`. The request's width sets `export_width`; a height switches the aspect to
+  `custom`; the styling reference is a 1000 x 500 card (`CARD_VIEW_SIZE`).
+- **Tasks and saving.** Tasks (`services/mcp_tasks.py`) live in memory only (20 tasks, 200 actions,
+  24 h idle expiry, injectable clock). `save_as_new_analysis` is repeat-safe through
+  `provenance.mcp_save_request.request_id` and never edits an existing analysis. The app-side
+  routes (`GET /api/mcp/tasks[/{id}]`, render-queue routes) take no token like the rest of the UI
+  API; the render-queue routes also answer 403 while the connection is off. Activity Center ->
+  AI activity lists tasks; Open a copy creates an ordinary analysis through `POST /api/analyses`.
+- **Opening an analysis on a plot from outside the workspace.** The editor applies `?plot=<id>` /
+  `?tab=<key>` once and strips them. A bare `navigate("/analyses/<id>?plot=…")` from the app shell
+  to an analysis that has no workspace tab yet loses the link (the editor remounts without it and
+  opens on Time/Capacity). Register the tab first, as the Analysis Database does:
+  `openAnalysisWorkspaceTab({id, title, path})`, `markAnalysisWorkspaceMounted`,
+  `showAnalysisWorkspaceView`, then navigate in the next animation frame
+  (`BackgroundActivityController`'s `onOpenAnalysis`).
+- **A PNG can be one pixel smaller than its plan.** `resolveExportPlan`'s `scale` is
+  `pixelWidth / layoutWidth` with float error (0.9999…), and the canvas truncates, so a 1000 px
+  export can be 999 px wide. The AI renderer reports the size read from the PNG header
+  (`pngDimensions`), never the planned size.
 - Tests drive the app through raw ASGI because `httpx` (needed by `TestClient`) is not a runtime
   dependency.
 

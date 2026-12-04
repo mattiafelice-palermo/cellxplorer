@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from .. import config
 from ..models import Analysis, Cell, ReplicateGroup
-from . import app_channel, database_identity, mcp_connector
+from . import app_channel, database_identity, mcp_connector, mcp_tasks
 from .mcp_cycles import ToolInputError
 
 logger = logging.getLogger(__name__)
@@ -58,8 +58,11 @@ def _text_result(structured: dict, *, is_error: bool = False) -> dict:
     }
 
 
-def error_result(message: str) -> dict:
-    return {"content": [{"type": "text", "text": message}], "isError": True}
+def error_result(message: str, structured: dict | None = None) -> dict:
+    result: dict = {"content": [{"type": "text", "text": message}], "isError": True}
+    if structured is not None:
+        result["structuredContent"] = structured
+    return result
 
 
 # ------------------------------------------------------------ get_library_info
@@ -125,6 +128,24 @@ def _register_read_tools() -> None:
 _register_read_tools()
 
 
+def _register_task_tools() -> None:
+    from . import mcp_task_tools
+
+    for tool in mcp_task_tools.TASK_TOOLS:
+        register(
+            ToolSpec(
+                name=tool["name"],
+                description=f"{tool['description']} {DATA_NOTE}",
+                input_model=tool["input_model"],
+                handler=tool["handler"],
+                requires_save=tool["name"] == "save_as_new_analysis",
+            )
+        )
+
+
+_register_task_tools()
+
+
 # ------------------------------------------------------------------ dispatch
 
 
@@ -147,23 +168,26 @@ def _format_validation_error(error: ValidationError) -> str:
     return "Invalid arguments. " + "; ".join(parts)
 
 
-def call_tool(db: Session, name: str, arguments: dict | None) -> dict:
+def call_tool(
+    db: Session, name: str, arguments: dict | None, client_name: str | None = None
+) -> dict:
     spec = _TOOLS.get(name)
     if spec is None:
         return error_result(f"Unknown tool: {name}")
     if spec.requires_save and not mcp_connector.is_save_allowed(db):
-        return error_result(
-            "Saving is not allowed. Turn on Allow saving new analyses in Settings → AI connection."
-        )
+        return error_result(mcp_connector.SAVE_OFF_MESSAGE)
     try:
         parsed = spec.input_model.model_validate(arguments or {})
     except ValidationError as error:
         return error_result(_format_validation_error(error))
+    token = mcp_tasks.CURRENT_CLIENT.set((client_name or "").strip()[:80] or None)
     try:
         return _text_result(spec.handler(db, parsed))
     except ToolInputError as error:
-        return error_result(str(error))
+        return error_result(str(error), error.structured)
     except Exception as error:  # a handler fault must not become an HTTP error
         logger.exception("MCP tool %s failed", name)
         db.rollback()
         return error_result(str(error) or error.__class__.__name__)
+    finally:
+        mcp_tasks.CURRENT_CLIENT.reset(token)

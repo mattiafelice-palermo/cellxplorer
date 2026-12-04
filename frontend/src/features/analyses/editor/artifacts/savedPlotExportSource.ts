@@ -144,6 +144,16 @@ async function timeCapacitySource(
 }
 
 /**
+ * The Cycles figure of a result, built as a saved plot's export is. Shared by
+ * the saved-plot export and the AI figure renderer (Spec 126.3), so both draw
+ * the same traces and layout.
+ */
+export function cyclesExportSource(result: ComputeResult, spec: AnalysisSpec): SavedPlotExportSource {
+  const traces = withoutCyclePointSelectionMetadata(cycleTracesForResult(result, spec, false, true));
+  return { traces, pngTraces: interactivePlotTraces(traces), layout: cyclePlotLayout(result, spec, traces) };
+}
+
+/**
  * `pixelWidth` is the image's width; null builds a preview, which for
  * Time/Capacity skips the full-detail fetch.
  */
@@ -158,8 +168,7 @@ export async function buildSavedPlotExportSource(
   switch (plot.tab) {
     case "cycles": {
       const result = await compute<ComputeResult>(analysisId, "cycles", "compute", spec, signal);
-      const traces = withoutCyclePointSelectionMetadata(cycleTracesForResult(result, spec, false, true));
-      return { traces, pngTraces: interactivePlotTraces(traces), layout: cyclePlotLayout(result, spec, traces) };
+      return cyclesExportSource(result, spec);
     }
     case "time_capacity":
       return timeCapacitySource(analysisId, spec, pixelWidth, signal);
