@@ -316,6 +316,20 @@ def _plot_settings_in_plain_terms(plot: dict) -> dict:
     return settings
 
 
+def _direct_cell_hidden(exclusions: list[dict], cell_id: int) -> bool:
+    """Whether the plot hides the cell's own selection entry.
+
+    Exclusions name the entry they apply to (``analysis_engine.exclusion_for_unit``);
+    hiding the cell inside a group entry does not hide its direct entry.
+    """
+    return any(
+        item.get("cell_id") == cell_id
+        and item.get("entry_kind") in (None, "cell")
+        and item.get("entry_ref_id") in (None, cell_id)
+        for item in exclusions
+    )
+
+
 def _get_saved_plot(db: Session, args: GetSavedPlotInput) -> dict:
     analysis = db.get(Analysis, args.analysis_id)
     if analysis is None:
@@ -329,11 +343,13 @@ def _get_saved_plot(db: Session, args: GetSavedPlotInput) -> dict:
     entries = (spec.get("selection") or {}).get("entries") or []
     plot_selection = plot.get("selection") or {}
     hidden_groups = set(plot_selection.get("hidden_replicate_group_ids") or [])
-    hidden_cells = {item.get("cell_id") for item in plot_selection.get("exclusions") or []}
+    exclusions = plot_selection.get("exclusions") or []
     samples = _entry_names(db, entries)
     for sample in samples:
         sample["hidden_in_plot"] = (
-            sample["id"] in hidden_groups if sample["kind"] == "group" else sample["id"] in hidden_cells
+            sample["id"] in hidden_groups
+            if sample["kind"] == "group"
+            else _direct_cell_hidden(exclusions, sample["id"])
         )
     result: dict[str, Any] = {
         "summary": f"Saved plot '{plot.get('name') or 'Saved plot'}' of analysis '{analysis.title}'.",

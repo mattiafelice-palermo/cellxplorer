@@ -104,6 +104,9 @@ def _write_connector_file(db: Session, token: str) -> None:
         "channel": app_channel.app_channel(),
         "library_id": database_identity.ensure_database_instance_id(db),
         "app_version": config.APP_VERSION,
+        # The backend that owns the file: a second backend on the same data root
+        # (one that will fail to bind its port) must leave it alone.
+        "pid": os.getpid(),
     }
     temp = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
     try:
@@ -118,6 +121,57 @@ def remove_connector_file() -> None:
         connector_file_path().unlink(missing_ok=True)
     except OSError:
         logger.warning("Could not remove the AI connector file", exc_info=True)
+
+
+def _file_owner_pid() -> int | None:
+    try:
+        pid = json.loads(connector_file_path().read_text(encoding="utf-8")).get("pid")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return pid if isinstance(pid, int) and pid > 0 else None
+
+
+def _process_alive(pid: int) -> bool:
+    if pid == os.getpid():
+        return True
+    if os.name == "nt":
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def owned_by_another_backend() -> bool:
+    """The connector file belongs to another backend process that is still running."""
+    pid = _file_owner_pid()
+    return pid is not None and pid != os.getpid() and _process_alive(pid)
+
+
+def release_on_shutdown() -> None:
+    """Remove the connector file at shutdown only if this process wrote it."""
+    if _file_owner_pid() == os.getpid():
+        remove_connector_file()
 
 
 def _issue_token(db: Session) -> None:
@@ -174,7 +228,15 @@ def set_connector(
 
 
 def rotate_on_startup(db: Session) -> bool:
-    """Issue a fresh token for this process when the connection is on."""
+    """Issue a fresh token for this process when the connection is on.
+
+    Lifespan startup runs before the port is bound, so a second backend started
+    on the same data root (which then fails to bind) gets here too. While the
+    file's owner is still running it is left as it is.
+    """
+    if owned_by_another_backend():
+        logger.warning("Another CellXplorer backend owns the AI connector file; leaving it unchanged")
+        return False
     if not is_enabled(db):
         remove_connector_file()
         return False

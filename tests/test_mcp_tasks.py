@@ -32,8 +32,12 @@ call = base.call
 structured = base.structured
 
 
-def raw_request(app, method, path, *, body=b"", headers=None, query=""):
-    """Drive one request with a raw (non-JSON) body through ASGI."""
+def raw_request(app, method, path, *, body=b"", headers=None, query="", connected=True):
+    """Drive one request with a raw (non-JSON) body through ASGI.
+
+    ``connected`` keeps the client connected after its body, as a real server
+    does; ``False`` reports a disconnect at once (a window that went away).
+    """
     scope = {
         "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
         "method": method, "path": path, "raw_path": path.encode(), "query_string": query.encode(),
@@ -45,7 +49,11 @@ def raw_request(app, method, path, *, body=b"", headers=None, query=""):
     messages = [{"type": "http.request", "body": body, "more_body": False}]
 
     async def receive():
-        return messages.pop(0) if messages else {"type": "http.disconnect"}
+        if messages:
+            return messages.pop(0)
+        if connected:
+            await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
 
     async def send(message):
         sent.append(message)
@@ -54,6 +62,14 @@ def raw_request(app, method, path, *, body=b"", headers=None, query=""):
     start = next(m for m in sent if m["type"] == "http.response.start")
     data = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
     return start["status"], data
+
+
+JSON = {"Content-Type": "application/json"}
+
+
+def claim(app, wait="0", connected=True):
+    return raw_request(app, "POST", "/api/mcp/render-queue/next", body=b"{}", headers=JSON,
+                       query=f"wait={wait}", connected=connected)
 
 
 class TasksBase(base.ReadToolsBase):
@@ -177,6 +193,20 @@ class TaskTests(TasksBase):
         self.assertIn("expired", result["content"][0]["text"])
         self.assertEqual(structured(call(self.db, "list_tasks"))["tasks"], [])
 
+    def test_a_failed_calculation_logs_no_exception_text(self):
+        # Exception text may carry source paths; the model and the log of actions get none (review F3).
+        task = self.start()
+        with mock.patch(
+            "app.services.cycles_compute.compute_cycles_result",
+            side_effect=PermissionError("/data/private-share/secret-cell.nda"),
+        ), self.assertLogs("app.services.mcp_tools"):
+            result = call(self.db, "get_task_values", task_id=task["task_id"])
+        self.assertTrue(result["isError"])
+        self.assertEqual(result["content"][0]["text"], mcp_tools.UNEXPECTED_ERROR)
+        got = structured(call(self.db, "get_task", task_id=task["task_id"]))
+        self.assertEqual(got["actions"][-1]["text"], "Calculation failed: internal error")
+        self.assertNotIn("secret", json.dumps(got))
+
     def test_action_log_cap_with_marker(self):
         task = self.start()
         for number in range(250):
@@ -260,6 +290,23 @@ class SaveTests(TasksBase):
         self.assertIn(
             "Saved as analysis", structured(call(self.db, "get_task", task_id=task["task_id"]))["actions"][-1]["text"]
         )
+
+    def test_a_request_id_is_scoped_to_its_task(self):
+        # A client reusing a simple ID in a later task still saves (review F7).
+        mcp_connector.set_connector(self.db, allow_save=True)
+        first = structured(self.save(self.start()["task_id"]))
+        second = structured(self.save(self.start()["task_id"]))
+        self.assertFalse(second["already_saved"])
+        self.assertNotEqual(second["analysis_id"], first["analysis_id"])
+        self.assertEqual(second["title"], "WP7 retention (2)")
+        self.assertEqual(self.db.query(Analysis).count(), 2)
+
+    def test_a_blank_title_is_refused(self):
+        mcp_connector.set_connector(self.db, allow_save=True)
+        result = self.save(self.start()["task_id"], title="   ")
+        self.assertTrue(result["isError"])
+        self.assertIn("title must contain text", result["content"][0]["text"])
+        self.assertEqual(self.db.query(Analysis).count(), 0)
 
     def test_name_clash_gets_a_number_and_logs_activity(self):
         from app.models import ActivityEvent
@@ -365,11 +412,63 @@ class RenderQueueTests(TasksBase):
         mcp_render_queue.set_monotonic_for_tests(lambda: now[0])
         request = self.submit()
         mcp_render_queue.try_claim()
+        mcp_render_queue.acknowledge(request.id)  # the window fetched the result and is drawing
         now[0] += 59
         self.assertEqual(mcp_render_queue.get(request.id).state, "claimed")
         now[0] += 2
         self.assertEqual(mcp_render_queue.get(request.id).state, "failed")
         self.assertIn("60 s", mcp_render_queue.get(request.id).message)
+
+    def test_an_unacknowledged_claim_goes_back_to_the_queue(self):
+        # A reloaded window whose poll a proxy kept open claims but never fetches
+        # the result; the next window must still draw the figure (review F5).
+        now = [100.0]
+        mcp_render_queue.set_monotonic_for_tests(lambda: now[0])
+        request = self.submit()
+        self.assertEqual(mcp_render_queue.try_claim().id, request.id)
+        now[0] += mcp_render_queue.ACK_SECONDS - 0.5
+        self.assertIsNone(mcp_render_queue.try_claim())
+        now[0] += 1
+        again = mcp_render_queue.try_claim()
+        self.assertEqual((again.id, again.state), (request.id, "claimed"))
+        self.assertTrue(mcp_render_queue.acknowledge(request.id))
+        now[0] += 30
+        self.assertIsNone(mcp_render_queue.try_claim())
+        self.assertEqual(mcp_render_queue.get(request.id).state, "claimed")
+
+    def test_a_waiting_poll_picks_up_a_released_claim(self):
+        request = self.submit()
+        mcp_render_queue.try_claim()  # a dead window's claim
+
+        async def run():
+            with (
+                mock.patch.object(mcp_render_queue, "ACK_SECONDS", 0.3),
+                mock.patch.object(mcp_render_queue, "RECHECK_SECONDS", 0.1),
+            ):
+                return await mcp_render_queue.claim_next(3)
+
+        started = time.monotonic()
+        claimed = asyncio.run(run())
+        self.assertEqual(claimed.id, request.id)
+        self.assertLess(time.monotonic() - started, 2)
+
+    def test_a_busy_window_keeps_a_queued_request_past_20_seconds(self):
+        now = [100.0]
+        mcp_render_queue.set_monotonic_for_tests(lambda: now[0])
+        self.submit("t_a")
+        mcp_render_queue.try_claim()  # the window is drawing the first figure
+        second = self.submit("t_b")
+        now[0] += 25
+        finished = []
+        thread = threading.Thread(target=lambda: finished.append(mcp_render_queue.wait(second)))
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        time.sleep(0.8)
+        self.assertEqual((finished, second.state), ([], "queued"))
+        now[0] += 60  # 20 s for a window plus one more draw have passed
+        thread.join(5)
+        self.assertEqual(second.state, "withdrawn")
+        self.assertEqual(second.message, mcp_render_queue.BUSY_MESSAGE)
 
     def test_no_window_deadline_is_injectable(self):
         task = self.start()
@@ -580,7 +679,7 @@ class AppRouteTests(TasksBase):
 
     def test_render_routes_need_the_connection_on(self):
         mcp_connector.set_connector(self.db, enabled=False)
-        self.assertEqual(asgi_request(self.app, "GET", "/api/mcp/render-queue/next")[0], 403)
+        self.assertEqual(asgi_request(self.app, "POST", "/api/mcp/render-queue/next", body={})[0], 403)
         self.assertEqual(asgi_request(self.app, "GET", "/api/mcp/render-queue/r_x/result")[0], 403)
         self.assertEqual(
             asgi_request(self.app, "POST", "/api/mcp/render-queue/r_x/failed", body={"message": "x"})[0], 403
@@ -588,20 +687,50 @@ class AppRouteTests(TasksBase):
         self.assertEqual(raw_request(self.app, "POST", "/api/mcp/render-queue/r_x/image", body=b"x")[0], 403)
 
     def test_next_returns_204_then_the_request_then_204(self):
-        status, _ = raw_request(self.app, "GET", "/api/mcp/render-queue/next", query="wait=0")
+        status, _ = claim(self.app)
         self.assertEqual(status, 204)
         task = self.start()
         request = mcp_render_queue.submit(
             task_id=task["task_id"], revision=1, spec={"a": 1}, plot={"b": 2}, result_key="k",
             fmt="png", width=1000, height=None,
         )
-        scope_path = "/api/mcp/render-queue/next"
-        status, data = raw_request(self.app, "GET", scope_path, query="wait=1")
+        status, data = claim(self.app, "1")
         self.assertEqual(status, 200)
         payload = json.loads(data)
         self.assertEqual((payload["id"], payload["revision"], payload["width"], payload["height"]), (request.id, 1, 1000, None))
         self.assertEqual(payload["plot"], {"b": 2})
-        self.assertEqual(raw_request(self.app, "GET", scope_path, query="wait=0")[0], 204)
+        self.assertEqual(claim(self.app)[0], 204)
+
+    def test_claim_must_be_json(self):
+        # A claim changes state; a typeless body could come from another site (review F4).
+        status, _ = raw_request(self.app, "POST", "/api/mcp/render-queue/next", body=b"{}", query="wait=0")
+        self.assertEqual(status, 415)
+        self.assertEqual(raw_request(self.app, "GET", "/api/mcp/render-queue/next", query="wait=0")[0], 405)
+
+    def test_a_claim_for_a_window_that_went_away_is_put_back(self):
+        # A reloaded window's abandoned long poll must not swallow the figure (review F5).
+        task = self.start()
+        request = mcp_render_queue.submit(
+            task_id=task["task_id"], revision=1, spec={"a": 1}, plot={"b": 2}, result_key="k",
+            fmt="png", width=1000, height=None,
+        )
+        self.assertEqual(claim(self.app, connected=False)[0], 204)
+        self.assertEqual(mcp_render_queue.get(request.id).state, "queued")
+        status, data = claim(self.app)
+        self.assertEqual((status, json.loads(data)["id"]), (200, request.id))
+
+    def test_viewing_a_task_neither_keeps_it_alive_nor_reorders_it(self):
+        now = [1_000_000.0]
+        mcp_tasks.set_clock_for_tests(lambda: now[0])
+        old = self.start()
+        now[0] += 60
+        new = structured(call(self.db, "start_task", title="newer", samples=self.samples()))
+        now[0] += 60
+        self.assertEqual(asgi_request(self.app, "GET", f"/api/mcp/tasks/{old['task_id']}")[0], 200)
+        rows = asgi_request(self.app, "GET", "/api/mcp/tasks")[2]["tasks"]
+        self.assertEqual([r["task_id"] for r in rows], [new["task_id"], old["task_id"]])
+        now[0] += 24 * 3600 - 60 + 1  # 24 h after old's last real use, not after the view
+        self.assertEqual(asgi_request(self.app, "GET", f"/api/mcp/tasks/{old['task_id']}")[0], 404)
 
     def test_result_image_and_failed_routes(self):
         task = self.start()

@@ -10,6 +10,7 @@ Run in development as ``python -m app.mcp_bridge`` from ``backend/``.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import sys
@@ -32,6 +33,7 @@ INSTRUCTIONS = (
 )
 
 MSG_NOT_RUNNING = "CellXplorer is not running."
+MSG_TIMEOUT = "CellXplorer did not answer in time."
 MSG_NOT_RUNNING_OR_OFF = (
     "CellXplorer is not running, or its AI connection is off. Start CellXplorer and turn on "
     "Settings → AI connection."
@@ -120,9 +122,16 @@ class Bridge:
             try:
                 status, parsed = self.transport(method, url, headers, payload, timeout)
             except TimeoutError:
-                raise BridgeError("CellXplorer did not answer in time.") from None
-            except (urllib.error.URLError, OSError):
+                raise BridgeError(MSG_TIMEOUT) from None
+            except urllib.error.URLError as error:
+                # A connect timeout arrives wrapped; the backend is there but busy.
+                if isinstance(error.reason, TimeoutError):
+                    raise BridgeError(MSG_TIMEOUT) from None
                 raise BridgeError(MSG_NOT_RUNNING) from None
+            except OSError:
+                raise BridgeError(MSG_NOT_RUNNING) from None
+            except http.client.HTTPException:  # e.g. IncompleteRead when the backend stops mid-reply
+                raise BridgeError("CellXplorer stopped before it finished answering.") from None
             if status != 401:
                 break
         if status == 403:

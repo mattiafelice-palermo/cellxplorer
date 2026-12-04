@@ -177,7 +177,10 @@ def _get_task_values(db: Session, args: TaskIdInput) -> dict:
         )
     except Exception as error:
         mcp_tasks.end_work(args.task_id, False)
-        mcp_tasks.add_action(args.task_id, f"Calculation failed: {error}", "failed")
+        # Only a ToolInputError's text is meant for the model; anything else may
+        # carry paths or SQL and stays in the log.
+        reason = str(error) if isinstance(error, ToolInputError) else "internal error"
+        mcp_tasks.add_action(args.task_id, f"Calculation failed: {reason}", "failed")
         raise
     mcp_tasks.end_work(args.task_id, True)
     mcp_tasks.set_last_result_key(args.task_id, revision, data.get("data_signature"))
@@ -229,6 +232,8 @@ def _render_figure(db: Session, args: RenderFigureInput) -> dict:
     )
     mcp_tasks.begin_work(args.task_id)
     mcp_tasks.add_action(args.task_id, f"Drawing {fmt} {size_text}")
+    # The wait can last 80 s; do not hold a pooled database connection through it.
+    db.close()
     finished = mcp_render_queue.wait(request)
     if finished.state != "done":
         mcp_tasks.end_work(args.task_id, False)
@@ -298,12 +303,22 @@ class SaveAnalysisInput(_Strict):
     )
 
 
-def _existing_save(db: Session, request_id: str):
+def _existing_save(db: Session, task_id: str, request_id: str):
+    """The analysis an earlier save of this task with this request ID created.
+
+    Scoped to the task (task IDs are never reused), so a client that reuses a
+    simple ID such as ``save-1`` in a later task still saves.
+    """
+    from sqlalchemy import func
+
     from ..models import Analysis
 
-    for analysis in db.query(Analysis).filter(Analysis.provenance.isnot(None)):
+    rows = db.query(Analysis).filter(
+        func.json_extract(Analysis.provenance, "$.mcp_save_request.request_id") == request_id
+    )
+    for analysis in rows:
         marker = (analysis.provenance or {}).get("mcp_save_request")
-        if isinstance(marker, dict) and marker.get("request_id") == request_id:
+        if isinstance(marker, dict) and marker.get("task_id") == task_id:
             return analysis
     return None
 
@@ -328,8 +343,11 @@ def _save_as_new_analysis(db: Session, args: SaveAnalysisInput) -> dict:
 
     if not mcp_connector.is_save_allowed(db):
         raise ToolInputError(mcp_connector.SAVE_OFF_MESSAGE)
+    title = args.title.strip()
+    if not title:
+        raise ToolInputError("The title must contain text.")
     with _save_lock:
-        existing = _existing_save(db, args.request_id)
+        existing = _existing_save(db, args.task_id, args.request_id)
         if existing is not None:
             return {
                 "summary": f"Already saved as analysis '{existing.title}'.",
@@ -340,7 +358,6 @@ def _save_as_new_analysis(db: Session, args: SaveAnalysisInput) -> dict:
         effective, problems, _resolved = mcp_cycles.validate(db, samples, settings)
         if problems:
             raise ToolInputError("Cannot save: " + " ".join(problems))
-        title = args.title.strip()
         spec = mcp_cycles.cycles_spec(samples, settings, title)
         try:
             result = compute_cycles_result(db, spec, None, background=True)

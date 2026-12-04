@@ -110,3 +110,26 @@ export function copyTitle(title: string, attempt = 1): string {
 export function actionsOldestFirst<T extends { seq: number }>(actions: readonly T[]): T[] {
   return [...actions].sort((a, b) => a.seq - b.seq);
 }
+
+/**
+ * Comma-joined IDs of analyses that AI tasks saved, sorted, so a change is a
+ * cheap string comparison in the 3 s task poll.
+ */
+export function savedAnalysisSignature(tasks: readonly { saved_analysis_id: number | null }[]): string {
+  return tasks
+    .map((task) => task.saved_analysis_id)
+    .filter((id): id is number => typeof id === "number")
+    .sort((a, b) => a - b)
+    .join(",");
+}
+
+/**
+ * Whether the analysis lists must refetch: an AI task saved an analysis the
+ * app has not seen yet. The first observation (`previous === null`) only
+ * records what exists.
+ */
+export function aiSavedNewAnalysis(previous: string | null, next: string): boolean {
+  if (previous === null || next === previous) return false;
+  const known = new Set(previous.split(",").filter(Boolean));
+  return next.split(",").some((id) => id !== "" && !known.has(id));
+}

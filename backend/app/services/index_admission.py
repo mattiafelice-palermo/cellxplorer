@@ -53,7 +53,12 @@ class IndexAdmission:
 def foreground_request(path):
     if not path.startswith("/api/"):
         return False
-    return not (path.startswith(("/api/automation/", "/api/source-check-jobs/")) or path in {
+    # The AI-connection polls (figure long poll, Activity Center task list and
+    # settings) run whenever the connection is on; they must not hold indexing off.
+    return not (path.startswith((
+        "/api/automation/", "/api/source-check-jobs/", "/api/mcp/render-queue/", "/api/mcp/tasks",
+    )) or path in {
+        "/api/mcp/settings",
         "/api/health", "/api/database/status", "/api/meta", "/api/background-jobs",
         "/api/activity", "/api/analysis-updates", "/api/analysis-updates/summary",
         "/api/import-search/settings", "/api/import-search/presets",

@@ -78,7 +78,7 @@ def list_ai_tasks():
 @router.get("/tasks/{task_id}")
 def get_ai_task(task_id: str, db: Session = Depends(get_db)):
     try:
-        snapshot = mcp_tasks.get_task(task_id)
+        snapshot = mcp_tasks.get_task(task_id, touch=False)
         spec, plot, _task = mcp_task_tools.task_spec_and_plot(db, task_id)
     except ToolInputError as error:
         raise HTTPException(404, str(error)) from error
@@ -96,11 +96,24 @@ def _require_enabled(db: Session) -> None:
         raise HTTPException(403, mcp_connector.OFF_MESSAGE)
 
 
-@router.get("/render-queue/next")
-async def next_render_request(wait: float = Query(25, ge=0, le=30), db: Session = Depends(get_db)):
+@router.post("/render-queue/next")
+async def next_render_request(
+    http_request: Request, wait: float = Query(25, ge=0, le=30), db: Session = Depends(get_db)
+):
+    # A claim changes state, so it is a POST that needs a JSON body: a page on
+    # another site cannot send it without a CORS preflight, which is refused.
+    if not http_request.headers.get("content-type", "").lower().startswith("application/json"):
+        raise HTTPException(415, "Send the claim as JSON.")
+    # Consume the (empty) body now, so the disconnect check below sees the
+    # connection's next event rather than the request body.
+    await http_request.body()
     await run_in_threadpool(_require_enabled, db)
     request = await mcp_render_queue.claim_next(wait)
     if request is None:
+        return Response(status_code=204)
+    if await http_request.is_disconnected():
+        # The window that waited went away (reload, toggle); let the next one draw it.
+        mcp_render_queue.release_claim(request.id)
         return Response(status_code=204)
     return request.app_payload()
 
@@ -119,6 +132,8 @@ def render_request_result(request_id: str, db: Session = Depends(get_db)):
 
     _require_enabled(db)
     request = _claimed(request_id)
+    # The window is working on it; an unacknowledged claim would go back to the queue.
+    mcp_render_queue.acknowledge(request_id)
     try:
         result = compute_cycles_result(db, request.spec, None, background=True)
     except engine.CanonicalCyclingUnavailable as error:
@@ -138,6 +153,12 @@ async def upload_render_image(
     db: Session = Depends(get_db),
 ):
     await run_in_threadpool(_require_enabled, db)
+    try:
+        declared = int(request.headers.get("content-length", "0"))
+    except ValueError:
+        declared = 0
+    if declared > mcp_render_queue.MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "The figure file is too large.")
     data = await request.body()
     try:
         await run_in_threadpool(

@@ -251,7 +251,8 @@ def _points(x: list, values: list, limit: int) -> tuple[list[dict], int, bool]:
     return points[:limit], total, total > limit
 
 
-def _series_block(x: list, values: list, ce: list | None, limit: int = MAX_VALUES_PER_SAMPLE) -> dict:
+def _series_block(x: list, values: list, ce: list | None, limit: int | None = None) -> dict:
+    limit = MAX_VALUES_PER_SAMPLE if limit is None else limit
     points, total, truncated = _points(x, values, limit)
     block: dict[str, Any] = {"points": points, "n_values": total, "truncated": truncated}
     if truncated:

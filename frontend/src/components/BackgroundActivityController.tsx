@@ -32,7 +32,7 @@ import {
   openAnalysisWorkspaceTab,
   showAnalysisWorkspaceView,
 } from "../features/analyses/workspace/analysisWorkspace";
-import { aiHeaderLabel } from "../features/mcp/mcpPolicy";
+import { aiHeaderLabel, aiSavedNewAnalysis, savedAnalysisSignature } from "../features/mcp/mcpPolicy";
 import { MCP_SETTINGS_QUERY_KEY } from "./AiConnectionSettings";
 import { ActivityCenter } from "./ActivityCenter";
 import { AnalysisUpdateIndicator } from "./AnalysisUpdateIndicator";
@@ -67,9 +67,21 @@ export function BackgroundActivityController({
     queryFn: getMcpTasks,
     enabled: enabled && mcpSettings.data?.enabled === true,
     refetchInterval: 3000,
-    select: (data) => data.working,
+    select: (data) => ({ working: data.working, saved: savedAnalysisSignature(data.tasks) }),
   });
-  const aiLabel = aiHeaderLabel(aiWorking.data ?? 0);
+  const aiLabel = aiHeaderLabel(aiWorking.data?.working ?? 0);
+  // An analysis an AI client saves must appear in open lists without navigation.
+  const seenAiSaves = useRef<string | null>(null);
+  const aiSaved = aiWorking.data?.saved;
+  useEffect(() => {
+    if (aiSaved === undefined) return;
+    if (aiSavedNewAnalysis(seenAiSaves.current, aiSaved)) {
+      void queryClient.invalidateQueries({ queryKey: ["analyses"] });
+      void queryClient.invalidateQueries({ queryKey: ["tree"] });
+      void queryClient.invalidateQueries({ queryKey: ["activity"] });
+    }
+    seenAiSaves.current = aiSaved;
+  }, [aiSaved, queryClient]);
   const [acknowledgedFailedJobId, setAcknowledgedFailedJobId] = useState<number | null>(
     () => readAcknowledgedFailedJobId(window.localStorage),
   );

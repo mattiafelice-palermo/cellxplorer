@@ -139,6 +139,35 @@ class ConnectorStateTests(ConnectorTestBase):
         self.assertFalse(mcp_connector.rotate_on_startup(self.db))
         self.assertFalse(path.exists())
 
+    def test_a_second_backend_leaves_a_live_owners_file_alone(self):
+        # Lifespan startup runs before the port is bound, so a second backend on
+        # the same data root gets here before it fails to bind (review F2).
+        mcp_connector.set_connector(self.db, enabled=True)
+        mine = self.read_file()
+        self.assertEqual(mine["pid"], os.getpid())
+        other = dict(mine, pid=os.getppid())  # a process that is certainly running
+        path = mcp_connector.connector_file_path()
+        path.write_text(json.dumps(other), encoding="utf-8")
+        self.assertFalse(mcp_connector.rotate_on_startup(self.db))
+        self.assertEqual(self.read_file(), other)
+        self.assertTrue(mcp_connector.verify_token(self.db, mine["token"]))
+        mcp_connector.release_on_shutdown()
+        self.assertTrue(path.exists())
+
+    def test_a_dead_owners_file_is_replaced_and_shutdown_removes_only_its_own(self):
+        mcp_connector.set_connector(self.db, enabled=True)
+        finished = subprocess.Popen([sys.executable, "-c", "pass"])
+        finished.wait()
+        stale = dict(self.read_file(), pid=finished.pid)
+        path = mcp_connector.connector_file_path()
+        path.write_text(json.dumps(stale), encoding="utf-8")
+        self.assertTrue(mcp_connector.rotate_on_startup(self.db))
+        fresh = self.read_file()
+        self.assertEqual(fresh["pid"], os.getpid())
+        self.assertNotEqual(fresh["token"], stale["token"])
+        mcp_connector.release_on_shutdown()
+        self.assertFalse(path.exists())
+
     def test_allow_save_is_independent(self):
         mcp_connector.set_connector(self.db, allow_save=True)
         state = mcp_connector.connector_state(self.db)
@@ -301,10 +330,17 @@ class EndpointTests(ConnectorTestBase):
     def test_handler_exception_becomes_tool_error(self):
         token = self.enable()
         spec = mcp_tools._TOOLS["get_library_info"]
-        broken = mcp_tools.ToolSpec(spec.name, spec.description, spec.input_model, lambda db, a: 1 / 0)
-        with mock.patch.dict(mcp_tools._TOOLS, {spec.name: broken}):
+
+        def fail(db, args):
+            raise FileNotFoundError("/data/private-share/secret-cell.nda")
+
+        broken = mcp_tools.ToolSpec(spec.name, spec.description, spec.input_model, fail)
+        with mock.patch.dict(mcp_tools._TOOLS, {spec.name: broken}), self.assertLogs("app.services.mcp_tools"):
             status, _, body = self.call("POST", "/api/mcp/tools/call", token=token, body={"name": spec.name})
         self.assertEqual((status, body["isError"]), (200, True))
+        # Unexpected exception text (paths, SQL) stays in the log (review F3).
+        self.assertEqual(body["content"][0]["text"], mcp_tools.UNEXPECTED_ERROR)
+        self.assertNotIn("secret", json.dumps(body))
 
     def test_save_gate(self):
         token = self.enable()
@@ -441,6 +477,23 @@ class BridgeTests(unittest.TestCase):
         self.assertFalse(result["isError"])
         self.assertEqual(seen, ["Bearer tok", "Bearer new"])
 
+    def test_connect_timeout_and_cut_reply_are_tool_errors(self):
+        import http.client
+        import urllib.error
+
+        self.write_file()
+        for raised, expected in [
+            (urllib.error.URLError(TimeoutError("timed out")), mcp_bridge.MSG_TIMEOUT),
+            (urllib.error.URLError(ConnectionRefusedError()), mcp_bridge.MSG_NOT_RUNNING),
+            (http.client.IncompleteRead(b"{"), "stopped before it finished"),
+        ]:
+            def transport(method, url, headers, body, timeout, raised=raised):
+                raise raised
+
+            result = self.rpc(mcp_bridge.Bridge(self.file, transport), "tools/call", {"name": "x"})["result"]
+            self.assertTrue(result["isError"])
+            self.assertIn(expected, result["content"][0]["text"])
+
     def test_log_never_writes_to_stdout_without_stderr(self):
         stdout = io.StringIO()
         with mock.patch.object(sys, "stderr", None), mock.patch.object(sys, "stdout", stdout):
@@ -552,6 +605,38 @@ class CorsTests(unittest.TestCase):
         for origin in ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost",
                        "http://localhost:5173", "http://127.0.0.1:8642", "https://localhost"]:
             self.assertEqual(self.preflight(origin).get("access-control-allow-origin"), origin)
+
+    def test_foreign_origin_requests_are_refused_before_they_run(self):
+        # CORS only hides responses; a no-cors POST would still run (review F4).
+        from app.services import mcp_render_queue
+
+        with mock.patch.object(mcp_render_queue, "fail") as fail:
+            status = asgi_request(
+                self.app, "POST", "/api/mcp/render-queue/r_x/failed",
+                headers={"Origin": "https://evil.example"}, body={"message": "x"},
+            )[0]
+        self.assertEqual(status, 403)
+        fail.assert_not_called()
+        for method, path, origin in [
+            ("PUT", "/api/mcp/settings", "https://evil.example"),
+            ("POST", "/api/mcp/render-queue/next", "http://localhost.evil.example"),
+            ("GET", "/api/health", "null"),
+        ]:
+            self.assertEqual(asgi_request(self.app, method, path, headers={"Origin": origin}, body={})[0], 403, path)
+
+    def test_app_origin_requests_run(self):
+        for origin in ["http://tauri.localhost", "http://127.0.0.1:5194"]:
+            self.assertEqual(asgi_request(self.app, "GET", "/api/health", headers={"Origin": origin})[0], 200)
+
+    def test_ai_connection_polls_do_not_hold_indexing_off(self):
+        # The figure long poll is always pending while the connection is on (review F1).
+        from app.services.index_admission import foreground_request
+
+        for path in ["/api/mcp/render-queue/next", "/api/mcp/render-queue/r_1/result",
+                     "/api/mcp/tasks", "/api/mcp/tasks/t_1", "/api/mcp/settings"]:
+            self.assertFalse(foreground_request(path), path)
+        self.assertTrue(foreground_request("/api/mcp/tools/call"))
+        self.assertTrue(foreground_request("/api/cells"))
 
     def test_request_without_origin_is_unaffected(self):
         status, headers, _ = asgi_request(self.app, "GET", "/api/health")

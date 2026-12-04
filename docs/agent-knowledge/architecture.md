@@ -151,6 +151,25 @@ connection is on (off by default, `mcp.enabled` in `AppSetting`).
 - **Paged lists** return `next_offset` (None on the last page) rather than an end index.
 - **CORS** admits only `tauri://localhost`, `http(s)://tauri.localhost` and `http(s)://localhost` /
   `127.0.0.1` on any port. The general `/api` remains an unauthenticated loopback API.
+- **CORS hides responses; it does not stop requests.** A page on another site can still send a
+  `no-cors` POST with no content type, and FastAPI parses a typeless body as JSON. `main.py`
+  therefore answers 403 to any non-preflight request whose `Origin` is not the app's own. A
+  state-changing route must not be a GET: a cross-site GET carries no `Origin`.
+- **Lifespan startup runs before uvicorn binds the port.** A second backend on the same data root
+  runs startup, fails to bind and runs shutdown, so startup/shutdown side effects on shared files
+  must check ownership: `connector.json` records its owner's PID; a live owner's file is left
+  alone and shutdown removes only a file this process wrote.
+- **A disconnect check is not enough for a long poll behind a proxy.** The Vite dev proxy keeps the
+  backend connection open after the browser aborts, so `request.is_disconnected()` stays false. The
+  render queue therefore also requires the claiming window to acknowledge (fetch the result) within
+  5 s, or the claim returns to the queue.
+- **Long polls must be exempt from indexing admission.** Every `/api/` request counts as foreground
+  work for its duration (`index_admission.foreground_request`). A request that is always pending
+  (the figure long poll) or a frequent poll would stop indexing for good; add such routes to the
+  exemption list.
+- **Unexpected exception text never reaches the model.** Only `ToolInputError` messages are
+  returned; anything else gets `mcp_tools.UNEXPECTED_ERROR`, since exception text can carry
+  source paths or SQL.
 - **Figures: the backend queues, the open app draws** (Spec 126.3). Python cannot run the Plotly
   builders, so `render_figure` computes the result (cached), puts a request in
   `services/mcp_render_queue.py` (max 4 queued, one per task) and waits 20 s for a window to claim it

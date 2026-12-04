@@ -139,6 +139,15 @@ function AiTaskPanel({ task, onOpenAnalysis }: { task: McpTaskSummary; onOpenAna
     },
     onError: (error: Error) => notifications.show({ message: error.message, color: "red" }),
   });
+  const openSaved = useMutation({
+    // Read it first: the workspace tab needs its title, and it may have been deleted since.
+    mutationFn: (id: number) => get<AnalysisFull>(`/api/analyses/${id}`),
+    onSuccess: (analysis) => onOpenAnalysis(analysis.id, { tab: "cycles", title: analysis.title }),
+    onError: (error: Error) => notifications.show({
+      message: error instanceof ApiError && error.status === 404 ? "The saved analysis has been deleted." : error.message,
+      color: error instanceof ApiError && error.status === 404 ? "yellow" : "red",
+    }),
+  });
   const actions = actionsOldestFirst(detail.data?.actions ?? []);
   return (
     <Stack gap="xs">
@@ -158,7 +167,8 @@ function AiTaskPanel({ task, onOpenAnalysis }: { task: McpTaskSummary; onOpenAna
         <Text size="xs" c="dimmed">Revision {task.revision}</Text>
         <Group gap="xs">
           {task.saved_analysis_id != null ? (
-            <Button variant="subtle" size="compact-xs" onClick={() => onOpenAnalysis(task.saved_analysis_id as number, { tab: "cycles" })}>
+            <Button variant="subtle" size="compact-xs" loading={openSaved.isPending}
+              onClick={() => openSaved.mutate(task.saved_analysis_id as number)}>
               Open saved analysis
             </Button>
           ) : null}
@@ -234,6 +244,9 @@ export function ActivityCenter({ opened, onClose, jobs, loading, failed, onOpenA
   // even though the user is being shown the default Updates tab.
   useEffect(() => { if (!opened) setTab(initialTab); }, [opened, initialTab]);
   useEffect(() => { if (opened && tab === "processing") onProcessingViewed(); }, [opened, tab, onProcessingViewed]);
+  // The AI tab disappears when the connection is turned off with no tasks left.
+  const aiKnown = mcpSettings.data !== undefined && aiTasks.data !== undefined;
+  useEffect(() => { if (tab === "ai" && aiKnown && !aiVisible) setTab("updates"); }, [tab, aiKnown, aiVisible]);
   const activeCount = jobs.filter((job) => job.status === "running" || job.status === "paused").length;
   const failedCount = jobs.filter((job) => job.status === "failed").length;
   return (

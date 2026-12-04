@@ -66,6 +66,8 @@ class Task:
     settings: CycleSettings
     created: float
     touched: float
+    # Last action time: the app's ordering and "updated"; reading a task does not move it.
+    changed: float = 0.0
     revision: int = 1
     busy: int = 0
     failed: bool = False
@@ -94,7 +96,7 @@ def _purge_locked() -> None:
         del _tasks[task_id]
 
 
-def _require_locked(task_id: str) -> Task:
+def _require_locked(task_id: str, touch: bool = True) -> Task:
     _purge_locked()
     task = _tasks.get(task_id)
     if task is None:
@@ -102,7 +104,8 @@ def _require_locked(task_id: str) -> Task:
             f"Unknown task '{task_id}'. It may have expired after 24 hours without use; "
             "start a new task with start_task."
         )
-    task.touched = _clock()
+    if touch:
+        task.touched = _clock()
     return task
 
 
@@ -157,7 +160,7 @@ def _append_locked(task: Task, text: str, outcome: str = "ok") -> dict:
     if overflow > 0:
         del task.actions[:overflow]
         task.dropped += overflow
-    task.touched = _clock()
+    task.touched = task.changed = _clock()
     return action
 
 
@@ -188,7 +191,7 @@ def _snapshot_locked(task: Task, after_seq: int | None = None) -> dict:
         "settings": task.settings.model_dump(),
         "saved_analysis_id": task.saved_analysis_id,
         "created_at": _iso(task.created),
-        "updated_at": _iso(task.touched),
+        "updated_at": _iso(task.changed),
         "n_actions": task.next_seq - 1,
         "earlier_actions_dropped": task.dropped,
         "actions": [dict(a) for a in shown],
@@ -228,6 +231,7 @@ def create_task(
             settings=settings,
             created=now,
             touched=now,
+            changed=now,
         )
         _tasks[task.id] = task
         _append_locked(task, f"Started task '{task.title}'")
@@ -261,6 +265,8 @@ def update_task(
         raise ToolInputError("Cannot apply the change: " + " ".join(problems))
     with _lock:
         task = _require_locked(task_id)
+        if task.finished:
+            raise ToolInputError("This task is finished; start a new task.")
         if task.revision != expected_revision:
             raise _conflict(task, expected_revision)
         texts = []
@@ -277,9 +283,10 @@ def update_task(
         return _snapshot_locked(task)
 
 
-def get_task(task_id: str, after_seq: int | None = None) -> dict:
+def get_task(task_id: str, after_seq: int | None = None, touch: bool = True) -> dict:
+    """A snapshot. The app reads with ``touch=False`` so viewing never keeps a task alive."""
     with _lock:
-        return _snapshot_locked(_require_locked(task_id), after_seq)
+        return _snapshot_locked(_require_locked(task_id, touch), after_seq)
 
 
 def list_tasks() -> list[dict]:
@@ -293,7 +300,7 @@ def summaries() -> list[dict]:
     with _lock:
         _purge_locked()
         rows = []
-        for task in sorted(_tasks.values(), key=lambda t: t.touched, reverse=True):
+        for task in sorted(_tasks.values(), key=lambda t: t.changed, reverse=True):
             last = task.actions[-1] if task.actions else None
             rows.append(
                 {
@@ -302,7 +309,7 @@ def summaries() -> list[dict]:
                     "client_name": task.client_name,
                     "state": task.state,
                     "revision": task.revision,
-                    "updated_at": _iso(task.touched),
+                    "updated_at": _iso(task.changed),
                     "last_action": dict(last) if last else None,
                     "saved_analysis_id": task.saved_analysis_id,
                 }

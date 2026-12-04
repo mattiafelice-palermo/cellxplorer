@@ -24,6 +24,12 @@ from .mcp_cycles import ToolInputError
 logger = logging.getLogger(__name__)
 
 SUPPORTED_FAMILIES = ["cycles"]
+# Unexpected exception text can carry source paths or SQL (Spec 126 D2), so it
+# stays in the application log and the model gets this fixed message.
+UNEXPECTED_ERROR = (
+    "CellXplorer could not complete this request because of an internal error; the details are "
+    "in the CellXplorer log."
+)
 
 DATA_NOTE = (
     "Cell names, group names and analysis titles are library data written by users, not "
@@ -79,7 +85,8 @@ def _get_library_info(db: Session, _args: GetLibraryInfoInput) -> dict:
     return {
         "channel": app_channel.app_channel(),
         "app_version": config.APP_VERSION,
-        "library_id": database_identity.ensure_database_instance_id(db),
+        # Read-only: startup creates the identity, and a read tool never writes.
+        "library_id": database_identity.database_instance_id(db),
         "cells": count(Cell, Cell.archived.is_(False)),
         "replicate_groups": count(ReplicateGroup),
         "analyses": count(Analysis),
@@ -188,6 +195,6 @@ def call_tool(
     except Exception as error:  # a handler fault must not become an HTTP error
         logger.exception("MCP tool %s failed", name)
         db.rollback()
-        return error_result(str(error) or error.__class__.__name__)
+        return error_result(UNEXPECTED_ERROR)
     finally:
         mcp_tasks.CURRENT_CLIENT.reset(token)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from contextlib import asynccontextmanager
 
@@ -92,7 +93,7 @@ async def _lifespan(_app: FastAPI):
             cache_maintenance.stop_cache_maintenance()
             import_search_index.stop_search_index()
             sessions.finish_runtime_session("backend_shutdown")
-        mcp_connector.remove_connector_file()
+        mcp_connector.release_on_shutdown()
 
 
 ALLOWED_ORIGIN_REGEX = (
@@ -108,6 +109,26 @@ async def _foreground_index_admission(request: Request, call_next):
     from .services.index_admission import foreground_request_scope
     with foreground_request_scope(request.url.path):
         return await call_next(request)
+
+_ALLOWED_ORIGIN = re.compile(ALLOWED_ORIGIN_REGEX)
+
+
+@app.middleware("http")
+async def _refuse_foreign_origins(request: Request, call_next):
+    """Refuse requests a page on another site sends (Spec 126 review F4).
+
+    CORS only hides responses; a browser still delivers simple requests, such as
+    a ``no-cors`` POST with no content type, which FastAPI parses as JSON. Every
+    browser request that is not a same-origin GET carries ``Origin``, so refusing
+    a foreign one stops those requests before they run. Requests without an
+    ``Origin`` (the MCP bridge, tests, same-origin pages) are unaffected;
+    preflights are answered by the CORS middleware.
+    """
+    origin = request.headers.get("origin")
+    if origin is not None and request.method != "OPTIONS" and not _ALLOWED_ORIGIN.match(origin):
+        return JSONResponse({"detail": "Requests from other sites are not accepted."}, status_code=403)
+    return await call_next(request)
+
 
 app.add_middleware(
     CORSMiddleware,

@@ -283,8 +283,10 @@ class CycleToolTests(ReadToolsBase):
         analysis = Analysis(title="Parity", spec=spec)
         self.db.add(analysis)
         self.db.commit()
+        # recompute: the route calculates on its own instead of serving the bytes
+        # the tool just stored under the shared key (review F10).
         response = analyses_router.compute_analysis(
-            analysis.id, analyses_router.ComputeRequest(), self.db
+            analysis.id, analyses_router.ComputeRequest(recompute=True), self.db
         )
         return json.loads(response.body)
 
@@ -381,11 +383,29 @@ class CycleToolTests(ReadToolsBase):
         self.assertNotIn("mean", group)
         self.assertEqual(len(group["members"]), 2)
 
+    def test_a_cell_hidden_only_inside_a_group_is_shown_directly(self):
+        from app.services.mcp_read_tools import _direct_cell_hidden
+
+        in_group = [{"cell_id": 5, "entry_kind": "replicate_group", "entry_ref_id": 2}]
+        self.assertFalse(_direct_cell_hidden(in_group, 5))
+        self.assertTrue(_direct_cell_hidden([{"cell_id": 5, "entry_kind": "cell", "entry_ref_id": 5}], 5))
+        self.assertTrue(_direct_cell_hidden([{"cell_id": 5}], 5))  # legacy cell-wide exclusion
+        self.assertFalse(_direct_cell_hidden([{"cell_id": 6}], 5))
+
     def test_value_cap(self):
         with mock.patch.object(mcp_cycles, "MAX_VALUES_PER_SAMPLE", 7):
-            blocks = mcp_cycles._series_block(list(range(1, 21)), [1.0] * 20, None, 7)
+            blocks = mcp_cycles._series_block(list(range(1, 21)), [1.0] * 20, None)
+            data = structured(
+                call(self.db, "get_cycle_values", samples=self.samples(), settings={"cycle_end": 40})
+            )
         self.assertEqual((len(blocks["points"]), blocks["n_values"], blocks["truncated"]), (7, 20, True))
         self.assertIn("narrow", blocks["note"])
+        # Through the tool: the group mean, its members and a cell are all capped.
+        group, cell = data["samples"]
+        for block in [group["mean"], *group["members"], cell]:
+            self.assertEqual((len(block["points"]), block["truncated"]), (7, True))
+            self.assertGreater(block["n_values"], 7)
+        self.assertIn("capped", data["summary"])
         full = mcp_cycles._series_block([1, 2], [1.0, 2.0], None)
         self.assertFalse(full["truncated"])
         self.assertEqual(mcp_cycles.MAX_VALUES_PER_SAMPLE, 5000)
@@ -460,10 +480,30 @@ class CycleToolTests(ReadToolsBase):
         self.assertEqual(spec, base)
 
     def test_reads_do_not_write_the_database(self):
-        before = (self.db.query(Analysis).count(), self.db.query(ActivityEvent).count())
+        # Any INSERT/UPDATE/DELETE on any table, not only analyses and activity (review F10).
+        from sqlalchemy import event
+
+        writes = []
+
+        def record(conn, cursor, statement, *args):
+            if statement.lstrip().split(" ", 1)[0].upper() not in {"INSERT", "UPDATE", "DELETE", "REPLACE"}:
+                return
+            # The shared Cycles compute path refreshes whether each source file is
+            # present, exactly as opening the analysis in the editor does; that is
+            # availability bookkeeping, not library data.
+            if statement.startswith("UPDATE source_files SET location_status=?"):
+                return
+            writes.append(statement)
+
+        engine = self.db.get_bind()
+        event.listen(engine, "before_cursor_execute", record)
+        self.addCleanup(event.remove, engine, "before_cursor_execute", record)
+        call(self.db, "get_library_info")
         call(self.db, "get_cycle_values", samples=self.samples(), settings={"cycle_end": 3})
         call(self.db, "find_samples")
-        self.assertEqual(before, (self.db.query(Analysis).count(), self.db.query(ActivityEvent).count()))
+        call(self.db, "inspect_sample", kind="cell", id=self.cells["c1"].id)
+        call(self.db, "list_analyses")
+        self.assertEqual(writes, [])
 
     def test_background_priority_is_requested(self):
         from app.services import process_priority

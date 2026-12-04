@@ -537,9 +537,16 @@ export interface McpRenderRequest {
   height: number | null;
 }
 
-/** Long poll: the oldest queued figure request, or null after the wait (204). */
+/** Long poll: claim the oldest queued figure request, or null after the wait (204).
+ * A POST with a JSON body, so a browser sends it from another site only after a
+ * CORS preflight that the backend refuses. */
 export async function nextMcpRenderRequest(waitSeconds: number, signal?: AbortSignal): Promise<McpRenderRequest | null> {
-  const res = await fetch(await apiUrl(`/api/mcp/render-queue/next?wait=${waitSeconds}`), { signal });
+  const res = await fetch(await apiUrl(`/api/mcp/render-queue/next?wait=${waitSeconds}`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+    signal,
+  });
   if (res.status === 204) return null;
   if (!res.ok) throw new ApiError(res.status, res.statusText);
   return res.json();

@@ -24,6 +24,14 @@ from .mcp_cycles import ToolInputError
 
 WAIT_FOR_WINDOW_SECONDS = 20.0
 CLAIM_TIMEOUT_SECONDS = 60.0
+# A window that polled this recently is serving; its queue may be busy with an
+# earlier figure, so a queued request waits up to one more draw before giving up.
+WINDOW_SEEN_SECONDS = 35.0
+# A window that claims a request fetches its Cycles result at once. A claim
+# nobody follows up (a reloaded window whose poll a proxy kept open) goes back
+# to the queue after this long; waiting polls re-check this often.
+ACK_SECONDS = 5.0
+RECHECK_SECONDS = 1.0
 MAX_QUEUED = 4
 MAX_FILES = 50
 MAX_TOTAL_BYTES = 200 * 1024 * 1024
@@ -33,12 +41,15 @@ MAX_SIDE_PX = 4000
 NO_WINDOW_MESSAGE = (
     "Open CellXplorer to draw figures. The values are available with get_task_values."
 )
+BUSY_MESSAGE = "CellXplorer is busy drawing other figures; try again shortly."
+
 FORMATS = {"png": "image/png", "svg": "image/svg+xml", "pdf": "application/pdf"}
 
 _monotonic: Callable[[], float] = time.monotonic
 _cond = threading.Condition()
 _requests: dict[str, "RenderRequest"] = {}
 _waiters: list[tuple[asyncio.AbstractEventLoop, "asyncio.Future[None]"]] = []
+_last_poll: float | None = None
 
 TERMINAL = {"done", "failed", "withdrawn"}
 
@@ -65,6 +76,7 @@ class RenderRequest:
     created: float
     state: str = "queued"
     claimed_at: float | None = None
+    acknowledged: bool = False
     message: str | None = None
     full_path: Path | None = None
     model_path: Path | None = None
@@ -97,9 +109,11 @@ def set_monotonic_for_tests(clock: Callable[[], float] | None) -> None:
 
 
 def reset_for_tests() -> None:
+    global _last_poll
     with _cond:
         _requests.clear()
         _waiters.clear()
+        _last_poll = None
     set_monotonic_for_tests(None)
 
 
@@ -129,6 +143,14 @@ def _active_locked() -> list[RenderRequest]:
 def _sweep_locked() -> None:
     now = _monotonic()
     for request in list(_requests.values()):
+        if (
+            request.state == "claimed"
+            and not request.acknowledged
+            and now - (request.claimed_at or now) >= ACK_SECONDS
+        ):
+            request.state = "queued"
+            request.claimed_at = None
+            continue
         if request.state == "claimed" and now - (request.claimed_at or now) >= CLAIM_TIMEOUT_SECONDS:
             request.state = "failed"
             request.message = (
@@ -206,17 +228,50 @@ def try_claim() -> RenderRequest | None:
         return _try_claim_locked()
 
 
+def acknowledge(request_id: str) -> bool:
+    """The claiming window is working on the request (it fetched the result or uploaded)."""
+    with _cond:
+        request = _requests.get(request_id)
+        if request is None or request.state != "claimed":
+            return False
+        request.acknowledged = True
+        return True
+
+
+def release_claim(request_id: str) -> bool:
+    """Put back a request whose claiming window went away before receiving it."""
+    with _cond:
+        request = _requests.get(request_id)
+        if request is None or request.state != "claimed":
+            return False
+        request.state = "queued"
+        request.claimed_at = None
+        request.acknowledged = False
+        _cond.notify_all()
+        _wake_waiters_locked()
+        return True
+
+
+def _window_seen_locked(now: float) -> bool:
+    """A window polled recently or is drawing a figure now."""
+    if any(r.state == "claimed" for r in _requests.values()):
+        return True
+    return _last_poll is not None and now - _last_poll <= WINDOW_SEEN_SECONDS
+
+
 async def claim_next(wait_seconds: float) -> RenderRequest | None:
     """Claim the oldest queued request, waiting up to ``wait_seconds`` without a thread.
 
     The waiter is a future on the running loop, completed from whichever thread
     submits a request, so a pending long poll costs no threadpool thread.
     """
+    global _last_poll
     loop = asyncio.get_running_loop()
     end = loop.time() + max(0.0, wait_seconds)
     while True:
         future: asyncio.Future[None] = loop.create_future()
         with _cond:
+            _last_poll = _monotonic()
             # Register before looking, so a request submitted in between wakes us.
             _waiters.append((loop, future))
             request = _try_claim_locked()
@@ -227,9 +282,14 @@ async def claim_next(wait_seconds: float) -> RenderRequest | None:
             if remaining <= 0:
                 return None
             try:
-                await asyncio.wait_for(future, remaining)
+                # Wake at least every RECHECK_SECONDS so an unacknowledged claim
+                # that has gone back to the queue is picked up.
+                await asyncio.wait_for(future, min(remaining, RECHECK_SECONDS))
             except asyncio.TimeoutError:
+                if loop.time() < end:
+                    continue
                 with _cond:
+                    _last_poll = _monotonic()
                     return _try_claim_locked()
         finally:
             with _cond:
@@ -249,12 +309,15 @@ def wait(request: RenderRequest) -> RenderRequest:
             now = _monotonic()
             if request.state == "queued":
                 limit = request.created + WAIT_FOR_WINDOW_SECONDS
+                if now >= limit and _window_seen_locked(now):
+                    # A window is serving but busy with an earlier figure.
+                    limit = request.created + WAIT_FOR_WINDOW_SECONDS + CLAIM_TIMEOUT_SECONDS
             else:
                 limit = (request.claimed_at or now) + CLAIM_TIMEOUT_SECONDS
             if now >= limit:
                 if request.state == "queued":
                     request.state = "withdrawn"
-                    request.message = NO_WINDOW_MESSAGE
+                    request.message = BUSY_MESSAGE if _window_seen_locked(now) else NO_WINDOW_MESSAGE
                 else:
                     request.state = "failed"
                     request.message = (

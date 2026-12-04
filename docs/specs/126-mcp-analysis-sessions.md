@@ -3,6 +3,8 @@
 **Status** — Revised 2026-12-04 after owner review; accepted for implementation on
 `codex/spec-126-mcp-sessions`. This parent is not implementable on its own. Its four children are
 implemented in order on the shared branch, each with its own reviewed, pushed checkpoint.
+All four are implemented; real-client qualification and the minimised-window run remain open.
+Review document: [review 1](reviews/126-mcp-analysis-sessions-review.md).
 
 **Revision 1 (2026-12-04).** The first draft (commit `a6bdc050`) described the finished product:
 folder-scoped grants, exclusive human takeover with fencing, live watch tabs, deep links and
@@ -74,7 +76,8 @@ connection is off, every tool call returns an MCP tool error that says exactly t
 **D4 — Settings are validated in the backend.** Each tool's input is a Pydantic model in the
 backend, and the tool's JSON schema is generated from it, so the tools and the backend cannot
 drift. The first delivery supports the **Cycles** family. Its tool settings are a small, explicit
-subset (quantity, cycle range, normalisation, x axis, which samples), translated into an ordinary
+subset (quantity, cycle range, normalisation, which samples; the x axis is always the cycle
+number in the first delivery), translated into an ordinary
 analysis spec by one backend function, so a saved result opens in the editor exactly as the
 assistant had it. Parity is tested: the same selection through the UI's compute route and through
 the tool returns identical values.

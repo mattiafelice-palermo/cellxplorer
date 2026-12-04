@@ -4,11 +4,13 @@ import test from "node:test";
 import {
   actionsOldestFirst,
   aiHeaderLabel,
+  aiSavedNewAnalysis,
   copyTitle,
   exportStyleForRequest,
   modelCopySize,
   pngDimensions,
   pollBackoffMs,
+  savedAnalysisSignature,
   showAiActivity,
   taskStatePresentation,
 } from "../src/features/mcp/mcpPolicy.ts";
@@ -126,4 +128,15 @@ test("an abort during a pending poll ends the loop without sleeping", async () =
     controller.signal,
   );
   assert.equal(slept, false);
+});
+
+test("a newly saved AI analysis refreshes the lists once; the first poll only records", () => {
+  const tasks = [{ saved_analysis_id: 7 }, { saved_analysis_id: null }, { saved_analysis_id: 3 }];
+  assert.equal(savedAnalysisSignature(tasks), "3,7");
+  assert.equal(aiSavedNewAnalysis(null, "3,7"), false);
+  assert.equal(aiSavedNewAnalysis("3,7", "3,7"), false);
+  assert.equal(aiSavedNewAnalysis("3", "3,7"), true);
+  assert.equal(aiSavedNewAnalysis("", "9"), true);
+  // A task expiring removes an ID; nothing new to show.
+  assert.equal(aiSavedNewAnalysis("3,7", "7"), false);
 });
