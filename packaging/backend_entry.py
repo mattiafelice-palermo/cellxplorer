@@ -7,8 +7,6 @@ import traceback
 import logging
 from pathlib import Path
 
-import uvicorn
-
 
 def _ensure_source_backend_on_path() -> None:
     if getattr(sys, "frozen", False):
@@ -54,8 +52,18 @@ def _backend_port() -> int:
     return port if 1 <= port <= 65535 else 8642
 
 
+def _run_mcp_bridge() -> int:
+    """Stdio MCP bridge (Spec 126.1). Dispatched before any backend or uvicorn import."""
+    _ensure_source_backend_on_path()
+    from app.mcp_bridge import main as bridge_main
+
+    return bridge_main([arg for arg in sys.argv[1:] if arg != "--mcp-bridge"])
+
+
 def main() -> int:
     multiprocessing.freeze_support()
+    if "--mcp-bridge" in sys.argv[1:]:
+        return _run_mcp_bridge()
     # Reject malformed scientific-mode invocations before normal logging or
     # crash reporting can open anything in the user's ordinary profile.
     if os.environ.get("CELLXPLORER_BACKEND_SMOKE") == "scientific":
@@ -76,6 +84,7 @@ def main() -> int:
 
             verify()
             return 0
+        import uvicorn
         from app.main import app
 
         if os.environ.get("CELLXPLORER_BACKEND_SMOKE") == "1":

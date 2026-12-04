@@ -25,12 +25,13 @@ import {
 import { notifications } from "@mantine/notifications";
 import { modals } from "@mantine/modals";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { IconActivityHeartbeat, IconBell, IconChartLine, IconDatabaseCog, IconDeviceDesktop, IconDeviceFloppy, IconDownload, IconFolderOpen, IconGauge, IconHistory, IconInfoCircle, IconPlus, IconRefresh, IconRulerMeasure, IconTrash, IconX } from "@tabler/icons-react";
+import { IconActivityHeartbeat, IconBell, IconChartLine, IconDatabaseCog, IconDeviceDesktop, IconDeviceFloppy, IconDownload, IconFolderOpen, IconGauge, IconHistory, IconInfoCircle, IconPlus, IconRefresh, IconRulerMeasure, IconSparkles, IconTrash, IconX } from "@tabler/icons-react";
 import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { loadNotificationPreferences, saveNotificationPreferences, NOTIFICATION_PREFERENCES_CHANGED } from "../notificationPreferences";
 
+import { AiConnectionSettings } from "../components/AiConnectionSettings";
 import { FileSearchSettings } from "../components/FileSearchSettings";
 import { LocalInstallerSettings } from "../components/LocalInstallerSettings";
 
@@ -234,6 +235,8 @@ export function SettingsPage() {
     ? "activity"
     : location.pathname.endsWith("/notifications")
       ? "notifications"
+    : location.pathname.endsWith("/ai-connection")
+      ? "ai-connection"
     : location.pathname.endsWith("/cache")
       ? "cache"
     : location.pathname.endsWith("/monitoring")
@@ -847,6 +850,8 @@ export function SettingsPage() {
             ? "/settings/activity"
             : value === "notifications"
               ? "/settings/notifications"
+            : value === "ai-connection"
+              ? "/settings/ai-connection"
             : value === "cache"
               ? "/settings/cache"
             : value === "monitoring"
@@ -873,12 +878,15 @@ export function SettingsPage() {
           <Tabs.Tab value="desktop" leftSection={<IconDeviceDesktop size={15} />}>Desktop</Tabs.Tab>
           <Tabs.Tab value="updates" leftSection={<IconRefresh size={15} />}>App updates</Tabs.Tab>
           <Tabs.Tab value="notifications" leftSection={<IconBell size={15} />}>Notifications</Tabs.Tab>
+          <Tabs.Tab value="ai-connection" leftSection={<IconSparkles size={15} />}>AI connection</Tabs.Tab>
           <Tabs.Tab value="performance" leftSection={<IconGauge size={15} />}>Performance</Tabs.Tab>
           <Tabs.Tab value="cache" leftSection={<IconDatabaseCog size={15} />}>Cache</Tabs.Tab>
           <Tabs.Tab value="activity" leftSection={<IconHistory size={15} />}>Activity log</Tabs.Tab>
         </Tabs.List>
 
         <Tabs.Panel value="file-search" pt="lg">{activeTab === "file-search" && <FileSearchSettings />}</Tabs.Panel>
+
+        <Tabs.Panel value="ai-connection" pt="lg">{activeTab === "ai-connection" && <AiConnectionSettings />}</Tabs.Panel>
 
         <Tabs.Panel value="notifications" pt="lg">
           <Paper withBorder p="lg">

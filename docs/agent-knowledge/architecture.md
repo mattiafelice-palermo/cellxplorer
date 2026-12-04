@@ -111,6 +111,31 @@ therefore renders its normal shell immediately, retries connectivity and transie
 and lets the backend compatibility middleware remain authoritative. Do not reintroduce a global
 startup gate merely to hide short sidecar startup time.
 
+## AI connector boundary (Spec 126.1)
+
+AI clients (MCP) reach the library only through `/api/mcp/...`, and only while Settings → AI
+connection is on (off by default, `mcp.enabled` in `AppSetting`).
+
+- **Token file.** Enabling creates a token, stores only its SHA-256 (`mcp.token_sha256`) and writes
+  `<data root>/mcp/connector.json` (`version`, `port`, `token`, `channel`, `library_id`,
+  `app_version`) atomically. Disabling, a clean shutdown, and a startup with the connection off
+  delete it; every startup with it on rotates the token. The token never enters the database,
+  activity log or API responses.
+- **Routes.** `GET/PUT /api/mcp/settings` serve the app (no token). `GET /api/mcp/tools` and
+  `POST /api/mcp/tools/call` require `Authorization: Bearer` (403 when off, 401 on a bad token).
+  Tool failures are MCP `isError` results, not HTTP errors.
+- **Tools live in the backend** (`services/mcp_tools.py`): a Pydantic input model per tool, with the
+  schema generated from it. Tools never edit, delete or move data, and never return source paths,
+  headers, notes or the activity log. Library names reach the model, so descriptions say they are data.
+- **The bridge only forwards** (`backend/app/mcp_bridge.py`, stdlib only; also `--mcp-bridge` in
+  `packaging/backend_entry.py`, dispatched before any backend or uvicorn import). It must not
+  import `app.db`, `app.main` or `app.config` (a test checks this), and re-reads the token file on
+  every call so a restart is picked up.
+- **CORS** admits only `tauri://localhost`, `http(s)://tauri.localhost` and `http(s)://localhost` /
+  `127.0.0.1` on any port. The general `/api` remains an unauthenticated loopback API.
+- Tests drive the app through raw ASGI because `httpx` (needed by `TestClient`) is not a runtime
+  dependency.
+
 ## Persistent data ownership
 
 Canonical user data lives outside the installation directory, normally under

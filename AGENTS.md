@@ -212,12 +212,15 @@ Cellxplorer/
 │       ├── routers/                FastAPI `/api` endpoint modules
 │       │   ├── automation.py       Pause/resume for background automation
 │       │   ├── import_search.py    Indexed discovery and root-management API (Spec 060)
+│       │   ├── mcp.py              AI connection settings and bridge tool endpoints (Spec 126.1)
 │       │   └── beta_bootstrap.py   Shared Beta/Alpha first-launch setup routes (Specs 022/053.3)
 │       └── services/               Parsing, caches, calculations, analysis, imports, jobs
 │           ├── analysis_usage.py   Destructive-removal impact preview for analyses/plots
 │           ├── analysis_updates.py Durable adopted-source update notices and cheap readiness summaries
 │           ├── beta_bootstrap.py   Shared Beta/Alpha first-launch library bootstrap (Specs 022/053.3)
 │           ├── automation.py       Durable automation_paused_until helpers
+│           ├── mcp_connector.py    AI connection state and connector token file (Spec 126.1)
+│           ├── mcp_tools.py        MCP tool registry and get_library_info (Spec 126.1)
 │           ├── chargeability.py    Semantic chargeability matching and curve extraction
 │           ├── rate_capability.py  Rate-sweep recognition and CC capacity extraction
 │           ├── canonical_cycling.py Canonical raw cycling-data contract/validation (Spec 040.1)
@@ -265,6 +268,7 @@ Cellxplorer/
 │   │   ├── main.tsx, App.tsx, app.css
 │   │   ├── api.ts                  Typed backend client
 │   │   ├── components/             Reusable UI and analysis/cell components
+│   │   │   ├── AiConnectionSettings.tsx  Settings → AI connection tab (Spec 126.1)
 │   │   │   ├── ActivityCenter.tsx   Updates notices and retained Processing job details
 │   │   │   ├── AnalysisUpdateIndicator.tsx  Persistent unread badge and anchored notification bubble
 │   │   │   ├── CellPreviewPlot.tsx Shared controls, legend, and Plotly surface for cell previews
@@ -365,6 +369,7 @@ Cellxplorer/
 │   ├── test_analysis_usage.py      Impact preview for cell/group removal
 │   ├── test_analysis_updates.py    Durable update batching, counts and preparation-state regressions
 │   ├── test_automation.py          Automation pause endpoint and source-monitor skip
+│   ├── test_mcp_connector.py       AI connection token file, endpoints, bridge and CORS (Spec 126.1)
 │   ├── test_chargeability.py       Formula matching and raw-curve scientific tests
 │   ├── test_rate_capability.py     Sweep, CC-only, and common-rate normalization tests
 │   ├── test_neware_excel.py         Structured Neware Excel parser and analysis integration tests (Specs 039.1/039.4)

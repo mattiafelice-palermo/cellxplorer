@@ -1,0 +1,242 @@
+"""AI-client connection state and connector token file (Spec 126.1).
+
+The connection is off by default. Turning it on creates a token, stores only its
+SHA-256 in ``AppSetting`` and writes the token and backend port to
+``<data root>/mcp/connector.json`` for the stdio bridge. The file is the only
+place the token exists. Turning the connection off deletes it. See
+``docs/agent-knowledge/architecture.md`` (AI connector boundary).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import logging
+import os
+import secrets
+import sys
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+
+from sqlalchemy.orm import Session
+
+from .. import config
+from ..models import AppSetting
+from . import app_channel, database_identity
+from .activity_log import record_activity
+
+logger = logging.getLogger(__name__)
+
+ENABLED_KEY = "mcp.enabled"
+ALLOW_SAVE_KEY = "mcp.allow_save"
+TOKEN_HASH_KEY = "mcp.token_sha256"
+
+CONNECTOR_FILE_VERSION = 1
+DEFAULT_PORT = 8642
+SERVER_NAME = "cellxplorer"
+OFF_MESSAGE = "The CellXplorer AI connection is off. Turn it on in Settings → AI connection."
+
+_lock = threading.Lock()
+_last_contact_at: datetime | None = None
+_last_client_name: str | None = None
+
+
+# ----------------------------------------------------------------- helpers
+
+
+def connector_file_path() -> Path:
+    return Path(config.APP_DATA_DIR) / "mcp" / "connector.json"
+
+
+def backend_port() -> int:
+    try:
+        port = int(os.environ.get("CELLXPLORER_PORT", str(DEFAULT_PORT)))
+    except ValueError:
+        return DEFAULT_PORT
+    return port if 1 <= port <= 65535 else DEFAULT_PORT
+
+
+def _get(db: Session, key: str) -> str | None:
+    row = db.get(AppSetting, key)
+    return row.value if row else None
+
+
+def _set(db: Session, key: str, value: str | None) -> None:
+    row = db.get(AppSetting, key)
+    if row:
+        row.value = value
+    else:
+        db.add(AppSetting(key=key, value=value))
+
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def is_enabled(db: Session) -> bool:
+    return _get(db, ENABLED_KEY) == "1"
+
+
+def is_save_allowed(db: Session) -> bool:
+    return is_enabled(db) and _get(db, ALLOW_SAVE_KEY) == "1"
+
+
+# -------------------------------------------------------------- token file
+
+
+def _write_connector_file(db: Session, token: str) -> None:
+    path = connector_file_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "version": CONNECTOR_FILE_VERSION,
+        "port": backend_port(),
+        "token": token,
+        "channel": app_channel.app_channel(),
+        "library_id": database_identity.ensure_database_instance_id(db),
+        "app_version": config.APP_VERSION,
+    }
+    temp = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    try:
+        temp.write_text(json.dumps(payload), encoding="utf-8")
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def remove_connector_file() -> None:
+    try:
+        connector_file_path().unlink(missing_ok=True)
+    except OSError:
+        logger.warning("Could not remove the AI connector file", exc_info=True)
+
+
+def _issue_token(db: Session) -> None:
+    token = secrets.token_urlsafe(32)
+    _write_connector_file(db, token)
+    _set(db, TOKEN_HASH_KEY, _hash(token))
+
+
+# ------------------------------------------------------------------- state
+
+
+def connector_state(db: Session) -> dict:
+    enabled = is_enabled(db)
+    with _lock:
+        contact = _last_contact_at
+        client = _last_client_name
+    return {
+        "enabled": enabled,
+        "allow_save": _get(db, ALLOW_SAVE_KEY) == "1",
+        "connector_file": str(connector_file_path()),
+        "last_contact_at": contact.isoformat() if contact else None,
+        "last_client_name": client,
+        "port": backend_port(),
+    }
+
+
+def set_connector(
+    db: Session, enabled: bool | None = None, allow_save: bool | None = None
+) -> dict:
+    was_enabled = is_enabled(db)
+    was_save = _get(db, ALLOW_SAVE_KEY) == "1"
+    events: list[tuple[str, str]] = []
+
+    if enabled is not None and enabled != was_enabled:
+        if enabled:
+            _set(db, ENABLED_KEY, "1")
+            _issue_token(db)
+            events.append(("mcp_connection_enabled", "AI connection turned on."))
+        else:
+            _set(db, ENABLED_KEY, "0")
+            _set(db, TOKEN_HASH_KEY, None)
+            remove_connector_file()
+            events.append(("mcp_connection_disabled", "AI connection turned off."))
+    if allow_save is not None and allow_save != was_save:
+        _set(db, ALLOW_SAVE_KEY, "1" if allow_save else "0")
+        if allow_save:
+            events.append(("mcp_save_allowed", "AI clients may save new analyses."))
+        else:
+            events.append(("mcp_save_disallowed", "AI clients may no longer save new analyses."))
+    for action, message in events:
+        record_activity(db, category="settings", action=action, message=message)
+    db.commit()
+    return connector_state(db)
+
+
+def rotate_on_startup(db: Session) -> bool:
+    """Issue a fresh token for this process when the connection is on."""
+    if not is_enabled(db):
+        remove_connector_file()
+        return False
+    _issue_token(db)
+    db.commit()
+    return True
+
+
+def verify_token(db: Session, presented: str | None) -> bool:
+    if not presented or not is_enabled(db):
+        return False
+    stored = _get(db, TOKEN_HASH_KEY)
+    if not stored:
+        return False
+    return hmac.compare_digest(_hash(presented), stored)
+
+
+def record_contact(client_name: str | None) -> None:
+    global _last_contact_at, _last_client_name
+    clean = (client_name or "").strip()[:80] or None
+    with _lock:
+        _last_contact_at = datetime.now(timezone.utc)
+        if clean:
+            _last_client_name = clean
+
+
+def reset_contact_for_tests() -> None:
+    global _last_contact_at, _last_client_name
+    with _lock:
+        _last_contact_at = None
+        _last_client_name = None
+
+
+# ----------------------------------------------------------- bridge command
+
+
+def _quote(argument: str) -> str:
+    if argument and not any(c in argument for c in ' \t"'):
+        return argument
+    return '"' + argument.replace('"', '\\"') + '"'
+
+
+def bridge_command() -> dict:
+    """The command an AI client runs to start the stdio bridge.
+
+    Development form only runs ``python -m app.mcp_bridge`` from ``backend/``.
+    The frozen form uses the sidecar's ``--mcp-bridge`` switch; Spec 126.4
+    qualifies its delivery.
+    """
+    data_root = str(Path(config.APP_DATA_DIR))
+    env = {"CELLXPLORER_DATA": data_root}
+    if getattr(sys, "frozen", False):
+        command, args, cwd = sys.executable, ["--mcp-bridge"], None
+    else:
+        backend_dir = str(Path(config.__file__).resolve().parents[1])
+        command, args, cwd = sys.executable, ["-m", "app.mcp_bridge"], backend_dir
+        env["PYTHONPATH"] = backend_dir
+    server: dict = {"command": command, "args": args, "env": env}
+    if cwd:
+        server["cwd"] = cwd
+    env_flags = " ".join(f"--env {_quote(f'{k}={v}')}" for k, v in env.items())
+    codex_line = (
+        f"codex mcp add {SERVER_NAME} {env_flags} -- "
+        + " ".join(_quote(part) for part in [command, *args])
+    )
+    return {
+        "command": command,
+        "args": args,
+        "env": env,
+        "cwd": cwd,
+        "codex_command": codex_line,
+        "mcp_servers_json": json.dumps({"mcpServers": {SERVER_NAME: server}}, indent=2),
+    }

@@ -13,9 +13,9 @@ from fastapi.staticfiles import StaticFiles
 from .config import APP_VERSION, CALC_VERSION, FRONTEND_DIST
 from .db import SessionLocal, initialize_database
 from . import models  # noqa: F401 — register tables
-from .routers import activity, analyses, automation, beta_bootstrap, cache_management, diagnostics, files, import_search, library, replicates, settings, tree
+from .routers import activity, analyses, automation, beta_bootstrap, cache_management, diagnostics, files, import_search, library, mcp, replicates, settings, tree
 from .services.activity_log import record_activity
-from .services import cache_maintenance, database_identity, import_search_index, sessions, source_monitor
+from .services import cache_maintenance, database_identity, import_search_index, mcp_connector, sessions, source_monitor
 
 logging.basicConfig(level=logging.INFO)
 
@@ -37,6 +37,18 @@ def _load_database_instance_id() -> str | None:
 
 
 DATABASE_INSTANCE_ID = _load_database_instance_id()
+
+
+def _rotate_mcp_connector_token() -> None:
+    """Give this process its own AI-connector token (Spec 126.1)."""
+    db = SessionLocal()
+    try:
+        mcp_connector.rotate_on_startup(db)
+    except Exception:
+        db.rollback()
+        logging.getLogger(__name__).exception("Could not prepare the AI connector file")
+    finally:
+        db.close()
 
 
 @asynccontextmanager
@@ -64,6 +76,7 @@ async def _lifespan(_app: FastAPI):
         source_monitor.start_source_monitor()
         cache_maintenance.start_cache_maintenance()
         import_search_index.start_search_index()
+        _rotate_mcp_connector_token()
     try:
         yield
     finally:
@@ -78,7 +91,12 @@ async def _lifespan(_app: FastAPI):
             cache_maintenance.stop_cache_maintenance()
             import_search_index.stop_search_index()
             sessions.finish_runtime_session("backend_shutdown")
+        mcp_connector.remove_connector_file()
 
+
+ALLOWED_ORIGIN_REGEX = (
+    r"^(tauri://localhost|https?://tauri\.localhost|https?://(localhost|127\.0\.0\.1)(:\d+)?)$"
+)
 
 app = FastAPI(title="CellXplorer", version=APP_VERSION, lifespan=_lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=4096, compresslevel=5)
@@ -92,7 +110,10 @@ async def _foreground_index_admission(request: Request, call_next):
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    # Only the app's own origins (Tauri window, local dev servers) may call the
+    # local API from a browser context. Requests without an Origin header (the
+    # MCP bridge, tests, the backend-served page) are not CORS requests.
+    allow_origin_regex=ALLOWED_ORIGIN_REGEX,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -207,6 +228,7 @@ app.include_router(replicates.router)
 app.include_router(activity.router)
 app.include_router(settings.router)
 app.include_router(automation.router)
+app.include_router(mcp.router)
 app.include_router(cache_management.router)
 app.include_router(diagnostics.router)
 app.include_router(beta_bootstrap.router)

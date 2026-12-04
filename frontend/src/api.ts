@@ -456,6 +456,29 @@ export interface SourceMonitoringSettings {
   last_status: string | null;
 }
 
+export interface McpBridgeCommand {
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  cwd: string | null;
+  codex_command: string;
+  mcp_servers_json: string;
+}
+
+export interface McpSettings {
+  enabled: boolean;
+  allow_save: boolean;
+  connector_file: string;
+  last_contact_at: string | null;
+  last_client_name: string | null;
+  port: number;
+  bridge: McpBridgeCommand;
+}
+
+export const getMcpSettings = () => get<McpSettings>("/api/mcp/settings");
+export const putMcpSettings = (body: { enabled?: boolean; allow_save?: boolean }) =>
+  put<McpSettings>("/api/mcp/settings", body);
+
 export interface AutomationPauseState {
   paused: boolean;
   paused_until: string | null;

@@ -22,6 +22,16 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.63 - 2026-12-04
+
+### New features
+
+- Connect an AI client (such as Codex) to CellXplorer: turn it on in Settings → AI connection, off by default. In this first step the client can read basic library information.
+
+### Security
+
+- The local CellXplorer API now accepts browser requests only from the app itself, not from other websites.
+
 ## 0.29.0-alpha.62 - 2026-12-03
 
 ### New features
