@@ -396,6 +396,7 @@ Cellxplorer/
 │   ├── test_mcp_discovery.py       MCP metadata search, folders, protocol, get_analysis, start from analysis (Spec 126.6)
 │   ├── test_mcp_cycles_completion.py MCP Cycles settings, diagnostics, metrics, comparison, explainers (Spec 126.7)
 │   ├── test_mcp_family_tasks.py    MCP multi-plot tasks, family settings, parity, values, find_dcir_pulses (Spec 126.8)
+│   ├── test_mcp_family_golden_parity.py MCP family values against the routes on the golden corpus (Spec 126.8)
 │   ├── test_chargeability.py       Formula matching and raw-curve scientific tests
 │   ├── test_rate_capability.py     Sweep, CC-only, and common-rate normalization tests
 │   ├── test_neware_excel.py         Structured Neware Excel parser and analysis integration tests (Specs 039.1/039.4)
