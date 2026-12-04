@@ -127,6 +127,13 @@ connection is on (off by default, `mcp.enabled` in `AppSetting`).
 - **Tools live in the backend** (`services/mcp_tools.py`): a Pydantic input model per tool, with the
   schema generated from it. Tools never edit, delete or move data, and never return source paths,
   headers, notes or the activity log. Library names reach the model, so descriptions say they are data.
+- **Read tools share the Cycles compute path** (Spec 126.2). `services/cycles_compute.py` owns the
+  cache-miss computation (`compute_cycles_miss`, used by the compute route, which keeps the fast
+  byte-splicing path, jobs and provenance) and `compute_cycles_result(db, spec, provenance)` for
+  callers without an `Analysis` row (same cache key and store). The Cycles quantity list is
+  `analysis_engine.SELECTABLE_QUANTITIES` (what the Cycles tab's Quantity select shows); the per-gram
+  form is the `<key>_specific` entry. `mcp_cycles.cycles_spec()` builds the spec the editor would.
+  A handler may return `_extra_content` (image/resource items) which the registry appends to `content`.
 - **The bridge only forwards** (`backend/app/mcp_bridge.py`, stdlib only; also `--mcp-bridge` in
   `packaging/backend_entry.py`, dispatched before any backend or uvicorn import). It must not
   import `app.db`, `app.main` or `app.config` (a test checks this), and re-reads the token file on

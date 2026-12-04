@@ -1,0 +1,517 @@
+"""Read and calculate tools for the MCP bridge (Spec 126.2).
+
+Handlers never write to the library database and never return source paths,
+raw headers (``SourceFile.header_meta``), cell notes, non-curated metadata or
+activity entries. ``mcp_tools`` registers ``READ_TOOLS``; this module does not
+import it so the two can be imported in either order.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import Field
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from ..models import Analysis, Cell, Folder, ReplicateGroup, ReplicateGroupCell
+from . import mcp_cycles
+from .mcp_cycles import CycleSettings, SampleRef, ToolInputError, _Strict
+
+# Cell-level facts the app already shows that are safe to return. Everything
+# else in CellMetadata (user entries, notes, override.*) stays private.
+CURATED_METADATA_KEYS = (
+    "charge_cutoff_v",
+    "discharge_cutoff_v",
+    "record_interval_s",
+    "source_format",
+    "technique",
+)
+
+
+def _page(limit: int, offset: int, total: int) -> dict:
+    return {"total": total, "limit": limit, "offset": offset, "returned_to": min(total, offset + limit)}
+
+
+def _escape_like(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+# ----------------------------------------------------------------- find_samples
+
+
+class FindSamplesInput(_Strict):
+    query: str | None = Field(None, max_length=200, description="Case-insensitive part of a cell or group name.")
+    kind: Literal["cell", "group", "any"] = "any"
+    include_archived: bool = False
+    limit: int = Field(25, ge=1, le=100)
+    offset: int = Field(0, ge=0)
+
+
+def _cell_summary(db: Session, cell: Cell) -> dict:
+    from ..routers import library
+
+    try:
+        info = library.cell_dict(db, cell, tag_names=[], include_metadata=False)
+        sources, cycles = info["n_files"], (info["total_cycles"] if info["cycle_count_ready"] else None)
+    except Exception:  # a Cell without its single source chain must not break a listing
+        sources, cycles = 0, None
+    return {
+        "kind": "cell",
+        "id": cell.id,
+        "name": cell.name,
+        "archived": bool(cell.archived),
+        "n_sources": sources,
+        "n_cycles": cycles,
+    }
+
+
+def _find_samples(db: Session, args: FindSamplesInput) -> dict:
+    needle = (args.query or "").strip().lower()
+    pattern = f"%{_escape_like(needle)}%" if needle else None
+    rows: list[tuple[str, str, int]] = []
+    if args.kind in ("cell", "any"):
+        query = select(Cell.id, Cell.name)
+        if not args.include_archived:
+            query = query.where(Cell.archived.is_(False))
+        if pattern:
+            query = query.where(func.lower(Cell.name).like(pattern, escape="\\"))
+        rows += [("cell", name, cid) for cid, name in db.execute(query)]
+    if args.kind in ("group", "any"):
+        query = select(ReplicateGroup.id, ReplicateGroup.name)
+        if pattern:
+            query = query.where(func.lower(ReplicateGroup.name).like(pattern, escape="\\"))
+        rows += [("group", name, gid) for gid, name in db.execute(query)]
+    rows.sort(key=lambda row: (row[1].lower(), row[0], row[2]))
+    page = rows[args.offset : args.offset + args.limit]
+    items: list[dict] = []
+    for kind, name, ident in page:
+        if kind == "cell":
+            cell = db.get(Cell, ident)
+            items.append(_cell_summary(db, cell))
+        else:
+            group = db.get(ReplicateGroup, ident)
+            items.append(
+                {"kind": "group", "id": group.id, "name": group.name, "n_members": len(group.cell_links)}
+            )
+    return {
+        "summary": f"{len(rows)} sample(s) matched; showing {len(items)}.",
+        **_page(args.limit, args.offset, len(rows)),
+        "samples": items,
+    }
+
+
+# --------------------------------------------------------------- inspect_sample
+
+
+class InspectSampleInput(_Strict):
+    kind: Literal["cell", "group"]
+    id: int = Field(ge=1)
+
+
+def _inspect_cell(db: Session, cell: Cell) -> dict:
+    from ..routers import library
+    from . import analysis_engine as engine
+
+    info = library.cell_dict(db, cell, tag_names=[], include_metadata=False)
+    sources = []
+    for position, link in enumerate(engine.ordered_cell_source_links(cell), start=1):
+        source = link.file
+        sources.append(
+            {
+                "position": position,
+                "filename": source.filename,
+                "format": str(source.ext or "").lower().lstrip("."),
+                "record_count": source.row_count,
+                "cycle_count": source.cycle_count,
+                "parse_status": source.parse_status,
+                "file_status": source.location_status,
+            }
+        )
+    scientific = info["scientific_metadata"]
+    metadata: dict[str, Any] = {
+        key: {"value": value["effective_value"], "origin": _origin(value)}
+        for key, value in scientific.items()
+        if value["effective_value"] is not None
+    }
+    stored = {
+        entry.key: entry.value
+        for entry in cell.metadata_entries
+        if entry.key in CURATED_METADATA_KEYS
+    }
+    metadata.update({key: {"value": value, "origin": "source file"} for key, value in stored.items()})
+    groups = [
+        {"id": group.id, "name": group.name}
+        for group in db.scalars(
+            select(ReplicateGroup)
+            .join(ReplicateGroupCell, ReplicateGroupCell.group_id == ReplicateGroup.id)
+            .where(ReplicateGroupCell.cell_id == cell.id)
+            .order_by(ReplicateGroup.name)
+        )
+    ]
+    return {
+        "summary": f"Cell '{cell.name}' with {len(sources)} source(s).",
+        "kind": "cell",
+        "id": cell.id,
+        "name": cell.name,
+        "archived": bool(cell.archived),
+        "cycling_status": cell.cycling_status,
+        "n_cycles": info["total_cycles"] if info["cycle_count_ready"] else None,
+        "sources": sources,
+        "metadata": metadata,
+        "replicate_groups": groups,
+    }
+
+
+def _origin(value: dict) -> str:
+    if value["override_value"]:
+        return "user override"
+    if value["legacy_value"]:
+        return "user entry"
+    return "source file"
+
+
+def _inspect_group(db: Session, group: ReplicateGroup) -> dict:
+    members = []
+    for link in sorted(group.cell_links, key=lambda item: item.position):
+        cell = db.get(Cell, link.cell_id)
+        if cell is not None:
+            members.append({"id": cell.id, "name": cell.name, "archived": bool(cell.archived)})
+    return {
+        "summary": f"Replicate group '{group.name}' with {len(members)} member(s).",
+        "kind": "group",
+        "id": group.id,
+        "name": group.name,
+        "n_members": len(members),
+        "members": members,
+    }
+
+
+def _inspect_sample(db: Session, args: InspectSampleInput) -> dict:
+    if args.kind == "cell":
+        cell = db.get(Cell, args.id)
+        if cell is None:
+            raise ToolInputError(f"No cell with ID {args.id}.")
+        return _inspect_cell(db, cell)
+    group = db.get(ReplicateGroup, args.id)
+    if group is None:
+        raise ToolInputError(f"No replicate group with ID {args.id}.")
+    return _inspect_group(db, group)
+
+
+# -------------------------------------------------------------- list_analyses
+
+
+class ListAnalysesInput(_Strict):
+    query: str | None = Field(None, max_length=200, description="Case-insensitive part of the analysis title.")
+    limit: int = Field(25, ge=1, le=100)
+    offset: int = Field(0, ge=0)
+
+
+def _plot_family(plot: dict) -> str:
+    return "rate_capability" if plot.get("tab") == "crate" else str(plot.get("tab") or "cycles")
+
+
+def _list_analyses(db: Session, args: ListAnalysesInput) -> dict:
+    where = []
+    needle = (args.query or "").strip().lower()
+    if needle:
+        where.append(func.lower(Analysis.title).like(f"%{_escape_like(needle)}%", escape="\\"))
+    total = int(db.scalar(select(func.count()).select_from(Analysis).where(*where)) or 0)
+    rows = db.scalars(
+        select(Analysis)
+        .where(*where)
+        .order_by(Analysis.modified_at.desc(), Analysis.id.desc())
+        .offset(args.offset)
+        .limit(args.limit)
+    ).all()
+    folder_ids = {row.folder_id for row in rows if row.folder_id is not None}
+    folders = (
+        {folder.id: folder.name for folder in db.scalars(select(Folder).where(Folder.id.in_(folder_ids)))}
+        if folder_ids
+        else {}
+    )
+    items = []
+    for row in rows:
+        spec = row.spec or {}
+        items.append(
+            {
+                "id": row.id,
+                "title": row.title,
+                "folder": folders.get(row.folder_id),
+                "sample_count": len((spec.get("selection") or {}).get("entries") or []),
+                "saved_plots": [
+                    {"id": str(plot.get("id")), "name": str(plot.get("name") or "Saved plot"), "family": _plot_family(plot)}
+                    for plot in (spec.get("saved_plots") or [])
+                    if plot.get("id")
+                ],
+            }
+        )
+    return {
+        "summary": f"{total} analysis(es) matched; showing {len(items)}.",
+        **_page(args.limit, args.offset, total),
+        "analyses": items,
+    }
+
+
+# ------------------------------------------------------------- get_saved_plot
+
+
+class GetSavedPlotInput(_Strict):
+    analysis_id: int = Field(ge=1)
+    plot_id: str = Field(min_length=1, max_length=200)
+    include_figure: bool = True
+
+
+def _entry_names(db: Session, entries: list[dict]) -> list[dict]:
+    out = []
+    for entry in entries:
+        kind = entry.get("kind")
+        ref_id = entry.get("ref_id")
+        if kind == "replicate_group":
+            row = db.get(ReplicateGroup, ref_id)
+            out.append({"kind": "group", "id": ref_id, "name": row.name if row else None})
+        else:
+            row = db.get(Cell, ref_id)
+            out.append({"kind": "cell", "id": ref_id, "name": row.name if row else None})
+    return out
+
+
+def _plot_settings_in_plain_terms(plot: dict) -> dict:
+    family = _plot_family(plot)
+    presentation = plot.get("presentation") or {}
+    computation = plot.get("computation") or {}
+    aggregation = plot.get("aggregation") or {}
+    settings: dict[str, Any] = {"family": family}
+    if family != "cycles":
+        quantity = presentation.get("quantity")
+        if quantity:
+            settings["quantity"] = quantity
+        settings["note"] = "Detailed settings are only summarized for Cycles plots."
+        return settings
+    catalog = mcp_cycles.quantity_catalog()
+    quantity = presentation.get("quantity") or mcp_cycles.DEFAULT_QUANTITY
+    entry = catalog.get(quantity)
+    cycle_range = computation.get("cycle_range") or {}
+    reference = computation.get("retention_reference") or {}
+    settings.update(
+        {
+            "quantity": quantity,
+            "quantity_label": entry["label"] if entry else None,
+            "per_gram": bool(presentation.get("normalize_by_mass")),
+            "cycle_start": cycle_range.get("start", 1),
+            "cycle_end": cycle_range.get("end"),
+            "retention_reference": {
+                "mode": reference.get("mode", "max_first_n"),
+                "n": reference.get("n"),
+                "cycle": reference.get("cycle"),
+            },
+            "aggregate_replicates": aggregation.get("mode", "replicate_mean") == "replicate_mean",
+            "show_individual_cells": bool(presentation.get("show_individual_cells", True)),
+            "x_axis": presentation.get("cycles_x_axis") or "cycle",
+        }
+    )
+    return settings
+
+
+def _get_saved_plot(db: Session, args: GetSavedPlotInput) -> dict:
+    analysis = db.get(Analysis, args.analysis_id)
+    if analysis is None:
+        raise ToolInputError(f"No analysis with ID {args.analysis_id}.")
+    spec = analysis.spec or {}
+    plot = next(
+        (item for item in spec.get("saved_plots") or [] if str(item.get("id")) == args.plot_id), None
+    )
+    if plot is None:
+        raise ToolInputError(f"Analysis {args.analysis_id} has no saved plot '{args.plot_id}'.")
+    entries = (spec.get("selection") or {}).get("entries") or []
+    plot_selection = plot.get("selection") or {}
+    hidden_groups = set(plot_selection.get("hidden_replicate_group_ids") or [])
+    hidden_cells = {item.get("cell_id") for item in plot_selection.get("exclusions") or []}
+    samples = _entry_names(db, entries)
+    for sample in samples:
+        sample["hidden_in_plot"] = (
+            sample["id"] in hidden_groups if sample["kind"] == "group" else sample["id"] in hidden_cells
+        )
+    result: dict[str, Any] = {
+        "summary": f"Saved plot '{plot.get('name') or 'Saved plot'}' of analysis '{analysis.title}'.",
+        "analysis": {"id": analysis.id, "title": analysis.title},
+        "plot": {
+            "id": str(plot.get("id")),
+            "name": str(plot.get("name") or "Saved plot"),
+            "family": _plot_family(plot),
+            "subtitle": plot.get("subtitle") or None,
+        },
+        "samples": samples,
+        "settings": _plot_settings_in_plain_terms(plot),
+    }
+    if not args.include_figure:
+        return result
+    figure = _cached_figure(db, analysis, plot)
+    if figure is None:
+        result["figure"] = {
+            "cached": False,
+            "note": "No cached figure exists for this plot's current data and settings.",
+        }
+        return result
+    result["figure"] = {"cached": True, "has_image": figure["image"] is not None, "has_svg": figure["svg"] is not None}
+    extra: list[dict] = []
+    if figure["image"] is not None:
+        mime, data = figure["image"]
+        extra.append({"type": "image", "data": data, "mimeType": mime})
+    if figure["svg"] is not None:
+        extra.append(
+            {
+                "type": "resource",
+                "resource": {
+                    "uri": f"cellxplorer://analysis/{analysis.id}/plot/{plot.get('id')}.svg",
+                    "mimeType": "image/svg+xml",
+                    "text": figure["svg"],
+                },
+            }
+        )
+    result["_extra_content"] = extra
+    return result
+
+
+def _cached_figure(db: Session, analysis: Analysis, plot: dict) -> dict | None:
+    """The already-rendered thumbnail/SVG for the plot's current data, if any."""
+    from . import analysis_cache
+
+    try:
+        data_signature = analysis_cache.saved_plot_data_signature(db, analysis, plot)
+    except Exception:
+        return None
+    plot_id = str(plot.get("id"))
+    thumbnail = analysis_cache.load_latest_thumbnail(
+        analysis.id, plot_id, "saved", expected_data_signature=data_signature
+    )
+    svg = analysis_cache.load_latest_svg(analysis.id, plot_id, expected_data_signature=data_signature)
+    if thumbnail is None and svg is None:
+        return None
+    image = None
+    if thumbnail is not None and thumbnail.startswith("data:") and ";base64," in thumbnail:
+        header, data = thumbnail.split(";base64,", 1)
+        image = (header[len("data:"):], data)
+    return {"image": image, "svg": svg}
+
+
+# ---------------------------------------------------- cycle values / validation
+
+
+class CycleValuesInput(_Strict):
+    samples: list[SampleRef] = Field(min_length=1, max_length=mcp_cycles.MAX_SAMPLES)
+    settings: CycleSettings = Field(default_factory=CycleSettings)
+
+
+def _get_cycle_values(db: Session, args: CycleValuesInput) -> dict:
+    from . import analysis_engine as engine
+    from .cycles_compute import compute_cycles_result
+
+    effective, problems, resolved = mcp_cycles.validate(db, args.samples, args.settings)
+    if problems:
+        raise ToolInputError("Cannot calculate: " + " ".join(problems))
+    spec = mcp_cycles.cycles_spec(args.samples, args.settings, "MCP cycle values")
+    try:
+        result = compute_cycles_result(db, spec, None, background=True)
+    except engine.CanonicalCyclingUnavailable as error:
+        raise ToolInputError(str(error)) from error
+    shaped = mcp_cycles.shape_result(result, resolved, effective, args.settings)
+    capped = any(
+        block.get("truncated")
+        for sample in shaped["samples"]
+        for block in [sample, sample.get("mean") or {}, *(sample.get("members") or [])]
+    )
+    return {
+        "summary": (
+            f"{effective['quantity_label']} for {len(resolved)} sample(s), cycles "
+            f"{effective['cycle_start']}-{effective['cycle_end'] or 'last'}."
+            + (" Some series were capped; narrow the cycle range." if capped else "")
+        ),
+        "quantity": {
+            "key": effective["quantity"],
+            "label": effective["quantity_label"],
+            "unit": effective["unit"],
+        },
+        "settings": effective,
+        "data_signature": result.get("data_signature"),
+        **shaped,
+        "badges": mcp_cycles.plain_badges(result),
+    }
+
+
+class ValidateCycleSettingsInput(_Strict):
+    samples: list[SampleRef] = Field(min_length=1, max_length=mcp_cycles.MAX_SAMPLES)
+    settings: CycleSettings = Field(default_factory=CycleSettings)
+
+
+def _validate_cycle_settings(db: Session, args: ValidateCycleSettingsInput) -> dict:
+    effective, problems, resolved = mcp_cycles.validate(db, args.samples, args.settings)
+    return {
+        "summary": "Settings are valid." if not problems else f"{len(problems)} problem(s) found.",
+        "valid": not problems,
+        "problems": problems,
+        "effective_settings": effective,
+        "samples": [{"kind": item["kind"], "id": item["id"], "name": item["name"]} for item in resolved],
+    }
+
+
+# ------------------------------------------------------------------- registry
+
+READ_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "find_samples",
+        "description": (
+            "Find cells and replicate groups by part of their name. Returns IDs, names, archived "
+            "state, number of sources and cycles for cells, and member count for groups. Paged."
+        ),
+        "input_model": FindSamplesInput,
+        "handler": _find_samples,
+    },
+    {
+        "name": "inspect_sample",
+        "description": (
+            "Describe one cell (ordered source files by file name, cycle count, curated metadata "
+            "such as active mass and nominal capacity, replicate groups) or one replicate group "
+            "(members). Never returns file paths, raw headers or notes."
+        ),
+        "input_model": InspectSampleInput,
+        "handler": _inspect_sample,
+    },
+    {
+        "name": "list_analyses",
+        "description": "List analyses with their folder, number of samples and saved plots. Paged.",
+        "input_model": ListAnalysesInput,
+        "handler": _list_analyses,
+    },
+    {
+        "name": "get_saved_plot",
+        "description": (
+            "Describe one saved plot of an analysis (family, samples, main settings) and, when a "
+            "figure is already cached for its current data, return it as a PNG image and an SVG "
+            "resource."
+        ),
+        "input_model": GetSavedPlotInput,
+        "handler": _get_saved_plot,
+    },
+    {
+        "name": "get_cycle_values",
+        "description": (
+            "Calculate per-cycle values of one Cycles-tab quantity for 1-20 cells or replicate "
+            "groups, exactly as the Cycles tab does (replicate mean with spread, optional "
+            "individual cells, retention reference, coulombic efficiency). At most "
+            f"{mcp_cycles.MAX_VALUES_PER_SAMPLE} values per series; narrow the cycle range if capped."
+        ),
+        "input_model": CycleValuesInput,
+        "handler": _get_cycle_values,
+    },
+    {
+        "name": "validate_cycle_settings",
+        "description": (
+            "Check Cycles settings without calculating: returns the effective settings after "
+            "defaults and the exact problems (unknown quantity, end before start, missing mass)."
+        ),
+        "input_model": ValidateCycleSettingsInput,
+        "handler": _validate_cycle_settings,
+    },
+]

@@ -221,6 +221,9 @@ Cellxplorer/
 │           ├── automation.py       Durable automation_paused_until helpers
 │           ├── mcp_connector.py    AI connection state and connector token file (Spec 126.1)
 │           ├── mcp_tools.py        MCP tool registry and get_library_info (Spec 126.1)
+│           ├── mcp_read_tools.py   MCP find/inspect/list/saved-plot/cycle-value tools (Spec 126.2)
+│           ├── mcp_cycles.py       Cycles settings model, quantity list and cycles_spec() (Spec 126.2)
+│           ├── cycles_compute.py   Cycles compute without an Analysis row, shared by route and MCP (Spec 126.2)
 │           ├── chargeability.py    Semantic chargeability matching and curve extraction
 │           ├── rate_capability.py  Rate-sweep recognition and CC capacity extraction
 │           ├── canonical_cycling.py Canonical raw cycling-data contract/validation (Spec 040.1)
@@ -370,6 +373,7 @@ Cellxplorer/
 │   ├── test_analysis_updates.py    Durable update batching, counts and preparation-state regressions
 │   ├── test_automation.py          Automation pause endpoint and source-monitor skip
 │   ├── test_mcp_connector.py       AI connection token file, endpoints, bridge and CORS (Spec 126.1)
+│   ├── test_mcp_read_tools.py      MCP read tools, route parity and privacy (Spec 126.2)
 │   ├── test_chargeability.py       Formula matching and raw-curve scientific tests
 │   ├── test_rate_capability.py     Sweep, CC-only, and common-rate normalization tests
 │   ├── test_neware_excel.py         Structured Neware Excel parser and analysis integration tests (Specs 039.1/039.4)

@@ -1041,42 +1041,19 @@ def compute_analysis(analysis_id: int, req: ComputeRequest, db: Session = Depend
     job_id = req.job_id
     try:
         if result is None:
-            from ..services.process_priority import background_thread_priority
+            from ..services import cycles_compute
 
             if job_id is None and req.job_token:
                 job_id = _open_compute_job(db, a, spec, "cycles", req.job_token)
-            with background_thread_priority(req.background):
-                from ..services import analysis_family_workers
-
-                progress = _progress_callback(job_id)
-                # Exact hits return above without building request context.
-                # Once a miss is known, resolve the owner context once and
-                # reuse it for the promoted threshold decision, the worker
-                # helper, and the serial fallback.
-                request_context = engine.build_analysis_request_context(
-                    db,
-                    spec,
-                    a.provenance,
-                    use_current_versions=req.recompute,
-                )
-                result = analysis_family_workers.try_compute_family(
-                    db,
-                    spec,
-                    a.provenance,
-                    family="cycles",
-                    use_current_versions=req.recompute,
-                    request_context=request_context,
-                    progress=progress,
-                )
-                if result is None:
-                    result = engine.compute(
-                        db,
-                        spec,
-                        a.provenance,
-                        use_current_versions=req.recompute,
-                        request_context=request_context,
-                        progress=progress,
-                    )
+            result = cycles_compute.compute_cycles_miss(
+                db,
+                spec,
+                a.provenance,
+                recompute=req.recompute,
+                background=req.background,
+                progress=_progress_callback(job_id),
+                engine_module=engine,
+            )
             result["cache_status"] = "miss"
             result["data_signature"] = key
             analysis_cache.store_result("cycles", key, result)

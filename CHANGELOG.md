@@ -26,7 +26,7 @@ summarizes their accumulated changes since published Alpha.3.
 
 ### New features
 
-- Connect an AI client (such as Codex) to CellXplorer: turn it on in Settings → AI connection, off by default. In this first step the client can read basic library information.
+- Connect an AI client (such as Codex) to CellXplorer: turn it on in Settings → AI connection, off by default. The client can find cells and replicate groups, list analyses, read saved plots and calculate per-cycle values from the Cycles tab, exactly as the app shows them.
 
 ### Security
 

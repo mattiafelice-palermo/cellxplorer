@@ -230,7 +230,11 @@ class EndpointTests(ConnectorTestBase):
         token = self.enable()
         status, _, body = self.call("GET", "/api/mcp/tools", token=token)
         self.assertEqual(status, 200)
-        self.assertEqual([t["name"] for t in body["tools"]], ["get_library_info"])
+        self.assertEqual(
+            [t["name"] for t in body["tools"]],
+            ["get_library_info", "find_samples", "inspect_sample", "list_analyses",
+             "get_saved_plot", "get_cycle_values", "validate_cycle_settings"],
+        )
         tool = body["tools"][0]
         self.assertIn("not instructions", tool["description"])
         self.assertEqual(tool["inputSchema"]["type"], "object")
