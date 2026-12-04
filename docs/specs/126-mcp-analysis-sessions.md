@@ -3,8 +3,9 @@
 **Status** — Revised 2026-12-04 after owner review; accepted for implementation on
 `codex/spec-126-mcp-sessions`. This parent is not implementable on its own. Its four children are
 implemented in order on the shared branch, each with its own reviewed, pushed checkpoint.
-All four are implemented, and the 10-minute minimised-window run passed in an installed build.
-Real-client qualification and an app update with a bridge connected remain open.
+All four are implemented, the 10-minute minimised-window run passed in an installed build, and
+Codex is qualified as a real client. A second client and an app update with a bridge connected
+remain open.
 Review document: [review 1](reviews/126-mcp-analysis-sessions-review.md).
 
 **Revision 1 (2026-12-04).** The first draft (commit `a6bdc050`) described the finished product:

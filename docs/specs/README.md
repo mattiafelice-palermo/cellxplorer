@@ -1,7 +1,7 @@
 # Feature specs
 
 - [126 — Driving CellXplorer analyses through MCP](126-mcp-analysis-sessions.md).
-  **Implemented; review 1 resolved; minimised-window run passed; real-client and update-while-connected checks open.** A local MCP connection (off by default) lets an AI
+  **Implemented; review 1 resolved; minimised-window run passed; Codex qualified; second-client and update-while-connected checks open.** A local MCP connection (off by default) lets an AI
   client find samples, read saved analyses, calculate Cycles values, get figures drawn by the app
   and, if allowed, save a new analysis. Activity Center lists AI tasks; Open a copy.
   Implementation order is [126.1 — Connector access and bridge](126.1-mcp-connector-access.md),
