@@ -339,10 +339,7 @@ def _save_as_new_analysis(db: Session, args: SaveAnalysisInput) -> dict:
     from .entity_ids import next_analysis_id
     from ..models import Analysis
     from ..routers.analyses import analysis_name_exists
-    from . import mcp_connector
 
-    if not mcp_connector.is_save_allowed(db):
-        raise ToolInputError(mcp_connector.SAVE_OFF_MESSAGE)
     title = args.title.strip()
     if not title:
         raise ToolInputError("The title must contain text.")
@@ -398,9 +395,46 @@ def _save_as_new_analysis(db: Session, args: SaveAnalysisInput) -> dict:
     return {"summary": f"Saved as analysis '{candidate}'.", "already_saved": False, **payload}
 
 
+def _quoted(text: str, limit: int = 80) -> str:
+    clean = " ".join(str(text).split())
+    return "'" + (clean[: limit - 1] + "…" if len(clean) > limit else clean) + "'"
+
+
+def _describe_start(args: StartTaskInput) -> str:
+    count = len(args.samples)
+    return f"Start an assistant task {_quoted(args.title)} on {count} sample{'' if count == 1 else 's'}"
+
+
+def _describe_update(args: UpdateTaskInput) -> str:
+    parts = []
+    if args.settings is not None and args.settings.model_dump(exclude_unset=True):
+        parts.append("settings")
+    if args.samples is not None:
+        parts.append("samples")
+    return f"Change the {' and '.join(parts) or 'settings'} of the assistant's task"
+
+
+def _describe_values(args: TaskIdInput) -> str:
+    return "Calculate the per-cycle values of the assistant's task"
+
+
+def _describe_render(args: RenderFigureInput) -> str:
+    return f"Draw a {args.format.upper()} figure of the assistant's task"
+
+
+def _describe_finish(args: TaskIdInput) -> str:
+    return "Mark the assistant's task as finished"
+
+
+def _describe_save(args: SaveAnalysisInput) -> str:
+    return f"Save a new analysis {_quoted(args.title)} with 1 plot"
+
+
 TASK_TOOLS: list[dict[str, Any]] = [
     {
         "name": "start_task",
+        "category": "work",
+        "describe": _describe_start,
         "read_only": False,
         "description": (
             "Start an assistant task: a sample set (cells or replicate groups, 1-20) and Cycles "
@@ -412,6 +446,8 @@ TASK_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "update_task",
+        "category": "work",
+        "describe": _describe_update,
         "read_only": False,
         "description": (
             "Change a task's settings and/or samples. Pass the revision you last saw; a stale "
@@ -422,6 +458,7 @@ TASK_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "get_task",
+        "category": "read",
         "read_only": True,
         "description": "Return one task: samples, settings, state and its last 20 actions (use after_seq for more).",
         "input_model": GetTaskInput,
@@ -429,6 +466,7 @@ TASK_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "list_tasks",
+        "category": "read",
         "read_only": True,
         "description": "List the tasks kept by CellXplorer (at most 20; idle ones expire after 24 hours).",
         "input_model": ListTasksInput,
@@ -436,6 +474,8 @@ TASK_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "get_task_values",
+        "category": "work",
+        "describe": _describe_values,
         "read_only": False,
         "description": "Calculate the per-cycle values of a task's current revision (same as get_cycle_values).",
         "input_model": TaskIdInput,
@@ -443,6 +483,8 @@ TASK_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "render_figure",
+        "category": "work",
+        "describe": _describe_render,
         "read_only": False,
         "description": (
             "Draw the task's Cycles figure with CellXplorer's own plot builders as a PNG, SVG or PDF "
@@ -455,18 +497,21 @@ TASK_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "save_as_new_analysis",
+        "category": "create",
+        "describe": _describe_save,
         "read_only": False,
         "idempotent": True,
         "description": (
-            "Save the task as a NEW analysis with one saved plot. Only works when the scientist "
-            "allowed saving in Settings. Repeating the same request_id returns the same analysis. "
-            "Existing analyses are never changed."
+            "Save the task as a NEW analysis with one saved plot. Repeating the same request_id "
+            "returns the same analysis. Existing analyses are never changed."
         ),
         "input_model": SaveAnalysisInput,
         "handler": _save_as_new_analysis,
     },
     {
         "name": "finish_task",
+        "category": "work",
+        "describe": _describe_finish,
         "read_only": False,
         "description": "Mark a task finished. It stays listed until it expires.",
         "input_model": TaskIdInput,

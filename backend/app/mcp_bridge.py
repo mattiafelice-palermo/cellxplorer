@@ -13,6 +13,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import secrets
 import sys
 import urllib.error
 import urllib.request
@@ -22,6 +23,7 @@ from typing import Any, Callable, TextIO
 SUPPORTED_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 DEFAULT_PROTOCOL = SUPPORTED_PROTOCOLS[0]
 LIST_TIMEOUT_S = 10
+END_TIMEOUT_S = 3
 # Figures may wait 20 s for the app and 60 s to draw, after the calculation.
 CALL_TIMEOUT_S = 180
 
@@ -91,6 +93,9 @@ class Bridge:
         self.connector_file = Path(connector_file)
         self.transport = transport
         self.client_name: "str | None" = None
+        # One bridge process is one session: the scientist's "for this session"
+        # approvals (Spec 126.5) end with it.
+        self.session_id = secrets.token_urlsafe(16)
         self.app_version = "unknown"
 
     # ---- backend access
@@ -173,6 +178,7 @@ class Bridge:
             "name": params["name"],
             "arguments": params.get("arguments") or {},
             "client_name": self.client_name,
+            "session_id": self.session_id,
         }
         try:
             return self._request("POST", "/api/mcp/tools/call", body, CALL_TIMEOUT_S)
@@ -220,14 +226,26 @@ class Bridge:
             request_id = message.get("id") if isinstance(message, dict) else None
             return _error(request_id, -32603, "Internal error")
 
+    def end_session(self) -> None:
+        """Tell the backend this session is over (best effort, short timeout)."""
+        try:
+            self._request("POST", f"/api/mcp/sessions/{self.session_id}/end", {}, END_TIMEOUT_S)
+        except BridgeError as error:
+            log(f"session end not delivered: {error}")
+        except Exception as error:  # never let the goodbye raise
+            log(f"session end failed: {error!r}")
+
     def serve(self, stdin: TextIO, stdout: TextIO) -> None:
-        for line in stdin:
-            if not line.strip():
-                continue
-            response = self.handle_line(line)
-            if response is not None:
-                stdout.write(json.dumps(response, ensure_ascii=True) + "\n")
-                stdout.flush()
+        try:
+            for line in stdin:
+                if not line.strip():
+                    continue
+                response = self.handle_line(line)
+                if response is not None:
+                    stdout.write(json.dumps(response, ensure_ascii=True) + "\n")
+                    stdout.flush()
+        finally:
+            self.end_session()
 
 
 def _result(request_id: Any, result: dict) -> dict:

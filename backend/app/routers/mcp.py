@@ -2,30 +2,54 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from ..db import get_db
 from ..responses import fast_json
-from ..services import mcp_connector, mcp_render_queue, mcp_task_tools, mcp_tasks, mcp_tools
+from ..services import (
+    mcp_approvals,
+    mcp_connector,
+    mcp_render_queue,
+    mcp_sessions,
+    mcp_task_tools,
+    mcp_tasks,
+    mcp_tools,
+)
+from ..services.activity_log import record_activity
 from ..services.mcp_cycles import ToolInputError
 
 router = APIRouter(prefix="/api/mcp", tags=["mcp"])
 
 
+class McpPoliciesUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    work: Literal["allow", "ask"] | None = None
+    create: Literal["allow", "ask", "off"] | None = None
+    change: Literal["allow", "ask", "off"] | None = None
+
+
 class McpSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     enabled: bool | None = None
-    allow_save: bool | None = None
+    policies: McpPoliciesUpdate | None = None
+
+
+class ApprovalDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    decision: Literal["once", "category", "all", "deny"]
 
 
 class ToolCallRequest(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     arguments: dict[str, Any] = Field(default_factory=dict)
     client_name: str | None = Field(default=None, max_length=200)
+    # One bridge process (Spec 126.5); absent for older bridges.
+    session_id: str | None = Field(default=None, max_length=200)
 
 
 def _settings_payload(db: Session) -> dict:
@@ -48,7 +72,8 @@ def get_mcp_settings(db: Session = Depends(get_db)):
 
 @router.put("/settings")
 def put_mcp_settings(req: McpSettingsUpdate, db: Session = Depends(get_db)):
-    state = mcp_connector.set_connector(db, enabled=req.enabled, allow_save=req.allow_save)
+    policies = req.policies.model_dump(exclude_none=True) if req.policies else None
+    state = mcp_connector.set_connector(db, enabled=req.enabled, policies=policies)
     if not state["enabled"]:
         mcp_render_queue.cancel_all(mcp_connector.OFF_MESSAGE)
     return _settings_payload(db)
@@ -63,7 +88,13 @@ def list_mcp_tools():
 @router.post("/tools/call", dependencies=[Depends(require_connector)])
 def call_mcp_tool(req: ToolCallRequest, db: Session = Depends(get_db)):
     mcp_connector.record_contact(req.client_name)
-    return mcp_tools.call_tool(db, req.name, req.arguments, req.client_name)
+    return mcp_tools.call_tool(db, req.name, req.arguments, req.client_name, req.session_id)
+
+
+@router.post("/sessions/{session_id}/end", dependencies=[Depends(require_connector)])
+def end_mcp_session(session_id: str):
+    """The bridge's last act: the session's grants and waiting approvals go."""
+    return {"ended": mcp_approvals.end_session(session_id)}
 
 
 # ------------------------------------------------------------ AI activity (app)
@@ -72,7 +103,11 @@ def call_mcp_tool(req: ToolCallRequest, db: Session = Depends(get_db)):
 
 @router.get("/tasks")
 def list_ai_tasks():
-    return {"tasks": mcp_tasks.summaries(), "working": mcp_tasks.working_count()}
+    return {
+        "tasks": mcp_tasks.summaries(),
+        "working": mcp_tasks.working_count(),
+        "pending_approvals": mcp_approvals.pending_count(),
+    }
 
 
 @router.get("/tasks/{task_id}")
@@ -83,6 +118,54 @@ def get_ai_task(task_id: str, db: Session = Depends(get_db)):
     except ToolInputError as error:
         raise HTTPException(404, str(error)) from error
     return {**snapshot, "spec": spec, "plot": plot}
+
+
+# ---------------------------------------------------------- approvals (app)
+
+
+@router.get("/approvals")
+def list_approvals():
+    return {"pending": mcp_approvals.pending_list(), "sessions": mcp_sessions.snapshot()}
+
+
+_DECISION_WORDS = {
+    "once": "allowed once",
+    "category": "allowed for the session (category)",
+    "all": "allowed for the session (everything)",
+    "deny": "declined",
+}
+
+
+@router.post("/approvals/{approval_id}/decision")
+def decide_approval(approval_id: str, body: ApprovalDecision, db: Session = Depends(get_db)):
+    try:
+        approval = mcp_approvals.decide(approval_id, body.decision)
+    except KeyError:
+        raise HTTPException(404, "This approval is no longer waiting.") from None
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+    # The summary is the only detail kept; arguments never enter the activity log.
+    record_activity(
+        db,
+        category="settings",
+        action="mcp_approval",
+        message=f"AI approval {_DECISION_WORDS[body.decision]}: {approval.summary}",
+        details={
+            "client": approval.client_name,
+            "tool": approval.tool,
+            "category": approval.category,
+            "decision": body.decision,
+        },
+    )
+    db.commit()
+    return {"approval_id": approval.approval_id, "decision": body.decision}
+
+
+@router.post("/sessions/{session_id}/revoke")
+def revoke_session(session_id: str):
+    if not mcp_sessions.revoke(session_id):
+        raise HTTPException(404, "This session is no longer active.")
+    return {"revoked": True}
 
 
 # ------------------------------------------------------------ render queue (app)

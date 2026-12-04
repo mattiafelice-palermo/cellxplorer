@@ -90,8 +90,9 @@ export function taskStatePresentation(state: McpTaskStateName): { label: string;
   return STATE_LABELS[state] ?? STATE_LABELS.ready;
 }
 
-/** The header entry: shown only while a task is working. */
-export function aiHeaderLabel(working: number): string | null {
+/** The header entry: shown while an approval waits or a task is working. */
+export function aiHeaderLabel(working: number, pendingApprovals = 0): string | null {
+  if (pendingApprovals > 0) return "AI · approval needed";
   return working > 0 ? `AI · ${working} working` : null;
 }
 
@@ -133,3 +134,73 @@ export function aiSavedNewAnalysis(previous: string | null, next: string): boole
   const known = new Set(previous.split(",").filter(Boolean));
   return next.split(",").some((id) => id !== "" && !known.has(id));
 }
+
+// ------------------------------------------------------- approvals (Spec 126.5)
+
+export type ApprovalCategory = "work" | "create" | "change";
+export type ApprovalDecision = "once" | "category" | "all" | "deny";
+
+const CATEGORY_NOUN: Record<ApprovalCategory, string> = {
+  work: "task work",
+  create: "creating new things",
+  change: "changing existing things",
+};
+
+/** The four answers of an approval card, in display order. */
+export function approvalButtons(
+  category: ApprovalCategory,
+): { decision: ApprovalDecision; label: string; primary: boolean }[] {
+  return [
+    { decision: "once", label: "Allow once", primary: true },
+    { decision: "category", label: `Allow ${CATEGORY_NOUN[category]} for this session`, primary: false },
+    { decision: "all", label: "Allow everything for this session", primary: false },
+    { decision: "deny", label: "Deny", primary: false },
+  ];
+}
+
+/** Notification text: "<client> asks to <summary>". The summary is library-derived data. */
+export function approvalNotificationText(client: string | null, summary: string): { client: string; summary: string } {
+  const clean = (value: string, limit: number) => value.replace(/\p{Cc}+/gu, " ").trim().slice(0, limit);
+  return { client: clean(client ?? "", 80) || "An AI client", summary: clean(summary, 240) };
+}
+
+/** Approval IDs not yet announced; `announced` is updated by the caller. */
+export function unannouncedApprovals<T extends { approval_id: string }>(
+  pending: readonly T[],
+  announced: ReadonlySet<string>,
+): T[] {
+  return pending.filter((item) => !announced.has(item.approval_id));
+}
+
+/** One line for a session's grants. */
+export function grantsLabel(grants: "all" | readonly ApprovalCategory[]): string {
+  if (grants === "all") return "Everything allowed";
+  if (grants.length === 0) return "No session grants";
+  return grants.map((category) => CATEGORY_NOUN[category]).join(", ") + " allowed";
+}
+
+export const POLICY_ROWS: {
+  category: ApprovalCategory;
+  label: string;
+  description: string;
+  values: { value: string; label: string }[];
+}[] = [
+  {
+    category: "work",
+    label: "Work",
+    description: "The assistant's own temporary work: tasks, calculations and figures.",
+    values: [{ value: "allow", label: "Allow" }, { value: "ask", label: "Ask" }],
+  },
+  {
+    category: "create",
+    label: "Create",
+    description: "Adds something new, such as saving a new analysis. Never changes an existing one.",
+    values: [{ value: "allow", label: "Allow" }, { value: "ask", label: "Ask" }, { value: "off", label: "Off" }],
+  },
+  {
+    category: "change",
+    label: "Change",
+    description: "Alters something that already exists, such as a name or an analysis. Nothing is ever deleted.",
+    values: [{ value: "allow", label: "Allow" }, { value: "ask", label: "Ask" }, { value: "off", label: "Off" }],
+  },
+];

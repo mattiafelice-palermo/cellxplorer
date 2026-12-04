@@ -901,6 +901,10 @@ export function SettingsPage() {
                 <Switch checked={notificationPreferences.windowsDataUpdatesEnabled} aria-label="Windows data updates" onChange={(event) => { const checked = event.currentTarget.checked; setNotificationPreferences((value) => ({ ...value, windowsDataUpdatesEnabled: checked })); }} />
               </Group></Paper>
               <Paper withBorder p="md"><Group justify="space-between" wrap="nowrap">
+                <div><Text fw={600}>AI approval requests</Text><Text size="sm" c="dimmed">Show a Windows notification when an AI client needs your approval. Click it to open Activity Center.</Text></div>
+                <Switch checked={notificationPreferences.aiApprovalsEnabled} aria-label="AI approval requests" onChange={(event) => { const checked = event.currentTarget.checked; setNotificationPreferences((value) => ({ ...value, aiApprovalsEnabled: checked })); }} />
+              </Group></Paper>
+              <Paper withBorder p="md"><Group justify="space-between" wrap="nowrap">
                 <div><Text fw={600}>Windows app updates</Text><Text size="sm" c="dimmed">Show a Windows notification when an automatic check finds a new version. The power-menu update badge remains available.</Text></div>
                 <Switch checked={windowsAppUpdates} aria-label="Windows app updates" onChange={(event) => setWindowsAppUpdates(event.currentTarget.checked)} />
               </Group></Paper>

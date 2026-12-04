@@ -24,13 +24,26 @@ from sqlalchemy.orm import Session
 
 from .. import config
 from ..models import AppSetting
-from . import app_channel, database_identity
+from . import app_channel, database_identity, mcp_approvals
 from .activity_log import record_activity
 
 logger = logging.getLogger(__name__)
 
 ENABLED_KEY = "mcp.enabled"
-ALLOW_SAVE_KEY = "mcp.allow_save"
+# Replaced by the create policy (Spec 126.5); only read to carry a stored "1" over.
+LEGACY_ALLOW_SAVE_KEY = "mcp.allow_save"
+POLICY_KEYS = {
+    "work": "mcp.policy.work",
+    "create": "mcp.policy.create",
+    "change": "mcp.policy.change",
+}
+POLICY_VALUES = {
+    "work": ("allow", "ask"),
+    "create": ("allow", "ask", "off"),
+    "change": ("allow", "ask", "off"),
+}
+POLICY_DEFAULTS = {"work": "allow", "create": "ask", "change": "ask"}
+POLICY_LABELS = {"work": "Work", "create": "Create", "change": "Change"}
 TOKEN_HASH_KEY = "mcp.token_sha256"
 
 CONNECTOR_FILE_VERSION = 1
@@ -43,7 +56,10 @@ def server_name(channel: str | None = None) -> str:
     channel = channel or app_channel.app_channel()
     return SERVER_NAME if channel == "stable" else f"{SERVER_NAME}-{channel}"
 
-SAVE_OFF_MESSAGE = "Saving new analyses is off in Settings → AI connection."
+OFF_MESSAGES = {
+    "create": "Creating new things is off in Settings → AI connection.",
+    "change": "Changing existing things is off in Settings → AI connection.",
+}
 OFF_MESSAGE = "The CellXplorer AI connection is off. Turn it on in Settings → AI connection."
 
 _lock = threading.Lock()
@@ -87,8 +103,35 @@ def is_enabled(db: Session) -> bool:
     return _get(db, ENABLED_KEY) == "1"
 
 
-def is_save_allowed(db: Session) -> bool:
-    return is_enabled(db) and _get(db, ALLOW_SAVE_KEY) == "1"
+def get_policies(db: Session) -> dict[str, str]:
+    """The policy of each category that can be configured (read is always allowed)."""
+    policies = {}
+    for category, key in POLICY_KEYS.items():
+        stored = _get(db, key)
+        if stored in POLICY_VALUES[category]:
+            policies[category] = stored
+        elif category == "create" and stored is None and _get(db, LEGACY_ALLOW_SAVE_KEY) == "1":
+            policies[category] = "allow"
+        else:
+            policies[category] = POLICY_DEFAULTS[category]
+    return policies
+
+
+def policy_for(db: Session, category: str) -> str:
+    """``allow``, ``ask`` or ``off`` for a tool category."""
+    if category == "read":
+        return "allow"
+    return get_policies(db)[category]
+
+
+def _carry_over_legacy_save(db: Session) -> None:
+    """Persist the old saving switch as the create policy, then forget it."""
+    legacy = db.get(AppSetting, LEGACY_ALLOW_SAVE_KEY)
+    if legacy is None:
+        return
+    if _get(db, POLICY_KEYS["create"]) is None and legacy.value == "1":
+        _set(db, POLICY_KEYS["create"], "allow")
+    db.delete(legacy)
 
 
 # -------------------------------------------------------------- token file
@@ -190,7 +233,7 @@ def connector_state(db: Session) -> dict:
         client = _last_client_name
     return {
         "enabled": enabled,
-        "allow_save": _get(db, ALLOW_SAVE_KEY) == "1",
+        "policies": get_policies(db),
         "connector_file": str(connector_file_path()),
         "last_contact_at": contact.isoformat() if contact else None,
         "last_client_name": client,
@@ -199,11 +242,15 @@ def connector_state(db: Session) -> dict:
 
 
 def set_connector(
-    db: Session, enabled: bool | None = None, allow_save: bool | None = None
+    db: Session, enabled: bool | None = None, policies: dict[str, str | None] | None = None
 ) -> dict:
     was_enabled = is_enabled(db)
-    was_save = _get(db, ALLOW_SAVE_KEY) == "1"
     events: list[tuple[str, str]] = []
+    changes = {category: value for category, value in (policies or {}).items() if value is not None}
+    for category, value in changes.items():
+        if category not in POLICY_KEYS or value not in POLICY_VALUES[category]:
+            raise ValueError(f"Unknown policy {category}={value}.")
+    before = get_policies(db)
 
     if enabled is not None and enabled != was_enabled:
         if enabled:
@@ -214,13 +261,20 @@ def set_connector(
             _set(db, ENABLED_KEY, "0")
             _set(db, TOKEN_HASH_KEY, None)
             remove_connector_file()
+            # Grants and waiting approvals belong to the connection that is gone.
+            mcp_approvals.end_all_sessions()
             events.append(("mcp_connection_disabled", "AI connection turned off."))
-    if allow_save is not None and allow_save != was_save:
-        _set(db, ALLOW_SAVE_KEY, "1" if allow_save else "0")
-        if allow_save:
-            events.append(("mcp_save_allowed", "AI clients may save new analyses."))
-        else:
-            events.append(("mcp_save_disallowed", "AI clients may no longer save new analyses."))
+    if changes:
+        _carry_over_legacy_save(db)
+    for category, value in changes.items():
+        _set(db, POLICY_KEYS[category], value)
+        if value != before[category]:
+            events.append(
+                (
+                    "mcp_policy_changed",
+                    f"AI connection: {POLICY_LABELS[category]} actions set to {value}.",
+                )
+            )
     for action, message in events:
         record_activity(db, category="settings", action=action, message=message)
     db.commit()

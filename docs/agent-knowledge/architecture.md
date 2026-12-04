@@ -148,6 +148,19 @@ connection is on (off by default, `mcp.enabled` in `AppSetting`).
   set to None even when the client passed pipes; `main()` reopens the inherited descriptors (or the
   Win32 standard handles). `log()` must never call `print(file=None)`, which writes to stdout, the
   protocol stream.
+- **Permissions and approvals belong to CellXplorer** (Spec 126.5, D10). Every `ToolSpec` has a
+  required `category` (`read`/`work`/`create`/`change`; `read` <=> `read_only`) and, unless read, a
+  `describe(args)` sentence. Policies are `mcp.policy.work|create|change` in `AppSetting`
+  (`mcp_connector.get_policies`; the old `mcp.allow_save` is only carried over once). `call_tool`
+  gates after validation: policy `off` refuses, `allow` or a session grant runs, otherwise
+  `mcp_approvals.await_decision` blocks the worker thread (the DB session is closed first) up to
+  60 s. Sessions (`mcp_sessions`, in memory, one per bridge process via `session_id`) hold grants
+  and the bulk-guard run times; calls without a valid ID share one anonymous session per client
+  name. An unanswered approval stays 10 minutes and is consumed once by the next identical call
+  (tool + SHA-256 of the canonical arguments). No model decides anything (D11). The app routes
+  (`/api/mcp/approvals`, `/decision`, `/sessions/{id}/revoke`) are exempt from indexing admission
+  like the task poll, and the header poll runs in the background under Tauri so the
+  `ai_approval` notification fires while minimised.
 - **Paged lists** return `next_offset` (None on the last page) rather than an end index.
 - **CORS** admits only `tauri://localhost`, `http(s)://tauri.localhost` and `http(s)://localhost` /
   `127.0.0.1` on any port. The general `/api` remains an unauthenticated loopback API.

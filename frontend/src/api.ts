@@ -469,9 +469,18 @@ export interface McpBridgeCommand {
   mcp_servers_json: string;
 }
 
+/** Spec 126.5: what each kind of assistant action needs. Read is always allowed. */
+export type McpWorkPolicy = "allow" | "ask";
+export type McpChangePolicy = "allow" | "ask" | "off";
+export interface McpPolicies {
+  work: McpWorkPolicy;
+  create: McpChangePolicy;
+  change: McpChangePolicy;
+}
+
 export interface McpSettings {
   enabled: boolean;
-  allow_save: boolean;
+  policies: McpPolicies;
   connector_file: string;
   last_contact_at: string | null;
   last_client_name: string | null;
@@ -506,6 +515,36 @@ export interface McpTaskSummary {
 export interface McpTaskList {
   tasks: McpTaskSummary[];
   working: number;
+  pending_approvals: number;
+}
+
+// Spec 126.5: approvals and sessions.
+export type McpApprovalCategory = "work" | "create" | "change";
+export type McpApprovalDecision = "once" | "category" | "all" | "deny";
+
+export interface McpPendingApproval {
+  approval_id: string;
+  session_id: string;
+  client_name: string | null;
+  tool: string;
+  category: McpApprovalCategory;
+  summary: string;
+  /** "policy" when the category asks, "bulk" when the bulk guard tripped. */
+  reason: "policy" | "bulk";
+  created_at: string;
+}
+
+export interface McpSessionRow {
+  session_id: string;
+  client_name: string | null;
+  started_at: string;
+  last_call_at: string;
+  grants: "all" | McpApprovalCategory[];
+}
+
+export interface McpApprovals {
+  pending: McpPendingApproval[];
+  sessions: McpSessionRow[];
 }
 
 export interface McpTaskDetail {
@@ -574,8 +613,14 @@ export async function uploadMcpRenderImage(
 
 export const failMcpRender = (requestId: string, message: string) =>
   post<{ accepted: boolean }>(`/api/mcp/render-queue/${encodeURIComponent(requestId)}/failed`, { message });
-export const putMcpSettings = (body: { enabled?: boolean; allow_save?: boolean }) =>
+export const putMcpSettings = (body: { enabled?: boolean; policies?: Partial<McpPolicies> }) =>
   put<McpSettings>("/api/mcp/settings", body);
+export const getMcpApprovals = () => get<McpApprovals>("/api/mcp/approvals");
+export const decideMcpApproval = (approvalId: string, decision: McpApprovalDecision) =>
+  post<{ approval_id: string; decision: McpApprovalDecision }>(
+    `/api/mcp/approvals/${encodeURIComponent(approvalId)}/decision`, { decision });
+export const revokeMcpSession = (sessionId: string) =>
+  post<{ revoked: boolean }>(`/api/mcp/sessions/${encodeURIComponent(sessionId)}/revoke`, {});
 
 export interface AutomationPauseState {
   paused: boolean;

@@ -15,7 +15,7 @@ import {
   readSeenUpdates,
   unreadUpdates,
 } from "../analysisUpdateNoticePolicy";
-import { get, getMcpSettings, getMcpTasks, type BackgroundJob, type SourceCheckJob } from "../api";
+import { get, getMcpApprovals, getMcpSettings, getMcpTasks, type BackgroundJob, type SourceCheckJob } from "../api";
 import { APP_BRANDING } from "../appChannel";
 import { isTauriApp } from "../downloads";
 import {
@@ -32,7 +32,10 @@ import {
   openAnalysisWorkspaceTab,
   showAnalysisWorkspaceView,
 } from "../features/analyses/workspace/analysisWorkspace";
-import { aiHeaderLabel, aiSavedNewAnalysis, savedAnalysisSignature } from "../features/mcp/mcpPolicy";
+import { aiHeaderLabel, aiSavedNewAnalysis, approvalNotificationText, savedAnalysisSignature, unannouncedApprovals } from "../features/mcp/mcpPolicy";
+import { MCP_APPROVALS_QUERY_KEY } from "../features/mcp/AiApprovals";
+import { listenForAiApprovalNotification, showAiApprovalNotification } from "../aiApprovalNotifications";
+import { loadNotificationPreferences, NOTIFICATION_PREFERENCES_CHANGED } from "../notificationPreferences";
 import { MCP_SETTINGS_QUERY_KEY } from "./AiConnectionSettings";
 import { ActivityCenter } from "./ActivityCenter";
 import { AnalysisUpdateIndicator } from "./AnalysisUpdateIndicator";
@@ -67,9 +70,51 @@ export function BackgroundActivityController({
     queryFn: getMcpTasks,
     enabled: enabled && mcpSettings.data?.enabled === true,
     refetchInterval: 3000,
-    select: (data) => ({ working: data.working, saved: savedAnalysisSignature(data.tasks) }),
+    // In the desktop app the poll continues while minimised, so an approval
+    // request can raise its Windows notification (Spec 126.5).
+    refetchIntervalInBackground: isTauriApp(),
+    select: (data) => ({
+      working: data.working,
+      pending: data.pending_approvals ?? 0,
+      saved: savedAnalysisSignature(data.tasks),
+    }),
   });
-  const aiLabel = aiHeaderLabel(aiWorking.data?.working ?? 0);
+  const aiPending = aiWorking.data?.pending ?? 0;
+  const aiLabel = aiHeaderLabel(aiWorking.data?.working ?? 0, aiPending);
+  const [notificationPreferences, setNotificationPreferences] = useState(
+    () => loadNotificationPreferences(window.localStorage),
+  );
+  useEffect(() => {
+    const refresh = () => setNotificationPreferences(loadNotificationPreferences(window.localStorage));
+    window.addEventListener(NOTIFICATION_PREFERENCES_CHANGED, refresh);
+    return () => window.removeEventListener(NOTIFICATION_PREFERENCES_CHANGED, refresh);
+  }, []);
+  // Details are fetched only while something waits; one notification per approval.
+  const pendingApprovals = useQuery({
+    queryKey: MCP_APPROVALS_QUERY_KEY,
+    queryFn: getMcpApprovals,
+    enabled: enabled && aiPending > 0,
+    refetchInterval: 3000,
+    refetchIntervalInBackground: isTauriApp(),
+  });
+  const announcedApprovals = useRef(new Set<string>());
+  useEffect(() => {
+    const pending = pendingApprovals.data?.pending ?? [];
+    const fresh = unannouncedApprovals(pending, announcedApprovals.current);
+    fresh.forEach((approval) => announcedApprovals.current.add(approval.approval_id));
+    if (!fresh.length || !isTauriApp() || !notificationPreferences.aiApprovalsEnabled) return;
+    fresh.forEach((approval) => {
+      const text = approvalNotificationText(approval.client_name, approval.summary);
+      void showAiApprovalNotification(text.client, text.summary);
+    });
+  }, [pendingApprovals.data, notificationPreferences.aiApprovalsEnabled]);
+  useEffect(() => {
+    let disposed = false;
+    let unlisten = () => undefined as void;
+    void listenForAiApprovalNotification(() => { setActivityTab("ai"); setActivityOpen(true); })
+      .then((stop) => { if (disposed) stop(); else unlisten = stop; });
+    return () => { disposed = true; unlisten(); };
+  }, []);
   // An analysis an AI client saves must appear in open lists without navigation.
   const seenAiSaves = useRef<string | null>(null);
   const aiSaved = aiWorking.data?.saved;

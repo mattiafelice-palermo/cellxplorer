@@ -4,6 +4,10 @@ import test from "node:test";
 import {
   actionsOldestFirst,
   aiHeaderLabel,
+  approvalButtons,
+  approvalNotificationText,
+  grantsLabel,
+  unannouncedApprovals,
   aiSavedNewAnalysis,
   copyTitle,
   exportStyleForRequest,
@@ -53,9 +57,43 @@ test("backoff doubles from one second to a 30 second cap", () => {
   assert.deepEqual([0, 1, 2, 3, 4, 5, 6, 9].map(pollBackoffMs), [0, 1000, 2000, 4000, 8000, 16000, 30000, 30000]);
 });
 
-test("header label shows only while a task works", () => {
+test("header label shows while a task works or an approval waits", () => {
   assert.equal(aiHeaderLabel(0), null);
   assert.equal(aiHeaderLabel(2), "AI · 2 working");
+  assert.equal(aiHeaderLabel(0, 1), "AI · approval needed");
+  assert.equal(aiHeaderLabel(3, 2), "AI · approval needed");
+});
+
+test("approval card buttons map to the four decisions", () => {
+  const buttons = approvalButtons("create");
+  assert.deepEqual(buttons.map((button) => button.decision), ["once", "category", "all", "deny"]);
+  assert.deepEqual(buttons.map((button) => button.label), [
+    "Allow once",
+    "Allow creating new things for this session",
+    "Allow everything for this session",
+    "Deny",
+  ]);
+  assert.equal(buttons[0].primary, true);
+  assert.equal(buttons[3].primary, false);
+  assert.match(approvalButtons("change")[1].label, /changing existing things/);
+});
+
+test("approval notifications are bounded, single-line and announced once", () => {
+  assert.deepEqual(approvalNotificationText(null, "Save a new analysis 'A'"), {
+    client: "An AI client", summary: "Save a new analysis 'A'",
+  });
+  const text = approvalNotificationText("Codex\n", `x\ny${"z".repeat(500)}`);
+  assert.equal(text.client, "Codex");
+  assert.equal(text.summary.includes("\n"), false);
+  assert.equal(text.summary.length <= 240, true);
+  const announced = new Set(["a_1"]);
+  assert.deepEqual(unannouncedApprovals([{ approval_id: "a_1" }, { approval_id: "a_2" }], announced), [{ approval_id: "a_2" }]);
+});
+
+test("session grants are described", () => {
+  assert.equal(grantsLabel("all"), "Everything allowed");
+  assert.equal(grantsLabel([]), "No session grants");
+  assert.equal(grantsLabel(["create", "change"]), "creating new things, changing existing things allowed");
 });
 
 test("the AI view shows when the connection is on or tasks exist", () => {

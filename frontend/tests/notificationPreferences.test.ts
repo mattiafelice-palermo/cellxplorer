@@ -8,10 +8,10 @@ function storage() {
 }
 test("notification channels default on and persist independently", () => {
   const store = storage();
-  assert.deepEqual(loadNotificationPreferences(store), { inAppEnabled: true, windowsDataUpdatesEnabled: true });
-  saveNotificationPreferences(store, { inAppEnabled: false, windowsDataUpdatesEnabled: true });
-  assert.deepEqual(loadNotificationPreferences(store), { inAppEnabled: false, windowsDataUpdatesEnabled: true });
-  assert.deepEqual(loadNotificationPreferences({ getItem: () => "broken", setItem: () => {} }), { inAppEnabled: true, windowsDataUpdatesEnabled: true });
+  assert.deepEqual(loadNotificationPreferences(store), { inAppEnabled: true, windowsDataUpdatesEnabled: true, aiApprovalsEnabled: true });
+  saveNotificationPreferences(store, { inAppEnabled: false, windowsDataUpdatesEnabled: true, aiApprovalsEnabled: true });
+  assert.deepEqual(loadNotificationPreferences(store), { inAppEnabled: false, windowsDataUpdatesEnabled: true, aiApprovalsEnabled: true });
+  assert.deepEqual(loadNotificationPreferences({ getItem: () => "broken", setItem: () => {} }), { inAppEnabled: true, windowsDataUpdatesEnabled: true, aiApprovalsEnabled: true });
 });
 test("native baseline is scoped, bounded, and counts each batch only once", () => {
   const store = storage();
@@ -28,4 +28,14 @@ test("native activation rejects other event identities and empty databases", () 
   for (const value of [null, {}, {kind: "app-update", databaseId: "db"}, {kind: "cellxplorer-analysis-update", databaseId: " "}]) {
     assert.equal(isAnalysisNotificationActivation(value), false);
   }
+});
+test("AI approval notification preference defaults on and activation is identified", async () => {
+  const mod = await import("../src/notificationPreferences.ts");
+  assert.equal(mod.loadNotificationPreferences(storage()).aiApprovalsEnabled, true);
+  const store = storage();
+  mod.saveNotificationPreferences(store, { inAppEnabled: true, windowsDataUpdatesEnabled: true, aiApprovalsEnabled: false });
+  assert.equal(mod.loadNotificationPreferences(store).aiApprovalsEnabled, false);
+  assert.equal(mod.isAiApprovalNotificationActivation({ kind: "cellxplorer-ai-approval" }), true);
+  assert.equal(mod.isAiApprovalNotificationActivation({ kind: "other" }), false);
+  assert.equal(mod.isAiApprovalNotificationActivation(null), false);
 });

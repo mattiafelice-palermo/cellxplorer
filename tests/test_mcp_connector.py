@@ -24,7 +24,7 @@ from app import config, mcp_bridge
 from app.db import Base, get_db
 from app.models import ActivityEvent, Analysis, AppSetting, Cell, ReplicateGroup
 from app.routers import mcp as mcp_router
-from app.services import mcp_connector, mcp_tools
+from app.services import mcp_approvals, mcp_connector, mcp_tools
 
 
 def make_session():
@@ -72,6 +72,8 @@ class ConnectorTestBase(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         mcp_connector.reset_contact_for_tests()
+        mcp_approvals.reset_for_tests()
+        self.addCleanup(mcp_approvals.reset_for_tests)
         self.factory = make_session()
         self.db = self.factory()
         self.addCleanup(self.db.close)
@@ -84,7 +86,7 @@ class ConnectorStateTests(ConnectorTestBase):
     def test_default_off_and_no_file(self):
         state = mcp_connector.connector_state(self.db)
         self.assertFalse(state["enabled"])
-        self.assertFalse(state["allow_save"])
+        self.assertEqual(state["policies"], {"work": "allow", "create": "ask", "change": "ask"})
         self.assertIsNone(state["last_contact_at"])
         self.assertIsNone(state["last_client_name"])
         self.assertFalse(mcp_connector.connector_file_path().exists())
@@ -168,32 +170,30 @@ class ConnectorStateTests(ConnectorTestBase):
         mcp_connector.release_on_shutdown()
         self.assertFalse(path.exists())
 
-    def test_allow_save_is_independent(self):
-        mcp_connector.set_connector(self.db, allow_save=True)
+    def test_policies_are_independent_of_the_connection(self):
+        mcp_connector.set_connector(self.db, policies={"create": "allow"})
         state = mcp_connector.connector_state(self.db)
-        self.assertTrue(state["allow_save"])
+        self.assertEqual(state["policies"]["create"], "allow")
         self.assertFalse(state["enabled"])
-        self.assertFalse(mcp_connector.is_save_allowed(self.db))  # needs the connection on
         mcp_connector.set_connector(self.db, enabled=True)
-        self.assertTrue(mcp_connector.is_save_allowed(self.db))
         mcp_connector.set_connector(self.db, enabled=False)
-        self.assertTrue(mcp_connector.connector_state(self.db)["allow_save"])
+        self.assertEqual(mcp_connector.connector_state(self.db)["policies"]["create"], "allow")
 
     def test_activity_entries_contain_no_token(self):
-        mcp_connector.set_connector(self.db, enabled=True, allow_save=True)
+        mcp_connector.set_connector(self.db, enabled=True, policies={"create": "allow"})
         token = self.read_file()["token"]
-        mcp_connector.set_connector(self.db, allow_save=False)
+        mcp_connector.set_connector(self.db, policies={"create": "ask"})
         mcp_connector.set_connector(self.db, enabled=False)
         events = list(self.db.scalars(select(ActivityEvent)))
         self.assertEqual(
             [e.action for e in events],
-            ["mcp_connection_enabled", "mcp_save_allowed", "mcp_save_disallowed", "mcp_connection_disabled"],
+            ["mcp_connection_enabled", "mcp_policy_changed", "mcp_policy_changed", "mcp_connection_disabled"],
         )
         for event in events:
             self.assertNotIn(token, json.dumps([event.message, event.details]))
 
     def test_unchanged_values_log_nothing(self):
-        mcp_connector.set_connector(self.db, enabled=False, allow_save=False)
+        mcp_connector.set_connector(self.db, enabled=False, policies={"create": "ask"})
         self.assertEqual(list(self.db.scalars(select(ActivityEvent))), [])
 
     def test_bridge_command_shape(self):
@@ -252,8 +252,8 @@ class EndpointTests(ConnectorTestBase):
         self.assertEqual(status, 200)
         self.assertFalse(body["enabled"])
         self.assertIn("bridge", body)
-        status, _, body = self.call("PUT", "/api/mcp/settings", body={"enabled": True, "allow_save": True})
-        self.assertEqual((status, body["enabled"], body["allow_save"]), (200, True, True))
+        status, _, body = self.call("PUT", "/api/mcp/settings", body={"enabled": True, "policies": {"create": "allow"}})
+        self.assertEqual((status, body["enabled"], body["policies"]["create"]), (200, True, "allow"))
         self.assertTrue(mcp_connector.connector_file_path().exists())
         self.assertNotIn("token", body)
 
@@ -329,15 +329,15 @@ class EndpointTests(ConnectorTestBase):
         info = body["structuredContent"]
         self.assertEqual((info["cells"], info["replicate_groups"], info["analyses"]), (2, 1, 1))
         self.assertEqual(info["supported_families"], ["cycles"])
-        self.assertFalse(info["saving_allowed"])
+        self.assertEqual(info["policies"]["create"], "ask")
         self.assertEqual(info["app_version"], config.APP_VERSION)
         self.assertEqual(json.loads(body["content"][0]["text"]), info)
         state = mcp_connector.connector_state(self.db)
         self.assertEqual(state["last_client_name"], "Codex")
         self.assertIsNotNone(state["last_contact_at"])
-        mcp_connector.set_connector(self.db, allow_save=True)
+        mcp_connector.set_connector(self.db, policies={"create": "allow"})
         _, _, body = self.call("POST", "/api/mcp/tools/call", token=token, body={"name": "get_library_info"})
-        self.assertTrue(body["structuredContent"]["saving_allowed"])
+        self.assertEqual(body["structuredContent"]["policies"]["create"], "allow")
 
     def test_invalid_arguments_and_unknown_tool_are_tool_errors(self):
         token = self.enable()
@@ -358,7 +358,7 @@ class EndpointTests(ConnectorTestBase):
         def fail(db, args):
             raise FileNotFoundError("/data/private-share/secret-cell.nda")
 
-        broken = mcp_tools.ToolSpec(spec.name, spec.description, spec.input_model, fail, read_only=True)
+        broken = mcp_tools.ToolSpec(spec.name, spec.description, spec.input_model, fail, read_only=True, category="read")
         with mock.patch.dict(mcp_tools._TOOLS, {spec.name: broken}), self.assertLogs("app.services.mcp_tools"):
             status, _, body = self.call("POST", "/api/mcp/tools/call", token=token, body={"name": spec.name})
         self.assertEqual((status, body["isError"]), (200, True))
@@ -370,12 +370,13 @@ class EndpointTests(ConnectorTestBase):
         token = self.enable()
         tool = mcp_tools.ToolSpec(
             "save_x", "d", mcp_tools.GetLibraryInfoInput, lambda db, a: {"ok": True}, read_only=False,
-            requires_save=True,
+            category="create",
         )
+        mcp_connector.set_connector(self.db, policies={"create": "off"})
         with mock.patch.dict(mcp_tools._TOOLS, {"save_x": tool}):
             _, _, body = self.call("POST", "/api/mcp/tools/call", token=token, body={"name": "save_x"})
             self.assertTrue(body["isError"])
-            mcp_connector.set_connector(self.db, allow_save=True)
+            mcp_connector.set_connector(self.db, policies={"create": "allow"})
             _, _, body = self.call("POST", "/api/mcp/tools/call", token=token, body={"name": "save_x"})
             self.assertFalse(body["isError"])
 
@@ -459,7 +460,10 @@ class BridgeTests(unittest.TestCase):
         )
         # A figure may wait 20 s for a window and 60 s to be drawn, after the calculation.
         self.assertGreaterEqual(mcp_bridge.CALL_TIMEOUT_S, 20 + 60)
-        self.assertEqual(body, {"name": "get_library_info", "arguments": {}, "client_name": "Codex"})
+        self.assertEqual(
+            body,
+            {"name": "get_library_info", "arguments": {}, "client_name": "Codex", "session_id": bridge.session_id},
+        )
 
     def test_connector_file_is_read_on_every_call(self):
         self.write_file()
@@ -658,6 +662,7 @@ class CorsTests(unittest.TestCase):
         from app.services.index_admission import foreground_request
 
         for path in ["/api/mcp/render-queue/next", "/api/mcp/render-queue/r_1/result",
+                     "/api/mcp/approvals", "/api/mcp/approvals/a_1/decision", "/api/mcp/sessions/s_1/revoke",
                      "/api/mcp/tasks", "/api/mcp/tasks/t_1", "/api/mcp/settings"]:
             self.assertFalse(foreground_request(path), path)
         self.assertTrue(foreground_request("/api/mcp/tools/call"))
@@ -703,7 +708,7 @@ class LifespanTests(unittest.TestCase):
                 self.assertNotEqual(seen["token"], old)
                 self.assertFalse(path.exists())
             finally:
-                mcp_connector.set_connector(db, enabled=False, allow_save=False)
+                mcp_connector.set_connector(db, enabled=False)
                 db.close()
 
 

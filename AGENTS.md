@@ -224,6 +224,8 @@ Cellxplorer/
 │           ├── mcp_read_tools.py   MCP find/inspect/list/saved-plot/cycle-value tools (Spec 126.2)
 │           ├── mcp_cycles.py       Cycles settings model, quantity list and cycles_spec() (Spec 126.2)
 │           ├── mcp_tasks.py        In-memory AI tasks, revisions, action log and limits (Spec 126.3)
+│           ├── mcp_sessions.py     In-memory bridge sessions, session grants and bulk guard (Spec 126.5)
+│           ├── mcp_approvals.py    Pending approvals, waiting calls and decisions (Spec 126.5)
 │           ├── mcp_task_tools.py   Task, render_figure and save_as_new_analysis tools (Spec 126.3)
 │           ├── mcp_render_queue.py Figure render queue, long-poll claim and render files (Spec 126.3)
 │           ├── cycles_compute.py   Cycles compute without an Analysis row, shared by route and MCP (Spec 126.2)
@@ -299,7 +301,8 @@ Cellxplorer/
 │   │   │   ├── FolderTrackingSettingsModal.tsx  Continued-Cell folder tracking settings (Spec 047.4)
 │   │   │   └── ImportProgressPanel.tsx  Staged import scan, inspection, and registration progress (Spec 035.6)
 │   │   ├── features/               Feature-owned frontend modules
-│   │   │   ├── mcp/                AI figure render host, queue loop and AI activity policy (Spec 126.3)
+│   │   │   ├── mcp/                AI figure render host, queue loop, AI activity policy (Spec 126.3)
+│   │   │   │                       and AiApprovals.tsx approval cards/sessions (Spec 126.5)
 │   │   │   └── analyses/
 │   │   │       ├── database/       Analysis Database collection and preview workflow
 │   │   │       ├── editor/
@@ -352,6 +355,7 @@ Cellxplorer/
 │   │   ├── importFolderHistory.ts  Successful-folder Back navigation for the import picker (Spec 088)
 │   │   ├── importProgress.ts         Truthful staged import progress policy (Spec 035.6)
 │   │   ├── notificationPreferences.ts  Independent notification preferences and native batch baseline
+│   │   ├── aiApprovalNotifications.ts  Native Windows AI-approval notification adapter (Spec 126.5)
 │   │   ├── analysisUpdateNotifications.ts  Desktop data-update toast and activation bridge
 │   │   ├── analysisUpdateNoticePolicy.ts  Database-scoped update acknowledgement and counts
 │   │   ├── useImportJobProgress.ts   Tokenized staged import progress polling (Spec 035.6)
@@ -379,6 +383,7 @@ Cellxplorer/
 │   ├── test_mcp_connector.py       AI connection token file, endpoints, bridge and CORS (Spec 126.1)
 │   ├── test_mcp_read_tools.py      MCP read tools, route parity and privacy (Spec 126.2)
 │   ├── test_mcp_tasks.py           MCP tasks, render queue, saving and app routes (Spec 126.3)
+│   ├── test_mcp_approvals.py       MCP policies, approvals, session grants and bulk guard (Spec 126.5)
 │   ├── test_chargeability.py       Formula matching and raw-curve scientific tests
 │   ├── test_rate_capability.py     Sweep, CC-only, and common-rate normalization tests
 │   ├── test_neware_excel.py         Structured Neware Excel parser and analysis integration tests (Specs 039.1/039.4)

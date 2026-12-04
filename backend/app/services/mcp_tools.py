@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from .. import config
 from ..models import Analysis, Cell, ReplicateGroup
-from . import app_channel, database_identity, mcp_connector, mcp_tasks
+from . import app_channel, database_identity, mcp_approvals, mcp_connector, mcp_sessions, mcp_tasks
 from .mcp_cycles import ToolInputError
 
 logger = logging.getLogger(__name__)
@@ -50,8 +50,11 @@ class ToolSpec:
     # Every tool states whether it changes anything (no default), because clients
     # decide from the annotations whether to ask the scientist before a call.
     read_only: bool
-    requires_save: bool = False
+    # One of mcp_sessions.CATEGORIES (Spec 126 D10); read <=> read_only.
+    category: str
     idempotent: bool = False
+    # Plain-language sentence for the approval card; library names in it are data.
+    describe: Callable[[Any], str] | None = None
 
     def annotations(self) -> dict:
         """MCP tool annotations (hints clients use to decide on approval).
@@ -109,7 +112,7 @@ def _get_library_info(db: Session, _args: GetLibraryInfoInput) -> dict:
         "cells": count(Cell, Cell.archived.is_(False)),
         "replicate_groups": count(ReplicateGroup),
         "analyses": count(Analysis),
-        "saving_allowed": mcp_connector.is_save_allowed(db),
+        "policies": mcp_connector.get_policies(db),
         "supported_families": list(SUPPORTED_FAMILIES),
     }
 
@@ -128,12 +131,14 @@ register(
         name="get_library_info",
         description=(
             "Describe the connected CellXplorer library: channel, app version, library ID, "
-            "numbers of cells, replicate groups and analyses, whether saving new analyses is "
-            f"allowed and which analysis families the tools support. {DATA_NOTE}"
+            "numbers of cells, replicate groups and analyses, the scientist's permission policies "
+            "(work, create and change: allow, ask or off) and which analysis families the tools "
+            f"support. {DATA_NOTE}"
         ),
         input_model=GetLibraryInfoInput,
         handler=_get_library_info,
         read_only=True,
+        category="read",
     )
 )
 
@@ -149,6 +154,7 @@ def _register_read_tools() -> None:
                 input_model=tool["input_model"],
                 handler=tool["handler"],
                 read_only=tool["read_only"],
+                category=tool["category"],
             )
         )
 
@@ -156,19 +162,29 @@ def _register_read_tools() -> None:
 _register_read_tools()
 
 
+APPROVAL_NOTE = (
+    "The scientist may be asked to approve this in CellXplorer; if the answer is not there yet "
+    "the call returns a 'waiting for approval' error and can be repeated with the same arguments."
+)
+
+
 def _register_task_tools() -> None:
     from . import mcp_task_tools
 
     for tool in mcp_task_tools.TASK_TOOLS:
+        description = tool["description"]
+        if tool["category"] != "read":
+            description = f"{description} {APPROVAL_NOTE}"
         register(
             ToolSpec(
                 name=tool["name"],
-                description=f"{tool['description']} {DATA_NOTE}",
+                description=f"{description} {DATA_NOTE}",
                 input_model=tool["input_model"],
                 handler=tool["handler"],
                 read_only=tool["read_only"],
-                requires_save=tool["name"] == "save_as_new_analysis",
+                category=tool["category"],
                 idempotent=tool.get("idempotent", False),
+                describe=tool.get("describe"),
             )
         )
 
@@ -199,18 +215,89 @@ def _format_validation_error(error: ValidationError) -> str:
     return "Invalid arguments. " + "; ".join(parts)
 
 
+def _summary(spec: ToolSpec, parsed: BaseModel) -> str:
+    try:
+        text = spec.describe(parsed) if spec.describe else ""
+    except Exception:  # a summary is only a label; never fail the call because of it
+        logger.exception("MCP tool %s could not describe its call", spec.name)
+        text = ""
+    return (text or f"Run {spec.name}").strip().replace("\n", " ")[:300]
+
+
+def _declined(spec: ToolSpec, parsed: BaseModel, summary: str) -> dict:
+    task_id = getattr(parsed, "task_id", None)
+    if isinstance(task_id, str):
+        mcp_tasks.add_action(task_id, f"The scientist declined: {summary.rstrip('.')}", "failed")
+    return error_result(f"The scientist declined: {summary.rstrip('.')}.")
+
+
+def _gate(
+    db: Session,
+    spec: ToolSpec,
+    parsed: BaseModel,
+    session: mcp_sessions.Session,
+) -> dict | None:
+    """Decide a non-read call (Spec 126 D10); an error result stops it, None lets it run."""
+    category = spec.category
+    policy = mcp_connector.policy_for(db, category)
+    if policy == "off":
+        return error_result(mcp_connector.OFF_MESSAGES.get(category, "This action is off in Settings → AI connection."))
+    covered = policy == "allow" or session.covers(category)
+    bulk = category in mcp_sessions.BULK_CATEGORIES and mcp_sessions.bulk_tripped(session)
+    if covered and not bulk:
+        return None
+    summary = _summary(spec, parsed)
+    reason = "bulk" if covered else "policy"
+    if bulk:
+        summary = f"{summary} (many changes in a short time)"
+    # The wait can last a minute; do not hold a pooled database connection through it.
+    db.close()
+    outcome, approval = mcp_approvals.await_decision(
+        session,
+        spec.name,
+        category,
+        summary,
+        mcp_approvals.args_hash(parsed.model_dump(mode="json")),
+        reason,
+    )
+    if outcome == mcp_approvals.RUN:
+        return None
+    if outcome == mcp_approvals.DENIED:
+        return _declined(spec, parsed, summary)
+    if outcome == mcp_approvals.CANCELLED:
+        return error_result(
+            "The approval was cancelled because the session ended or the connection was turned off."
+        )
+    if outcome == mcp_approvals.LIMIT:
+        return error_result(mcp_approvals.limit_message())
+    return error_result(
+        "Waiting for approval in CellXplorer. Call the tool again with the same arguments once "
+        "the scientist has answered.",
+        {"approval_id": approval.approval_id, "state": "pending"},
+    )
+
+
 def call_tool(
-    db: Session, name: str, arguments: dict | None, client_name: str | None = None
+    db: Session,
+    name: str,
+    arguments: dict | None,
+    client_name: str | None = None,
+    session_id: str | None = None,
 ) -> dict:
     spec = _TOOLS.get(name)
     if spec is None:
         return error_result(f"Unknown tool: {name}")
-    if spec.requires_save and not mcp_connector.is_save_allowed(db):
-        return error_result(mcp_connector.SAVE_OFF_MESSAGE)
+    session = mcp_sessions.touch(session_id, client_name)
     try:
         parsed = spec.input_model.model_validate(arguments or {})
     except ValidationError as error:
         return error_result(_format_validation_error(error))
+    if spec.category != "read":
+        refusal = _gate(db, spec, parsed, session)
+        if refusal is not None:
+            return refusal
+        if spec.category in mcp_sessions.BULK_CATEGORIES:
+            mcp_sessions.record_run(session)
     token = mcp_tasks.CURRENT_CLIENT.set((client_name or "").strip()[:80] or None)
     try:
         return _text_result(spec.handler(db, parsed))

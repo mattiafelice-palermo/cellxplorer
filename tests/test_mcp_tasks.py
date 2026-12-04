@@ -24,7 +24,7 @@ from app.db import get_db
 from app.models import Analysis
 from app.routers import analyses as analyses_router
 from app.routers import mcp as mcp_router
-from app.services import mcp_connector, mcp_render_queue, mcp_tasks, mcp_tools
+from app.services import mcp_approvals, mcp_connector, mcp_render_queue, mcp_tasks, mcp_tools
 from tests import test_mcp_read_tools as base
 from tests.test_mcp_connector import asgi_request
 
@@ -82,6 +82,8 @@ class TasksBase(base.ReadToolsBase):
         self.addCleanup(patcher.stop)
         mcp_tasks.reset_for_tests()
         mcp_render_queue.reset_for_tests()
+        mcp_approvals.reset_for_tests()
+        self.addCleanup(mcp_approvals.reset_for_tests)
         self.addCleanup(mcp_tasks.reset_for_tests)
         self.addCleanup(mcp_render_queue.reset_for_tests)
         mcp_connector.set_connector(self.db, enabled=True)
@@ -239,17 +241,18 @@ class SaveTests(TasksBase):
         args = {"task_id": task_id, "title": "WP7 retention", "request_id": "req-0001", **extra}
         return call(self.db, "save_as_new_analysis", **args)
 
-    def test_refused_unless_allowed(self):
+    def test_refused_when_create_is_off(self):
+        mcp_connector.set_connector(self.db, policies={"create": "off"})
         task = self.start()
         result = self.save(task["task_id"])
         self.assertTrue(result["isError"])
         self.assertEqual(
-            result["content"][0]["text"], "Saving new analyses is off in Settings → AI connection."
+            result["content"][0]["text"], "Creating new things is off in Settings → AI connection."
         )
         self.assertEqual(self.db.query(Analysis).count(), 0)
 
     def test_save_creates_one_analysis_and_is_repeat_safe(self):
-        mcp_connector.set_connector(self.db, allow_save=True)
+        mcp_connector.set_connector(self.db, policies={"create": "allow"})
         task = self.start(quantity="capacity_retention")
         first = structured(self.save(task["task_id"], plot_name="Retention"))
         self.assertFalse(first["already_saved"])
@@ -293,7 +296,7 @@ class SaveTests(TasksBase):
 
     def test_a_request_id_is_scoped_to_its_task(self):
         # A client reusing a simple ID in a later task still saves (review F7).
-        mcp_connector.set_connector(self.db, allow_save=True)
+        mcp_connector.set_connector(self.db, policies={"create": "allow"})
         first = structured(self.save(self.start()["task_id"]))
         second = structured(self.save(self.start()["task_id"]))
         self.assertFalse(second["already_saved"])
@@ -302,7 +305,7 @@ class SaveTests(TasksBase):
         self.assertEqual(self.db.query(Analysis).count(), 2)
 
     def test_a_blank_title_is_refused(self):
-        mcp_connector.set_connector(self.db, allow_save=True)
+        mcp_connector.set_connector(self.db, policies={"create": "allow"})
         result = self.save(self.start()["task_id"], title="   ")
         self.assertTrue(result["isError"])
         self.assertIn("title must contain text", result["content"][0]["text"])
@@ -311,7 +314,7 @@ class SaveTests(TasksBase):
     def test_name_clash_gets_a_number_and_logs_activity(self):
         from app.models import ActivityEvent
 
-        mcp_connector.set_connector(self.db, allow_save=True)
+        mcp_connector.set_connector(self.db, policies={"create": "allow"})
         task = self.start()
         first = structured(self.save(task["task_id"]))
         second = structured(self.save(task["task_id"], request_id="req-0002"))
@@ -325,7 +328,7 @@ class SaveTests(TasksBase):
         self.assertEqual(set(events[0].details), {"title", "client"})
 
     def test_saved_analysis_computes_with_existing_routes(self):
-        mcp_connector.set_connector(self.db, allow_save=True)
+        mcp_connector.set_connector(self.db, policies={"create": "allow"})
         task = self.start()
         saved = structured(self.save(task["task_id"]))
         response = analyses_router.compute_analysis(
@@ -339,7 +342,7 @@ class SaveTests(TasksBase):
         self.assertIn(self.cells["c2"].id, series)
 
     def test_client_name_is_recorded(self):
-        mcp_connector.set_connector(self.db, allow_save=True)
+        mcp_connector.set_connector(self.db, policies={"create": "allow"})
         started = mcp_tools.call_tool(
             self.db, "start_task", {"title": "x", "samples": self.samples()}, "Codex"
         )
