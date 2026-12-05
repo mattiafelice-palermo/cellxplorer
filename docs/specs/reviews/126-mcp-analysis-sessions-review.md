@@ -410,3 +410,31 @@ Verification: all `test_mcp*` modules with `tests.test_analysis_family_workers` 
 `tests.test_profile_analysis_families`: 689 tests OK (1 skipped, the symlink case);
 `python scripts\check_mcp_question_set.py`: 20 of 20;
 `python scripts\preflight.py`: PREFLIGHT PASSED, exit 0, first run (4/4 stages).
+
+# 126 — Driving CellXplorer analyses through MCP: real-client qualification defects
+
+Found while qualifying an installed test build (separate identity "CellXplorer MCP Test", own data
+root) with Codex 0.165.0 (`codex exec`, GPT-6.1 Terra, priority tier), 2026-12-05. The full
+qualification record belongs to Spec 126.15; these are the defects it surfaced and their fixes.
+
+- **D1 — important — the second policy change failed with `UNIQUE constraint failed:
+  app_settings.key`.** Sessions use `autoflush=False`, so `db.get` did not see a row added
+  earlier in the same request and a second `add` followed. Resolved: `mcp_connector._set` and
+  `mcp_clients._save` flush after adding (`0e428b37`).
+- **D2 — important — a killed client left its session active.** A bridge that is killed never
+  closes stdin, so the session stayed "connected" with its grants until idle expiry. Resolved:
+  the bridge reports its pid and creation time with each call; the backend checks liveness at
+  most every 5 s per session and ends a session whose bridge is clearly gone through the
+  explicit-end path. Unknown verdicts or failing checks never end a session. While reviewing
+  this, a re-entry was found: listing approvals looks up sessions, which could end a dead
+  bridge's session and remove answered approvals from the dictionary being iterated
+  (`RuntimeError`). Resolved by iterating a snapshot (`c912026a`).
+- **D3 — minor — Steps charge time of discharge steps was silently all zeros.** Resolved: the
+  direction is optional and taken from the chosen steps' kind; an explicit direction that
+  contradicts every chosen step is refused, naming the steps' kind.
+- **D4 — nit — a refused Time/Capacity figure was logged as succeeded.** Now "failed".
+- **D5 — minor — Steps and DCIR segments required a name.** Names are optional ("Step 71",
+  "Steps 28–29", "Pulse 28–29"), made unique, and saved like explicit names.
+
+Verification: `tests.test_mcp_qualification_fixes` (20 tests; the re-entry test fails without the
+snapshot); `python scripts\preflight.py`: PREFLIGHT PASSED, exit 0, first run (4/4 stages).
