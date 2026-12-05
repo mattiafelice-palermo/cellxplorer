@@ -39,3 +39,13 @@ export async function serveRenderQueue<R>(deps: RenderQueueDeps<R>, signal: Abor
     }
   }
 }
+
+/**
+ * Whether a refused render call only means the request is no longer waiting (answered, withdrawn or
+ * timed out), which needs no report. Any other 404/409, such as a deleted analysis, is a real
+ * failure the caller should be told about instead of waiting out the timeout.
+ */
+export function isStaleRenderRequest(status: number | null, message: string): boolean {
+  if (status !== 404 && status !== 409) return false;
+  return /no longer|no such figure request/i.test(message);
+}

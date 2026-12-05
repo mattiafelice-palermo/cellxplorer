@@ -178,3 +178,12 @@ test("a newly saved AI analysis refreshes the lists once; the first poll only re
   // A task expiring removes an ID; nothing new to show.
   assert.equal(aiSavedNewAnalysis("3,7", "7"), false);
 });
+
+import { isStaleRenderRequest } from "../src/features/mcp/mcpRenderQueue.ts";
+
+test("only an already-answered render request is ignored; other refusals are reported", () => {
+  assert.equal(isStaleRenderRequest(409, "This figure request is no longer waiting for an image."), true);
+  assert.equal(isStaleRenderRequest(404, "No such figure request."), true);
+  assert.equal(isStaleRenderRequest(404, "No such analysis"), false);
+  assert.equal(isStaleRenderRequest(500, "no longer waiting"), false);
+});

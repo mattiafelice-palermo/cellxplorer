@@ -516,10 +516,12 @@ def _same_protocol(db: Session, rows: list[tuple[int, str]], target_cell_id: int
     target = db.get(Cell, target_cell_id)
     if target is None:
         raise ToolInputError(f"No cell with ID {target_cell_id}.")
-    if len(rows) > MAX_PROTOCOL_CANDIDATES:
+    access = mcp_access.current()
+    in_scope = sum(1 for cid, _ in rows if access.cell_ok(cid))
+    if in_scope > MAX_PROTOCOL_CANDIDATES:
         raise ToolInputError(
             f"same_protocol_as_cell compares at most {MAX_PROTOCOL_CANDIDATES} cells but "
-            f"{len(rows)} match the other filters; add filters or a name part to narrow them first."
+            f"{in_scope} match the other filters; add filters or a name part to narrow them first."
         )
     ids = [target_cell_id] + [cid for cid, _ in rows if cid != target_cell_id]
     infos = cell_facts(db, ids)
@@ -572,7 +574,7 @@ def _get_protocol(db: Session, args: GetProtocolInput) -> dict:
     return {
         "summary": f"Protocol of source {position} of cell '{cell.name}': {protocol['n_steps']} step(s).",
         "cell": {"id": cell.id, "name": cell.name},
-        "source": {"position": position, "filename": chosen["filename"], "format": chosen["format"]},
+        "source": {"position": position, "filename": mcp_access.current().source_name(position, chosen["filename"], chosen["format"]), "format": chosen["format"]},
         "protocol": protocol,
     }
 
@@ -853,7 +855,7 @@ def _sample_names(db: Session, entries: list[dict]) -> list[dict]:
     for entry in entries:
         group = entry.get("kind") == "replicate_group"
         if not mcp_access.entry_sample_ok(access, entry):
-            out.append({"kind": "group" if group else "cell", "id": entry.get("ref_id"), "name": None, "outside_shared_folders": True})
+            out.append({"kind": "group" if group else "cell", "name": None, "outside_shared_folders": True})
             continue
         row = db.get(ReplicateGroup if group else Cell, entry.get("ref_id"))
         out.append({"kind": "group" if group else "cell", "id": entry.get("ref_id"), "name": row.name if row else None})
@@ -877,7 +879,7 @@ def _get_analysis(db: Session, args: GetAnalysisInput) -> dict:
             hidden = (
                 sample["id"] in (selection.get("hidden_replicate_group_ids") or [])
                 if sample["kind"] == "group"
-                else _direct_cell_hidden(selection.get("exclusions") or [], sample["id"])
+                else _direct_cell_hidden(selection.get("exclusions") or [], sample.get("id"))
             )
             sample["visible_in"][str(plot["id"])] = not hidden
     plot_items = []

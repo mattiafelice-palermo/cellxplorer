@@ -222,6 +222,10 @@ def calculate(
     whole call stays inside the bridge's budget. With ``only_if_needed`` a short calculation is left
     to the caller's own path (returning ``None``) unless the client asked for progress. Raises ``mcp_calls.CallCancelled`` when the call
     was cancelled and ``StillCalculating`` when the job outlasted this call's wait.
+
+    Warning: this closes ``db`` (``db.close()``) before a background job runs, which detaches every ORM
+    instance loaded through it. Callers must not hold ORM instances across the call; keep ids or
+    plain values and reload afterwards.
     """
     from . import mcp_families
 

@@ -161,6 +161,9 @@ def _plot_contents(
         session_id,
         client_id,
     )
+    note = ((result.get("structuredContent") or {}).get("figure") or {}).get("note")
+    if note and not result.get("content", [{}])[1:]:
+        raise ResourceNotFound(note)
     for item in result.get("content") or []:
         if extension == "png" and item.get("type") == "image" and item.get("mimeType") == "image/png":
             return {"contents": [{"uri": uri, "mimeType": "image/png", "blob": item["data"]}]}
@@ -190,10 +193,14 @@ def _task_figure_contents(
         raise ResourceNotFound(str(error)) from error
     # A task figure is a figure of the task's samples: outside the shared folders it does not exist (Spec 126.14).
     task = mcp_tasks.full_task(task_id)
-    problem = mcp_access.task_problem(mcp_access.build(db), task["samples"]) if task else None
+    access = mcp_access.build(db)
+    problem = mcp_access.task_problem(access, task["samples"]) if task else None
     if problem is not None:
         raise ResourceNotFound(f"Unknown task '{task_id}'.")
     request = mcp_render_queue.find_task_figure(task_id, revision, extension)
+    if request is not None and access.hide_names and not getattr(request.access, "hide_names", False):
+        # Drawn while real names were sent: it may show them (Spec 126.14).
+        raise ResourceNotFound("That figure was drawn before real names were hidden; draw it again with render_figure.")
     data = mcp_render_queue.read_files(request)["full"] if request is not None else None
     if not data:
         raise ResourceNotFound(

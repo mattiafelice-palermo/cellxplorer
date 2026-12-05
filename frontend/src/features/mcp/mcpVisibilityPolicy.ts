@@ -162,3 +162,49 @@ export function changeTarget(activation: { targetKind: string; targetId: string 
 export function sentNamesWithRealNames(names: readonly string[], realNames: Readonly<Record<string, string>> | undefined): string {
   return names.map((name) => (realNames?.[name] && realNames[name] !== name ? `${name} (${realNames[name]})` : name)).join(", ");
 }
+
+// ------------------------------------------------------------------ keeping open views current (Review 2, R2-F10)
+
+/** Most notifications one poll raises; more are collapsed into a single summary. */
+export const MAX_CHANGE_NOTIFICATIONS = 3;
+
+export function collapseAnnouncements<T extends Pick<ChangeEventView, "client_name" | "text" | "target_kind" | "target_id">>(
+  events: readonly T[],
+): { client_name: string | null; text: string; target_kind: ChangeEventView["target_kind"]; target_id: string }[] {
+  if (events.length <= MAX_CHANGE_NOTIFICATIONS) return [...events];
+  const clients = new Set(events.map((event) => event.client_name ?? ""));
+  return [
+    {
+      client_name: clients.size === 1 ? (events[0].client_name ?? null) : null,
+      text: `made ${events.length} changes to your library`,
+      target_kind: "",
+      target_id: "",
+    },
+  ];
+}
+
+/**
+ * The React Query keys a change makes stale, from the event the backend recorded (its sentence and
+ * target; the tool name is not carried). Unknown sentences refresh the broad library views, so a new
+ * kind of change still shows up. Independent of the notification preference.
+ */
+export function changeInvalidationKeys(event: Pick<ChangeEventView, "text" | "target_kind" | "target_id">): (readonly unknown[])[] {
+  const text = event.text.trim();
+  const analysisId = event.target_kind === "analysis" && /^\d{1,12}$/.test(event.target_id) ? Number(event.target_id) : null;
+  const keys: (readonly unknown[])[] = [["activity"]];
+  const analysisKeys = () => {
+    if (analysisId !== null) keys.push(["analysis", analysisId]);
+    keys.push(["analyses"], ["tree"]);
+  };
+  if (/^saved analysis /.test(text)) analysisKeys();
+  else if (/^added \d+ plots? to analysis /.test(text)) {
+    analysisKeys();
+    if (analysisId !== null) keys.push(["plot-thumbnail", analysisId]);
+    keys.push(["analysis-database-thumbnail"]);
+  } else if (/^filed analysis /.test(text)) analysisKeys();
+  else if (/^created replicate group /.test(text)) keys.push(["replicate-groups"], ["tree"]);
+  else if (/^renamed cell /.test(text)) keys.push(["cells"], ["cell"], ["replicate-groups"], ["tree"], ["analyses"]);
+  else if (/^exported /.test(text)) keys.push(["downloads-history"]);
+  else keys.push(["cells"], ["cell"], ["replicate-groups"], ["tree"], ["analyses"], ["downloads-history"]);
+  return keys;
+}

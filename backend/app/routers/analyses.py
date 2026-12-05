@@ -412,6 +412,21 @@ def _same_modified_at(expected: str, current: datetime | None) -> bool:
 _GUARDED_UPDATE_LOCK = threading.Lock()
 
 
+def _refuse_if_changed(db: Session, a: Analysis, expected: str | None) -> None:
+    if expected is None:
+        return
+    db.refresh(a)
+    if not _same_modified_at(expected, a.modified_at):
+        raise HTTPException(
+            409,
+            detail={
+                "code": "analysis_changed",
+                "message": "This analysis was changed elsewhere.",
+                "modified_at": a.modified_at.isoformat() if a.modified_at else None,
+            },
+        )
+
+
 @router.put("/analyses/{analysis_id}")
 def update_analysis(analysis_id: int, req: AnalysisUpdate, db: Session = Depends(get_db)):
     if req.expected_modified_at is None:
@@ -511,6 +526,10 @@ class ComputeRequest(BaseModel):
     # window is final it computes that window, which then owns the cache identity, and returns it
     # as ``resolved_window``. Otherwise it computes ``spec`` unchanged and omits the field.
     default_window: TimeCapacityDefaultWindow | None = None
+    # Review 2 (R2-F7): the same compare-and-swap precondition as the save route. A recompute
+    # writes ``spec`` back, so an editor that names the ``modified_at`` it last saw is refused with
+    # 409 ``analysis_changed`` instead of overwriting what was added elsewhere. Absent: as before.
+    expected_modified_at: str | None = Field(default=None, max_length=100)
 
 
 class TimeCapacityExportVoltageSeries(BaseModel):
@@ -1054,6 +1073,7 @@ def compute_analysis(analysis_id: int, req: ComputeRequest, db: Session = Depend
     a = db.get(Analysis, analysis_id)
     if a is None:
         raise HTTPException(404, "No such analysis")
+    _refuse_if_changed(db, a, req.expected_modified_at)
     spec = req.spec or a.spec
     _guard_canonical_cycling(db, spec)
     key = analysis_cache.result_key(
@@ -1110,12 +1130,15 @@ def compute_analysis(analysis_id: int, req: ComputeRequest, db: Session = Depend
         _finish_job(job_id, error=str(exc))
         raise
     if req.save_provenance or req.recompute:
-        a.provenance = engine.build_provenance(result)
-        if req.spec is not None:
-            req.spec["title"] = a.title
-            a.spec = req.spec
-        a.modified_at = datetime.now(timezone.utc)
-        db.commit()
+        with _GUARDED_UPDATE_LOCK:
+            # The computation can be long; check again before writing.
+            _refuse_if_changed(db, a, req.expected_modified_at)
+            a.provenance = engine.build_provenance(result)
+            if req.spec is not None:
+                req.spec["title"] = a.title
+                a.spec = req.spec
+            a.modified_at = datetime.now(timezone.utc)
+            db.commit()
     # Results are plain JSON types and can reach tens of megabytes; bypass
     # FastAPI's encoder rather than walking the whole payload twice.
     return fast_json(result)

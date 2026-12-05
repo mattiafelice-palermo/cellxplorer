@@ -1187,6 +1187,9 @@ def _shape_rate(result: dict, spec: dict, settings: RateCapabilitySettings) -> d
             }
         )
     comparison = result.get("comparison") or {}
+    comparison_points = [
+        p for p in (comparison.get("points") or []) if not cell_hidden(selection, p["cell_id"], contexts)
+    ]
     out = {
         "plotted": {"x": settings.x_axis, "y": settings.y_axis},
         "blocks": blocks,
@@ -1195,9 +1198,9 @@ def _shape_rate(result: dict, spec: dict, settings: RateCapabilitySettings) -> d
             "reason": comparison.get("reason"),
             "reference_rate_c": comparison.get("reference_rate_c"),
             "common_rates_c": comparison.get("common_rates_c"),
-            "points": [
-                p for p in (comparison.get("points") or []) if not cell_hidden(selection, p["cell_id"], contexts)
-            ][:MAX_VALUES],
+            "n_points": len(comparison_points),
+            "truncated": len(comparison_points) > MAX_VALUES,
+            "points": comparison_points[:MAX_VALUES],
         },
         "cells": [
             {"cell_id": c["cell_id"], "cell_name": c["cell_name"], "families": c.get("families")}
@@ -1207,6 +1210,10 @@ def _shape_rate(result: dict, spec: dict, settings: RateCapabilitySettings) -> d
     }
     if hidden:
         out["hidden_by_analysis"] = hidden
+    if len(comparison_points) > MAX_VALUES:
+        out["comparison"]["note"] = (
+            f"Capped at {MAX_VALUES} comparison points; narrow the selection to see the rest."
+        )
     return out
 
 
@@ -1214,13 +1221,15 @@ def _plain_badges(result: dict) -> list[dict]:
     return mcp_cycles.plain_badges(result)
 
 
-def shape_values(family: str, result: dict, spec: dict, settings: Any, max_points: int | None = None) -> dict:
+def shape_values(
+    family: str, result: dict, spec: dict, settings: Any, max_points: int | None = None, db: Any = None
+) -> dict:
     """Plain values of a family result as the plot card would draw them."""
     if family == "time_capacity":
         from . import mcp_time_capacity
 
         return mcp_time_capacity.shape_values(
-            result, spec, settings, mcp_time_capacity.DEFAULT_MAX_POINTS if max_points is None else max_points
+            result, spec, settings, mcp_time_capacity.DEFAULT_MAX_POINTS if max_points is None else max_points, db
         )
     if family in ("steps", "dcir"):
         return _shape_lines(result, spec, settings, family)

@@ -36,10 +36,10 @@ export function folderChoices(folders: readonly FolderLike[]): FolderChoice[] {
   return out;
 }
 
-/** The update that switches scope: "Whole library" or the chosen folders. Choosing none stays "whole library"-safe by refusing. */
-export function scopeUpdate(mode: "library" | "folders", folderIds: readonly number[]): McpSettingsUpdate | null {
+/** The update that switches scope: "Whole library" or the chosen folders. Choosing no folder is allowed: the assistant then reaches nothing. */
+export function scopeUpdate(mode: "library" | "folders", folderIds: readonly number[]): McpSettingsUpdate {
   if (mode === "library") return { scope: { mode: "library" } };
-  return folderIds.length ? { scope: { mode: "folders", folder_ids: [...folderIds] } } : null;
+  return { scope: { mode: "folders", folder_ids: [...folderIds] } };
 }
 
 /** One sentence that says what the assistant can reach, for the section header. */

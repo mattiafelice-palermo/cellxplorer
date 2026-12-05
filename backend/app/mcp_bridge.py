@@ -48,7 +48,8 @@ JOIN_SECONDS = 5.0
 # At end of input, requests already read get this long to be answered before they are cancelled.
 DRAIN_SECONDS = 5.0
 ELICITATION_MIN_PROTOCOL = "2025-06-18"
-DECISIONS = ("once", "category", "all", "deny")
+# The client's own prompt offers only these; grants for a session come from the app window (Review 2 R2-F1).
+DECISIONS = ("once", "deny")
 
 INSTRUCTIONS = (
     "CellXplorer is a local application for battery scientists to organise and analyse cycling "
@@ -64,6 +65,7 @@ MSG_NOT_RUNNING_OR_OFF = (
     "Settings → AI connection."
 )
 MSG_OFF = "The CellXplorer AI connection is off. Turn it on in Settings → AI connection."
+MSG_APPROVE_OFF = "Answering approvals in the AI client is off in Settings → AI connection; answer in the CellXplorer window."
 MSG_RECONNECT = (
     "CellXplorer refused this client's key. It may have been revoked or replaced: copy the setup "
     "command again from Settings → AI connection (New key)."
@@ -174,6 +176,8 @@ class Bridge:
         self._inflight: "dict[Any, _Inflight]" = {}
         self._outgoing: "dict[str, _Outgoing]" = {}
         self._elicitations: "dict[str, _Outgoing]" = {}
+        # Approvals already answered or withdrawn: a prompt must not open for them afterwards.
+        self._resolved_approvals: "set[str]" = set()
         self._outgoing_seq = 0
         self._closing = threading.Event()
         self._idle = threading.Condition()
@@ -220,6 +224,9 @@ class Bridge:
         except http.client.HTTPException:  # e.g. IncompleteRead when the backend stops mid-reply
             raise BridgeError("CellXplorer stopped before it finished answering.") from None
         if status == 403:
+            detail = parsed.get("detail") if isinstance(parsed, dict) else None
+            if isinstance(detail, str) and "Approving in the AI client" in detail:
+                raise BridgeError(MSG_APPROVE_OFF)
             raise BridgeError(MSG_OFF)
         if status == 401:
             raise BridgeError(MSG_RECONNECT)
@@ -377,7 +384,10 @@ class Bridge:
         elif kind == "approval_wait" and self.elicitation_form and not inflight.cancelled:
             self._spawn(self._elicit, (inflight, event), "mcp-bridge-elicit")
         elif kind == "approval_resolved":
-            self._abandon_elicitation(str(event.get("approval_id")))
+            approval_id = str(event.get("approval_id"))
+            with self._state:
+                self._resolved_approvals.add(approval_id)
+            self._abandon_elicitation(approval_id)
 
     def _new_outgoing(self, inflight: "_Inflight | None" = None) -> "_Outgoing":
         with self._state:
@@ -389,18 +399,16 @@ class Bridge:
     def _elicit(self, inflight: "_Inflight", event: dict) -> None:
         """Ask the client to show an approval; post its answer to the backend (first answer wins)."""
         approval_id = str(event.get("approval_id") or "")
-        category = str(event.get("category") or "")
         summary = str(event.get("summary") or "A CellXplorer action")
         outgoing = self._new_outgoing(inflight)
         with self._state:
-            if inflight.finished.is_set() or self._closing.is_set():
+            if inflight.finished.is_set() or self._closing.is_set() or approval_id in self._resolved_approvals:
+                # Ended, or answered before this prompt could open (Review 2 R2-F9).
                 self._outgoing.pop(outgoing.request_id, None)
                 return
             self._elicitations[approval_id] = outgoing
         labels = {
             "once": "Allow once",
-            "category": f"Allow {category} actions for this session" if category else "Allow this kind for this session",
-            "all": "Allow everything for this session",
             "deny": "Deny",
         }
         message = (
@@ -448,8 +456,10 @@ class Bridge:
                 {"decision": decision, "session_id": self.session_id},
                 LIST_TIMEOUT_S,
             )
-        except BridgeHttpError:
-            pass  # the first answer was somewhere else; ignored
+        except BridgeHttpError as error:
+            # 404/409: the first answer was somewhere else. Anything else is a real failure.
+            if error.status not in (404, 409):
+                log(f"approval answer refused ({error.status}): {error.detail or error}")
         except BridgeError as error:
             log(f"approval answer not delivered: {error}")
 

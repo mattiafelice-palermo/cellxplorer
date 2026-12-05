@@ -55,6 +55,8 @@ class Wire:
         self.inbound: "queue.Queue[str | None]" = queue.Queue()
         self.outbound: "queue.Queue[dict]" = queue.Queue()
         self.seen: list[dict] = []
+        # Messages read while waiting for another one; a later ``until`` finds them (any arrival order).
+        self.backlog: list[dict] = []
         self._buffer = ""
         self.fail_writes = False
         self.stdin = self._lines()
@@ -104,12 +106,21 @@ class Wire:
         return message
 
     def until(self, predicate, timeout=TIMEOUT):
-        """The first message satisfying ``predicate``; earlier ones stay in ``seen``."""
+        """The first message satisfying ``predicate``, whether it arrived before or after this call.
+
+        Messages that do not match stay in ``backlog`` (and ``seen``) for later calls, so the test result does
+        not depend on the order in which the bridge's threads write (Review 2 R2-F8).
+        """
         deadline = time.monotonic() + timeout
+        for index, message in enumerate(self.backlog):
+            if predicate(message):
+                del self.backlog[index]
+                return message
         while True:
             message = self.next(max(0.01, deadline - time.monotonic()))
             if predicate(message):
                 return message
+            self.backlog.append(message)
 
     def reply_to(self, request_id, timeout=TIMEOUT):
         return self.until(lambda m: m.get("id") == request_id and "method" not in m, timeout)
@@ -421,18 +432,15 @@ class ElicitationTests(BridgeCase):
     def elicitation_request(self):
         return self.wire.until(lambda m: m.get("method") == "elicitation/create")
 
-    def test_the_prompt_names_the_action_and_offers_the_four_answers(self):
+    def test_the_prompt_names_the_action_and_offers_only_once_or_deny(self):
         self.start_with_approval()
         request = self.elicitation_request()
         params = request["params"]
         self.assertIn("Export 'Group-G' values", params["message"])
         self.assertIn("first answer counts", params["message"])
         field = params["requestedSchema"]["properties"]["decision"]
-        self.assertEqual(field["enum"], ["once", "category", "all", "deny"])
-        self.assertEqual(
-            field["enumNames"],
-            ["Allow once", "Allow create actions for this session", "Allow everything for this session", "Deny"],
-        )
+        self.assertEqual(field["enum"], ["once", "deny"])
+        self.assertEqual(field["enumNames"], ["Allow once", "Deny"])
         self.assertEqual(params["requestedSchema"]["required"], ["decision"])
         self.assertTrue(str(request["id"]).startswith("cx-"))
 
@@ -441,10 +449,10 @@ class ElicitationTests(BridgeCase):
 
     def test_accept_posts_the_choice_for_this_session(self):
         call_id = self.start_with_approval()
-        self.answer(self.elicitation_request(), action="accept", content={"decision": "category"})
+        self.answer(self.elicitation_request(), action="accept", content={"decision": "once"})
         wait_for(lambda: self.backend.decisions)
         self.assertEqual(
-            self.backend.decisions, [{"approval_id": "a_one", "decision": "category", "session_id": self.bridge.session_id}]
+            self.backend.decisions, [{"approval_id": "a_one", "decision": "once", "session_id": self.bridge.session_id}]
         )
         self.backend.release(call_id)
         self.assertIn("done", text_of(self.wire.reply_to("slow")))
@@ -459,6 +467,8 @@ class ElicitationTests(BridgeCase):
             (
                 {"action": "cancel"},
                 {"action": "accept", "content": {"decision": "everything"}},
+                {"action": "accept", "content": {"decision": "all"}},  # a grant is never taken from the client
+                {"action": "accept", "content": {"decision": "category"}},
                 {"action": "accept"},
                 {"action": "accept", "content": {"decision": ["once"]}},
                 {"action": "other"},
@@ -496,6 +506,42 @@ class ElicitationTests(BridgeCase):
         self.backend.release(call_id)
         self.assertNotIn("error", self.wire.reply_to("slow"))
         self.assertEqual(self.bridge.session_id, self.backend.decisions[0]["session_id"])
+
+    def test_a_prompt_does_not_open_for_an_approval_that_was_already_resolved(self):
+        self.backend = ScriptedBackend()
+        self.start(self.backend)
+        self.initialize({"elicitation": {}})
+        self.call("slow", "approval")
+        call_id = wait_for(lambda: self.backend.call_ids())[0]
+        # The resolution arrives first (or in the same poll); the late wait event must not open a prompt.
+        self.backend.push(call_id, type="approval_resolved", approval_id="a_late")
+        self.backend.push(
+            call_id, type="approval_wait", approval_id="a_late", tool="t", category="work", summary="S", reason="policy"
+        )
+        self.assertTrue(self.wire.quiet(0.5))
+        self.assertFalse([m for m in self.wire.seen if m.get("method") == "elicitation/create"])
+        self.backend.release(call_id)
+        self.wire.reply_to("slow")
+
+    def test_server_errors_are_logged_and_a_closed_answer_route_has_its_own_message(self):
+        call_id = self.start_with_approval()
+        self.backend.decision_status = 422
+        with mock.patch.object(mcp_bridge, "log") as logged:
+            self.answer(self.elicitation_request(), action="accept", content={"decision": "once"})
+            wait_for(lambda: self.backend.decisions and logged.call_args_list)
+            self.assertIn("422", logged.call_args_list[0].args[0])
+        self.backend.decision_status = 200
+        self.backend.responses["/api/mcp/approvals/a_two/client-decision"] = (
+            403, {"detail": "Approving in the AI client is off in Settings → AI connection."},
+        )
+        self.backend.push(call_id, type="approval_wait", approval_id="a_two", tool="t", category="work", summary="S", reason="policy")
+        with mock.patch.object(mcp_bridge, "log") as logged:
+            self.answer(self.elicitation_request(), action="accept", content={"decision": "once"})
+            wait_for(lambda: logged.call_args_list)
+            self.assertIn("Answering approvals in the AI client is off", logged.call_args_list[0].args[0])
+            self.assertNotIn("connection is off", logged.call_args_list[0].args[0])
+        self.backend.release(call_id)
+        self.wire.reply_to("slow")
 
     def test_no_prompt_without_form_elicitation(self):
         call_id = self.start_with_approval({})
@@ -855,7 +901,10 @@ class RealBackendCase(BridgeCase):
         self.db = self.factory()
         self.addCleanup(self.db.close)
         self.client_key = mcp_connector.set_connector(
-            self.db, enabled=True, policies={"work": "ask", "create": "ask", "change": "ask"}
+            self.db,
+            enabled=True,
+            policies={"work": "ask", "create": "ask", "change": "ask"},
+            approve_in_client_too=True,
         )["issued_key"]["key"]
         self.file = mcp_connector.connector_file_path()
         self.ran = []
@@ -929,16 +978,19 @@ class ElicitationEndToEndTests(RealBackendCase):
         event = wait_for(logged)
         self.assertEqual(event.details["via"], "ai_client")
 
-    def test_a_category_answer_in_the_client_covers_the_next_call_without_asking(self):
+    def test_a_session_grant_cannot_come_from_the_clients_prompt(self):
         self.begin()
-        self.wire.send(
-            {"jsonrpc": "2.0", "id": self.prompt()["id"], "result": {"action": "accept", "content": {"decision": "category"}}}
-        )
+        request = self.prompt()
+        self.assertEqual(request["params"]["requestedSchema"]["properties"]["decision"]["enum"], ["once", "deny"])
+        # Even a client that answers with a grant gets nothing: the bridge does not forward it.
+        self.wire.send({"jsonrpc": "2.0", "id": request["id"], "result": {"action": "accept", "content": {"decision": "all"}}})
+        self.assertTrue(self.wire.quiet(0.4))
+        self.assertEqual(len(self.pending()), 1)
+        self.assertEqual(mcp_sessions.get(self.bridge.session_id).grants, set())
+        self.assertFalse(mcp_sessions.get(self.bridge.session_id).grant_all)
+        approval_id = self.pending()[0]["approval_id"]
+        self.app_request("POST", f"/api/mcp/approvals/{approval_id}/decision", {"decision": "deny"})
         self.wire.reply_to("c")
-        self.call("again", "probe_work", {"name": "second"})
-        self.assertFalse(self.wire.reply_to("again")["result"]["isError"])
-        self.assertEqual(self.ran, ["go", "second"])
-        self.assertFalse([m for m in self.wire.seen if m.get("method") == "elicitation/create" and m["id"] != "cx-1"])
 
     def test_declining_in_the_client_denies(self):
         self.begin()
@@ -1172,6 +1224,8 @@ class SourceRunTests(unittest.TestCase):
             "PUT", f"{self.base}/api/mcp/settings", {"enabled": True, "policies": {"work": "ask"}}
         )
         self.assertTrue(state["enabled"])
+        self.assertFalse(state["approve_in_client"])  # off by default (Review 2 R2-F1)
+        state = {**state, **http_json("PUT", f"{self.base}/api/mcp/settings", {"approve_in_client": True})}
         self.assertTrue(state["approve_in_client"])
         self.assertTrue((self.data / "mcp" / "connector.json").is_file())
         bridge = subprocess.Popen(

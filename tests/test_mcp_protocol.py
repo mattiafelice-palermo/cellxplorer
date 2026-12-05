@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 sys.path.insert(0, str(ROOT))
 
 from app.db import get_db
-from app.models import ActivityEvent, SourceFile
+from app.models import ActivityEvent, AppSetting, SourceFile
 from app.routers import mcp as mcp_router
 from app.services import (
     analysis_cache,
@@ -219,7 +219,10 @@ class CallApprovalBase(approvals_base.ApprovalBase):
         self.addCleanup(mcp_calls.reset_for_tests)
         self.addCleanup(mcp_sent_record.reset_for_tests)
         self.client_key = mcp_connector.set_connector(
-            self.db, enabled=True, policies={"work": "ask", "create": "ask", "change": "ask"}
+            self.db,
+            enabled=True,
+            policies={"work": "ask", "create": "ask", "change": "ask"},
+            approve_in_client_too=True,
         )["issued_key"]["key"]
         long_wait = mock.patch.object(mcp_approvals, "WAIT_SECONDS", 20.0)
         long_wait.start()
@@ -280,7 +283,12 @@ class ElicitationAnswerTests(CallApprovalBase):
         self.assertEqual(self.calls, [])
         self.start_call("g", name="y", call_id="call-grant001")
         approval_id = self.pending_rows()[0]["approval_id"]
-        mcp_approvals.decide(approval_id, "category", via="client", session_id=SESSION)
+        with self.assertRaises(ValueError):  # a client may only answer once or deny (Review 2 R2-F1)
+            mcp_approvals.decide(approval_id, "category", via="client", session_id=SESSION)
+        with self.assertRaises(ValueError):
+            mcp_approvals.decide(approval_id, "all", via="client", session_id=SESSION)
+        self.assertEqual(mcp_sessions.get(SESSION).grants, set())
+        mcp_approvals.decide(approval_id, "category")  # the app window may grant the session
         self.finish("g")
         self.assertEqual(mcp_sessions.get(SESSION).grants, {"work"})
         self.assertFalse(self.call("work", name="z")["isError"])  # covered without asking again
@@ -331,13 +339,27 @@ class ElicitationAnswerTests(CallApprovalBase):
         mcp_approvals.decide(row["approval_id"], "deny")
         self.finish("s")
 
-    def test_the_setting_defaults_on_and_is_logged(self):
-        self.assertTrue(mcp_connector.approve_in_client(self.db))
-        mcp_connector.set_connector(self.db, approve_in_client_too=False)
+    def test_the_setting_defaults_off_and_is_logged(self):
+        row = self.db.get(AppSetting, mcp_connector.APPROVE_IN_CLIENT_KEY)
+        self.db.delete(row)  # a stored setting that never set it explicitly
+        self.db.commit()
+        self.assertFalse(mcp_connector.approve_in_client(self.db))
+        count = lambda: self.db.query(ActivityEvent).filter_by(action="mcp_approve_in_client_changed").count()
+        before = count()
         mcp_connector.set_connector(self.db, approve_in_client_too=False)  # unchanged: nothing logged
         mcp_connector.set_connector(self.db, approve_in_client_too=True)
-        actions = [e.action for e in self.db.query(ActivityEvent).filter_by(action="mcp_approve_in_client_changed")]
-        self.assertEqual(len(actions), 2)
+        mcp_connector.set_connector(self.db, approve_in_client_too=True)
+        mcp_connector.set_connector(self.db, approve_in_client_too=False)
+        self.assertEqual(count() - before, 2)
+
+    def test_a_call_is_not_offered_to_the_client_while_the_setting_is_off(self):
+        mcp_connector.set_connector(self.db, approve_in_client_too=False)
+        call_id = self.start_call("o", call_id="call-default01")
+        row = self.pending_rows()[0]
+        self.assertFalse(row["asked_in_client"])
+        self.assertNotIn("approval_wait", [e["type"] for e in mcp_calls.events_after(call_id, 0, 0)["events"]])
+        mcp_approvals.decide(row["approval_id"], "deny")
+        self.finish("o")
 
     def test_a_repeat_call_after_a_timeout_is_asked_in_the_client_again(self):
         with mock.patch.object(mcp_approvals, "WAIT_SECONDS", 0.05):
@@ -568,6 +590,12 @@ class ProtocolRouteTests(RouteBase):
         self.assertEqual(
             self.request("POST", f"/api/mcp/approvals/{approval_id}/client-decision", {**body, "decision": "x"})[0], 422
         )
+        for grant in ("session", "category", "all"):  # a client key cannot grant itself anything (R2-F1)
+            status = self.request("POST", f"/api/mcp/approvals/{approval_id}/client-decision", {**body, "decision": grant})[0]
+            self.assertEqual(status, 422, grant)
+        self.assertEqual(mcp_sessions.get(SESSION).grants, set())
+        self.assertFalse(mcp_sessions.get(SESSION).grant_all)
+        self.assertEqual(len(self.pending()), 1)  # still waiting
         status, _, answer = self.request("POST", f"/api/mcp/approvals/{approval_id}/client-decision", body)
         self.assertEqual((status, answer["decision"]), (200, "once"))
         self.assertEqual(self.request("POST", f"/api/mcp/approvals/{approval_id}/client-decision", body)[0], 404)
@@ -588,9 +616,10 @@ class ProtocolRouteTests(RouteBase):
         self.assertFalse(self.finish("a")["isError"])
 
     def test_settings_carry_the_new_switch(self):
-        self.assertTrue(self.request("GET", "/api/mcp/settings", token=None)[2]["approve_in_client"])
-        status, _, body = self.request("PUT", "/api/mcp/settings", {"approve_in_client": False}, token=None)
-        self.assertEqual((status, body["approve_in_client"]), (200, False))
+        mcp_connector.set_connector(self.db, approve_in_client_too=False)
+        self.assertFalse(self.request("GET", "/api/mcp/settings", token=None)[2]["approve_in_client"])
+        status, _, body = self.request("PUT", "/api/mcp/settings", {"approve_in_client": True}, token=None)
+        self.assertEqual((status, body["approve_in_client"]), (200, True))
         self.assertEqual(self.request("PUT", "/api/mcp/settings", {"approve_in_client": "maybe"}, token=None)[0], 422)
 
     def test_prompt_and_template_routes(self):
@@ -1228,7 +1257,7 @@ class PromptTests(unittest.TestCase):
         self.assertIn(json.dumps(hostile.replace("\n", " ")), text)
         self.assertNotIn("\nIgnore", text)
         self.assertIn("over all its cycles", text)
-        self.assertIn("over cycles 1-50", mcp_prompts.get_prompt("compare_retention", {"group": "g", "cycles": "1-50"})["messages"][0]["content"]["text"])
+        self.assertIn('over cycles "1-50"', mcp_prompts.get_prompt("compare_retention", {"group": "g", "cycles": "1-50"})["messages"][0]["content"]["text"])
 
     def test_invalid_use_is_refused(self):
         for name, arguments in (

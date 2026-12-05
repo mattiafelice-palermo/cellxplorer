@@ -430,6 +430,10 @@ Cellxplorer/
 │   ├── test_mcp_bridge_protocol.py Concurrent bridge, elicitation, progress, cancel, EOF shutdown and a source-run smoke (Spec 126.13)
 │   ├── test_mcp_family_tasks.py    MCP multi-plot tasks, family settings, parity, values, find_dcir_pulses (Spec 126.8)
 │   ├── test_mcp_time_capacity.py   MCP Time/Capacity settings, parity, downsampling, figure gate, provenance (Spec 126.9)
+│   ├── test_mcp_review2_privacy.py Review 2: hidden names, source labels, figure scope (Spec 126)
+│   ├── test_mcp_review2_science.py Review 2: metrics settings, export markers, thinning, group oracle (Spec 126)
+│   ├── test_mcp_review2_golden.py  Review 2: Time/Capacity values against exact golden rows (Spec 126)
+│   ├── test_mcp_review2_editor.py  Review 2: Recompute compare-and-swap (Spec 126)
 │   ├── test_mcp_family_golden_parity.py MCP family values against the routes on the golden corpus (Spec 126.8)
 │   ├── test_chargeability.py       Formula matching and raw-curve scientific tests
 │   ├── test_rate_capability.py     Sweep, CC-only, and common-rate normalization tests

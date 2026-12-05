@@ -8,6 +8,7 @@ import { lazy, Suspense, useState } from "react";
 import {
   ApiError,
   commentOnMcpTask,
+  del,
   exportMcpTaskSentRecord,
   getMcpTask,
   getMcpTaskSentRecord,
@@ -129,7 +130,17 @@ export function AiTaskWatch({ taskId, onBack, onOpenAnalysis }: {
       // The scientist's copy first, of the revision shown; the hold is refused when the assistant moved on.
       const current = await getMcpTask(taskId);
       const copy = await createTaskCopy(current);
-      await takeOverMcpTask(taskId, { analysis_id: copy.id, expected_revision: current.revision });
+      try {
+        await takeOverMcpTask(taskId, { analysis_id: copy.id, expected_revision: current.revision });
+      } catch (error) {
+        // The copy was made only for this take-over; when the server refused it (not a lost
+        // response, after which the hold may exist), remove it so a retry does not pile up copies.
+        if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+          await del(`/api/analyses/${copy.id}`).catch(() => undefined);
+          void queryClient.invalidateQueries({ queryKey: ["analyses"] });
+        }
+        throw error;
+      }
       return copy;
     },
     onSuccess: async (copy) => {

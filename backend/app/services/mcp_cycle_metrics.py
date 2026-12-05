@@ -53,7 +53,9 @@ METRICS: dict[str, tuple[str, str]] = {
     ),
     "cycles_to_80_pct": (
         "cycle number",
-        "First cycle where retention stays below 80 % for good (brief dips are ignored); never extrapolated, so absent when not reached.",
+        "First cycle after which retention stays below 80 % for good (brief dips are ignored); never extrapolated, "
+        "so absent when retention is still at or above 80 % at the end of the range. When every cycle of the "
+        "range is already below 80 % the app reports the first cycle of the range, not an earlier crossing.",
     ),
     "total_duration_h": ("h", "Total recorded cycling time over every cycle of the cell."),
     "mean_cycle_duration_h": ("h", "Mean cycle duration after the formation cycles, within the range."),
@@ -79,6 +81,46 @@ def _engine():
     from . import analysis_engine
 
     return analysis_engine
+
+
+# Cycles settings that shape the plot or its values, not the summary metrics (``cell_metrics`` reads
+# the cycle range, the retention reference, the skipped check cycles and the cycle pairing only).
+# Accepting them silently would echo a setting that changed nothing.
+_NOT_USED_BY_METRICS = {
+    "quantity": "the metrics are fixed definitions, not a plotted quantity",
+    "normalize_by_mass": "the metrics are in mAh, never per gram",
+    "x_axis": "the metrics do not depend on the plot's horizontal axis",
+    "fec_convention": "the metrics do not use equivalent full cycles",
+    "hide_diagnostic_cycles": "the app's summary metrics include diagnostic cycles",
+    "reindex_diagnostic_cycles": "the app's summary metrics include diagnostic cycles",
+    "diagnostic_tolerance": "the app's summary metrics include diagnostic cycles",
+    "ce_overlay": "it only changes a plot",
+    "dispersion": "metrics report SD and standard error for groups, not a chosen band",
+    "min_n_for_band": "it only changes a plotted replicate band",
+    "aggregate_replicates": "groups are always summarised per member and as mean/SD/n",
+    "show_individual_cells": "groups are always summarised per member and as mean/SD/n",
+}
+
+
+def _check_settings(settings: CycleSettings) -> None:
+    """Refuse a setting the summary metrics do not use, and a skip interval that skips nothing."""
+    defaults = CycleSettings()
+    ignored = [
+        name for name in _NOT_USED_BY_METRICS
+        if name in settings.model_fields_set and getattr(settings, name) != getattr(defaults, name)
+    ]
+    if ignored:
+        reasons = "; ".join(f"{name}: {_NOT_USED_BY_METRICS[name]}" for name in ignored)
+        raise ToolInputError(
+            "These settings have no effect on summary metrics and are not accepted: "
+            f"{reasons}. Use cycle_start, cycle_end, retention_reference, exclude_check_cycles_every_n or "
+            "cycle_pairing, which the metrics do use; get_cycle_values accepts the plot settings."
+        )
+    if settings.exclude_check_cycles_every_n == 1:
+        raise ToolInputError(
+            "exclude_check_cycles_every_n 1 would skip nothing in the app; use 0 for no skipping, "
+            "or 2 or more to skip every Nth cycle."
+        )
 
 
 # ------------------------------------------------------------------ the numbers
@@ -141,14 +183,18 @@ def _comparability_notes(series: dict, metrics: dict) -> list[str]:
                     f"{len(small)} cycle(s) delivered under {int(SMALL_CYCLE_FRACTION * 100)} % of the median "
                     f"discharge capacity ({median:.4g} mAh): cycle {listed}{more}. These are probably diagnostic "
                     "(check-up) cycles run differently, or partial or interrupted cycles. The app's summary "
-                    "metrics include them (hide_diagnostic_cycles does not change these metrics), so they pull "
+                    "metrics always include them (hiding diagnostic cycles only changes a plot), so they pull "
                     "the straight-line fade and the means. Look at them with get_cycle_values, and narrow "
                     "cycle_start/cycle_end when a metric should leave them out."
                 )
                 if pairs[-1][0] in small:
+                    last = pairs[-1][0]
+                    describes = "retention_last_pct describes"
+                    if metrics.get("cycles_to_80_pct") == last:
+                        describes = "retention_last_pct and cycles_to_80_pct describe"
                     notes.append(
-                        f"The last cycle ({pairs[-1][0]}) is one of them, so it is probably unfinished: "
-                        "retention_last_pct and cycles_to_80_pct describe that cycle, not the cell's state."
+                        f"The last cycle ({last}) is one of them, so it is probably unfinished: "
+                        f"{describes} that cycle, not the cell's state."
                     )
     fade = metrics.get("fade_pct_per_100_cycles")
     if isinstance(fade, (int, float)) and math.isfinite(fade) and fade < 0:
@@ -235,6 +281,8 @@ def group_summary(rows: list[dict]) -> dict:
 
 def _compute(db: Session, samples: list[SampleRef], settings: CycleSettings) -> tuple[dict, dict, list[dict]]:
     from .cycles_compute import compute_cycles_result
+
+    _check_settings(settings)
 
     effective, problems, resolved = mcp_cycles.validate(db, samples, settings)
     if problems:
@@ -348,6 +396,11 @@ def _compare_groups(db: Session, args: CompareGroupsInput) -> dict:
                 "id": item["id"],
                 "name": item["name"],
                 "n_members": len(members),
+                "member_notes": [
+                    {"cell_id": series["cell_id"], "name": series["cell_name"], "notes": notes}
+                    for series, _metrics, notes in members
+                    if notes
+                ],
                 "stats": {name: _stats(_numbers(rows, name)) for name in args.metrics},
             }
         )
@@ -357,7 +410,14 @@ def _compare_groups(db: Session, args: CompareGroupsInput) -> dict:
         entries = []
         for group in per_group:
             stats = group["stats"][name]
-            entry: dict[str, Any] = {"group_id": group["id"], "group": group["name"], **stats}
+            entry: dict[str, Any] = {
+                "group_id": group["id"], "group": group["name"], "n_members": group["n_members"], **stats
+            }
+            if stats["n"] < group["n_members"]:
+                entry["n_note"] = (
+                    f"Only {stats['n']} of {group['n_members']} members have a value for this metric "
+                    "(a member without one, for example one that never fell below 80 %, is left out of the mean)."
+                )
             if group is not reference:
                 ref = reference["stats"][name]
                 if stats["mean"] is None or ref["mean"] is None:
@@ -377,6 +437,10 @@ def _compare_groups(db: Session, args: CompareGroupsInput) -> dict:
         "summary": f"Compared {len(per_group)} groups on {len(args.metrics)} metric(s) against '{per_group[0]['name']}'.",
         "note": NO_SIGNIFICANCE_NOTE,
         "reference_group": {"id": per_group[0]["id"], "name": per_group[0]["name"]},
+        "groups": [
+            {key: group[key] for key in ("id", "name", "n_members", "member_notes") if group[key] or key != "member_notes"}
+            for group in per_group
+        ],
         "settings": effective,
         "data_signature": result.get("data_signature"),
         "metrics": comparisons,

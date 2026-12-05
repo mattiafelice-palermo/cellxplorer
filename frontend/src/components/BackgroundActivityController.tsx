@@ -36,7 +36,7 @@ import { aiHeaderLabel, aiSavedNewAnalysis, approvalNotificationText, savedAnaly
 import { MCP_APPROVALS_QUERY_KEY } from "../features/mcp/AiApprovals";
 import { listenForAiApprovalNotification, showAiApprovalNotification } from "../aiApprovalNotifications";
 import { listenForAiChangeNotification, showAiChangeNotification } from "../aiChangeNotifications";
-import { changeNotificationText, changeTarget, changesToAnnounce } from "../features/mcp/mcpVisibilityPolicy";
+import { changeInvalidationKeys, changeNotificationText, changeTarget, changesToAnnounce, collapseAnnouncements } from "../features/mcp/mcpVisibilityPolicy";
 import { loadNotificationPreferences, NOTIFICATION_PREFERENCES_CHANGED } from "../notificationPreferences";
 import { MCP_SETTINGS_QUERY_KEY } from "./AiConnectionSettings";
 import { ActivityCenter } from "./ActivityCenter";
@@ -122,21 +122,35 @@ export function BackgroundActivityController({
   // A Windows notification for what an AI client created or changed (Spec 126.12). The first poll only
   // records the newest event number, so opening the window never replays old changes.
   const seenChange = useRef<number | null>(null);
+  const changeFetchInFlight = useRef(false);
+  const [changeRetry, setChangeRetry] = useState(0);
   const aiChangeSeq = aiWorking.data?.changeSeq;
   useEffect(() => {
-    if (aiChangeSeq === undefined) return;
+    if (aiChangeSeq === undefined || changeFetchInFlight.current) return;
     const seen = seenChange.current;
     if (seen === null || aiChangeSeq < seen) { seenChange.current = aiChangeSeq; return; }
     if (aiChangeSeq === seen) return;
-    seenChange.current = aiChangeSeq;
-    if (!isTauriApp() || !notificationPreferences.aiChangesEnabled) return;
+    changeFetchInFlight.current = true;
+    // Advance only after the events arrived, so a failed fetch is retried by the next poll.
     void getMcpChanges(seen).then(({ events }) => {
-      changesToAnnounce(seen, aiChangeSeq, events).announce.forEach((event) => {
+      const { announce, seen: next } = changesToAnnounce(seen, aiChangeSeq, events);
+      seenChange.current = next;
+      // Every change refreshes the views it touches, whatever the notification preference says.
+      const stale = new Map<string, readonly unknown[]>();
+      announce.forEach((event) => changeInvalidationKeys(event).forEach((key) => stale.set(JSON.stringify(key), key)));
+      stale.forEach((queryKey) => { void queryClient.invalidateQueries({ queryKey }); });
+      changeFetchInFlight.current = false;
+      setChangeRetry((tick) => tick + 1);
+      if (!isTauriApp() || !notificationPreferences.aiChangesEnabled) return;
+      collapseAnnouncements(announce).forEach((event) => {
         const text = changeNotificationText(event);
         void showAiChangeNotification(text.client, text.text, event.target_kind, event.target_id);
       });
-    }).catch(() => undefined);
-  }, [aiChangeSeq, notificationPreferences.aiChangesEnabled]);
+    }).catch(() => {
+      changeFetchInFlight.current = false;
+      window.setTimeout(() => setChangeRetry((tick) => tick + 1), 3000);
+    });
+  }, [aiChangeSeq, notificationPreferences.aiChangesEnabled, queryClient, changeRetry]);
   const navigateRef = useRef(onNavigate);
   navigateRef.current = onNavigate;
   useEffect(() => {

@@ -191,6 +191,9 @@ def _render_saved_plot(db: Session, args: RenderSavedPlotInput) -> dict:
     plot = next((p for p in spec.get("saved_plots") or [] if str(p.get("id")) == args.plot_id), None)
     if plot is None:
         raise ToolInputError(f"Analysis {args.analysis_id} has no saved plot '{args.plot_id}'.")
+    outside = mcp_access.figure_problem(mcp_access.current(), spec, plot)
+    if outside is not None:
+        raise ToolInputError(outside)
     if mcp_access.current().hide_names:
         raise ToolInputError(
             "Real names are hidden from the AI provider, and a redrawn saved plot shows them. Start a "

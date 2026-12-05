@@ -308,21 +308,44 @@ def _declined(spec: ToolSpec, parsed: BaseModel, summary: str) -> dict:
     return error_result(f"The scientist declined: {summary.rstrip('.')}.")
 
 
+def _approval_hash(parsed: BaseModel) -> str:
+    """Session + tool + arguments; a task-bound call also names the task's revision (Review 2 R2-F19).
+
+    A late "Allow once" then cannot apply to a task that changed after it was asked.
+    """
+    data = parsed.model_dump(mode="json")
+    task_id = getattr(parsed, "task_id", None)
+    if isinstance(task_id, str):
+        data = {**data, "__task_revision": mcp_tasks.revision_of(task_id)}
+    return mcp_approvals.args_hash(data)
+
+
 def _gate(
     db: Session,
     spec: ToolSpec,
     parsed: BaseModel,
     session: mcp_sessions.Session,
-) -> dict | None:
-    """Decide a non-read call (Spec 126 D10); an error result stops it, None lets it run."""
+) -> tuple[dict | None, bool]:
+    """Decide a non-read call (Spec 126 D10); ``(refusal, run_recorded)``.
+
+    A refusal stops the call. ``run_recorded`` says the bulk guard already counted this run.
+    """
     category = spec.category
     policy = mcp_connector.policy_for(db, category)
     if policy == "off":
-        return error_result(mcp_connector.OFF_MESSAGES.get(category, "This action is off in Settings → AI connection."))
+        return error_result(mcp_connector.OFF_MESSAGES.get(category, "This action is off in Settings → AI connection.")), False
     covered = policy == "allow" or session.covers(category)
-    bulk = category in mcp_sessions.BULK_CATEGORIES and mcp_sessions.bulk_tripped(session)
-    if covered and not bulk:
-        return None
+    bulk_category = category in mcp_sessions.BULK_CATEGORIES
+    bulk = False
+    if covered and bulk_category:
+        # Check and count in one step so concurrent workers cannot overshoot the limit.
+        if mcp_sessions.claim_run(session):
+            return None, True
+        bulk = True
+    elif covered:
+        return None, False
+    else:
+        bulk = bulk_category and mcp_sessions.bulk_tripped(session)
     summary = _summary(spec, parsed)
     reason = "bulk" if covered else "policy"
     if bulk:
@@ -334,26 +357,30 @@ def _gate(
         spec.name,
         category,
         summary,
-        mcp_approvals.args_hash(parsed.model_dump(mode="json")),
+        _approval_hash(parsed),
         reason,
         call=mcp_calls.current(),
     )
     if outcome == mcp_approvals.RUN:
-        return None
+        return None, False
     if outcome == mcp_approvals.DENIED:
-        return _declined(spec, parsed, summary)
+        return _declined(spec, parsed, summary), False
     if outcome == mcp_approvals.CALL_CANCELLED:
-        return error_result(CALL_CANCELLED_MESSAGE)
+        return error_result(CALL_CANCELLED_MESSAGE), False
     if outcome == mcp_approvals.CANCELLED:
-        return error_result(
-            "The approval was cancelled because the session ended or the connection was turned off."
+        return (
+            error_result("The approval was cancelled because the session ended or the connection was turned off."),
+            False,
         )
     if outcome == mcp_approvals.LIMIT:
-        return error_result(mcp_approvals.limit_message())
-    return error_result(
-        "Waiting for approval in CellXplorer. Call the tool again with the same arguments once "
-        "the scientist has answered.",
-        {"approval_id": approval.approval_id, "state": "pending"},
+        return error_result(mcp_approvals.limit_message()), False
+    return (
+        error_result(
+            "Waiting for approval in CellXplorer. Call the tool again with the same arguments once "
+            "the scientist has answered.",
+            {"approval_id": approval.approval_id, "state": "pending"},
+        ),
+        False,
     )
 
 
@@ -397,9 +424,12 @@ def call_tool(
     finally:
         mcp_calls.CURRENT.reset(call_token)
         mcp_calls.close_call(call)
+    real_result = result
     result = _scrub_result(access, result)
     # A cancelled call's reply is dropped by the bridge: nothing was sent, so nothing is recorded as sent.
-    _record_visibility(spec, arguments or {}, parsed, result, session, sent=not (call and call.cancelled))
+    _record_visibility(
+        spec, arguments or {}, parsed, result, session, sent=not (call and call.cancelled), real_result=real_result
+    )
     return result
 
 
@@ -446,6 +476,7 @@ def _record_visibility(
     result: dict,
     session: mcp_sessions.Session,
     sent: bool = True,
+    real_result: dict | None = None,
 ) -> None:
     """What was sent (Spec 126.12) and the create/change event for notifications; never fails the call."""
     try:
@@ -461,7 +492,8 @@ def _record_visibility(
             if entry["task_id"]:
                 mcp_tasks.add_sent(entry["task_id"], entry)
         if spec.category in mcp_sessions.BULK_CATEGORIES and not result.get("isError"):
-            structured = result.get("structuredContent")
+            # The app's own toast shows real names (the app is not the AI provider); only the sent record is scrubbed.
+            structured = (real_result if real_result is not None else result).get("structuredContent")
             mcp_changes.record(
                 spec.name,
                 arguments,
@@ -479,10 +511,29 @@ def _dispatch(
     client_name: str | None,
     session: mcp_sessions.Session,
 ) -> tuple[dict, BaseModel | None]:
+    # Tasks belong to the client that started them (Review 2 R2-F14).
+    id_token = mcp_tasks.CURRENT_CLIENT_ID.set(session.client_id)
+    try:
+        return _dispatch_inner(db, spec, arguments, client_name, session)
+    finally:
+        mcp_tasks.CURRENT_CLIENT_ID.reset(id_token)
+
+
+def _dispatch_inner(
+    db: Session,
+    spec: ToolSpec,
+    arguments: dict | None,
+    client_name: str | None,
+    session: mcp_sessions.Session,
+) -> tuple[dict, BaseModel | None]:
     try:
         parsed = spec.input_model.model_validate(arguments or {})
     except ValidationError as error:
         return error_result(_format_validation_error(error)), None
+    own_task_id = getattr(parsed, "task_id", None)
+    if isinstance(own_task_id, str) and not mcp_tasks.visible_to(own_task_id, session.client_id):
+        # Another client's task looks exactly like a missing one: nothing is asked, nothing is revealed.
+        return error_result(f"Unknown task '{own_task_id}'. It may have expired after 24 hours without use."), parsed
     access = mcp_access.current()
     problem = mcp_access.find_problem(access, parsed.model_dump(mode="python"))
     task_id_arg = getattr(parsed, "task_id", None)
@@ -500,7 +551,7 @@ def _dispatch(
         if isinstance(task_id, str) and mcp_tasks.is_held(task_id):
             # Before any approval: nothing may be asked for a task the scientist holds (Spec 126.12).
             return error_result(mcp_tasks.HELD_MESSAGE), parsed
-        refusal = _gate(db, spec, parsed, session)
+        refusal, counted = _gate(db, spec, parsed, session)
         if refusal is not None:
             return refusal, parsed
         if isinstance(task_id, str) and mcp_tasks.is_held(task_id):
@@ -509,7 +560,7 @@ def _dispatch(
         if call is not None and call.cancelled:
             # Cancelled while it waited: nothing is applied afterwards (Spec 126.13).
             return error_result(CALL_CANCELLED_MESSAGE), parsed
-        if spec.category in mcp_sessions.BULK_CATEGORIES:
+        if spec.category in mcp_sessions.BULK_CATEGORIES and not counted:
             mcp_sessions.record_run(session)
     token = mcp_tasks.CURRENT_CLIENT.set((client_name or "").strip()[:80] or None)
     session_token = mcp_tasks.CURRENT_SESSION.set(session.id)

@@ -408,8 +408,15 @@ class ValueParityTests(TimeCapacityBase):
         self.assertEqual(values["x"], {"label": "Specific capacity", "unit": "mAh/g"})
         self.assertEqual(values["y"]["current"], {"label": "C-rate", "unit": "C"})
         self.assertEqual(values["y"]["current_right"], {"label": "Current density", "unit": "mA/cm²"})
-        self.assertIn("capacity_reached", values["cells"][0]["series"][0])
-        self.assertEqual(values["cells"][0]["series"][0]["capacity_reached"]["unit"], "mAh/g")
+        first = values["cells"][0]["series"][0]
+        self.assertNotIn("capacity_reached", first)
+        self.assertEqual(first["capacity_span"]["unit"], "mAh/g")
+        # The span is the width of the cycle on the consecutive axis, not the running total.
+        self.assertAlmostEqual(first["capacity_span"]["value"], first["x_range"]["max"] - first["x_range"]["min"])
+        second = values["cells"][0]["series"][1]
+        self.assertAlmostEqual(second["capacity_span"]["value"], second["x_range"]["max"] - second["x_range"]["min"])
+        self.assertAlmostEqual(second["x_range"]["min"], first["x_range"]["max"])
+        self.assertLess(second["capacity_span"]["value"], second["x_range"]["max"])
 
     def test_continuous_time_ignores_the_cycle_window(self):
         task = structured(self.start_tc(

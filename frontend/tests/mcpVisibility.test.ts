@@ -8,6 +8,8 @@ import {
   canComment,
   canHandBack,
   canTakeOver,
+  changeInvalidationKeys,
+  collapseAnnouncements,
   changeNotificationText,
   changeTarget,
   changesPending,
@@ -135,4 +137,25 @@ test("a notification click goes to a task or an analysis and nothing else", () =
   ]) {
     assert.equal(changeTarget(bad), null);
   }
+});
+
+test("each change names the views it makes stale", () => {
+  const keys = (text: string, kind: "analysis" | "task" | "" = "", id = "") =>
+    changeInvalidationKeys({ text, target_kind: kind, target_id: id }).map((key) => key.join(":"));
+  assert.ok(keys("added 2 plots to analysis 'X'", "analysis", "7").includes("analysis:7"));
+  assert.ok(keys("saved analysis 'X'", "analysis", "7").includes("analyses"));
+  assert.ok(keys("renamed cell 'a' to 'b'").includes("cells"));
+  assert.ok(keys("created replicate group 'G'").includes("replicate-groups"));
+  assert.ok(keys("exported values to f.csv", "task", "t1").includes("downloads-history"));
+  assert.ok(keys("filed analysis 'X'", "analysis", "7").includes("tree"));
+  assert.ok(keys("did something new").includes("cells"));
+  assert.ok(keys("saved analysis 'X'", "analysis", "7").includes("activity"));
+});
+
+test("more than three announcements collapse into one summary", () => {
+  const event = (n: number) => ({ client_name: "Claude", text: `renamed ${n}`, target_kind: "" as const, target_id: "" });
+  assert.equal(collapseAnnouncements([event(1), event(2), event(3)]).length, 3);
+  const summary = collapseAnnouncements([event(1), event(2), event(3), event(4)]);
+  assert.equal(summary.length, 1);
+  assert.match(summary[0].text, /4 changes/);
 });

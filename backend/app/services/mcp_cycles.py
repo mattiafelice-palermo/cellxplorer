@@ -129,7 +129,7 @@ class CycleSettings(_Strict):
     )
     min_n_for_band: int = Field(2, ge=1, le=1000, description="Fewest cells at a cycle for the band to be returned.")
     exclude_check_cycles_every_n: int = Field(
-        0, ge=0, le=100000, description="Skip every Nth cycle (check cycles); 0 skips none."
+        0, ge=0, le=100000, description="Skip every Nth cycle (check cycles), N of 2 or more; 0 and 1 skip none."
     )
     cycle_pairing: Literal["programmed", "charge_discharge", "discharge_charge"] = Field(
         "programmed",

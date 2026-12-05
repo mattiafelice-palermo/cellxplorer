@@ -8,7 +8,7 @@
   [126.2 — Read and calculate tools](126.2-mcp-read-tools.md),
   [126.3 — Tasks, figures and saving](126.3-mcp-tasks-figures.md), then
   [126.4 — Desktop delivery and acceptance](126.4-mcp-desktop-delivery.md).
-  [Review 1](reviews/126-mcp-analysis-sessions-review.md).
+  [Review 1 and review 2](reviews/126-mcp-analysis-sessions-review.md).
   **Amendment 2 (planned 2026-12-04):** approvals and session grants, then the remaining features in
   four rounds. Round 1: [126.5 — Permissions and approvals](126.5-mcp-permissions-approvals.md),
   [126.6 — Library discovery](126.6-mcp-library-discovery.md),

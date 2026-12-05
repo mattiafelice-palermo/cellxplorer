@@ -148,7 +148,7 @@ def _inspect_cell(db: Session, cell: Cell) -> dict:
         sources.append(
             {
                 "position": position,
-                "filename": source.filename,
+                "filename": mcp_access.current().source_name(position, source.filename, source.ext),
                 "format": str(source.ext or "").lower().lstrip("."),
                 "record_count": source.row_count,
                 "cycle_count": source.cycle_count,
@@ -379,7 +379,7 @@ def _entry_names(db: Session, entries: list[dict]) -> list[dict]:
         ref_id = entry.get("ref_id")
         if not mcp_access.entry_sample_ok(access, entry):
             # A sample outside the shared folders: its identity stays private (Spec 126.14).
-            out.append({"kind": "group" if kind == "replicate_group" else "cell", "id": ref_id, "name": None, "outside_shared_folders": True})
+            out.append({"kind": "group" if kind == "replicate_group" else "cell", "name": None, "outside_shared_folders": True})
         elif kind == "replicate_group":
             row = db.get(ReplicateGroup, ref_id)
             out.append({"kind": "group", "id": ref_id, "name": row.name if row else None})
@@ -462,9 +462,9 @@ def _get_saved_plot(db: Session, args: GetSavedPlotInput) -> dict:
     samples = _entry_names(db, entries)
     for sample in samples:
         sample["hidden_in_plot"] = (
-            sample["id"] in hidden_groups
+            sample.get("id") in hidden_groups
             if sample["kind"] == "group"
-            else _direct_cell_hidden(exclusions, sample["id"])
+            else _direct_cell_hidden(exclusions, sample.get("id"))
         )
     result: dict[str, Any] = {
         "summary": f"Saved plot '{plot.get('name') or 'Saved plot'}' of analysis '{analysis.title}'.",
@@ -479,6 +479,10 @@ def _get_saved_plot(db: Session, args: GetSavedPlotInput) -> dict:
         "settings": _plot_settings_in_plain_terms(plot),
     }
     if not args.include_figure:
+        return result
+    outside = mcp_access.figure_problem(mcp_access.current(), spec, plot)
+    if outside is not None:
+        result["figure"] = {"cached": False, "note": outside}
         return result
     figure = None if mcp_access.current().hide_names else _cached_figure(db, analysis, plot)
     if figure is None and mcp_access.current().hide_names:

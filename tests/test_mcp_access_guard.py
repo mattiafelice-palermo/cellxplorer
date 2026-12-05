@@ -250,7 +250,26 @@ class ClientKeyTests(GuardedAppBase):
         self.assertTrue(stolen["isError"])
         self.assertIn("belongs to another client", stolen["content"][0]["text"])
 
+    def test_a_client_key_cannot_grant_itself_a_session_or_category(self):
+        mcp_connector.set_connector(self.db, approve_in_client_too=True)
+        first = mcp_connector.verify_key(self.db, self.key)
+        mcp_tools.call_tool(self.db, "get_library_info", {}, "A", SESSION, client_id=first["id"])
+        pending = mcp_tools.call_tool(
+            self.db, "probe_create", {"name": "g"}, "A", SESSION, call_id="call-grant0001", elicitation_form=True,
+            client_id=first["id"],
+        )
+        approval_id = pending["structuredContent"]["approval_id"]
+        path = f"/api/mcp/approvals/{approval_id}/client-decision"
+        for grant in ("all", "session", "category"):
+            status = self.request("POST", path, {"decision": grant, "session_id": SESSION}, key=self.key)[0]
+            self.assertEqual(status, 422, grant)
+        session = mcp_sessions.get(SESSION)
+        self.assertEqual((session.grants, session.grant_all), (set(), False))
+        self.assertEqual(len(mcp_approvals.pending_list()), 1)
+        self.assertEqual(self.request("POST", path, {"decision": "deny", "session_id": SESSION}, key=self.key)[0], 200)
+
     def test_client_decision_is_bound_to_the_clients_own_session(self):
+        mcp_connector.set_connector(self.db, approve_in_client_too=True)
         second = self.request("POST", "/api/mcp/clients", {"name": "Second"})[1]
         first = mcp_connector.verify_key(self.db, self.key)
         mcp_tools.call_tool(self.db, "get_library_info", {}, "A", SESSION, client_id=first["id"])

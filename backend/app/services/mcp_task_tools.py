@@ -500,7 +500,7 @@ def _family_values(db: Session, view: dict, max_points: int | None = None) -> di
         db, family, view["samples"], settings, "MCP family values", view["kept"], view["plot_key"]
     )
     result = mcp_families.compute_family(db, family, spec)
-    shaped = mcp_families.shape_values(family, result, spec, settings, max_points)
+    shaped = mcp_families.shape_values(family, result, spec, settings, max_points, db)
     return {
         "summary": mcp_families.values_summary(family, shaped, len(resolved)),
         "family": family,
@@ -534,6 +534,10 @@ def _prepare_values(db: Session, view: dict, tool: str) -> None:
     )
 
 
+# Text of mcp_calc_jobs' "all calculation slots are taken" refusal.
+BUSY_MARKER = "calculations are already running in CellXplorer"
+
+
 def _get_task_values(db: Session, args: TaskValuesInput) -> dict:
     from . import mcp_read_tools
 
@@ -563,6 +567,11 @@ def _get_task_values(db: Session, args: TaskValuesInput) -> dict:
         mcp_tasks.add_action(args.task_id, f"{prefix}Calculation cancelled")
         raise
     except Exception as error:
+        if isinstance(error, ToolInputError) and BUSY_MARKER in str(error):
+            # Every calculation slot is taken: retryable, not a failure of the task.
+            mcp_tasks.end_work(args.task_id, True)
+            mcp_tasks.add_action(args.task_id, f"{prefix}Waiting for a free calculation slot")
+            raise
         mcp_tasks.end_work(args.task_id, False)
         # Only a ToolInputError's text is meant for the model; anything else may
         # carry paths or SQL and stays in the log.

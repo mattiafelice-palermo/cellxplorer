@@ -94,8 +94,8 @@ class HoldTests(VisibilityBase):
             mcp_router.take_over_ai_task(
                 task_id, mcp_router.TakeOver(analysis_id=saved["analysis_id"], expected_revision=1), self.db
             )
-            self.assertIsNone(real_gate(*args, **kwargs))
-            return None
+            self.assertIsNone(real_gate(*args, **kwargs)[0])
+            return None, False
 
         with mock.patch.object(mcp_tools, "_gate", side_effect=approved_after_take_over):
             result = call(self.db, "update_task", task_id=task_id, expected_revision=1, settings={"cycle_end": 5})

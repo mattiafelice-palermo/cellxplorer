@@ -19,7 +19,7 @@ test("folders become indented choices, parents before children", () => {
 test("scope updates: the whole library, chosen folders, and no empty folder choice", () => {
   assert.deepEqual(scopeUpdate("library", [4]), { scope: { mode: "library" } });
   assert.deepEqual(scopeUpdate("folders", [4, 5]), { scope: { mode: "folders", folder_ids: [4, 5] } });
-  assert.equal(scopeUpdate("folders", []), null);
+  assert.deepEqual(scopeUpdate("folders", []), { scope: { mode: "folders", folder_ids: [] } });
 });
 
 test("the scope summary says what the assistant can reach", () => {

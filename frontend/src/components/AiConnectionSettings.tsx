@@ -176,7 +176,7 @@ function ClientRow({
           <Button size="compact-xs" variant="default" leftSection={<IconRefresh size={13} />} disabled={busy} onClick={onNewKey}>
             {SETTINGS_LABELS.newKey}
           </Button>
-          <Button size="compact-xs" variant="default" color="red" leftSection={<IconTrash size={13} />} disabled={busy} onClick={onRevoke}>
+          <Button size="compact-xs" variant="light" color="red" leftSection={<IconTrash size={13} />} disabled={busy} onClick={onRevoke}>
             {SETTINGS_LABELS.revoke}
           </Button>
         </Group>
@@ -196,6 +196,7 @@ export function AiConnectionSettings() {
   const [issued, setIssued] = useState<McpIssuedKey | null>(null);
   const [newName, setNewName] = useState("");
   const [revoking, setRevoking] = useState<McpClient | null>(null);
+  const [renewing, setRenewing] = useState<McpClient | null>(null);
   const tree = useQuery({ queryKey: ["tree"], queryFn: () => get<Tree>("/api/tree"), enabled: settings.data?.enabled === true });
   const refresh = () => queryClient.invalidateQueries({ queryKey: MCP_SETTINGS_QUERY_KEY });
   const update = useMutation({
@@ -225,9 +226,10 @@ export function AiConnectionSettings() {
   });
   const revoke = useMutation({
     mutationFn: revokeMcpClient,
-    onSuccess: () => {
+    onSuccess: (_result, revokedId) => {
       setRevoking(null);
-      setIssued(null);
+      // A key panel of another client, issued meanwhile, stays.
+      setIssued((current) => (current && current.client.id === revokedId ? null : current));
     },
     onError: (error) => notifications.show({ message: errorText(error, "Could not revoke the client."), color: "red" }),
     onSettled: refresh,
@@ -291,11 +293,11 @@ export function AiConnectionSettings() {
               <div>
                 <Text size="sm" fw={600}>{SETTINGS_LABELS.approveInClient}</Text>
                 <Text size="xs" c="dimmed">
-                  Clients that support it also show the question themselves. Whichever answer comes first counts, and you can still answer in Activity Center.
+                  Off by default. Turning it on trusts the AI client program: a client that can run commands could answer for you. An answer given there allows one call only; Allow for this session and Allow everything are answered only in CellXplorer.
                 </Text>
               </div>
               <Switch
-                checked={data?.approve_in_client ?? true}
+                checked={data?.approve_in_client ?? false}
                 disabled={!data?.enabled || update.isPending}
                 aria-label={SETTINGS_LABELS.approveInClient}
                 onChange={(event) => update.mutate({ approve_in_client: event.currentTarget.checked })}
@@ -323,8 +325,7 @@ export function AiConnectionSettings() {
                 value={scopeMode}
                 disabled={!data?.enabled || update.isPending}
                 onChange={(value) => {
-                  if (value === "library") update.mutate({ scope: { mode: "library" } });
-                  else update.mutate({ scope: { mode: "folders", folder_ids: access?.scope.folder_ids ?? [] } });
+                  update.mutate(scopeUpdate(value === "library" ? "library" : "folders", access?.scope.folder_ids ?? []));
                 }}
               />
             </Group>
@@ -338,8 +339,7 @@ export function AiConnectionSettings() {
                 value={chosenIds}
                 disabled={!data?.enabled || update.isPending}
                 onChange={(values) => {
-                  const next = scopeUpdate("folders", values.map(Number));
-                  update.mutate(next ?? { scope: { mode: "folders", folder_ids: [] } });
+                  update.mutate(scopeUpdate("folders", values.map(Number)));
                 }}
               />
             )}
@@ -392,7 +392,7 @@ export function AiConnectionSettings() {
                     key={client.id}
                     client={client}
                     busy={newKey.isPending || revoke.isPending}
-                    onNewKey={() => newKey.mutate(client.id)}
+                    onNewKey={() => setRenewing(client)}
                     onRevoke={() => setRevoking(client)}
                   />
                 ))}
@@ -419,6 +419,24 @@ export function AiConnectionSettings() {
           </Stack>
         )}
       </Stack>
+      <Modal opened={renewing !== null} onClose={() => setRenewing(null)} title="Make a new key?" size="sm">
+        <Stack gap="sm">
+          <Text size="sm">
+            {renewing ? `${renewing.name}'s current key stops working at once. You will need to give it the new key.` : ""}
+          </Text>
+          <Group justify="flex-end" gap="xs">
+            <Button variant="default" onClick={() => setRenewing(null)}>Cancel</Button>
+            <Button
+              loading={newKey.isPending}
+              onClick={() => {
+                if (renewing) newKey.mutate(renewing.id, { onSettled: () => setRenewing(null) });
+              }}
+            >
+              Make new key
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
       <Modal opened={revoking !== null} onClose={() => setRevoking(null)} title="Revoke this client?" size="sm">
         <Stack gap="sm">
           <Text size="sm">

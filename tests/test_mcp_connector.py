@@ -223,7 +223,7 @@ class ConnectorStateTests(ConnectorTestBase):
         self.assertEqual((command["server_name"], command["command"], command["args"]), ("cellxplorer-alpha", exe, ["--mcp-bridge"]))
         self.assertEqual(command["env"], {"CELLXPLORER_CHANNEL": "alpha", "CELLXPLORER_DATA": str(Path(self.temp.name))})
         self.assertIsNone(command["cwd"])
-        self.assertIn(f'-- "{exe}" --mcp-bridge', command["codex_command"])
+        self.assertIn(f"-- '{exe}' --mcp-bridge", command["codex_command"])
         self.assertTrue(command["codex_command"].startswith("codex mcp add cellxplorer-alpha --env CELLXPLORER_CHANNEL=alpha"))
         server = json.loads(command["mcp_servers_json"])["mcpServers"]["cellxplorer-alpha"]
         self.assertEqual(server, {"command": exe, "args": ["--mcp-bridge"], "env": command["env"]})

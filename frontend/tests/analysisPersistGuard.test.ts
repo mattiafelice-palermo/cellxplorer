@@ -195,8 +195,10 @@ test("a resync after this editor's own Recompute takes the new time, after any s
   assert.deepEqual(sent, ["t3"]);
 });
 
-test("the Recompute button resyncs the guard", () => {
+test("the Recompute button writes through the guard with its precondition (Review 2, R2-F7)", () => {
   const editor = readFileSync(new URL("../src/features/analyses/editor/AnalysisEditor.tsx", import.meta.url), "utf8");
   const recompute = editor.slice(editor.indexOf("const recompute = useMutation"), editor.indexOf("const duplicate = useMutation"));
-  assert.match(recompute, /persistGuard\.resync\(/);
+  assert.match(recompute, /persistGuard\.run\(/);
+  assert.match(recompute, /expected_modified_at: expectedModifiedAt/);
+  assert.match(recompute, /reloadAfterConflict\(outcome\.current\)/);
 });

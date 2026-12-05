@@ -11,6 +11,7 @@ connector boundary).
 from __future__ import annotations
 
 import json
+import re
 import logging
 import os
 import secrets
@@ -46,7 +47,8 @@ POLICY_LABELS = {"work": "Work", "create": "Create", "change": "Change"}
 # The single token of 126.1-126.13; replaced by per-client keys (Spec 126.14) and only deleted now.
 LEGACY_TOKEN_HASH_KEY = "mcp.token_sha256"
 # "Approve in the AI client too" (Spec 126.13): CellXplorer may also ask the client to show an
-# approval (MCP elicitation). On unless the scientist turned it off.
+# approval (MCP elicitation). Off unless the scientist turned it on; the client may answer only
+# "Allow once" or "Deny" (Review 2 R2-F1).
 APPROVE_IN_CLIENT_KEY = "mcp.approve_in_client"
 
 CONNECTOR_FILE_VERSION = 2
@@ -118,7 +120,8 @@ def get_policies(db: Session) -> dict[str, str]:
 
 
 def approve_in_client(db: Session) -> bool:
-    return _get(db, APPROVE_IN_CLIENT_KEY) != "0"
+    """Off unless the scientist turned it on (Review 2 R2-F1): a client may then answer only "once" or "deny"."""
+    return _get(db, APPROVE_IN_CLIENT_KEY) == "1"
 
 
 def policy_for(db: Session, category: str) -> str:
@@ -367,10 +370,18 @@ def reset_contact_for_tests() -> None:
 # ----------------------------------------------------------- bridge command
 
 
+_SAFE_ARGUMENT = re.compile(r"^[A-Za-z0-9_@%+=:,./\-]+$")
+
+
 def _quote(argument: str) -> str:
-    if argument and not any(c in argument for c in ' \t"'):
+    """One argument for the copied command, which is meant for PowerShell (Windows).
+
+    Anything but plain path/word characters is single-quoted with ``'`` doubled, so ``& ; ( ) $``,
+    spaces and quotes are never interpreted by the shell.
+    """
+    if _SAFE_ARGUMENT.match(argument):
         return argument
-    return '"' + argument.replace('"', '\\"') + '"'
+    return "'" + argument.replace("'", "''") + "'"
 
 
 def bridge_command(

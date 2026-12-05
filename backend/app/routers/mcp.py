@@ -14,6 +14,7 @@ Two kinds of route, never mixed:
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -47,6 +48,7 @@ from ..services.activity_log import record_activity
 from ..services.mcp_cycles import ToolInputError
 
 router = APIRouter(prefix="/api/mcp", tags=["mcp"])
+logger = logging.getLogger(__name__)
 
 _DECISION_WORDS = {
     "once": "allowed once",
@@ -54,6 +56,27 @@ _DECISION_WORDS = {
     "all": "allowed for the session (everything)",
     "deny": "declined",
 }
+
+
+def _log_approval(db: Session, message: str, approval: Any, decision: str, via: str | None = None) -> None:
+    """The audit entry of an answer; it must never fail an answer that is already applied."""
+    details = {
+        "client": approval.client_name,
+        "tool": approval.tool,
+        "category": approval.category,
+        "decision": decision,
+    }
+    if via:
+        details["via"] = via
+    try:
+        record_activity(db, category="settings", action="mcp_approval", message=message, details=details)
+        db.commit()
+    except Exception:
+        logger.exception("The AI approval answer could not be logged")
+        try:
+            db.rollback()
+        except Exception:
+            pass
 
 
 class McpPoliciesUpdate(BaseModel):
@@ -236,6 +259,9 @@ def client_decision(
     """
     if not mcp_connector.approve_in_client(db):
         raise HTTPException(403, "Approving in the AI client is off in Settings → AI connection.")
+    if body.decision not in mcp_approvals.CLIENT_DECISIONS:
+        # Session and category grants come from the app window only (Review 2 R2-F1).
+        raise HTTPException(422, "The AI client can only answer Allow once or Deny.")
     if not mcp_sessions.owned_by(body.session_id, client["id"]):
         raise HTTPException(404, "This approval is no longer waiting.")
     try:
@@ -244,20 +270,13 @@ def client_decision(
         raise HTTPException(404, "This approval is no longer waiting.") from None
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
-    record_activity(
+    _log_approval(
         db,
-        category="settings",
-        action="mcp_approval",
-        message=f"AI approval {_DECISION_WORDS[body.decision]} in the AI client: {approval.summary}",
-        details={
-            "client": approval.client_name,
-            "tool": approval.tool,
-            "category": approval.category,
-            "decision": body.decision,
-            "via": "ai_client",
-        },
+        f"AI approval {_DECISION_WORDS[body.decision]} in the AI client: {approval.summary}",
+        approval,
+        body.decision,
+        via="ai_client",
     )
-    db.commit()
     return {"approval_id": approval.approval_id, "decision": body.decision}
 
 
@@ -540,19 +559,7 @@ def decide_approval(approval_id: str, body: ApprovalDecision, db: Session = Depe
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
     # The summary is the only detail kept; arguments never enter the activity log.
-    record_activity(
-        db,
-        category="settings",
-        action="mcp_approval",
-        message=f"AI approval {_DECISION_WORDS[body.decision]}: {approval.summary}",
-        details={
-            "client": approval.client_name,
-            "tool": approval.tool,
-            "category": approval.category,
-            "decision": body.decision,
-        },
-    )
-    db.commit()
+    _log_approval(db, f"AI approval {_DECISION_WORDS[body.decision]}: {approval.summary}", approval, body.decision)
     return {"approval_id": approval.approval_id, "decision": body.decision}
 
 

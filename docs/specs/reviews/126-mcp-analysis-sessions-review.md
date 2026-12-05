@@ -101,3 +101,140 @@ in the log. Tests check that a path in the exception reaches neither the result 
   hidden only inside a group entry. Exclusions name their entry, as in
   `analysis_engine.exclusion_for_unit`; the flag now matches the cell's own entry or a legacy
   cell-wide exclusion (test added).
+
+# 126 — Driving CellXplorer analyses through MCP: review 2
+
+Independent read-only review of `main...bf7b71ef` on `codex/spec-126-mcp-sessions`, cumulative
+over the whole feature with the focus on children 126.5–126.15 (2026-12-05). The reviewer found
+the approval state machine, call cancellation, calculation jobs, task locking, client keys, the
+window-token and Host guards, the config-file refusal paths and the route refactors sound. It
+reported seven important defects and a set of smaller ones. Each was confirmed with a failing
+test or a probe before it was fixed; the resolutions are below.
+
+**Incident during the review.** A reviewer probe called `export_values` on a fresh data root and
+wrote a 336-byte synthetic `TC task.csv` into the real Downloads folder (exports go to the
+`download_folder` setting, else the user's Downloads; there is no environment override). The
+reviewer deleted it, and its absence was confirmed. `docs/agent-knowledge/architecture.md` now
+says that any test or probe that can export must set `download_folder` first.
+
+## Findings
+
+### R2-F1 — important — A client key could answer its own approvals
+
+"Approve in the AI client too" was on by default, and `client-decision` needed only the client
+key and the caller's own session. A client that can run commands could read its key, start a call
+with an elicitation form and answer `all` itself, granting everything for the session. Resolved:
+the setting is off unless the scientist turned it on (`mcp_connector.approve_in_client` is
+`== "1"`). An answer from the client may only be Allow once or Deny: the bridge's form offers just
+those two, `client-decision` returns 422 for any grant, and `mcp_approvals.decide(via="client")`
+refuses grants as well. Session and "allow everything" grants are given only in CellXplorer. The
+Settings switch and the help say that turning it on trusts the client program.
+
+### R2-F2 — important — "Hide real names" was defeated by short assistant strings
+
+Kept strings (task titles and plot names) shielded every name that contained them, so a task
+titled "ll" made every later result show real cell names. Resolved: `Access.scrub_text` matches
+names on the whole text and leaves a match alone only when it lies entirely inside an
+assistant-written span; a value is kept as written only in the assistant's own fields (title,
+plot name, subtitle, note, comment).
+
+### R2-F3 — important — Source file names were returned while names were hidden
+
+`inspect_sample`, `get_protocol` and the `cellxplorer://cell/{id}` resource returned file names
+that usually contain the cell's name. Resolved: while names are hidden they read
+"Source N.ext" (`Access.source_name`).
+
+### R2-F4 — important — Figures of a shared analysis showed unshared samples
+
+`get_saved_plot`, `render_saved_plot` and the saved-plot image resources did not apply the
+entry-level scope check that `start_task_from_analysis` applies. Resolved: `mcp_access.figure_problem`
+withholds the figure (a note in `get_saved_plot`, a refusal in the other two). Rows of samples
+outside the shared folders no longer carry their IDs.
+
+### R2-F5 — important — Time/Capacity values hid the engine's decimation
+
+Values were shaped from the compact overview, already cut to at most 14,400 points over all cells,
+yet reported `downsampled: false` and the decimated point counts. With many cells whole cycles
+disappeared and voltage ranges were wrong (golden cell 101 cycle 11: 3.46–3.46 V instead of
+2.80–3.65 V). Resolved: when the engine sampled the overview, `mcp_time_capacity.shape_values`
+takes per-cycle facts from the full-detail rows of the image export (the session is passed in
+explicitly). If those are unavailable, the result is flagged as a sample and lists cycles without
+values. Tested against the exact golden rows at the default and at 800 points.
+
+### R2-F6 — important — `capacity_reached` was a running total
+
+It was the cumulative coordinate of the consecutive capacity axis (1.99, 3.97, 5.94 mAh for three
+~1 mAh cycles). Resolved: replaced by `capacity_span`, the cycle's span on that axis, which equals
+charge plus discharge throughput; tested against the golden cycle values.
+
+### R2-F7 — important — Recompute overwrote plots the AI had added
+
+The compute route wrote the editor's spec back without a precondition. Resolved: the route
+accepts `expected_modified_at` and refuses a stale write with 409 `analysis_changed`, checked
+again under the write lock after a long computation. The editor's Recompute goes through the
+persist guard's `run`, like a save: serialized with saves, repeated once when only bookkeeping
+moved, and otherwise the server's analysis is reloaded with the "changed elsewhere" notice.
+
+## Smaller points
+
+- **R2-F8 — the bridge test that failed under load was a test-ordering bug.** The helper discarded
+  messages read while waiting for a reply, so a cancel notification sent before the reply was
+  lost. The product's order is valid either way. The helper now keeps a backlog, which fixes this
+  and every similar test in the file.
+- **R2-F9 — a client prompt could open after the approval was answered.** The bridge records
+  resolved approval IDs and checks them under the same lock that registers a prompt.
+- **R2-F10 — AI changes did not refresh open views.** Every change event now invalidates the
+  queries of what it touched (`changeInvalidationKeys`), whatever the notification preference.
+  The poll advances only after the events arrive, retries after a failure, and collapses more than
+  three toasts into one.
+- **R2-F11 — metrics tools accepted settings they ignore.** They now refuse them by name, including
+  `exclude_check_cycles_every_n=1`. `compare_groups` keeps member counts and notes. The
+  unfinished-last-cycle note names `cycles_to_80_pct` only when it is that cycle, and the
+  definition says what the engine does when the whole range is already below 80 %.
+- **R2-F12 — exports.** `export_values` reports `downsampled`, `truncated` and `engine_sampled`;
+  `max_points` is bounded at 10,000; thinning keeps each bucket's ends and finite extremes.
+- **R2-F13 — name scrubbing rewrote numbers.** Machine fields (IDs, `*_at`, durations) are never
+  scrubbed; number-only names shorter than four characters are replaced only as a whole value,
+  and longer ones not inside dates, times or decimals. Accepted limit: a cell named "12" is not
+  hidden when it appears inside a longer free-text sentence.
+- **R2-F14 — tasks were shared between clients.** A task stores its client; other clients get
+  "Unknown task" and do not list it. Tasks from before this change are visible to the app only.
+- **R2-F15 — a name oracle in `create_replicate_group`.** A name taken by a group outside the scope
+  is refused with a neutral message and no ID.
+- **R2-F16 — a task figure drawn before names were hidden stayed readable.** Such a figure is
+  refused while names are hidden; the assistant is told to redraw it.
+- **R2-F17 — client config files.** Comments next to CellXplorer's entry are kept; `.bak` holds the
+  user's original and is never overwritten, later backups are timestamped (last three) without
+  CellXplorer's key; a symlinked config is written through to its target (not exercised here:
+  creating symlinks needs a permission this machine lacks); the copied `codex mcp add` command
+  single-quotes arguments for PowerShell.
+- **R2-F18 — frontend flows.** A refused Take over deletes the copy it made (not when only the
+  response was lost); the render host reports failures other than "no longer claimed"; revoking one
+  client leaves another's new key visible; New key asks first; a handled conflict no longer marks
+  the editor dirty.
+- **R2-F19 — approvals and task content.** The approval hash of a tool with a `task_id` includes
+  the task's revision. The bulk guard checks and counts a run in one step (35 concurrent claims
+  give exactly 20).
+- **R2-F20 — the window token is in the sidecar's environment.** Accepted limit: any process of the
+  same Windows user can read it, as it can read the database.
+- **Nits resolved:** the task module's docstring; a busy calculation no longer fails the task; the
+  app's change toast shows real names (the sent record stays scrubbed); the prompt's `cycles`
+  argument is quoted; `mcp_calc_jobs.calculate` documents its `db.close()`; the
+  `same_protocol_as_cell` limit counts only shared cells; the rate comparison's 5,000-point cut is
+  flagged; Revoke follows the style guide's destructive button; the `scopeUpdate` policy is the one
+  the component uses.
+
+## Answers to the reviewer's questions
+
+- `tasks.json` rewritten whole: kept (at most 20 tasks, atomic writes).
+- `db.close()` inside `calculate`: kept, now documented.
+- Out-of-scope task refusal: kept; it names nothing.
+- `hide_diagnostic_cycles` on the metrics tools: now refused (R2-F11).
+
+## Verification
+
+`python -m unittest discover tests -p "test_mcp*.py"`: 624 tests OK (1 skipped, the symlink case).
+`node --test frontend\tests\*.test.ts`: 1267 pass. `python scripts\check_mcp_question_set.py`: 20 of
+20; `--check-doc`: current. Browser (isolated library, 1400x900): the approve-in-client switch is
+off with the new text, Revoke is red, New key asks "Make a new key?". `python scripts\preflight.py`:
+PREFLIGHT PASSED, exit 0, first run (305 test files/modules, 4/4 stages).

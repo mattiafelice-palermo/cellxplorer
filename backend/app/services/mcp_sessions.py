@@ -239,6 +239,19 @@ def bulk_tripped(session: Session) -> bool:
         return len(session.recent_runs) >= BULK_LIMIT
 
 
+def claim_run(session: Session) -> bool:
+    """Check the bulk guard and record the run in one step (Review 2 R2-F19).
+
+    False when the guard has tripped (nothing is recorded); concurrent workers cannot overshoot.
+    """
+    with _lock:
+        _prune_runs_locked(session)
+        if len(session.recent_runs) >= BULK_LIMIT:
+            return False
+        session.recent_runs.append(_clock())
+        return True
+
+
 def record_run(session: Session) -> None:
     with _lock:
         _prune_runs_locked(session)

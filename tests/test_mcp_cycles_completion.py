@@ -538,10 +538,20 @@ class MetricsTests(CompletionBase):
     def test_refused_settings_are_reported(self):
         result = mcp_tools.call_tool(
             self.db, "get_cycle_metrics",
-            {"samples": [{"kind": "group", "id": self.group.id}], "settings": {"normalize_by_mass": True}},
+            {"samples": [{"kind": "group", "id": self.group.id}],
+             "settings": {"retention_reference": {"mode": "cycle"}}},
         )
         self.assertTrue(result["isError"])
-        self.assertIn("cell-c2", result["content"][0]["text"])
+        self.assertIn("needs a cycle number", result["content"][0]["text"])
+
+    def test_settings_the_metrics_ignore_are_refused_by_name(self):
+        samples = [{"kind": "group", "id": self.group.id}]
+        for setting in ({"normalize_by_mass": True}, {"hide_diagnostic_cycles": True}, {"dispersion": "sem"}):
+            for tool, extra in (("get_cycle_metrics", {}), ("compare_groups", {"groups": [self.group.id, self.group.id + 1], "metrics": ["n_cycles"]})):
+                args = {"samples": samples, **extra, "settings": setting} if tool == "get_cycle_metrics" else {**extra, "settings": setting}
+                result = mcp_tools.call_tool(self.db, tool, args)
+                self.assertTrue(result["isError"], (tool, setting))
+                self.assertIn(next(iter(setting)), result["content"][0]["text"])
 
 
 class CompareGroupsTests(CompletionBase):

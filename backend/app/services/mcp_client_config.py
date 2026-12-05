@@ -11,7 +11,11 @@ after the scientist confirms. Rules for both:
   re-serialises the file with the same indentation and key order, so its formatting (not its
   content) can change; the ``.bak`` copy keeps the original bytes.
 * A file that cannot be parsed, or whose relevant part has an unexpected type, is refused untouched.
-* A ``.bak`` copy of the previous bytes is written next to the file before the change.
+* A backup is written next to the file before the change. ``<file>.bak`` is the user's file as it
+  was before CellXplorer first touched it and is never overwritten. Later applies write
+  ``<file>.bak-<time>`` (the last three are kept) with CellXplorer's own entry, key included,
+  taken out, so no backup carries a key CellXplorer wrote.
+* A symlinked configuration is written through to its target; the link stays a link.
 
 File locations come from ``claude_desktop_path`` and ``codex_path``. Tests set
 ``CELLXPLORER_CLAUDE_DESKTOP_CONFIG`` and ``CELLXPLORER_CODEX_CONFIG`` to temporary files; nothing
@@ -25,6 +29,7 @@ import json
 import os
 import re
 import shutil
+import time
 import tomllib
 from pathlib import Path
 
@@ -134,8 +139,15 @@ def _plan_claude(path: Path, name: str, server: dict) -> dict:
     if text.endswith("\n") or raw is None:
         new_text += "\n"
     bom = raw is not None and raw.startswith(b"\xef\xbb\xbf")
+    without_text = None
+    if replaced:
+        stripped = {**data, "mcpServers": {k: v for k, v in servers.items() if k != name}}
+        without_text = json.dumps(stripped, indent=_indent_of(text), ensure_ascii=False)
+        if text.endswith("\n"):
+            without_text += "\n"
     return {
         "raw": raw,
+        "without_text": without_text,
         "new_text": new_text,
         "bom": bom,
         "replaced": replaced,
@@ -219,6 +231,13 @@ def _plan_codex(path: Path, name: str, server: dict) -> dict:
             end = index + 1
             while end < len(lines) and not _ANY_HEADER.match(lines[end]):
                 end += 1
+            # Comment lines just before the next table belong to that table: keep them.
+            run = end
+            while run > index + 1 and (not lines[run - 1].strip() or lines[run - 1].lstrip().startswith("#")):
+                run -= 1
+            first_comment = next((i for i in range(run, end) if lines[i].lstrip().startswith("#")), None)
+            if first_comment is not None:
+                end = first_comment
             spans.append((index, end))
             index = end
         else:
@@ -262,8 +281,12 @@ def _plan_codex(path: Path, name: str, server: dict) -> dict:
         or {k: v for k, v in after_servers.items() if k != name} != expected_servers
     ):
         raise ConfigRefused("The edit would change more than CellXplorer's entry, so nothing was changed.")
+    without_text = None
+    if spans:
+        without_text = "".join(line for i, line in enumerate(lines) if not any(a <= i < b for a, b in spans))
     return {
         "raw": raw,
+        "without_text": without_text,
         "new_text": new_text,
         "bom": raw is not None and raw.startswith(b"\xef\xbb\xbf"),
         "replaced": replaced,
@@ -302,25 +325,64 @@ def preview(target: str, bridge: dict, masked_bridge: dict) -> dict:
         "action": "replace" if real["replaced"] else "add",
         "other_entries": real["others"],
         "entry": shown["entry"],
-        "backup": str(real["path"]) + ".bak" if real["raw"] is not None else None,
+        "backup": _backup_label(real["path"]) if real["raw"] is not None else None,
     }
 
 
+KEEP_BACKUPS = 3
+
+
+def _backup_label(path: Path) -> str:
+    original = path.with_name(path.name + ".bak")
+    return str(original) if not original.exists() else str(path) + ".bak-<time>"
+
+
+def _backup(path: Path, target: Path, planned: dict) -> str:
+    """Back the file up before it changes; returns the backup's path (see the module notes)."""
+    original = path.with_name(path.name + ".bak")
+    if not original.exists():
+        shutil.copyfile(target, original)
+        return str(original)
+    data = planned["raw"]
+    if planned["without_text"] is not None:
+        data = planned["without_text"].encode("utf-8")
+        if planned["bom"]:
+            data = b"\xef\xbb\xbf" + data
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    backup = path.with_name(f"{path.name}.bak-{stamp}")
+    counter = 1
+    while backup.exists():
+        counter += 1
+        backup = path.with_name(f"{path.name}.bak-{stamp}-{counter}")
+    backup.write_bytes(data)
+    older = sorted(path.parent.glob(glob_escape(path.name) + ".bak-*"), key=lambda p: (p.stat().st_mtime, p.name))
+    for stale in older[:-KEEP_BACKUPS]:
+        stale.unlink(missing_ok=True)
+    return str(backup)
+
+
+def glob_escape(name: str) -> str:
+    return "".join(f"[{c}]" if c in "*?[" else c for c in name)
+
+
 def apply(target: str, bridge: dict) -> dict:
-    """Write the change after the scientist confirmed it; keeps ``<file>.bak``."""
+    """Write the change after the scientist confirmed it; see the module notes for the backups."""
     planned = plan(target, bridge)
     path: Path = planned["path"]
     data = planned["new_text"].encode("utf-8")
     if planned["bom"]:
         data = b"\xef\xbb\xbf" + data
+    backup = None
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        # A symlinked file is written through to its target so the link stays a link.
+        real = Path(os.path.realpath(path))
+        real.parent.mkdir(parents=True, exist_ok=True)
         if planned["raw"] is not None:
-            shutil.copyfile(path, path.with_name(path.name + ".bak"))
-        temp = path.with_name(path.name + ".cellxplorer.tmp")
+            backup = _backup(path, real, planned)
+        temp = real.with_name(real.name + ".cellxplorer.tmp")
         try:
             temp.write_bytes(data)
-            os.replace(temp, path)
+            os.replace(temp, real)
         finally:
             temp.unlink(missing_ok=True)
     except OSError:
@@ -329,6 +391,6 @@ def apply(target: str, bridge: dict) -> dict:
         "target": target,
         "client": LABELS[target],
         "path": str(path),
-        "backup": str(path) + ".bak" if planned["raw"] is not None else None,
+        "backup": backup,
         "replaced": planned["replaced"],
     }

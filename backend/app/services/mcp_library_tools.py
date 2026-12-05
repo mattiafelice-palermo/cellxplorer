@@ -29,6 +29,7 @@ from . import (
     mcp_render_queue,
     mcp_task_tools,
     mcp_tasks,
+    mcp_time_capacity,
     replicate_groups,
 )
 from . import windows_known_folders
@@ -348,6 +349,9 @@ def _create_replicate_group(db: Session, args: CreateGroupInput) -> dict:
         if error.status == 409:
             # A repeat of a lost reply: the same name with the same cells is the same request.
             existing = db.query(ReplicateGroup).filter(ReplicateGroup.name == name).first()
+            if existing is not None and not mcp_access.current().group_ok(existing.id):
+                # Out of the client's scope: neither its ID nor its existence is revealed.
+                raise ToolInputError("A group with this name cannot be created; choose another name.") from None
             if existing is not None and {link.cell_id for link in existing.cell_links} == set(cell_ids):
                 return {
                     "summary": f"Replicate group '{existing.name}' already exists with these cells.",
@@ -475,8 +479,48 @@ class ExportValuesInput(_Strict):
     plot_key: str | None = Field(None, max_length=40, description=mcp_task_tools.PLOT_KEY_NOTE)
     format: Literal["csv", "xlsx"] = "csv"
     max_points: int | None = Field(
-        None, ge=2, description="Time/Capacity only: the most points per curve, as for get_task_values."
+        None,
+        ge=2,
+        le=mcp_time_capacity.MAX_POINTS,
+        description=(
+            "Time/Capacity only: the most points per curve, as for get_task_values "
+            f"(at most {mcp_time_capacity.MAX_POINTS})."
+        ),
     )
+
+
+def _reduction_markers(values: dict) -> dict:
+    """What the file leaves out: curves downsampled for the assistant, values capped per series.
+
+    The file holds exactly what ``get_task_values`` returned, so its own markers are carried over;
+    the file has no room for a comment line without breaking the table.
+    """
+
+    def flagged(node: Any, key: str) -> bool:
+        if isinstance(node, dict):
+            return node.get(key) is True or any(flagged(item, key) for item in node.values())
+        if isinstance(node, list):
+            return any(flagged(item, key) for item in node)
+        return False
+
+    downsampled = bool(values.get("downsampled")) or flagged(values, "downsampled")
+    truncated = flagged(values, "truncated")
+    markers: dict[str, Any] = {}
+    notes: list[str] = []
+    if downsampled:
+        markers["downsampled"] = True
+        notes.append(
+            "The file holds downsampled curves (at most max_points points per series); "
+            "ask for fewer cycles or a larger max_points for more detail."
+        )
+    if truncated:
+        markers["truncated"] = True
+        notes.append("Some series were capped at their value limit; the file does not hold all of their values.")
+    if values.get("engine_sampled"):
+        markers["engine_sampled"] = True
+    if notes:
+        markers["note"] = " ".join(notes)
+    return markers
 
 
 def _export_values(db: Session, args: ExportValuesInput) -> dict:
@@ -504,7 +548,7 @@ def _export_values(db: Session, args: ExportValuesInput) -> dict:
         rows=rows,
     )
     mcp_tasks.add_action(args.task_id, f"Exported values to {saved['file_name']}")
-    return {
+    result = {
         "summary": f"Exported {rows} rows of {len(table.columns)} columns to {saved['file_name']}.",
         "rows": rows,
         "columns": len(table.columns),
@@ -514,6 +558,8 @@ def _export_values(db: Session, args: ExportValuesInput) -> dict:
         "plot_key": values["plot_key"],
         **saved,
     }
+    result.update(_reduction_markers(values))
+    return result
 
 
 class ExportFigureInput(mcp_task_tools.RenderFigureInput):

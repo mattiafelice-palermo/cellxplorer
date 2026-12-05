@@ -36,7 +36,7 @@ import {
   pngDimensions,
 } from "./mcpPolicy";
 import { FAMILY_TAB, sourceFor } from "./mcpFamilySource";
-import { serveRenderQueue } from "./mcpRenderQueue";
+import { isStaleRenderRequest, serveRenderQueue } from "./mcpRenderQueue";
 
 const POLL_SECONDS = 25;
 
@@ -93,7 +93,7 @@ async function buildPortableReport(request: McpRenderRequest): Promise<void> {
     });
     await uploadMcpRenderImage(request.id, html, { variant: "full", contentType: "text/html; charset=utf-8" });
   } catch (error) {
-    if (error instanceof ApiError && (error.status === 409 || error.status === 404) && /no longer/.test(error.message)) return;
+    if (error instanceof ApiError && isStaleRenderRequest(error.status, error.message)) return;
     const reason = error instanceof Error ? error.message.trim() : "";
     await failMcpRender(request.id, `CellXplorer could not build the report. ${reason}`.trim()).catch(() => undefined);
   }
@@ -134,7 +134,7 @@ async function drawRequest(request: McpRenderRequest): Promise<void> {
           max_points_per_cell: timeCapacityFigureRowBudget(plan.pixelWidth, overview),
         });
       } catch (error) {
-        if (error instanceof ApiError && (error.status === 409 || error.status === 404)) throw error;
+        if (error instanceof ApiError && isStaleRenderRequest(error.status, error.message)) throw error;
         detail = null;
       }
       source = timeCapacityFigureSource(overview, spec, base, detail);
@@ -181,8 +181,8 @@ async function drawRequest(request: McpRenderRequest): Promise<void> {
       height: size.height,
     });
   } catch (error) {
-    // A stale or withdrawn request (409/404 on upload) needs no report.
-    if (error instanceof ApiError && (error.status === 409 || error.status === 404)) return;
+    // A stale or withdrawn request needs no report; any other refusal is reported.
+    if (error instanceof ApiError && isStaleRenderRequest(error.status, error.message)) return;
     await failMcpRender(request.id, failureMessage(error)).catch(() => undefined);
   }
 }

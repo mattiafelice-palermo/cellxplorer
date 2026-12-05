@@ -352,6 +352,12 @@ connection is on (off by default, `mcp.enabled` in `AppSetting`).
   (`pngDimensions`), never the planned size.
 - Tests drive the app through raw ASGI because `httpx` (needed by `TestClient`) is not a runtime
   dependency.
+- **MCP exports write to the real Downloads folder unless told otherwise.** `export_values`,
+  `export_figure` and `export_portable_report` write to the `download_folder` setting or, when it is
+  unset, the user's own Downloads folder (`mcp_library_tools.download_folder`). There is no
+  environment override, and a fresh `CELLXPLORER_DATA` root has no setting. Any test or probe that can
+  export must first set `download_folder` to a temporary folder in that database. A review probe that
+  skipped this wrote a file into the real Downloads folder.
 
 ## Persistent data ownership
 

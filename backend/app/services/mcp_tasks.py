@@ -1,10 +1,12 @@
-"""In-memory AI assistant tasks and their action log (Spec 126.3).
+"""AI assistant tasks and their action log (Spec 126.3).
 
 A task is one assistant working session: a sample set, one or more plots (each a
 family and its settings; Spec 126.8), a revision that grows on every accepted
 change, a state and an action history.
-Tasks live in the running backend only (nothing is stored in the library
-database). Limits come from Spec 126 D7. The clock is injectable so expiry can
+Tasks live in the running backend and are saved to ``<data>/mcp/tasks.json`` so a restart keeps
+them (nothing is stored in the library database). Each task remembers the client key that created
+it; a client sees and changes only its own tasks, while the app sees all of them (Review 2 R2-F14).
+Limits come from Spec 126 D7. The clock is injectable so expiry can
 be tested without waiting.
 """
 
@@ -60,6 +62,12 @@ CURRENT_CLIENT: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 # the tools that change the library.
 CURRENT_SESSION: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "mcp_current_session", default=None
+)
+
+
+# The client key behind the current tool call. None (the app, background work) sees every task.
+CURRENT_CLIENT_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "mcp_current_client_id", default=None
 )
 
 
@@ -142,6 +150,8 @@ class Task:
     # What was sent to the AI provider through the connector (``mcp_sent_record``): never values.
     sent: list[dict] = field(default_factory=list)
     sent_dropped: int = 0
+    # The client key that created the task; None (older tasks) means no client owns it.
+    client_id: str | None = None
 
     @property
     def settings(self):
@@ -180,9 +190,27 @@ def _purge_locked() -> None:
         _persist_locked()
 
 
+def _owned(task: Task, client_id: str | None = None) -> bool:
+    """A client sees only its own tasks; without a client (the app) every task is visible."""
+    viewer = client_id if client_id is not None else CURRENT_CLIENT_ID.get()
+    return viewer is None or task.client_id == viewer
+
+
+def visible_to(task_id: str, client_id: str | None) -> bool:
+    """False when a client asks about a task that is not its own; a missing task is left to the tool."""
+    if client_id is None:
+        return True
+    with _lock:
+        _purge_locked()
+        task = _tasks.get(task_id)
+        return task is None or _owned(task, client_id)
+
+
 def _require_locked(task_id: str, touch: bool = True) -> Task:
     _purge_locked()
     task = _tasks.get(task_id)
+    if task is not None and not _owned(task):
+        task = None  # someone else's task looks exactly like a missing one
     if task is None:
         raise ToolInputError(
             f"Unknown task '{task_id}'. It may have expired after 24 hours without use; "
@@ -409,6 +437,7 @@ def create_task(
             touched=now,
             changed=now,
             source_analysis_id=source_analysis_id,
+            client_id=CURRENT_CLIENT_ID.get(),
         )
         _tasks[task.id] = task
         _append_locked(task, f"Started task '{task.title}'")
@@ -578,7 +607,7 @@ def get_task(task_id: str, after_seq: int | None = None, touch: bool = True) -> 
 def list_tasks() -> list[dict]:
     with _lock:
         _purge_locked()
-        return [_snapshot_locked(t) for t in sorted(_tasks.values(), key=lambda t: t.created)]
+        return [_snapshot_locked(t) for t in sorted(_tasks.values(), key=lambda t: t.created) if _owned(t)]
 
 
 def summaries() -> list[dict]:
@@ -737,7 +766,7 @@ def full_task(task_id: str) -> dict[str, Any] | None:
     with _lock:
         _purge_locked()
         task = _tasks.get(task_id)
-        if task is None:
+        if task is None or not _owned(task):
             return None
         return {
             "samples": list(task.samples),
@@ -777,12 +806,14 @@ def is_held(task_id: str) -> bool:
     with _lock:
         _purge_locked()
         task = _tasks.get(task_id)
-        return bool(task and task.held)
+        return bool(task and _owned(task) and task.held)
 
 
 def _live_locked(task_id: str) -> Task:
     _purge_locked()
     task = _tasks.get(task_id)
+    if task is not None and not _owned(task):
+        task = None
     if task is None:
         raise ToolInputError(
             f"Unknown task '{task_id}'. It may have expired after 24 hours without use."
@@ -962,6 +993,7 @@ def _task_to_dict(task: Task) -> dict:
         "next_note": task.next_note,
         "sent": task.sent,
         "sent_dropped": task.sent_dropped,
+        "client_id": task.client_id,
     }
 
 
@@ -1006,6 +1038,7 @@ def _task_from_dict(data: dict) -> Task:
         next_note=int(data.get("next_note", 1)),
         sent=list(data.get("sent") or []),
         sent_dropped=int(data.get("sent_dropped", 0)),
+        client_id=data.get("client_id") if isinstance(data.get("client_id"), str) else None,
     )
     if task.held and task.held_copy_id is None:
         task.held = False

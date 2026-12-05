@@ -30,6 +30,9 @@ MAX_PENDING_PER_SESSION = 5
 MAX_PENDING_TOTAL = 20
 
 DECISIONS = ("once", "category", "all", "deny")
+# What the AI client's own prompt may answer (Review 2 R2-F1): a client key must never be able to
+# grant itself a session or category; those grants come from the app window only.
+CLIENT_DECISIONS = ("once", "deny")
 
 # Outcomes of ``await_decision``.
 RUN = "run"
@@ -234,6 +237,8 @@ def decide(approval_id: str, decision: str, *, via: str = "app", session_id: str
     """
     if decision not in DECISIONS:
         raise ValueError("Unknown decision.")
+    if via == "client" and decision not in CLIENT_DECISIONS:
+        raise ValueError("The AI client can only answer Allow once or Deny.")
     with _cond:
         _purge_locked()
         approval = _approvals.get(approval_id)

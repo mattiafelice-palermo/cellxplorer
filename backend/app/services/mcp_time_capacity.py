@@ -5,8 +5,13 @@ curves per sample and cycle. Nothing here is a new calculation: every x, voltage
 dQ/dV, dV/dQ, charge balance and SOC number is a number the Time/Capacity route returns,
 converted only where the card converts (current to mA/cm2 or C-rate, shown time units). The
 curves are downsampled to ``max_points`` per series with the engine's own sampler
-(``analysis_engine._downsample_indices``), which keeps each narrow excursion; per-cycle facts
-come from the full overview rows and the engine's exact ``display_cycle_spans``.
+(``analysis_engine._downsample_indices``), which keeps each narrow excursion.
+
+The overview itself is decimated by the engine (a per-cell point budget, ``display_sampled``), so
+cycles can lose most rows or vanish. When any trace is decimated the values are taken from the
+engine's full-detail rows instead (the rows an image export uses), so ranges, point counts and
+cycles are those of the data; only if even that is out of reach is the result flagged
+(``engine_sampled``) and its ranges described as those of the drawn sample.
 
 Library names are data: they appear as text only.
 """
@@ -32,6 +37,8 @@ np = LazyModule(_load_numpy)
 DEFAULT_MAX_POINTS = 2000
 MAX_POINTS = 10000
 MAX_SERIES = 400
+# Per-cell row ceiling of the full-detail recomputation used when the overview was decimated.
+EXACT_ROWS_PER_CELL = 3_000_000
 
 _CAPACITY_UNITS = {"capacity_mah": "mAh", "capacity_mah_g": "mAh/g", "capacity_mah_cm2": "mAh/cm²"}
 _CURRENT_UNITS = {
@@ -118,12 +125,31 @@ def _current(raw: np.ndarray, kind: str, trace: dict, settings: Any, missing: se
     return raw
 
 
-def _thin(take: np.ndarray, max_points: int) -> np.ndarray:
-    """A hard cap: the sampler can overshoot its budget by a few rows."""
+def _thin(take: np.ndarray, max_points: int, primary: np.ndarray | None = None) -> np.ndarray:
+    """A hard cap: the sampler can overshoot its budget by a few rows.
+
+    Each bucket of the sample keeps its two ends and the rows holding the smallest and largest
+    finite ``primary`` value, so an excursion survives even on a curve dense with NaN.
+    """
     if len(take) <= max_points:
         return take
-    keep = np.unique(np.linspace(0, len(take) - 1, max_points).astype("int64"))
-    return take[keep]
+    buckets = max_points // 4
+    if primary is not None and buckets >= 1:
+        values = primary[take]
+        edges = np.linspace(0, len(take), buckets + 1).astype("int64")
+        keep: set[int] = set()
+        for low, high in zip(edges[:-1], edges[1:]):
+            if high <= low:
+                continue
+            keep.update((int(low), int(high) - 1))
+            finite = np.flatnonzero(np.isfinite(values[low:high]))
+            if finite.size:
+                segment = values[low:high][finite]
+                keep.update((int(low + finite[np.argmin(segment)]), int(low + finite[np.argmax(segment)])))
+        if len(keep) <= max_points:
+            return take[np.array(sorted(keep), dtype="int64")]
+    keep_rows = np.unique(np.linspace(0, len(take) - 1, max_points).astype("int64"))
+    return take[keep_rows]
 
 
 def downsample(columns: list[np.ndarray], max_points: int, primary: np.ndarray) -> np.ndarray:
@@ -135,7 +161,7 @@ def downsample(columns: list[np.ndarray], max_points: int, primary: np.ndarray) 
         return np.arange(length, dtype="int64")
     visible = np.isfinite(primary)
     take = engine._downsample_indices(length, max_points, visible, columns)
-    return _thin(np.asarray(take, dtype="int64"), max_points)
+    return _thin(np.asarray(take, dtype="int64"), max_points, primary)
 
 
 def _groups(trace: dict, length: int, by_phase: bool) -> list[tuple[Any, str | None, np.ndarray]]:
@@ -155,7 +181,12 @@ def _span(trace: dict, cycle: Any) -> list[float] | None:
 
 
 def _cycle_facts(settings: Any, trace: dict, cycle: Any, x: np.ndarray) -> dict:
-    """Exact extent of the cycle on the x axis; duration or capacity reached where that is what x means."""
+    """Exact extent of the cycle on the x axis; its duration, or the capacity it spans where x is capacity.
+
+    On the consecutive capacity axis every cycle starts where the previous one ended, so the width
+    of the span is the capacity passed in the cycle (charge and discharge both add to it); the
+    right-hand end alone is the running total since the first selected cycle and is not reported.
+    """
     span = _span(trace, cycle)
     x_range = {"min": span[0], "max": span[1]} if span else _range(x)
     facts: dict[str, Any] = {"x_range": x_range}
@@ -164,7 +195,7 @@ def _cycle_facts(settings: Any, trace: dict, cycle: Any, x: np.ndarray) -> dict:
     if settings.x_axis == "time":
         facts["duration"] = {"value": x_range["max"] - x_range["min"], "unit": settings.time_unit}
     else:
-        facts["capacity_reached"] = {"value": x_range["max"], "unit": _CAPACITY_UNITS[settings.x_axis]}
+        facts["capacity_span"] = {"value": x_range["max"] - x_range["min"], "unit": _CAPACITY_UNITS[settings.x_axis]}
     return facts
 
 
@@ -180,9 +211,36 @@ def _soc_basis(trace: dict, settings: Any) -> dict:
     }
 
 
-def shape_values(result: dict, spec: dict, settings: Any, max_points: int = DEFAULT_MAX_POINTS) -> dict:
-    """Plain curves of a Time/Capacity overview result as the plot card would draw them."""
+def _full_detail_traces(db: Any, spec: dict) -> list[dict] | None:
+    """The engine's undecimated traces for ``spec`` (the rows of an image export), or ``None``."""
+    from . import time_capacity_compute
+
+    if db is None:
+        return None
+    try:
+        result = time_capacity_compute.compute_figure_result(
+            db, spec, None, x_range=None, max_points_per_cell=EXACT_ROWS_PER_CELL
+        )
+    except Exception:  # noqa: BLE001 - the decimated overview is still a truthful, flagged answer
+        return None
+    traces = result.get("cell_traces")
+    return traces if isinstance(traces, list) else None
+
+
+def shape_values(
+    result: dict, spec: dict, settings: Any, max_points: int = DEFAULT_MAX_POINTS, db: Any = None
+) -> dict:
+    """Plain curves of a Time/Capacity overview result as the plot card would draw them.
+
+    When the engine decimated the overview and ``db`` is given, per-cycle facts come from the
+    full-detail rows (the image export's); without ``db`` the result is flagged as a sample.
+    """
     max_points = max(2, min(int(max_points), MAX_POINTS))
+    if any(trace.get("display_sampled") for trace in result.get("cell_traces", [])):
+        full = _full_detail_traces(db, spec)
+        if full is not None:
+            result = {**result, "cell_traces": full}
+    engine_sampled = any(trace.get("display_sampled") for trace in result.get("cell_traces", []))
     view = settings.view
     balance = view == "charge_balance"
     derivative = view in ("dqdv", "dvdq")
@@ -282,16 +340,27 @@ def shape_values(result: dict, spec: dict, settings: Any, max_points: int = DEFA
                     channel: _range(values) for channel, values in v.items()
                 } if len(channels) > 1 else _range(primary_voltage)
             entry["n_points"] = len(take)
-            entry["downsampled"] = bool(len(take) < entry["n_source_points"])
+            entry["downsampled"] = bool(len(take) < entry["n_source_points"]) or bool(trace.get("display_sampled"))
+            if trace.get("display_sampled"):
+                entry["engine_sampled"] = True
             any_downsampled |= entry["downsampled"]
             cycle_series.append(entry)
             total += 1
         if cycle_series:
+            if not derivative and not capped:
+                present = {str(int(entry["cycle"])) for entry in cycle_series if entry["cycle"] is not None}
+                absent = sorted(
+                    int(key) for key in (trace.get("display_cycle_spans") or {}) if key not in present
+                )
+            else:
+                absent = []
             item: dict[str, Any] = {
                 "cell": {"id": trace["cell_id"], "name": trace["cell_name"]},
                 "label": trace.get("label"),
                 "series": cycle_series,
             }
+            if absent:
+                item["cycles_without_values"] = absent
             if trace.get("group_name"):
                 item["group"] = {"id": trace.get("group_id"), "name": trace["group_name"]}
             if balance:
@@ -319,8 +388,10 @@ def shape_values(result: dict, spec: dict, settings: Any, max_points: int = DEFA
         "max_points": max_points,
         "cells": cells,
         "badges": mcp_cycles.plain_badges(result),
-        "downsampled": any_downsampled,
+        "downsampled": any_downsampled or engine_sampled,
     }
+    if engine_sampled:
+        out["engine_sampled"] = True
     if derivative:
         out["smoothing_window"] = settings.smoothing_window
         out["derivative_phase"] = settings.derivative_phase
@@ -328,11 +399,23 @@ def shape_values(result: dict, spec: dict, settings: Any, max_points: int = DEFA
     if hidden:
         out["hidden_by_analysis"] = hidden
     notes: list[str] = []
+    if engine_sampled:
+        notes.append(
+            "The app itself draws this overview from a decimated sample of the rows (its point budget per sample), "
+            "and the full-detail rows were not available: n_source_points, voltage_range, balance_range and "
+            "y_range describe that sample, not every recorded row, and some cycles may be missing or "
+            "reduced to few points (see cycles_without_values). x_range and duration are exact. Use fewer "
+            "cycles (cycle_start and cycle_end) or fewer samples to get more of each curve; max_points cannot "
+            "lift the app's own sampling."
+        )
+    if any(item.get("cycles_without_values") for item in cells):
+        notes.append("cycles_without_values lists cycles the data has but that carry no values to return here.")
     if any_downsampled:
         notes.append(
             f"Curves are downsampled to at most {max_points} points per series (the app's min/max envelope "
             "sampler keeps every narrow excursion). For more detail use fewer cycles (cycles, or cycle_start "
-            f"and cycle_end), fewer samples, or a larger max_points (at most {MAX_POINTS})."
+            f"and cycle_end), fewer samples, or a larger max_points (at most {MAX_POINTS}); ranges and "
+            "n_source_points are those of the full-detail rows."
         )
     if capped:
         notes.append(f"Only the first {MAX_SERIES} series are returned; use fewer cycles or samples.")

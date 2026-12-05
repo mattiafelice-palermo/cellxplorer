@@ -96,7 +96,7 @@ def get_prompt(name: str, arguments: dict[str, Any] | None) -> dict:
         return json.dumps(values[key], ensure_ascii=False)
 
     if name == "compare_retention":
-        window = f" over cycles {values['cycles']}" if values["cycles"] else " over all its cycles"
+        window = f" over cycles {quoted('cycles')}" if values["cycles"] else " over all its cycles"
         text = (
             f"Compare the capacity retention of the CellXplorer replicate group {quoted('group')}{window}.\n"
             "1. Find the group with find_samples (kind group), then look at its members with inspect_sample.\n"

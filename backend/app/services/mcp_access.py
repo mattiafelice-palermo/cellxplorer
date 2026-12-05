@@ -23,6 +23,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable
@@ -59,6 +60,7 @@ _STRUCTURAL_KEYS = frozenset(
     {"kind", "family", "state", "tool", "category", "type", "mimeType", "format", "quantity", "status", "uri"}
 )
 # Argument fields whose text is the assistant's own and is kept as written.
+_ASSISTANT_RESULT_KEYS = frozenset({"title", "plot_name", "subtitle", "note", "comment"})
 _ASSISTANT_TEXT_FIELDS = frozenset({"title", "name", "plot_name", "subtitle", "text", "note", "comment", "label"})
 
 # Tool input fields that name a library object, by what they name. A new tool with another
@@ -284,36 +286,60 @@ class Access:
             kind, analysis_label
         )(ident)
 
+    def source_name(self, position: int, filename: str | None, ext: str | None = None) -> str | None:
+        """A source file's name; "Source N.ext" while real names are hidden (a file name carries the cell's name)."""
+        if filename is None or not self.hide_names:
+            return filename
+        suffix = str(ext or "").lower().lstrip(".") or os.path.splitext(filename)[1].lstrip(".").lower()
+        return f"Source {position}.{suffix}" if suffix else f"Source {position}"
+
     def _pattern(self) -> "re.Pattern[str] | None":
         if self._regex is None and self.mapping:
-            names = sorted(self.mapping, key=len, reverse=True)
-            self._regex = _compile(tuple(names))
+            # A short name without letters ("1", "12") is only ever replaced as a whole value: inside
+            # text it would rewrite dates, counts and other numbers.
+            names = sorted((n for n in self.mapping if _in_text_ok(n)), key=len, reverse=True)
+            if names:
+                self._regex = _compile(tuple(names))
         return self._regex
 
     def scrub_text(self, text: str) -> str:
-        """``text`` with every real library name replaced by its label (assistant-written text kept)."""
+        """``text`` with every real library name replaced by its label.
+
+        Names are matched on the whole text; a match is left alone only when it lies fully inside a
+        string the assistant wrote, so a short assistant string never shields a longer real name.
+        """
         if not self.hide_names or not text:
             return text
+        exact = self.mapping.get(text)
+        if exact is not None:
+            return exact
         pattern = self._pattern()
         if pattern is None:
             return text
-        spans = _keep_spans(text, self.keep)
-        if not spans:
-            return pattern.sub(lambda m: self.mapping.get(m.group(0), m.group(0)), text)
-        out, last = [], 0
-        for start, end in spans:
-            out.append(pattern.sub(lambda m: self.mapping.get(m.group(0), m.group(0)), text[last:start]))
-            out.append(text[start:end])
-            last = end
-        out.append(pattern.sub(lambda m: self.mapping.get(m.group(0), m.group(0)), text[last:]))
-        return "".join(out)
+        spans = _keep_spans(text, tuple(k for k in self.keep if k not in self.mapping))
+
+        def replace(match: "re.Match[str]") -> str:
+            name = match.group(0)
+            if not any(c.isalpha() for c in name) and _numeric_context(text, match):
+                return name
+            if any(start <= match.start() and match.end() <= end for start, end in spans):
+                return name
+            return self.mapping.get(name, name)
+
+        return pattern.sub(replace, text)
 
     def scrub(self, value: Any, key: str | None = None) -> Any:
         """A copy of a JSON-like value with names replaced; numbers and structural words untouched."""
         if not self.hide_names:
             return value
         if isinstance(value, str):
-            return value if key in _STRUCTURAL_KEYS else self.scrub_text(value)
+            if key in _STRUCTURAL_KEYS or _is_machine_key(key):
+                return value
+            if value in self.keep and (
+                key in _ASSISTANT_RESULT_KEYS or (key == "name" and value not in self.mapping)
+            ):
+                return value  # the assistant's own title or plot name, exactly as written
+            return self.scrub_text(value)
         if isinstance(value, dict):
             return {k: self.scrub(v, k if isinstance(k, str) else None) for k, v in value.items()}
         if isinstance(value, (list, tuple)):
@@ -323,6 +349,25 @@ class Access:
                 return value  # a table of numbers (points, pairs)
             return [self.scrub(item, key) for item in value]
         return value
+
+
+def _is_machine_key(key: str | None) -> bool:
+    """Timestamps, ids and versions are never names."""
+    return bool(key) and (key in ("id", "ids") or key.endswith(("_at", "_id", "_ids", "_ms", "_s")))
+
+
+def _in_text_ok(name: str) -> bool:
+    return any(c.isalpha() for c in name) or len(name) >= 4
+
+
+def _numeric_context(text: str, match: "re.Match[str]") -> bool:
+    """True when a number-only name sits inside a date, time, decimal or longer number."""
+    before = text[match.start() - 1] if match.start() > 0 else ""
+    after = text[match.end()] if match.end() < len(text) else ""
+    after2 = text[match.end() + 1] if match.end() + 1 < len(text) else ""
+    if before and (before.isdigit() or before in "-:./+,"):
+        return True
+    return bool(after and (after in "-:/+" or (after in ".," and after2.isdigit())))
 
 
 _REGEX_CACHE: dict[tuple[str, ...], "re.Pattern[str]"] = {}
@@ -500,6 +545,17 @@ def task_problem(access: Access, task_samples: Iterable[Any]) -> str | None:
         ident = getattr(sample, "id", None) if not isinstance(sample, dict) else sample.get("id")
         if kind in ("cell", "group") and isinstance(ident, int) and not access.sample_ok(kind, ident):
             return "That task is not available: it uses samples outside the folders shared with the assistant."
+    return None
+
+
+def figure_problem(access: Access, spec: dict, plot: dict) -> str | None:
+    """A saved plot's figure shows every sample of the analysis: refuse it when any is outside the scope."""
+    if not access.restricted:
+        return None
+    entries = list((spec.get("selection") or {}).get("entries") or [])
+    entries += list((plot.get("selection") or {}).get("entries") or [])
+    if any(isinstance(e, dict) and not entry_sample_ok(access, e) for e in entries):
+        return "This analysis uses samples outside the folders shared with the assistant."
     return None
 
 
