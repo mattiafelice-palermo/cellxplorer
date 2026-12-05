@@ -76,6 +76,11 @@ class RenderRequest:
     created: float
     # The analysis family of the plot (Spec 126.8); the app draws it with that family's builders.
     family: str = "cycles"
+    # "task" draws a task's plot; "saved_plot" redraws an existing analysis's plot (Spec 126.10),
+    # identified by IDs and drawn with the app's own saved-plot export path.
+    kind: str = "task"
+    analysis_id: int | None = None
+    plot_id: str | None = None
     state: str = "queued"
     claimed_at: float | None = None
     acknowledged: bool = False
@@ -90,6 +95,9 @@ class RenderRequest:
     def app_payload(self) -> dict:
         return {
             "id": self.id,
+            "kind": self.kind,
+            "analysis_id": self.analysis_id,
+            "plot_id": self.plot_id,
             "task_id": self.task_id,
             "revision": self.revision,
             "spec": self.spec,
@@ -176,13 +184,21 @@ def submit(
     width: int,
     height: int | None,
     family: str = "cycles",
+    kind: str = "task",
+    analysis_id: int | None = None,
+    plot_id: str | None = None,
 ) -> RenderRequest:
     if width > MAX_SIDE_PX or (height is not None and height > MAX_SIDE_PX):
         raise ToolInputError(f"A figure is at most {MAX_SIDE_PX} x {MAX_SIDE_PX} px.")
     with _cond:
         _sweep_locked()
         active = _active_locked()
-        if any(r.task_id == task_id for r in active):
+        if kind == "saved_plot":
+            if any(r.kind == "saved_plot" and (r.analysis_id, r.plot_id) == (analysis_id, plot_id) for r in active):
+                raise ToolInputError(
+                    "This saved plot already has a figure being drawn; wait for it to finish."
+                )
+        elif any(r.kind == "task" and r.task_id == task_id for r in active):
             raise ToolInputError(
                 "This task already has a figure being drawn; wait for it to finish (one figure "
                 "request at a time per task)."
@@ -198,6 +214,9 @@ def submit(
             spec=spec,
             plot=plot,
             family=family,
+            kind=kind,
+            analysis_id=analysis_id,
+            plot_id=plot_id,
             result_key=result_key,
             format=fmt,
             width=width,
@@ -355,7 +374,7 @@ def _extension(content_type: str) -> str | None:
 def _check_current_locked(request: RenderRequest) -> None:
     if request.state != "claimed":
         raise RenderUploadRejected(409, "This figure request is no longer waiting for an image.")
-    if mcp_tasks.revision_of(request.task_id) != request.revision:
+    if request.kind == "task" and mcp_tasks.revision_of(request.task_id) != request.revision:
         request.state = "failed"
         request.message = "The task changed while the figure was being drawn; ask for it again."
         _cond.notify_all()

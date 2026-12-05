@@ -571,6 +571,10 @@ export type McpTaskFamily = "cycles" | "steps" | "dcir" | "chargeability" | "rat
 
 export interface McpRenderRequest {
   id: string;
+  /** "saved_plot" redraws an existing analysis's plot (Spec 126.10); the default is a task's plot. */
+  kind?: "task" | "saved_plot";
+  analysis_id?: number | null;
+  plot_id?: string | null;
   family?: McpTaskFamily;
   task_id: string;
   revision: number;
@@ -1312,6 +1316,8 @@ export type PlotAspectRatioKey =
   | "custom";
 
 export interface PlotAxisStyle {
+  /** Absent means linear, so saved plots are unchanged (Spec 126.10). */
+  type?: "linear" | "log";
   mode: "auto" | "manual";
   min: number | null;
   max: number | null;
@@ -1510,6 +1516,8 @@ export interface PlotStyle {
   x_title: string | null;
   y_title: string | null;
   y2_title: string | null; // CE overlay axis
+  /** A title drawn above the plot; absent or empty draws none (Spec 126.10). */
+  plot_title?: string | null;
   x_axis: PlotAxisStyle;
   y_axis: PlotAxisStyle;
   y2_axis: PlotAxisStyle;

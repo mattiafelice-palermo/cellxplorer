@@ -153,6 +153,26 @@ connection is on (off by default, `mcp.enabled` in `AppSetting`).
   the twin of the saved-plot export. Figures are off while `config.MCP_TIME_CAPACITY_FIGURES` is False;
   `render_figure` then says so and values still work. A Time/Capacity result has no `sources`, so a
   Time/Capacity-only save pins none. Shading is preserved through kept presentation (`plot_styles`).
+- **MCP figure style is the app's `PlotStyle` (Spec 126.10).** `mcp_style.FigureStyle` is a validated
+  subset; `set_figure_style` writes a complete, normalised style onto the task plot (`TaskPlot.style`),
+  and `build_plot` stores it as `presentation.plot_style` and `plot_styles[tab]`, so the figure, a save and
+  an opened copy agree. Two frontend rules decide meaning and are ported to Python, not re-invented:
+  `normalizePlotStyle` resets every `export_*` field unless `export_settings_version` is 4 (writes always set
+  4; a legacy base is normalised first), and `applyPlotStyleGroups` defines a preset. The defaults, group
+  table and field owners come from `node frontend/scripts/export_style_groups.mjs` into
+  `backend/app/assets/mcp_style_groups.json` (bundled by `package.json` `build:backend` and listed in
+  `audit_backend_bundle.py`); the script's `--apply` and `--normalize` modes are the parity oracle in
+  `tests/test_mcp_figure_style.py`. A new `PlotStyle` field must be given a group in
+  `PLOT_STYLE_FIELD_GROUPS` (it does not compile otherwise) and the JSON regenerated. `PlotAxisStyle.type`
+  and `PlotStyle.plot_title` are optional and absent for every existing plot (linear, no title); the title is
+  applied once in `withReferenceLines`, which ends every family's layout builder, and `axisLayout` carries
+  the log type (manual limits become powers of ten; tick steps are skipped on a log axis). A log axis with
+  zero or negative data empties the export figure through `SavedPlotExportSource.emptyReason`. `render_saved_plot`
+  queues a `kind: "saved_plot"` request (IDs, no task); the window draws it with
+  `buildSavedPlotExportSource`, and its `/result` call only acknowledges the claim.
+- **Export size is exact** (Spec 126.10). `resolveExportPlan` takes the scale from the rounded layout width
+  (`exactExportScale`, nudged up 1e-12 because Plotly truncates `side x scale`) and, for a custom height,
+  searches the nearest integer layouts for one whose height is exact too (`fitCustomCanvas`).
 - **A new Cycles setting touches five places** (Spec 126.7). Add the field to `mcp_cycles.CycleSettings`,
   write it in `cycles_spec()` only when the card writes it (absent-by-default keys stay absent so an
   untouched plot equals a new analysis's spec), add its keys to `mcp_cycles._EXPRESSED` (otherwise a task

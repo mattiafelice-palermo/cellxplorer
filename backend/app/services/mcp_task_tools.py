@@ -55,17 +55,47 @@ def default_cycles_style(db: Session) -> dict | None:
     return default_style(db, "cycles")
 
 
-def build_plot(db: Session, spec: dict, name: str, plot_id: str, family: str = "cycles") -> dict:
+def stored_style(db: Session, tab: str, kept: dict | None) -> dict | None:
+    """The style a task plot has before the assistant sets one, as the app would store it.
+
+    A plot started from an analysis keeps its own (the app reads ``plot_styles[tab]`` first, then the
+    legacy shared ``plot_style``); a new plot gets the scientist's default preset, if any; otherwise
+    None, which every reader resolves to the built-in default.
+    """
+    presentation = (kept or {}).get("presentation") or {}
+    own = (presentation.get("plot_styles") or {}).get(tab) or presentation.get("plot_style")
+    if own:
+        return copy.deepcopy(own)
+    return default_style(db, tab)
+
+
+def build_plot(
+    db: Session,
+    spec: dict,
+    name: str,
+    plot_id: str,
+    family: str = "cycles",
+    style_set: dict | None = None,
+) -> dict:
     """A ``SavedAnalysisPlot`` of ``family``'s tab built from ``spec``.
 
     No style is invented: a preset the scientist made default is applied as the
     editor does for a new plot; otherwise the plot stores none and every reader
-    (``savedPlotStyle``, ``currentPlotStyle``) resolves the built-in default.
+    (``savedPlotStyle``, ``currentPlotStyle``) resolves the built-in default. A style
+    the assistant set (``mcp_style``, Spec 126.10) is stored as the plot's own.
     """
     tab = mcp_families.FAMILY_TAB[family]
     presentation = copy.deepcopy(spec["presentation"])
-    # A plot started from an analysis keeps its own style; a new one gets the preset.
-    style = None if presentation.get("plot_style") else default_style(db, tab)
+    if style_set is not None:
+        presentation["plot_style"] = copy.deepcopy(style_set)
+        presentation["plot_styles"] = {
+            **(presentation.get("plot_styles") or {}),
+            tab: copy.deepcopy(style_set),
+        }
+        style = None
+    else:
+        # A plot started from an analysis keeps its own style; a new one gets the preset.
+        style = None if presentation.get("plot_style") else default_style(db, tab)
     if style is not None:
         presentation["plot_style"] = style
         presentation["plot_styles"] = {tab: copy.deepcopy(style)}
@@ -104,7 +134,12 @@ def _bundle(db: Session, view: dict, task_id: str, title: str, revision: int) ->
         db, view["family"], view["samples"], view["settings"], title, view["kept"], view["plot_key"]
     )
     plot = build_plot(
-        db, spec, view["name"], plot_id_for(task_id, revision, view["plot_key"]), view["family"]
+        db,
+        spec,
+        view["name"],
+        plot_id_for(task_id, revision, view["plot_key"]),
+        view["family"],
+        view.get("style"),
     )
     return spec, plot
 
@@ -445,6 +480,39 @@ def _b64(data: bytes) -> str:
     return base64.b64encode(data).decode("ascii")
 
 
+def attach_figure(structured: dict[str, Any], fmt: str, files: dict[str, Any], uri_base: str) -> None:
+    """Add the drawn figure to a tool result: an image the model can see, or an embedded resource."""
+    full = files["full"]
+    shown = files["model"] if (fmt == "png" and files["model"]) else full
+    if fmt == "png" and files["model"]:
+        structured["note"] = "The image shown is a reduced copy; the full-size file is kept by CellXplorer."
+    if len(shown) > MAX_INLINE_BYTES:
+        structured["note"] = (
+            "The figure is too large to return inline; open a copy of the task in CellXplorer "
+            "or ask for a smaller size."
+        )
+    elif fmt == "png":
+        structured["_extra_content"] = [{"type": "image", "data": _b64(shown), "mimeType": "image/png"}]
+    elif fmt == "svg":
+        structured["_extra_content"] = [
+            {
+                "type": "resource",
+                "resource": {
+                    "uri": f"{uri_base}.svg",
+                    "mimeType": "image/svg+xml",
+                    "text": full.decode("utf-8", errors="replace"),
+                },
+            }
+        ]
+    else:
+        structured["_extra_content"] = [
+            {
+                "type": "resource",
+                "resource": {"uri": f"{uri_base}.pdf", "mimeType": "application/pdf", "blob": _b64(full)},
+            }
+        ]
+
+
 TIME_CAPACITY_FIGURES_OFF = "Figures for Time/Capacity are not available yet; the values are."
 
 
@@ -504,40 +572,7 @@ def _render_figure(db: Session, args: RenderFigureInput) -> dict:
         "height_px": height,
         "bytes": len(full),
     }
-    shown = files["model"] if (args.format == "png" and files["model"]) else full
-    if args.format == "png" and files["model"]:
-        structured["note"] = "The image shown is a reduced copy; the full-size file is kept by CellXplorer."
-    if len(shown) > MAX_INLINE_BYTES:
-        structured["note"] = (
-            "The figure is too large to return inline; open a copy of the task in CellXplorer "
-            "or ask for a smaller size."
-        )
-    elif args.format == "png":
-        structured["_extra_content"] = [
-            {"type": "image", "data": _b64(shown), "mimeType": "image/png"}
-        ]
-    elif args.format == "svg":
-        structured["_extra_content"] = [
-            {
-                "type": "resource",
-                "resource": {
-                    "uri": f"cellxplorer://task/{args.task_id}/figure-r{revision}.svg",
-                    "mimeType": "image/svg+xml",
-                    "text": full.decode("utf-8", errors="replace"),
-                },
-            }
-        ]
-    else:
-        structured["_extra_content"] = [
-            {
-                "type": "resource",
-                "resource": {
-                    "uri": f"cellxplorer://task/{args.task_id}/figure-r{revision}.pdf",
-                    "mimeType": "application/pdf",
-                    "blob": _b64(full),
-                },
-            }
-        ]
+    attach_figure(structured, args.format, files, f"cellxplorer://task/{args.task_id}/figure-r{revision}")
     structured["summary"] = f"Drew {fmt} {width} × {height or '?'} px for revision {revision}."
     return structured
 

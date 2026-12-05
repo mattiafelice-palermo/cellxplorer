@@ -136,7 +136,7 @@ export function BatchImageExportModal({
           if (cancelled) return;
           setCurrentLayout(source.layout);
           if (source.traces.length === 0) {
-            setPreviewFailure(savedPlotEmptyReason(specForSavedPlotView(baseSpec, current), current.tab));
+            setPreviewFailure(savedPlotEmptyReason(specForSavedPlotView(baseSpec, current), current.tab, source));
             return;
           }
           const draw = (traces: Plotly.Data[]) =>
@@ -152,7 +152,7 @@ export function BatchImageExportModal({
           }
           if (cancelled) return;
           setPreviewUrl(url);
-          setPreviewFailure(url ? null : savedPlotEmptyReason(specForSavedPlotView(baseSpec, current), current.tab));
+          setPreviewFailure(url ? null : savedPlotEmptyReason(specForSavedPlotView(baseSpec, current), current.tab, source));
         })
         .catch((error: unknown) => {
           console.error(`Saved plot preview failed for "${current.name}".`, error);
@@ -202,7 +202,7 @@ export function BatchImageExportModal({
           if (cancelRef.current) return;
           if (source.usedOverviewData) overview.push(plot.name);
           if (source.traces.length === 0) {
-            const reason = savedPlotEmptyReason(specForSavedPlotView(baseSpec, plot), plot.tab);
+            const reason = savedPlotEmptyReason(specForSavedPlotView(baseSpec, plot), plot.tab, source);
             throw new Error(reason.charAt(0).toUpperCase() + reason.slice(1));
           }
           const figureOf = (traces: Plotly.Data[]) => exportFigure(traces, source.layout, style, plot.name, plan);

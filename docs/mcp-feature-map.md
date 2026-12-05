@@ -99,13 +99,14 @@ The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
 - [x] The scientist's window, tab and zoom are not disturbed
 - [x] Works with the window minimised (10-minute installed-app run: 11 of 11 figures)
 - [x] Queue limits and an "Open CellXplorer" message when no window is open
-- [ ] Style control: colours, line widths, fonts, legend, axis ranges, log axes, titles
-- [ ] Apply a saved style group or a journal preset
+- [x] Style control: colours and palettes, line widths, markers, per-sample lines, fonts, legend, plot and axis titles, axis ranges, log axes (`set_figure_style`, `get_figure_style`; the same style the app shows and saves)
+- [x] Apply the scientist's saved style presets, by style group as the app does (`list_style_presets`, `apply_style_preset`)
+- [x] Log axes and a plot title in the app itself (Axes section of the style panel), kept in saved plots and exports
 - [ ] Multi-panel figures
-- [ ] Redraw an existing saved plot at a chosen size and format
+- [x] Redraw an existing saved plot at a chosen size and format (`render_saved_plot`; Time/Capacity stays gated)
 - [ ] Figures when no app window is open (headless drawing)
 - [ ] Measured with the window covered by another app
-- [ ] Fix the 1-pixel PNG export truncation (existing export bug, not specific to the AI connection)
+- [x] The 1-pixel PNG export truncation is fixed in the app's own export (scale from the rounded layout; a 1000 px request is 1000 px wide)
 
 ## 7. Saving and handing over
 

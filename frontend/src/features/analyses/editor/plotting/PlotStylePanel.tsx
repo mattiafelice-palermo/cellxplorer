@@ -94,6 +94,11 @@ const COLOR_SWATCHES = Array.from(
   new Set(Object.entries(PLOT_PALETTES).filter(([key]) => key !== "custom").flatMap(([, colors]) => colors))
 );
 
+const AXIS_SCALE_OPTIONS = [
+  { value: "linear", label: "Linear" },
+  { value: "log", label: "Logarithmic" },
+];
+
 export function PlotStylePanel({
   opened,
   spec,
@@ -236,6 +241,13 @@ export function PlotStylePanel({
     setStyle((next) => {
       next[axis] = { ...next[axis] };
       fn(next[axis]);
+    });
+  };
+  // Linear is the absence of `type`, so a plot never switched to log saves exactly as before.
+  const setAxisScale = (axis: "x_axis" | "y_axis" | "y2_axis", value: string) => {
+    setAxis(axis, (next) => {
+      if (value === "log") next.type = "log";
+      else delete next.type;
     });
   };
   const axisRangeError = (axis: PlotStyle["x_axis"]) =>
@@ -549,6 +561,12 @@ export function PlotStylePanel({
           <Accordion.Panel>
             <Stack gap="xs">
               <DebouncedTextInput
+                label="Plot title"
+                placeholder="None"
+                value={style.plot_title ?? ""}
+                onCommit={(value) => setStyle((next) => void (next.plot_title = value.trim() ? value : null))}
+              />
+              <DebouncedTextInput
                 label="X title"
                 placeholder={xTitlePlaceholder ?? (axisScope === "time_capacity" ? "Time / capacity" : "Cycle")}
                 value={style.x_title ?? ""}
@@ -562,6 +580,13 @@ export function PlotStylePanel({
               />
               {xAxisNumeric ? (
                 <>
+                  <Select
+                    label="X scale"
+                    data={AXIS_SCALE_OPTIONS}
+                    value={style.x_axis.type ?? "linear"}
+                    onChange={(value) => value && setAxisScale("x_axis", value)}
+                    allowDeselect={false}
+                  />
                   <Group align="flex-end" wrap="nowrap" gap="xs">
                     <Select
                       label="X range"
@@ -617,6 +642,13 @@ export function PlotStylePanel({
                   Numeric X range and tick controls apply when the view uses proportional spacing.
                 </Text>
               )}
+              <Select
+                label="Y scale"
+                data={AXIS_SCALE_OPTIONS}
+                value={style.y_axis.type ?? "linear"}
+                onChange={(value) => value && setAxisScale("y_axis", value)}
+                allowDeselect={false}
+              />
               <Group align="flex-end" wrap="nowrap" gap="xs">
                 <Select
                   label="Y range"

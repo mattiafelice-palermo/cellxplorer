@@ -216,6 +216,10 @@ def render_request_result(request_id: str, db: Session = Depends(get_db)):
     request = _claimed(request_id)
     # The window is working on it; an unacknowledged claim would go back to the queue.
     mcp_render_queue.acknowledge(request_id)
+    if request.kind == "saved_plot":
+        # The window computes a saved plot through the app's own analysis routes (Spec 126.10).
+        db.close()
+        return {"saved_plot": True}
     try:
         result = mcp_families.compute_family(db, request.family, request.spec)
     except ToolInputError as error:

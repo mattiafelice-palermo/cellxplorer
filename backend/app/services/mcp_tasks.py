@@ -11,6 +11,7 @@ be tested without waiting.
 from __future__ import annotations
 
 import contextvars
+import copy
 import secrets
 import threading
 import time
@@ -69,6 +70,9 @@ class TaskPlot:
     # plot's own settings in every spec built for it.
     kept: dict | None = None
     kept_names: list[str] = field(default_factory=list)
+    # The plot's complete style (``mcp_style``) once the assistant has set one; None keeps the
+    # style a new plot would get (the scientist's default preset, or the app default).
+    style: dict | None = None
 
 
 @dataclass
@@ -244,6 +248,7 @@ def _snapshot_locked(task: Task, after_seq: int | None = None) -> dict:
                 "name": plot.name,
                 "settings": plot.settings.model_dump(),
                 "kept_from_analysis": list(plot.kept_names),
+                "style_set": plot.style is not None,
             }
             for plot in task.plots
         ],
@@ -465,6 +470,25 @@ def remove_plot(task_id: str, expected_revision: int, plot_key: str) -> dict:
         return _snapshot_locked(task)
 
 
+def set_plot_style(
+    task_id: str, expected_revision: int, plot_key: str | None, style: dict, text: str
+) -> dict:
+    """Store ``style`` as one plot's complete style; an accepted change like any other (Spec 126.10)."""
+    with _lock:
+        task = _require_locked(task_id)
+        if task.finished:
+            raise ToolInputError("This task is finished; start a new task.")
+        if expected_revision != task.revision:
+            raise _conflict(task, expected_revision)
+        plot = _plot_locked(task, plot_key)
+        plot.style = copy.deepcopy(style)
+        task.revision += 1
+        task.failed = False
+        task.last_result_key = None
+        _append_locked(task, _plot_prefix(task, plot) + text)
+        return _snapshot_locked(task)
+
+
 def get_task(task_id: str, after_seq: int | None = None, touch: bool = True) -> dict:
     """A snapshot. The app reads with ``touch=False`` so viewing never keeps a task alive."""
     with _lock:
@@ -532,6 +556,7 @@ def current_plot(task_id: str, plot_key: str | None = None) -> dict[str, Any]:
             "name": plot.name,
             "settings": plot.settings,
             "kept": plot.kept,
+            "style": plot.style,
             "revision": task.revision,
             "title": task.title,
             "multi": len(task.plots) > 1,
@@ -547,7 +572,14 @@ def all_plots(task_id: str) -> dict[str, Any]:
             "title": task.title,
             "revision": task.revision,
             "plots": [
-                {"plot_key": p.key, "family": p.family, "name": p.name, "settings": p.settings, "kept": p.kept}
+                {
+                    "plot_key": p.key,
+                    "family": p.family,
+                    "name": p.name,
+                    "settings": p.settings,
+                    "kept": p.kept,
+                    "style": p.style,
+                }
                 for p in task.plots
             ],
         }
@@ -631,7 +663,14 @@ def full_task(task_id: str) -> dict[str, Any] | None:
             "last_result_key": task.last_result_key,
             "kept": task.kept,
             "plots": [
-                {"plot_key": p.key, "family": p.family, "name": p.name, "settings": p.settings, "kept": p.kept}
+                {
+                    "plot_key": p.key,
+                    "family": p.family,
+                    "name": p.name,
+                    "settings": p.settings,
+                    "kept": p.kept,
+                    "style": p.style,
+                }
                 for p in task.plots
             ],
         }

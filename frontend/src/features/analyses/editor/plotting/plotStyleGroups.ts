@@ -21,7 +21,7 @@ export const PLOT_STYLE_GROUPS: readonly { id: PlotStyleGroupId; label: string; 
   { id: "axes_frame", label: "Axes and frame", description: "Grid, zero line, frame, tick marks and label distances" },
   { id: "backgrounds", label: "Backgrounds", description: "Plot and page background colours" },
   { id: "legend", label: "Legend", description: "Legend position, orientation and entry width" },
-  { id: "titles", label: "Axis titles", description: "Custom axis titles" },
+  { id: "titles", label: "Titles", description: "Custom axis titles and the plot title" },
   { id: "series", label: "Series appearance", description: "Colours, lines, markers, CE overlay and per-series styles" },
   { id: "reference_lines", label: "Reference lines", description: "Threshold lines" },
   { id: "export", label: "Export settings", description: "Image size, resolution and data export format" },
@@ -65,6 +65,7 @@ export const PLOT_STYLE_FIELD_GROUPS: { [K in keyof Required<PlotStyle>]: FieldO
   x_title: "titles",
   y_title: "titles",
   y2_title: "titles",
+  plot_title: "titles",
   axis_scopes: "titles",
   shade_scales: "series",
   cycle_shading: "series",
@@ -123,6 +124,9 @@ export const PLOT_STYLE_FIELD_GROUPS: { [K in keyof Required<PlotStyle>]: FieldO
 
 /** The owner of every field inside `x_axis`, `y_axis` and `y2_axis`. */
 export const PLOT_AXIS_FIELD_GROUPS: { [K in keyof Required<PlotAxisStyle>]: PlotStyleGroupId } = {
+  // Log or linear depends on the data (a log axis cannot show zero), so it
+  // travels with the ranges, which presets do not apply by default.
+  type: "ranges",
   mode: "ranges",
   min: "ranges",
   max: "ranges",
@@ -140,7 +144,11 @@ function applyAxis(
 ): PlotAxisStyle {
   const next = { ...source } as Record<string, unknown>;
   for (const [field, group] of Object.entries(PLOT_AXIS_FIELD_GROUPS)) {
-    if (!groups.has(group)) next[field] = (current as unknown as Record<string, unknown>)[field];
+    if (groups.has(group)) continue;
+    const kept = current as unknown as Record<string, unknown>;
+    // An optional field the current axis lacks stays absent (a missing key is not `undefined`).
+    if (field in kept) next[field] = kept[field];
+    else delete next[field];
   }
   return next as unknown as PlotAxisStyle;
 }

@@ -31,6 +31,7 @@ import { timeCapacityTraceIsHidden } from "../families/time-capacity/timeCapacit
 import { specForSavedPlotView } from "../policies/analysisPlotPolicy";
 import { timeCapacityScientificRequestSpec } from "../policies/timeCapacityQueryPolicy";
 import { timeCapacityExportPointBudget } from "../plotting/plotExport";
+import { logAxisProblem } from "../plotting/plotAxisLayout";
 import { interactivePlotTraces } from "../plotting/plotRuntime";
 
 /**
@@ -47,10 +48,23 @@ export interface SavedPlotExportSource {
   layout: Partial<Plotly.Layout>;
   /** Time/Capacity only: the full-detail data could not be loaded. */
   usedOverviewData?: boolean;
+  /** Why the figure has no traces when it is not simply empty (a log axis with no room for the data). */
+  emptyReason?: string;
+}
+
+/**
+ * A figure whose logarithmic axis cannot show its data is not drawn: Plotly
+ * would silently drop the zero and negative values (Spec 126.10). The empty
+ * figure carries the reason through the app's empty-figure messages.
+ */
+function withLogAxisGuard(source: SavedPlotExportSource): SavedPlotExportSource {
+  const problem = logAxisProblem(source.traces, source.layout);
+  return problem ? { ...source, traces: [], pngTraces: [], emptyReason: problem } : source;
 }
 
 /** Why a saved plot's figure has no traces, in the words of the export dialog. */
-export function savedPlotEmptyReason(spec: AnalysisSpec, tab: string): string {
+export function savedPlotEmptyReason(spec: AnalysisSpec, tab: string, source?: SavedPlotExportSource): string {
+  if (source?.emptyReason) return source.emptyReason;
   if (tab === "time_capacity") {
     const cfg = timeCapacityConfig(spec);
     if (cfg.view === "charge_balance" && cfg.balance?.unit === "soc") {
@@ -67,7 +81,7 @@ async function compute<T>(analysisId: number, kind: string, path: string, spec: 
 }
 
 function same(traces: Plotly.Data[], layout: Partial<Plotly.Layout>): SavedPlotExportSource {
-  return { traces, pngTraces: traces, layout };
+  return withLogAxisGuard({ traces, pngTraces: traces, layout });
 }
 
 function manualXRange(layout: Partial<Plotly.Layout>, stacked: boolean): [number, number] | null {
@@ -142,7 +156,12 @@ export function timeCapacityFigureSource(
     detailTraces = [];
   }
   const traces = detailTraces.length ? detailTraces : timeCapacityTracesForResult(result, spec);
-  return { traces, pngTraces: interactivePlotTraces(traces), layout: base.layout, usedOverviewData: detailTraces.length === 0 };
+  return withLogAxisGuard({
+    traces,
+    pngTraces: interactivePlotTraces(traces),
+    layout: base.layout,
+    usedOverviewData: detailTraces.length === 0,
+  });
 }
 
 async function timeCapacitySource(
@@ -168,7 +187,7 @@ async function timeCapacitySource(
   // A preview, like the card's, draws the overview data.
   if (pixelWidth === null) {
     const traces = timeCapacityTracesForResult(result, spec);
-    return { traces, pngTraces: interactivePlotTraces(traces), layout: base.layout };
+    return withLogAxisGuard({ traces, pngTraces: interactivePlotTraces(traces), layout: base.layout });
   }
   // Spec 123 D8: redraw from the recorded rows at the image's resolution.
   let detail: TimeCapacityResult | null = null;
@@ -192,7 +211,7 @@ async function timeCapacitySource(
  */
 export function cyclesExportSource(result: ComputeResult, spec: AnalysisSpec): SavedPlotExportSource {
   const traces = withoutCyclePointSelectionMetadata(cycleTracesForResult(result, spec, false, true));
-  return { traces, pngTraces: interactivePlotTraces(traces), layout: cyclePlotLayout(result, spec, traces) };
+  return withLogAxisGuard({ traces, pngTraces: interactivePlotTraces(traces), layout: cyclePlotLayout(result, spec, traces) });
 }
 
 /** The Steps figure of a result, built as the card's export is (Spec 126.8). */

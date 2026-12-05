@@ -201,6 +201,29 @@ def _register_task_tools() -> None:
 _register_task_tools()
 
 
+def _register_style_tools() -> None:
+    from . import mcp_style_tools
+
+    for tool in mcp_style_tools.STYLE_TOOLS:
+        description = tool["description"]
+        if tool["category"] != "read":
+            description = f"{description} {APPROVAL_NOTE}"
+        register(
+            ToolSpec(
+                name=tool["name"],
+                description=f"{description} {DATA_NOTE}",
+                input_model=tool["input_model"],
+                handler=tool["handler"],
+                read_only=tool["read_only"],
+                category=tool["category"],
+                describe=tool.get("describe"),
+            )
+        )
+
+
+_register_style_tools()
+
+
 # ------------------------------------------------------------------ dispatch
 
 

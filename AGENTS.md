@@ -207,7 +207,7 @@ Cellxplorer/
 │   ├── requirements.txt
 │   └── app/
 │       ├── main.py, config.py, db.py, models.py, responses.py
-│       ├── assets/                 Bundled browser assets for portable reports; mcp_explainers.json
+│       ├── assets/                 Bundled browser assets for portable reports; mcp_explainers.json, mcp_style_groups.json
 │       │                           is generated from the frontend explainers (Spec 126.7)
 │       ├── migrations/             Forward-only database migration registry and revisions
 │       ├── routers/                FastAPI `/api` endpoint modules
@@ -235,6 +235,8 @@ Cellxplorer/
 │           ├── mcp_sessions.py     In-memory bridge sessions, session grants and bulk guard (Spec 126.5)
 │           ├── mcp_approvals.py    Pending approvals, waiting calls and decisions (Spec 126.5)
 │           ├── mcp_task_tools.py   Task, render_figure and save_as_new_analysis tools (Spec 126.3)
+│           ├── mcp_style.py        FigureStyle model, Python ports of normalizePlotStyle/applyPlotStyleGroups (Spec 126.10)
+│           ├── mcp_style_tools.py  set/get_figure_style, style presets, render_saved_plot (Spec 126.10)
 │           ├── mcp_render_queue.py Figure render queue, long-poll claim and render files (Spec 126.3)
 │           ├── cycles_compute.py   Cycles compute without an Analysis row, shared by route and MCP (Spec 126.2)
 │           ├── chargeability.py    Semantic chargeability matching and curve extraction
@@ -279,7 +281,8 @@ Cellxplorer/
 ├── frontend/
 │   ├── package.json, vite.config.ts, tsconfig.json, index.html
 │   ├── scripts/                    export_explainers.mjs (writes the MCP explainer JSON) and
-│   │                               diagnostic_cycle_marks.mjs (detector runner for parity) (Spec 126.7)
+│   │                               diagnostic_cycle_marks.mjs (detector runner for parity) (Spec 126.7);
+│   │                               export_style_groups.mjs (style defaults/groups JSON and parity runner) (Spec 126.10)
 │   ├── public/                     Static application assets, including whats-new/ MP4, poster and captions
 │   ├── vendor/tabler-icons-react/   Pinned licensed subset of used icons and upstream SVG parity references
 │   ├── src/
@@ -397,6 +400,7 @@ Cellxplorer/
 │   ├── test_mcp_approvals.py       MCP policies, approvals, session grants and bulk guard (Spec 126.5)
 │   ├── test_mcp_discovery.py       MCP metadata search, folders, protocol, get_analysis, start from analysis (Spec 126.6)
 │   ├── test_mcp_cycles_completion.py MCP Cycles settings, diagnostics, metrics, comparison, explainers (Spec 126.7)
+│   ├── test_mcp_figure_style.py    MCP figure style, presets, frontend parity, saved-plot redraw (Spec 126.10)
 │   ├── test_mcp_family_tasks.py    MCP multi-plot tasks, family settings, parity, values, find_dcir_pulses (Spec 126.8)
 │   ├── test_mcp_time_capacity.py   MCP Time/Capacity settings, parity, downsampling, figure gate, provenance (Spec 126.9)
 │   ├── test_mcp_family_golden_parity.py MCP family values against the routes on the golden corpus (Spec 126.8)

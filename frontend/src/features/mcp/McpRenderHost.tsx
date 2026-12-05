@@ -21,6 +21,7 @@ import {
   chargeabilityExportSource,
   cyclesExportSource,
   dcirExportSource,
+  buildSavedPlotExportSource,
   rateCapabilityExportSource,
   savedPlotEmptyReason,
   stepsExportSource,
@@ -110,17 +111,25 @@ function sourceFor(family: McpTaskFamily, result: unknown, spec: AnalysisSpec): 
 /**
  * Draw one request exactly as exporting its saved plot from the Cycles card
  * does (same builders, plan, figure and image renderer), then upload it.
+ * A "saved_plot" request (Spec 126.10) redraws an existing analysis's plot as
+ * the app's batch export does: the plot's own style at the requested size.
  */
 async function drawRequest(request: McpRenderRequest): Promise<void> {
   try {
+    const savedPlot = request.kind === "saved_plot";
     const family = request.family ?? "cycles";
-    const tab = FAMILY_TAB[family];
+    const tab = savedPlot ? request.plot.tab : FAMILY_TAB[family];
+    // Fetching the result also tells the backend the window is working on the claim.
     const result = await getMcpRenderResult<unknown>(request.id);
     const spec = specForSavedPlotView(request.spec, request.plot);
     const style = exportStyleForRequest(normalizePlotStyle(savedPlotStyle(request.plot, tab)), request);
     let source: SavedPlotExportSource;
     let plan: ReturnType<typeof resolveExportPlan>;
-    if (family === "time_capacity") {
+    if (savedPlot) {
+      if (typeof request.analysis_id !== "number") throw new Error("The saved-plot request names no analysis.");
+      source = await buildSavedPlotExportSource(request.analysis_id, request.spec, request.plot, style.export_width);
+      plan = resolveExportPlan(style, CARD_VIEW_SIZE, source.layout);
+    } else if (family === "time_capacity") {
       // Spec 126.9: the overview draws the layout, then the rows inside its x range at the image's
       // resolution come from the backend, as the saved-plot export gets them (Spec 123 D8).
       const overview = result as TimeCapacityResult;
@@ -142,7 +151,7 @@ async function drawRequest(request: McpRenderRequest): Promise<void> {
       plan = resolveExportPlan(style, CARD_VIEW_SIZE, source.layout);
     }
     if (source.traces.length === 0) {
-      const reason = savedPlotEmptyReason(spec, tab);
+      const reason = savedPlotEmptyReason(spec, tab, source);
       throw new Error(reason.charAt(0).toUpperCase() + reason.slice(1));
     }
     const problem = plotExportSizeProblem(request.format, plan);
