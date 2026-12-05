@@ -8,6 +8,17 @@ installed build, and Codex is qualified as a real client. Amendment 2 adds child
 which complete the feature in four rounds; none is implemented yet.
 Review document: [review 1](reviews/126-mcp-analysis-sessions-review.md).
 
+**Amendment 4 (2026-12-05, owner request).** After using the connection from Codex on a real
+library, the owner decided that the assistant should know source paths and checksums (also in
+bulk), should import files as new cells with or without continuations, attach continuations, merge
+a separately imported continuation cell into the cell it continues, and search and drive the file
+index. Child 126.17 adds these. D2 changes: source paths and checksums become an opt-in field
+(*File paths and checksums*, off until ticked); importing and continuation work are create and
+change calls behind D10; the one removal the assistant can cause is the empty shell of a cell whose
+sources were merged into another, and only when nothing else uses it. Barcodes, remarks, device
+identifiers, raw headers and the activity log stay withheld; the assistant still never deletes
+data, source files or a cell that holds data.
+
 **Amendment 3 (2026-12-05, owner request).** After the first real-client qualification the owner
 asked for fewer round trips and for full-resolution data the assistant can analyse itself. Child
 126.16 adds batch forms of the task, values and style calls, a step table, lifetime numbers at any
@@ -209,6 +220,7 @@ final cumulative review runs after round 4.
 | 4 | [126.14 — Access hardening and clients](126.14-mcp-access-clients.md) | Per-launch API token and Host check, folder-scoped access, pseudonymised names, opt-in metadata, named clients with revocation, connection test. |
 | 4 | [126.15 — Qualification and help](126.15-mcp-qualification-help.md) | A second real client, an update while connected, the full acceptance walkthrough, a question set for answer quality, and the help page. |
 | 5 | [126.16 — Bulk calls, step table and raw data files](126.16-mcp-bulk-and-raw-data.md) | Several plots, quantities, values or styled plots per call; a step table with C-rates; lifetime numbers at any threshold; a stitched raw Parquet file per cell read by the assistant's own code (Amendment 3). |
+| 6 | [126.17 — Source files, imports, continuations and the file index](126.17-mcp-sources-imports-index.md) | Paths and checksums (opt-in, bulk), index search, progress and folders, import as new cells, attach and reorder continuations, merge a continuation cell (Amendment 4). |
 
 ## Later extensions
 
@@ -218,7 +230,6 @@ Not part of this feature; each needs a decision of its own.
 |---|---|
 | Hosted or remote access (Streamable HTTP, tunnels), unattended work after the app closes | Needs an authenticated network endpoint and per-user routing; CellXplorer is local-first. |
 | Figures with no app window open (headless drawing) | Needs a second Plotly runtime outside the window (D5); the minimised window already works. |
-| Importing new source files through the assistant | Needs source paths, which D2 keeps from the AI provider; the app's import is quick. |
 | Editing cell notes | Notes are private by D2. |
 | Multi-panel figures | No figure builder composes several saved plots; a new plotting feature in the app first. |
 
