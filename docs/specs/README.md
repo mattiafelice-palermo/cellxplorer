@@ -1,5 +1,11 @@
 # Feature specs
 
+- [127 — Faster header indexing on network locations](127-faster-network-header-indexing.md).
+  **Planned.** Stop automatic search refreshes from holding indexing off, keep warm header readers
+  through short foreground work, release the catalog read snapshot and publish header results in
+  batches, and open each `.xlsx` once, all with full catalog parity. Branch
+  `feature/faster-network-indexing`.
+
 - [126 — Driving CellXplorer analyses through MCP](126-mcp-analysis-sessions.md).
   **Implemented; review 1 resolved; minimised-window run passed; Codex qualified; second-client and update-while-connected checks open.** A local MCP connection (off by default) lets an AI
   client find samples, read saved analyses, calculate Cycles values, get figures drawn by the app
