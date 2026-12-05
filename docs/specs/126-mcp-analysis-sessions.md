@@ -5,7 +5,10 @@
 implemented in order on the shared branch, each with its own reviewed, pushed checkpoint.
 The first delivery (126.1–126.4) is implemented, the 10-minute minimised-window run passed in an
 installed build, and Codex is qualified as a real client. Amendment 2 adds children 126.5–126.15,
-which complete the feature in four rounds; none is implemented yet.
+which complete the feature in four rounds.
+**Merged to `main` 2026-12-06 by owner decision** with children 126.1–126.20 implemented, before
+the final review and the remaining 126.15 real-client qualification items; those stay open, and
+later work on this feature continues on a new branch from `main`.
 Review document: [review 1](reviews/126-mcp-analysis-sessions-review.md).
 
 **Amendment 5 (2026-12-05, owner request).** To finish an analysis without the desktop window the assistant may update one saved plot of an existing analysis from a task plot, draw Time/Capacity figures (after the D9 gate run on the MCP Test library's real recordings) and delete one analysis. D2 changes: deleting an analysis (its spec, tags, collection links and cached plot images, never cell data) is allowed, always asked in CellXplorer whatever the change category allows. Child 126.18 adds these.

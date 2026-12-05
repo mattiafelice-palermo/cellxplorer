@@ -22,15 +22,21 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
-## 0.29.0-alpha.63 - 2026-12-04
+## 0.29.0-alpha.63 - 2026-12-06
 
 ### New features
 
-- Connect an AI client (such as Codex) to CellXplorer: turn it on in Settings → AI connection, off by default. The client can find cells and replicate groups, list analyses, read saved plots and calculate per-cycle values from the Cycles tab, exactly as the app shows them.
-- The AI client can ask CellXplorer to draw a Cycles figure (PNG, SVG or PDF). The open app draws it in the background with the same plot builders as an export, without changing what you see.
-- Activity Center → AI activity lists what each AI task did. Open a copy turns a task into your own analysis, opened on its Cycles plot.
-- When you allow it in Settings → AI connection, the AI client can save its work as a new analysis. A repeated save request never creates a second analysis, and existing analyses are never changed.
-- The installed app gives a ready-to-paste AI client setup that runs CellXplorer's own connector, one per channel (Stable, Beta and Alpha can be connected side by side), and each reaches only the library of its channel.
+- Connect an AI client (such as Codex) to CellXplorer through the Model Context Protocol: turn it on in Settings → AI connection (off by default). The installed app gives a ready-to-paste client setup for each channel, and each connection reaches only the library of its own channel.
+- The AI client can find cells and replicate groups (by name or metadata), browse folders, read saved analyses and their plots, and calculate the values of every analysis family (Cycles, Time/Capacity with dQ/dV, Steps, DCIR, Chargeability and Rate capability) exactly as the app shows them, including replicate means, cycle-life metrics, group comparisons and explanations of each quantity.
+- The open app draws the AI client's figures (PNG, SVG or PDF) in the background with its own plot builders and styles, without changing what you see. Log axes and a plot title are now also available in the app's own Axes style section.
+- Activity Center → AI activity lists the assistant's tasks: watch one live, comment on it, take it over and hand it back, or open a copy as your own analysis. Connected sessions are listed there with what you allowed them and a Revoke button.
+- When you allow it in Settings → AI connection (Allow, Ask or Off for creating, changing and task work), the AI client can save a new analysis, add plots to or update an existing one, file analyses in folders, create replicate groups, rename cells, export values, figures and portable reports to Downloads, import source files and continuations, and use the file search index. Deleting an analysis (never cells or source data) is always asked.
+- Every permission question is asked in the AI client itself (Allow once, Allow for this session, or Deny; deletions: Allow once or Deny), never in CellXplorer. A connection that cannot show the question is refused and nothing runs.
+
+### Fixes
+
+- A 1000-pixel PNG export is now exactly 1000 pixels wide (it could be one pixel short).
+- The analysis editor no longer silently overwrites an analysis that was changed elsewhere; it reloads it and says so.
 
 ### Security
 
