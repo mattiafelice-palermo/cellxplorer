@@ -159,6 +159,10 @@ def task_specs_and_plots(db: Session, task_id: str) -> tuple[dict, list[dict], d
         specs.append(spec)
         plots.append(plot)
     spec = copy.deepcopy(specs[0])
+    # The editor opens a tab by copying its first saved plot's presentation over the analysis's
+    # (``applySavedPlotToSpec``) and marks the analysis edited when that changes anything, so the
+    # analysis-level presentation is the first plot's own, style included (Spec 126.10 review).
+    spec["presentation"] = copy.deepcopy(plots[0]["presentation"])
     spec["protocol_segments"], spec["dcir_segments"] = mcp_families.merge_segments(specs)
     spec["saved_plots"] = plots
     return spec, plots, data, specs

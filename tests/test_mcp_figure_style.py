@@ -331,6 +331,11 @@ class FigureStyleMergeTests(StyleBase):
         analysis = self.db.get(Analysis, saved["analysis_id"])
         plot = analysis.spec["saved_plots"][0]
         self.assertEqual(plot["presentation"]["plot_styles"]["cycles"], stored)
+        # Opening the Cycles tab copies the first plot's presentation over the analysis's
+        # (applySavedPlotToSpec); identical sections keep a fresh save from opening as edited.
+        self.assertEqual(analysis.spec["presentation"], plot["presentation"])
+        self.assertEqual(analysis.spec["computation"], plot["computation"])
+        self.assertEqual(analysis.spec["aggregation"], plot["aggregation"])
 
 
 # ---------------------------------------------------------------------- presets
