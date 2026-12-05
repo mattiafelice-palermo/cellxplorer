@@ -92,3 +92,50 @@ def _check_windows(pid: int, started: int | None) -> str:
         if current is not None and current != started:
             return GONE  # the id was reused by a newer process
     return ALIVE
+
+
+# Spec 126.19: programs that start a bridge from a script or a shell rather than from an AI client.
+SCRIPT_HOSTS = frozenset(
+    {"python", "pythonw", "py", "pyw", "powershell", "pwsh", "cmd", "bash", "sh", "zsh", "wsl", "node", "conhost"}
+)
+
+
+def image_name(path: str | None) -> str | None:
+    r"""``C:\...\PowerShell.EXE`` -> ``powershell``: the lower-case file name without ``.exe``."""
+    if not path:
+        return None
+    name = path.replace("\\", "/").rsplit("/", 1)[-1].strip().lower()
+    if name.endswith(".exe"):
+        name = name[:-4]
+    return name[:64] or None
+
+
+def parent_image() -> str | None:
+    """The program that started this process (see ``image_name``); None when it cannot be read."""
+    try:
+        ppid = os.getppid()
+        if ppid <= 0:
+            return None
+        if sys.platform == "win32":
+            return image_name(_windows_image_path(ppid))
+        with open(f"/proc/{ppid}/comm", encoding="utf-8") as comm:
+            return image_name(comm.read())
+    except Exception:
+        return None
+
+
+def _windows_image_path(pid: int) -> str | None:
+    kernel32, handle, ctypes, wintypes = _windows_open(pid)
+    if not handle:
+        return None
+    try:
+        size = wintypes.DWORD(1024)
+        buffer = ctypes.create_unicode_buffer(size.value)
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)
+        ]
+        if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+            return None
+        return buffer.value
+    finally:
+        kernel32.CloseHandle(handle)

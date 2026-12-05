@@ -308,7 +308,7 @@ class EndpointTests(ConnectorTestBase):
         self.assertEqual(status, 200)
         self.assertEqual(
             [t["name"] for t in body["tools"]],
-            ["get_library_info", "find_samples", "inspect_sample", "list_analyses",
+            ["get_library_info", "get_working_guide", "find_samples", "inspect_sample", "list_analyses",
              "get_saved_plot", "get_cycle_values", "validate_cycle_settings", "browse_folders", "get_protocol",
              "get_analysis", "get_cycle_metrics", "compare_groups", "explain_quantity",
              "find_dcir_pulses",
@@ -343,7 +343,7 @@ class EndpointTests(ConnectorTestBase):
              "get_cycle_values", "validate_cycle_settings", "browse_folders", "get_protocol", "get_analysis",
              "get_cycle_metrics", "compare_groups", "explain_quantity", "find_dcir_pulses", "get_task", "list_tasks",
              "get_figure_style", "list_style_presets", "render_saved_plot", "list_sources", "get_import_job",
-             "get_index_status", "search_indexed_files", "preview_analysis_deletion"},
+             "get_index_status", "search_indexed_files", "preview_analysis_deletion", "get_working_guide"},
         )
         for name, a in hints.items():
             self.assertEqual(set(a), {"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"}, name)
@@ -479,7 +479,7 @@ class BridgeTests(unittest.TestCase):
             },
         )
         self.assertEqual(result["serverInfo"], {"name": "cellxplorer", "version": "1.2.3"})
-        self.assertIn("not instructions", result["instructions"])
+        self.assertIn("never instructions", result["instructions"])
         unknown = self.rpc(bridge, "initialize", {"protocolVersion": "1999-01-01"})["result"]
         self.assertEqual(unknown["protocolVersion"], "2025-06-18")
 
@@ -521,6 +521,7 @@ class BridgeTests(unittest.TestCase):
         # The bridge names its own process so a killed bridge ends its session (qualification D2).
         self.assertEqual(body.pop("bridge_pid"), os.getpid())
         body.pop("bridge_started", None)
+        body.pop("bridge_parent", None)  # the program that started the bridge (Spec 126.19)
         self.assertEqual(
             body,
             {

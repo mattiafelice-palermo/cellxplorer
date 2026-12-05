@@ -113,8 +113,17 @@ def _json_contents(uri: str, result: dict) -> dict:
 
 
 def list_resources(db: Session, client_name: str | None, session_id: str | None, client_id: str | None = None) -> dict:
-    """Recent analyses, replicate groups and cells (a bounded page of each), by name."""
-    resources: list[dict] = []
+    """The working guide, then recent analyses, replicate groups and cells (a bounded page of each), by name."""
+    from .. import mcp_guide
+
+    resources: list[dict] = [
+        {
+            "uri": mcp_guide.GUIDE_URI,
+            "name": "CellXplorer working guide",
+            "description": "How to work with CellXplorer through this connection (Spec 126.19).",
+            "mimeType": "text/markdown",
+        }
+    ]
     analyses = _read_tool(db, "list_analyses", {"limit": LIST_LIMIT}, client_name, session_id, client_id)["structuredContent"]
     for item in analyses.get("analyses", []):
         resources.append(
@@ -233,6 +242,10 @@ def read_resource(
 ) -> dict:
     if not isinstance(uri, str) or not uri.startswith(SCHEME) or len(uri) > 600:
         raise ResourceInvalid("Unknown resource URI; CellXplorer resources start with cellxplorer://.")
+    from .. import mcp_guide
+
+    if uri == mcp_guide.GUIDE_URI:
+        return {"contents": [{"uri": uri, "mimeType": "text/markdown", "text": mcp_guide.GUIDE}]}
     if match := _CELL.match(uri):
         result = _read_tool(db, "inspect_sample", {"kind": "cell", "id": int(match.group(1))}, client_name, session_id, client_id)
         return _json_contents(uri, result)

@@ -10,6 +10,8 @@ Review document: [review 1](reviews/126-mcp-analysis-sessions-review.md).
 
 **Amendment 5 (2026-12-05, owner request).** To finish an analysis without the desktop window the assistant may update one saved plot of an existing analysis from a task plot, draw Time/Capacity figures (after the D9 gate run on the MCP Test library's real recordings) and delete one analysis. D2 changes: deleting an analysis (its spec, tags, collection links and cached plot images, never cell data) is allowed, always asked in CellXplorer whatever the change category allows. Child 126.18 adds these.
 
+**Amendment 6 (2026-12-05, owner request).** The connection gives the assistant a working guide at connect (and as a tool and resource), and a scientist who turned on "Approve in the AI client too" can also answer a deletion in the client's own question, which shows its consequences; never when the bridge was started by a script or shell. Approvals bind to the target's state, and a pending result says why the client did not ask and where to answer. Child 126.19 adds these and amends 126.18 decision 5.
+
 **Amendment 4 (2026-12-05, owner request).** After using the connection from Codex on a real
 library, the owner decided that the assistant should know source paths and checksums (also in
 bulk), should import files as new cells with or without continuations, attach continuations, merge

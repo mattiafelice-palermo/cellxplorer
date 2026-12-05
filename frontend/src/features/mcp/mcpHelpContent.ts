@@ -99,7 +99,7 @@ export const HELP_SOURCE: HelpSection[] = [
       {
         text:
           "When you allow it, the assistant can also save its work as a new analysis, add plots to an analysis, update one saved plot from a task plot's style or settings, put an analysis in a folder, create a replicate group, " +
-          "rename a cell and export values, figures or a portable report into your Downloads folder. It can delete an analysis only after you allow that one deletion in CellXplorer (cells, files and source data are never deleted); " +
+          "rename a cell and export values, figures or a portable report into your Downloads folder. It can delete an analysis only after you allow that one deletion, in CellXplorer or, if you let it ask there, in the AI client's question (cells, files and source data are never deleted); " +
           "it never deletes or changes your source files and cannot edit cell notes. " +
           "It can also look for source files on disk, import them as new cells, attach continuation files to a cell and merge a continuation that was imported as its own cell (see Files, imports and the index).",
       },
@@ -160,7 +160,8 @@ export const HELP_SOURCE: HelpSection[] = [
         text:
           "When a call needs your approval, CellXplorer asks in its own window: a card in [[aiActivity]], a badge in the header and a Windows notification. " +
           "It says in plain words which client wants to do what. Your answers are [[allowOnce]], Allow for this session for that category, [[allowEverything]], or [[deny]]. " +
-          "Deleting an analysis always asks, whatever Change is set to and whatever was granted, and can only be allowed once; the card lists its saved plots, folder and tasks first.",
+          "Deleting an analysis always asks, whatever Change is set to and whatever was granted, and can only be allowed once; the card lists its saved plots, folder and tasks first. " +
+          "If the analysis changes before you answer, nothing is deleted and the assistant has to ask again.",
       },
       {
         text:
@@ -171,6 +172,7 @@ export const HELP_SOURCE: HelpSection[] = [
         text:
           "[[approveInClient]] is off by default. Turning it on trusts the AI client program: a client that can run commands could answer for you. " +
           "With it on, a client that supports it also shows the question itself; whichever answer comes first counts, and you can still answer in CellXplorer. An answer given in the client allows that one call only: Allow for this session and [[allowEverything]] are answered only in CellXplorer, and so is any approval that carries findings the assistant accepts for you, because the client's prompt cannot show them. " +
+          "A deletion is asked in the client too, with what it removes, but never when the connection was started by a script or a shell instead of by the client itself. " +
           "Because CellXplorer asks where it matters, a client may run its tools without its own prompt.",
       },
       {
@@ -215,7 +217,10 @@ export const HELP_SOURCE: HelpSection[] = [
         code: 'default_tools_approval_mode = "writes"',
       },
       {
-        text: "Codex's own approval settings, including its automatic approval reviewer, are described in Codex's documentation; they are separate from CellXplorer's.",
+        text:
+          "Codex may first ask its own question (\"Allow the … MCP server to run tool …?\") before a tool that changes something runs; CellXplorer cannot see that answer, so its own question follows. " +
+          "Codex's own approval settings, including its automatic approval reviewer, are described in Codex's documentation; they are separate from CellXplorer's. " +
+          "If Codex is set to let its reviewer or a never-ask policy answer questions, keep [[approveInClient]] off.",
       },
     ],
   },

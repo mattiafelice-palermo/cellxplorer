@@ -81,9 +81,16 @@ class ToolSpec:
     # Lines for the approval card in CellXplorer only (Spec 126.17 review): real names and paths,
     # resolved on the server. They are never sent to the assistant or to the client's own prompt.
     details: Callable[[Session, Any], list[str]] | None = None
-    # Asks the scientist in CellXplorer on every call, whatever the category allows and whatever the session
-    # was granted; only "Allow once" or "Deny", never offered in the client's own prompt (Spec 126.18: deletion).
+    # Asks the scientist on every call, whatever the category allows and whatever the session was granted;
+    # only "Allow once" or "Deny" (Spec 126.18: deletion). Since Spec 126.19 the client's own question may
+    # offer it too, never to a bridge started by a script or shell.
     always_ask: bool = False
+    # Spec 126.19: lines for the client's own question (the consequences); no paths, library text only
+    # where the call names it. Names are replaced by labels when the scientist hides them.
+    client_details: Callable[[Session, Any], list[str]] | None = None
+    # Spec 126.19: the state of what the call acts on (for a deletion: the analysis). Part of the
+    # approval's binding and read again after the scientist allows: a change in between runs nothing.
+    target_state: Callable[[Session, Any], str] | None = None
 
     def input_schema(self) -> dict:
         schema = self.input_model.model_json_schema()
@@ -180,6 +187,36 @@ register(
         ),
         input_model=GetLibraryInfoInput,
         handler=_get_library_info,
+        read_only=True,
+        category="read",
+    )
+)
+
+
+class GetWorkingGuideInput(_StrictInput):
+    pass
+
+
+def _get_working_guide(_db: Session, _args: GetWorkingGuideInput) -> dict:
+    from .. import mcp_guide
+
+    return {
+        "summary": "CellXplorer's working rules for assistants. Follow them for the whole conversation.",
+        "guide": mcp_guide.GUIDE,
+    }
+
+
+# Spec 126.19: the rules the connection starts with (initialize.instructions), in full.
+register(
+    ToolSpec(
+        name="get_working_guide",
+        description=(
+            "CellXplorer's working rules for assistants: how to use the connection, what a 'waiting for "
+            "approval' result means and what to do, deleting, and how to report numbers and figures. Read it "
+            "once per conversation, before your first change. Also the resource cellxplorer://guide."
+        ),
+        input_model=GetWorkingGuideInput,
+        handler=_get_working_guide,
         read_only=True,
         category="read",
     )
@@ -324,6 +361,8 @@ def _register_analysis_tools() -> None:
                 precheck=tool.get("precheck"),
                 details=tool.get("details"),
                 always_ask=tool.get("always_ask", False),
+                client_details=tool.get("client_details"),
+                target_state=tool.get("target_state"),
             )
         )
 
@@ -508,13 +547,98 @@ def _summary(spec: ToolSpec, parsed: BaseModel) -> str:
 
 
 TASK_CHANGED_MESSAGE = "The task changed while waiting for approval; call again."
+TARGET_CHANGED_MESSAGE = (
+    "What this call acts on changed after the scientist was asked, so nothing ran. Read it again (for a "
+    "deletion: preview_analysis_deletion), tell the scientist what changed, and repeat the call if they still want it."
+)
+
+DUPLICATE_MESSAGE = (
+    "An identical call was waiting for the same approval and has already run with it; this call did nothing. "
+    "Check what happened (for a deletion: preview_analysis_deletion or list_analyses) before calling again."
+)
+
+# Why the client's own question was not offered (Spec 126.19), and what the assistant tells the scientist.
+NOT_IN_CLIENT = {
+    "client_cannot_ask": "this AI client did not offer to show CellXplorer's questions (MCP form elicitation)",
+    "setting_off": "\"Approve in the AI client too\" is off in CellXplorer's Settings → AI connection",
+    "started_by_script": "this connection was started by a script or shell, not by the AI client itself",
+    "findings_shown_in_app": "the request accepts findings that only CellXplorer's card can show",
+}
+ANSWER_IN = "the card in CellXplorer (Activity Center → AI activity)"
 
 
-def _declined(spec: ToolSpec, parsed: BaseModel, summary: str) -> dict:
+def _client_block(db: Session, spec: ToolSpec, session: mcp_sessions.Session, accepts_findings: bool) -> str | None:
+    """Why this approval cannot be offered in the client's own question; None when it can."""
+    from .. import process_identity
+
+    if not session.elicitation_form:
+        return "client_cannot_ask"
+    if not mcp_connector.approve_in_client(db):
+        return "setting_off"
+    if accepts_findings:
+        return "findings_shown_in_app"
+    if spec.always_ask and session.bridge_parent in process_identity.SCRIPT_HOSTS:
+        return "started_by_script"
+    return None
+
+
+def _client_lines(db: Session, spec: ToolSpec, parsed: BaseModel) -> list[str]:
+    if spec.client_details is None:
+        return []
+    try:
+        lines = list(spec.client_details(db, parsed))
+    except Exception:
+        logger.exception("MCP tool %s could not describe its call for the client", spec.name)
+        db.rollback()
+        return []
+    return [_detail_line(line) for line in lines[:MAX_DETAIL_LINES]]
+
+
+def _target(db: Session, spec: ToolSpec, parsed: BaseModel) -> str | None:
+    if spec.target_state is None:
+        return None
+    return str(spec.target_state(db, parsed))
+
+
+def _pending(approval: "mcp_approvals.Approval", block: str | None) -> dict:
+    """The 'waiting for approval' result: what waits, where to answer, and what to do next (Spec 126.19)."""
+    created = approval.created if isinstance(approval.created, (int, float)) else mcp_sessions.now()
+    remaining = max(0, int(created + mcp_approvals.PENDING_TTL_SECONDS - mcp_sessions.now()))
+    minutes = max(1, round(remaining / 60))
+    elicited = approval.elicited is True
+    if elicited:
+        question = "dismissed" if approval.client_dismissed is True else "unanswered"
+        where = f"{ANSWER_IN}; the question in this client was {'closed without an answer' if question == 'dismissed' else 'not answered in time'} and has been closed"
+    else:
+        question = None
+        where = f"{ANSWER_IN}, because {NOT_IN_CLIENT.get(block or '', 'this client was not asked')}"
+    text = (
+        f"Waiting for approval; nothing ran yet. The scientist can answer on {where}. The request stays about "
+        f"{minutes} minute{'s' if minutes != 1 else ''} and is withdrawn if this connection closes. Tell the scientist "
+        "what is waiting and where to answer. After they say they answered, call this tool again once with the same "
+        "arguments; do not repeat it in a loop, do not change the arguments, and do not say it was done."
+    )
+    return error_result(
+        text,
+        {
+            "approval_id": approval.approval_id,
+            "state": "pending",
+            "asked_in_client": elicited,
+            "client_question": question,
+            "not_in_client_because": None if elicited else block,
+            "answer_in": "CellXplorer: Activity Center → AI activity",
+            "expires_in_seconds": remaining,
+            "withdrawn_if_connection_closes": True,
+        },
+    )
+
+
+def _declined(spec: ToolSpec, parsed: BaseModel, summary: str, via: str | None = None) -> dict:
     task_id = getattr(parsed, "task_id", None)
     if isinstance(task_id, str):
         mcp_tasks.add_action(task_id, f"The scientist declined: {summary.rstrip('.')}", "failed")
-    return error_result(f"The scientist declined: {summary.rstrip('.')}.")
+    where = " (answered in this AI client's question)" if via == "client" else ""
+    return error_result(f"The scientist declined{where}: {summary.rstrip('.')}. Nothing ran; ask them what they want instead.")
 
 
 _LIVE = object()
@@ -578,14 +702,20 @@ def _gate(
     reason = "bulk" if covered else "policy"
     if bulk:
         summary = f"{summary} (many changes in a short time)"
-    # The wait can last a minute; do not hold a pooled database connection through it.
+    block = _client_block(db, spec, session, accepts_findings)
+    client_lines = _client_lines(db, spec, parsed) if block is None else []
+    target = _target(db, spec, parsed)
+    base_hash = _approval_hash(parsed, task[1]) if task else _approval_hash(parsed)
+    # The approval binds the tool, its arguments and, where the tool names one, its target's state.
+    bound_hash = base_hash if target is None else mcp_approvals.args_hash({"call": base_hash, "target": target})
+    # The wait can last minutes; do not hold a pooled database connection through it.
     db.close()
     outcome, approval = mcp_approvals.await_decision(
         session,
         spec.name,
         category,
         summary,
-        _approval_hash(parsed, task[1]) if task else _approval_hash(parsed),
+        bound_hash,
         reason,
         call=mcp_calls.current(),
         task=task,
@@ -593,7 +723,13 @@ def _gate(
         shown_findings=shown_ids,
         accepted=accepted_card,
         once_only=spec.always_ask,
+        ask_client=block is None,
+        client_details=client_lines,
+        supersede_key=base_hash if target is not None else None,
     )
+    if outcome == mcp_approvals.RUN and target is not None and _target(db, spec, parsed) != target:
+        # Allowed for the state the scientist saw; it changed in the meantime, so nothing runs.
+        return error_result(TARGET_CHANGED_MESSAGE), False
     if outcome == mcp_approvals.RUN:
         from . import mcp_sources
 
@@ -601,26 +737,23 @@ def _gate(
         mcp_sources.SHOWN_FINDING_IDS.set(list(approval.shown_findings) if approval and approval.shown_findings is not None else None)
         return None, False
     if outcome == mcp_approvals.DENIED:
-        return _declined(spec, parsed, summary), False
+        return _declined(spec, parsed, summary, approval.answered_via if approval else None), False
+    if outcome == mcp_approvals.DUPLICATE:
+        return error_result(DUPLICATE_MESSAGE), False
     if outcome == mcp_approvals.CALL_CANCELLED:
         return error_result(CALL_CANCELLED_MESSAGE), False
     if outcome == mcp_approvals.CANCELLED:
         if approval is not None and approval.cancel_reason == mcp_approvals.TASK_CHANGED:
             return error_result(TASK_CHANGED_MESSAGE), False
+        if approval is not None and approval.cancel_reason == mcp_approvals.TARGET_CHANGED:
+            return error_result(TARGET_CHANGED_MESSAGE), False
         return (
             error_result("The approval was cancelled because the session ended or the connection was turned off."),
             False,
         )
     if outcome == mcp_approvals.LIMIT:
         return error_result(mcp_approvals.limit_message()), False
-    return (
-        error_result(
-            "Waiting for approval in CellXplorer. Call the tool again with the same arguments once "
-            "the scientist has answered.",
-            {"approval_id": approval.approval_id, "state": "pending"},
-        ),
-        False,
-    )
+    return _pending(approval, block), False
 
 
 def call_tool(

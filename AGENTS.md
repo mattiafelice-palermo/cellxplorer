@@ -207,6 +207,7 @@ Cellxplorer/
 │   ├── requirements.txt
 │   └── app/
 │       ├── main.py, config.py, db.py, models.py, responses.py
+│       ├── mcp_guide.py            AI assistant working guide: connect instructions, get_working_guide, cellxplorer://guide (Spec 126.19)
 │       ├── api_guard.py            Per-launch window token and Host check for the local API (Spec 126.14)
 │       ├── assets/                 Bundled browser assets for portable reports; mcp_explainers.json, mcp_style_groups.json
 │       │                           is generated from the frontend explainers (Spec 126.7)
@@ -252,7 +253,7 @@ Cellxplorer/
 │           ├── mcp_style.py        FigureStyle model, Python ports of normalizePlotStyle/applyPlotStyleGroups (Spec 126.10)
 │           ├── mcp_style_tools.py  set/get_figure_style, style presets, render_saved_plot (Spec 126.10)
 │           ├── mcp_library_tools.py MCP add_plots_to_analysis, file_analysis, create_replicate_group, rename_cell and the export tools (Spec 126.11)
-│           ├── mcp_analysis_tools.py MCP update_saved_plot, preview_analysis_deletion and always-asked delete_analysis (Spec 126.18)
+│           ├── mcp_analysis_tools.py MCP update_saved_plot, preview_analysis_deletion and always-asked, state-bound delete_analysis (Specs 126.18/126.19)
 │           ├── mcp_exports.py      Task values as CSV/XLSX tables, units in headers (Spec 126.11)
 │           ├── download_files.py   Never-overwriting write into the download folder plus Downloads history, shared by POST /downloads and MCP exports (Spec 126.11)
 │           ├── replicate_groups.py Replicate-group creation rules shared by the route and the MCP tool (Spec 126.11)
@@ -460,6 +461,7 @@ Cellxplorer/
 │   ├── test_mcp_sources_review6.py MCP attach pre-commit writes, late add_index_folder and app-attach callback regressions (Spec 126.17 review 6)
 │   ├── test_mcp_sources_notes.py   Merge keeps or appends notes instead of refusing; AI import fills notes from Remarks (Spec 126.17 Amendment 1)
 │   ├── test_mcp_saved_analysis.py  CE legend keys, update_saved_plot, analysis deletion, out-of-range reports (Spec 126.18)
+│   ├── test_mcp_client_approvals.py Working guide, deletion questions in the client, script bridges, state binding, dismiss (Spec 126.19)
 │   ├── test_mcp_bulk_raw.py        MCP batch plots/quantities/style, thresholds, step table, raw data file and its load rules (Spec 126.16)
 │   ├── test_mcp_family_golden_parity.py MCP family values against the routes on the golden corpus (Spec 126.8)
 │   ├── test_chargeability.py       Formula matching and raw-curve scientific tests

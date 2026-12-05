@@ -23,7 +23,8 @@
   [126.15 — Qualification and help](126.15-mcp-qualification-help.md) (items 4 and 5 implemented; the real-client items are pending the scientist's approval),
   [126.16 — Bulk calls, step table and raw data files](126.16-mcp-bulk-and-raw-data.md) (implemented),
   [126.17 — Source files, imports, continuations and the file index](126.17-mcp-sources-imports-index.md) (implemented),
-  [126.18 — Finishing a saved analysis](126.18-mcp-saved-analysis-editing.md) (implemented 2026-12-05).
+  [126.18 — Finishing a saved analysis](126.18-mcp-saved-analysis-editing.md) (implemented 2026-12-05),
+  [126.19 — Working guide and approvals in the AI client](126.19-mcp-guide-and-client-approvals.md) (implemented 2026-12-05).
 
 - [125 — Managing many saved plots](125-saved-plots-management.md).
   **Merged with Revision 1 (header and selection layout); review 1 resolved; awaiting owner testing.** Scrollable Saved plots list with

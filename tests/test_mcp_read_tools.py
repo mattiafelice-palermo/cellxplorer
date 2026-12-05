@@ -466,7 +466,7 @@ class CycleToolTests(ReadToolsBase):
              "update_saved_plot", "preview_analysis_deletion", "delete_analysis",
              "list_sources", "check_continuation", "attach_continuation", "merge_continuation_cell",
              "reorder_sources", "get_index_status", "search_indexed_files", "add_index_folder", "refresh_index",
-             "check_files", "import_cells", "get_import_job"},
+             "check_files", "import_cells", "get_import_job", "get_working_guide"},
         )
         schema = tools["get_cycle_values"]["inputSchema"]
         self.assertEqual(schema["$defs"]["CycleSettings"]["properties"]["quantity"]["enum"], keys)

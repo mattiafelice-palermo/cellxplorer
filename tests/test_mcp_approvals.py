@@ -148,7 +148,7 @@ class DecisionTests(ApprovalBase):
     def test_ask_times_out_to_a_pending_result(self):
         result = self.call("create", "one")
         self.assertTrue(result["isError"])
-        self.assertIn("Waiting for approval in CellXplorer", self.text(result))
+        self.assertIn("Waiting for approval; nothing ran yet", self.text(result))
         approval_id = result["structuredContent"]["approval_id"]
         rows = self.pending()
         self.assertEqual(len(rows), 1)
@@ -199,7 +199,7 @@ class DecisionTests(ApprovalBase):
         mcp_approvals.decide(first["structuredContent"]["approval_id"], "deny")
         result = self.call("create", "d")
         self.assertTrue(result["isError"])
-        self.assertEqual(self.text(result), "The scientist declined: Probe d.")
+        self.assertEqual(self.text(result), "The scientist declined: Probe d. Nothing ran; ask them what they want instead.")
         self.assertEqual(self.calls, [])
 
     def test_deny_is_noted_in_the_task_action_log(self):

@@ -458,12 +458,13 @@ class ElicitationTests(BridgeCase):
         self.backend.release(call_id)
         self.assertIn("done", text_of(self.wire.reply_to("slow")))
 
-    def test_decline_is_a_denial_and_cancel_or_nonsense_is_not_an_answer(self):
+    def test_decline_is_a_denial_cancel_or_an_error_is_dismissed_and_nonsense_is_not_an_answer(self):
         call_id = self.start_with_approval()
         self.answer(self.elicitation_request(), action="decline")
         wait_for(lambda: self.backend.decisions)
         self.assertEqual(self.backend.decisions[0]["decision"], "deny")
-        # A second prompt: cancel, a bad choice and an error each leave the approval to the app.
+        # Further prompts: cancel and an error report "dismiss" (Spec 126.19: the call stops waiting, the card stays);
+        # a bad choice posts nothing. Each leaves the approval to the app.
         for index, result in enumerate(
             (
                 {"action": "cancel"},
@@ -482,7 +483,7 @@ class ElicitationTests(BridgeCase):
         request = self.elicitation_request()
         self.wire.send({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32601, "message": "Method not found"}})
         self.assertTrue(self.wire.quiet(0.3))
-        self.assertEqual(len(self.backend.decisions), 1)
+        self.assertEqual([d["decision"] for d in self.backend.decisions], ["deny", "dismiss", "dismiss"])
         self.backend.release(call_id)
         self.wire.reply_to("slow")
 
@@ -834,6 +835,7 @@ class ResourceAndPromptForwardingTests(BridgeCase):
         read = dict(backend.posted("/resources/read")[0][2])
         self.assertEqual(read.pop("bridge_pid"), os.getpid())
         read.pop("bridge_started", None)
+        read.pop("bridge_parent", None)
         self.assertEqual(read, {"client_name": "Codex", "session_id": self.bridge.session_id, "uri": "cellxplorer://cell/1"})
         self.assertEqual(
             backend.posted("/prompts/get")[0][2], {"name": "summarize_cell", "arguments": {"cell": "c"}}
@@ -1062,14 +1064,17 @@ class ElicitationEndToEndTests(RealBackendCase):
         self.assertTrue(self.wire.quiet(0.3))
         self.assertEqual(self.ran, ["go"])
 
-    def test_a_cancel_in_the_client_leaves_the_approval_to_the_app(self):
+    def test_a_cancel_in_the_client_ends_the_wait_and_leaves_the_approval_to_the_app(self):
         self.begin()
         self.wire.send({"jsonrpc": "2.0", "id": self.prompt()["id"], "result": {"action": "cancel"}})
-        self.assertTrue(self.wire.quiet(0.4))
+        # Spec 126.19: the call returns at once, saying the question was closed; the card stays.
+        reply = self.wire.reply_to("c")
+        self.assertTrue(reply["result"]["isError"])
+        self.assertEqual(reply["result"]["structuredContent"]["client_question"], "dismissed")
+        self.assertEqual(self.ran, [])
         self.assertEqual(len(self.pending()), 1)
         approval_id = self.pending()[0]["approval_id"]
-        self.app_request("POST", f"/api/mcp/approvals/{approval_id}/decision", {"decision": "once"})
-        self.assertFalse(self.wire.reply_to("c")["result"]["isError"])
+        self.assertEqual(self.app_request("POST", f"/api/mcp/approvals/{approval_id}/decision", {"decision": "once"})[0], 200)
 
     def test_the_setting_off_keeps_approvals_in_the_app(self):
         mcp_connector.set_connector(self.db, approve_in_client_too=False)
@@ -1164,7 +1169,8 @@ class ProgressAndFigureEndToEndTests(RealBackendCase):
         templates = self.wire.reply_to(1)["result"]["resourceTemplates"]
         self.assertEqual(len(templates), 6)
         self.wire.request(2, "resources/list")
-        self.assertEqual(self.wire.reply_to(2)["result"], {"resources": []})  # an empty library
+        # An empty library: only the working guide (Spec 126.19).
+        self.assertEqual([r["uri"] for r in self.wire.reply_to(2)["result"]["resources"]], ["cellxplorer://guide"])
         self.wire.request(3, "resources/read", {"uri": "cellxplorer://cell/42"})
         self.assertEqual(self.wire.reply_to(3)["error"]["code"], -32002)
         self.wire.request(4, "resources/read", {"uri": "file:///etc/passwd"})

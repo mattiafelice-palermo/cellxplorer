@@ -129,6 +129,8 @@ class ToolCallRequest(BaseModel):
     # The bridge's own process (loopback only), so a bridge killed by its client ends its session.
     bridge_pid: int | None = Field(default=None, ge=1, le=2**31)
     bridge_started: int | None = Field(default=None, ge=0, le=2**63)
+    # Spec 126.19: the program that started the bridge (a client, or a script or shell).
+    bridge_parent: str | None = Field(default=None, max_length=64)
 
 
 def _bridge_info() -> dict:
@@ -205,7 +207,7 @@ def _note_bridge(req, client: dict) -> None:
     try:
         mcp_sessions.touch(
             req.session_id, client["name"], client_id=client["id"],
-            bridge_pid=req.bridge_pid, bridge_started=req.bridge_started,
+            bridge_pid=req.bridge_pid, bridge_started=req.bridge_started, bridge_parent=req.bridge_parent,
         )
     except mcp_sessions.SessionOwnedByAnotherClient:
         pass
@@ -259,7 +261,8 @@ def cancel_call(call_id: str, body: CallCancel, client: dict = Depends(require_c
 
 class ClientDecision(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    decision: Literal["once", "category", "all", "deny"]
+    # "dismiss": the client's question was closed without an answer (Spec 126.19); the card stays.
+    decision: Literal["once", "category", "all", "deny", "dismiss"]
     session_id: str = Field(min_length=1, max_length=200)
 
 
@@ -277,6 +280,12 @@ def client_decision(
     """
     if not mcp_connector.approve_in_client(db):
         raise HTTPException(403, "Approving in the AI client is off in Settings → AI connection.")
+    if body.decision == "dismiss":
+        if not mcp_sessions.owned_by(body.session_id, client["id"]):
+            raise HTTPException(404, "This approval is no longer waiting.")
+        if not mcp_approvals.dismiss_in_client(approval_id, body.session_id):
+            raise HTTPException(404, "This approval is no longer waiting.")
+        return {"approval_id": approval_id, "decision": "dismiss"}
     if body.decision not in mcp_approvals.CLIENT_DECISIONS:
         # Session and category grants come from the app window only (Review 2 R2-F1).
         raise HTTPException(422, "The AI client can only answer Allow once or Deny.")
@@ -304,6 +313,8 @@ class ResourceListRequest(BaseModel):
     session_id: str | None = Field(default=None, max_length=200)
     bridge_pid: int | None = Field(default=None, ge=1, le=2**31)
     bridge_started: int | None = Field(default=None, ge=0, le=2**63)
+    # Spec 126.19: the program that started the bridge (a client, or a script or shell).
+    bridge_parent: str | None = Field(default=None, max_length=64)
 
 
 class ResourceReadRequest(ResourceListRequest):

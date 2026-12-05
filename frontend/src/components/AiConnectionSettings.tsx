@@ -347,7 +347,7 @@ export function AiConnectionSettings() {
               <div>
                 <Text size="sm" fw={600}>{SETTINGS_LABELS.approveInClient}</Text>
                 <Text size="xs" c="dimmed">
-                  Off by default. Turning it on trusts the AI client program: a client that can run commands could answer for you. An answer given there allows one call only; Allow for this session, Allow everything and any approval that carries accepted findings are answered only in CellXplorer.
+                  Off by default. Turning it on trusts the AI client program: a client that can run commands could answer for you. An answer given there allows one call only; Allow for this session, Allow everything and any approval that carries accepted findings are answered only in CellXplorer. Deletions are asked there too, never to a connection started by a script or shell.
                 </Text>
               </div>
               <Switch

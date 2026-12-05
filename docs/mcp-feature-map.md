@@ -31,7 +31,7 @@ The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
 - [x] Unexpected errors return a fixed message; paths and SQL text stay in the app's log
 - [x] Library text (cell, group, analysis names) is labelled as data, not instructions
 - [x] No tool deletes cells, source files or source data; tools that create or change library objects ask first (create/change policies)
-- [x] Deleting an analysis (`preview_analysis_deletion`, `delete_analysis`; Spec 126.18): the title must match, it always asks in CellXplorer (no grant, Allow or client prompt covers it) and only once
+- [x] Deleting an analysis (`preview_analysis_deletion`, `delete_analysis`; Spec 126.18): the title must match, it always asks (no grant or Allow covers it) and only once; since Spec 126.19 also in the client's question with what it removes (never to a bridge started by a script or shell), and an analysis that changed before the answer is not deleted
 - [x] Update one existing saved plot from a task plot (`update_saved_plot`: style, or style and settings; Spec 126.18) without touching the other plots or the samples
 - [x] Limits: 20 tasks, 200 actions per task, 24 h idle expiry, figure queue and size limits
 - [x] Per-launch token for the whole local API (the window has it; other programs are refused), connector routes use client keys
@@ -141,7 +141,9 @@ The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
 - [x] Progress notifications for long calculations
 - [x] Cancellation of a running call (withdraws its approval, queued figure and background calculation)
 - [x] Several calls at once (up to 4), replies in any order
-- [x] Approvals also shown in the AI client by MCP elicitation (first answer counts; setting "Approve in the AI client too")
+- [x] Approvals also shown in the AI client by MCP elicitation (first answer counts; setting "Approve in the AI client too"); Codex 0.173 forwards them to the conversation (Spec 126.19)
+- [x] A 'waiting for approval' result says whether the client was asked, why not, where to answer and how long it stays (Spec 126.19)
+- [x] Working guide at connect (`initialize.instructions`), as `get_working_guide` and as `cellxplorer://guide` (Spec 126.19)
 - [x] Resources: cells, groups, analyses, saved-plot figures and task figures as `cellxplorer://` resources
 - [x] Prompts: compare retention, summarise a cell, rate capability, explain a quantity
 - [x] Resource links for task figures over 2 MB instead of inline bytes

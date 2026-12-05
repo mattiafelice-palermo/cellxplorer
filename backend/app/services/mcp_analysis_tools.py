@@ -10,6 +10,8 @@ delete, which also removes the analysis's cached plot images. Cell data is never
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 from collections import Counter
 from typing import Any, Literal
 
@@ -421,6 +423,44 @@ def _details_delete(db: Session, args: DeleteAnalysisInput) -> list[str]:
     return lines
 
 
+def _client_lines_delete(db: Session, args: DeleteAnalysisInput) -> list[str]:
+    """The consequences for the client's own question (Spec 126.19): no folder, tag or task names."""
+    from ..models import Analysis
+
+    analysis = db.get(Analysis, args.analysis_id)
+    if analysis is None:
+        return []
+    facts = impact(db, analysis)
+    by_kind = ", ".join(f"{count} {kind}" for kind, count in facts["saved_plots_by_kind"].items()) or "none"
+    lines = [
+        f"Analysis {facts['analysis_id']}: '{facts['title']}'",
+        f"Saved plots removed: {facts['saved_plots']} ({by_kind})",
+    ]
+    linked = mcp_tasks.tasks_linked_to_analysis(analysis.id)
+    if linked:
+        lines.append(f"AI tasks that lose their link to it: {len(linked)}")
+    lines.append("Kept: every cell, source file, replicate group and other analysis")
+    lines.append("This cannot be undone.")
+    return lines
+
+
+def _target_delete(db: Session, args: DeleteAnalysisInput) -> str:
+    """The analysis as the scientist is asked about it: title, last change and content (Spec 126.19)."""
+    from ..models import Analysis
+
+    analysis = db.get(Analysis, args.analysis_id)
+    if analysis is None:
+        return "missing"
+    db.refresh(analysis)  # another request may have changed it while this call waited
+    state = {
+        "title": analysis.title,
+        "modified_at": analysis.modified_at.isoformat() if analysis.modified_at else None,
+        "spec": analysis.spec,
+        "folder_id": analysis.folder_id,
+    }
+    return hashlib.sha256(json.dumps(state, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
 ANALYSIS_TOOLS: list[dict[str, Any]] = [
     {
         "name": "update_saved_plot",
@@ -462,12 +502,16 @@ ANALYSIS_TOOLS: list[dict[str, Any]] = [
         "description": (
             "Delete one analysis: its spec, saved plots, tag and collection links and cached plot images. Cell data, "
             "source files, replicate groups and other analyses are never touched. title must be the analysis's "
-            "current title. The scientist is ALWAYS asked in CellXplorer (even when changes are allowed), and only "
-            "'Allow once' deletes. Call preview_analysis_deletion first. Cannot be undone."
+            "current title. The scientist is ALWAYS asked (even when changes are allowed): on a card in CellXplorer "
+            "and, if they allowed it, in this client's own question, which lists what goes. Only 'Allow once' "
+            "deletes. Call preview_analysis_deletion first. If the analysis changes before they answer, nothing "
+            "is deleted. Cannot be undone."
         ),
         "input_model": DeleteAnalysisInput,
         "handler": _delete_analysis,
         "precheck": _precheck_delete,
+        "client_details": _client_lines_delete,
+        "target_state": _target_delete,
         "details": _details_delete,
     },
 ]

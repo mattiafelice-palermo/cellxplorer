@@ -25,6 +25,9 @@ from typing import Any
 from . import mcp_calls, mcp_sessions
 
 WAIT_SECONDS = 60.0
+# While the AI client shows the question itself, the call waits longer (Spec 126.19): 140 s for the
+# 60 s wait, always inside the call deadline. A factor, so a shorter wait scales with it.
+ELICITED_WAIT_FACTOR = 140.0 / 60.0
 PENDING_TTL_SECONDS = 10 * 60
 MAX_PENDING_PER_SESSION = 5
 MAX_PENDING_TOTAL = 20
@@ -42,8 +45,12 @@ CANCELLED = "cancelled"
 LIMIT = "limit"
 # The client cancelled the call while it waited (Spec 126.13); the approval was withdrawn.
 CALL_CANCELLED = "call_cancelled"
+# An identical call already ran with this one-time approval (Spec 126.19); this call did nothing.
+DUPLICATE = "duplicate"
 # Why an approval was withdrawn without an answer: its task moved to a newer revision.
 TASK_CHANGED = "task_changed"
+# ... or what the call acts on changed (Spec 126.19), so a newer approval replaced it.
+TARGET_CHANGED = "target_changed"
 
 _cond = threading.Condition(threading.RLock())
 _approvals: dict[str, "Approval"] = {}
@@ -78,8 +85,14 @@ class Approval:
     accepted: list[str] = field(default_factory=list)
     # IDs (with a hash of the message) of the confirmation findings the card showed (server side only): the handler runs only with these.
     shown_findings: list[str] | None = None
-    # Spec 126.18: answered once, in CellXplorer only (an always-ask tool such as delete_analysis).
+    # Spec 126.18: answered once (an always-ask tool such as delete_analysis); never a grant.
     once_only: bool = False
+    # Spec 126.19: lines for the client's own question (no paths; labels when names are hidden).
+    client_details: list[str] = field(default_factory=list)
+    # The client's question was closed without an answer; the card in CellXplorer stays.
+    client_dismissed: bool = False
+    # The same call on another state of its target (for a deletion: the analysis); see ``await_decision``.
+    supersede_key: str | None = None
 
 
 def reset_for_tests() -> None:
@@ -150,6 +163,9 @@ def await_decision(
     shown_findings: list[str] | None = None,
     accepted: list[str] | None = None,
     once_only: bool = False,
+    ask_client: bool = True,
+    client_details: list[str] | None = None,
+    supersede_key: str | None = None,
 ) -> tuple[str, Approval | None]:
     """Wait for the scientist's answer to a call; ``(outcome, approval)``.
 
@@ -157,11 +173,17 @@ def await_decision(
     arguments joins the approval that is already waiting (or already answered)
     instead of creating another one. A cancelled ``call`` (Spec 126.13) stops
     waiting at once and withdraws the approval when it was the last to wait.
+
+    Spec 126.19: ``ask_client`` false keeps the question in CellXplorer only. A new approval with a
+    ``supersede_key`` withdraws the session's waiting approvals of the same tool and key whose
+    binding differs (the target changed). While the client shows the question the call waits up to
+    ``WAIT_SECONDS * ELICITED_WAIT_FACTOR``; a question dismissed there ends the wait (``PENDING``).
     """
     wait = WAIT_SECONDS if wait_seconds is None else wait_seconds
+    started = time.monotonic()
     if call is not None:
         wait = min(wait, call.deadline_left())  # the call's one deadline is shared with the preparation waits
-    deadline = time.monotonic() + wait
+    deadline = started + wait
     hook_id = call.add_hook(_wake) if call is not None else None
     announced: Approval | None = None
     timed_out = False
@@ -206,7 +228,11 @@ def await_decision(
                         shown_findings=list(shown_findings) if shown_findings is not None else None,
                         accepted=list(accepted or []),
                         once_only=once_only,
+                        client_details=list(client_details or []),
+                        supersede_key=supersede_key,
                     )
+                    if supersede_key is not None:
+                        _supersede_locked(approval)
                     _approvals[approval.approval_id] = approval
                 approval.waiters += 1
                 try:
@@ -214,14 +240,16 @@ def await_decision(
                     if (
                         call is not None
                         and call.elicitation
+                        and ask_client
                         and not approval.accepted
-                        and not approval.once_only
                         and approval.state == "pending"
                         and announced is not approval
                     ):
                         # The client may show it too; whichever answer arrives first wins.
                         approval.elicited = True
+                        approval.client_dismissed = False
                         announced = approval
+                        scrub = call.scrub or (lambda text: text)
                         mcp_calls.emit(
                             call,
                             {
@@ -230,13 +258,29 @@ def await_decision(
                                 "tool": approval.tool,
                                 "category": approval.category,
                                 # The client is the provider's software: it sees labels, the app real names.
-                                "summary": call.scrub(approval.summary) if call.scrub else approval.summary,
+                                "summary": scrub(approval.summary),
+                                "once_only": approval.once_only,
                                 "reason": approval.reason,
+                                # The consequences for the client's question (Spec 126.19); never the card's details.
+                                **(
+                                    {"consequences": [scrub(line) for line in approval.client_details]}
+                                    if approval.client_details
+                                    else {}
+                                ),
                             },
                         )
+                        # The scientist is being asked in the conversation: give them longer to answer.
+                        longer = (WAIT_SECONDS if wait_seconds is None else wait_seconds) * ELICITED_WAIT_FACTOR
+                        if call is not None:
+                            longer = min(longer, call.deadline_left() + (time.monotonic() - started))
+                        deadline = max(deadline, started + longer)
                     while approval.state == "pending":
                         if call is not None and call.cancelled:
                             return CALL_CANCELLED, approval
+                        if announced is approval and approval.client_dismissed:
+                            # Closed in the client without an answer: stop waiting; the card stays.
+                            timed_out = True
+                            return PENDING, approval
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
                             # Still unanswered: the client's prompt stays valid for a retry of this call.
@@ -262,6 +306,9 @@ def await_decision(
                         _approvals.pop(approval.approval_id, None)
                     return CALL_CANCELLED, approval
                 if approval.consumed:
+                    if approval.once_only:
+                        # Allowed once and already used by an identical call: never ask again for it (Spec 126.19).
+                        return DUPLICATE, approval
                     continue  # another waiting call took it; look again
                 if approval.state == "cancelled":
                     _approvals.pop(approval.approval_id, None)
@@ -275,6 +322,38 @@ def await_decision(
         if announced is not None and call is not None and not timed_out:
             # Answered or withdrawn (a wait that only timed out leaves it pending): the client's prompt can go.
             mcp_calls.emit(call, {"type": "approval_resolved", "approval_id": announced.approval_id})
+
+
+def _supersede_locked(new: Approval) -> None:
+    """Withdraw the session's waiting approvals of the same call on an earlier state of its target."""
+    for old in list(_approvals.values()):
+        if (
+            old.session_id == new.session_id
+            and old.tool == new.tool
+            and old.supersede_key == new.supersede_key
+            and old.args_hash != new.args_hash
+            and old.state == "pending"
+        ):
+            old.state = "cancelled"
+            old.cancel_reason = TARGET_CHANGED
+            if old.waiters <= 0:
+                _approvals.pop(old.approval_id, None)
+    _cond.notify_all()
+
+
+def dismiss_in_client(approval_id: str, session_id: str) -> bool:
+    """The client's question was closed without an answer (Spec 126.19): its call stops waiting.
+
+    The approval stays pending, so the scientist can still answer the card in CellXplorer.
+    """
+    with _cond:
+        _purge_locked()
+        approval = _approvals.get(approval_id)
+        if approval is None or approval.state != "pending" or not approval.elicited or approval.session_id != session_id:
+            return False
+        approval.client_dismissed = True
+        _cond.notify_all()
+        return True
 
 
 def decide(approval_id: str, decision: str, *, via: str = "app", session_id: str | None = None) -> Approval:

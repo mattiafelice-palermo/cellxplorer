@@ -83,6 +83,8 @@ class Session:
     # The bridge process that owns this session (loopback only); None for older bridges and tests.
     bridge_pid: int | None = None
     bridge_started: int | None = None
+    # Spec 126.19: the program that started the bridge, as the bridge reports it (lower case, no .exe).
+    bridge_parent: str | None = None
     last_liveness_check: float = 0.0
 
     def covers(self, category: str) -> bool:
@@ -176,6 +178,7 @@ def touch(
     client_id: str | None = None,
     bridge_pid: int | None = None,
     bridge_started: int | None = None,
+    bridge_parent: str | None = None,
 ) -> Session:
     """The live session for a call, created on first use; refreshes its idle time.
 
@@ -204,6 +207,8 @@ def touch(
         if bridge_pid is not None:
             session.bridge_pid = bridge_pid
             session.bridge_started = bridge_started
+        if bridge_parent is not None:
+            session.bridge_parent = bridge_parent.strip().lower()[:64] or None
         return session
 
 
