@@ -290,3 +290,8 @@ fixed with a test.
 
 `python -m unittest discover tests -p "test_mcp*.py"`: 644 tests OK (1 skipped, the symlink case).
 `node --test frontend\tests\*.test.ts`: 1274 pass. `python scripts\check_mcp_question_set.py`: 20 of 20.
+Preflight: the first run failed in `tests.test_analysis_family_workers` and
+`tests.test_profile_analysis_families`: the compute route added the new baseline fields to every
+provenance-saving compute and wrote them into the result, which can be the cached object. Fixed as
+described above; the two modules and `tests.test_mcp_review2_editor` passed (30 tests), then
+`python scripts\preflight.py`: PREFLIGHT PASSED, exit 0 (308 test files/modules, 4/4 stages).
