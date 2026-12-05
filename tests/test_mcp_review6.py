@@ -77,6 +77,29 @@ class SeriesCapTests(unittest.TestCase):
         self.assertIn("c_rate needs a nominal capacity", shaped["note"])
 
 
+class Review7Tests(unittest.TestCase):
+    def test_a_cell_ending_exactly_at_the_cap_keeps_its_empty_cycles(self):
+        """R7-F1: a valueless group after the 400th series does not make the cell 'cut'."""
+        second = _cell(2, 202)
+        for i, cycle in enumerate(second["cycle"]):
+            if cycle > 200:
+                second["voltage_v"][i] = None
+        shaped = _shape({"cell_traces": [_cell(1, 200), second], "badges": []}, mcp_families.TimeCapacitySettings())
+        self.assertNotIn("series_capped", shaped)
+        self.assertEqual(shaped["cells"][1]["cycles_without_values"], [201, 202])
+
+    def test_continuous_time_advice_names_time_reference(self):
+        """R7-F2: in Continuous time the cycle window is ignored, so the advice says how to leave it."""
+        continuous = mcp_families.TimeCapacitySettings(time_reference="test_start")
+        self.assertIn("time_reference to selected_range", mcp_time_capacity.cap_advice(continuous))
+        self.assertNotIn("time_reference", mcp_time_capacity.cap_advice(mcp_families.TimeCapacitySettings()))
+
+    def test_derivative_advice_counts_phases(self):
+        """R7-F3: a dQ/dV curve is per sample, cycle and phase."""
+        advice = mcp_time_capacity.cap_advice(mcp_families.TimeCapacitySettings(view="dqdv"))
+        self.assertIn("cycle and phase", advice)
+
+
 class ExportCapTests(unittest.TestCase):
     def _export(self, values: dict):
         view = {"family": "time_capacity", "title": "t", "name": "n", "multi": False, "plot_key": "p1"}
@@ -89,10 +112,12 @@ class ExportCapTests(unittest.TestCase):
                 self.saved = save.called
 
     def test_a_capped_export_is_refused_before_any_file_is_written(self):
-        values = {"series_capped": True, "series_omitted": 179, "cells": [], "revision": 1, "plot_key": "p1"}
+        values = {"series_capped": True, "series_omitted": 179, "cells": [], "revision": 1, "plot_key": "p1",
+                  "series_cap_advice": mcp_time_capacity.cap_advice(mcp_families.TimeCapacitySettings())}
         with self.assertRaises(ToolInputError) as caught:
             self._export(values)
         self.assertIn("179", str(caught.exception))
+        self.assertIn("cycle_start", str(caught.exception))
         self.assertFalse(self.saved)
 
     def test_markers_carry_empty_values_and_cycles_without_values(self):

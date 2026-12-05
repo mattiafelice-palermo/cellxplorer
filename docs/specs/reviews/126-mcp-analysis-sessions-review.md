@@ -386,3 +386,27 @@ Verification: `tests.test_mcp_review6` (6 tests) and the updated cap assertion i
 and `tests.test_profile_analysis_families`: 686 tests OK (1 skipped, the symlink case);
 `python scripts\check_mcp_question_set.py`: 20 of 20.
 `python scripts\preflight.py`: PREFLIGHT PASSED, exit 0, first run (4/4 stages).
+
+# 126 — Driving CellXplorer analyses through MCP: review 7
+
+Independent read-only re-review of the review-6 fixes (`a24ac6d9..46a496ab`), 2026-12-05.
+**Verdict: clean for merge.** The reviewer confirmed R6-F1 to R6-F4 (a 300-run fuzz always
+returned `min(returnable, 400)` series, with `series_capped` exactly when more were returnable),
+and its sweep of the answer cache, the dispatch gate, client ownership, approvals and export
+naming found no important defect. Two minor points and a nit were fixed anyway, with tests in
+`tests/test_mcp_review6.py`.
+
+- **R7-F1 — minor — a cell ending exactly at the 400th series lost its `cycles_without_values`.**
+  A valueless group met after the cap marked the cell as cut. Resolved: only a group that would
+  have been returned does. A cell that really is cut still reports none (by design).
+- **R7-F2 — minor — the capped-export refusal was not actionable in Continuous time**, where the
+  cycle window is ignored. Resolved: `cap_advice` says so and tells the assistant to set
+  `time_reference` to `selected_range` first; the answer carries it as `series_cap_advice` and the
+  export refusal quotes it.
+- **R7-F3 — nit — the refusal said "one per sample and cycle" also for dQ/dV and dV/dQ,** where a
+  curve is per sample, cycle and phase. Resolved in `cap_advice`.
+
+Verification: all `test_mcp*` modules with `tests.test_analysis_family_workers` and
+`tests.test_profile_analysis_families`: 689 tests OK (1 skipped, the symlink case);
+`python scripts\check_mcp_question_set.py`: 20 of 20;
+`python scripts\preflight.py`: PREFLIGHT PASSED, exit 0, first run (4/4 stages).

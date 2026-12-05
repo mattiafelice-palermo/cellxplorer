@@ -571,9 +571,8 @@ def _export_values(db: Session, args: ExportValuesInput) -> dict:
         # A file that silently leaves curves out would read as complete (Review 6, R6-F1).
         omitted = values.get("series_omitted")
         raise ToolInputError(
-            f"This export would leave out {omitted} curves: a file holds at most "
-            f"{mcp_time_capacity.MAX_SERIES} curves (one per sample and cycle). Export fewer cycles or samples, "
-            "in several files if needed."
+            f"This export would leave out {omitted} curves. {values.get('series_cap_advice') or ''} "
+            "Export in several files if needed."
         )
     table = mcp_exports.values_table(view["family"], values)
     rows = mcp_exports.row_count(table)

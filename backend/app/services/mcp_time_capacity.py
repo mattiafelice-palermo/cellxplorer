@@ -485,8 +485,11 @@ def _shape(result: dict, spec: dict, settings: Any, max_points: int, db: Any, to
         voltage = cols.get("voltage")
         for cycle, phase, rows in groups:
             if total >= MAX_SERIES:
-                cut = True
-                break
+                # Only a group that would have been returned makes this cell cut (Review 7, R7-F1).
+                if returned_size(cols, rows) is not None:
+                    cut = True
+                    break
+                continue
             # ``total`` counts returned series, the same order the allotment was made in.
             series_points = allotment[total] if total < len(allotment) else MIN_SERIES_POINTS
             x = x_all[rows]
@@ -632,9 +635,10 @@ def _shape(result: dict, spec: dict, settings: Any, max_points: int, db: Any, to
     if capped:
         out["series_capped"] = True
         out["series_omitted"] = returnable - MAX_SERIES
+        out["series_cap_advice"] = cap_advice(settings)
         notes.append(
-            f"Only the first {MAX_SERIES} of {returnable} series are returned (series_capped); "
-            "use fewer cycles or samples."
+            f"Only the first {MAX_SERIES} of {returnable} series are returned (series_capped). "
+            + out["series_cap_advice"]
         )
     if missing:
         notes.append("Some values are empty: " + "; ".join(sorted(missing)) + ".")
@@ -643,6 +647,25 @@ def _shape(result: dict, spec: dict, settings: Any, max_points: int, db: Any, to
     if notes:
         out["note"] = " ".join(notes)
     return out
+
+
+def cap_advice(settings: Any) -> str:
+    """How to bring a capped answer under ``MAX_SERIES`` with these settings (Review 7, R7-F2/F3)."""
+    per = "one per sample, cycle and phase" if settings.view in ("dqdv", "dvdq") else "one per sample and cycle"
+    window = "a cycle window (cycle_start and cycle_end, or cycles)"
+    if (
+        settings.view == "voltage_current"
+        and settings.x_axis == "time"
+        and settings.display_mode == "consecutive"
+        and settings.time_reference == "test_start"
+    ):
+        narrow = (
+            "These settings are Continuous time, where every cycle is used and the cycle window is "
+            f"ignored: set time_reference to selected_range and {window}, or use fewer samples."
+        )
+    else:
+        narrow = f"Use {window} with fewer cycles, or fewer samples."
+    return f"At most {MAX_SERIES} series ({per}) are returned. {narrow}"
 
 
 def values_summary(shaped: dict, n_samples: int) -> str:
