@@ -418,6 +418,9 @@ def _add_index_folder(db: Session, args: AddIndexFolderInput) -> dict:
     from ..routers import import_search
 
     _precheck_add_folder(db, args, before_approval=False)
+    from .mcp_sources import ensure_call_still_wanted
+
+    ensure_call_still_wanted()  # a cancelled or late call saves nothing (refresh_index only queues a rescan)
     config = import_search_index.load_config(db)
     folder = args.path.strip()
     if mcp_file_inspect.is_network_path(folder):

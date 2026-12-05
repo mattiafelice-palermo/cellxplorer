@@ -366,8 +366,8 @@ def await_ready(compute, is_ready, what: str = "the source files", db: Session |
         time.sleep(min(PREPARE_POLL_S, max(0.0, deadline - time.monotonic())))
 
 
-def ensure_still_wanted(db: Session) -> None:
-    """Immediately before a change: a cancelled or late call changes nothing, and the session is refreshed."""
+def ensure_call_still_wanted() -> None:
+    """Check only: a cancelled call or one past its deadline changes nothing. Touches no session state."""
     call = mcp_calls.current()
     if call is not None:
         call.check()
@@ -375,6 +375,11 @@ def ensure_still_wanted(db: Session) -> None:
             raise ToolInputError(
                 "This call ran past its time limit while it waited; nothing was changed. Check again and repeat the call."
             )
+
+
+def ensure_still_wanted(db: Session) -> None:
+    """Immediately before a change: the check above, and the session is refreshed."""
+    ensure_call_still_wanted()
     db.expire_all()
 
 
@@ -593,7 +598,7 @@ def _attach_continuation(db: Session, args: AttachContinuationInput) -> dict:
     ensure_still_wanted(db)
     name = cell.name
     # The app's attach re-reads and hashes the files before it commits: stop there for a call that is late.
-    token = files.ATTACH_BEFORE_COMMIT.set(lambda: ensure_still_wanted(db))
+    token = files.ATTACH_BEFORE_COMMIT.set(ensure_call_still_wanted)  # check only: the attach transaction has unflushed writes
     try:
         result = files.attach_cell_continuations(args.cell_id, files.AttachContinuationsRequest(sources=requests), db)
     except HTTPException as error:
