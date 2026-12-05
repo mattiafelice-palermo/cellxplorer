@@ -73,6 +73,7 @@ class Run:
     total: float = 0.0
     label: str = ""
     finished_at: float | None = None
+    waiters: int = 0  # calls waiting for this job; a cancelled call stops it only when it waits alone
     thread: threading.Thread | None = field(default=None, repr=False)
 
 
@@ -193,10 +194,16 @@ def _start(family: str, spec: dict, key: str) -> Run:
 
 
 def cancel_for_call(run: Run) -> None:
-    """The call that waits for ``run`` was cancelled: stop the job at its next step."""
-    background_jobs.cancel_job_by_token(run.token)
+    """The call that waits for ``run`` was cancelled: stop the job at its next step.
+
+    Calls with the same spec share one job; while another call still waits for it, the job keeps
+    running for that call and only the cancelled call stops waiting (Spec 126.13 review).
+    """
     with _cond:
+        alone = run.waiters <= 1
         _cond.notify_all()
+    if alone:
+        background_jobs.cancel_job_by_token(run.token)
 
 
 def calculate(
@@ -247,6 +254,7 @@ def calculate(
                     "finished (see Activity Center → Processing)."
                 )
             run = _start(family, spec, key)
+        run.waiters += 1
     hook_id = call.add_hook(lambda: cancel_for_call(run)) if call is not None else None
     wait_limit = WAIT_SECONDS if call is None else min(WAIT_SECONDS, call.budget_left(reserve))
     deadline = _clock() + wait_limit
@@ -266,6 +274,8 @@ def calculate(
     finally:
         if hook_id is not None and call is not None:
             call.remove_hook(hook_id)
+        with _cond:
+            run.waiters -= 1
     if call is not None and call.cancelled:
         raise mcp_calls.CallCancelled()
     if run.state == "done" and run.result is not None:

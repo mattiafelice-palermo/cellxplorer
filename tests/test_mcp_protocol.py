@@ -759,6 +759,37 @@ class CalcJobTests(unittest.TestCase):
         self.assertFalse(run_thread.is_alive())
         self.assertEqual(next(iter(mcp_calc_jobs._runs.values())).state, "cancelled")
 
+    def test_cancelling_one_of_two_waiting_calls_keeps_the_shared_job_for_the_other(self):
+        mcp_calc_jobs.WAIT_SECONDS = 10
+        calls = [
+            mcp_calls.open_call(f"call-calc000{n}", SESSION, "Codex", progress=True) for n in (5, 6)
+        ]
+        outcome = {}
+
+        def run(call):
+            token = mcp_calls.CURRENT.set(call)
+            try:
+                outcome[call.call_id] = mcp_calc_jobs.calculate(self.db, "dcir", {"k": 1}, [])
+            except Exception as error:
+                outcome[call.call_id] = error
+            finally:
+                mcp_calls.CURRENT.reset(token)
+
+        threads = [threading.Thread(target=run, args=(call,)) for call in calls]
+        threads[0].start()
+        wait_for(lambda: any("Reading cached cycle data" in e["message"] for e in calls[0].events))
+        threads[1].start()
+        wait_for(lambda: next(iter(mcp_calc_jobs._runs.values())).waiters == 2)
+        mcp_calls.cancel(calls[0].call_id)
+        threads[0].join(5)
+        self.assertIsInstance(outcome[calls[0].call_id], mcp_calls.CallCancelled)
+        job = background_jobs.list_jobs()[0]
+        self.assertEqual(job["status"], "running")
+        self.release.set()
+        threads[1].join(5)
+        self.assertEqual(outcome[calls[1].call_id]["data_signature"], "sig")
+        self.assertEqual(self.compute_calls, ["dcir"])
+
     def test_cancelling_the_job_in_the_processing_tab_ends_the_wait_with_a_message(self):
         mcp_calc_jobs.WAIT_SECONDS = 10
         outcome = {}
