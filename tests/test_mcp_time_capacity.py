@@ -604,7 +604,8 @@ class DownsamplingTests(TimeCapacityBase):
         many = dict(trace, cycle=[i // 2 for i in range(rows)], display_cycle_spans={})
         capped = mcp_time_capacity.shape_values({"cell_traces": [many], "badges": []}, {"selection": {}}, settings, 10)
         self.assertEqual(len(capped["cells"][0]["series"]), mcp_time_capacity.MAX_SERIES)
-        self.assertIn(f"first {mcp_time_capacity.MAX_SERIES} series", capped["note"])
+        self.assertIn(f"first {mcp_time_capacity.MAX_SERIES} of", capped["note"])
+        self.assertTrue(capped["series_capped"])
 
 
 class FigureGateTests(TimeCapacityBase):

@@ -400,7 +400,6 @@ def _shape(result: dict, spec: dict, settings: Any, max_points: int, db: Any, to
     missing: set[str] = set()
     total = 0
     any_downsampled = False
-    capped = False
     soc = settings.balance.unit == "soc"
 
     def arrays(trace: dict, length: int) -> dict[str, Any]:
@@ -417,16 +416,18 @@ def _shape(result: dict, spec: dict, settings: Any, max_points: int, db: Any, to
                 channel: _array(by_channel.get(channel) if len(channels) > 1 else trace.get("voltage_v"), length)
                 for channel in channels
             }
-            out["currents"] = {
-                "current": _current(_array(trace.get("current_ma"), length), settings.current_left, trace, settings, missing)
-            }
-            if settings.current_right != "none":
-                out["currents"]["current_right"] = _current(
-                    _array(trace.get("current_ma"), length), settings.current_right, trace, settings, missing
-                )
         elif balance:
             out["primary"] = _array(trace.get(("estimated_soc_pct" if soc else "charge_balance_mah")), length)
             out["voltage"] = _array(trace.get("voltage_v"), length) if settings.balance.show_voltage else None
+        return out
+
+    def current_columns(trace: dict, length: int) -> dict[str, Any]:
+        """Current columns, built only for a trace that returns series (its notes describe it)."""
+        out = {"current": _current(_array(trace.get("current_ma"), length), settings.current_left, trace, settings, missing)}
+        if settings.current_right != "none":
+            out["current_right"] = _current(
+                _array(trace.get("current_ma"), length), settings.current_right, trace, settings, missing
+            )
         return out
 
     def returned_size(cols: dict[str, Any], rows: Any) -> int | None:
@@ -442,7 +443,14 @@ def _shape(result: dict, spec: dict, settings: Any, max_points: int, db: Any, to
             return None
         return int(len(rows))
 
+    # The budget is shared over exactly the series that will be returned (after the finite filter
+    # and the series cap), by their returned sizes (Review 5, R5-F1); rest phases and empty
+    # derivative phases take no share and do not shift later series onto the floor. The same pass
+    # counts every returnable series, so the cap is reported only when something is left out, with
+    # how much (Review 6, R6-F1/F2), and a trace that returns nothing keeps no arrays (R6-F4).
     plans: list[tuple[dict, int, list, dict]] = []
+    returned_sizes: list[int] = []
+    returnable = 0
     for trace in result.get("cell_traces", []):
         length = len(trace.get("cycle") or [])
         if length == 0:
@@ -450,16 +458,20 @@ def _shape(result: dict, spec: dict, settings: Any, max_points: int, db: Any, to
         if _hidden(trace, spec, settings):
             hidden += 1
             continue
-        plans.append((trace, length, _groups(trace, length, derivative), arrays(trace, length)))
-    # The budget is shared over exactly the series that will be returned (after the finite filter
-    # and the series cap), by their returned sizes (Review 5, R5-F1); rest phases and empty
-    # derivative phases take no share and do not shift later series onto the floor.
-    returned_sizes: list[int] = []
-    for _trace, _length, groups, cols in plans:
+        groups = _groups(trace, length, derivative)
+        cols = arrays(trace, length)
+        returns = False
         for _cycle, _phase, rows in groups:
             size = returned_size(cols, rows)
-            if size is not None and len(returned_sizes) < MAX_SERIES:
+            if size is None:
+                continue
+            returnable += 1
+            if len(returned_sizes) < MAX_SERIES:
                 returned_sizes.append(size)
+                returns = True
+        if returns:
+            plans.append((trace, length, groups, cols))
+    capped = returnable > MAX_SERIES
     allotment = allocate_points(returned_sizes, max_points, total_points)
     budget_thinned = sum(min(size, max_points) for size in returned_sizes) > total_points
     for trace, length, groups, cols in plans:
@@ -467,12 +479,13 @@ def _shape(result: dict, spec: dict, settings: Any, max_points: int, db: Any, to
         x_all = cols["x_all"]
         y_all = cols.get("y_all")
         voltages = cols.get("voltages", {})
-        currents = cols.get("currents", {})
+        currents = current_columns(trace, length) if view == "voltage_current" else {}
+        cut = False
         primary = cols.get("primary")
         voltage = cols.get("voltage")
         for cycle, phase, rows in groups:
             if total >= MAX_SERIES:
-                capped = True
+                cut = True
                 break
             # ``total`` counts returned series, the same order the allotment was made in.
             series_points = allotment[total] if total < len(allotment) else MIN_SERIES_POINTS
@@ -536,7 +549,7 @@ def _shape(result: dict, spec: dict, settings: Any, max_points: int, db: Any, to
             cycle_series.append(entry)
             total += 1
         if cycle_series:
-            if not derivative and not capped:
+            if not derivative and not cut:
                 present = {str(int(entry["cycle"])) for entry in cycle_series if entry["cycle"] is not None}
                 absent = sorted(
                     int(key) for key in (trace.get("display_cycle_spans") or {}) if key not in present
@@ -617,7 +630,12 @@ def _shape(result: dict, spec: dict, settings: Any, max_points: int, db: Any, to
             "cycles or samples, or raise max_total_points."
         )
     if capped:
-        notes.append(f"Only the first {MAX_SERIES} series are returned; use fewer cycles or samples.")
+        out["series_capped"] = True
+        out["series_omitted"] = returnable - MAX_SERIES
+        notes.append(
+            f"Only the first {MAX_SERIES} of {returnable} series are returned (series_capped); "
+            "use fewer cycles or samples."
+        )
     if missing:
         notes.append("Some values are empty: " + "; ".join(sorted(missing)) + ".")
     if exact_unavailable:

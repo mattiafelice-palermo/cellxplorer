@@ -545,6 +545,12 @@ def _reduction_markers(values: dict) -> dict:
         markers["engine_sampled"] = True
     if values.get("total_budget_applied"):
         markers["total_budget_applied"] = True
+    if values.get("cells") and any(cell.get("cycles_without_values") for cell in values["cells"]):
+        markers["cycles_without_values"] = True
+        notes.append("Some cycles carry no values and have no columns in the file (cycles_without_values).")
+    note = str(values.get("note") or "")
+    if "Some values are empty:" in note:
+        notes.append(note[note.index("Some values are empty:"):])
     if notes:
         markers["note"] = " ".join(notes)
     return markers
@@ -561,6 +567,14 @@ def _export_values(db: Session, args: ExportValuesInput) -> dict:
             max_total_points=args.max_total_points or mcp_time_capacity.MAX_TOTAL_POINTS,
         ),
     )
+    if values.get("series_capped"):
+        # A file that silently leaves curves out would read as complete (Review 6, R6-F1).
+        omitted = values.get("series_omitted")
+        raise ToolInputError(
+            f"This export would leave out {omitted} curves: a file holds at most "
+            f"{mcp_time_capacity.MAX_SERIES} curves (one per sample and cycle). Export fewer cycles or samples, "
+            "in several files if needed."
+        )
     table = mcp_exports.values_table(view["family"], values)
     rows = mcp_exports.row_count(table)
     if rows == 0 or not table.columns:

@@ -355,3 +355,34 @@ Verification: `tests.test_mcp_review4` (9 tests) OK. All `test_mcp*` modules wit
 `tests.test_analysis_family_workers` and `tests.test_profile_analysis_families`: 689 tests OK (1
 skipped, the symlink case) once a keyword typo in the new cache test was corrected.
 `python scripts\preflight.py`: PREFLIGHT PASSED, exit 0, first run (4/4 stages).
+
+# 126 — Driving CellXplorer analyses through MCP: review 6
+
+Independent read-only re-review of the review-5 fixes (`9e4a3aff..a24ac6d9`), 2026-12-05. The
+reviewer confirmed R5-F1 to R5-F3: a 400-run fuzz over all four views found the budget shared
+exactly over the returned series with none on the floor, non-derivative answers were byte-identical
+to the old module, and on golden cell 101 (193 cycles) no curve came back at 4 points in any view.
+It found no security, privacy, ownership or approval defect. One important finding (older than
+review 5), one minor and two nits; all fixed with tests (`tests/test_mcp_review6.py`).
+
+- **R6-F1 — important — a Time/Capacity export silently dropped every curve past the 400th.** The
+  cap was reported only in the answer's free-text note, which the export result did not carry, so
+  a file for three 193-cycle cells held 400 of 579 curves and read as complete. Resolved: a capped
+  answer carries `series_capped` and `series_omitted`, and `export_values` refuses it before
+  writing anything ("export fewer cycles or samples, in several files if needed"), like the
+  row-limit refusal. The export result also carries `cycles_without_values` and the "Some values
+  are empty" note.
+- **R6-F2 — minor — a false "Only the first 400 series" note.** On dQ/dV over exactly 200 cycles
+  ending in a rest, the cap was flagged with nothing left out. Resolved: the sizing pass counts
+  every returnable series and the cap is reported only when that count exceeds 400, with both
+  numbers.
+- **R6-F3 — nit — "Some values are empty" could describe a cell not in the answer.** Current
+  columns are now built only for traces that return series.
+- **R6-F4 — nit — the sizing pass kept every trace's arrays.** A trace that returns no series now
+  keeps none, and current columns are built per trace during shaping.
+
+Verification: `tests.test_mcp_review6` (6 tests) and the updated cap assertion in
+`tests.test_mcp_time_capacity`; all `test_mcp*` modules with `tests.test_analysis_family_workers`
+and `tests.test_profile_analysis_families`: 686 tests OK (1 skipped, the symlink case);
+`python scripts\check_mcp_question_set.py`: 20 of 20.
+`python scripts\preflight.py`: PREFLIGHT PASSED, exit 0, first run (4/4 stages).
