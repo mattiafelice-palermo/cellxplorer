@@ -19,12 +19,16 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable
 
+from .. import process_identity
+
 CATEGORIES = ("read", "work", "create", "change")
 # Categories whose calls count towards the bulk guard.
 BULK_CATEGORIES = ("create", "change")
 
 SESSION_IDLE_SECONDS = 2 * 3600
 MAX_SESSIONS = 50
+# A bridge killed by its client never says goodbye; its process is checked this often (D2).
+LIVENESS_INTERVAL_SECONDS = 5.0
 BULK_LIMIT = 20
 BULK_WINDOW_SECONDS = 10 * 60
 
@@ -33,6 +37,7 @@ _SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{8,100}$")
 _lock = threading.RLock()
 _sessions: dict[str, "Session"] = {}
 _clock: Callable[[], float] = time.time
+_liveness: Callable[[int, int | None], str] = process_identity.check
 
 
 def set_clock_for_tests(clock: Callable[[], float] | None) -> None:
@@ -40,10 +45,16 @@ def set_clock_for_tests(clock: Callable[[], float] | None) -> None:
     _clock = clock or time.time
 
 
+def set_liveness_for_tests(check: Callable[[int, int | None], str] | None) -> None:
+    global _liveness
+    _liveness = check or process_identity.check
+
+
 def reset_for_tests() -> None:
     with _lock:
         _sessions.clear()
     set_clock_for_tests(None)
+    set_liveness_for_tests(None)
 
 
 def now() -> float:
@@ -69,6 +80,10 @@ class Session:
     elicitation_form: bool = False
     # The connected client (Spec 126.14); a session belongs to one client and nobody else can use it.
     client_id: str | None = None
+    # The bridge process that owns this session (loopback only); None for older bridges and tests.
+    bridge_pid: int | None = None
+    bridge_started: int | None = None
+    last_liveness_check: float = 0.0
 
     def covers(self, category: str) -> bool:
         return not self.ended and (self.grant_all or category in self.grants)
@@ -101,6 +116,44 @@ def _expire_locked() -> list[str]:
     return expired
 
 
+def _sweep_dead_bridges() -> None:
+    """End sessions whose bridge process is gone, exactly as an explicit end would.
+
+    The check itself runs outside the lock and at most once per interval per session; only a
+    clear ``GONE`` ends a session. Cleanup of approvals and calls follows outside the lock.
+    """
+    current = _clock()
+    with _lock:
+        due = [
+            (s.id, s.bridge_pid, s.bridge_started)
+            for s in _sessions.values()
+            if not s.ended
+            and s.bridge_pid is not None
+            and current - s.last_liveness_check >= LIVENESS_INTERVAL_SECONDS
+        ]
+        for session_id, _pid, _started in due:
+            _sessions[session_id].last_liveness_check = current
+    gone = []
+    for session_id, pid, started in due:
+        try:
+            verdict = _liveness(pid, started)
+        except Exception:
+            continue
+        if verdict == process_identity.GONE:
+            gone.append(session_id)
+    if not gone:
+        return
+    with _lock:
+        gone = [i for i in gone if i in _sessions and not _sessions[i].ended]
+    if not gone:
+        return
+    # Imported here: the approval and call modules import this one.
+    from . import mcp_approvals
+
+    for session_id in gone:
+        mcp_approvals.end_session(session_id)
+
+
 def _end_locked(session: Session) -> None:
     session.ended = True
     session.grants.clear()
@@ -121,6 +174,8 @@ def touch(
     client_name: str | None,
     elicitation_form: bool | None = None,
     client_id: str | None = None,
+    bridge_pid: int | None = None,
+    bridge_started: int | None = None,
 ) -> Session:
     """The live session for a call, created on first use; refreshes its idle time.
 
@@ -128,6 +183,7 @@ def touch(
     """
     clean_client = (client_name or "").strip()[:80] or None
     key = normalise_id(session_id, clean_client)
+    _sweep_dead_bridges()
     with _lock:
         _expire_locked()
         session = _sessions.get(key)
@@ -145,10 +201,14 @@ def touch(
             session.client_name = clean_client
         if elicitation_form is not None:
             session.elicitation_form = bool(elicitation_form)
+        if bridge_pid is not None:
+            session.bridge_pid = bridge_pid
+            session.bridge_started = bridge_started
         return session
 
 
 def get(session_id: str) -> Session | None:
+    _sweep_dead_bridges()
     with _lock:
         _expire_locked()
         return _sessions.get(session_id)
@@ -189,6 +249,7 @@ def end_all() -> list[str]:
 
 
 def expire_idle() -> list[str]:
+    _sweep_dead_bridges()
     with _lock:
         return _expire_locked()
 
@@ -277,6 +338,7 @@ def reset_bulk(session_id: str) -> None:
 
 def snapshot() -> list[dict]:
     """Live sessions for the app; no ended ones."""
+    _sweep_dead_bridges()
     with _lock:
         _expire_locked()
         rows = []

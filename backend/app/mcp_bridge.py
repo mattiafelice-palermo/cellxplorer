@@ -164,6 +164,12 @@ class Bridge:
         # One bridge process is one session: the scientist's "for this session"
         # approvals (Spec 126.5) end with it.
         self.session_id = secrets.token_urlsafe(16)
+        try:
+            from app import process_identity
+
+            self._bridge_started = process_identity.start_token()
+        except Exception:
+            self._bridge_started = None
         self.app_version = "unknown"
         # What the client said it can do (Spec 126.13).
         self.protocol_version = DEFAULT_PROTOCOL
@@ -284,6 +290,7 @@ class Bridge:
             "call_id": call_id,
             "elicitation_form": self.elicitation_form,
             "progress": wants_progress,
+            **self._process_identity(),
         }
         if inflight is not None and (wants_progress or self.elicitation_form):
             self._spawn(self._watch_events, (inflight,), "mcp-bridge-events")
@@ -326,7 +333,14 @@ class Bridge:
             return {"prompts": []}
 
     def _identity(self) -> dict:
-        return {"client_name": self.client_name, "session_id": self.session_id}
+        return {"client_name": self.client_name, "session_id": self.session_id, **self._process_identity()}
+
+    def _process_identity(self) -> dict:
+        """This process, so the backend can end the session when a client kills the bridge (no goodbye)."""
+        identity = {"bridge_pid": os.getpid()}
+        if self._bridge_started is not None:
+            identity["bridge_started"] = self._bridge_started
+        return identity
 
     def _forward(self, request_id: Any, path: str, body: dict, timeout: float, not_found: int = -32602) -> dict:
         """A request whose failure is a JSON-RPC error: 404/422 map to MCP's codes, the rest to -32603."""

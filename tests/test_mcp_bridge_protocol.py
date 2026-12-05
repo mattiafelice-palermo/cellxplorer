@@ -817,7 +817,9 @@ class ResourceAndPromptForwardingTests(BridgeCase):
         self.assertEqual(self.wire.reply_to(4)["result"]["prompts"], [{"name": "summarize_cell"}])
         self.wire.request(5, "prompts/get", {"name": "summarize_cell", "arguments": {"cell": "c"}})
         self.assertEqual(self.wire.reply_to(5)["result"], {"messages": []})
-        read = backend.posted("/resources/read")[0][2]
+        read = dict(backend.posted("/resources/read")[0][2])
+        self.assertEqual(read.pop("bridge_pid"), os.getpid())
+        read.pop("bridge_started", None)
         self.assertEqual(read, {"client_name": "Codex", "session_id": self.bridge.session_id, "uri": "cellxplorer://cell/1"})
         self.assertEqual(
             backend.posted("/prompts/get")[0][2], {"name": "summarize_cell", "arguments": {"cell": "c"}}

@@ -16,7 +16,7 @@ import copy
 import math
 from typing import Any, Literal
 
-from pydantic import Field, ValidationError, field_validator
+from pydantic import Field, ValidationError, field_validator, model_validator
 from sqlalchemy.orm import Session
 
 from . import mcp_cycles
@@ -56,13 +56,42 @@ PROTOCOL_NOTE = (
 # ------------------------------------------------------------------ settings
 
 
+def _span(numbers: list[int]) -> str:
+    """Step numbers as a short list: consecutive runs become ranges (28, 29 -> 28–29)."""
+    runs: list[list[int]] = []
+    for number in sorted(set(numbers)):
+        if runs and number == runs[-1][1] + 1:
+            runs[-1][1] = number
+        else:
+            runs.append([number, number])
+    return ", ".join(str(a) if a == b else f"{a}–{b}" for a, b in runs)
+
+
+def _fill_segment_names(segments: list, describe) -> None:
+    """Give every unnamed segment a readable name that is unique within the plot (an explicit name always wins)."""
+    taken = {s.name.casefold() for s in segments if s.name}
+    for segment in segments:
+        if not segment.name:
+            segment.name = _unique_name(describe(segment), taken)
+
+
+def _steps_label(segment: "StepSegment") -> str:
+    numbers = [i for t in segment.targets for i in t.step_indices]
+    return f"{'Step' if len(set(numbers)) == 1 else 'Steps'} {_span(numbers)}"
+
+
+def _pulse_label(segment: "DcirSegment") -> str:
+    pairs = [f"{t.rest_step_index}–{t.pulse_step_index}" for t in segment.targets]
+    return f"{'Pulse' if len(pairs) == 1 else 'Pulses'} {', '.join(dict.fromkeys(pairs))}"
+
+
 class StepTarget(_Strict):
     protocol_signature: str = Field(min_length=1, max_length=400, description="Protocol signature from get_protocol.")
     step_indices: list[int] = Field(min_length=1, max_length=300, description="Step numbers of that protocol.")
 
 
 class StepSegment(_Strict):
-    name: str = Field(min_length=1, max_length=80, description="Unique within the plot.")
+    name: str | None = Field(None, min_length=1, max_length=80, description="Unique within the plot. Omit for a name made from the steps (for example 'Step 71' or 'Steps 28–29'); series refer to the segment by this name.")
     targets: list[StepTarget] = Field(min_length=1, max_length=20, description=PROTOCOL_NOTE)
     segment_id: str | None = Field(
         None, max_length=200, description="Kept when the plot came from an analysis; leave empty otherwise."
@@ -81,7 +110,7 @@ class DcirTarget(_Strict):
 
 
 class DcirSegment(_Strict):
-    name: str = Field(min_length=1, max_length=80, description="Unique within the plot.")
+    name: str | None = Field(None, min_length=1, max_length=80, description="Unique within the plot. Omit for a name made from the steps (rest step – pulse step, for example 'Pulse 28–29'); series refer to the segment by this name.")
     targets: list[DcirTarget] = Field(
         min_length=1, max_length=20, description="Rest/pulse pairs as returned by find_dcir_pulses (its 'target' objects)."
     )
@@ -109,9 +138,20 @@ class StepsSettings(_Strict):
         "union", description="union: every selected step is one block; contiguous: neighbouring steps form one block."
     )
     quantity: Literal["time", "cv_charge_time", "voltage", "capacity", "block_duration"] = "time"
-    direction: Literal["charge", "discharge", "total"] = "charge"
+    direction: Literal["charge", "discharge", "total"] | None = Field(
+        None,
+        description=(
+            "charge, discharge or total. Omit to take it from the chosen steps (all charge steps: charge; all discharge "
+            "steps: discharge; a mix or unknown steps: charge). A direction that contradicts every chosen step is refused."
+        ),
+    )
     include_rest: bool = Field(False, description="With quantity time and direction total: include rest in the elapsed time.")
     x_axis: Literal["occurrence", "cycle", "time"] = "occurrence"
+
+    @model_validator(mode="after")
+    def _name_segments(self):
+        _fill_segment_names(self.segments, _steps_label)
+        return self
 
 
 class CandidateFilter(_Strict):
@@ -131,6 +171,11 @@ class DcirSettings(_Strict):
     x_axis: Literal["occurrence", "cycle", "time"] = "occurrence"
     unit: Literal["mohm", "ohm"] = "mohm"
     candidate_filter: CandidateFilter = Field(default_factory=CandidateFilter)
+
+    @model_validator(mode="after")
+    def _name_segments(self):
+        _fill_segment_names(self.segments, _pulse_label)
+        return self
 
 
 class ChargeabilitySettings(_Strict):
@@ -415,6 +460,7 @@ def _cell_protocols(db: Session, cell_ids: list[int]) -> dict[int, list[dict]]:
                 {
                     "signatures": set(value["candidates"]),
                     "steps": numbers,
+                    "kinds": {s["index"]: s.get("direction") for s in public["steps"] if isinstance(s.get("index"), int)},
                     "complete": public.get("n_steps", len(numbers)) <= len(numbers),
                 }
             )
@@ -458,6 +504,7 @@ def _validate_segments(db: Session, family: str, settings: Any, cells: list, pro
         problems.append(f"{label} has no cell and segment pair to draw.")
         return plan
     protocols = _cell_protocols(db, sorted({cell.id for cell, _i, _r in plan}))
+    kinds: list[str | None] = []
     for index, segment in enumerate(settings.segments):
         used = [cell for cell, i, _ref in plan if i == index]
         pooled = [p for cell in used for p in protocols.get(cell.id, [])]
@@ -468,7 +515,49 @@ def _validate_segments(db: Session, family: str, settings: Any, cells: list, pro
                 (t.protocol_signature, [t.rest_step_index, t.pulse_step_index]) for t in segment.targets
             ]
         _check_targets(segment.name, targets, pooled, problems)
+        if family == "steps":
+            kinds.extend(_step_kinds(targets, pooled))
+    if family == "steps":
+        _settle_direction(settings, kinds, problems)
     return plan
+
+
+def _step_kinds(targets: list[tuple[str, list[int]]], protocols: list[dict]) -> list[str | None]:
+    """The kind (charge, discharge, rest, other) of every chosen step; None where the protocol does not say."""
+    found: list[str | None] = []
+    for signature, indices in targets:
+        matching = [p for p in protocols if signature in p["signatures"]]
+        for index in indices:
+            known = {p["kinds"].get(index) for p in matching if p["kinds"].get(index)}
+            found.append(next(iter(known)) if len(known) == 1 else None)
+    return found
+
+
+def _settle_direction(settings: Any, kinds: list[str | None], problems: list[str]) -> None:
+    """Take an omitted direction from the chosen steps; refuse one that contradicts every one of them.
+
+    The app counts a step towards a direction only when the step has that direction, so charge time of
+    discharge steps is silently zero (Spec 126 qualification D3). Rest and unknown steps neither
+    decide nor contradict; ``total`` always stands. The resolved value is written to the settings
+    so every later reader (values, drawing, saving) sees what the plot really uses.
+    """
+    if settings.quantity not in ("time", "capacity", "voltage"):
+        if settings.direction is None:
+            settings.direction = "charge"
+        return
+    directional = {kind for kind in kinds if kind in ("charge", "discharge")}
+    all_known = bool(kinds) and all(kind is not None for kind in kinds)
+    if settings.direction is None:
+        settings.direction = next(iter(directional)) if len(directional) == 1 and all_known else "charge"
+        return
+    if settings.direction in ("charge", "discharge") and all_known and directional == {
+        "discharge" if settings.direction == "charge" else "charge"
+    } and all(kind in ("charge", "discharge") for kind in kinds):
+        other = "discharge" if settings.direction == "charge" else "charge"
+        problems.append(
+            f"Steps direction '{settings.direction}' contradicts every chosen step: they are all {other} steps, so "
+            f"{settings.direction} values would all be zero. Use direction '{other}' (or omit direction to take it from the steps)."
+        )
 
 
 # ----------------------------------------------------------------- validation
@@ -547,6 +636,9 @@ def validate(
     needs: set[str] = set()
     if family in ("steps", "dcir"):
         plan = _validate_segments(db, family, settings, cells, problems)
+        effective["segments"] = settings.model_dump()["segments"]
+        if family == "steps":
+            effective["direction"] = settings.direction
         effective["series"] = [
             {
                 "cell_id": cell.id,
@@ -655,7 +747,7 @@ def family_spec(
             computation["steps"] = {"series": series, "mode": settings.mode}
             presentation["steps_view"] = {
                 "quantity": settings.quantity,
-                "direction": settings.direction,
+                "direction": settings.direction or "charge",
                 "include_rest": settings.include_rest,
                 "x_axis": settings.x_axis,
             }
@@ -976,7 +1068,7 @@ def _finite(value: Any) -> Any:
 
 def steps_column(settings: StepsSettings) -> tuple[str, str, str]:
     """``(result column, label, unit)`` the Steps card plots (``quantityColumn``/``quantityLabel``)."""
-    quantity, direction = settings.quantity, settings.direction
+    quantity, direction = settings.quantity, settings.direction or "charge"
     if quantity == "cv_charge_time":
         return "cv_charge_time_h", "CV charge time", "h"
     if quantity == "block_duration":

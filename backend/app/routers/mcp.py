@@ -125,6 +125,9 @@ class ToolCallRequest(BaseModel):
     call_id: str | None = Field(default=None, max_length=100)
     elicitation_form: bool | None = None
     progress: bool = False
+    # The bridge's own process (loopback only), so a bridge killed by its client ends its session.
+    bridge_pid: int | None = Field(default=None, ge=1, le=2**31)
+    bridge_started: int | None = Field(default=None, ge=0, le=2**63)
 
 
 def _bridge_info() -> dict:
@@ -194,10 +197,24 @@ def list_mcp_tools(client: dict = Depends(require_connector)):
     return {"tools": mcp_tools.list_tools()}
 
 
+def _note_bridge(req, client: dict) -> None:
+    """Remember which bridge process owns the session (a session of another client is left to the call)."""
+    if req.bridge_pid is None:
+        return
+    try:
+        mcp_sessions.touch(
+            req.session_id, client["name"], client_id=client["id"],
+            bridge_pid=req.bridge_pid, bridge_started=req.bridge_started,
+        )
+    except mcp_sessions.SessionOwnedByAnotherClient:
+        pass
+
+
 @router.post("/tools/call")
 def call_mcp_tool(req: ToolCallRequest, client: dict = Depends(require_connector), db: Session = Depends(get_db)):
     # The client is named by its key, never by what it says about itself (Spec 126.14).
     mcp_connector.record_contact(client["name"])
+    _note_bridge(req, client)
     return mcp_tools.call_tool(
         db,
         req.name,
@@ -284,6 +301,8 @@ class ResourceListRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     client_name: str | None = Field(default=None, max_length=200)
     session_id: str | None = Field(default=None, max_length=200)
+    bridge_pid: int | None = Field(default=None, ge=1, le=2**31)
+    bridge_started: int | None = Field(default=None, ge=0, le=2**63)
 
 
 class ResourceReadRequest(ResourceListRequest):
@@ -298,12 +317,14 @@ def resource_templates():
 @router.post("/resources/list")
 def list_mcp_resources(req: ResourceListRequest, client: dict = Depends(require_connector), db: Session = Depends(get_db)):
     mcp_connector.record_contact(client["name"])
+    _note_bridge(req, client)
     return mcp_resources.list_resources(db, client["name"], req.session_id, client["id"])
 
 
 @router.post("/resources/read")
 def read_mcp_resource(req: ResourceReadRequest, client: dict = Depends(require_connector), db: Session = Depends(get_db)):
     mcp_connector.record_contact(client["name"])
+    _note_bridge(req, client)
     try:
         return mcp_resources.read_resource(db, req.uri, client["name"], req.session_id, client["id"])
     except mcp_resources.ResourceInvalid as error:

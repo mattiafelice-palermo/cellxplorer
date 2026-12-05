@@ -496,6 +496,9 @@ class BridgeTests(unittest.TestCase):
         self.assertGreaterEqual(mcp_bridge.CALL_TIMEOUT_S, 20 + 60)
         call_id = body.pop("call_id")
         self.assertRegex(call_id, r"^[A-Za-z0-9_-]{8,100}$")
+        # The bridge names its own process so a killed bridge ends its session (qualification D2).
+        self.assertEqual(body.pop("bridge_pid"), os.getpid())
+        body.pop("bridge_started", None)
         self.assertEqual(
             body,
             {

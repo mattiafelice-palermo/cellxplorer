@@ -679,7 +679,7 @@ def _draw_figure(db: Session, args: RenderFigureInput) -> tuple[dict[str, Any], 
     if family == "time_capacity" and not config.MCP_TIME_CAPACITY_FIGURES:
         # Spec 126.9 / D9: gated until a real recording has matched the saved-plot export.
         prefix = f"{view['name']}: " if view["multi"] else ""
-        mcp_tasks.add_action(args.task_id, f"{prefix}Time/Capacity figures are not available yet")
+        mcp_tasks.add_action(args.task_id, f"{prefix}Time/Capacity figures are not available yet", "failed")
         raise ToolInputError(TIME_CAPACITY_FIGURES_OFF + " Use get_task_values for the curves.")
     effective, problems, _resolved = mcp_families.validate(db, family, view["samples"], view["settings"])
     if problems:
