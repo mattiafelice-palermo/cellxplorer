@@ -401,17 +401,40 @@ def mcp_file_inspect_reset() -> None:
     mcp_file_inspect.reset_call_context()
 
 
+MAX_DETAIL_LINES = 80
+MAX_DETAIL_CHARS = 400
+
+
+def _detail_line(line: object) -> str:
+    """One card line: its leading indentation kept, inner whitespace collapsed, cut at a bound."""
+    text = str(line).replace(chr(9), "    ").rstrip()
+    indent = len(text) - len(text.lstrip(" "))
+    body = " ".join(text.split())
+    if indent + len(body) > MAX_DETAIL_CHARS:
+        body = body[: max(0, MAX_DETAIL_CHARS - indent - 1)] + "…"
+    return " " * min(indent, 12) + body
+
+
 def _details(db: Session, spec: ToolSpec, parsed: BaseModel) -> list[str]:
-    """Approval-card lines (real names and paths); a failure only means a card without them."""
+    """Approval-card lines (real names and paths); a failure only means a card without them.
+
+    More than ``MAX_DETAIL_LINES`` lines end with a line saying how many were left out.
+    """
     if spec.details is None:
         return []
+    from . import continuations
+
     try:
-        lines = spec.details(db, parsed)
+        with continuations.without_cache_scheduling():  # nothing is prepared before the scientist agrees
+            lines = list(spec.details(db, parsed))
     except Exception:
         logger.exception("MCP tool %s could not describe its call in detail", spec.name)
         db.rollback()
         return []
-    return [" ".join(str(line).split())[:400] for line in lines[:80]]
+    shown = [_detail_line(line) for line in lines[:MAX_DETAIL_LINES]]
+    if len(lines) > MAX_DETAIL_LINES:
+        shown = shown[: MAX_DETAIL_LINES - 1] + [f"… and {len(lines) - (MAX_DETAIL_LINES - 1)} more"]
+    return shown
 
 
 def _summary(spec: ToolSpec, parsed: BaseModel) -> str:
@@ -462,7 +485,10 @@ def _gate(
     policy = mcp_connector.policy_for(db, category)
     if policy == "off":
         return error_result(mcp_connector.OFF_MESSAGES.get(category, "This action is off in Settings → AI connection.")), False
-    covered = policy == "allow" or session.covers(category)
+    # A call that carries accepted findings always asks, whatever its category allows: a confirmation
+    # finding is by definition one the scientist must see.
+    accepts_findings = bool(getattr(parsed, "accept_findings", None))
+    covered = (policy == "allow" or session.covers(category)) and not accepts_findings
     bulk_category = category in mcp_sessions.BULK_CATEGORIES
     bulk = False
     if covered and bulk_category:
@@ -706,7 +732,10 @@ def _dispatch_inner(
             # Anything that can never work is refused here, before the scientist is asked. A category
             # that is Off is refused by the gate below without reading or hashing any file first.
             try:
-                spec.precheck(db, parsed)
+                from . import continuations
+
+                with continuations.without_cache_scheduling():
+                    spec.precheck(db, parsed)
             except ToolInputError as error:
                 return error_result(str(error), error.structured), parsed
             except Exception:

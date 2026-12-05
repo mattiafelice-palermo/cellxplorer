@@ -44,6 +44,7 @@ from app.services import (
     mcp_approvals,
     mcp_connector,
     mcp_file_inspect,
+    mcp_import_tools,
     mcp_tools,
     parsing,
 )
@@ -66,6 +67,17 @@ DEVICE = "DEVICE-SECRET-77"
 
 def call(db, tool, /, **arguments):
     return mcp_tools.call_tool(db, tool, arguments)
+
+
+def call_asking(db, tool, /, **arguments):
+    """A call that must ask (it carries accepted findings): ask, let the scientist agree once, repeat the call."""
+    with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
+        first = mcp_tools.call_tool(db, tool, arguments)
+    pending = first.get("structuredContent") or {}
+    if first.get("isError") and pending.get("state") == "pending":
+        mcp_approvals.decide(pending["approval_id"], "once")
+        return mcp_tools.call_tool(db, tool, arguments)
+    return first
 
 
 def error_text(result):
@@ -387,7 +399,11 @@ class IndexSearchTests(IndexBase):
         self.share(hide_names=True)
         data = structured(self.search())
         names = [r["filename"] for r in data["files"]]
-        self.assertEqual(names, ["File 1.ndax", "File 2.ndax", "File 3.mpr"])
+        label = lambda path, ext: f"File {mcp_file_inspect.make_ref(path)[2:8]}.{ext}"
+        self.assertEqual(
+            sorted(names),
+            sorted([label("C:\\cycling\\alpha_one.ndax", "ndax"), label("C:\\cycling\\beta_two.ndax", "ndax"), label("C:\\cycling\\gamma.mpr", "mpr")]),
+        )
         self.assertNotIn("alpha", dump(data))
         imported = structured(self.search(imported="yes"))["files"][0]
         self.assertEqual(imported["imported_as"][0]["name"], f"Cell {imported['imported_as'][0]['id']}")
@@ -401,7 +417,7 @@ class IndexSearchTests(IndexBase):
             dict(sort="filename_desc"),
         ):
             self.assertIn("refused", error_text(self.search(**refused)), refused)
-        self.assertEqual(structured(self.search(sort="cycle_count_desc"))["files"][0]["filename"], "File 1.ndax")
+        self.assertEqual(structured(self.search(sort="cycle_count_desc"))["files"][0]["filename"], label("C:\\cycling\\beta_two.ndax", "ndax"))
         # With the paths shared the real names are part of the path.
         self.share(paths=True)
         shared = structured(self.search(text="alpha"))
@@ -426,8 +442,14 @@ class IndexSearchTests(IndexBase):
         mcp_access.update_settings(self.db, scope_mode="folders", folder_ids=[folder.id])
         self.db.commit()
         reach = structured(self.search(imported="yes"))
-        self.assertEqual([r["filename"] for r in reach["files"]], ["alpha_one.ndax"])
-        self.assertEqual(sorted(r["filename"] for r in structured(self.search(imported="no"))["files"]), ["beta_two.ndax", "gamma.mpr"])
+        # A file held by a cell the assistant cannot see still counts as imported (the import refusal says so
+        # anyway), but no such cell is named.
+        rows = {r["filename"]: r for r in reach["files"]}
+        self.assertEqual(sorted(rows), ["alpha_one.ndax", "beta_two.ndax"])
+        self.assertEqual([c["name"] for c in rows["alpha_one.ndax"]["imported_as"]], ["Mine"])
+        self.assertEqual(rows["beta_two.ndax"]["imported_as"], [])
+        self.assertIn("cannot see", rows["beta_two.ndax"]["imported_note"])
+        self.assertEqual([r["filename"] for r in structured(self.search(imported="no"))["files"]], ["gamma.mpr"])
         self.assertNotIn("Theirs", dump(self.search()))
 
     def test_date_bounds_keep_their_offset_and_unknown_formats_are_reported(self):
@@ -723,7 +745,8 @@ class ImportCellsTests(FileCheckBase):
                             chain(["mcp-0-0", "mcp-0-1"], findings=[gap]), chain(["mcp-0-0", "mcp-0-1"], findings=[gap])])
         refused = self.run_import(cells=[{"name": "Chain", "files": [a, b]}])
         self.assertIn("accept_findings", error_text(refused))
-        accepted = self.run_import(cells=[{"name": "Chain", "files": [a, b]}], accept_findings=["nominal_capacity_mismatch"])
+        # Accepted findings always ask, even with the category on Allow; the card shows each finding.
+        accepted = call_asking(self.db, "import_cells", cells=[{"name": "Chain", "files": [a, b]}], accept_findings=["nominal_capacity_mismatch"])
         self.assertFalse(accepted["isError"], accepted)
 
     def test_bounds_and_folder_rules(self):
@@ -773,7 +796,7 @@ class ImportCellsTests(FileCheckBase):
     def test_job_progress_and_created_ids(self):
         job_id = background_jobs.create_job(kind="import_register", title="t", description="d", total=2,
                                             items=[{"id": "0", "label": "One"}, {"id": "1", "label": "Two"}],
-                                            token="mcp-progress")
+                                            token=mcp_import_tools._client_prefix() + "progress")
         background_jobs.update_job(job_id, completed=1, phase="register", registration_committed=True, created_cell_ids=[7, 8])
         background_jobs.record_result(job_id, "1", status="failed", error=f"Broken at C:\\Secret\\two.ndax")
         data = structured(call(self.db, "get_import_job", job_id=job_id))
@@ -877,8 +900,8 @@ class AttachAndReorderTests(ContinuationBase):
         self.assertIn("accept_findings", text)
         self.assertIn("nominal_capacity_mismatch", text)
         self.assertEqual(self.attached, [])
-        done = structured(call(self.db, "attach_continuation", cell_id=self.a.id, files=[self.path],
-                               accept_findings=["nominal_capacity_mismatch"]))
+        done = structured(call_asking(self.db, "attach_continuation", cell_id=self.a.id, files=[self.path],
+                                      accept_findings=["nominal_capacity_mismatch"]))
         self.assertEqual(done["accepted_findings"], ["nominal_capacity_mismatch"])
         self.assertEqual(len(self.attached), 1)
 
@@ -984,7 +1007,8 @@ class MergeTests(ContinuationBase):
         self.assertIn("accept_findings", text)
         self.assertIn("nominal_capacity_mismatch", text)
         self.assertIsNotNone(self.db.get(Cell, self.b.id))
-        structured(self.merge(accept_findings=["nominal_capacity_mismatch"]))
+        structured(call_asking(self.db, "merge_continuation_cell", cell_id=self.a.id, from_cell_id=self.b.id,
+                               accept_findings=["nominal_capacity_mismatch"]))
         self.db.expire_all()
         self.assertIsNone(self.db.get(Cell, self.b.id))
 

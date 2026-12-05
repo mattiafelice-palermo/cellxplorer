@@ -1222,11 +1222,21 @@ def load_from_disk() -> int:
 
 
 def open_tasks_using(cell_id: int, group_ids: set[int] | frozenset[int] = frozenset()) -> list[dict]:
-    """Unfinished AI tasks (any client) whose samples include the cell or one of its groups (Spec 126.17)."""
+    """Unfinished AI tasks (any client) whose samples include the cell or one of its groups (Spec 126.17).
+
+    ``owned`` says whether the calling client made the task (the app, with no client, owns them all);
+    ``samples`` are the task's samples, so the caller can tell whether the assistant may name it.
+    """
     with _lock:
         _purge_locked()
         return [
-            {"task_id": task.id, "title": task.title, "client_name": task.client_name}
+            {
+                "task_id": task.id,
+                "title": task.title,
+                "client_name": task.client_name,
+                "owned": _owned(task),
+                "samples": [{"kind": s.kind, "id": s.id} for s in task.samples],
+            }
             for task in sorted(_tasks.values(), key=lambda t: t.created)
             if not task.finished
             and any((s.kind == "cell" and s.id == cell_id) or (s.kind == "group" and s.id in group_ids) for s in task.samples)

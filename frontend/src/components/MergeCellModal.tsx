@@ -1,4 +1,4 @@
-import { Alert, Button, Checkbox, Group, List, Loader, Modal, Select, Stack, Text } from "@mantine/core";
+import { Alert, Button, Checkbox, Collapse, Group, List, Loader, Modal, Select, Stack, Text, UnstyledButton } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
@@ -14,11 +14,15 @@ import {
   MERGE_EXPLANATION,
   acceptedFindingCodes,
   confirmationKey,
+  confirmedFindingIds,
   mergeConfirmState,
+  mergeFindingColor,
   mergeFindingText,
+  mergeFindingTitle,
   mergeGapText,
   mergeSuccessMessage,
   otherCellChoices,
+  splitMergeFindings,
 } from "../cellMergePolicy";
 import {
   invalidateAnalysisQueries,
@@ -41,6 +45,7 @@ export function MergeCellModal({
   const [otherId, setOtherId] = useState<string | null>(null);
   // The tick belongs to the set of confirmation findings it was given for; new findings need it again.
   const [acknowledgedFor, setAcknowledgedFor] = useState<string | null>(null);
+  const [showEarlier, setShowEarlier] = useState(false);
 
   const cells = useQuery({
     queryKey: ["cells", ""],
@@ -56,7 +61,10 @@ export function MergeCellModal({
       setAcknowledgedFor(null);
     }
   }, [opened]);
-  useEffect(() => setAcknowledgedFor(null), [otherId]);
+  useEffect(() => {
+    setAcknowledgedFor(null);
+    setShowEarlier(false);
+  }, [otherId]);
 
   const preview = useQuery<CellMergePreview>({
     queryKey: ["cell-merge-preview", cell.id, otherId],
@@ -66,16 +74,24 @@ export function MergeCellModal({
     refetchInterval: (query) => (query.state.data && !query.state.data.inspection_complete ? 3000 : false),
     retry: false,
   });
-  const shown = otherId === null ? undefined : preview.data;
+  // When the check could not be refreshed, the old answer is not shown and nothing can be confirmed.
+  const shown = otherId === null || preview.isError ? undefined : preview.data;
   const currentKey = confirmationKey(shown);
   const acknowledged = acknowledgedFor !== null && acknowledgedFor === currentKey;
   const state = mergeConfirmState(shown, acknowledged);
-  const gap = preview.data ? mergeGapText(preview.data) : null;
+  const gap = shown ? mergeGapText(shown) : null;
+  const groups = shown ? splitMergeFindings(shown) : null;
 
   const merge = useMutation({
-    mutationFn: () => mergeCellFrom(cell.id, Number(otherId), preview.data ? acceptedFindingCodes(preview.data) : []),
+    mutationFn: () =>
+      mergeCellFrom(
+        cell.id,
+        Number(otherId),
+        shown ? acceptedFindingCodes(shown) : [],
+        shown ? confirmedFindingIds(shown) : [],
+      ),
     onSuccess: (result) => {
-      notifications.show({ message: mergeSuccessMessage(result), color: "teal" });
+      notifications.show({ message: mergeSuccessMessage(result), color: result.note ? "orange" : "teal" });
       for (const key of ["cells", "files", "tree", "analyses", "replicate-groups", "analysis-database-thumbnail", "activity", "background-jobs", "source-check-job"]) {
         void queryClient.invalidateQueries({ queryKey: [key] });
       }
@@ -115,22 +131,51 @@ export function MergeCellModal({
         {preview.isError && (
           <Alert color="red">{preview.error instanceof Error ? preview.error.message : "The merge could not be checked."}</Alert>
         )}
-        {preview.data && (
+        {shown && groups && (
           <Stack gap="xs">
             <Text size="sm" fw={600}>
-              {preview.data.moves_sources.length} source{preview.data.moves_sources.length === 1 ? "" : "s"} of {preview.data.other.name} would follow {preview.data.cell.name}
+              {shown.moves_sources.length} source{shown.moves_sources.length === 1 ? "" : "s"} of {shown.other.name} would follow {shown.cell.name}
             </Text>
             <List size="xs" spacing={2}>
-              {preview.data.moves_sources.map((source) => <List.Item key={source.source_file_id}>{source.filename}</List.Item>)}
+              {shown.moves_sources.map((source) => <List.Item key={source.source_file_id}>{source.filename}</List.Item>)}
             </List>
-            {gap && <Text size="xs" c="dimmed">Time between the last point of this cell and the first point of {preview.data.other.name}: {gap}.</Text>}
+            {gap && <Text size="xs" c="dimmed">Time between the last point of this cell and the first point of {shown.other.name}: {gap}.</Text>}
             {state.preparing && <Alert color="blue">Preparing the sources for the check… this updates by itself.</Alert>}
-            {preview.data.status_change && <Alert color="blue">{preview.data.status_change}</Alert>}
-            {preview.data.findings.map((finding) => (
-              <Alert key={finding.id} color={finding.severity === "blocking" ? "red" : "yellow"} title={finding.severity === "blocking" ? "Cannot merge" : "Please check"}>
+            {shown.status_change && <Alert color="blue">{shown.status_change}</Alert>}
+            {groups.involvingMoved.map((finding) => (
+              <Alert key={finding.id} color={mergeFindingColor(finding.severity)} title={mergeFindingTitle(finding.severity)}>
                 {mergeFindingText(finding)}
               </Alert>
             ))}
+            {groups.alreadyInCell.length > 0 && (
+              <Stack gap={4}>
+                <UnstyledButton
+                  onClick={() => setShowEarlier((value) => !value)}
+                  aria-expanded={showEarlier}
+                  aria-controls="merge-earlier-findings"
+                >
+                  <Text size="xs" c="dimmed">
+                    {showEarlier ? "Hide" : "Show"} already in this cell ({groups.alreadyInCell.length})
+                  </Text>
+                </UnstyledButton>
+                <Collapse in={showEarlier} id="merge-earlier-findings">
+                  <Stack gap="xs">
+                    {groups.alreadyInCell.map((finding) => (
+                      <Alert key={finding.id} color={mergeFindingColor(finding.severity)} title={mergeFindingTitle(finding.severity)}>
+                        {mergeFindingText(finding)}
+                      </Alert>
+                    ))}
+                  </Stack>
+                </Collapse>
+              </Stack>
+            )}
+            {shown.entries_not_kept && shown.entries_not_kept.length > 0 && (
+              <Alert color="gray" title="These entries of the merged cell are not kept">
+                <Text size="xs">
+                  {shown.entries_not_kept.map((entry) => entry.key).join(", ")} differ from this cell's values; this cell's values stay.
+                </Text>
+              </Alert>
+            )}
             {state.blockers.length > 0 && (
               <Alert color="red" title="This merge cannot go ahead">
                 <List size="xs" spacing={2}>

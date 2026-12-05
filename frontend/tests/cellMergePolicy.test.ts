@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  acceptedFindingCodes, confirmationKey, formatGap, mergeConfirmState, mergeFindingText, mergeGapText, mergeSuccessMessage,
-  mergeUseText, otherCellChoices,
+  acceptedFindingCodes, confirmationKey, confirmedFindingIds, formatGap, mergeConfirmState, mergeFindingColor, mergeFindingText,
+  mergeFindingTitle, mergeGapText, mergeSuccessMessage, mergeUseText, otherCellChoices, splitMergeFindings,
 } from "../src/cellMergePolicy.ts";
 
-const finding = (severity: "blocking" | "confirmation", code = "gap") => ({
+const finding = (severity: "blocking" | "confirmation" | "info", code = "gap") => ({
   id: `${code}-1`, code, severity, source_keys: [], title: code, message: `${code} message`, details: {},
 });
 const preview = (over: Record<string, unknown> = {}) => ({
@@ -91,4 +91,26 @@ test("finding text leaves out the internal source keys", () => {
   const text = mergeFindingText({ title: "Gap", message: "There is a gap." });
   assert.equal(text, "Gap: There is a gap.");
   assert.equal(mergeFindingText({ title: "Gap", message: "Gap between files." }), "Gap between files.");
+});
+
+test("findings that involve a moved source come first; the cell's own earlier findings are grouped apart", () => {
+  const mine = { ...finding("confirmation", "gap_a"), id: "gap_a-1", source_keys: ["existing-1", "existing-2"] };
+  const boundary = { ...finding("confirmation", "gap_b"), id: "gap_b-1", source_keys: ["existing-2", "existing-7"] };
+  const blocking = { ...finding("blocking", "overlap"), id: "overlap-1", source_keys: ["existing-1", "existing-2"] };
+  const groups = splitMergeFindings(preview({ findings: [mine, boundary, blocking], moves_sources: [{ source_file_id: 7, filename: "b.ndax" }] }));
+  assert.deepEqual(groups.involvingMoved.map((f) => f.id), ["gap_b-1", "overlap-1"]);
+  assert.deepEqual(groups.alreadyInCell.map((f) => f.id), ["gap_a-1"]);
+});
+
+test("severity colors: blocking red, decisions caution orange, information neutral gray", () => {
+  assert.equal(mergeFindingColor("blocking"), "red");
+  assert.equal(mergeFindingColor("confirmation"), "orange");
+  assert.equal(mergeFindingColor("warning"), "orange");
+  assert.equal(mergeFindingColor("info"), "gray");
+  assert.equal(mergeFindingTitle("info"), "Note");
+});
+
+test("the confirm request names the confirmation findings that were shown", () => {
+  const shown = preview({ confirmation_findings: [{ ...finding("confirmation", "b"), id: "b-1" }, { ...finding("confirmation", "a"), id: "a-1" }] });
+  assert.deepEqual(confirmedFindingIds(shown), ["a-1", "b-1"]);
 });

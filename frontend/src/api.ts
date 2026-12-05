@@ -3198,6 +3198,8 @@ export interface CellMergePreview {
   first_measurement_of_other: string | null;
   /** Set when the merged cell would become active because the other cell is. */
   status_change?: string | null;
+  /** Summary entries of the other cell that differ from this cell's and are not kept (information only). */
+  entries_not_kept?: { key: string; value: string; kept_value: string | null }[];
   uses: CellMergeUse[];
   reasons: string[];
   can_merge: boolean;
@@ -3208,6 +3210,8 @@ export interface CellMergeResult {
   removed_cell: { id: number; name: string };
   moved_source_ids: number[];
   sources: { file_id: number; filename: string }[];
+  /** Set when the merge was committed but refreshing the dependent analyses did not finish. */
+  note?: string;
 }
 
 /** Spec 126.17: the continuation check and the list of what uses the other cell. Changes nothing. */
@@ -3216,8 +3220,11 @@ export function previewCellMerge(cellId: number, otherId: number) {
 }
 
 /** Moves the other cell's sources to the end of this cell's chain and removes the empty other cell. */
-export function mergeCellFrom(cellId: number, otherId: number, acceptFindings: string[]) {
-  return post<CellMergeResult>(`/api/cells/${cellId}/merge-from/${otherId}`, { accept_findings: acceptFindings });
+export function mergeCellFrom(cellId: number, otherId: number, acceptFindings: string[], confirmedFindingIds: string[]) {
+  return post<CellMergeResult>(`/api/cells/${cellId}/merge-from/${otherId}`, {
+    accept_findings: acceptFindings,
+    confirmed_finding_ids: confirmedFindingIds,
+  });
 }
 
 export function detachCellSource(cellId: number, fileId: number, body?: DetachSourceRequest) {

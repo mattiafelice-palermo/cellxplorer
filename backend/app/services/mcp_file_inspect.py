@@ -25,6 +25,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from . import import_inspection, mcp_access
+from .import_search_catalog import path_key
 from .mcp_cycles import ToolInputError
 
 # What this call has named, so error and finding text can be cleaned exactly (Spec 126.17 review 1):
@@ -110,7 +111,8 @@ def reset_for_tests() -> None:
 
 
 def make_ref(path: str, canonical: str | None = None) -> str:
-    digest = hmac.new(_SECRET, (canonical or path).casefold().encode("utf-8", "replace"), hashlib.sha256)
+    """The opaque reference of a file; one file has one reference, however it was named (``canonical`` is unused)."""
+    digest = hmac.new(_SECRET, path_key(path).encode("utf-8", "replace"), hashlib.sha256)
     ref = "f_" + digest.hexdigest()[:20]
     with _lock:
         _refs[ref] = path
@@ -118,6 +120,11 @@ def make_ref(path: str, canonical: str | None = None) -> str:
         while len(_refs) > MAX_REFS:
             _refs.popitem(last=False)
     return ref
+
+
+def neutral_order_key() -> str:
+    """A process-lifetime key for ordering files by something that is not their name."""
+    return hmac.new(_SECRET, b"neutral-order", hashlib.sha256).hexdigest()
 
 
 def resolve_ref(ref: str) -> str:
@@ -135,11 +142,33 @@ def _is_unc(path: str) -> bool:
     return path.startswith("\\\\") or path.startswith("//")
 
 
-def to_paths(items: list[str], *, before_approval: bool = False) -> list[str]:
+UNC_REFUSAL = (
+    "Network (UNC) paths are only read when they lie inside a folder of the file index, which the "
+    "scientist chooses. Add the folder with add_index_folder (the scientist is asked) and use the file_ref "
+    "values from search_indexed_files, or give a path inside that folder."
+)
+
+
+def in_index_folder(db: Session, path: str) -> bool:
+    """Whether ``path`` lies inside an enabled folder of the file index; decided by text only."""
+    from . import import_search_index
+
+    key = path_key(path)
+    for root in import_search_index.load_config(db)["roots"]:
+        if not root.get("enabled", True):
+            continue
+        base = path_key(root["path"]).rstrip("\\/")
+        if base and (key == base or key.startswith(base + "\\") or key.startswith(base + "/")):
+            return True
+    return False
+
+
+def to_paths(db: Session, items: list[str], *, before_approval: bool = False) -> list[str]:
     """Normalised file paths for a mix of ``file_ref`` values and paths, without duplicates.
 
-    Each file must exist and be a supported source. Before an approval only local (drive-letter)
-    paths are looked at; a network path is left for the handler to check once the scientist agreed.
+    Each file must exist and be a supported source. A network path is accepted only inside a folder
+    of the file index (text comparison, nothing is opened) and, before an approval, is not looked at
+    at all: the handler checks it once the scientist agreed.
     """
     from . import parsing
 
@@ -154,6 +183,8 @@ def to_paths(items: list[str], *, before_approval: bool = False) -> list[str]:
         path = str(Path(raw))
         candidate = Path(path)
         note_path(path)
+        if _is_unc(path) and not is_ref and not in_index_folder(db, path):
+            raise ToolInputError(UNC_REFUSAL)
         if not (before_approval and _is_unc(path)) and not candidate.is_file():
             raise ToolInputError(
                 "The file does not exist or is not a file." if is_ref else f"'{candidate.name}' does not exist or is not a file."
@@ -175,10 +206,15 @@ def _stat_key(path: str, read_mode: str) -> tuple | None:
 
 
 def memoised(paths: list[str], read_mode: str = "safe") -> bool:
-    """True when every path has a recent inspection in the memo (a check tool already read it)."""
+    """True when every path has a recent inspection in the memo (a check tool already read it).
+
+    A network path never counts: finding out would mean touching it.
+    """
     now = time.monotonic()
     with _lock:
         for path in paths:
+            if _is_unc(path):
+                return False
             key = _stat_key(path, read_mode)
             hit = _memo.get(key) if key else None
             if hit is None or now - hit[0] >= MEMO_SECONDS:
@@ -223,6 +259,8 @@ def inspect(
     now = time.monotonic()
     with _lock:
         for path in paths:
+            if memo_only and _is_unc(path):
+                continue  # never touched before the scientist agreed
             key = _stat_key(path, read_mode)
             hit = _memo.get(key) if key else None
             if hit is not None and now - hit[0] < MEMO_SECONDS:
@@ -267,20 +305,24 @@ def cycle_count_of(preview: dict, read_mode: str) -> int | None:
     return import_file_hints._cycle_count_hint(meta) if isinstance(meta, dict) else None
 
 
-def file_label(access: "mcp_access.Access", number: int, filename: str | None, ext: str | None = None) -> str | None:
-    """A file's name for the assistant: "File N.ext" while real names are hidden and paths are not shared."""
+def file_label(access: "mcp_access.Access", path: str | None, filename: str | None, ext: str | None = None) -> str | None:
+    """A file's name for the assistant: "File <id>.ext" while real names are hidden and paths are not shared.
+
+    The id is the start of the file's ``file_ref`` hash, so one file keeps one label in every tool.
+    """
     if filename is None or not access.hide_names or access.share_paths:
         return filename
     suffix = str(ext or "").lower().lstrip(".") or os.path.splitext(filename)[1].lstrip(".").lower()
-    return f"File {number}.{suffix}" if suffix else f"File {number}"
+    ident = make_ref(path or filename)[2:8]
+    return f"File {ident}.{suffix}" if suffix else f"File {ident}"
 
 
-def public_file(preview: dict, read_mode: str, ref: str | None = None, number: int = 1) -> dict:
+def public_file(preview: dict, read_mode: str, ref: str | None = None) -> dict:
     """What the assistant may read about an inspected file; barcodes, remarks and device info never."""
     access = mcp_access.current()
     match = preview.get("import_match")
     real_name = preview.get("filename")
-    shown = file_label(access, number, real_name, preview.get("ext"))
+    shown = file_label(access, preview.get("source_path"), real_name, preview.get("ext"))
     note_name(real_name, shown)
     note_path(preview.get("source_path"), shown)
     row: dict[str, Any] = {
@@ -304,6 +346,8 @@ def public_file(preview: dict, read_mode: str, ref: str | None = None, number: i
             cell = {"id": None, "name": None}  # out of the shared folders: indistinguishable from "no such cell"
         if match.get("kind") == "exact_duplicate":
             row["already_imported"] = cell
+            if cell["id"] is None:
+                row["imported_note"] = "Already imported, in a cell the assistant cannot see; importing it again would be refused."
         else:
             row["possible_update"] = {**cell, "matched_on": match.get("matched_on")}
     if access.share_channel:

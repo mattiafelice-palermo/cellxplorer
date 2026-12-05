@@ -287,7 +287,9 @@ export const HELP_SOURCE: HelpSection[] = [
         text:
           "Tick File paths and checksums under [[extraDetails]] and the assistant can see where each source file is and its checksum, for many cells at once. " +
           "Those paths show real file and folder names even when [[hideNames]] is on. Barcodes, remarks and device identifiers are still never shared. " +
-          "Without them, and with [[hideNames]] on, file names are replaced by labels such as File 3.ndax and the assistant cannot search or sort by file name.",
+          "Without them, and with [[hideNames]] on, file names are replaced by labels such as File 3f9a2c.ndax (the same file always has the same label) and the assistant cannot search or sort by file name. " +
+          "A file that is already imported in a cell outside your chosen folders is reported as imported without naming the cell. " +
+          "Files on a network share are only read when they are in a folder of the file index, which you choose; the assistant asks you before adding one.",
       },
       {
         text: "What the assistant can do with source files, by the category each action falls in:",
@@ -308,7 +310,8 @@ export const HELP_SOURCE: HelpSection[] = [
         text:
           "Import, attach, reorder, merge and adding an index folder ask in Activity Center → AI activity like other changes. " +
           "The approval shows the real file names and paths; those lines stay in CellXplorer and are never sent to the assistant or to its own prompt. " +
-          "The assistant is told to check files first, so problems are refused before you are asked.",
+          "The assistant is told to check files first, so problems are refused before you are asked. " +
+          "When the assistant says you accepted findings (for example a gap between files), CellXplorer always asks, whatever the category is set to, and lists each finding in the approval.",
       },
       {
         text:

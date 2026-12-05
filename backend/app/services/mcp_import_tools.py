@@ -46,16 +46,16 @@ class CheckFilesInput(_Strict):
 
 def _check_files(db: Session, args: CheckFilesInput) -> dict:
     items = [*(args.file_refs or []), *(args.paths or [])]
-    paths = mcp_file_inspect.to_paths(items)
+    paths = mcp_file_inspect.to_paths(db, items)
     previews, failures = mcp_file_inspect.inspect(db, paths, args.read_mode)
     rows = []
-    for number, path in enumerate(paths, start=1):
+    for path in paths:
         if path in previews:
-            rows.append(mcp_file_inspect.public_file(previews[path], args.read_mode, number=number))
+            rows.append(mcp_file_inspect.public_file(previews[path], args.read_mode))
         else:
             failure = failures.get(path, {"filename": path, "path": path, "error": "The file could not be inspected."})
             row: dict[str, Any] = {
-                "filename": mcp_sources.failure_name(failure, number),
+                "filename": mcp_sources.failure_name(failure),
                 "failed": True,
                 "reason": mcp_sources.clean_text(str(failure.get("error")), "unreadable_file"),
             }
@@ -71,8 +71,8 @@ def _check_files(db: Session, args: CheckFilesInput) -> dict:
         "failed": len(failures),
         "note": (
             "cycle_count is null when the file's header does not record it; the full cycle count exists after "
-            "import. already_imported is an exact duplicate (same content); possible_update means the same "
-            "name, channel or start as a cell's source."
+            "import. already_imported is an exact duplicate (same content; with no cell named it is in a cell the "
+            "assistant cannot see); possible_update means the same name, channel or start as a cell's source."
         ),
     }
 
@@ -117,28 +117,78 @@ class ImportCellsInput(_Strict):
         return self
 
 
+def _client_part() -> str:
+    from . import mcp_tasks
+
+    return hashlib.sha256(("client:" + (mcp_tasks.CURRENT_CLIENT_ID.get() or "")).encode("utf-8")).hexdigest()[:12]
+
+
+def _client_prefix() -> str:
+    return f"mcp-{_client_part()}-"
+
+
+def _request_prefix(request_id: str) -> str:
+    """``mcp-<client>-<request_id>-`` : what every import of one client and request_id starts with."""
+    return f"{_client_prefix()}{hashlib.sha256(request_id.encode('utf-8')).hexdigest()[:32]}-"
+
+
+def _fingerprint(args: ImportCellsInput) -> str:
+    return hashlib.sha256(args.model_dump_json(exclude={"request_id"}).encode("utf-8")).hexdigest()[:16]
+
+
 def _token(args: ImportCellsInput) -> str:
+    """``mcp-<12 hex of the client>-<32 hex of the request_id>-<16 hex of the arguments>``.
+
+    Without a request_id the middle part is random. The arguments are part of the token, so the same
+    client and request_id with other arguments is found (and refused) in ``import_submissions`` even
+    after CellXplorer restarted.
+    """
     if args.request_id:
-        return "mcp-" + hashlib.sha256(args.request_id.encode("utf-8")).hexdigest()[:40]
-    return "mcp-" + uuid.uuid4().hex
+        return _request_prefix(args.request_id) + _fingerprint(args)
+    return f"{_client_prefix()}{uuid.uuid4().hex}-{_fingerprint(args)}"
+
+
+DIFFERENT_IMPORT = "This request_id was already used for a different import; use a new request_id."
+
+
+def _earlier_submissions(db: Session, args: ImportCellsInput) -> list[ImportSubmission]:
+    """Imports this client already started with this request_id (any arguments)."""
+    if not args.request_id:
+        return []
+    return (
+        db.query(ImportSubmission)
+        .filter(ImportSubmission.token.like(_request_prefix(args.request_id) + "%"))
+        .order_by(ImportSubmission.id)
+        .all()
+    )
+
+
+def _repeat_of(db: Session, args: ImportCellsInput) -> ImportSubmission | None:
+    """The submission this exact call repeats; a request_id used with other arguments is refused."""
+    earlier = _earlier_submissions(db, args)
+    token = _token(args)
+    if any(row.token != token for row in earlier):
+        raise ToolInputError(DIFFERENT_IMPORT)
+    return next((row for row in earlier if row.token == token), None)
 
 
 def _shown(preview: dict, number: int) -> str:
     """A previewed file's name as the assistant may see it, remembered for cleaning later text."""
     access = mcp_access.current()
     real = str(preview.get("filename") or "file")
-    shown = mcp_file_inspect.file_label(access, number, real, preview.get("ext")) or real
+    shown = mcp_file_inspect.file_label(access, preview.get("source_path"), real, preview.get("ext")) or real
     mcp_file_inspect.note_name(real, shown)
     mcp_file_inspect.note_path(preview.get("source_path"), shown)
     return shown
 
 
-def _plan(db: Session, args: ImportCellsInput, *, before_approval: bool = False):
+def _plan(db: Session, args: ImportCellsInput, *, before_approval: bool = False, collect: list | None = None):
     """Validate the whole call and build the app's import request; raises ``ToolInputError`` for the first problem.
 
     Before the approval only arguments, the library and local-file existence are checked, and the
     content checks (duplicates by checksum, readability, the chain) run only when a check tool has
     already read every file; nothing is hashed or parsed here. ``(None, {})`` then means "not checked yet".
+    ``collect`` receives the chain findings of the multi-file cells (the approval card shows the accepted ones).
     """
     from ..routers import files
 
@@ -167,7 +217,7 @@ def _plan(db: Session, args: ImportCellsInput, *, before_approval: bool = False)
     resolved: list[list[str]] = []
     seen: dict[str, str] = {}
     for entry in args.cells:
-        paths = mcp_file_inspect.to_paths(entry.files, before_approval=before_approval)
+        paths = mcp_file_inspect.to_paths(db, entry.files, before_approval=before_approval)
         for path in paths:
             key = path.casefold()
             if key in seen:
@@ -231,7 +281,7 @@ def _plan(db: Session, args: ImportCellsInput, *, before_approval: bool = False)
             )
         else:
             draft = files.ImportCellDraft(cell_name=names[index], read_mode=entry.read_mode, sources=sources)
-            draft = _order_chain(db, draft, args.accept_findings)
+            draft = _order_chain(db, draft, args.accept_findings, before_approval=before_approval, collect=collect)
         drafts.append(draft)
 
     groups = []
@@ -290,7 +340,7 @@ def _refuse_library_duplicates(db: Session, hashes: dict[str, str]) -> None:
         raise ToolInputError(f"{_quoted(hashes[stray[0]])} is already registered in the library.")
 
 
-def _order_chain(db: Session, draft, accepted: list[str]):
+def _order_chain(db: Session, draft, accepted: list[str], *, before_approval: bool = False, collect: list | None = None):
     """Order a multi-file draft the way the app suggests and apply the chain findings."""
     from ..routers import files
 
@@ -304,9 +354,11 @@ def _order_chain(db: Session, draft, accepted: list[str]):
                 analysis = files._inspect_cell_draft_chain(draft, db)
     except HTTPException as error:
         raise ToolInputError(mcp_sources.clean_text(_http_text(error))) from None
-    view = mcp_sources.chain_view(analysis, mcp_access.current())
+    if collect is not None:
+        collect.extend(analysis.get("findings") or [])
+    view = mcp_sources.chain_view(analysis, mcp_access.current(), mcp_sources.staged_paths(draft.sources))
     reason = mcp_sources._refusal_for_findings(
-        view, accepted, "nothing was imported; call import_cells again"
+        view, accepted, "nothing was imported; call import_cells again", before_approval=before_approval
     )
     if reason:
         raise ToolInputError(f"{_quoted(draft.cell_name)}: " + mcp_sources.clean_text(reason))
@@ -314,31 +366,18 @@ def _order_chain(db: Session, draft, accepted: list[str]):
 
 
 def _precheck_import(db: Session, args: ImportCellsInput) -> None:
-    if args.request_id and _existing_submission(db, args) is not None:
+    if args.request_id and _repeat_of(db, args) is not None:
         return  # a repeated call is answered with its job, not refused as a duplicate
     _plan(db, args, before_approval=True)
-
-
-def _existing_submission(db: Session, args: ImportCellsInput) -> ImportSubmission | None:
-    return db.query(ImportSubmission).filter(ImportSubmission.token == _token(args)).first()
-
-
-_fingerprints: dict[str, str] = {}
-
-
-def _fingerprint(args: ImportCellsInput) -> str:
-    return hashlib.sha256(args.model_dump_json(exclude={"request_id"}).encode("utf-8")).hexdigest()
 
 
 def _import_cells(db: Session, args: ImportCellsInput) -> dict:
     from ..routers import files
 
-    submission = _existing_submission(db, args) if args.request_id else None
+    submission = _repeat_of(db, args) if args.request_id else None
     if submission is not None:
         # A known request_id answers with its job at once; nothing is planned or read again.
-        token = _token(args)
-        if _fingerprints.get(token, _fingerprint(args)) != _fingerprint(args):
-            raise ToolInputError("This request_id was already used for a different import; use a new request_id.")
+        token = submission.token
         job = background_jobs.find_by_token(token) or (
             background_jobs.get_job(submission.job_id) if submission.job_id is not None else None
         )
@@ -355,10 +394,6 @@ def _import_cells(db: Session, args: ImportCellsInput) -> dict:
     except HTTPException as error:
         db.rollback()
         raise ToolInputError(mcp_sources.clean_text(_http_text(error))) from None
-    if args.request_id:
-        _fingerprints[request.job_token] = _fingerprint(args)
-        while len(_fingerprints) > 500:
-            _fingerprints.pop(next(iter(_fingerprints)))
     log_ai(
         db,
         "ai_import_cells",
@@ -379,8 +414,8 @@ def _import_cells(db: Session, args: ImportCellsInput) -> dict:
                 "index": i,
                 "name": draft.cell_name,
                 "files": [
-                    mcp_file_inspect.file_label(access, n, s.filename, None) or s.filename
-                    for n, s in enumerate(files.normalize_import_cell_sources(draft), start=1)
+                    mcp_file_inspect.file_label(access, s.source_path, s.filename, None) or s.filename
+                    for s in files.normalize_import_cell_sources(draft)
                 ],
             }
             for i, draft in enumerate(request.cells)
@@ -406,22 +441,28 @@ class GetImportJobInput(_Strict):
 def _get_import_job(db: Session, args: GetImportJobInput) -> dict:
     job = None
     submission = None
+    prefix = _client_prefix()
     if args.job_id is not None:
         job = background_jobs.get_job(args.job_id)
-        if job is not None and (job.get("kind") != "import_register" or not str(job.get("token") or "").startswith("mcp-")):
-            job = None  # only imports an AI client started are readable here
+        if job is not None and (job.get("kind") != "import_register" or not str(job.get("token") or "").startswith(prefix)):
+            job = None  # only imports of the calling client are readable here
         if job is None:
             submission = (
                 db.query(ImportSubmission)
-                .filter(ImportSubmission.job_id == args.job_id, ImportSubmission.token.like("mcp-%"))
+                .filter(ImportSubmission.job_id == args.job_id, ImportSubmission.token.like(prefix + "%"))
                 .first()
             )
     else:
-        token = "mcp-" + hashlib.sha256(args.request_id.encode("utf-8")).hexdigest()[:40]
-        job = background_jobs.find_by_token(token)
-        submission = db.query(ImportSubmission).filter(ImportSubmission.token == token).first()
-        if job is None and submission is not None and submission.job_id is not None:
-            job = background_jobs.get_job(submission.job_id)
+        submission = (
+            db.query(ImportSubmission)
+            .filter(ImportSubmission.token.like(_request_prefix(args.request_id) + "%"))
+            .order_by(ImportSubmission.id)
+            .first()
+        )
+        if submission is not None:
+            job = background_jobs.find_by_token(submission.token)
+            if job is None and submission.job_id is not None:
+                job = background_jobs.get_job(submission.job_id)
     if job is None and submission is None:
         raise ToolInputError("No such import job; it may have been forgotten after CellXplorer restarted.")
     if job is None:
@@ -467,12 +508,26 @@ def _describe_import(args: ImportCellsInput) -> str:
 
 
 def _detail_import(db: Session, args: ImportCellsInput) -> list[str]:
+    if args.request_id and any(row.token == _token(args) for row in _earlier_submissions(db, args)):
+        return [
+            "This call repeats an import that was already started with the same request_id.",
+            "Nothing is imported again; the call only reports the import already started.",
+        ]
     lines: list[str] = []
     for entry in args.cells:
         lines.append(f"New cell: {entry.name.strip()}")
         lines += [f"  from {mcp_sources._real_path(item)}" for item in entry.files]
     if args.replicate_group is not None:
         lines.append(f"Replicate group: {args.replicate_group.name.strip()} ({len(args.replicate_group.cells)} cells)")
+    if args.accept_findings:
+        findings: list[dict] | None = []
+        try:
+            request, _previews = _plan(db, args, before_approval=True, collect=findings)
+            if request is None:
+                findings = None
+        except ToolInputError:
+            findings = None
+        lines += mcp_sources.accepted_lines(findings, args.accept_findings)
     return lines
 
 

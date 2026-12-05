@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT))
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from app.models import ActivityEvent, Analysis, Base, Cell, Folder, FolderCell, ReplicateGroup, ReplicateGroupCell, SourceFile
+from app.models import ActivityEvent, Analysis, Base, Cell, ImportSubmission, Folder, FolderCell, ReplicateGroup, ReplicateGroupCell, SourceFile
 from app.routers import files as files_router
 from app.services import (
     analysis_updates,
@@ -55,6 +55,17 @@ COPIES = {
 
 def call(db, tool, /, **arguments):
     return mcp_tools.call_tool(db, tool, arguments)
+
+
+def call_asking(db, tool, /, **arguments):
+    """A call that must ask (it carries accepted findings): ask, let the scientist agree once, repeat the call."""
+    with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
+        first = mcp_tools.call_tool(db, tool, arguments)
+    pending = first.get("structuredContent") or {}
+    if first.get("isError") and pending.get("state") == "pending":
+        mcp_approvals.decide(pending["approval_id"], "once")
+        return mcp_tools.call_tool(db, tool, arguments)
+    return first
 
 
 def structured(result):
@@ -172,6 +183,48 @@ class ImportTests(EndToEndBase):
         different = call(self.db, "import_cells", cells=cells[:1], request_id="e2e-import-1")
         self.assertIn("different import", error_text(different))
         self.assertEqual(structured(call(self.db, "get_import_job", request_id="e2e-import-1"))["status"], "completed")
+        # Through the real import there is exactly one cell of each name after the two calls.
+        self.assertEqual(self.db.query(Cell).filter(Cell.name == "Single").count(), 1)
+        self.assertEqual(self.db.query(Cell).filter(Cell.name == "Chained").count(), 1)
+
+    def test_imports_and_request_ids_belong_to_one_client_and_survive_a_restart(self):
+        env = self.env
+        cells = [{"name": "Single", "files": [env.path("cell one.ndax")]}]
+
+        def as_client(client, tool, **arguments):
+            return mcp_tools.call_tool(self.db, tool, arguments, client, None, client_id=client)
+
+        first = as_client("client-a", "import_cells", cells=cells, request_id="shared-id")
+        job = env.wait(first)
+        job_id = structured(first)["job_id"]
+        token = self.db.query(ImportSubmission).one().token
+        self.assertRegex(token, r"^mcp-[0-9a-f]{12}-[0-9a-f]{32}-[0-9a-f]{16}$")
+        # Another client reads neither the job nor the request_id of the first.
+        self.assertIn("No such import job", error_text(as_client("client-b", "get_import_job", job_id=job_id)))
+        self.assertIn("No such import job", error_text(as_client("client-b", "get_import_job", request_id="shared-id")))
+        self.assertEqual(structured(as_client("client-a", "get_import_job", job_id=job_id))["status"], "completed")
+        # After a restart (no live jobs left) the request_id is still bound to its arguments.
+        background_jobs.clear_jobs()
+        different = as_client("client-a", "import_cells", cells=[{"name": "Other", "files": [env.path("cell two.ndax")]}], request_id="shared-id")
+        self.assertIn("different import", error_text(different))
+        self.assertEqual(self.db.query(Cell).filter(Cell.name == "Other").count(), 0)
+        again = structured(as_client("client-a", "import_cells", cells=cells, request_id="shared-id"))
+        self.assertTrue(again["already_started"])
+        self.assertEqual(again["job_id"], job_id)
+        self.assertEqual(self.db.query(Cell).filter(Cell.name == "Single").count(), 1)
+        self.assertEqual(job["status"], "completed")
+
+    def test_a_repeated_call_still_asks_and_its_card_says_it_only_reports(self):
+        env = self.env
+        cells = [{"name": "Single", "files": [env.path("cell one.ndax")]}]
+        env.wait(call(self.db, "import_cells", cells=cells, request_id="e2e-repeat"))
+        mcp_connector.set_connector(self.db, policies={"create": "ask"})
+        with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
+            result = call(self.db, "import_cells", cells=cells, request_id="e2e-repeat")
+        self.assertIn("Waiting for approval", error_text(result))
+        details = " ".join(mcp_approvals.pending_list()[0]["details"])
+        self.assertIn("already started", details)
+        self.assertIn("only reports", details)
 
     def test_only_imports_started_by_an_ai_client_are_readable(self):
         job_id = background_jobs.create_job(
@@ -201,6 +254,7 @@ class ImportTests(EndToEndBase):
         self.assertIn("cells the assistant cannot see", hidden)
         row = structured(call(self.db, "check_files", paths=[copy]))["files"][0]
         self.assertEqual(row["already_imported"], {"id": None, "name": None})
+        self.assertIn("cannot see", row["imported_note"])  # the search says the same in its own words
 
 
 class ContinuationTests(EndToEndBase):
@@ -222,15 +276,15 @@ class ContinuationTests(EndToEndBase):
         self.assertEqual([f["code"] for f in view["needs_confirmation"]], ["nominal_capacity_mismatch"])
         refused = call(self.db, "attach_continuation", cell_id=self.one, files=[three])
         self.assertIn("accept_findings", error_text(refused))
-        attached = structured(call(self.db, "attach_continuation", cell_id=self.one, files=[three], accept_findings=["nominal_capacity_mismatch"]))
+        attached = structured(call_asking(self.db, "attach_continuation", cell_id=self.one, files=[three], accept_findings=["nominal_capacity_mismatch"]))
         ids = [s["source_id"] for s in attached["sources"]]
         self.assertEqual(len(ids), 2)
         # Reversed order raises the app's own order_reversed finding too: both must be accepted.
         refused = error_text(call(self.db, "reorder_sources", cell_id=self.one, source_ids=ids[::-1], accept_findings=["nominal_capacity_mismatch"]))
         self.assertIn("order_reversed", refused)
         done = structured(
-            call(self.db, "reorder_sources", cell_id=self.one, source_ids=ids[::-1],
-                 accept_findings=["nominal_capacity_mismatch", "order_reversed"])
+            call_asking(self.db, "reorder_sources", cell_id=self.one, source_ids=ids[::-1],
+                        accept_findings=["nominal_capacity_mismatch", "order_reversed"])
         )
         self.assertEqual([s["source_id"] for s in done["sources"]], ids[::-1])
         self.db.expire_all()
@@ -245,10 +299,15 @@ class ContinuationTests(EndToEndBase):
         text = json.dumps(view)
         for real in ("cell one.ndax", "cell three.ndax", "my data"):
             self.assertNotIn(real, text)
-        self.assertIn("File 2.ndax", text)  # the new file, by its place in the chain
+        label = lambda path: f"File {mcp_file_inspect.make_ref(path)[2:8]}.ndax"  # the file's own id, in every tool
+        self.assertIn(label(three), text)
         self.assertIn("Source 1.ndax", text)
-        files = structured(call(self.db, "check_files", paths=[three, self.env.path("cell two.ndax")]))["files"]
-        self.assertEqual([f["filename"] for f in files], ["File 1.ndax", "File 2.ndax"])
+        two = self.env.path("cell two.ndax")
+        files = structured(call(self.db, "check_files", paths=[three, two]))["files"]
+        self.assertEqual([f["filename"] for f in files], [label(three), label(two)])
+        # The same file keeps its label whatever else is in the call.
+        again = structured(call(self.db, "check_files", paths=[two]))["files"]
+        self.assertEqual(again[0]["filename"], label(two))
         # With paths shared the real names are part of the path anyway.
         mcp_access.update_settings(self.db, share={"paths": True})
         self.db.commit()
@@ -343,7 +402,7 @@ class ContinuationTests(EndToEndBase):
         channel.value = next(s.channel for s in self.db.query(SourceFile).filter(SourceFile.filename == "cell three.ndax"))
         self.db.commit()
         # An open AI task whose samples include the cell is a use.
-        with mock.patch.object(mcp_tasks, "open_tasks_using", return_value=[{"task_id": "t1", "title": "Plot three", "client_name": "x"}]):
+        with mock.patch.object(mcp_tasks, "open_tasks_using", return_value=[{"task_id": "t1", "title": "Plot three", "client_name": "x", "owned": True, "samples": []}]):
             self.assertIn("Plot three", json.dumps(structured(call(self.db, "check_continuation", cell_id=self.one, from_cell_id=three))["used_by"]))
         # An active last source makes the merged cell active again; the preview says so.
         one.cycling_status, other.cycling_status = "complete", "active"
@@ -361,6 +420,10 @@ class ApprovalAndPrecheckTests(EndToEndBase):
         one = env.path("cell one.ndax")
         mcp_connector.set_connector(self.db, policies={"create": "ask"})
         unc = "\\\\nas.example\\lab share\\run.ndax"
+        from app.services import import_search_index
+        from tests.test_import_search import config as index_config
+
+        import_search_index.save_config(self.db, index_config("\\\\nas.example\\lab share"))  # a folder the scientist chose
         with mock.patch.object(files_router, "inspect_import_paths", side_effect=AssertionError("a file was read")), \
                 mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01), \
                 mock.patch.object(Path, "is_file", autospec=True, side_effect=lambda p: False if str(p).startswith("\\\\") and (_ for _ in ()).throw(AssertionError("network path touched")) else Path.exists(p)):

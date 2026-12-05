@@ -83,6 +83,39 @@ export function mergeConfirmState(preview: CellMergePreview | undefined, acknowl
   return { blockers, needsTick, preparing, canConfirm };
 }
 
+/** The IDs of the confirmation findings shown; the server refuses the merge when another one has appeared. */
+export function confirmedFindingIds(preview: Pick<CellMergePreview, "confirmation_findings">): string[] {
+  return preview.confirmation_findings.map((finding) => finding.id).sort();
+}
+
+type MergeFinding = CellMergePreview["findings"][number];
+
+/**
+ * The findings that involve a source being moved come first (blocking ones always do); the findings
+ * between sources already in this cell, which the scientist has seen before, go in their own group.
+ */
+export function splitMergeFindings(
+  preview: Pick<CellMergePreview, "findings" | "moves_sources">,
+): { involvingMoved: MergeFinding[]; alreadyInCell: MergeFinding[] } {
+  const moved = new Set(preview.moves_sources.map((source) => `existing-${source.source_file_id}`));
+  const involvingMoved: MergeFinding[] = [];
+  const alreadyInCell: MergeFinding[] = [];
+  for (const finding of preview.findings) {
+    const involves = finding.severity === "blocking" || finding.source_keys.length === 0 || finding.source_keys.some((key) => moved.has(key));
+    (involves ? involvingMoved : alreadyInCell).push(finding);
+  }
+  return { involvingMoved, alreadyInCell };
+}
+
+/** Blocking findings are red, those that need a decision are the caution orange, information is neutral. */
+export function mergeFindingColor(severity: MergeFinding["severity"]): "red" | "orange" | "gray" {
+  return severity === "blocking" ? "red" : severity === "info" ? "gray" : "orange";
+}
+
+export function mergeFindingTitle(severity: MergeFinding["severity"]): string {
+  return severity === "blocking" ? "Cannot merge" : severity === "info" ? "Note" : "Please check";
+}
+
 /** What the server must be told was checked: the codes of the confirmation findings shown. */
 export function acceptedFindingCodes(preview: CellMergePreview): string[] {
   return [...new Set(preview.confirmation_findings.map((finding) => finding.code))];

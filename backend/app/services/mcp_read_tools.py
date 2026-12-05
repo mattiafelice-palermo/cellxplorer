@@ -245,6 +245,24 @@ MAX_SHARED_VALUE_CHARS = 500
 NEVER_SHARED_KEY_WORDS = ("barcode", "remark", "device", "serial")
 
 
+def shareable_metadata_key(key: str) -> bool:
+    """Whether a metadata entry is the scientist's own entry that may be shared once ticked.
+
+    Everything the import writes from a source file's header (the whole curated summary: barcode,
+    channel, device, remarks, start time, ...) is excluded, as are raw copies, overrides, the curated
+    facts and keys that name equipment or a tracking number.
+    """
+    from .cell_merge import HEADER_SUMMARY_KEYS
+
+    return (
+        not key.startswith(("override.", "raw."))
+        and not any(word in key.lower() for word in NEVER_SHARED_KEY_WORDS)
+        and key not in CURATED_METADATA_KEYS
+        and key not in mcp_discovery._FACT_METADATA_KEYS
+        and key not in HEADER_SUMMARY_KEYS
+    )
+
+
 def _add_shared_fields(result: dict, cell: Cell, access: "mcp_access.Access") -> None:
     """Fields the scientist ticked in Settings -> AI connection (Spec 126.14); all off by default."""
     if access.share_channel:
@@ -259,10 +277,7 @@ def _add_shared_fields(result: dict, cell: Cell, access: "mcp_access.Access") ->
         entries = {
             entry.key: entry.value[:MAX_SHARED_VALUE_CHARS]
             for entry in sorted(cell.metadata_entries, key=lambda e: e.key)
-            if not entry.key.startswith(("override.", "raw."))
-            and not any(word in entry.key.lower() for word in NEVER_SHARED_KEY_WORDS)
-            and entry.key not in CURATED_METADATA_KEYS
-            and entry.key not in mcp_discovery._FACT_METADATA_KEYS
+            if shareable_metadata_key(entry.key)
         }
         result["user_metadata"] = dict(list(entries.items())[:MAX_SHARED_METADATA])
 

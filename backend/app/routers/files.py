@@ -6937,6 +6937,8 @@ def reorder_cell_sources(
 
 class MergeCellRequest(BaseModel):
     accept_findings: list[str] = Field(default_factory=list, max_length=50)
+    # The IDs of the confirmation findings the dialog showed; a finding not among them is refused (409).
+    confirmed_finding_ids: list[str] | None = Field(default=None, max_length=200)
 
 
 def _merge_http_error(error) -> HTTPException:
@@ -6965,7 +6967,13 @@ def merge_cell_from(
     from ..services import cell_merge
 
     try:
-        return cell_merge.merge(db, cell_id, other_id, (req.accept_findings if req else []))
+        return cell_merge.merge(
+            db,
+            cell_id,
+            other_id,
+            (req.accept_findings if req else []),
+            confirmed_ids=(req.confirmed_finding_ids if req else None),
+        )
     except cell_merge.MergeError as error:
         raise _merge_http_error(error) from None
 

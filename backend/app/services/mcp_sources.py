@@ -211,18 +211,27 @@ def _finding_view(finding: dict) -> dict:
     }
 
 
-def chain_view(analysis: dict, access: "mcp_access.Access", existing_count: int = 0) -> dict:
-    """The continuation analysis as the assistant sees it: order, first and last points, gaps, findings."""
+def staged_paths(items) -> dict[str, str]:
+    """Staged key -> real path, for requests or draft sources (the analysis itself carries no path of staged files)."""
+    return {item.staged_name: item.source_path for item in items if getattr(item, "source_path", None)}
+
+
+def chain_view(analysis: dict, access: "mcp_access.Access", paths: dict[str, str] | None = None) -> dict:
+    """The continuation analysis as the assistant sees it: order, first and last points, gaps, findings.
+
+    ``paths`` maps the staged keys of new files to their real paths, so a file keeps one label in every tool.
+    """
+    paths = paths or {}
     sources = []
     for index, source in enumerate(analysis.get("sources") or [], start=1):
         existing = source.get("kind") == "existing"
         shown = (
             access.source_name(index, source.get("filename"), None)
             if existing
-            else mcp_file_inspect.file_label(access, index, source.get("filename"))
+            else mcp_file_inspect.file_label(access, source.get("source_path") or paths.get(source.get("key")), source.get("filename"))
         )
         mcp_file_inspect.note_name(source.get("filename"), shown)
-        mcp_file_inspect.note_path(source.get("source_path"), shown)
+        mcp_file_inspect.note_path(source.get("source_path") or paths.get(source.get("key")), shown)
     for index, source in enumerate(analysis.get("sources") or [], start=1):
         existing = source.get("kind") == "existing"
         row = {
@@ -230,7 +239,7 @@ def chain_view(analysis: dict, access: "mcp_access.Access", existing_count: int 
             "kind": "in the cell" if existing else "new file",
             "filename": access.source_name(index, source.get("filename"), None)
             if existing
-            else mcp_file_inspect.file_label(access, index, source.get("filename")),
+            else mcp_file_inspect.file_label(access, source.get("source_path") or paths.get(source.get("key")), source.get("filename")),
             "first_point_at": source.get("first_measurement"),
             "last_point_at": source.get("last_measurement"),
             "cycle_count": source.get("local_cycle_count"),
@@ -281,9 +290,17 @@ def _gap_seconds(left: str | None, right: str | None) -> float | None:
         return None
 
 
-def _refusal_for_findings(view: dict, accepted: list[str], retry: str = "call check_continuation and retry") -> str | None:
-    """A plain reason when the chain may not go ahead with the findings accepted so far."""
+def _refusal_for_findings(
+    view: dict, accepted: list[str], retry: str = "call check_continuation and retry", *, before_approval: bool = False
+) -> str | None:
+    """A plain reason when the chain may not go ahead with the findings accepted so far.
+
+    Before an approval a chain that is not prepared yet is not a reason: nothing is prepared before the
+    scientist agreed, so the handler decides afterwards.
+    """
     if not view["ready"]:
+        if before_approval:
+            return None
         return f"Some sources are still being prepared; {retry} in {RETRY_AFTER_S} seconds."
     if view["blocking"]:
         return "The chain cannot be used: " + " ".join(f["message"] for f in view["blocking"])
@@ -301,11 +318,11 @@ def _refusal_for_findings(view: dict, accepted: list[str], retry: str = "call ch
 # --------------------------------------------------- staged files in a chain
 
 
-def failure_name(failure: dict, number: int = 1) -> str:
+def failure_name(failure: dict) -> str:
     """A file that could not be read, named the way the assistant may see it."""
     access = mcp_access.current()
     real = str(failure.get("filename") or "file")
-    shown = mcp_file_inspect.file_label(access, number, real) or real
+    shown = mcp_file_inspect.file_label(access, failure.get("path"), real) or real
     mcp_file_inspect.note_name(real, shown)
     mcp_file_inspect.note_path(failure.get("path"), shown)
     return shown
@@ -314,21 +331,21 @@ def failure_name(failure: dict, number: int = 1) -> str:
 def _inspect_files(
     db: Session, items: list[str], read_mode: str, *, before_approval: bool = False
 ) -> tuple[list[str], dict[str, dict]]:
-    paths = mcp_file_inspect.to_paths(items, before_approval=before_approval)
+    paths = mcp_file_inspect.to_paths(db, items, before_approval=before_approval)
     previews, failures = mcp_file_inspect.inspect(db, paths, read_mode, memo_only=before_approval)
     if failures:
         first = next(iter(failures.values()))
-        name = failure_name(first, paths.index(first["path"]) + 1 if first.get("path") in paths else 1)
+        name = failure_name(first)
         raise ToolInputError(
             f"{name} could not be read: {clean_text(str(first['error']))}"
             + (f" (and {len(failures) - 1} more)" if len(failures) > 1 else "")
         )
-    for number, path in enumerate(paths, start=1):
+    for path in paths:
         preview = previews.get(path)
         if preview is not None:
             mcp_file_inspect.note_name(
                 preview.get("filename"),
-                mcp_file_inspect.file_label(mcp_access.current(), number, preview.get("filename"), preview.get("ext")),
+                mcp_file_inspect.file_label(mcp_access.current(), path, preview.get("filename"), preview.get("ext")),
             )
     return paths, previews
 
@@ -417,11 +434,18 @@ def _check_continuation(db: Session, args: CheckContinuationInput) -> dict:
         )
         if checked.get("status_change"):
             view["status_change"] = checked["status_change"]
+        if checked.get("entries_not_kept"):
+            view["entries_not_kept"] = len(checked["entries_not_kept"])
+            view["entries_note"] = (
+                f"{len(checked['entries_not_kept'])} metadata entr"
+                + ("y" if len(checked["entries_not_kept"]) == 1 else "ies")
+                + " of the cell to merge differ from this cell's and are not kept after a merge (information only)."
+            )
         return view
     analysis, _requests = analyse_files_in_suggested_order(
         db, args.cell_id, [*(args.file_refs or []), *(args.paths or [])], args.read_mode
     )
-    view = chain_view(analysis, access)
+    view = chain_view(analysis, access, staged_paths(_requests))
     view["summary"] = (
         f"Checked {len(_requests)} file(s) as a continuation of cell {args.cell_id}: "
         + ("ready." if view["ready"] else "still being prepared.")
@@ -447,11 +471,13 @@ def _precheck_attach(db: Session, args: AttachContinuationInput) -> None:
     files, the chain findings. Nothing is hashed, parsed or prepared here."""
     if db.get(Cell, args.cell_id) is None:
         raise ToolInputError(f"No cell with ID {args.cell_id}.")
-    paths = mcp_file_inspect.to_paths(args.files, before_approval=True)
+    paths = mcp_file_inspect.to_paths(db, args.files, before_approval=True)
     if not mcp_file_inspect.memoised(paths, args.read_mode):
         return  # the handler reads them after the scientist agreed; check_continuation first avoids this
-    analysis, _ = analyse_files_in_suggested_order(db, args.cell_id, args.files, args.read_mode, before_approval=True)
-    reason = _refusal_for_findings(chain_view(analysis, mcp_access.current()), args.accept_findings)
+    analysis, _requests = analyse_files_in_suggested_order(db, args.cell_id, args.files, args.read_mode, before_approval=True)
+    reason = _refusal_for_findings(
+        chain_view(analysis, mcp_access.current(), staged_paths(_requests)), args.accept_findings, before_approval=True
+    )
     if reason:
         raise ToolInputError(reason)
 
@@ -463,7 +489,7 @@ def _attach_continuation(db: Session, args: AttachContinuationInput) -> dict:
     if cell is None:
         raise ToolInputError(f"No cell with ID {args.cell_id}.")
     analysis, requests = analyse_files_in_suggested_order(db, args.cell_id, args.files, args.read_mode)
-    reason = _refusal_for_findings(chain_view(analysis, mcp_access.current()), args.accept_findings)
+    reason = _refusal_for_findings(chain_view(analysis, mcp_access.current(), staged_paths(requests)), args.accept_findings)
     if reason:
         raise ToolInputError(reason)
     name = cell.name
@@ -521,17 +547,22 @@ def visible_uses(uses: list[dict], access: "mcp_access.Access") -> tuple[list[di
             access.analysis_ok(use["id"]) if kind == "analysis"
             else access.group_ok(use["id"]) if kind == "replicate_group"
             else access.folder_ok(use["id"]) if kind == "folder"
+            # Only the calling client's own task, and only when its samples are within reach.
+            else bool(use.get("owned")) and all(access.sample_ok(s["kind"], s["id"]) for s in use.get("samples") or [])
+            if kind == "ai_task"
             else True
         )
         if not reachable:
             hidden += 1
             continue
-        item = {k: v for k, v in use.items() if k not in ("detail", "name")}
+        item = {k: v for k, v in use.items() if k not in ("detail", "name", "samples", "owned")}
         if "name" in use:
-            real = access.display(
-                "analysis" if kind == "analysis" else "group" if kind == "replicate_group" else "folder", use["id"], use["name"]
-            )
-            item["name"] = real
+            if kind == "folder":
+                item["name"] = use["name"]  # folders keep their names, as in every other folder tool
+            elif kind == "ai_task":
+                item["name"] = use["name"]  # the client's own task
+            else:
+                item["name"] = access.display("analysis" if kind == "analysis" else "group", use["id"], use["name"])
         item["text"] = cell_merge.describe_use({**use, "name": item.get("name", use.get("name"))})
         shown.append(item)
     return shown, hidden
@@ -555,7 +586,7 @@ def _merge_blockers(checked: dict, shown: list[dict], hidden: int) -> list[str]:
     return reasons
 
 
-def _merge_refusal(db: Session, args: MergeContinuationInput) -> dict:
+def _merge_refusal(db: Session, args: MergeContinuationInput, *, before_approval: bool = False) -> dict:
     access = mcp_access.current()
     try:
         checked = cell_merge.preview(db, args.cell_id, args.from_cell_id)
@@ -572,14 +603,16 @@ def _merge_refusal(db: Session, args: MergeContinuationInput) -> dict:
         )
     if any(r for r in checked["reasons"] if "archived" in r):
         raise ToolInputError(clean_text(" ".join(checked["reasons"])))
-    reason = _refusal_for_findings(chain_view(checked["inspection"], access), args.accept_findings)
+    reason = _refusal_for_findings(
+        chain_view(checked["inspection"], access), args.accept_findings, before_approval=before_approval
+    )
     if reason:
         raise ToolInputError(clean_text(reason))
     return checked
 
 
 def _precheck_merge(db: Session, args: MergeContinuationInput) -> None:
-    _merge_refusal(db, args)
+    _merge_refusal(db, args, before_approval=True)
 
 
 def _merge_continuation_cell(db: Session, args: MergeContinuationInput) -> dict:
@@ -607,6 +640,8 @@ def _merge_continuation_cell(db: Session, args: MergeContinuationInput) -> dict:
         "cell_name": result["cell"]["name"],
         "removed_cell": result["removed_cell"],
         "moved_source_ids": result["moved_source_ids"],
+        "entries_not_kept": result.get("entries_not_kept", 0),
+        **({"note": result["note"]} if result.get("note") else {}),
         "sources": [
             {"position": i, "source_id": s["file_id"], "filename": access.source_name(i, s.get("filename"), None)}
             for i, s in enumerate(result["sources"], start=1)
@@ -624,7 +659,11 @@ class ReorderSourcesInput(_Strict):
     accept_findings: list[str] = Field(default_factory=list, max_length=50)
 
 
-def _reorder_check(db: Session, args: ReorderSourcesInput) -> None:
+def _precheck_reorder(db: Session, args: ReorderSourcesInput) -> None:
+    _reorder_check(db, args, before_approval=True)
+
+
+def _reorder_check(db: Session, args: ReorderSourcesInput, *, before_approval: bool = False) -> None:
     from ..routers import files
     from . import analysis_usage, continuations
 
@@ -640,7 +679,7 @@ def _reorder_check(db: Session, args: ReorderSourcesInput) -> None:
     if list(args.source_ids) == current:
         return
     analysis = files._inspect_existing_order(db, test, list(args.source_ids))
-    reason = _refusal_for_findings(chain_view(analysis, mcp_access.current()), args.accept_findings)
+    reason = _refusal_for_findings(chain_view(analysis, mcp_access.current()), args.accept_findings, before_approval=before_approval)
     if reason:
         raise ToolInputError(clean_text(reason))
 
@@ -705,13 +744,47 @@ def _describe_attach(args: AttachContinuationInput) -> str:
     )
 
 
+def accepted_lines(findings: list[dict] | None, accepted: list[str]) -> list[str]:
+    """The card lines for findings the assistant says the scientist accepted: each one's real message.
+
+    ``findings`` are the current confirmation findings (``None`` when they could not be worked out
+    without reading files); an accepted code without a current finding is listed as it is.
+    """
+    if not accepted:
+        return []
+    lines = ["Findings the assistant accepts on your behalf:"]
+    covered: set[str] = set()
+    for finding in findings or []:
+        if finding.get("severity", "confirmation") != "confirmation":
+            continue
+        if finding["id"] in accepted or finding["code"] in accepted:
+            covered.update({finding["id"], finding["code"]})
+            lines.append(f"  - {finding['message']}")
+    for item in accepted:
+        if item not in covered:
+            lines.append(
+                f"  - {item} (no current finding with this code)" if findings is not None
+                else f"  - {item} (the files have not been read yet, so the finding's text is not known)"
+            )
+    return lines
+
+
 def _detail_attach(db: Session, args: AttachContinuationInput) -> list[str]:
     cell = db.get(Cell, args.cell_id)
     lines = [f"Cell: {cell.name if cell else '?'} (ID {args.cell_id})"]
     lines += [f"Attach: {_real_path(item)}" for item in args.files]
+    findings = None
     if args.accept_findings:
-        lines.append("Findings accepted by the assistant: " + ", ".join(args.accept_findings))
-    return lines
+        try:
+            paths = mcp_file_inspect.to_paths(db, args.files, before_approval=True)
+            if mcp_file_inspect.memoised(paths, args.read_mode):
+                analysis, _ = analyse_files_in_suggested_order(
+                    db, args.cell_id, args.files, args.read_mode, before_approval=True
+                )
+                findings = list(analysis.get("findings") or [])
+        except ToolInputError:
+            findings = None
+    return lines + accepted_lines(findings, args.accept_findings)
 
 
 def _describe_check(args: CheckContinuationInput) -> str:
@@ -736,6 +809,12 @@ def _detail_merge(db: Session, args: MergeContinuationInput) -> list[str]:
         if test is not None:
             for link in sorted(test.file_links, key=lambda link: link.position):
                 lines.append(f"Moves: {link.file.path}")
+    if args.accept_findings:
+        try:
+            findings = list(cell_merge.preview(db, args.cell_id, args.from_cell_id)["confirmation_findings"])
+        except cell_merge.MergeError:
+            findings = None
+        lines += accepted_lines(findings, args.accept_findings)
     return lines
 
 
@@ -749,6 +828,15 @@ def _detail_reorder(db: Session, args: ReorderSourcesInput) -> list[str]:
     for number, source_id in enumerate(args.source_ids, start=1):
         source = db.get(SourceFile, source_id)
         lines.append(f"{number}. {source.path if source else f'source {source_id}'}")
+    if args.accept_findings:
+        from ..routers import files
+
+        try:
+            _cell, test = _load(db, args.cell_id)
+            findings = list(files._inspect_existing_order(db, test, list(args.source_ids)).get("findings") or [])
+        except Exception:
+            findings = None
+        lines += accepted_lines(findings, args.accept_findings)
     return lines
 
 
@@ -820,7 +908,7 @@ SOURCE_TOOLS: list[dict[str, Any]] = [
         "read_only": False,
         "describe": _describe_reorder,
         "details": _detail_reorder,
-        "precheck": _reorder_check,
+        "precheck": _precheck_reorder,
         "description": (
             "Reorder a cell's source files: source_ids is every source_id of the cell exactly once (from "
             "list_sources or inspect_sample) in the new order. The continuation check runs on the new order."

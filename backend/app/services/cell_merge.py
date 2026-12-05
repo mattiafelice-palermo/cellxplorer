@@ -13,6 +13,7 @@ own Test row is deleted with B. No second Test row is ever created.
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from sqlalchemy import func, text
@@ -31,6 +32,9 @@ from ..models import (
     ReplicateGroupCell,
     TestFile,
 )
+
+logger = logging.getLogger(__name__)
+
 
 class MergeError(Exception):
     """A merge that cannot go ahead; ``detail`` is shown to the scientist."""
@@ -96,6 +100,24 @@ def _user_metadata_keys(db: Session, cell: Cell) -> list[str]:
     return sorted(keys)
 
 
+def entries_not_kept(cell: Cell, other: Cell) -> list[dict]:
+    """The summary entries of ``other`` that the merged cell will not keep, because they differ from the cell's.
+
+    Only keys without a column of their own on the source files are listed: for the others a changed
+    value already counts as a user entry and blocks the merge. Raw header copies and overrides are not
+    listed. This is information only.
+    """
+    mine = {e.key: e.value for e in cell.metadata_entries}
+    rows = []
+    for entry in sorted(other.metadata_entries, key=lambda e: e.key):
+        key = entry.key
+        if key not in HEADER_SUMMARY_KEYS or key in _SOURCE_COLUMN_FOR_KEY:
+            continue
+        if str(mine.get(key, "")).strip() != str(entry.value).strip():
+            rows.append({"key": key, "value": entry.value, "kept_value": mine.get(key)})
+    return rows
+
+
 def uses_of(db: Session, cell: Cell) -> list[dict]:
     """Everything that would be lost, or left dangling, if ``cell`` were removed."""
     from .cache_maintenance import _analysis_references_cell
@@ -132,7 +154,15 @@ def uses_of(db: Session, cell: Cell) -> list[dict]:
     from . import mcp_tasks
 
     for task in mcp_tasks.open_tasks_using(cell.id, group_ids):
-        uses.append({"kind": "ai_task", "id": task["task_id"], "name": task["title"], "detail": f"the open AI task '{task['title']}'"})
+        if task["owned"]:
+            uses.append(
+                {
+                    "kind": "ai_task", "id": task["task_id"], "name": task["title"], "owned": True,
+                    "samples": task["samples"], "detail": f"the open AI task '{task['title']}'",
+                }
+            )
+        else:  # another client's task: neither its title nor its ID is passed on
+            uses.append({"kind": "ai_task", "owned": False, "detail": "an open AI task of another client"})
     if db.query(CellTag).filter(CellTag.cell_id == cell.id).count():
         uses.append({"kind": "tags", "detail": "the cell has tags"})
     if db.query(CellFolderWatch).filter(CellFolderWatch.cell_id == cell.id).count():
@@ -153,7 +183,7 @@ def describe_use(use: dict) -> str:
         return f"replicate group '{use['name']}'"
     if kind == "folder":
         return f"folder '{use['name']}'"
-    if kind == "ai_task":
+    if kind == "ai_task" and use.get("owned", True) and use.get("name"):
         return f"the open AI task '{use['name']}'"
     return use.get("detail") or kind
 
@@ -217,6 +247,7 @@ def preview(db: Session, cell_id: int, other_id: int) -> dict:
         "last_measurement_of_cell": last_a["last_measurement"] if last_a else None,
         "first_measurement_of_other": first_b["first_measurement"] if first_b else None,
         "status_change": status_change,
+        "entries_not_kept": entries_not_kept(cell, other),
         "uses": uses,
         "reasons": reasons,
         "can_merge": bool(analysis["inspection_complete"]) and not reasons,
@@ -242,9 +273,19 @@ def _accepted(finding: dict, accepted: set[str]) -> bool:
 
 
 def merge(
-    db: Session, cell_id: int, other_id: int, accept_findings: list[str] | None = None, actor: dict | None = None
+    db: Session,
+    cell_id: int,
+    other_id: int,
+    accept_findings: list[str] | None = None,
+    actor: dict | None = None,
+    confirmed_ids: list[str] | None = None,
 ) -> dict:
-    """Move every source of ``other_id`` to the end of ``cell_id``'s chain, then remove the empty ``other_id``."""
+    """Move every source of ``other_id`` to the end of ``cell_id``'s chain, then remove the empty ``other_id``.
+
+    ``confirmed_ids`` (the app's dialog) are the IDs of the confirmation findings the scientist was
+    shown; a current confirmation finding that is not among them is refused (409), so a finding that
+    appeared after the dialog was read is never accepted unseen.
+    """
     from ..routers import files
     from . import continuations
 
@@ -257,6 +298,15 @@ def merge(
         )
     if checked["reasons"]:
         raise MergeError(409, " ".join(checked["reasons"]), code="merge_not_allowed", uses=checked["uses"])
+    if confirmed_ids is not None:
+        unseen = [f for f in checked["confirmation_findings"] if f["id"] not in set(confirmed_ids)]
+        if unseen:
+            raise MergeError(
+                409,
+                "The findings changed since you looked at them. Check them again before merging.",
+                code="findings_changed",
+                findings=[{"id": f["id"], "code": f["code"], "message": f["message"]} for f in unseen],
+            )
     accepted = set(accept_findings or [])
     missing = [f for f in checked["confirmation_findings"] if not _accepted(f, accepted)]
     if missing:
@@ -315,15 +365,27 @@ def merge(
     except Exception:
         db.rollback()
         raise
-    invalidated = files._post_commit_source_invalidation(
-        db,
-        cell,
-        reason="continuation_attached",
-        source_id=moved_ids[-1] if moved_ids else None,
-        source_ids=moved_ids,
-        queue_warmup=False,
-    )
-    db.refresh(test)
+    # The merge is committed. A failure while refreshing dependent caches does not undo it: the
+    # caches are regenerable and refresh on their own.
+    note = None
+    invalidated: dict = {}
+    try:
+        invalidated = files._post_commit_source_invalidation(
+            db,
+            cell,
+            reason="continuation_attached",
+            source_id=moved_ids[-1] if moved_ids else None,
+            source_ids=moved_ids,
+            queue_warmup=False,
+        )
+    except Exception:
+        logger.exception("Cell merge committed but refreshing dependent caches failed")
+        db.rollback()
+        note = "The sources were moved. Refreshing the dependent analyses did not finish; the caches will refresh."
+    try:
+        db.refresh(test)
+    except Exception:
+        db.rollback()
     return {
         "cell": {"id": cell.id, "name": cell.name},
         "removed_cell": {"id": other_id_value, "name": other_name},
@@ -331,4 +393,6 @@ def merge(
         "sources": files._test_sources_payload(test),
         "invalidated_analysis_ids": invalidated.get("analysis_ids", []),
         "findings_accepted": [f["code"] for f in checked["confirmation_findings"]],
+        "entries_not_kept": len(checked["entries_not_kept"]),
+        **({"note": note} if note else {}),
     }

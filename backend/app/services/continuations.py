@@ -5,6 +5,8 @@ Pure comparison logic lives here; routers collect source metadata and call
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import hashlib
 import json
 from datetime import datetime, timezone
@@ -825,7 +827,25 @@ def analyze_continuation_chain(
     )
 
 
+_cache_scheduling_off: contextvars.ContextVar[bool] = contextvars.ContextVar("continuation_cache_scheduling_off", default=False)
+
+
+@contextlib.contextmanager
+def without_cache_scheduling():
+    """Inside this block an inspection only reports what is prepared; it never starts a cache build.
+
+    Used for checks that run before anyone has agreed to the action (Spec 126.17).
+    """
+    token = _cache_scheduling_off.set(True)
+    try:
+        yield
+    finally:
+        _cache_scheduling_off.reset(token)
+
+
 def _maybe_schedule_cache_build(file_hash: str, source_path, read_mode: str = "safe") -> dict[str, str | None]:
+    if _cache_scheduling_off.get():
+        return {"status": "pending", "error": None}
     if source_path is None:
         return {"status": "failed", "error": "Source path is unavailable for cache preparation."}
     return cache.schedule_build(file_hash, source_path, **({"read_mode": read_mode} if read_mode != "safe" else {}))

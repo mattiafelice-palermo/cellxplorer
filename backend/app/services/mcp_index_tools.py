@@ -239,6 +239,11 @@ def _filters_of(args: SearchIndexedFilesInput) -> dict:
         filters["registered"] = args.imported
     if args.sort != "relevance":
         filters["sort"] = args.sort
+    elif _name_hidden(access):
+        # The default order is by file name, which would reveal the names: order by modified time instead.
+        filters["sort"] = "modified"
+    if _name_hidden(access):
+        filters["neutral_key"] = mcp_file_inspect.neutral_order_key()  # ties never fall back to the name
     return filters
 
 
@@ -252,6 +257,37 @@ def _number(value: Any) -> float | int | None:
     return int(number) if number.is_integer() else number
 
 
+def _assistant_library(db: Session, library: dict, access: "mcp_access.Access") -> dict:
+    """The library facts the assistant's search may match against.
+
+    A file is imported when any cell holds it (the import refusal says so anyway), but what can be
+    searched is only what the assistant may read: the names of the cells it can reach, their notes
+    only with the notes tick, user metadata entries (never header-summary keys) only with the
+    metadata tick, and the analyses and replicate groups within its reach.
+    """
+    from ..models import Cell, CellMetadata
+    from . import mcp_read_tools
+
+    cells = {cid: (name, notes or "") for cid, name, notes in db.query(Cell.id, Cell.name, Cell.description)}
+    lines: dict[int, list[str]] = {}
+    if access.share_metadata:
+        for cid, key, value in db.query(CellMetadata.cell_id, CellMetadata.key, CellMetadata.value).order_by(CellMetadata.key):
+            if mcp_read_tools.shareable_metadata_key(key) and len(lines.setdefault(cid, [])) < mcp_read_tools.MAX_SHARED_METADATA:
+                lines[cid].append(f"{key}: {str(value)[: mcp_read_tools.MAX_SHARED_VALUE_CHARS]}")
+    shaped: dict[str, dict] = {}
+    for key, fact in library.items():
+        reachable = [c for c in fact.get("cells") or [] if access.cell_ok(c["id"])]
+        shaped[key] = {
+            **fact,
+            "cell_name": "\n".join(cells[c["id"]][0] for c in reachable if c["id"] in cells),
+            "cell_notes": "\n".join(cells[c["id"]][1] for c in reachable if c["id"] in cells) if access.share_notes else "",
+            "cell_metadata": "\n".join("\n".join(lines.get(c["id"], [])) for c in reachable),
+            "analyses": [a for a in fact.get("analyses") or [] if access.analysis_ok(a["id"])],
+            "replicates": [g for g in fact.get("replicates") or [] if access.group_ok(g["id"])],
+        }
+    return shaped
+
+
 def _search(db: Session, args: SearchIndexedFilesInput, filters: dict, offset: int, limit: int) -> tuple[dict, dict]:
     service = _service()
     config = import_search_index.load_config(db)
@@ -260,14 +296,7 @@ def _search(db: Session, args: SearchIndexedFilesInput, filters: dict, offset: i
         config = {**config, "formats": [f for f in config["formats"] if f.casefold() in wanted]}
     states = service.catalog.roots(counts=False)
     library, _options = import_search_filters.library_snapshot(db, states)
-    access = mcp_access.current()
-    if access.restricted:
-        # Only cells the assistant can reach count as imported; the others look like files in no cell.
-        library = {
-            key: fact
-            for key, fact in library.items()
-            if fact.get("cells") and all(access.cell_ok(c["id"]) for c in fact["cells"])
-        }
+    library = _assistant_library(db, library, mcp_access.current())
     try:
         result = import_search_filters.filtered_search(
             service.catalog, config, "", filters, offset, limit, library
@@ -277,11 +306,12 @@ def _search(db: Session, args: SearchIndexedFilesInput, filters: dict, offset: i
     return result, config
 
 
-def _row(item: dict, access: "mcp_access.Access", number: int) -> dict:
+def _row(item: dict, access: "mcp_access.Access") -> dict:
     values = item.get("indexed_values") or {}
     metadata = item.get("metadata") or {}
-    cells = [c for c in item.get("cells") or [] if access.cell_ok(c["id"])]
-    shown = mcp_file_inspect.file_label(access, number, item.get("name"), item.get("extension"))
+    imported_in = list(item.get("cells") or [])
+    cells = [c for c in imported_in if access.cell_ok(c["id"])]
+    shown = mcp_file_inspect.file_label(access, item.get("path"), item.get("name"), item.get("extension"))
     mcp_file_inspect.note_name(item.get("name"), shown)
     mcp_file_inspect.note_path(item.get("path"), shown)
     row: dict[str, Any] = {
@@ -295,9 +325,11 @@ def _row(item: dict, access: "mcp_access.Access", number: int) -> dict:
         "active_mass_mg": _number(values.get("active_mass_mg")),
         "nominal_capacity_mah": _number(values.get("nominal_capacity_mah")),
         "duration_s": _number(values.get("duration_s")),
-        "imported": bool(cells),
+        "imported": bool(imported_in),
         "imported_as": [{"id": c["id"], "name": access.display("cell", c["id"], c["name"])} for c in cells],
     }
+    if imported_in and not cells:
+        row["imported_note"] = "Already imported, in a cell the assistant cannot see; importing it again would be refused."
     if access.share_channel:
         row["channel"] = metadata.get("channel") or None
     if access.share_paths:
@@ -352,7 +384,7 @@ def _search_indexed_files(db: Session, args: SearchIndexedFilesInput) -> dict:
         offset=args.offset,
         has_more=end < result["total"],
         next_offset=end if end < result["total"] else None,
-        files=[_row(item, access, args.offset + i) for i, item in enumerate(result["items"], start=1)],
+        files=[_row(item, access) for item in result["items"]],
     )
     return out
 
