@@ -75,7 +75,7 @@ class AddFolderLateTests(base.IndexBase):
         self.addCleanup(mcp_calls.reset_for_tests)
         folder = Path(self.index_dir.name) / "late-root"
         folder.mkdir()
-        self.set_index([base.index_fact("C:\cycling\a.ndax")])
+        self.set_index([base.index_fact(r"C:\cycling\a.ndax")])
         before = len(import_search_index.load_config(self.db)["roots"])
         clock = {"now": 1000.0}
         mcp_calls.set_clock_for_tests(lambda: clock["now"])
