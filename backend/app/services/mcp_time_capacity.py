@@ -355,7 +355,9 @@ def shape_values(
     """
     max_points = max(2, min(int(max_points), MAX_POINTS))
     total_points = max(2, min(int(max_total_points), MAX_TOTAL_POINTS))
-    key = _cache_key(result, spec, settings, max_points, total_points) if db is not None else None
+    # Only answer-sized results are cached: a large export's curves would hold tens of MB (Review 5).
+    cacheable = db is not None and total_points <= DEFAULT_TOTAL_POINTS
+    key = _cache_key(result, spec, settings, max_points, total_points) if cacheable else None
     if key is not None:
         with _shaped_lock:
             hit = _shaped_cache.get(key)
@@ -399,7 +401,48 @@ def _shape(result: dict, spec: dict, settings: Any, max_points: int, db: Any, to
     total = 0
     any_downsampled = False
     capped = False
-    plans: list[tuple[dict, int, list]] = []
+    soc = settings.balance.unit == "soc"
+
+    def arrays(trace: dict, length: int) -> dict[str, Any]:
+        """The trace's columns for this view, built once and shared by sizing and shaping."""
+        out: dict[str, Any] = {}
+        if derivative:
+            out["x_all"] = _array(trace.get("derivative_x"), length)
+            out["y_all"] = _array(trace.get("derivative_y"), length)
+        else:
+            out["x_all"] = _array(trace.get("display_x"), length)
+        if view == "voltage_current":
+            by_channel = trace.get("voltage_v_by_channel") or {}
+            out["voltages"] = {
+                channel: _array(by_channel.get(channel) if len(channels) > 1 else trace.get("voltage_v"), length)
+                for channel in channels
+            }
+            out["currents"] = {
+                "current": _current(_array(trace.get("current_ma"), length), settings.current_left, trace, settings, missing)
+            }
+            if settings.current_right != "none":
+                out["currents"]["current_right"] = _current(
+                    _array(trace.get("current_ma"), length), settings.current_right, trace, settings, missing
+                )
+        elif balance:
+            out["primary"] = _array(trace.get(("estimated_soc_pct" if soc else "charge_balance_mah")), length)
+            out["voltage"] = _array(trace.get("voltage_v"), length) if settings.balance.show_voltage else None
+        return out
+
+    def returned_size(cols: dict[str, Any], rows: Any) -> int | None:
+        """Points a group would return before thinning, or ``None`` when it returns no series."""
+        if derivative:
+            x, y = cols["x_all"][rows], cols["y_all"][rows]
+            if not (np.isfinite(x).any() and np.isfinite(y).any()):
+                return None
+            return int((np.isfinite(x) & np.isfinite(y)).sum())
+        if balance:
+            return int(len(rows)) if np.isfinite(cols["primary"][rows]).any() else None
+        if not any(np.isfinite(values[rows]).any() for values in cols["voltages"].values()):
+            return None
+        return int(len(rows))
+
+    plans: list[tuple[dict, int, list, dict]] = []
     for trace in result.get("cell_traces", []):
         length = len(trace.get("cycle") or [])
         if length == 0:
@@ -407,45 +450,32 @@ def _shape(result: dict, spec: dict, settings: Any, max_points: int, db: Any, to
         if _hidden(trace, spec, settings):
             hidden += 1
             continue
-        plans.append((trace, length, _groups(trace, length, derivative)))
-    allotment = allocate_points(
-        [len(rows) for _t, _n, groups in plans for _c, _p, rows in groups][:MAX_SERIES], max_points, total_points
-    )
-    budget_thinned = sum(
-        min(len(rows), max_points) for _t, _n, groups in plans for _c, _p, rows in groups
-    ) > total_points
-    sequence = 0
-    for trace, length, groups in plans:
+        plans.append((trace, length, _groups(trace, length, derivative), arrays(trace, length)))
+    # The budget is shared over exactly the series that will be returned (after the finite filter
+    # and the series cap), by their returned sizes (Review 5, R5-F1); rest phases and empty
+    # derivative phases take no share and do not shift later series onto the floor.
+    returned_sizes: list[int] = []
+    for _trace, _length, groups, cols in plans:
+        for _cycle, _phase, rows in groups:
+            size = returned_size(cols, rows)
+            if size is not None and len(returned_sizes) < MAX_SERIES:
+                returned_sizes.append(size)
+    allotment = allocate_points(returned_sizes, max_points, total_points)
+    budget_thinned = sum(min(size, max_points) for size in returned_sizes) > total_points
+    for trace, length, groups, cols in plans:
         cycle_series: list[dict] = []
-        if derivative:
-            x_all = _array(trace.get("derivative_x"), length)
-            y_all = _array(trace.get("derivative_y"), length)
-        else:
-            x_all = _array(trace.get("display_x"), length)
-            y_all = None
-        if view == "voltage_current":
-            by_channel = trace.get("voltage_v_by_channel") or {}
-            voltages = {
-                channel: _array(by_channel.get(channel) if len(channels) > 1 else trace.get("voltage_v"), length)
-                for channel in channels
-            }
-            currents = {
-                "current": _current(_array(trace.get("current_ma"), length), settings.current_left, trace, settings, missing)
-            }
-            if settings.current_right != "none":
-                currents["current_right"] = _current(
-                    _array(trace.get("current_ma"), length), settings.current_right, trace, settings, missing
-                )
-        elif balance:
-            soc = settings.balance.unit == "soc"
-            primary = _array(trace.get(("estimated_soc_pct" if soc else "charge_balance_mah")), length)
-            voltage = _array(trace.get("voltage_v"), length) if settings.balance.show_voltage else None
+        x_all = cols["x_all"]
+        y_all = cols.get("y_all")
+        voltages = cols.get("voltages", {})
+        currents = cols.get("currents", {})
+        primary = cols.get("primary")
+        voltage = cols.get("voltage")
         for cycle, phase, rows in groups:
             if total >= MAX_SERIES:
                 capped = True
                 break
-            series_points = allotment[sequence] if sequence < len(allotment) else MIN_SERIES_POINTS
-            sequence += 1
+            # ``total`` counts returned series, the same order the allotment was made in.
+            series_points = allotment[total] if total < len(allotment) else MIN_SERIES_POINTS
             x = x_all[rows]
             entry: dict[str, Any] = {"cycle": cycle}
             if derivative:

@@ -325,3 +325,33 @@ two minor findings remained, all in the new Time/Capacity answer cache and budge
 
 Verification: `tests.test_mcp_review4` (5 tests) plus the related Time/Capacity, privacy, export
 and science modules, 102 tests OK. `python scripts\preflight.py`: PREFLIGHT PASSED, exit 0, first run (4/4 stages).
+
+# 126 — Driving CellXplorer analyses through MCP: review 5
+
+Independent read-only re-review of the review-4 fixes (`c7b5cfa7..9e4a3aff`), 2026-12-05. The
+reviewer confirmed R4-F1 to R4-F3 as fixed and found nothing else in the cached Time/Capacity
+answer that depends on state outside its key (names, scope, client, data, settings, time). No
+security, privacy or data-safety defect. One important finding, one minor and two nits.
+
+- **R5-F1 — important — dQ/dV and dV/dQ curves past the 400th row group came back with 4 points.**
+  The point budget was shared over the first 400 row groups, but a rest phase (no derivative) or an
+  empty direction is a group that is never returned, so on golden cell 101 (193 cycles) 111 of 362
+  series from cycle 134 on were cut to 4 points, even at 200,000 points with no budget note.
+  Resolved: `_shape` first decides which series will be returned (finite values, then the 400 cap),
+  shares the budget over exactly those with their returned sizes, and indexes the shares by
+  returned series; `total_budget_applied` uses the same list. Tests: 200 cycles of
+  charge/rest/discharge return 400 series of full length at 200,000 points and an even 20 points
+  each at 8,000 (both failed before the fix).
+- **R5-F2 — minor — the answer cache was bounded by entry count, not size.** An export-sized result
+  (up to 200,000 points) could hold tens of MB per entry. Resolved: only answers within the default
+  budget (15,000 points) are cached. Test: an export-sized call leaves the cache empty.
+- **R5-F3 — nit — nothing checked that `export_values` asks for the export budget.** Test added:
+  with `_get_task_values` patched, `_export_values` passes 200,000.
+- **R5-F4 — nit, accepted — a ragged export table is built in full.** At the default 2,000 points
+  per series it is at most 4.8M cells; only the 10,000-point maximum with 400 very uneven series
+  reaches about 200 MB for a moment. Streaming rows would remove it; left as is.
+
+Verification: `tests.test_mcp_review4` (9 tests) OK. All `test_mcp*` modules with
+`tests.test_analysis_family_workers` and `tests.test_profile_analysis_families`: 689 tests OK (1
+skipped, the symlink case) once a keyword typo in the new cache test was corrected.
+`python scripts\preflight.py`: PREFLIGHT PASSED, exit 0, first run (4/4 stages).
