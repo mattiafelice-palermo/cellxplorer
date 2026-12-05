@@ -460,6 +460,16 @@ def _stem(*parts: str) -> str:
     return (text or "CellXplorer export")[:120].rstrip(" .-")
 
 
+def _export_name(view: dict, task_id: str, extension: str) -> str:
+    """A task export's file name; while real names are hidden it carries no library or plot name.
+
+    The file is saved under this name too, so the name in the result is the one on disk.
+    """
+    if mcp_access.current().hide_names:
+        return _stem("CellXplorer export", task_id, view.get("plot_key") or "") + f".{extension}"
+    return _stem(view["title"], view["name"] if view["multi"] else "") + f".{extension}"
+
+
 def save_export(db: Session, filename: str, data: bytes) -> dict:
     """Write one export through the app's own download path; the result carries the name, never a path."""
     call = mcp_calls.current()
@@ -536,7 +546,7 @@ def _export_values(db: Session, args: ExportValuesInput) -> dict:
     if rows > mcp_exports.MAX_ROWS:
         raise ToolInputError("There are too many values to export; narrow the cycle range or the samples.")
     data = mcp_exports.to_csv(table) if args.format == "csv" else mcp_exports.to_xlsx(table)
-    name = _stem(view["title"], view["name"] if view["multi"] else "") + f".{args.format}"
+    name = _export_name(view, args.task_id, args.format)
     saved = save_export(db, name, data)
     log_ai(
         db,
@@ -570,7 +580,7 @@ def _export_figure(db: Session, args: ExportFigureInput) -> dict:
     structured, files, finished = mcp_task_tools._draw_figure(db, args)
     data = files["full"]
     view = mcp_tasks.current_plot(args.task_id, args.plot_key)
-    name = _stem(view["title"], view["name"] if view["multi"] else "") + f".{args.format}"
+    name = _export_name(view, args.task_id, args.format)
     saved = save_export(db, name, data)
     if finished.full_path is not None:
         finished.full_path.unlink(missing_ok=True)
@@ -634,7 +644,12 @@ def _export_portable_report(db: Session, args: ExportReportInput) -> dict:
     data = files["full"]
     if not data:
         raise ToolInputError("The report was built but its file is no longer available; ask again.")
-    saved = save_export(db, _portable_filename(title), data)
+    name = (
+        f"Analysis {args.analysis_id}.html"
+        if mcp_access.current().hide_names  # the title may carry a real name; the file is saved under the label
+        else _portable_filename(title)
+    )
+    saved = save_export(db, name, data)
     if finished.full_path is not None:
         finished.full_path.unlink(missing_ok=True)
     log_ai(

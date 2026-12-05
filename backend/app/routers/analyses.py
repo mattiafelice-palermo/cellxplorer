@@ -1139,6 +1139,12 @@ def compute_analysis(analysis_id: int, req: ComputeRequest, db: Session = Depend
                 a.spec = req.spec
             a.modified_at = datetime.now(timezone.utc)
             db.commit()
+            if req.expected_modified_at is not None:
+                # Review 3: the editor's guarded Recompute takes its new write baseline from this
+                # response, not from a second read another writer could slip in front of. A copy:
+                # ``result`` may be the cached object, which must not change.
+                db.refresh(a)  # the stored form, the one a later GET reports
+                result = {**result, "analysis_modified_at": a.modified_at.isoformat(), "analysis_spec": a.spec}
     # Results are plain JSON types and can reach tens of megabytes; bypass
     # FastAPI's encoder rather than walking the whole payload twice.
     return fast_json(result)

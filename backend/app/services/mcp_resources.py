@@ -187,6 +187,9 @@ def _task_figure_contents(
     session_id: str | None,
     client_id: str | None = None,
 ) -> dict:
+    if not mcp_tasks.visible_to(task_id, client_id):
+        # Someone else's task looks exactly like a missing one (this read runs outside the tool dispatch).
+        raise ResourceNotFound(f"Unknown task '{task_id}'.")
     try:
         mcp_tasks.get_task(task_id, touch=False)
     except ToolInputError as error:

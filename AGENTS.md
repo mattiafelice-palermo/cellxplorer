@@ -434,6 +434,9 @@ Cellxplorer/
 │   ├── test_mcp_review2_science.py Review 2: metrics settings, export markers, thinning, group oracle (Spec 126)
 │   ├── test_mcp_review2_golden.py  Review 2: Time/Capacity values against exact golden rows (Spec 126)
 │   ├── test_mcp_review2_editor.py  Review 2: Recompute compare-and-swap (Spec 126)
+│   ├── test_mcp_review3_privacy.py Review 3: badge source labels, task-figure ownership, export names (Spec 126)
+│   ├── test_mcp_review3_timecap.py Review 3: Time/Capacity total point budget, exact pass, cache (Spec 126)
+│   ├── test_mcp_review3_approvals.py Review 3: timed-out waits, task revision during approval (Spec 126)
 │   ├── test_mcp_family_golden_parity.py MCP family values against the routes on the golden corpus (Spec 126.8)
 │   ├── test_chargeability.py       Formula matching and raw-curve scientific tests
 │   ├── test_rate_capability.py     Sweep, CC-only, and common-rate normalization tests

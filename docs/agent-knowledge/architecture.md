@@ -155,7 +155,13 @@ connection is on (off by default, `mcp.enabled` in `AppSetting`).
   continuous time, the cycle window cleared), so the tool's overview and the card hit the same cache key
   (`analysis_cache.time_capacity_keys`, compact, width 1200, standard). `mcp_time_capacity.py` shapes
   the compact overview into columnar curves and thins them with a hard cap (the engine's downsampler can
-  overshoot). The host draws a figure from the overview plus rows from `POST /render-queue/{id}/figure-data`,
+  overshoot). The overview is decimated for real data (at most 14,400 rows over all cells), so when a trace
+  is `display_sampled` the per-cycle facts (ranges, `n_source_points`, the cycle list) come from a
+  full-detail pass (`compute_exact`, the image export's rows, run through `mcp_calc_jobs.run_inline` with
+  progress and cancellation). The returned curves then share a total budget (`DEFAULT_TOTAL_POINTS`,
+  15,000; `max_points` is the per-series ceiling), and a small LRU keyed on the data signature, selection,
+  computation and settings answers repeats (Review 3). The host draws a figure from the overview plus rows from
+  `POST /render-queue/{id}/figure-data`,
   the twin of the saved-plot export. Figures are off while `config.MCP_TIME_CAPACITY_FIGURES` is False;
   `render_figure` then says so and values still work. A Time/Capacity result has no `sources`, so a
   Time/Capacity-only save pins none. Shading is preserved through kept presentation (`plot_styles`).

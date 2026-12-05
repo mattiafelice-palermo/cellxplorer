@@ -18,7 +18,12 @@ Library names are data: they appear as text only.
 
 from __future__ import annotations
 
+import copy
+import hashlib
+import json
 import math
+import threading
+from collections import OrderedDict
 from typing import Any
 
 from . import mcp_cycles
@@ -39,6 +44,16 @@ MAX_POINTS = 10000
 MAX_SERIES = 400
 # Per-cell row ceiling of the full-detail recomputation used when the overview was decimated.
 EXACT_ROWS_PER_CELL = 3_000_000
+# The most points returned over all series of one call (about the app's own overview budget); each
+# series gets a fair share of it and ``max_points`` stays the ceiling of one series.
+DEFAULT_TOTAL_POINTS = 15000
+MAX_TOTAL_POINTS = 200000
+MIN_SERIES_POINTS = 4
+# Shaped answers kept per data signature, so a repeat call does not recompute the full-detail rows.
+_SHAPED_CACHE_SIZE = 6
+_shaped_cache: "OrderedDict[str, dict]" = OrderedDict()
+_shaped_lock = threading.Lock()
+EXACT_FAMILY = "time_capacity_exact"
 
 _CAPACITY_UNITS = {"capacity_mah": "mAh", "capacity_mah_g": "mAh/g", "capacity_mah_cm2": "mAh/cm²"}
 _CURRENT_UNITS = {
@@ -165,14 +180,59 @@ def downsample(columns: list[np.ndarray], max_points: int, primary: np.ndarray) 
 
 
 def _groups(trace: dict, length: int, by_phase: bool) -> list[tuple[Any, str | None, np.ndarray]]:
-    """Row groups per cycle (and phase for derivatives), in order of first appearance."""
+    """Row groups per cycle (and phase for derivatives), in order of first appearance.
+
+    Vectorised (one sort over the trace) so a trace of millions of rows is not a Python loop.
+    """
     cycles = trace.get("cycle") or []
     phases = trace.get("phase") or []
-    order: dict[tuple, list[int]] = {}
-    for index in range(length):
-        key = (cycles[index], phases[index] if by_phase and index < len(phases) else None)
-        order.setdefault(key, []).append(index)
-    return [(cycle, phase, np.asarray(rows, dtype="int64")) for (cycle, phase), rows in order.items()]
+    if length == 0:
+        return []
+    cyc = np.array([-1e18 if (c is None or c != c) else c for c in cycles[:length]], dtype="float64")
+    if len(cyc) < length:
+        cyc = np.concatenate([cyc, np.full(length - len(cyc), -1e18)])
+    _unique, cycle_code = np.unique(cyc, return_inverse=True)
+    cycle_code = cycle_code.astype("int64").ravel()
+    if by_phase:
+        codes: dict[Any, int] = {}
+        phase_code = np.array(
+            [codes.setdefault(phases[i] if i < len(phases) else None, len(codes)) for i in range(length)],
+            dtype="int64",
+        )
+        key = cycle_code * (len(codes) + 1) + phase_code
+    else:
+        key = cycle_code
+    _keys, first, inverse = np.unique(key, return_index=True, return_inverse=True)
+    inverse = inverse.astype("int64").ravel()
+    rows_sorted = np.argsort(inverse, kind="stable")
+    bounds = np.cumsum(np.bincount(inverse, minlength=len(first)))[:-1]
+    pieces = np.split(rows_sorted, bounds)
+    out = []
+    for group in np.argsort(first, kind="stable"):
+        row0 = int(first[group])
+        out.append(
+            (
+                cycles[row0],
+                (phases[row0] if by_phase and row0 < len(phases) else None),
+                pieces[int(group)].astype("int64"),
+            )
+        )
+    return out
+
+
+def allocate_points(sizes: list[int], max_points: int, total: int) -> list[int]:
+    """Points each series may keep: its own ceiling, or a fair share when all would exceed ``total``."""
+    ceilings = [max(0, min(int(size), max_points)) for size in sizes]
+    if sum(ceilings) <= total:
+        return ceilings
+    allotted = [0] * len(ceilings)
+    remaining = total
+    order = sorted(range(len(ceilings)), key=lambda i: (ceilings[i], i))
+    for position, index in enumerate(order):
+        share = remaining // (len(order) - position)
+        allotted[index] = min(ceilings[index], max(share, MIN_SERIES_POINTS))
+        remaining -= allotted[index]
+    return allotted
 
 
 def _span(trace: dict, cycle: Any) -> list[float] | None:
@@ -211,35 +271,120 @@ def _soc_basis(trace: dict, settings: Any) -> dict:
     }
 
 
-def _full_detail_traces(db: Any, spec: dict) -> list[dict] | None:
-    """The engine's undecimated traces for ``spec`` (the rows of an image export), or ``None``."""
+def compute_exact(db: Any, spec: dict, progress: Any = None) -> dict:
+    """The engine's undecimated rows for ``spec`` (the rows of an image export), with progress.
+
+    Same calculation as ``time_capacity_compute.compute_figure_result`` (scientific spec, canonical
+    guard, figure rows) but ``progress`` may report and stop it. Never cached by the engine.
+    """
     from . import time_capacity_compute
+
+    engine = time_capacity_compute._engine()
+    scientific = time_capacity_compute.scientific_spec(spec)
+    context = engine.build_analysis_request_context(db, scientific, None, use_current_versions=False)
+    detail = engine.canonical_cycling_capability(db, scientific, request_context=context)
+    if detail is not None:
+        raise engine.CanonicalCyclingUnavailable(detail)
+    return engine.compute_time_capacity(
+        db,
+        scientific,
+        None,
+        precision="standard",
+        compact=True,
+        request_context=context,
+        display_x_range=None,
+        display_max_points=EXACT_ROWS_PER_CELL,
+        progress=progress,
+    )
+
+
+def _full_detail_traces(db: Any, spec: dict) -> list[dict] | None:
+    """The engine's undecimated traces for ``spec`` or ``None`` when they cannot be had.
+
+    Runs through the call's calculation path (progress, cancellation); a cancelled call or a call
+    that must wait propagates, any other failure leaves the flagged decimated overview.
+    """
+    from . import mcp_calc_jobs, mcp_calls
 
     if db is None:
         return None
     try:
-        result = time_capacity_compute.compute_figure_result(
-            db, spec, None, x_range=None, max_points_per_cell=EXACT_ROWS_PER_CELL
-        )
+        result = mcp_calc_jobs.run_inline(db, EXACT_FAMILY, spec)
+    except (mcp_calls.CallCancelled, mcp_calc_jobs.StillCalculating):
+        raise
     except Exception:  # noqa: BLE001 - the decimated overview is still a truthful, flagged answer
         return None
     traces = result.get("cell_traces")
     return traces if isinstance(traces, list) else None
 
 
+def _cache_key(result: dict, spec: dict, settings: Any, max_points: int, total_points: int) -> str | None:
+    signature = result.get("data_signature")
+    if not signature:
+        return None
+    blob = json.dumps(
+        {
+            "s": signature,
+            "selection": spec.get("selection"),
+            # Everything the engine computes from (cycle window, view, references), not only the tool settings.
+            "computation": spec.get("computation"),
+            "hidden": (spec.get("presentation") or {}).get("hidden_series_ids"),
+            "settings": repr(settings),
+            "p": max_points,
+            "t": total_points,
+        },
+        sort_keys=True,
+        default=str,
+    )
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
 def shape_values(
-    result: dict, spec: dict, settings: Any, max_points: int = DEFAULT_MAX_POINTS, db: Any = None
+    result: dict,
+    spec: dict,
+    settings: Any,
+    max_points: int = DEFAULT_MAX_POINTS,
+    db: Any = None,
+    max_total_points: int = DEFAULT_TOTAL_POINTS,
 ) -> dict:
     """Plain curves of a Time/Capacity overview result as the plot card would draw them.
 
     When the engine decimated the overview and ``db`` is given, per-cycle facts come from the
-    full-detail rows (the image export's); without ``db`` the result is flagged as a sample.
+    full-detail rows (the image export's); without ``db`` the result is flagged as a sample. A
+    repeat call for the same data and settings is answered from a small cache.
     """
     max_points = max(2, min(int(max_points), MAX_POINTS))
+    total_points = max(2, min(int(max_total_points), MAX_TOTAL_POINTS))
+    key = _cache_key(result, spec, settings, max_points, total_points) if db is not None else None
+    if key is not None:
+        with _shaped_lock:
+            hit = _shaped_cache.get(key)
+            if hit is not None:
+                _shaped_cache.move_to_end(key)
+                return copy.deepcopy(hit)
+    out = _shape(result, spec, settings, max_points, db, total_points)
+    unavailable = out.pop("exact_unavailable", False)
+    if key is not None and not unavailable:
+        with _shaped_lock:
+            _shaped_cache[key] = copy.deepcopy(out)
+            while len(_shaped_cache) > _SHAPED_CACHE_SIZE:
+                _shaped_cache.popitem(last=False)
+    return out
+
+
+def clear_cache() -> None:
+    with _shaped_lock:
+        _shaped_cache.clear()
+
+
+def _shape(result: dict, spec: dict, settings: Any, max_points: int, db: Any, total_points: int) -> dict:
+    exact_unavailable = False
     if any(trace.get("display_sampled") for trace in result.get("cell_traces", [])):
         full = _full_detail_traces(db, spec)
         if full is not None:
             result = {**result, "cell_traces": full}
+        else:
+            exact_unavailable = True
     engine_sampled = any(trace.get("display_sampled") for trace in result.get("cell_traces", []))
     view = settings.view
     balance = view == "charge_balance"
@@ -252,6 +397,7 @@ def shape_values(
     total = 0
     any_downsampled = False
     capped = False
+    plans: list[tuple[dict, int, list]] = []
     for trace in result.get("cell_traces", []):
         length = len(trace.get("cycle") or [])
         if length == 0:
@@ -259,6 +405,15 @@ def shape_values(
         if _hidden(trace, spec, settings):
             hidden += 1
             continue
+        plans.append((trace, length, _groups(trace, length, derivative)))
+    allotment = allocate_points(
+        [len(rows) for _t, _n, groups in plans for _c, _p, rows in groups][: MAX_SERIES * 2], max_points, total_points
+    )
+    budget_thinned = sum(
+        min(len(rows), max_points) for _t, _n, groups in plans for _c, _p, rows in groups
+    ) > total_points
+    sequence = 0
+    for trace, length, groups in plans:
         cycle_series: list[dict] = []
         if derivative:
             x_all = _array(trace.get("derivative_x"), length)
@@ -283,10 +438,12 @@ def shape_values(
             soc = settings.balance.unit == "soc"
             primary = _array(trace.get(("estimated_soc_pct" if soc else "charge_balance_mah")), length)
             voltage = _array(trace.get("voltage_v"), length) if settings.balance.show_voltage else None
-        for cycle, phase, rows in _groups(trace, length, derivative):
+        for cycle, phase, rows in groups:
             if total >= MAX_SERIES:
                 capped = True
                 break
+            series_points = allotment[sequence] if sequence < len(allotment) else MIN_SERIES_POINTS
+            sequence += 1
             x = x_all[rows]
             entry: dict[str, Any] = {"cycle": cycle}
             if derivative:
@@ -297,7 +454,7 @@ def shape_values(
                     continue
                 keep = np.isfinite(x) & np.isfinite(y)
                 x, y = x[keep], y[keep]
-                take = downsample([x, y], max_points, y)
+                take = downsample([x, y], series_points, y)
                 entry.update(
                     n_source_points=int(len(x)),
                     x=_out(x[take]),
@@ -310,7 +467,7 @@ def shape_values(
                 if not np.isfinite(y).any():
                     continue
                 columns = [y] + ([voltage[rows]] if voltage is not None else [])
-                take = downsample(columns, max_points, y)
+                take = downsample(columns, series_points, y)
                 entry.update(
                     n_source_points=int(len(rows)),
                     x=_out(x[take]),
@@ -327,7 +484,7 @@ def shape_values(
                 if not any(np.isfinite(values).any() for values in v.values()):
                     continue
                 primary_voltage = next(iter(v.values()))
-                take = downsample([*v.values(), *c.values()], max_points, primary_voltage)
+                take = downsample([*v.values(), *c.values()], series_points, primary_voltage)
                 entry.update(n_source_points=int(len(rows)), x=_out(x[take]))
                 if len(channels) > 1:
                     entry["voltage_v_by_channel"] = {channel: _out(values[take]) for channel, values in v.items()}
@@ -389,7 +546,10 @@ def shape_values(
         "cells": cells,
         "badges": mcp_cycles.plain_badges(result),
         "downsampled": any_downsampled or engine_sampled,
+        "max_total_points": total_points,
     }
+    if budget_thinned:
+        out["total_budget_applied"] = True
     if engine_sampled:
         out["engine_sampled"] = True
     if derivative:
@@ -417,10 +577,19 @@ def shape_values(
             f"and cycle_end), fewer samples, or a larger max_points (at most {MAX_POINTS}); ranges and "
             "n_source_points are those of the full-detail rows."
         )
+    if budget_thinned:
+        notes.append(
+            f"The curves together are limited to {total_points} points (max_total_points, at most "
+            f"{MAX_TOTAL_POINTS}), so each series got a share of that budget (total_budget_applied); ranges "
+            "and n_source_points are still those of the full-detail rows. For more detail per curve use fewer "
+            "cycles or samples, or raise max_total_points."
+        )
     if capped:
         notes.append(f"Only the first {MAX_SERIES} series are returned; use fewer cycles or samples.")
     if missing:
         notes.append("Some values are empty: " + "; ".join(sorted(missing)) + ".")
+    if exact_unavailable:
+        out["exact_unavailable"] = True
     if notes:
         out["note"] = " ".join(notes)
     return out

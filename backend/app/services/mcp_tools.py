@@ -301,6 +301,9 @@ def _summary(spec: ToolSpec, parsed: BaseModel) -> str:
     return (text or f"Run {spec.name}").strip().replace("\n", " ")[:300]
 
 
+TASK_CHANGED_MESSAGE = "The task changed while waiting for approval; call again."
+
+
 def _declined(spec: ToolSpec, parsed: BaseModel, summary: str) -> dict:
     task_id = getattr(parsed, "task_id", None)
     if isinstance(task_id, str):
@@ -308,7 +311,10 @@ def _declined(spec: ToolSpec, parsed: BaseModel, summary: str) -> dict:
     return error_result(f"The scientist declined: {summary.rstrip('.')}.")
 
 
-def _approval_hash(parsed: BaseModel) -> str:
+_LIVE = object()
+
+
+def _approval_hash(parsed: BaseModel, revision: Any = _LIVE) -> str:
     """Session + tool + arguments; a task-bound call also names the task's revision (Review 2 R2-F19).
 
     A late "Allow once" then cannot apply to a task that changed after it was asked.
@@ -316,7 +322,7 @@ def _approval_hash(parsed: BaseModel) -> str:
     data = parsed.model_dump(mode="json")
     task_id = getattr(parsed, "task_id", None)
     if isinstance(task_id, str):
-        data = {**data, "__task_revision": mcp_tasks.revision_of(task_id)}
+        data = {**data, "__task_revision": mcp_tasks.revision_of(task_id) if revision is _LIVE else revision}
     return mcp_approvals.args_hash(data)
 
 
@@ -347,6 +353,8 @@ def _gate(
     else:
         bulk = bulk_category and mcp_sessions.bulk_tripped(session)
     summary = _summary(spec, parsed)
+    task_id = getattr(parsed, "task_id", None)
+    task = (task_id, mcp_tasks.revision_of(task_id)) if isinstance(task_id, str) else None
     reason = "bulk" if covered else "policy"
     if bulk:
         summary = f"{summary} (many changes in a short time)"
@@ -357,9 +365,10 @@ def _gate(
         spec.name,
         category,
         summary,
-        _approval_hash(parsed),
+        _approval_hash(parsed, task[1]) if task else _approval_hash(parsed),
         reason,
         call=mcp_calls.current(),
+        task=task,
     )
     if outcome == mcp_approvals.RUN:
         return None, False
@@ -368,6 +377,8 @@ def _gate(
     if outcome == mcp_approvals.CALL_CANCELLED:
         return error_result(CALL_CANCELLED_MESSAGE), False
     if outcome == mcp_approvals.CANCELLED:
+        if approval is not None and approval.cancel_reason == mcp_approvals.TASK_CHANGED:
+            return error_result(TASK_CHANGED_MESSAGE), False
         return (
             error_result("The approval was cancelled because the session ended or the connection was turned off."),
             False,
@@ -489,7 +500,8 @@ def _record_visibility(
                 task_id=_task_id_of(parsed, result),
             )
             mcp_sent_record.add_session_entry(entry)
-            if entry["task_id"]:
+            # Only the task's own client records on it: another client's refused call or read is not its history.
+            if entry["task_id"] and mcp_tasks.visible_to(entry["task_id"], session.client_id):
                 mcp_tasks.add_sent(entry["task_id"], entry)
         if spec.category in mcp_sessions.BULK_CATEGORIES and not result.get("isError"):
             # The app's own toast shows real names (the app is not the AI provider); only the sent record is scrubbed.
@@ -551,15 +563,24 @@ def _dispatch_inner(
         if isinstance(task_id, str) and mcp_tasks.is_held(task_id):
             # Before any approval: nothing may be asked for a task the scientist holds (Spec 126.12).
             return error_result(mcp_tasks.HELD_MESSAGE), parsed
+        asked_revision = mcp_tasks.revision_of(task_id) if isinstance(task_id, str) else None
         refusal, counted = _gate(db, spec, parsed, session)
         if refusal is not None:
             return refusal, parsed
+        late = None
         if isinstance(task_id, str) and mcp_tasks.is_held(task_id):
             # Taken over while the call waited for its approval: the hold still wins.
-            return error_result(mcp_tasks.HELD_MESSAGE), parsed
-        if call is not None and call.cancelled:
+            late = mcp_tasks.HELD_MESSAGE
+        elif isinstance(task_id, str) and mcp_tasks.revision_of(task_id) != asked_revision:
+            # "Allow once" was for the task as it was asked about, not for what it became meanwhile.
+            late = TASK_CHANGED_MESSAGE
+        elif call is not None and call.cancelled:
             # Cancelled while it waited: nothing is applied afterwards (Spec 126.13).
-            return error_result(CALL_CANCELLED_MESSAGE), parsed
+            late = CALL_CANCELLED_MESSAGE
+        if late is not None:
+            if counted:
+                mcp_sessions.release_run(session)  # a refused call does not use a bulk slot
+            return error_result(late), parsed
         if spec.category in mcp_sessions.BULK_CATEGORIES and not counted:
             mcp_sessions.record_run(session)
     token = mcp_tasks.CURRENT_CLIENT.set((client_name or "").strip()[:80] or None)

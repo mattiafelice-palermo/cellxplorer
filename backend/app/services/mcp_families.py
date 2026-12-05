@@ -1222,14 +1222,25 @@ def _plain_badges(result: dict) -> list[dict]:
 
 
 def shape_values(
-    family: str, result: dict, spec: dict, settings: Any, max_points: int | None = None, db: Any = None
+    family: str,
+    result: dict,
+    spec: dict,
+    settings: Any,
+    max_points: int | None = None,
+    db: Any = None,
+    max_total_points: int | None = None,
 ) -> dict:
     """Plain values of a family result as the plot card would draw them."""
     if family == "time_capacity":
         from . import mcp_time_capacity
 
         return mcp_time_capacity.shape_values(
-            result, spec, settings, mcp_time_capacity.DEFAULT_MAX_POINTS if max_points is None else max_points, db
+            result,
+            spec,
+            settings,
+            mcp_time_capacity.DEFAULT_MAX_POINTS if max_points is None else max_points,
+            db,
+            mcp_time_capacity.DEFAULT_TOTAL_POINTS if max_total_points is None else max_total_points,
         )
     if family in ("steps", "dcir"):
         return _shape_lines(result, spec, settings, family)
@@ -1266,6 +1277,10 @@ def compute_family(db: Session, family: str, spec: dict, progress: Any = None) -
     try:
         if family == "cycles":
             return compute_cycles_result(db, spec, None, background=True, progress=progress)
+        if family == "time_capacity_exact":
+            from . import mcp_time_capacity
+
+            return mcp_time_capacity.compute_exact(db, spec, progress)
         if family == "time_capacity":
             from . import time_capacity_compute
 

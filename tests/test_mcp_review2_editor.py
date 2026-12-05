@@ -1,5 +1,6 @@
 """Review 2 (R2-F7): recompute honours the analysis write guard."""
 
+import json
 import os
 import sys
 import unittest
@@ -48,6 +49,21 @@ class RecomputeGuardTests(LibraryBase):
             with mock.patch.object(analyses_router, "_guard_canonical_cycling", side_effect=PastGuard):
                 with self.assertRaises(PastGuard):
                     self.compute(analysis_id, expected_modified_at=value)
+
+    def test_a_recompute_that_writes_returns_the_stored_baseline(self):
+        analysis_id = self.make()
+        current = self.db.get(Analysis, analysis_id).modified_at.isoformat()
+        fake = {"badges": [], "sources": []}
+        with mock.patch.object(analyses_router, "_guard_canonical_cycling"), mock.patch(
+            "app.services.cycles_compute.compute_cycles_miss", return_value=dict(fake)
+        ), mock.patch.object(analyses_router.engine, "build_provenance", return_value={}):
+            response = self.compute(analysis_id, expected_modified_at=current)
+        body = json.loads(response.body)
+        self.db.expire_all()
+        stored = self.db.get(Analysis, analysis_id)
+        self.assertEqual(body["analysis_modified_at"], stored.modified_at.isoformat())
+        self.assertNotEqual(body["analysis_modified_at"], current)
+        self.assertEqual(body["analysis_spec"], stored.spec)
 
 
 if __name__ == "__main__":

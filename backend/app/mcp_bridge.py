@@ -177,7 +177,9 @@ class Bridge:
         self._outgoing: "dict[str, _Outgoing]" = {}
         self._elicitations: "dict[str, _Outgoing]" = {}
         # Approvals already answered or withdrawn: a prompt must not open for them afterwards.
-        self._resolved_approvals: "set[str]" = set()
+        self._resolved_approvals: "set[tuple[str, str]]" = set()
+        # Ids of the last calls that ended, so a late approval_resolved cannot re-add a mark.
+        self._ended_calls: "list[str]" = []
         self._outgoing_seq = 0
         self._closing = threading.Event()
         self._idle = threading.Condition()
@@ -293,6 +295,14 @@ class Bridge:
             if inflight is not None:
                 inflight.finished.set()
                 self._abandon_elicitations(inflight)
+                self._forget_call(inflight)
+
+    def _forget_call(self, inflight: "_Inflight") -> None:
+        """The call ended: drop its answered-approval marks (the set stays bounded by live calls)."""
+        with self._state:
+            self._resolved_approvals = {key for key in self._resolved_approvals if key[0] != inflight.call_id}
+            self._ended_calls.append(inflight.call_id)
+            del self._ended_calls[:-64]
 
     def resources_list(self) -> dict:
         try:
@@ -386,7 +396,9 @@ class Bridge:
         elif kind == "approval_resolved":
             approval_id = str(event.get("approval_id"))
             with self._state:
-                self._resolved_approvals.add(approval_id)
+                # Per call: a retry of a call whose wait timed out is a new call with its own prompt.
+                if inflight.call_id not in self._ended_calls:
+                    self._resolved_approvals.add((inflight.call_id, approval_id))
             self._abandon_elicitation(approval_id)
 
     def _new_outgoing(self, inflight: "_Inflight | None" = None) -> "_Outgoing":
@@ -402,7 +414,11 @@ class Bridge:
         summary = str(event.get("summary") or "A CellXplorer action")
         outgoing = self._new_outgoing(inflight)
         with self._state:
-            if inflight.finished.is_set() or self._closing.is_set() or approval_id in self._resolved_approvals:
+            if (
+                inflight.finished.is_set()
+                or self._closing.is_set()
+                or (inflight.call_id, approval_id) in self._resolved_approvals
+            ):
                 # Ended, or answered before this prompt could open (Review 2 R2-F9).
                 self._outgoing.pop(outgoing.request_id, None)
                 return
@@ -505,6 +521,7 @@ class Bridge:
             # Whatever the backend answers, the client no longer waits for this call.
             inflight.finished.set()
             self._abandon_elicitations(inflight)
+            self._forget_call(inflight)
 
     # ---- JSON-RPC
 

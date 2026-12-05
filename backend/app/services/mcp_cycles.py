@@ -597,14 +597,58 @@ def _cell_block(entry: dict, column: str, with_ce: bool, use_fec: bool = False, 
     return block
 
 
+def _source_labels(badges: list[dict]) -> dict[tuple[Any, str], str]:
+    """(cell id, real file name) -> "Source N.ext" for the badges' files (names hidden only)."""
+    wanted = {(b.get("cell_id"), b["file"]) for b in badges if b.get("file") and b.get("cell_id") is not None}
+    if not wanted:
+        return {}
+    from . import analysis_engine as engine
+    from . import mcp_access
+    from ..db import SessionLocal
+    from ..models import Cell
+
+    access = mcp_access.current()
+    labels: dict[tuple[Any, str], str] = {}
+    try:
+        with SessionLocal() as db:
+            for cell_id in {c for c, _ in wanted}:
+                cell = db.get(Cell, cell_id)
+                if cell is None:
+                    continue
+                for position, link in enumerate(engine.ordered_cell_source_links(cell), start=1):
+                    key = (cell_id, link.file.filename)
+                    if key in wanted and key not in labels:
+                        labels[key] = access.source_name(position, link.file.filename, link.file.ext)
+    except Exception:  # an unresolvable source is simply left unlabelled (the file field is dropped)
+        return labels
+    return labels
+
+
 def plain_badges(result: dict) -> list[dict]:
-    """Badges as short text; only names and the file name, never a path."""
+    """Badges as short text; only names and the file name, never a path.
+
+    While real names are hidden a file is labelled "Source N." plus its extension, and a file name inside
+    the detail text is replaced the same way (an unresolved file is dropped), because a file name usually
+    carries the cell's name.
+    """
+    from . import mcp_access
+
+    raw = list(result.get("badges", []))
+    hidden = mcp_access.current().hide_names
+    labels = _source_labels(raw) if hidden else {}
     badges = []
-    for badge in result.get("badges", []):
-        item = {"kind": badge.get("kind"), "detail": badge.get("detail")}
+    for badge in raw:
+        detail = badge.get("detail")
+        label = None
+        filename = badge.get("file")
+        if hidden and filename:
+            label = labels.get((badge.get("cell_id"), filename))
+            if isinstance(detail, str):
+                detail = detail.replace(filename, label or "a source file")
+        item = {"kind": badge.get("kind"), "detail": detail}
         if badge.get("cell_name"):
             item["cell"] = badge["cell_name"]
-        if badge.get("file"):
-            item["file"] = badge["file"]
+        if filename and (not hidden or label):
+            item["file"] = label or filename
         badges.append(item)
     return badges

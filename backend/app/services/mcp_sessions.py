@@ -252,6 +252,13 @@ def claim_run(session: Session) -> bool:
         return True
 
 
+def release_run(session: Session) -> None:
+    """Give back the run ``claim_run`` counted for a call that was refused afterwards."""
+    with _lock:
+        if session.recent_runs:
+            session.recent_runs.pop()
+
+
 def record_run(session: Session) -> None:
     with _lock:
         _prune_runs_locked(session)

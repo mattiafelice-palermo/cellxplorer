@@ -489,9 +489,21 @@ class TaskValuesInput(_Strict):
             "downsampled with the app's own min/max envelope sampler."
         ),
     )
+    max_total_points: int | None = Field(
+        None,
+        ge=2,
+        le=mcp_time_capacity.MAX_TOTAL_POINTS,
+        description=(
+            "Time/Capacity only: the most points returned over all curves together; default "
+            f"{mcp_time_capacity.DEFAULT_TOTAL_POINTS}. Each curve gets a share of it (max_points stays the "
+            "ceiling of one curve); raise it, or ask for fewer cycles, for more detail."
+        ),
+    )
 
 
-def _family_values(db: Session, view: dict, max_points: int | None = None) -> dict:
+def _family_values(
+    db: Session, view: dict, max_points: int | None = None, max_total_points: int | None = None
+) -> dict:
     family, settings = view["family"], view["settings"]
     effective, problems, resolved = mcp_families.validate(db, family, view["samples"], settings)
     if problems:
@@ -500,7 +512,7 @@ def _family_values(db: Session, view: dict, max_points: int | None = None) -> di
         db, family, view["samples"], settings, "MCP family values", view["kept"], view["plot_key"]
     )
     result = mcp_families.compute_family(db, family, spec)
-    shaped = mcp_families.shape_values(family, result, spec, settings, max_points, db)
+    shaped = mcp_families.shape_values(family, result, spec, settings, max_points, db, max_total_points)
     return {
         "summary": mcp_families.values_summary(family, shaped, len(resolved)),
         "family": family,
@@ -555,7 +567,7 @@ def _get_task_values(db: Session, args: TaskValuesInput) -> dict:
             )
             label = (data.get("quantity") or {}).get("label") or view["settings"].quantity
         else:
-            data = _family_values(db, view, args.max_points)
+            data = _family_values(db, view, args.max_points, args.max_total_points)
             label = mcp_families.FAMILY_LABEL[view["family"]]
     except mcp_calc_jobs.StillCalculating as error:
         # Not a failure: the job continues and a repeat call collects it.

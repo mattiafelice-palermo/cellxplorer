@@ -42,6 +42,8 @@ CANCELLED = "cancelled"
 LIMIT = "limit"
 # The client cancelled the call while it waited (Spec 126.13); the approval was withdrawn.
 CALL_CANCELLED = "call_cancelled"
+# Why an approval was withdrawn without an answer: its task moved to a newer revision.
+TASK_CHANGED = "task_changed"
 
 _cond = threading.Condition(threading.RLock())
 _approvals: dict[str, "Approval"] = {}
@@ -66,6 +68,10 @@ class Approval:
     # The AI client was asked to show it too (Spec 126.13); only then may the client answer it.
     elicited: bool = False
     answered_via: str | None = None  # "app" | "client"
+    # A task-bound approval is for one revision of that task; it is withdrawn when the task moves on.
+    task_id: str | None = None
+    task_revision: int | None = None
+    cancel_reason: str | None = None
 
 
 def reset_for_tests() -> None:
@@ -86,6 +92,15 @@ def _purge_locked() -> None:
         approval = _approvals.pop(approval_id)
         if approval.state == "pending":
             approval.state = "cancelled"
+    # An approval asked for one revision of a task is stale once the task changed (Review 3 R3-F6).
+    for approval in [a for a in _approvals.values() if a.state == "pending" and a.task_id]:
+        from . import mcp_tasks
+
+        if mcp_tasks.revision_of(approval.task_id) != approval.task_revision:
+            approval.state = "cancelled"
+            approval.cancel_reason = TASK_CHANGED
+            if approval.waiters <= 0:
+                _approvals.pop(approval.approval_id, None)
     # A session that ended (idle expiry) cannot answer for its pending requests.
     for approval in _approvals.values():
         if approval.state == "pending":
@@ -121,6 +136,7 @@ def await_decision(
     reason: str,
     wait_seconds: float | None = None,
     call: "mcp_calls.Call | None" = None,
+    task: "tuple[str, int | None] | None" = None,
 ) -> tuple[str, Approval | None]:
     """Wait for the scientist's answer to a call; ``(outcome, approval)``.
 
@@ -132,6 +148,7 @@ def await_decision(
     deadline = time.monotonic() + (WAIT_SECONDS if wait_seconds is None else wait_seconds)
     hook_id = call.add_hook(_wake) if call is not None else None
     announced: Approval | None = None
+    timed_out = False
     try:
         with _cond:
             while True:
@@ -167,6 +184,8 @@ def await_decision(
                         args_hash=arguments_hash,
                         reason=reason,
                         created=mcp_sessions.now(),
+                        task_id=task[0] if task else None,
+                        task_revision=task[1] if task else None,
                     )
                     _approvals[approval.approval_id] = approval
                 approval.waiters += 1
@@ -192,6 +211,8 @@ def await_decision(
                             return CALL_CANCELLED, approval
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
+                            # Still unanswered: the client's prompt stays valid for a retry of this call.
+                            timed_out = True
                             return PENDING, approval
                         _cond.wait(remaining)
                         _purge_locked()
@@ -223,8 +244,8 @@ def await_decision(
     finally:
         if hook_id is not None and call is not None:
             call.remove_hook(hook_id)
-        if announced is not None and call is not None:
-            # Answered, expired or withdrawn: the client's own prompt, if still open, can go.
+        if announced is not None and call is not None and not timed_out:
+            # Answered or withdrawn (a wait that only timed out leaves it pending): the client's prompt can go.
             mcp_calls.emit(call, {"type": "approval_resolved", "approval_id": announced.approval_id})
 
 

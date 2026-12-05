@@ -4353,12 +4353,22 @@ function AnalysisEditorView({
       let result: ComputeResult | null = null;
       const outcome = await persistGuard.run({
         send: async (expectedModifiedAt) => {
-          result = await post<ComputeResult>(`/api/analyses/${aid}/compute`, {
+          const computed = await post<
+            ComputeResult & { analysis_modified_at?: string; analysis_spec?: unknown }
+          >(`/api/analyses/${aid}/compute`, {
             spec,
             recompute: true,
             ...(expectedModifiedAt ? { expected_modified_at: expectedModifiedAt } : {}),
           });
-          // The compute route saved the spec and a new modified_at: that is the new baseline.
+          result = computed;
+          // The compute route saved the spec and a new modified_at: that is the new baseline. It
+          // returns both, so no write can slip in between the compute and a separate read.
+          if (computed.analysis_modified_at && computed.analysis_spec !== undefined) {
+            return {
+              modified_at: computed.analysis_modified_at,
+              spec: computed.analysis_spec,
+            } as AnalysisFull;
+          }
           return get<AnalysisFull>(`/api/analyses/${aid}`);
         },
         fetchCurrent: () => get<AnalysisFull>(`/api/analyses/${aid}`),
@@ -4445,7 +4455,7 @@ function AnalysisEditorView({
 
   // Spec 126.11 (D12): the analysis changed elsewhere (for example an AI assistant added plots).
   // Show the server's version, say so, and drop this save; the user's edit is not applied.
-  const reloadAfterConflict = (current: AnalysisFull) => {
+  const reloadAfterConflict = (current: AnalysisFull, options?: { quiet?: boolean }) => {
     qc.setQueryData(["analysis", aid], current);
     void qc.invalidateQueries({ queryKey: ["analyses"] });
     void invalidateAnalysisQueries(qc, aid);
@@ -4458,7 +4468,9 @@ function AnalysisEditorView({
     setPlotWorkspaceTouched(false);
     setDirty(false);
     setSaveStatus("saved");
-    notifications.show({ ...ANALYSIS_CHANGED_NOTICE, color: "yellow", autoClose: false });
+    if (!options?.quiet) {
+      notifications.show({ ...ANALYSIS_CHANGED_NOTICE, color: "yellow", autoClose: false });
+    }
   };
 
   const persistAnalysisSpec = (
@@ -4499,6 +4511,23 @@ function AnalysisEditorView({
   };
 
   const displayResult = rendered?.result ?? compute.data;
+  // R3-F7: another writer (an AI assistant adding plots) changed the analysis while this editor sat
+  // open. A clean editor takes the new version quietly, so its next edit is not refused and lost;
+  // a bookkeeping-only change just moves the baseline. Mid-edit, the refusal path still decides.
+  useEffect(() => {
+    if (!analysis.data || spec === null) return;
+    const clean =
+      !dirty &&
+      !plotWorkspaceTouched &&
+      saveStatus === "saved" &&
+      !(plotSessionActive && activeSavedPlotId === null);
+    if (persistGuard.observe(analysis.data, clean) === "reload") {
+      reloadAfterConflict(analysis.data, { quiet: true });
+    }
+    // reloadAfterConflict only closes over stable setters and the query client.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [analysis.data, spec, dirty, plotWorkspaceTouched, saveStatus, plotSessionActive, activeSavedPlotId]);
+
   const cycleNotes = displayResult?.badges.filter(b =>
     ["cycle_detection_available", "cycles_detected", "no_charge_first_pairs"].includes(b.kind)
   ) ?? [];

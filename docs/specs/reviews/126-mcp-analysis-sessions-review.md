@@ -238,3 +238,55 @@ moved, and otherwise the server's analysis is reloaded with the "changed elsewhe
 20; `--check-doc`: current. Browser (isolated library, 1400x900): the approve-in-client switch is
 off with the new text, Revoke is red, New key asks "Make a new key?". `python scripts\preflight.py`:
 PREFLIGHT PASSED, exit 0, first run (305 test files/modules, 4/4 stages).
+
+# 126 — Driving CellXplorer analyses through MCP: review 3
+
+Independent read-only re-review of the review-2 fixes (`bf7b71ef..2b6764a3`) and their
+interaction with the rest of the feature (2026-12-05). The reviewer found no blocker in the
+science or the approval model and confirmed R2-F1, F2, F4, F6–F8, F11, F12, F15–F17 as fixed. It
+reported two important and five minor findings, all follow-ons of the review-2 fixes; each was
+fixed with a test.
+
+## Findings
+
+- **R3-F1 — important — badges still carried real source file names.** `mcp_cycles.plain_badges`
+  returned `file` for offline, changed, exploratory-MPR and protocol badges, which every values
+  tool includes. Resolved: while names are hidden the file reads "Source N.ext" (position in the
+  cell's chain), a file name inside the detail text is replaced the same way, and an unresolvable
+  file is dropped.
+- **R3-F2 — important — the R2-F5 fix removed the bound on Time/Capacity answers.** Exact
+  per-cycle facts are kept, and the returned curves now share a total budget (15,000 points by
+  default, `max_total_points` to change it; `max_points` stays the per-series ceiling). Golden
+  cell 101, all 193 cycles, defaults: 4.25 MB before, 474 KB after. The full-detail pass goes
+  through the call path (`mcp_calc_jobs.run_inline`, with progress and cancellation), the row
+  grouping is vectorised, and a six-entry cache keyed on the data signature, selection,
+  computation, settings and budgets answers repeats.
+- **R3-F3 — minor — a client prompt did not reappear after a timed-out wait.** The backend sends
+  `approval_resolved` only when an approval was answered or withdrawn, and the bridge keys its
+  resolved set by call and approval and clears it when the call ends.
+- **R3-F4 — minor — the task-figure resource ignored client ownership.** It now answers "Unknown
+  task" to another client.
+- **R3-F5 — minor — export file names carried real names.** While names are hidden, a portable
+  report is saved and reported as "Analysis N.html" and value and figure exports as
+  "CellXplorer export - <task> - <plot>"; the file on disk has the reported name.
+- **R3-F6 — minor — an "Allow once" could run on a task changed during the wait.** The revision is
+  checked again after the approval, and an approval whose task revision moved is withdrawn so it no
+  longer counts toward the per-session limit.
+- **R3-F7 — minor — an open editor kept showing the old analysis after an AI change.** A clean
+  editor (no unsaved edits, no save or Recompute in flight, no plot being drafted) now adopts a
+  newer analysis quietly; a bookkeeping-only change moves only the baseline; mid-edit the refusal
+  path still decides (`externalChangeDecision`, `AnalysisPersistGuard.observe`). Reviewer's
+  addition: only a strictly newer `modified_at` counts, so a refetch that started before the
+  editor's own save cannot replace the newer version. Covered by policy tests; not driven in the
+  browser.
+- **Nits resolved.** Recompute takes its new baseline from the compute response
+  (`analysis_modified_at`, `analysis_spec`, returned only when the request carries
+  `expected_modified_at`, as a copy so a cached result is never changed) instead of a later GET; a call refused for another
+  client's task no longer enters that task's sent record; a call refused after the bulk-guard claim
+  gives its slot back. Accepted: the first `.bak` is the user's file byte for byte, so it holds a
+  key only if the user had already pasted CellXplorer's entry by hand.
+
+## Verification
+
+`python -m unittest discover tests -p "test_mcp*.py"`: 644 tests OK (1 skipped, the symlink case).
+`node --test frontend\tests\*.test.ts`: 1274 pass. `python scripts\check_mcp_question_set.py`: 20 of 20.

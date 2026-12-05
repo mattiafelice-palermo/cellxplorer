@@ -67,11 +67,67 @@ export function canonicalJson(value: unknown): string {
   return JSON.stringify(value) ?? "null";
 }
 
+export type ExternalChangeDecision = "none" | "baseline" | "reload";
+
+/**
+ * What an open editor does when the refetched analysis carries another `modified_at` than the one it
+ * knows (R3-F7, for example an AI assistant added plots while the editor sat open).
+ *
+ * - `none`: nothing moved, or something did but the editor is mid-edit: its next save is refused and
+ *   the guard's refusal path decides.
+ * - `baseline`: only bookkeeping moved (filing, provenance): take the new time, keep the view.
+ * - `reload`: the content changed and the editor is clean: adopt the server's analysis quietly.
+ */
+/**
+ * Whether ISO instant `a` is later than `b`. The backend stores naive UTC (no offset) and a save's
+ * response carries an offset, so a time without one is read as UTC. Unparseable: not newer.
+ */
+export function isNewerInstant(a: string, b: string): boolean {
+  const parse = (value: string) => Date.parse(/(Z|[+-]\d{2}:?\d{2})$/.test(value) ? value : `${value}Z`);
+  const left = parse(a);
+  const right = parse(b);
+  return Number.isFinite(left) && Number.isFinite(right) && left > right;
+}
+
+export function externalChangeDecision(input: {
+  knownModifiedAt: string | null;
+  syncedSpecJson: string | null;
+  current: PersistedAnalysis;
+  clean: boolean;
+}): ExternalChangeDecision {
+  const { knownModifiedAt, syncedSpecJson, current, clean } = input;
+  if (knownModifiedAt === null || syncedSpecJson === null) return "none";
+  if (current.modified_at === knownModifiedAt) return "none";
+  // Only a newer version is news: a refetch that started before this editor's own save or Recompute
+  // can arrive afterwards with the older analysis, which must never replace the newer baseline.
+  if (!isNewerInstant(current.modified_at, knownModifiedAt)) return "none";
+  if (canonicalJson(current.spec) === syncedSpecJson) return "baseline";
+  return clean ? "reload" : "none";
+}
+
 export class AnalysisPersistGuard {
   private known: string | null = null;
   private syncedSpec: string | null = null;
   private generation = 0;
+  private pending = 0;
   private tail: Promise<unknown> = Promise.resolve();
+
+  /** True while a save or resync is queued or running. */
+  get busy(): boolean {
+    return this.pending > 0;
+  }
+
+  /** Decide what to do with a refetched analysis; `baseline` is applied here. */
+  observe(current: PersistedAnalysis, clean: boolean): ExternalChangeDecision {
+    const decision = externalChangeDecision({
+      knownModifiedAt: this.known,
+      syncedSpecJson: this.syncedSpec,
+      current,
+      clean: clean && !this.busy,
+    });
+    if (decision !== "none") this.adopt(current);
+    return decision;
+  }
 
   /** The analysis as the editor now holds it: just loaded, just saved, or just reloaded. */
   adopt(analysis: PersistedAnalysis): void {
@@ -89,8 +145,11 @@ export class AnalysisPersistGuard {
    * write in flight finishes first; a later save then carries the new time instead of being refused.
    */
   resync(fetchCurrent: () => Promise<PersistedAnalysis>): Promise<void> {
+    this.pending += 1;
     const turn = this.tail.then(async () => this.adopt(await fetchCurrent()));
-    this.tail = turn.then(
+    this.tail = turn.finally(() => {
+      this.pending -= 1;
+    }).then(
       () => undefined,
       () => undefined,
     );
@@ -99,8 +158,11 @@ export class AnalysisPersistGuard {
 
   run<T extends PersistedAnalysis>(save: GuardedSave<T>): Promise<GuardOutcome<T>> {
     const generation = this.generation;
+    this.pending += 1;
     const turn = this.tail.then(() => this.execute(save, generation));
-    this.tail = turn.then(
+    this.tail = turn.finally(() => {
+      this.pending -= 1;
+    }).then(
       () => undefined,
       () => undefined,
     );

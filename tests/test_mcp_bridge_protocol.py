@@ -523,6 +523,36 @@ class ElicitationTests(BridgeCase):
         self.backend.release(call_id)
         self.wire.reply_to("slow")
 
+    def test_a_retry_after_a_timed_out_wait_reopens_the_prompt(self):
+        """R3-F3: the wait of the first call only timed out (no approval_resolved); the retry joins the same approval id."""
+        call_id = self.start_with_approval()
+        first = self.elicitation_request()
+        self.backend.release(call_id)  # the first call returns "still waiting" without a resolution
+        self.assertNotIn("error", self.wire.reply_to("slow"))
+        cancel = self.wire.until(lambda m: m.get("method") == "notifications/cancelled")
+        self.assertEqual(cancel["params"]["requestId"], first["id"])
+        self.call("slow2", "approval")
+        second_call = wait_for(lambda: [c for c in self.backend.call_ids() if c != call_id])[0]
+        self.backend.push(
+            second_call, type="approval_wait", approval_id="a_one", tool="export_values", category="create",
+            summary="Export 'Group-G' values", reason="policy",
+        )
+        again = self.elicitation_request()
+        self.assertNotEqual(again["id"], first["id"])
+        self.backend.release(second_call)
+        self.wire.reply_to("slow2")
+        # The marks of both calls are gone with their calls.
+        self.assertEqual(self.bridge._resolved_approvals, set())
+
+    def test_resolved_marks_are_per_call_and_dropped_when_the_call_ends(self):
+        call_id = self.start_with_approval()
+        self.elicitation_request()
+        self.backend.push(call_id, type="approval_resolved", approval_id="a_one")
+        wait_for(lambda: (call_id, "a_one") in self.bridge._resolved_approvals)
+        self.backend.release(call_id)
+        self.wire.reply_to("slow")
+        wait_for(lambda: not self.bridge._resolved_approvals)
+
     def test_server_errors_are_logged_and_a_closed_answer_route_has_its_own_message(self):
         call_id = self.start_with_approval()
         self.backend.decision_status = 422

@@ -47,6 +47,7 @@ FAMILY_TITLES = {
     "chargeability": "chargeability",
     "rate_capability": "rate capability",
     "time_capacity": "time/capacity",
+    "time_capacity_exact": "time/capacity full detail",
 }
 
 _cond = threading.Condition()
@@ -302,6 +303,17 @@ def _inline(db: Session, family: str, spec: dict, call: "mcp_calls.Call | None")
         mcp_calls.progress(call, str(detail), completed, total)
 
     return mcp_families.compute_family(db, family, spec, progress=report)
+
+
+def run_inline(db: Session, family: str, spec: dict) -> dict:
+    """Compute in the calling thread with the call's progress and cancellation (no background job).
+
+    For a step that follows a calculation which already warmed the caches (Spec 126 review 3).
+    """
+    call = mcp_calls.current()
+    if call is not None:
+        call.check()
+    return _inline(db, family, spec, call)
 
 
 class StillCalculating(ToolInputError):

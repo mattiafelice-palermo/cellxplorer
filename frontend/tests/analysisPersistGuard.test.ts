@@ -5,6 +5,7 @@ import test from "node:test";
 import {
   ANALYSIS_CHANGED_NOTICE,
   AnalysisPersistGuard,
+  isNewerInstant,
   AnalysisReloadedError,
   canonicalJson,
   isAnalysisChangedError,
@@ -201,4 +202,71 @@ test("the Recompute button writes through the guard with its precondition (Revie
   assert.match(recompute, /persistGuard\.run\(/);
   assert.match(recompute, /expected_modified_at: expectedModifiedAt/);
   assert.match(recompute, /reloadAfterConflict\(outcome\.current\)/);
+});
+
+// R3-F7: an open, clean editor adopts a change made elsewhere.
+test("a clean editor reloads quietly when the content changed elsewhere", () => {
+  const guard = new AnalysisPersistGuard();
+  guard.adopt(analysis("2026-12-05T10:00:00"));
+  const changedElsewhere = analysis("2026-12-05T10:05:00+00:00", { title: "A", plots: [1, 2] });
+  assert.equal(guard.observe(changedElsewhere, true), "reload");
+  assert.equal(guard.expectedModifiedAt, "2026-12-05T10:05:00+00:00");
+});
+
+test("a bookkeeping-only change moves the baseline without a reload", () => {
+  const guard = new AnalysisPersistGuard();
+  guard.adopt(analysis("2026-12-05T10:00:00"));
+  assert.equal(guard.observe(analysis("2026-12-05T10:05:00+00:00", { plots: [1], title: "A" }), false), "baseline");
+  assert.equal(guard.expectedModifiedAt, "2026-12-05T10:05:00+00:00");
+});
+
+test("a mid-edit editor keeps its baseline so the refusal path decides", () => {
+  const guard = new AnalysisPersistGuard();
+  guard.adopt(analysis("2026-12-05T10:00:00"));
+  assert.equal(guard.observe(analysis("2026-12-05T10:05:00+00:00", { title: "A", plots: [1, 2] }), false), "none");
+  assert.equal(guard.expectedModifiedAt, "2026-12-05T10:00:00");
+});
+
+test("nothing happens for an unchanged time or an editor without a baseline", () => {
+  const guard = new AnalysisPersistGuard();
+  assert.equal(guard.observe(analysis("2026-12-05T10:00:00"), true), "none");
+  guard.adopt(analysis("2026-12-05T10:00:00"));
+  assert.equal(guard.observe(analysis("2026-12-05T10:00:00", { other: true }), true), "none");
+});
+
+test("an older refetch arriving after this editor's own write is ignored", () => {
+  const guard = new AnalysisPersistGuard();
+  guard.adopt(analysis("2026-12-05T10:05:00+00:00", { title: "A", plots: [1, 2] }));
+  // A refetch that started before the save comes back with the older, stored (offset-less) row.
+  assert.equal(guard.observe(analysis("2026-12-05T10:00:00", { title: "A", plots: [1] }), true), "none");
+  assert.equal(guard.expectedModifiedAt, "2026-12-05T10:05:00+00:00");
+  assert.equal(isNewerInstant("2026-12-05T10:00:01", "2026-12-05T10:00:00+00:00"), true);
+  assert.equal(isNewerInstant("not a time", "2026-12-05T10:00:00"), false);
+});
+
+test("a save in flight is not clean", async () => {
+  const guard = new AnalysisPersistGuard();
+  guard.adopt(analysis("t1"));
+  let release: (value: PersistedAnalysis) => void = () => undefined;
+  const run = guard.run({
+    send: () => new Promise<PersistedAnalysis>((resolve) => (release = resolve)),
+    fetchCurrent: async () => analysis("t1"),
+  });
+  assert.equal(guard.busy, true);
+  assert.equal(guard.observe(analysis("t2", { title: "A", plots: [1, 2] }), true), "none");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  release(analysis("t3"));
+  await run;
+  await Promise.resolve();
+  assert.equal(guard.busy, false);
+});
+
+test("the editor wires the quiet adoption and the compute-returned baseline", () => {
+  const source = readFileSync(
+    new URL("../src/features/analyses/editor/AnalysisEditor.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(source, /persistGuard\.observe\(analysis\.data, clean\) === "reload"/);
+  assert.match(source, /reloadAfterConflict\(analysis\.data, \{ quiet: true \}\)/);
+  assert.match(source, /computed\.analysis_modified_at/);
 });
