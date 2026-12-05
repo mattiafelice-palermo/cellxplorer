@@ -762,7 +762,21 @@ class CalcJobTests(unittest.TestCase):
         self.assertEqual(next(iter(mcp_calc_jobs._runs.values())).state, "cancelled")
 
     def test_cancelling_one_of_two_waiting_calls_keeps_the_shared_job_for_the_other(self):
-        mcp_calc_jobs.WAIT_SECONDS = 10
+        mcp_calc_jobs.WAIT_SECONDS = 60
+        hold = threading.Event()
+        self.addCleanup(hold.set)
+
+        def held_compute(db, family, spec, progress=None):
+            # Unlike the shared fake, this one cannot finish on its own under a slow machine.
+            self.compute_calls.append(family)
+            progress(1, 3, "cell-1", "Reading cached cycle data")
+            hold.wait(60)
+            progress(2, 3, "cell-2", "Reading cached cycle data")
+            return {"data_signature": "sig", "family": family}
+
+        patcher = mock.patch.object(mcp_families, "compute_family", side_effect=held_compute)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         calls = [
             mcp_calls.open_call(f"call-calc000{n}", SESSION, "Codex", progress=True) for n in (5, 6)
         ]
@@ -787,8 +801,8 @@ class CalcJobTests(unittest.TestCase):
         self.assertIsInstance(outcome[calls[0].call_id], mcp_calls.CallCancelled)
         job = background_jobs.list_jobs()[0]
         self.assertEqual(job["status"], "running")
-        self.release.set()
-        threads[1].join(5)
+        hold.set()
+        threads[1].join(30)
         self.assertEqual(outcome[calls[1].call_id]["data_signature"], "sig")
         self.assertEqual(self.compute_calls, ["dcir"])
 

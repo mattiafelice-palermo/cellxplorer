@@ -488,6 +488,53 @@ class MetricsTests(CompletionBase):
         self.assertEqual(notes, [])
         self.assertIsNone(row["fade_pct_per_100_cycles"])
 
+    def test_partial_and_unfinished_cycles_are_flagged(self):
+        series = {
+            "x": [1, 2, 3, 4, 5], "metrics": {"n_cycles": 5, "mean_ce_pct": 99.0},
+            "quantities": {"charge_capacity_mah": [1.0] * 5, "discharge_capacity_mah": [1.0, 0.98, 0.05, 0.97, 0.0]},
+        }
+        _row, notes = mcp_cycle_metrics.cell_metric_row(series)
+        text = " ".join(notes)
+        self.assertIn("2 cycle(s) delivered under 20 %", text)
+        self.assertIn("cycle 3, 5", text)
+        self.assertIn("The last cycle (5)", text)
+        series["quantities"]["discharge_capacity_mah"] = [1.0, 0.98, 0.05, 0.97, 0.96]
+        _row, notes = mcp_cycle_metrics.cell_metric_row(series)
+        self.assertNotIn("The last cycle", " ".join(notes))
+        series["quantities"]["discharge_capacity_mah"] = [1.0, 0.98, 0.97, 0.96, 0.95]
+        _row, notes = mcp_cycle_metrics.cell_metric_row(series)
+        self.assertEqual(notes, [])
+
+    def test_long_lists_of_small_cycles_are_shortened(self):
+        values = [1.0] * 20 + [0.01] * 15 + [1.0]
+        series = {"x": list(range(1, 37)), "metrics": {}, "quantities": {"discharge_capacity_mah": values}}
+        _row, notes = mcp_cycle_metrics.cell_metric_row(series)
+        (note,) = [n for n in notes if "median discharge capacity" in n]
+        self.assertIn("15 cycle(s)", note)
+        self.assertIn("cycle 21, 22", note)
+        self.assertIn("and 5 more", note)
+
+    def test_implausible_efficiency_and_negative_fade_are_explained(self):
+        series = {
+            "x": [1, 2, 3], "metrics": {"mean_ce_pct": 641.0, "discharge_loss_pct_per_cycle": -0.2},
+            "quantities": {"charge_capacity_mah": [1.0] * 3, "discharge_capacity_mah": [1.0, 1.0, 1.0]},
+        }
+        _row, notes = mcp_cycle_metrics.cell_metric_row(series)
+        text = " ".join(notes)
+        self.assertIn("Mean coulombic efficiency is 641 %", text)
+        self.assertIn("rate or chargeability test", text)
+        self.assertIn("fade_pct_per_100_cycles is negative", text)
+        series["metrics"] = {"mean_ce_pct": 99.5, "discharge_loss_pct_per_cycle": 0.05}
+        _row, notes = mcp_cycle_metrics.cell_metric_row(series)
+        self.assertEqual(notes, [])
+
+    def test_ordinary_cells_get_no_comparability_notes(self):
+        data = self.metrics_for([{"kind": "cell", "id": self.cells["c1"].id}], cycle_end=40)
+        notes = " ".join(data["samples"][0].get("notes") or [])
+        self.assertNotIn("median discharge capacity", notes)
+        self.assertNotIn("coulombic efficiency is", notes)
+        self.assertNotIn("is negative", notes)
+
     def test_refused_settings_are_reported(self):
         result = mcp_tools.call_tool(
             self.db, "get_cycle_metrics",

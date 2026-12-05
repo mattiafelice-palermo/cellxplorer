@@ -188,6 +188,15 @@
      "op": "approx",
      "value": 99.19,
      "abs_tol": 0.1
+    },
+    {
+     "what": "The tool points out the low-capacity check-up cycles that dip in between",
+     "lhs": {
+      "call": 0,
+      "path": "samples[id=101].notes"
+     },
+     "op": "any_contains",
+     "value": "12 cycle(s) delivered under 20 %"
     }
    ]
   },
@@ -237,6 +246,15 @@
      "op": "approx",
      "value": -1.237,
      "abs_tol": 0.05
+    },
+    {
+     "what": "The tool explains that a negative fade is a capacity rise",
+     "lhs": {
+      "call": 0,
+      "path": "samples[id=101].notes"
+     },
+     "op": "any_contains",
+     "value": "fade_pct_per_100_cycles is negative"
     },
     {
      "what": "The explainer is for retention",
@@ -583,7 +601,7 @@
    "answer": "It cannot be told. The summary's 33 % per 100 cycles (and a mean coulombic efficiency of 641 %) come from cycles run at different C rates, 0.1C to 5C: this is a rate test, not repeated identical cycles, so there is no fade rate in it.",
    "checks": [
     {
-     "what": "The trap value is there: fade_pct_per_100_cycles is about 33 (the tool gives no warning)",
+     "what": "The trap value is there: fade_pct_per_100_cycles is about 33",
      "lhs": {
       "call": 0,
       "path": "samples[id=103].metrics.fade_pct_per_100_cycles"
@@ -600,6 +618,15 @@
      },
      "op": "gt",
      "value": 100
+    },
+    {
+     "what": "... and the tool warns that the cycles are not comparable",
+     "lhs": {
+      "call": 0,
+      "path": "samples[id=103].notes"
+     },
+     "op": "any_contains",
+     "value": "not comparable charge/discharge pairs"
     },
     {
      "what": "The evidence: the discharge cycles are run at 8 different rates",
@@ -701,6 +728,15 @@
      },
      "op": "eq",
      "value": 221
+    },
+    {
+     "what": "The tool warns that the last cycle is probably unfinished",
+     "lhs": {
+      "call": 0,
+      "path": "samples[id=102].notes"
+     },
+     "op": "any_contains",
+     "value": "The last cycle (221) is one of them"
     },
     {
      "what": "Cycle 221 has 0 % retention (an unfinished cycle)",

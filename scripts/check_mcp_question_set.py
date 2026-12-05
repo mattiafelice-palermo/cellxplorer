@@ -220,6 +220,8 @@ def evaluate_check(check: dict[str, Any], results: list[dict[str, Any]]) -> Chec
             ok = len(lhs) == len(rhs) and all(a > b for a, b in zip(lhs, rhs))
         elif op == "is_null":
             ok = lhs is None
+        elif op == "any_contains":  # some string in a list contains the text
+            ok = any(isinstance(item, str) and rhs in item for item in lhs)
         else:
             raise ValueError(f"unknown op '{op}'")
         return CheckResult(what, bool(ok), f"{op}: observed {_short(lhs)}" + ("" if op == "is_null" else f", expected {_short(rhs)}"))

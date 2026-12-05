@@ -38,7 +38,7 @@ REQUIRED_TOPICS = {
     "comparison between cells or groups": ("comparing",),
     "coulombic efficiency": ("coulombic",),
 }
-OPS = {"eq", "approx", "diff_approx", "gt", "lt", "abs_lt", "all_gt", "is_null"}
+OPS = {"eq", "approx", "diff_approx", "gt", "lt", "abs_lt", "all_gt", "is_null", "any_contains"}
 
 
 class QuestionFileTests(unittest.TestCase):
@@ -164,6 +164,13 @@ class CheckerEngineTests(unittest.TestCase):
         self.assertFalse(qs.evaluate_check({**good, "lhs": {"call": 0, "path": "nope"}}, results).ok)
         self.assertTrue(qs.evaluate_check({"what": "w", "lhs": {"call": 0, "path": "items", "derive": "len"}, "op": "eq", "value": 2}, results).ok)
         self.assertFalse(qs.evaluate_check({"what": "w", "lhs": lhs, "op": "is_null"}, results).ok)
+
+    def test_any_contains_looks_inside_a_list_of_notes(self):
+        results = [{"structuredContent": {"notes": ["first note", "The last cycle (9) is one of them"]}}]
+        check = {"what": "w", "lhs": {"call": 0, "path": "notes"}, "op": "any_contains", "value": "last cycle (9)"}
+        self.assertTrue(qs.evaluate_check(check, results).ok)
+        self.assertFalse(qs.evaluate_check({**check, "value": "last cycle (8)"}, results).ok)
+        self.assertFalse(qs.evaluate_check({**check, "lhs": {"call": 0, "path": "missing"}}, results).ok)
 
 
 class GoldenQuestionSetTests(unittest.TestCase):

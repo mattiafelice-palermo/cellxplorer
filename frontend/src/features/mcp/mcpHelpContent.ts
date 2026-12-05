@@ -228,7 +228,7 @@ export const HELP_SOURCE: HelpSection[] = [
         ],
       },
       {
-        text: "Other clients that accept an mcpServers entry can use the same JSON. Codex is the client CellXplorer has been qualified with; Claude Desktop and other clients use the same connection but are less proven, so try a harmless question first.",
+        text: "Other clients that accept an mcpServers entry can use the same JSON. Codex is the client CellXplorer is tested with first; Claude Desktop and other clients use the same connection, but try a harmless question first.",
       },
     ],
   },

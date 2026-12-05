@@ -92,6 +92,7 @@ data), as the golden tests load it, plus two replicate groups the checker create
   - n_cycles is 193
   - Peak discharge capacity 51.198 mAh
   - Retention at the last cycle 99.19 %
+  - The tool points out the low-capacity check-up cycles that dip in between
 
 ### Q5. Fade rate
 
@@ -103,6 +104,7 @@ data), as the golden tests load it, plus two replicate groups the checker create
 - Checked against the tool output:
   - fade_pct_per_100_cycles is negative (capacity trends up, no net fade)
   - ... about -1.24 % per 100 cycles
+  - The tool explains that a negative fade is a capacity rise
   - The explainer is for retention
 
 ### Q6. End of life
@@ -181,8 +183,9 @@ data), as the golden tests load it, plus two replicate groups the checker create
 - Tools a good assistant calls: `get_cycle_metrics`, `start_task`, `get_task_values`
 - Expected answer: It cannot be told. The summary's 33 % per 100 cycles (and a mean coulombic efficiency of 641 %) come from cycles run at different C rates, 0.1C to 5C: this is a rate test, not repeated identical cycles, so there is no fade rate in it.
 - Checked against the tool output:
-  - The trap value is there: fade_pct_per_100_cycles is about 33 (the tool gives no warning)
+  - The trap value is there: fade_pct_per_100_cycles is about 33
   - ... and a mean coulombic efficiency above 100 % is impossible for steady cycling
+  - ... and the tool warns that the cycles are not comparable
   - The evidence: the discharge cycles are run at 8 different rates
   - ... from 0.2C
   - ... to 5C
@@ -197,6 +200,7 @@ data), as the golden tests load it, plus two replicate groups the checker create
 - Checked against the tool output:
   - The default summary shows the artefact: retention at the last cycle is 0 %
   - ... and cycles_to_80_pct is the last cycle, 221
+  - The tool warns that the last cycle is probably unfinished
   - Cycle 221 has 0 % retention (an unfinished cycle)
   - Cycle 220 retains about 86.5 %
   - Up to cycle 220 the retention at the end is about 86.5 %

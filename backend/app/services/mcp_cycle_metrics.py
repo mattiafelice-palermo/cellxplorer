@@ -106,6 +106,68 @@ def _first_cycle_loss(series: dict) -> tuple[float | None, str | None]:
     return float(charge) - float(discharge), None
 
 
+# A cycle delivering less than this share of the range's median discharge capacity is flagged as
+# probably partial or interrupted (Spec 126.15 question set: such cycles silently skew the summary).
+SMALL_CYCLE_FRACTION = 0.2
+# Mean coulombic efficiency outside this band means the cycles are not comparable charge/discharge pairs.
+CE_PLAUSIBLE_PCT = (50.0, 150.0)
+_MAX_LISTED_CYCLES = 10
+
+
+def _comparability_notes(series: dict, metrics: dict) -> list[str]:
+    """Plain warnings when the summary metrics rest on cycles that are not comparable.
+
+    Presentation only: the numbers stay the app's own; these notes tell the assistant when a
+    straight-line fade, retention at the last cycle or cycles to 80 % should not be taken at face
+    value (partial cycles, an unfinished last cycle, rate tests).
+    """
+    notes: list[str] = []
+    x = list(series.get("x") or [])
+    values = list((series.get("quantities") or {}).get("discharge_capacity_mah") or [])
+    pairs = [
+        (cycle, float(value))
+        for cycle, value in zip(x, values)
+        if isinstance(value, (int, float)) and math.isfinite(float(value))
+    ]
+    if len(pairs) >= 3:
+        ordered = sorted(value for _cycle, value in pairs)
+        median = ordered[len(ordered) // 2]
+        if median > 0:
+            small = [cycle for cycle, value in pairs if value < SMALL_CYCLE_FRACTION * median]
+            if small:
+                listed = ", ".join(str(c) for c in small[:_MAX_LISTED_CYCLES])
+                more = f" and {len(small) - _MAX_LISTED_CYCLES} more" if len(small) > _MAX_LISTED_CYCLES else ""
+                notes.append(
+                    f"{len(small)} cycle(s) delivered under {int(SMALL_CYCLE_FRACTION * 100)} % of the median "
+                    f"discharge capacity ({median:.4g} mAh): cycle {listed}{more}. These are probably diagnostic "
+                    "(check-up) cycles run differently, or partial or interrupted cycles. The app's summary "
+                    "metrics include them (hide_diagnostic_cycles does not change these metrics), so they pull "
+                    "the straight-line fade and the means. Look at them with get_cycle_values, and narrow "
+                    "cycle_start/cycle_end when a metric should leave them out."
+                )
+                if pairs[-1][0] in small:
+                    notes.append(
+                        f"The last cycle ({pairs[-1][0]}) is one of them, so it is probably unfinished: "
+                        "retention_last_pct and cycles_to_80_pct describe that cycle, not the cell's state."
+                    )
+    fade = metrics.get("fade_pct_per_100_cycles")
+    if isinstance(fade, (int, float)) and math.isfinite(fade) and fade < 0:
+        notes.append(
+            "fade_pct_per_100_cycles is negative: the straight-line fit says discharge capacity rose over "
+            "this range (for example during formation or activation, or because of partial cycles). It is "
+            "not a fade rate; describe it as a capacity increase or narrow the cycle range."
+        )
+    mean_ce = metrics.get("mean_ce_pct")
+    low, high = CE_PLAUSIBLE_PCT
+    if isinstance(mean_ce, (int, float)) and math.isfinite(mean_ce) and not (low <= mean_ce <= high):
+        notes.append(
+            f"Mean coulombic efficiency is {mean_ce:.4g} %, far from 100 %: the cycles are not comparable "
+            "charge/discharge pairs (for example a rate or chargeability test, or charge and discharge counted "
+            "in different cycles). Fade, retention and efficiency metrics are not meaningful here."
+        )
+    return notes
+
+
 def cell_metric_row(series: dict) -> tuple[dict, list[str]]:
     """The app's metrics for one cell plus the two derived values, and notes."""
     metrics = dict(series["metrics"])
@@ -116,6 +178,7 @@ def cell_metric_row(series: dict) -> tuple[dict, list[str]]:
     metrics["first_cycle_loss_mah"] = first_loss
     if note:
         notes.append(note)
+    notes.extend(_comparability_notes(series, metrics))
     return metrics, notes
 
 
