@@ -18,6 +18,8 @@ import threading
 import time
 from typing import Any
 
+from .. import api_guard
+
 STEP_TIMEOUT_SECONDS = 20.0
 TOTAL_TIMEOUT_SECONDS = 45.0
 PROTOCOL = "2025-06-18"
@@ -45,7 +47,9 @@ def run(command: dict, *, timeout: float = TOTAL_TIMEOUT_SECONDS) -> dict:
     def step(name: str, ok: bool, detail: str) -> None:
         steps.append({"name": name, "ok": ok, "detail": detail})
 
-    env = {**os.environ, **{k: str(v) for k, v in (command.get("env") or {}).items()}}
+    # An AI client starts the bridge without the window's token; so does the test (Spec 126.14 review).
+    inherited = {k: v for k, v in os.environ.items() if k != api_guard.TOKEN_ENV}
+    env = {**inherited, **{k: str(v) for k, v in (command.get("env") or {}).items()}}
     argv = [command["command"], *command.get("args", [])]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
     try:

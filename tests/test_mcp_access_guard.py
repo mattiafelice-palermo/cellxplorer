@@ -274,8 +274,10 @@ class ClientKeyTests(GuardedAppBase):
 
 FAKE_BRIDGE = textwrap.dedent(
     """
-    import json, sys
+    import json, os, sys
     mode = sys.argv[1]
+    if mode == "tokenless" and "CELLXPLORER_API_TOKEN" in os.environ:
+        mode = "die"  # an AI client never hands the bridge the window's token
     for line in sys.stdin:
         message = json.loads(line)
         if "id" not in message:
@@ -313,6 +315,11 @@ class ConnectionTestRunnerTests(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         self.assertEqual([s["name"] for s in result["steps"]], ["Start the bridge", "List the tools", "Read the library"])
         self.assertIn("3 cells", result["steps"][2]["detail"])
+
+    def test_the_bridge_runs_without_the_window_token_like_a_real_client(self):
+        with mock.patch.dict(os.environ, {"CELLXPLORER_API_TOKEN": "window-secret"}):
+            result = self.run_fake("tokenless")
+        self.assertTrue(result["ok"], result)
 
     def test_a_bridge_that_stops_reports_why(self):
         result = self.run_fake("die")
