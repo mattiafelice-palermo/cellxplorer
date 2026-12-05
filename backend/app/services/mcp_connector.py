@@ -99,6 +99,10 @@ def _set(db: Session, key: str, value: str | None) -> None:
         row.value = value
     else:
         db.add(AppSetting(key=key, value=value))
+        # The app's sessions do not autoflush, and ``db.get`` does not see a pending row: without
+        # this a second ``_set`` of the same key in one request inserted it twice (qualification
+        # run, 2026-12-05: the legacy saving switch carried over, then the create policy set).
+        db.flush()
 
 
 def is_enabled(db: Session) -> bool:

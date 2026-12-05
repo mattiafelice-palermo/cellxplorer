@@ -96,6 +96,7 @@ def _save(db: Session, clients: list[dict]) -> None:
         row.value = value
     else:
         db.add(AppSetting(key=CLIENTS_KEY, value=value))
+        db.flush()  # ``db.get`` does not see a pending row; a second save would insert it again
 
 
 def _clean_name(name: str | None) -> str:
