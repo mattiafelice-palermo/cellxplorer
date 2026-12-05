@@ -288,6 +288,8 @@ _EXPRESSED_BY_FAMILY = {
     "rate_capability": {
         "computation": {"rate_capability"}, "aggregation": set(), "presentation": {"rate_capability_view"},
     },
+    # Everything of the card's own is in computation.time_capacity; styling and shading stay kept.
+    "time_capacity": {"computation": {"time_capacity", "cycle_pairing"}, "aggregation": set(), "presentation": set()},
 }
 
 

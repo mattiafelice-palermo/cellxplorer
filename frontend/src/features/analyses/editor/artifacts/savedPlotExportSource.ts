@@ -81,25 +81,22 @@ function manualXRange(layout: Partial<Plotly.Layout>, stacked: boolean): [number
     : null;
 }
 
-async function timeCapacitySource(
-  analysisId: number,
-  spec: AnalysisSpec,
-  pixelWidth: number | null,
-  signal?: AbortSignal,
-): Promise<SavedPlotExportSource> {
+/** What a Time/Capacity figure needs before its full-detail rows are asked for (Spec 123 D8). */
+export interface TimeCapacityFigureBase {
+  /** The spec the scientific request carries (sample visibility is a display filter). */
+  scientific: AnalysisSpec;
+  layout: Partial<Plotly.Layout>;
+  /** The saved Manual x range, which bounds the full-detail rows; null for the full extent. */
+  xRange: [number, number] | null;
+}
+
+/**
+ * The layout of a Time/Capacity figure built from its overview result, with the card's
+ * balance-end markers (Spec 123). Shared by the saved-plot export and the AI figure
+ * renderer (Spec 126.9), so both draw the same layout.
+ */
+export function timeCapacityFigureBase(result: TimeCapacityResult, spec: AnalysisSpec): TimeCapacityFigureBase {
   const scientific = timeCapacityScientificRequestSpec(spec);
-  const job = await post<BackgroundJob>(`/api/analyses/${analysisId}/compute-jobs`, {
-    kind: "time_capacity",
-    spec: scientific,
-  });
-  if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
-  const result = await postTimeCapacity<TimeCapacityResult>(`/api/analyses/${analysisId}/time-capacity`, {
-    spec: scientific,
-    job_id: job.id,
-    viewport_width: 1200,
-    precision: "standard",
-    compact: true,
-  });
   const cfg = timeCapacityConfig(spec);
   const plotTraces = timeCapacityTracesForResult(result, scientific, false, true, false);
   let layout = timeCapacityLayout(result, scientific, plotTraces) as Partial<Plotly.Layout>;
@@ -120,27 +117,72 @@ async function timeCapacitySource(
   if (stops.length) {
     layout = { ...layout, shapes: [...((layout as { shapes?: unknown[] }).shapes ?? []), ...stops] } as Partial<Plotly.Layout>;
   }
+  return { scientific, layout, xRange: manualXRange(layout, cfg.stacked) };
+}
+
+/** The point budget per Cell for the full-detail rows of an image `pixelWidth` wide. */
+export function timeCapacityFigureRowBudget(pixelWidth: number, result: TimeCapacityResult): number {
+  return timeCapacityExportPointBudget(pixelWidth, result.cell_traces?.length ?? 1);
+}
+
+/**
+ * The exported figure: the full-detail rows when they could be loaded and draw something,
+ * otherwise the overview data (`usedOverviewData`). A preview passes no rows.
+ */
+export function timeCapacityFigureSource(
+  result: TimeCapacityResult,
+  spec: AnalysisSpec,
+  base: TimeCapacityFigureBase,
+  detail: TimeCapacityResult | null,
+): SavedPlotExportSource {
+  let detailTraces: Plotly.Data[] = [];
+  try {
+    detailTraces = detail ? timeCapacityTracesForResult(detail, spec) : [];
+  } catch {
+    detailTraces = [];
+  }
+  const traces = detailTraces.length ? detailTraces : timeCapacityTracesForResult(result, spec);
+  return { traces, pngTraces: interactivePlotTraces(traces), layout: base.layout, usedOverviewData: detailTraces.length === 0 };
+}
+
+async function timeCapacitySource(
+  analysisId: number,
+  spec: AnalysisSpec,
+  pixelWidth: number | null,
+  signal?: AbortSignal,
+): Promise<SavedPlotExportSource> {
+  const scientific = timeCapacityScientificRequestSpec(spec);
+  const job = await post<BackgroundJob>(`/api/analyses/${analysisId}/compute-jobs`, {
+    kind: "time_capacity",
+    spec: scientific,
+  });
+  if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
+  const result = await postTimeCapacity<TimeCapacityResult>(`/api/analyses/${analysisId}/time-capacity`, {
+    spec: scientific,
+    job_id: job.id,
+    viewport_width: 1200,
+    precision: "standard",
+    compact: true,
+  });
+  const base = timeCapacityFigureBase(result, spec);
   // A preview, like the card's, draws the overview data.
   if (pixelWidth === null) {
     const traces = timeCapacityTracesForResult(result, spec);
-    return { traces, pngTraces: interactivePlotTraces(traces), layout };
+    return { traces, pngTraces: interactivePlotTraces(traces), layout: base.layout };
   }
   // Spec 123 D8: redraw from the recorded rows at the image's resolution.
-  let detailTraces: Plotly.Data[] | null = null;
+  let detail: TimeCapacityResult | null = null;
   try {
-    const detail = await postTimeCapacity<TimeCapacityResult>(`/api/analyses/${analysisId}/time-capacity/figure`, {
+    detail = await postTimeCapacity<TimeCapacityResult>(`/api/analyses/${analysisId}/time-capacity/figure`, {
       spec: scientific,
-      x_range: manualXRange(layout, cfg.stacked),
-      max_points_per_cell: timeCapacityExportPointBudget(pixelWidth, result.cell_traces?.length ?? 1),
+      x_range: base.xRange,
+      max_points_per_cell: timeCapacityFigureRowBudget(pixelWidth, result),
     });
-    const traces = timeCapacityTracesForResult(detail, spec);
-    detailTraces = traces.length ? traces : null;
   } catch (error) {
     if (signal?.aborted) throw error;
-    detailTraces = null;
+    detail = null;
   }
-  const traces = detailTraces ?? timeCapacityTracesForResult(result, spec);
-  return { traces, pngTraces: interactivePlotTraces(traces), layout, usedOverviewData: detailTraces === null };
+  return timeCapacityFigureSource(result, spec, base, detail);
 }
 
 /**

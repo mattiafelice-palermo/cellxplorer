@@ -567,7 +567,7 @@ export interface McpTaskDetail {
 export const getMcpTasks = () => get<McpTaskList>("/api/mcp/tasks");
 export const getMcpTask = (taskId: string) => get<McpTaskDetail>(`/api/mcp/tasks/${encodeURIComponent(taskId)}`);
 
-export type McpTaskFamily = "cycles" | "steps" | "dcir" | "chargeability" | "rate_capability";
+export type McpTaskFamily = "cycles" | "steps" | "dcir" | "chargeability" | "rate_capability" | "time_capacity";
 
 export interface McpRenderRequest {
   id: string;
@@ -600,6 +600,13 @@ export async function nextMcpRenderRequest(waitSeconds: number, signal?: AbortSi
 /** The family's own result shape; the caller knows it from the request's family. */
 export const getMcpRenderResult = <T = ComputeResult>(requestId: string) =>
   get<T>(`/api/mcp/render-queue/${encodeURIComponent(requestId)}/result`);
+
+/** Time/Capacity only (Spec 126.9): the full-detail rows of the claimed request's figure inside its x range,
+ * at the image's resolution; the MCP-scoped twin of `/analyses/{id}/time-capacity/figure`. */
+export const getMcpRenderFigureData = <T extends TimeCapacityResult = TimeCapacityResult>(
+  requestId: string,
+  body: { x_range: [number, number] | null; max_points_per_cell: number },
+) => post<T>(`/api/mcp/render-queue/${encodeURIComponent(requestId)}/figure-data`, body);
 
 /** Raw upload of a drawn figure; `variant: "model"` is the reduced PNG copy. */
 export async function uploadMcpRenderImage(

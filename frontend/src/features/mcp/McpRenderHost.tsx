@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import {
   ApiError,
   failMcpRender,
+  getMcpRenderFigureData,
   getMcpRenderResult,
   getMcpSettings,
   nextMcpRenderRequest,
@@ -13,6 +14,7 @@ import {
   type ComputeResult,
   type McpRenderRequest,
   type McpTaskFamily,
+  type TimeCapacityResult,
 } from "../../api";
 import { MCP_SETTINGS_QUERY_KEY } from "../../components/AiConnectionSettings";
 import {
@@ -22,6 +24,9 @@ import {
   rateCapabilityExportSource,
   savedPlotEmptyReason,
   stepsExportSource,
+  timeCapacityFigureBase,
+  timeCapacityFigureRowBudget,
+  timeCapacityFigureSource,
   type SavedPlotExportSource,
 } from "../analyses/editor/artifacts/savedPlotExportSource";
 import { exportFigure, plotExportSizeProblem, renderPlotImage, resolveExportPlan } from "../analyses/editor/plotting/plotExport";
@@ -81,6 +86,7 @@ const FAMILY_TAB: Record<McpTaskFamily, AnalysisTabKey> = {
   dcir: "dcir",
   chargeability: "chargeability",
   rate_capability: "crate",
+  time_capacity: "time_capacity",
 };
 
 /** The family's figure, from the same builders as its saved-plot export (Spec 126.8). */
@@ -94,6 +100,8 @@ function sourceFor(family: McpTaskFamily, result: unknown, spec: AnalysisSpec): 
       return chargeabilityExportSource(result as Parameters<typeof chargeabilityExportSource>[0], spec);
     case "rate_capability":
       return rateCapabilityExportSource(result as Parameters<typeof rateCapabilityExportSource>[0], spec);
+    case "time_capacity":
+      throw new Error("Time/Capacity is drawn from its overview and full-detail rows.");
     default:
       return cyclesExportSource(result as ComputeResult, spec);
   }
@@ -109,13 +117,34 @@ async function drawRequest(request: McpRenderRequest): Promise<void> {
     const tab = FAMILY_TAB[family];
     const result = await getMcpRenderResult<unknown>(request.id);
     const spec = specForSavedPlotView(request.spec, request.plot);
-    const source = sourceFor(family, result, spec);
+    const style = exportStyleForRequest(normalizePlotStyle(savedPlotStyle(request.plot, tab)), request);
+    let source: SavedPlotExportSource;
+    let plan: ReturnType<typeof resolveExportPlan>;
+    if (family === "time_capacity") {
+      // Spec 126.9: the overview draws the layout, then the rows inside its x range at the image's
+      // resolution come from the backend, as the saved-plot export gets them (Spec 123 D8).
+      const overview = result as TimeCapacityResult;
+      const base = timeCapacityFigureBase(overview, spec);
+      plan = resolveExportPlan(style, CARD_VIEW_SIZE, base.layout);
+      let detail: TimeCapacityResult | null = null;
+      try {
+        detail = await getMcpRenderFigureData(request.id, {
+          x_range: base.xRange,
+          max_points_per_cell: timeCapacityFigureRowBudget(plan.pixelWidth, overview),
+        });
+      } catch (error) {
+        if (error instanceof ApiError && (error.status === 409 || error.status === 404)) throw error;
+        detail = null;
+      }
+      source = timeCapacityFigureSource(overview, spec, base, detail);
+    } else {
+      source = sourceFor(family, result, spec);
+      plan = resolveExportPlan(style, CARD_VIEW_SIZE, source.layout);
+    }
     if (source.traces.length === 0) {
       const reason = savedPlotEmptyReason(spec, tab);
       throw new Error(reason.charAt(0).toUpperCase() + reason.slice(1));
     }
-    const style = exportStyleForRequest(normalizePlotStyle(savedPlotStyle(request.plot, tab)), request);
-    const plan = resolveExportPlan(style, CARD_VIEW_SIZE, source.layout);
     const problem = plotExportSizeProblem(request.format, plan);
     if (problem) throw new Error(`The image is too large to draw: ${problem}`);
     const figureOf = (traces: Plotly.Data[]) => exportFigure(traces, source.layout, style, request.plot.name, plan);

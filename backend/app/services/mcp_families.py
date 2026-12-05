@@ -16,15 +16,16 @@ import copy
 import math
 from typing import Any, Literal
 
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, field_validator
 from sqlalchemy.orm import Session
 
 from . import mcp_cycles
 from .mcp_cycles import CycleSettings, SampleRef, ToolInputError, _Strict
 
-TASK_FAMILIES = ("cycles", "steps", "dcir", "chargeability", "rate_capability")
+TASK_FAMILIES = ("cycles", "steps", "dcir", "chargeability", "rate_capability", "time_capacity")
 FAMILY_TAB = {
     "cycles": "cycles",
+    "time_capacity": "time_capacity",
     "steps": "steps",
     "dcir": "dcir",
     "chargeability": "chargeability",
@@ -33,6 +34,7 @@ FAMILY_TAB = {
 TAB_FAMILY = {tab: family for family, tab in FAMILY_TAB.items()}
 FAMILY_LABEL = {
     "cycles": "Cycles",
+    "time_capacity": "Time/Capacity",
     "steps": "Steps",
     "dcir": "DCIR",
     "chargeability": "Chargeability",
@@ -164,12 +166,108 @@ class RateCapabilitySettings(_Strict):
     visualization: Literal["line", "bar"] = "line"
 
 
+class BalanceReference(_Strict):
+    start_soc_pct: float | None = Field(None, ge=0, le=100, description="Estimated SOC at the first recorded sample.")
+    basis: Literal["measured", "mass"] = Field(
+        "measured", description="measured: use capacity_mah; mass: mass_mg x specific_capacity_mah_g."
+    )
+    capacity_mah: float | None = Field(None, gt=0, description="basis measured: the capacity that is 100 % SOC (mAh).")
+    mass_mg: float | None = Field(None, gt=0, description="basis mass: active mass (mg).")
+    specific_capacity_mah_g: float | None = Field(
+        None, gt=0, description="basis mass: specific capacity at 100 % SOC (mAh/g); the app's default is 820."
+    )
+
+
+class ChargeBalanceSettings(_Strict):
+    unit: Literal["mah", "soc"] = Field("mah", description="Show the charge balance in mAh or as an estimated state of charge.")
+    show_voltage: bool = Field(False, description="Also return the voltage (right axis in figures).")
+    references: dict[str, BalanceReference] = Field(
+        default_factory=dict,
+        max_length=MAX_SERIES,
+        description=(
+            "SOC calibration per cell, keyed by the cell's library ID as text, for example \"12\" (a group's "
+            "members count). A cell without a start SOC and a 100 % capacity has no SOC values."
+        ),
+    )
+
+    @field_validator("references")
+    @classmethod
+    def _cell_keys(cls, value: dict[str, BalanceReference]) -> dict[str, BalanceReference]:
+        bad = [key for key in value if not (key.isascii() and key.isdigit() and int(key) >= 1)]
+        if bad:
+            raise ValueError(f"keys are cell IDs (positive whole numbers); got {bad[0]!r}")
+        return {str(int(key)): ref for key, ref in value.items()}
+
+
+class TimeCapacitySettings(_Strict):
+    view: Literal["voltage_current", "dqdv", "dvdq", "charge_balance"] = Field(
+        "voltage_current", description="Voltage and current, incremental capacity dQ/dV, differential voltage dV/dQ, or charge balance."
+    )
+    x_axis: Literal["time", "capacity_mah", "capacity_mah_g", "capacity_mah_cm2"] = Field(
+        "time", description="voltage_current: time or (specific, areal) capacity. charge_balance: time or capacity_mah only."
+    )
+    time_unit: Literal["s", "min", "h", "d"] = "min"
+    display_mode: Literal["consecutive", "overlap_reset", "overlap_mirror"] = Field(
+        "consecutive",
+        description="consecutive: cycles one after another; overlap_reset: each half-cycle from zero; overlap_mirror: discharge mirrored onto its charge.",
+    )
+    time_reference: Literal["selected_range", "test_start"] = Field(
+        "selected_range",
+        description=(
+            "Time zero: the first selected cycle, or the start of the test. consecutive + test_start with a "
+            "time axis is the app's 'Continuous time': every cycle is used and the cycle window is ignored."
+        ),
+    )
+    cycle_start: int | None = Field(1, ge=1, description="First cycle of the window.")
+    cycle_end: int | None = Field(3, ge=1, description="Last cycle of the window; null for the last recorded cycle.")
+    cycles: list[int] = Field(
+        default_factory=list, max_length=200, description="Explicit cycles; when given they replace the window."
+    )
+    stacked: bool = Field(False, description="Figure only: current in its own panel under the voltage.")
+    current_left: Literal["current_ma", "current_density", "c_rate"] = Field(
+        "current_ma", description="Current unit: mA, mA/cm2 (needs an electrode area) or C-rate (needs a nominal capacity)."
+    )
+    current_right: Literal["none", "current_ma", "current_density", "c_rate"] = "none"
+    electrode_area_cm2: float | None = Field(None, gt=0, description="Overrides each cell's electrode area for areal values.")
+    voltage_channels: list[Literal["voltage", "working_potential", "counter_potential"]] = Field(
+        default_factory=lambda: ["voltage"], min_length=1, max_length=3,
+        description="Electrode potentials to return; only three-electrode sources have the working/counter potentials.",
+    )
+    derivative_phase: Literal["both", "charge", "discharge"] = "both"
+    derivative_specific: bool = Field(False, description="dQ/dV and dV/dQ per gram of active material.")
+    derivative_absolute_discharge: bool = Field(True, description="Discharge dQ/dV as a positive value, as the app draws it.")
+    smoothing_window: int = Field(7, ge=1, le=101, description="Points averaged before the derivative; odd, 1-101.")
+    max_points_per_cell: int = Field(
+        4000, ge=100, le=1_000_000, description="The most points the calculation keeps per cell (before get_task_values max_points)."
+    )
+    balance: ChargeBalanceSettings = Field(default_factory=ChargeBalanceSettings, description="charge_balance view only.")
+    cycle_pairing: Literal["programmed", "charge_discharge", "discharge_charge"] = Field(
+        "programmed",
+        description="How a cycle is formed from steps: as programmed, or pairing charge then discharge, or discharge then charge.",
+    )
+
+    @field_validator("smoothing_window")
+    @classmethod
+    def _odd_window(cls, value: int) -> int:
+        if value % 2 == 0:
+            raise ValueError("must be odd (1, 3, ... 101)")
+        return value
+
+    @field_validator("cycles")
+    @classmethod
+    def _positive_cycles(cls, value: list[int]) -> list[int]:
+        if any(c < 1 for c in value):
+            raise ValueError("cycle numbers start at 1")
+        return sorted(set(value))
+
+
 _MODELS: dict[str, type] = {
     "cycles": CycleSettings,
     "steps": StepsSettings,
     "dcir": DcirSettings,
     "chargeability": ChargeabilitySettings,
     "rate_capability": RateCapabilitySettings,
+    "time_capacity": TimeCapacitySettings,
 }
 
 
@@ -394,6 +492,49 @@ def _needs(settings_needs: set[str], cells: list, db: Session, problems: list[st
                 problems.append(f"{what.capitalize()} is missing for cell '{cell.name}' (ID {cell.id}); {why} need it.")
 
 
+def _soc_calibrated(reference: BalanceReference | None) -> bool:
+    """``hasSocCalibration`` (``chargeBalanceCalibration.ts``)."""
+    if reference is None or reference.start_soc_pct is None:
+        return False
+    if reference.basis == "mass":
+        specific = 820.0 if reference.specific_capacity_mah_g is None else reference.specific_capacity_mah_g
+        return bool(reference.mass_mg and reference.mass_mg > 0 and specific > 0)
+    return bool(reference.capacity_mah and reference.capacity_mah > 0)
+
+
+def _validate_time_capacity(settings: TimeCapacitySettings, cells: list, needs: set[str], problems: list[str]) -> None:
+    view = settings.view
+    if not settings.cycles and settings.cycle_end is not None and settings.cycle_start is not None:
+        if settings.cycle_end < settings.cycle_start:
+            problems.append(f"cycle_end ({settings.cycle_end}) is before cycle_start ({settings.cycle_start}).")
+    if view == "charge_balance":
+        if settings.x_axis not in ("time", "capacity_mah"):
+            problems.append("Charge balance can use only the time or capacity_mah x axis.")
+        shown = {str(cell.id) for cell in cells}
+        for key in settings.balance.references:
+            if key not in shown:
+                problems.append(f"balance.references names cell {key}, which is not one of the task's cells.")
+        if settings.balance.unit == "soc" and cells and not any(
+            _soc_calibrated(settings.balance.references.get(str(cell.id))) for cell in cells
+        ):
+            problems.append(
+                "No cell has an SOC calibration (a start SOC and a 100 % capacity, or an active mass); give "
+                "balance.references per cell, or show the balance in mAh."
+            )
+        return
+    if view == "voltage_current":
+        if settings.x_axis == "capacity_mah_g":
+            needs.add("active_mass_mg")
+        if settings.x_axis == "capacity_mah_cm2" or "current_density" in (
+            settings.current_left,
+            settings.current_right,
+        ):
+            if settings.electrode_area_cm2 is None:
+                needs.add("electrode_area_cm2")
+    elif settings.derivative_specific:
+        needs.add("active_mass_mg")
+
+
 def validate(
     db: Session, family: str, samples: list[SampleRef], settings: Any
 ) -> tuple[dict, list[str], list[dict]]:
@@ -424,6 +565,8 @@ def validate(
             needs.add("active_mass_mg")
         if settings.x_axis.endswith("_cm2") or settings.y_axis.endswith("_cm2"):
             needs.add("electrode_area_cm2")
+    elif family == "time_capacity":
+        _validate_time_capacity(settings, cells, needs, problems)
     else:
         if not (settings.charge.enabled or settings.discharge.enabled):
             problems.append("Enable at least one of charge and discharge.")
@@ -546,6 +689,8 @@ def family_spec(
             "y_axis": settings.y_axis,
             "time_unit": settings.time_unit,
         }
+    elif family == "time_capacity":
+        _write_time_capacity(computation, settings)
     else:
         computation["rate_capability"] = {
             "min_points": settings.min_points,
@@ -564,6 +709,47 @@ def family_spec(
             "visualization": settings.visualization,
         }
     return spec
+
+
+_VOLTAGE_ORDER = ("voltage", "working_potential", "counter_potential")
+
+
+def _write_time_capacity(computation: dict, settings: TimeCapacitySettings) -> None:
+    """``computation.time_capacity`` with the keys the card itself writes (``DEFAULT_TIME_CAPACITY``)."""
+    channels = [c for c in _VOLTAGE_ORDER if c in settings.voltage_channels]
+    config: dict[str, Any] = {
+        "x_axis": settings.x_axis,
+        "time_unit": settings.time_unit,
+        "display_mode": settings.display_mode,
+        "time_reference": settings.time_reference,
+        "stacked": settings.stacked,
+        "current_left": settings.current_left,
+        "current_right": settings.current_right,
+        "electrode_area_cm2": settings.electrode_area_cm2,
+        "view": settings.view,
+        "derivative_phase": settings.derivative_phase,
+        "derivative_specific": settings.derivative_specific,
+        "derivative_absolute_discharge": settings.derivative_absolute_discharge,
+        "smoothing_window": settings.smoothing_window,
+        "cycle_start": settings.cycle_start,
+        "cycle_end": settings.cycle_end,
+        "cycles": list(settings.cycles),
+        "max_points_per_cell": settings.max_points_per_cell,
+        "voltage_channel": channels[0],
+        "voltage_channels": channels,
+    }
+    balance = settings.balance
+    if settings.view == "charge_balance" or balance.references:
+        config["balance"] = {
+            "unit": balance.unit,
+            "show_voltage": balance.show_voltage,
+            "references": {
+                key: reference.model_dump(exclude_none=True) for key, reference in balance.references.items()
+            },
+        }
+    computation["time_capacity"] = config
+    if settings.cycle_pairing != "programmed":
+        computation["cycle_pairing"] = settings.cycle_pairing
 
 
 def merge_segments(specs: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -611,6 +797,8 @@ def settings_from_plot(family: str, plot: dict, spec: dict, samples: list[Sample
     try:
         if family in ("steps", "dcir"):
             return _segment_settings(family, computation, presentation, spec, samples)
+        if family == "time_capacity":
+            return _time_capacity_settings_from_plot(computation)
         if family == "chargeability":
             view = presentation.get("chargeability_view") or {}
             return ChargeabilitySettings.model_validate(
@@ -630,6 +818,37 @@ def settings_from_plot(family: str, plot: dict, spec: dict, samples: list[Sample
         raise ToolInputError(
             "This plot's settings cannot be expressed as an assistant task: " + _errors(error)
         ) from None
+
+
+def _time_capacity_settings_from_plot(computation: dict) -> TimeCapacitySettings:
+    """The stored plot's own settings; an even smoothing window is read as the engine reads it (+1)."""
+    cfg = computation.get("time_capacity") or {}
+    data: dict[str, Any] = {}
+    for name in TimeCapacitySettings.model_fields:
+        if name in ("voltage_channels", "balance", "cycle_pairing", "smoothing_window"):
+            continue
+        if name in cfg and (cfg[name] is not None or name in ("cycle_start", "cycle_end", "electrode_area_cm2")):
+            data[name] = cfg[name]
+    if isinstance(cfg.get("cycles"), list):
+        data["cycles"] = [c for c in cfg["cycles"] if c is not None]
+    if isinstance(cfg.get("voltage_channels"), list):
+        data["voltage_channels"] = [c for c in _VOLTAGE_ORDER if c in cfg["voltage_channels"]] or ["voltage"]
+    elif cfg.get("voltage_channel") in _VOLTAGE_ORDER:
+        data["voltage_channels"] = [cfg["voltage_channel"]]
+    window = cfg.get("smoothing_window")
+    if isinstance(window, (int, float)) and not isinstance(window, bool):
+        window = max(1, min(101, int(window)))
+        data["smoothing_window"] = window + 1 if window % 2 == 0 else window
+    if isinstance(cfg.get("balance"), dict):
+        balance = dict(cfg["balance"])
+        references = balance.get("references")
+        balance["references"] = (
+            {str(k): v for k, v in references.items() if isinstance(v, dict)} if isinstance(references, dict) else {}
+        )
+        data["balance"] = {k: v for k, v in balance.items() if k in ChargeBalanceSettings.model_fields}
+    if computation.get("cycle_pairing") in ("charge_discharge", "discharge_charge"):
+        data["cycle_pairing"] = computation["cycle_pairing"]
+    return TimeCapacitySettings.model_validate(data)
 
 
 def _segment_settings(family: str, computation: dict, presentation: dict, spec: dict, samples: list[SampleRef]):
@@ -995,8 +1214,14 @@ def _plain_badges(result: dict) -> list[dict]:
     return mcp_cycles.plain_badges(result)
 
 
-def shape_values(family: str, result: dict, spec: dict, settings: Any) -> dict:
+def shape_values(family: str, result: dict, spec: dict, settings: Any, max_points: int | None = None) -> dict:
     """Plain values of a family result as the plot card would draw them."""
+    if family == "time_capacity":
+        from . import mcp_time_capacity
+
+        return mcp_time_capacity.shape_values(
+            result, spec, settings, mcp_time_capacity.DEFAULT_MAX_POINTS if max_points is None else max_points
+        )
     if family in ("steps", "dcir"):
         return _shape_lines(result, spec, settings, family)
     if family == "chargeability":
@@ -1006,6 +1231,10 @@ def shape_values(family: str, result: dict, spec: dict, settings: Any) -> dict:
 
 def values_summary(family: str, shaped: dict, n_samples: int) -> str:
     label = FAMILY_LABEL[family]
+    if family == "time_capacity":
+        from . import mcp_time_capacity
+
+        return mcp_time_capacity.values_summary(shaped, n_samples)
     if family in ("steps", "dcir"):
         count, noun = len(shaped["lines"]), "line"
     elif family == "chargeability":
@@ -1024,6 +1253,10 @@ def compute_family(db: Session, family: str, spec: dict) -> dict:
     try:
         if family == "cycles":
             return compute_cycles_result(db, spec, None, background=True)
+        if family == "time_capacity":
+            from . import time_capacity_compute
+
+            return time_capacity_compute.compute_overview_result(db, spec, None, background=True)
         return family_compute.compute_family_result(db, family, spec, None, background=True)
     except engine.CanonicalCyclingUnavailable as error:
         raise ToolInputError(str(error)) from error

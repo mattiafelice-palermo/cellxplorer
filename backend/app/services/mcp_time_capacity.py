@@ -1,0 +1,354 @@
+"""Time/Capacity values for the MCP tools (Spec 126.9).
+
+``shape_values`` turns the card's own overview result (``time_capacity_compute``) into plain
+curves per sample and cycle. Nothing here is a new calculation: every x, voltage, current,
+dQ/dV, dV/dQ, charge balance and SOC number is a number the Time/Capacity route returns,
+converted only where the card converts (current to mA/cm2 or C-rate, shown time units). The
+curves are downsampled to ``max_points`` per series with the engine's own sampler
+(``analysis_engine._downsample_indices``), which keeps each narrow excursion; per-cycle facts
+come from the full overview rows and the engine's exact ``display_cycle_spans``.
+
+Library names are data: they appear as text only.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+from . import mcp_cycles
+from .lazy_module import LazyModule
+
+
+def _load_numpy():
+    import numpy
+
+    return numpy
+
+
+# numpy is deferred so importing the app stays light (Spec 031).
+np = LazyModule(_load_numpy)
+
+DEFAULT_MAX_POINTS = 2000
+MAX_POINTS = 10000
+MAX_SERIES = 400
+
+_CAPACITY_UNITS = {"capacity_mah": "mAh", "capacity_mah_g": "mAh/g", "capacity_mah_cm2": "mAh/cm²"}
+_CURRENT_UNITS = {
+    "current_ma": ("Current", "mA"),
+    "current_density": ("Current density", "mA/cm²"),
+    "c_rate": ("C-rate", "C"),
+}
+_VOLTAGE_LABEL = {
+    "voltage": "Voltage",
+    "working_potential": "Working-electrode potential",
+    "counter_potential": "Counter-electrode potential",
+}
+
+
+def _array(values: Any, length: int) -> np.ndarray:
+    """A float array of ``length`` (None and absent values are NaN)."""
+    if not isinstance(values, list) or len(values) != length:
+        return np.full(length, np.nan)
+    return np.array([np.nan if v is None else v for v in values], dtype="float64")
+
+
+def _out(values: np.ndarray) -> list:
+    return [None if not math.isfinite(v) else float(v) for v in values]
+
+
+def _range(values: np.ndarray) -> dict | None:
+    finite = values[np.isfinite(values)]
+    if not finite.size:
+        return None
+    return {"min": float(finite.min()), "max": float(finite.max())}
+
+
+def x_axis_info(settings: Any) -> tuple[str, str]:
+    """``(label, unit)`` of the horizontal axis for the view and axis (the card's axis titles)."""
+    if settings.view == "dqdv":
+        return "Voltage", "V"
+    if settings.view == "dvdq":
+        return ("Specific capacity", "mAh/g") if settings.derivative_specific else ("Capacity", "mAh")
+    if settings.view == "charge_balance":
+        if settings.x_axis == "capacity_mah":
+            return "Charge throughput", "mAh"
+        return "Test time", settings.time_unit
+    if settings.x_axis in _CAPACITY_UNITS:
+        label = {"capacity_mah": "Capacity", "capacity_mah_g": "Specific capacity", "capacity_mah_cm2": "Areal capacity"}
+        return label[settings.x_axis], _CAPACITY_UNITS[settings.x_axis]
+    if settings.display_mode != "consecutive":
+        return "Time", settings.time_unit
+    if settings.time_reference == "test_start":
+        return "Test time", settings.time_unit
+    return "Time from the first selected cycle", settings.time_unit
+
+
+def _hidden(trace: dict, spec: dict, settings: Any) -> bool:
+    from .mcp_families import cell_hidden
+
+    selection = spec.get("selection") or {}
+    group_id = trace.get("group_id")
+    context = (
+        {"cell_id": trace["cell_id"], "entry_kind": "replicate_group", "entry_ref_id": group_id}
+        if group_id is not None
+        else {"cell_id": trace["cell_id"], "entry_kind": "cell", "entry_ref_id": trace["cell_id"]}
+    )
+    if cell_hidden(selection, trace["cell_id"], [context]):
+        return True
+    hidden = set((spec.get("presentation") or {}).get("hidden_series_ids") or [])
+    key = f"g{group_id}" if group_id else f"c{trace['cell_id']}"
+    # With several voltage channels the card hides a channel at a time (``key|channel``).
+    return len(settings.voltage_channels) == 1 and f"time_capacity:{key}" in hidden
+
+
+def _current(raw: np.ndarray, kind: str, trace: dict, settings: Any, missing: set[str]) -> np.ndarray:
+    area = settings.electrode_area_cm2 or trace.get("electrode_area_cm2")
+    nominal = trace.get("nominal_capacity_mah")
+    if kind == "current_density":
+        if area and area > 0:
+            return raw / area
+        missing.add("current_density needs an electrode area")
+        return np.full(len(raw), np.nan)
+    if kind == "c_rate":
+        if nominal and nominal > 0:
+            return raw / nominal
+        missing.add("c_rate needs a nominal capacity")
+        return np.full(len(raw), np.nan)
+    return raw
+
+
+def _thin(take: np.ndarray, max_points: int) -> np.ndarray:
+    """A hard cap: the sampler can overshoot its budget by a few rows."""
+    if len(take) <= max_points:
+        return take
+    keep = np.unique(np.linspace(0, len(take) - 1, max_points).astype("int64"))
+    return take[keep]
+
+
+def downsample(columns: list[np.ndarray], max_points: int, primary: np.ndarray) -> np.ndarray:
+    """Row indices to keep: all of them, or the engine's envelope sample of at most ``max_points``."""
+    from . import analysis_engine as engine
+
+    length = len(primary)
+    if length <= max_points:
+        return np.arange(length, dtype="int64")
+    visible = np.isfinite(primary)
+    take = engine._downsample_indices(length, max_points, visible, columns)
+    return _thin(np.asarray(take, dtype="int64"), max_points)
+
+
+def _groups(trace: dict, length: int, by_phase: bool) -> list[tuple[Any, str | None, np.ndarray]]:
+    """Row groups per cycle (and phase for derivatives), in order of first appearance."""
+    cycles = trace.get("cycle") or []
+    phases = trace.get("phase") or []
+    order: dict[tuple, list[int]] = {}
+    for index in range(length):
+        key = (cycles[index], phases[index] if by_phase and index < len(phases) else None)
+        order.setdefault(key, []).append(index)
+    return [(cycle, phase, np.asarray(rows, dtype="int64")) for (cycle, phase), rows in order.items()]
+
+
+def _span(trace: dict, cycle: Any) -> list[float] | None:
+    spans = trace.get("display_cycle_spans") or {}
+    return spans.get(str(int(cycle))) if isinstance(cycle, (int, float)) and cycle is not None else None
+
+
+def _cycle_facts(settings: Any, trace: dict, cycle: Any, x: np.ndarray) -> dict:
+    """Exact extent of the cycle on the x axis; duration or capacity reached where that is what x means."""
+    span = _span(trace, cycle)
+    x_range = {"min": span[0], "max": span[1]} if span else _range(x)
+    facts: dict[str, Any] = {"x_range": x_range}
+    if x_range is None or settings.view != "voltage_current" or settings.display_mode != "consecutive":
+        return facts
+    if settings.x_axis == "time":
+        facts["duration"] = {"value": x_range["max"] - x_range["min"], "unit": settings.time_unit}
+    else:
+        facts["capacity_reached"] = {"value": x_range["max"], "unit": _CAPACITY_UNITS[settings.x_axis]}
+    return facts
+
+
+def _soc_basis(trace: dict, settings: Any) -> dict:
+    reference = settings.balance.references.get(str(trace["cell_id"]))
+    start = trace.get("balance_start_soc_pct")
+    capacity = trace.get("balance_reference_mah")
+    return {
+        "calibrated": start is not None and capacity is not None,
+        "start_soc_pct": start,
+        "capacity_at_100_pct_mah": capacity,
+        "basis": (reference.basis if reference is not None else None),
+    }
+
+
+def shape_values(result: dict, spec: dict, settings: Any, max_points: int = DEFAULT_MAX_POINTS) -> dict:
+    """Plain curves of a Time/Capacity overview result as the plot card would draw them."""
+    max_points = max(2, min(int(max_points), MAX_POINTS))
+    view = settings.view
+    balance = view == "charge_balance"
+    derivative = view in ("dqdv", "dvdq")
+    x_label, x_unit = x_axis_info(settings)
+    channels = list(settings.voltage_channels) if view == "voltage_current" else ["voltage"]
+    cells: list[dict] = []
+    hidden = 0
+    missing: set[str] = set()
+    total = 0
+    any_downsampled = False
+    capped = False
+    for trace in result.get("cell_traces", []):
+        length = len(trace.get("cycle") or [])
+        if length == 0:
+            continue
+        if _hidden(trace, spec, settings):
+            hidden += 1
+            continue
+        cycle_series: list[dict] = []
+        if derivative:
+            x_all = _array(trace.get("derivative_x"), length)
+            y_all = _array(trace.get("derivative_y"), length)
+        else:
+            x_all = _array(trace.get("display_x"), length)
+            y_all = None
+        if view == "voltage_current":
+            by_channel = trace.get("voltage_v_by_channel") or {}
+            voltages = {
+                channel: _array(by_channel.get(channel) if len(channels) > 1 else trace.get("voltage_v"), length)
+                for channel in channels
+            }
+            currents = {
+                "current": _current(_array(trace.get("current_ma"), length), settings.current_left, trace, settings, missing)
+            }
+            if settings.current_right != "none":
+                currents["current_right"] = _current(
+                    _array(trace.get("current_ma"), length), settings.current_right, trace, settings, missing
+                )
+        elif balance:
+            soc = settings.balance.unit == "soc"
+            primary = _array(trace.get(("estimated_soc_pct" if soc else "charge_balance_mah")), length)
+            voltage = _array(trace.get("voltage_v"), length) if settings.balance.show_voltage else None
+        for cycle, phase, rows in _groups(trace, length, derivative):
+            if total >= MAX_SERIES:
+                capped = True
+                break
+            x = x_all[rows]
+            entry: dict[str, Any] = {"cycle": cycle}
+            if derivative:
+                if phase is not None:
+                    entry["phase"] = phase
+                y = y_all[rows]
+                if not (np.isfinite(x).any() and np.isfinite(y).any()):
+                    continue
+                keep = np.isfinite(x) & np.isfinite(y)
+                x, y = x[keep], y[keep]
+                take = downsample([x, y], max_points, y)
+                entry.update(
+                    n_source_points=int(len(x)),
+                    x=_out(x[take]),
+                    y=_out(y[take]),
+                    x_range=_range(x),
+                    y_range=_range(y),
+                )
+            elif balance:
+                y = primary[rows]
+                if not np.isfinite(y).any():
+                    continue
+                columns = [y] + ([voltage[rows]] if voltage is not None else [])
+                take = downsample(columns, max_points, y)
+                entry.update(
+                    n_source_points=int(len(rows)),
+                    x=_out(x[take]),
+                    balance=_out(y[take]),
+                    balance_range=_range(y),
+                    **_cycle_facts(settings, trace, cycle, x),
+                )
+                if voltage is not None:
+                    entry["voltage_v"] = _out(voltage[rows][take])
+                    entry["voltage_range"] = _range(voltage[rows])
+            else:
+                v = {channel: values[rows] for channel, values in voltages.items()}
+                c = {name: values[rows] for name, values in currents.items()}
+                if not any(np.isfinite(values).any() for values in v.values()):
+                    continue
+                primary_voltage = next(iter(v.values()))
+                take = downsample([*v.values(), *c.values()], max_points, primary_voltage)
+                entry.update(n_source_points=int(len(rows)), x=_out(x[take]))
+                if len(channels) > 1:
+                    entry["voltage_v_by_channel"] = {channel: _out(values[take]) for channel, values in v.items()}
+                else:
+                    entry["voltage_v"] = _out(primary_voltage[take])
+                for name, values in c.items():
+                    entry[name] = _out(values[take])
+                entry.update(_cycle_facts(settings, trace, cycle, x))
+                entry["voltage_range"] = {
+                    channel: _range(values) for channel, values in v.items()
+                } if len(channels) > 1 else _range(primary_voltage)
+            entry["n_points"] = len(take)
+            entry["downsampled"] = bool(len(take) < entry["n_source_points"])
+            any_downsampled |= entry["downsampled"]
+            cycle_series.append(entry)
+            total += 1
+        if cycle_series:
+            item: dict[str, Any] = {
+                "cell": {"id": trace["cell_id"], "name": trace["cell_name"]},
+                "label": trace.get("label"),
+                "series": cycle_series,
+            }
+            if trace.get("group_name"):
+                item["group"] = {"id": trace.get("group_id"), "name": trace["group_name"]}
+            if balance:
+                item["soc_basis"] = _soc_basis(trace, settings)
+            cells.append(item)
+    y_meta: dict[str, Any]
+    if view == "voltage_current":
+        y_meta = {
+            "voltage": [{"channel": c, "label": _VOLTAGE_LABEL[c], "unit": "V"} for c in channels],
+            "current": dict(zip(("label", "unit"), _CURRENT_UNITS[settings.current_left])),
+        }
+        if settings.current_right != "none":
+            y_meta["current_right"] = dict(zip(("label", "unit"), _CURRENT_UNITS[settings.current_right]))
+    elif view == "dqdv":
+        y_meta = {"label": "dQ/dV", "unit": "mAh/g/V" if settings.derivative_specific else "mAh/V"}
+    elif view == "dvdq":
+        y_meta = {"label": "dV/dQ", "unit": "V/(mAh/g)" if settings.derivative_specific else "V/mAh"}
+    else:
+        soc = settings.balance.unit == "soc"
+        y_meta = {"label": "Estimated SOC" if soc else "Charge balance", "unit": "%" if soc else "mAh"}
+    out: dict[str, Any] = {
+        "view": view,
+        "x": {"label": x_label, "unit": x_unit},
+        "y": y_meta,
+        "max_points": max_points,
+        "cells": cells,
+        "badges": mcp_cycles.plain_badges(result),
+        "downsampled": any_downsampled,
+    }
+    if derivative:
+        out["smoothing_window"] = settings.smoothing_window
+        out["derivative_phase"] = settings.derivative_phase
+        out["derivative_specific"] = settings.derivative_specific
+    if hidden:
+        out["hidden_by_analysis"] = hidden
+    notes: list[str] = []
+    if any_downsampled:
+        notes.append(
+            f"Curves are downsampled to at most {max_points} points per series (the app's min/max envelope "
+            "sampler keeps every narrow excursion). For more detail use fewer cycles (cycles, or cycle_start "
+            f"and cycle_end), fewer samples, or a larger max_points (at most {MAX_POINTS})."
+        )
+    if capped:
+        notes.append(f"Only the first {MAX_SERIES} series are returned; use fewer cycles or samples.")
+    if missing:
+        notes.append("Some values are empty: " + "; ".join(sorted(missing)) + ".")
+    if notes:
+        out["note"] = " ".join(notes)
+    return out
+
+
+def values_summary(shaped: dict, n_samples: int) -> str:
+    series = sum(len(cell["series"]) for cell in shaped["cells"])
+    label = {
+        "voltage_current": "voltage and current",
+        "dqdv": "dQ/dV",
+        "dvdq": "dV/dQ",
+        "charge_balance": "charge balance",
+    }[shaped["view"]]
+    return f"Time/Capacity {label}: {series} series for {n_samples} sample(s)."

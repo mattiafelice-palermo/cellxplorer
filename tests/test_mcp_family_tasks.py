@@ -958,16 +958,16 @@ class StartFromAnalysisTests(FamilyBase):
     def test_families_without_a_task_model_still_say_so(self):
         task = self.start()
         analysis, plot, _ = self.save_and_start(task)
-        plots = [{**plot, "id": "tc", "tab": "time_capacity"}, {**plot, "id": "pol", "tab": "polarization"}]
+        plots = [{**plot, "id": "pol", "tab": "polarization"}]
         analysis.spec = {**analysis.spec, "saved_plots": [plot, *plots]}
         self.db.commit()
-        for plot_id in ("tc", "pol"):
+        for plot_id in ("pol",):
             result = call(self.db, "start_task_from_analysis", analysis_id=analysis.id, plot_id=plot_id)
             self.assertTrue(result["isError"])
             text = result["content"][0]["text"]
             self.assertIn("arrive in a later update", text)
             self.assertIn("Steps", text)
-            self.assertNotIn("Time/Capacity plots", text)
+            self.assertIn("Time/Capacity", text)
 
 
 class GateAndSchemaTests(FamilyBase):
@@ -1013,7 +1013,7 @@ class GateAndSchemaTests(FamilyBase):
             options = schema["properties"]["settings"]["anyOf"]
             refs = [o["$ref"].rsplit("/", 1)[1] for o in options if "$ref" in o]
             self.assertEqual(
-                refs, ["CycleSettings", "StepsSettings", "DcirSettings", "ChargeabilitySettings", "RateCapabilitySettings"]
+                refs, ["CycleSettings", "StepsSettings", "DcirSettings", "ChargeabilitySettings", "RateCapabilitySettings", "TimeCapacitySettings"]
             )
             for ref in refs:
                 self.assertIn(ref, schema["$defs"])

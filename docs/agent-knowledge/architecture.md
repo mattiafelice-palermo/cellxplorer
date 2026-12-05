@@ -143,6 +143,16 @@ connection is on (off by default, `mcp.enabled` in `AppSetting`).
   survive a round trip from an analysis. Pydantic cannot put `$ref`s into `json_schema_extra`, so a
   tool's `settings` schema is patched by `ToolSpec.schema_hook` after `model_json_schema()`. The render
   host draws each family through `savedPlotExportSource.*ExportSource`, the same builders as image export.
+- **MCP Time/Capacity (Spec 126.9).** `time_capacity_compute.py` holds the miss-path compute and the
+  full-detail figure rows that the `/time-capacity` and `/time-capacity/figure` routes and the tools share
+  (no row needed). `scientific_spec` mirrors the card's request (exclusions, hidden groups and, for
+  continuous time, the cycle window cleared), so the tool's overview and the card hit the same cache key
+  (`analysis_cache.time_capacity_keys`, compact, width 1200, standard). `mcp_time_capacity.py` shapes
+  the compact overview into columnar curves and thins them with a hard cap (the engine's downsampler can
+  overshoot). The host draws a figure from the overview plus rows from `POST /render-queue/{id}/figure-data`,
+  the twin of the saved-plot export. Figures are off while `config.MCP_TIME_CAPACITY_FIGURES` is False;
+  `render_figure` then says so and values still work. A Time/Capacity result has no `sources`, so a
+  Time/Capacity-only save pins none. Shading is preserved through kept presentation (`plot_styles`).
 - **A new Cycles setting touches five places** (Spec 126.7). Add the field to `mcp_cycles.CycleSettings`,
   write it in `cycles_spec()` only when the card writes it (absent-by-default keys stay absent so an
   untouched plot equals a new analysis's spec), add its keys to `mcp_cycles._EXPRESSED` (otherwise a task

@@ -23,7 +23,7 @@ from .mcp_cycles import ToolInputError
 
 logger = logging.getLogger(__name__)
 
-SUPPORTED_FAMILIES = ["cycles", "steps", "dcir", "chargeability", "rate_capability"]
+SUPPORTED_FAMILIES = ["cycles", "steps", "dcir", "chargeability", "rate_capability", "time_capacity"]
 # Unexpected exception text can carry source paths or SQL (Spec 126 D2), so it
 # stays in the application log and the model gets this fixed message.
 UNEXPECTED_ERROR = (

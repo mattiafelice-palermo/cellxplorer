@@ -17,7 +17,8 @@ from typing import Any, Literal
 from pydantic import Field
 from sqlalchemy.orm import Session
 
-from . import mcp_cycles, mcp_families, mcp_render_queue, mcp_tasks
+from .. import config
+from . import mcp_cycles, mcp_families, mcp_render_queue, mcp_tasks, mcp_time_capacity
 from .mcp_cycles import CycleSettings, RetentionReference, SampleRef, ToolInputError, _Strict
 
 # Beyond this a figure is kept as a file but not sent inline to the client.
@@ -147,7 +148,7 @@ def _client() -> str | None:
 # ------------------------------------------------------------------ the tools
 
 
-FAMILY_NAMES = Literal["cycles", "steps", "dcir", "chargeability", "rate_capability"]
+FAMILY_NAMES = Literal["cycles", "steps", "dcir", "chargeability", "rate_capability", "time_capacity"]
 
 
 def _settings_schema(schema: dict) -> None:
@@ -368,9 +369,19 @@ def _finish_task(db: Session, args: TaskIdInput) -> dict:
 class TaskValuesInput(_Strict):
     task_id: str
     plot_key: str | None = Field(None, max_length=40, description=PLOT_KEY_NOTE)
+    max_points: int | None = Field(
+        None,
+        ge=2,
+        le=mcp_time_capacity.MAX_POINTS,
+        description=(
+            "Time/Capacity only: the most points returned per curve (one sample, one cycle); default "
+            f"{mcp_time_capacity.DEFAULT_MAX_POINTS}, at most {mcp_time_capacity.MAX_POINTS}. Longer curves are "
+            "downsampled with the app's own min/max envelope sampler."
+        ),
+    )
 
 
-def _family_values(db: Session, view: dict) -> dict:
+def _family_values(db: Session, view: dict, max_points: int | None = None) -> dict:
     family, settings = view["family"], view["settings"]
     effective, problems, resolved = mcp_families.validate(db, family, view["samples"], settings)
     if problems:
@@ -379,7 +390,7 @@ def _family_values(db: Session, view: dict) -> dict:
         db, family, view["samples"], settings, "MCP family values", view["kept"], view["plot_key"]
     )
     result = mcp_families.compute_family(db, family, spec)
-    shaped = mcp_families.shape_values(family, result, spec, settings)
+    shaped = mcp_families.shape_values(family, result, spec, settings, max_points)
     return {
         "summary": mcp_families.values_summary(family, shaped, len(resolved)),
         "family": family,
@@ -405,7 +416,7 @@ def _get_task_values(db: Session, args: TaskValuesInput) -> dict:
             )
             label = (data.get("quantity") or {}).get("label") or view["settings"].quantity
         else:
-            data = _family_values(db, view)
+            data = _family_values(db, view, args.max_points)
             label = mcp_families.FAMILY_LABEL[view["family"]]
     except Exception as error:
         mcp_tasks.end_work(args.task_id, False)
@@ -434,9 +445,17 @@ def _b64(data: bytes) -> str:
     return base64.b64encode(data).decode("ascii")
 
 
+TIME_CAPACITY_FIGURES_OFF = "Figures for Time/Capacity are not available yet; the values are."
+
+
 def _render_figure(db: Session, args: RenderFigureInput) -> dict:
     view = mcp_tasks.current_plot(args.task_id, args.plot_key)
     family, revision = view["family"], view["revision"]
+    if family == "time_capacity" and not config.MCP_TIME_CAPACITY_FIGURES:
+        # Spec 126.9 / D9: gated until a real recording has matched the saved-plot export.
+        prefix = f"{view['name']}: " if view["multi"] else ""
+        mcp_tasks.add_action(args.task_id, f"{prefix}Time/Capacity figures are not available yet")
+        raise ToolInputError(TIME_CAPACITY_FIGURES_OFF + " Use get_task_values for the curves.")
     effective, problems, _resolved = mcp_families.validate(db, family, view["samples"], view["settings"])
     if problems:
         raise ToolInputError("Cannot draw: " + " ".join(problems))
@@ -578,10 +597,15 @@ def _unique_plot_names(plots: list[dict], first_name: str | None) -> None:
 
 
 def _merged_provenance(engine, results: list[dict]) -> dict:
-    """Parser pins of every plot's result: the first result's header plus all cells' sources."""
-    provenance = engine.build_provenance(results[0])
+    """Parser pins of every plot's result: the first result's header plus all cells' sources.
+
+    A Time/Capacity result carries no per-cell source pins (the app never pins from it); with
+    only such plots the provenance pins nothing, so every source resolves to its current parser.
+    """
+    sourced = [result for result in results if "sources" in result]
+    provenance = engine.build_provenance(sourced[0] if sourced else {**results[0], "sources": []})
     sources = {entry["cell_id"]: entry for entry in provenance["sources"]}
-    for result in results[1:]:
+    for result in sourced[1:]:
         for entry in result["sources"]:
             sources.setdefault(entry["cell_id"], entry)
     provenance["sources"] = list(sources.values())
@@ -710,7 +734,7 @@ TASK_TOOLS: list[dict[str, Any]] = [
         "read_only": False,
         "description": (
             "Start an assistant task: a sample set (cells or replicate groups, 1-20) and a first plot "
-            "of a family (cycles by default; steps, dcir, chargeability or rate_capability) with its "
+            "of a family (cycles by default; steps, dcir, chargeability, rate_capability or time_capacity) with its "
             "settings, validated like validate_cycle_settings. Steps and DCIR name protocol steps by "
             "the signatures and step numbers from get_protocol / find_dcir_pulses. Returns the task "
             "snapshot with its ID, plot_key and revision 1. The scientist sees the task in Activity Center."
@@ -725,10 +749,9 @@ TASK_TOOLS: list[dict[str, Any]] = [
         "read_only": False,
         "description": (
             "Start an assistant task from a saved plot of an existing analysis (Cycles, Steps, DCIR, "
-            "chargeability or rate capability): the same samples and settings. Settings the task model "
-            "cannot express (style, formation cycles, hidden samples...) are kept and named in "
-            "kept_from_analysis, so a later save reproduces the plot. Time/Capacity arrives later. "
-            "The analysis is not changed."
+            "chargeability, rate capability or Time/Capacity): the same samples and settings. Settings the "
+            "task model cannot express (style, shading, formation cycles, hidden samples...) are kept and "
+            "named in kept_from_analysis, so a later save reproduces the plot. The analysis is not changed."
         ),
         "input_model": StartFromAnalysisInput,
         "handler": _start_task_from_analysis,
@@ -795,7 +818,9 @@ TASK_TOOLS: list[dict[str, Any]] = [
             "Calculate the values of one plot of a task's current revision: per-cycle values for "
             "Cycles (same as get_cycle_values), per-occurrence lines for Steps and DCIR, curves for "
             "chargeability and capacity per rate for rate capability, at most "
-            f"{mcp_families.MAX_VALUES} values per series."
+            f"{mcp_families.MAX_VALUES} values per series. Time/Capacity returns voltage and current, "
+            "dQ/dV, dV/dQ or charge balance and SOC per sample and cycle, downsampled to max_points "
+            f"(default {mcp_time_capacity.DEFAULT_MAX_POINTS}, at most {mcp_time_capacity.MAX_POINTS}) per curve."
         ),
         "input_model": TaskValuesInput,
         "handler": _get_task_values,
@@ -809,7 +834,7 @@ TASK_TOOLS: list[dict[str, Any]] = [
             "Draw one plot's figure with CellXplorer's own plot builders as a PNG, SVG or PDF "
             "(width 320-4000 px). The open CellXplorer window draws it, so CellXplorer must be "
             "running; otherwise an error says so and get_task_values still works. PNG is returned "
-            "as an image the model can see."
+            "as an image the model can see. Time/Capacity figures are not available yet."
         ),
         "input_model": RenderFigureInput,
         "handler": _render_figure,

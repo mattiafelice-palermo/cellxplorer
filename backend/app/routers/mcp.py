@@ -225,6 +225,41 @@ def render_request_result(request_id: str, db: Session = Depends(get_db)):
     return fast_json(result)
 
 
+class FigureDataRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    x_range: tuple[float, float] | None = None
+    max_points_per_cell: int = Field(ge=1_000, le=250_000)
+
+
+@router.post("/render-queue/{request_id}/figure-data")
+def render_request_figure_data(request_id: str, body: FigureDataRequest, db: Session = Depends(get_db)):
+    """Time/Capacity only (Spec 126.9): the full-detail rows of the claimed request's figure.
+
+    The MCP-scoped twin of ``POST /analyses/{id}/time-capacity/figure``: the window draws the
+    overview first, then asks for the rows inside its x range at its image's resolution.
+    """
+    import math
+
+    from ..services import analysis_engine, time_capacity_compute
+
+    _require_enabled(db)
+    request = _claimed(request_id)
+    if request.family != "time_capacity":
+        raise HTTPException(409, "Only Time/Capacity figures use full-detail rows.")
+    if body.x_range is not None and not all(math.isfinite(value) for value in body.x_range):
+        raise HTTPException(422, "The figure's x range is not finite.")
+    mcp_render_queue.acknowledge(request_id)
+    try:
+        result = time_capacity_compute.compute_figure_result(
+            db, request.spec, None, x_range=body.x_range, max_points_per_cell=body.max_points_per_cell
+        )
+    except analysis_engine.CanonicalCyclingUnavailable as error:
+        raise HTTPException(409, str(error)) from error
+    finally:
+        db.close()
+    return fast_json(result)
+
+
 @router.post("/render-queue/{request_id}/image")
 async def upload_render_image(
     request_id: str,

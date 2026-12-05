@@ -1,4 +1,4 @@
-"""MCP family values against the app's compute routes on the golden corpus (Spec 126.8).
+"""MCP family values against the app's compute routes on the golden corpus (Specs 126.8 and 126.9).
 
 For each of Steps, DCIR, chargeability and rate capability, the committed golden spec is saved as an
 analysis plot, a task is started from it (``start_task_from_analysis``, as the assistant does), and
@@ -27,7 +27,9 @@ sys.path.insert(0, str(ROOT))
 import golden_analysis_support  # noqa: E402
 from app import config  # noqa: E402
 from app.models import Analysis  # noqa: E402
+from app.routers import analyses as analyses_router  # noqa: E402
 from app.services import (  # noqa: E402
+    analysis_engine,
     family_compute,
     mcp_approvals,
     mcp_connector,
@@ -36,6 +38,7 @@ from app.services import (  # noqa: E402
     mcp_task_tools,
     mcp_tasks,
     mcp_tools,
+    time_capacity_compute,
 )
 from app.services.filesystem_cleanup import TemporaryDirectory, remove_tree  # noqa: E402
 
@@ -176,6 +179,115 @@ class GoldenFamilyParityTests(unittest.TestCase):
         comparison = route.get("comparison") or {}
         self.assertEqual(values["comparison"]["available"], comparison.get("available"))
         self.assertEqual(values["comparison"]["common_rates_c"], comparison.get("common_rates_c"))
+
+    # ------------------------------------------------------------- Time/Capacity (Spec 126.9)
+
+    def time_capacity_case(self, case_id: str):
+        """``(task, values, route, expected)`` for a golden Time/Capacity case started from its saved plot."""
+        case = self.manifest_cases[case_id]
+        spec = golden_analysis_support.load_case_spec(self.root, case)
+        plot = mcp_task_tools.build_plot(self.db, spec, "Golden", f"golden-{case_id}", "time_capacity")
+        saved = Analysis(title=f"Golden {case_id}", spec={**copy.deepcopy(spec), "saved_plots": [plot]})
+        self.db.add(saved)
+        self.db.commit()
+        self.addCleanup(lambda: (self.db.delete(saved), self.db.commit()))
+        started = structured(
+            mcp_tools.call_tool(
+                self.db, "start_task_from_analysis", {"analysis_id": saved.id, "plot_id": plot["id"]}
+            )
+        )
+        self.assertEqual(started["plots"][0]["family"], "time_capacity")
+        values = structured(
+            mcp_tools.call_tool(self.db, "get_task_values", {"task_id": started["task_id"], "max_points": 10000})
+        )
+        # The card's overview request for the task's own spec.
+        task_spec, _plot, _task = mcp_task_tools.task_spec_and_plot(self.db, started["task_id"])
+        scientific = time_capacity_compute.scientific_spec(task_spec)
+        route = json.loads(
+            analyses_router.compute_time_capacity_analysis(
+                saved.id,
+                analyses_router.ComputeRequest(
+                    spec=scientific, viewport_width=1200, precision="standard", compact=True
+                ),
+                self.db,
+            ).body
+        )
+        # The same overview the engine gives the golden spec itself.
+        direct = json.loads(
+            json.dumps(
+                analysis_engine.compute_time_capacity(
+                    self.db, copy.deepcopy(spec), None, viewport_width=1200, precision="standard", compact=True
+                )
+            )
+        )
+        expected = golden_analysis_support.load_case_expected(self.root, case)
+        return started, values, route, direct, expected
+
+    def assert_series_equal_golden(self, values, route, direct, expected, columns):
+        """``columns`` maps a series key to ``(result trace column, tolerance)``."""
+        self.assertEqual(values["data_signature"], route["data_signature"])
+        want_trace, got_trace, golden_trace = route["cell_traces"][0], direct["cell_traces"][0], expected["cell_traces"][0]
+        # The MCP spec computes exactly what the golden spec computes.
+        for name in ("cycle", "display_x", "voltage_v", "current_ma", "derivative_x", "derivative_y", "phase"):
+            self.assertEqual(want_trace[name], got_trace[name], name)
+        self.assertEqual(len(values["cells"]), 1)
+        cell = values["cells"][0]
+        self.assertEqual(cell["cell"]["id"], golden_trace["cell_id"])
+        by_cycle: dict = {}
+        for index, cycle in enumerate(golden_trace["cycle"]):
+            key = (cycle, golden_trace["phase"][index] if "phase" in columns else None)
+            by_cycle.setdefault(key, []).append(index)
+        checked = 0
+        for series in cell["series"]:
+            rows = by_cycle[(series["cycle"], series.get("phase"))]
+            for key, (column, tolerance) in columns.items():
+                if key == "phase":
+                    continue
+                if key in ("x", "y") and column.startswith("derivative"):
+                    pairs = [
+                        (golden_trace["derivative_x"][i], golden_trace["derivative_y"][i]) for i in rows
+                        if golden_trace["derivative_x"][i] is not None and golden_trace["derivative_y"][i] is not None
+                    ]
+                    want = [p[0 if key == "x" else 1] for p in pairs]
+                else:
+                    want = [golden_trace[column][i] for i in rows]
+                got = series[key]
+                self.assertEqual(len(got), len(want), (series["cycle"], key))
+                for a, b in zip(got, want):
+                    if b is None:
+                        self.assertIsNone(a)
+                    else:
+                        self.assertTrue(math.isclose(a, b, rel_tol=tolerance, abs_tol=tolerance), (key, a, b))
+                checked += len(got)
+            self.assertFalse(series["downsampled"])
+        self.assertGreater(checked, 100, "the golden Time/Capacity result is empty")
+
+    def test_time_capacity_voltage_current_values_equal_the_route_and_the_golden_result(self):
+        started, values, route, direct, expected = self.time_capacity_case("time_capacity_baseline")
+        settings = started["plots"][0]["settings"]
+        self.assertEqual((settings["view"], settings["x_axis"], settings["electrode_area_cm2"]), ("voltage_current", "time", 1.96))
+        self.assertEqual(settings["max_points_per_cell"], 500000)
+        self.assertEqual(values["view"], "voltage_current")
+        # The overview is rounded for the screen (display_x 6 decimals, voltage and current 5).
+        self.assert_series_equal_golden(
+            values, route, direct, expected,
+            {"x": ("display_x", 2e-6), "voltage_v": ("voltage_v", 2e-5), "current": ("current_ma", 2e-5)},
+        )
+        self.assertEqual([s["cycle"] for s in values["cells"][0]["series"]], [1, 2, 3])
+        self.assertTrue(all(s["duration"]["unit"] == "min" for s in values["cells"][0]["series"]))
+
+    def test_time_capacity_derivative_values_equal_the_route_and_the_golden_result(self):
+        started, values, route, direct, expected = self.time_capacity_case("time_capacity_derivative")
+        self.assertEqual(started["plots"][0]["settings"]["view"], "dqdv")
+        self.assertEqual(values["y"], {"label": "dQ/dV", "unit": "mAh/V"})
+        self.assertEqual(values["smoothing_window"], 7)
+        self.assert_series_equal_golden(
+            values, route, direct, expected,
+            {"x": ("derivative_x", 2e-7), "y": ("derivative_y", 2e-7), "phase": ("phase", 0)},
+        )
+        phases = {(s["cycle"], s["phase"]) for s in values["cells"][0]["series"]}
+        self.assertTrue({"charge", "discharge"} <= {p for _c, p in phases})
+        self.assertTrue(any(s["y_range"] for s in values["cells"][0]["series"]))
 
 
 if __name__ == "__main__":

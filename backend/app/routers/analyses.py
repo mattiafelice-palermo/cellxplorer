@@ -1634,7 +1634,7 @@ def compute_time_capacity_analysis(analysis_id: int, req: ComputeRequest, db: Se
         backend_compute_ms: float | None = None
         if result is None:
             with time_capacity_profiling.profiled_stage(request_profile, "compute_request_setup"):
-                from ..services.process_priority import background_thread_priority
+                from ..services import time_capacity_compute
 
             # Spec 052.6: a transient request is a range the user is dragging
             # past. It is never persisted, so it always misses the result cache
@@ -1654,28 +1654,25 @@ def compute_time_capacity_analysis(analysis_id: int, req: ComputeRequest, db: Se
                         request_context=request_context,
                     )
             with time_capacity_profiling.profiled_stage(request_profile, "compute_request_setup"):
-                compute_options = {
-                    "use_current_versions": req.recompute,
-                    "viewport_width": req.viewport_width,
-                    "precision": req.precision,
-                    "compact": req.compact,
-                    "progress": _progress_callback(job_id),
-                    "request_context": request_context,
-                    "display_origin_cycle_start": req.absolute_time_origin_cycle,
-                }
-                if req.profile:
-                    compute_options["access_diagnostics"] = access_diagnostics
+                progress_callback = _progress_callback(job_id)
             compute_started = perf_counter()
             with time_capacity_profiling.profiled_stage(request_profile, "engine_compute"):
-                from ..services import cache
-
-                with background_thread_priority(req.background), cache.background_layout_reads(req.background):
-                    result = engine.compute_time_capacity(
-                        db,
-                        spec,
-                        a.provenance,
-                        **compute_options,
-                    )
+                # Spec 126.9: the engine call is shared with the AI connection's values path.
+                result = time_capacity_compute.compute_time_capacity_miss(
+                    db,
+                    spec,
+                    a.provenance,
+                    request_context=request_context,
+                    recompute=req.recompute,
+                    viewport_width=req.viewport_width,
+                    precision=req.precision,
+                    compact=req.compact,
+                    background=req.background,
+                    progress=progress_callback,
+                    display_origin_cycle_start=req.absolute_time_origin_cycle,
+                    access_diagnostics=access_diagnostics if req.profile else None,
+                    engine_module=engine,
+                )
             backend_compute_ms = (perf_counter() - compute_started) * 1000.0
             result["cache_status"] = "miss"
             result["data_signature"] = key
@@ -1743,15 +1740,16 @@ def time_capacity_figure_export_data(
         use_current_versions=False,
     )
     _guard_canonical_cycling(db, spec, request_context=request_context)
-    result = engine.compute_time_capacity(
+    from ..services import time_capacity_compute
+
+    result = time_capacity_compute.compute_figure_rows(
         db,
         spec,
         analysis.provenance,
-        precision="standard",
-        compact=True,
+        x_range=x_range,
+        max_points_per_cell=req.max_points_per_cell,
         request_context=request_context,
-        display_x_range=x_range,
-        display_max_points=req.max_points_per_cell,
+        engine_module=engine,
     )
     return fast_json(result)
 

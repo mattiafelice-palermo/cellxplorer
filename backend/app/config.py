@@ -64,4 +64,8 @@ INSTALL_INSTANCE_ID = os.environ.get("CELLXPLORER_INSTALL_INSTANCE_ID", "").stri
 #        and 1.6.5 are explicitly equivalent for Neware source caches (Spec 090).
 CALC_VERSION = "1.6.5"
 
+# Spec 126.9 (D9): the AI connection draws Time/Capacity figures only after a run on a real
+# recording has matched the app's own saved-plot export. Values are always available.
+MCP_TIME_CAPACITY_FIGURES = False
+
 FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"

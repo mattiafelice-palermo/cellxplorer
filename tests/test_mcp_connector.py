@@ -333,7 +333,7 @@ class EndpointTests(ConnectorTestBase):
         self.assertFalse(body["isError"])
         info = body["structuredContent"]
         self.assertEqual((info["cells"], info["replicate_groups"], info["analyses"]), (2, 1, 1))
-        self.assertEqual(info["supported_families"], ["cycles", "steps", "dcir", "chargeability", "rate_capability"])
+        self.assertEqual(info["supported_families"], ["cycles", "steps", "dcir", "chargeability", "rate_capability", "time_capacity"])
         self.assertEqual(info["policies"]["create"], "ask")
         self.assertEqual(info["app_version"], config.APP_VERSION)
         self.assertEqual(json.loads(body["content"][0]["text"]), info)

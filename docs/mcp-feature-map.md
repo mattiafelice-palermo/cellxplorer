@@ -68,9 +68,10 @@ The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
 - [x] Summary metrics: cycles to 80 % retention, fade per 100 cycles, first-cycle loss (`get_cycle_metrics`)
 
 ### Time/Capacity
-- [ ] Voltage against time or capacity for chosen cycles
-- [ ] Cycle windows, pairing, mirroring, charge balance, state of charge, shading
-- [ ] dQ/dV and dV/dQ
+- [x] Voltage against time or capacity for chosen cycles (`family: "time_capacity"`; `get_task_values` returns columnar curves, 2,000 points per series by default, up to 10,000 with `max_points`)
+- [x] Cycle windows, pairing, charge balance, state of charge, current axes and area (settings; shading is kept from a saved plot, not settable)
+- [x] dQ/dV and dV/dQ (split by cycle and phase, smoothing window)
+- [ ] Time/Capacity figures: built but off (`config.MCP_TIME_CAPACITY_FIGURES = False`) until the real-data gate is run
 
 ### Other families
 - [x] Steps (`family: "steps"`: segments and targets, quantity, direction, x axis; values capped at 5,000 per series)
