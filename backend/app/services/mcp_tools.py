@@ -328,20 +328,28 @@ def _model_at(model: Any, path: tuple) -> Any:
     return current if isinstance(current, type) and issubclass(current, BaseModel) else None
 
 
+def _nearest_names(unknown: str, names: list[str]) -> str:
+    """`` (did you mean a, b?)`` for names that contain, are contained in, share words with or resemble ``unknown``."""
+    import difflib
+
+    words = {w for w in unknown.lower().split("_") if len(w) > 2}
+    close = [n for n in names if unknown in n or n in unknown]
+    close += [n for n in difflib.get_close_matches(unknown, names, n=3, cutoff=0.6) if n not in close]
+    if not close and words:
+        ranked = sorted(names, key=lambda n: -len(words & set(n.split("_"))))
+        close = [n for n in ranked if words & set(n.split("_"))][:3]
+    return f" (did you mean {', '.join(close[:4])}?)" if close else ""
+
+
 def _did_you_mean(model: Any, loc: tuple) -> str:
     """For an unknown key, the nearest real field names of the model it was given to."""
-    import difflib
 
     if not loc or not isinstance(loc[-1], str):
         return ""
     holder = _model_at(model, tuple(loc[:-1]))
     if holder is None:
         return ""
-    names = list(holder.model_fields)
-    unknown = loc[-1]
-    close = [n for n in names if unknown in n or n in unknown]
-    close += [n for n in difflib.get_close_matches(unknown, names, n=3, cutoff=0.6) if n not in close]
-    return f" (did you mean {', '.join(close[:4])}?)" if close else ""
+    return _nearest_names(loc[-1], list(holder.model_fields))
 
 
 def _format_validation_error(error: ValidationError, model: Any = None) -> str:
@@ -470,7 +478,8 @@ def call_tool(
 ) -> dict:
     spec = _TOOLS.get(name)
     if spec is None:
-        return error_result(f"Unknown tool: {name}")
+        return error_result(f"Unknown tool: {name}.{_nearest_names(str(name), list(_TOOLS))} "
+                            "The tools/list answer has every tool with its arguments.")
     try:
         session = mcp_sessions.touch(session_id, client_name, elicitation_form, client_id)
     except mcp_sessions.SessionOwnedByAnotherClient:

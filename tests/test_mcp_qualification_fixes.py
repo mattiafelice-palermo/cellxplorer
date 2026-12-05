@@ -286,3 +286,18 @@ class UnknownFieldHintTests(unittest.TestCase):
             )
         self.assertNotIn("did you mean", mcp_tools._format_validation_error(caught.exception, mcp_style_tools.SetFigureStyleInput))
         self.assertNotIn("did you mean", mcp_tools._format_validation_error(caught.exception))
+
+
+class UnknownToolHintTests(unittest.TestCase):
+    def test_a_wrong_tool_name_names_the_nearest_tools(self):
+        from app.services import mcp_tools
+
+        names = list(mcp_tools._TOOLS)
+        self.assertIn("set_figure_style", mcp_tools._nearest_names("set_plot_style", names))
+        self.assertIn("get_raw_data_file", mcp_tools._nearest_names("raw_data", names))
+        self.assertIn("get_cycle_values", mcp_tools._nearest_names("get_cycle_value", names))
+        self.assertEqual(mcp_tools._nearest_names("zzz", names), "")
+        result = mcp_tools.call_tool(None, "set_plot_style", {})
+        self.assertTrue(result["isError"])
+        self.assertIn("Unknown tool: set_plot_style. (did you mean set_figure_style", result["content"][0]["text"])
+        self.assertIn("tools/list", result["content"][0]["text"])
