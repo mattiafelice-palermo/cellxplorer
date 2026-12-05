@@ -78,6 +78,8 @@ class Approval:
     accepted: list[str] = field(default_factory=list)
     # IDs (with a hash of the message) of the confirmation findings the card showed (server side only): the handler runs only with these.
     shown_findings: list[str] | None = None
+    # Spec 126.18: answered once, in CellXplorer only (an always-ask tool such as delete_analysis).
+    once_only: bool = False
 
 
 def reset_for_tests() -> None:
@@ -147,6 +149,7 @@ def await_decision(
     details: list[str] | None = None,
     shown_findings: list[str] | None = None,
     accepted: list[str] | None = None,
+    once_only: bool = False,
 ) -> tuple[str, Approval | None]:
     """Wait for the scientist's answer to a call; ``(outcome, approval)``.
 
@@ -202,6 +205,7 @@ def await_decision(
                         details=list(details or []),
                         shown_findings=list(shown_findings) if shown_findings is not None else None,
                         accepted=list(accepted or []),
+                        once_only=once_only,
                     )
                     _approvals[approval.approval_id] = approval
                 approval.waiters += 1
@@ -211,6 +215,7 @@ def await_decision(
                         call is not None
                         and call.elicitation
                         and not approval.accepted
+                        and not approval.once_only
                         and approval.state == "pending"
                         and announced is not approval
                     ):
@@ -292,6 +297,8 @@ def decide(approval_id: str, decision: str, *, via: str = "app", session_id: str
             raise KeyError(approval_id)
         if approval.state != "pending":
             raise ValueError("This approval was already answered or is no longer waiting.")
+        if approval.once_only and decision not in ("once", "deny"):
+            raise ValueError("This request can only be allowed once or denied.")
         if decision == "deny":
             approval.state = "denied"
         else:
@@ -329,6 +336,7 @@ def pending_list() -> list[dict]:
                     "summary": approval.summary,
                     "details": list(approval.details),
                     "accepted_findings": list(approval.accepted),
+                    "once_only": approval.once_only,
                     "reason": approval.reason,
                     "asked_in_client": approval.elicited,
                     "created_at": mcp_sessions.iso(approval.created),

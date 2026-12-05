@@ -50,7 +50,7 @@ export function timeCapacityVoltageChannelPaletteIndex(
 
 /** One stylable line on a plot. */
 export interface SeriesDescriptor {
-  /** Stable identity, and the key into `series_overrides`: `c12`, `g3`, `c12|voltage`, `ce:c12`. */
+  /** Stable identity, and the key into `series_overrides`: `c12`, `g3`, `c12|voltage`, `y2:coulombic_efficiency:c12`. */
   key: string;
   kind: SeriesKind;
   /** Legend text before any override. */

@@ -285,7 +285,9 @@ class CategoriesTests(SourcesBase):
         for name, category in expected.items():
             self.assertEqual(mcp_tools._TOOLS[name].category, category, name)
             self.assertEqual(mcp_tools._TOOLS[name].read_only, category == "read", name)
-        self.assertFalse([n for n in mcp_tools._TOOLS if "delete" in n or "detach" in n])
+        # Sources are never detached or deleted; the only deleting tool removes an analysis (Spec 126.18).
+        self.assertFalse([n for n in mcp_tools._TOOLS if "detach" in n])
+        self.assertEqual([n for n in mcp_tools._TOOLS if n.startswith("delete")], ["delete_analysis"])
 
 
 # ----------------------------------------------------------------------- the index

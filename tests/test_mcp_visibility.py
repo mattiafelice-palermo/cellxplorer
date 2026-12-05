@@ -462,9 +462,10 @@ class FigureRouteTests(VisibilityBase):
             "plot_key": "p1", "family": "time_capacity", "name": "x", "settings": None, "kept": None, "style": None,
         }
         data = {"samples": [], "title": "t", "revision": 1, "plots": [entry]}
+        # The gate is on since Spec 126.18; switched off, the Watch panel says why.
         with mock.patch(
             "app.services.mcp_task_tools.task_specs_and_plots", return_value=({}, [{}], data, [{}])
-        ):
+        ), mock.patch("app.config.MCP_TIME_CAPACITY_FIGURES", False):
             answer = mcp_router.get_ai_task_figure("t_x", "p1", self.db)
         self.assertFalse(answer["figure_available"])
         self.assertIn("not available yet", answer["reason"])

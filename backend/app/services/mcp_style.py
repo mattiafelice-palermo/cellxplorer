@@ -31,7 +31,12 @@ from .mcp_cycles import SampleRef, ToolInputError, _Strict
 
 EXPORT_VERSION = 4
 HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
-_SERIES_KEY = re.compile(r"^(ce:)?([cg])(\d+)(?:\|(\w+))?$")
+# The app keys a CE line as ``composeSeriesKey({sourceKey, axis: "y2", measure: "coulombic_efficiency"})``
+# (``cycleCeSeriesKey``). ``ce:`` is the key the connection wrote before Spec 126.18; the app never
+# reads it, so it is moved to the app's key whenever a style passes through ``normalize_style``.
+CE_KEY_PREFIX = "y2:coulombic_efficiency:"
+LEGACY_CE_PREFIX = "ce:"
+_SERIES_KEY = re.compile(r"^(ce:|y2:coulombic_efficiency:)?([cg])(\d+)(?:\|(\w+))?$")
 MAX_SERIES = 40
 MAX_PALETTE_COLORS = 20
 MAX_TITLE = 200
@@ -92,6 +97,7 @@ def normalize_style(style: dict | None) -> dict:
                 entry[axis] = {**base[axis], **scoped[axis]}
         scopes[scope] = entry
     merged["axis_scopes"] = scopes
+    _canonical_ce_keys(merged)
     if given and not given.get("legend_mode") and given.get("legend_position"):
         if given["legend_position"] == "inside":
             merged["legend_mode"], merged["legend_side"] = "inside", "left"
@@ -119,6 +125,28 @@ def normalize_style(style: dict | None) -> dict:
         ):
             merged[key] = base[key]
     return merged
+
+
+def _canonical_ce_keys(style: dict) -> None:
+    """Move CE-line entries stored under the old ``ce:`` key to the app's key (Spec 126.18 D1).
+
+    An entry already under the app's key wins field by field: it is what the app shows today.
+    """
+    overrides = style.get("series_overrides")
+    if isinstance(overrides, dict) and any(str(k).startswith(LEGACY_CE_PREFIX) for k in overrides):
+        moved: dict[str, Any] = {k: v for k, v in overrides.items() if not str(k).startswith(LEGACY_CE_PREFIX)}
+        for key, value in overrides.items():
+            if str(key).startswith(LEGACY_CE_PREFIX):
+                target = CE_KEY_PREFIX + str(key)[len(LEGACY_CE_PREFIX):]
+                moved[target] = {**(value or {}), **(moved.get(target) or {})}
+        style["series_overrides"] = moved
+    order = style.get("series_order")
+    if isinstance(order, list) and any(str(k).startswith(LEGACY_CE_PREFIX) for k in order):
+        renamed = [
+            CE_KEY_PREFIX + str(k)[len(LEGACY_CE_PREFIX):] if str(k).startswith(LEGACY_CE_PREFIX) else k
+            for k in order
+        ]
+        style["series_order"] = list(dict.fromkeys(renamed))
 
 
 # ------------------------------------------------------- applyPlotStyleGroups
@@ -360,7 +388,7 @@ def series_key(sample: SampleRef, part: str | None) -> tuple[str, str | None]:
     """``(series_overrides key, colour-map key)`` of a sample's line in the app's identity grammar."""
     base = f"{'c' if sample.kind == 'cell' else 'g'}{sample.id}"
     if part == "ce":
-        return f"ce:{base}", base
+        return f"{CE_KEY_PREFIX}{base}", base
     if part:
         return f"{base}|{part}", None
     return base, None
@@ -542,7 +570,7 @@ def view_style(style: dict | None) -> dict:
         if entry is not None:
             entry.setdefault("color", color)
     for key, color in (full.get("ce_custom_colors") or {}).items():
-        entry = entry_for(f"ce:{key}")
+        entry = entry_for(f"{CE_KEY_PREFIX}{key}")
         if entry is not None:
             entry.setdefault("color", color)
     out["series"] = list(series.values())

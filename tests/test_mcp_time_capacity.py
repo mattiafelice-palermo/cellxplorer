@@ -608,15 +608,22 @@ class DownsamplingTests(TimeCapacityBase):
         self.assertTrue(capped["series_capped"])
 
 
+class GateConstantTests(unittest.TestCase):
+    def test_the_gate_constant_is_on(self):
+        self.assertIs(config.MCP_TIME_CAPACITY_FIGURES, True)
+
+
 class FigureGateTests(TimeCapacityBase):
+    """The gate is on since Spec 126.18; the off path stays covered with the gate patched off."""
+
     def setUp(self):
         super().setUp()
+        gate = mock.patch.object(config, "MCP_TIME_CAPACITY_FIGURES", False)
+        gate.start()
+        self.addCleanup(gate.stop)
         self.app = FastAPI()
         self.app.include_router(mcp_router.router)
         self.app.dependency_overrides[get_db] = lambda: self.db
-
-    def test_the_gate_constant_is_off(self):
-        self.assertIs(config.MCP_TIME_CAPACITY_FIGURES, False)
 
     def test_figures_are_refused_with_the_plain_message_and_nothing_is_queued(self):
         task = structured(self.start_tc(("c1",)))

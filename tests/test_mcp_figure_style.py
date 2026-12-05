@@ -228,7 +228,7 @@ class FigureStyleMergeTests(StyleBase):
             stored["series_overrides"][f"c{c2}"],
             {"line_width": 4, "line_dash": "dash", "name": "Cell two", "color": "#aa0000"},
         )
-        self.assertEqual(stored["series_overrides"][f"ce:g{group}"], {"opacity": 0.4, "color": "#00cc00"})
+        self.assertEqual(stored["series_overrides"][f"y2:coulombic_efficiency:g{group}"], {"opacity": 0.4, "color": "#00cc00"})
         self.assertEqual(stored["custom_colors"], {f"c{c2}": "#aa0000", f"g{group}": "#0000bb"})
         self.assertEqual(stored["ce_custom_colors"], {f"g{group}": "#00cc00"})
         view = structured(call(self.db, "get_figure_style", task_id=task["task_id"]))["style"]["series"]
@@ -543,15 +543,21 @@ class SavedPlotRenderTests(StyleBase):
         self.assertTrue(result["isError"])
         self.assertIn("Open CellXplorer", result["content"][0]["text"])
 
-    def test_time_capacity_stays_gated(self):
+    def test_time_capacity_follows_the_gate(self):
         analysis_id, plot_id = self.save()
         analysis = self.db.get(Analysis, analysis_id)
         spec = copy.deepcopy(analysis.spec)
         spec["saved_plots"][0]["tab"] = "time_capacity"
         analysis.spec = spec
         self.db.commit()
-        self.assertFalse(config.MCP_TIME_CAPACITY_FIGURES)
-        result = call(self.db, "render_saved_plot", analysis_id=analysis_id, plot_id=plot_id)
+        # On (Spec 126.18): the request is queued for the window like any other saved plot.
+        self.assertTrue(config.MCP_TIME_CAPACITY_FIGURES)
+        with mock.patch.object(mcp_render_queue, "WAIT_FOR_WINDOW_SECONDS", 0.2):
+            waited = call(self.db, "render_saved_plot", analysis_id=analysis_id, plot_id=plot_id)
+        self.assertIn("Open CellXplorer", waited["content"][0]["text"])
+        self.assertNotIn("not available yet", waited["content"][0]["text"])
+        with mock.patch.object(config, "MCP_TIME_CAPACITY_FIGURES", False):
+            result = call(self.db, "render_saved_plot", analysis_id=analysis_id, plot_id=plot_id)
         self.assertTrue(result["isError"])
         self.assertIn("not available yet", result["content"][0]["text"])
         self.assertIsNone(mcp_render_queue.try_claim())

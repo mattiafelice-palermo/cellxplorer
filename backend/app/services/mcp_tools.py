@@ -81,6 +81,9 @@ class ToolSpec:
     # Lines for the approval card in CellXplorer only (Spec 126.17 review): real names and paths,
     # resolved on the server. They are never sent to the assistant or to the client's own prompt.
     details: Callable[[Session, Any], list[str]] | None = None
+    # Asks the scientist in CellXplorer on every call, whatever the category allows and whatever the session
+    # was granted; only "Allow once" or "Deny", never offered in the client's own prompt (Spec 126.18: deletion).
+    always_ask: bool = False
 
     def input_schema(self) -> dict:
         schema = self.input_model.model_json_schema()
@@ -91,9 +94,9 @@ class ToolSpec:
     def annotations(self) -> dict:
         """MCP tool annotations (hints clients use to decide on approval).
 
-        No tool deletes anything and none reaches outside the local library, so
-        ``openWorldHint`` is false for all. A tool that replaces something the
-        scientist wrote (a cell's name) says ``destructiveHint: true``.
+        No tool reaches outside the local library, so ``openWorldHint`` is false for
+        all. A tool that replaces or removes something the scientist made (a cell's
+        name, an analysis) says ``destructiveHint: true``.
         """
         return {
             "readOnlyHint": self.read_only,
@@ -297,6 +300,35 @@ def _register_library_tools() -> None:
 
 
 _register_library_tools()
+
+
+def _register_analysis_tools() -> None:
+    """Update a saved plot, preview and delete an analysis (Spec 126.18)."""
+    from . import mcp_analysis_tools
+
+    for tool in mcp_analysis_tools.ANALYSIS_TOOLS:
+        description = tool["description"]
+        if tool["category"] != "read":
+            description = f"{description} {APPROVAL_NOTE}"
+        register(
+            ToolSpec(
+                name=tool["name"],
+                description=f"{description} {DATA_NOTE}",
+                input_model=tool["input_model"],
+                handler=tool["handler"],
+                read_only=tool["category"] == "read",
+                category=tool["category"],
+                idempotent=tool.get("idempotent", False),
+                describe=tool.get("describe"),
+                destructive=tool.get("destructive", False),
+                precheck=tool.get("precheck"),
+                details=tool.get("details"),
+                always_ask=tool.get("always_ask", False),
+            )
+        )
+
+
+_register_analysis_tools()
 
 
 def _register_source_tools() -> None:
@@ -517,7 +549,7 @@ def _gate(
     # A call that carries accepted findings always asks, whatever its category allows: a confirmation
     # finding is by definition one the scientist must see.
     accepts_findings = bool(getattr(parsed, "accept_findings", None))
-    covered = (policy == "allow" or session.covers(category)) and not accepts_findings
+    covered = (policy == "allow" or session.covers(category)) and not accepts_findings and not spec.always_ask
     bulk_category = category in mcp_sessions.BULK_CATEGORIES
     bulk = False
     if covered and bulk_category:
@@ -560,6 +592,7 @@ def _gate(
         details=detail_lines,
         shown_findings=shown_ids,
         accepted=accepted_card,
+        once_only=spec.always_ask,
     )
     if outcome == mcp_approvals.RUN:
         from . import mcp_sources

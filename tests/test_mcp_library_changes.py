@@ -704,7 +704,13 @@ class CategoryAndSafetyTests(LibraryBase):
             self.assertIsNotNone(spec.describe, name)
             self.assertEqual(spec.annotations()["destructiveHint"], name == "rename_cell", name)
             self.assertFalse(spec.annotations()["openWorldHint"], name)
-        self.assertFalse([n for n in mcp_tools._TOOLS if "delete" in n or "remove_" in n.replace("remove_task_plot", "")])
+        # The one deleting tool (Spec 126.18) removes an analysis, never cell data, and always asks.
+        self.assertEqual(
+            [n for n in mcp_tools._TOOLS if "delete" in n or "remove_" in n.replace("remove_task_plot", "")],
+            ["delete_analysis"],
+        )
+        self.assertTrue(mcp_tools._TOOLS["delete_analysis"].always_ask)
+        self.assertTrue(mcp_tools._TOOLS["preview_analysis_deletion"].read_only)
 
     def test_summaries_are_plain_and_quote_library_text(self):
         d = mcp_tools._TOOLS

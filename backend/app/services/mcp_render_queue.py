@@ -98,6 +98,8 @@ class RenderRequest:
     # What the call that asked for it was allowed to see (Spec 126.14): with real names hidden, the
     # window draws from labels, so the figure that goes back to the client carries none.
     access: Any = None
+    # Points the drawn figure leaves outside an axis range, as the window counted them (Spec 126.18).
+    outside_range: list[dict] | None = None
 
     def app_payload(self) -> dict:
         return {
@@ -489,6 +491,16 @@ def store_image(
         request.state = "done"
         _cond.notify_all()
     enforce_file_limits(keep={request_id})
+
+
+def set_outside_range(request_id: str, outside: list[dict]) -> bool:
+    """Record what the window counted outside the figure's axis ranges; only while it is drawing."""
+    with _cond:
+        request = _requests.get(request_id)
+        if request is None or request.state != "claimed":
+            return False
+        request.outside_range = [dict(entry) for entry in outside]
+        return True
 
 
 def fail(request_id: str, message: str) -> bool:

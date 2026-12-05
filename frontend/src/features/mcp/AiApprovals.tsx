@@ -54,7 +54,7 @@ function ApprovalCard({ approval, busy, onDecide }: {
           <Badge variant="light" color="orange" size="sm" style={{ flexShrink: 0 }}>Approval needed</Badge>
         </Group>
         <Group gap="xs">
-          {approvalButtons(approval.category).map((button) => (
+          {approvalButtons(approval.category, approval.once_only === true).map((button) => (
             <Button
               key={button.decision}
               size="xs"

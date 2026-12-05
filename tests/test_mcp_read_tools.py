@@ -463,6 +463,7 @@ class CycleToolTests(ReadToolsBase):
              "get_step_table", "get_raw_data_file",
              "add_plots_to_analysis", "file_analysis", "create_replicate_group", "rename_cell",
              "export_values", "export_figure", "export_portable_report",
+             "update_saved_plot", "preview_analysis_deletion", "delete_analysis",
              "list_sources", "check_continuation", "attach_continuation", "merge_continuation_cell",
              "reorder_sources", "get_index_status", "search_indexed_files", "add_index_folder", "refresh_index",
              "check_files", "import_cells", "get_import_job"},

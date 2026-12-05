@@ -150,7 +150,15 @@ const CATEGORY_NOUN: Record<ApprovalCategory, string> = {
 /** The four answers of an approval card, in display order. */
 export function approvalButtons(
   category: ApprovalCategory,
+  onceOnly = false,
 ): { decision: ApprovalDecision; label: string; primary: boolean }[] {
+  // A request that must be asked every time (Spec 126.18) offers no session-wide answer.
+  if (onceOnly) {
+    return [
+      { decision: "once", label: "Allow once", primary: true },
+      { decision: "deny", label: "Deny", primary: false },
+    ];
+  }
   return [
     { decision: "once", label: "Allow once", primary: true },
     { decision: "category", label: `Allow ${CATEGORY_NOUN[category]} for this session`, primary: false },

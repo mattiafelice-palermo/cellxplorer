@@ -66,6 +66,8 @@ CALC_VERSION = "1.6.5"
 
 # Spec 126.9 (D9): the AI connection draws Time/Capacity figures only after a run on a real
 # recording has matched the app's own saved-plot export. Values are always available.
-MCP_TIME_CAPACITY_FIGURES = False
+# Spec 126.18 ran that gate on the MCP Test library (voltage/current, dQ/dV and charge balance
+# with SOC against the app's saved-plot export) and switched figures on. Set False to switch off.
+MCP_TIME_CAPACITY_FIGURES = True
 
 FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"

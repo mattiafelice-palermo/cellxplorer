@@ -98,8 +98,9 @@ export const HELP_SOURCE: HelpSection[] = [
       },
       {
         text:
-          "When you allow it, the assistant can also save its work as a new analysis, add plots to an analysis, put an analysis in a folder, create a replicate group, " +
-          "rename a cell and export values, figures or a portable report into your Downloads folder. It never deletes anything that holds data, never deletes or changes your source files, and cannot edit cell notes. " +
+          "When you allow it, the assistant can also save its work as a new analysis, add plots to an analysis, update one saved plot from a task plot's style or settings, put an analysis in a folder, create a replicate group, " +
+          "rename a cell and export values, figures or a portable report into your Downloads folder. It can delete an analysis only after you allow that one deletion in CellXplorer (cells, files and source data are never deleted); " +
+          "it never deletes or changes your source files and cannot edit cell notes. " +
           "It can also look for source files on disk, import them as new cells, attach continuation files to a cell and merge a continuation that was imported as its own cell (see Files, imports and the index).",
       },
       {
@@ -158,7 +159,8 @@ export const HELP_SOURCE: HelpSection[] = [
       {
         text:
           "When a call needs your approval, CellXplorer asks in its own window: a card in [[aiActivity]], a badge in the header and a Windows notification. " +
-          "It says in plain words which client wants to do what. Your answers are [[allowOnce]], Allow for this session for that category, [[allowEverything]], or [[deny]].",
+          "It says in plain words which client wants to do what. Your answers are [[allowOnce]], Allow for this session for that category, [[allowEverything]], or [[deny]]. " +
+          "Deleting an analysis always asks, whatever Change is set to and whatever was granted, and can only be allowed once; the card lists its saved plots, folder and tasks first.",
       },
       {
         text:
@@ -329,7 +331,7 @@ export const HELP_SOURCE: HelpSection[] = [
       {
         items: [
           "CellXplorer must be open. Figures are drawn by its window, which may be minimised; with no window open you still get the numbers.",
-          "Time/Capacity figures are not available to assistants yet; their values and dQ/dV curves are.",
+          "Time/Capacity figures keep the plot's x range and draw the rows inside it, as the app's own export does.",
           "Values the assistant reads are exact, but a long calculation can take a while; the assistant is told when to wait.",
           "Turning off [[enable]] disconnects every client at once.",
         ],

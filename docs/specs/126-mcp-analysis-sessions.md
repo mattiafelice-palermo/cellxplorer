@@ -8,6 +8,8 @@ installed build, and Codex is qualified as a real client. Amendment 2 adds child
 which complete the feature in four rounds; none is implemented yet.
 Review document: [review 1](reviews/126-mcp-analysis-sessions-review.md).
 
+**Amendment 5 (2026-12-05, owner request).** To finish an analysis without the desktop window the assistant may update one saved plot of an existing analysis from a task plot, draw Time/Capacity figures (after the D9 gate run on the MCP Test library's real recordings) and delete one analysis. D2 changes: deleting an analysis (its spec, tags, collection links and cached plot images, never cell data) is allowed, always asked in CellXplorer whatever the change category allows. Child 126.18 adds these.
+
 **Amendment 4 (2026-12-05, owner request).** After using the connection from Codex on a real
 library, the owner decided that the assistant should know source paths and checksums (also in
 bulk), should import files as new cells with or without continuations, attach continuations, merge
@@ -221,6 +223,7 @@ final cumulative review runs after round 4.
 | 4 | [126.15 — Qualification and help](126.15-mcp-qualification-help.md) | A second real client, an update while connected, the full acceptance walkthrough, a question set for answer quality, and the help page. |
 | 5 | [126.16 — Bulk calls, step table and raw data files](126.16-mcp-bulk-and-raw-data.md) | Several plots, quantities, values or styled plots per call; a step table with C-rates; lifetime numbers at any threshold; a stitched raw Parquet file per cell read by the assistant's own code (Amendment 3). |
 | 6 | [126.17 — Source files, imports, continuations and the file index](126.17-mcp-sources-imports-index.md) | Paths and checksums (opt-in, bulk), index search, progress and folders, import as new cells, attach and reorder continuations, merge a continuation cell (Amendment 4). |
+| 7 | [126.18 — Finishing a saved analysis](126.18-mcp-saved-analysis-editing.md) | CE legend key fix, update a saved plot from a task plot, Time/Capacity figures, out-of-range point report, delete an analysis (Amendment 5). |
 
 ## Later extensions
 

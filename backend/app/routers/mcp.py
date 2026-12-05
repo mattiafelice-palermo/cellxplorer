@@ -870,6 +870,33 @@ async def upload_render_image(
     return {"accepted": True}
 
 
+class OutsideAxisRange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    axis: str = Field(pattern=r"^[xy][0-9]{0,2}$")
+    title: str | None = Field(default=None, max_length=200)
+    range: list[float] = Field(min_length=2, max_length=2)
+    below: int = Field(ge=0)
+    above: int = Field(ge=0)
+    min: float
+    max: float
+    lines: list[str] = Field(default_factory=list, max_length=10)
+
+
+class RenderNotes(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    outside_range: list[OutsideAxisRange] = Field(default_factory=list, max_length=40)
+
+
+@router.post("/render-queue/{request_id}/notes")
+def note_render_request(request_id: str, body: RenderNotes, db: Session = Depends(get_db)):
+    """Spec 126.18: what the drawn figure leaves outside its axis ranges, sent before the image."""
+    _require_enabled(db)
+    outside = [{**entry.model_dump(), "lines": [line[:200] for line in entry.lines]} for entry in body.outside_range]
+    if not mcp_render_queue.set_outside_range(request_id, outside):
+        raise HTTPException(404, "This figure request is no longer being drawn.")
+    return {"accepted": True}
+
+
 class RenderFailure(BaseModel):
     message: str = Field(default="", max_length=2000)
 

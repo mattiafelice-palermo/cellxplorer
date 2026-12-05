@@ -30,7 +30,9 @@ The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
 - [x] No tool returns source file paths, raw file headers, cell notes or the activity log
 - [x] Unexpected errors return a fixed message; paths and SQL text stay in the app's log
 - [x] Library text (cell, group, analysis names) is labelled as data, not instructions
-- [x] No tool ever deletes or re-imports anything; tools that create or change library objects ask first (create/change policies)
+- [x] No tool deletes cells, source files or source data; tools that create or change library objects ask first (create/change policies)
+- [x] Deleting an analysis (`preview_analysis_deletion`, `delete_analysis`; Spec 126.18): the title must match, it always asks in CellXplorer (no grant, Allow or client prompt covers it) and only once
+- [x] Update one existing saved plot from a task plot (`update_saved_plot`: style, or style and settings; Spec 126.18) without touching the other plots or the samples
 - [x] Limits: 20 tasks, 200 actions per task, 24 h idle expiry, figure queue and size limits
 - [x] Per-launch token for the whole local API (the window has it; other programs are refused), connector routes use client keys
 - [x] Host check against DNS rebinding for the whole API
@@ -71,7 +73,7 @@ The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
 - [x] Voltage against time or capacity for chosen cycles (`family: "time_capacity"`; `get_task_values` returns columnar curves, 2,000 points per series by default, up to 10,000 with `max_points`)
 - [x] Cycle windows, pairing, charge balance, state of charge, current axes and area (settings; shading is kept from a saved plot, not settable)
 - [x] dQ/dV and dV/dQ (split by cycle and phase, smoothing window)
-- [ ] Time/Capacity figures: built but off (`config.MCP_TIME_CAPACITY_FIGURES = False`) until the real-data gate is run
+- [x] Time/Capacity figures: on since Spec 126.18 ran the real-data gate (`config.MCP_TIME_CAPACITY_FIGURES`)
 
 ### Other families
 - [x] Steps (`family: "steps"`: segments and targets, quantity, direction, x axis; values capped at 5,000 per series)
@@ -103,7 +105,7 @@ The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
 - [x] Apply the scientist's saved style presets, by style group as the app does (`list_style_presets`, `apply_style_preset`)
 - [x] Log axes and a plot title in the app itself (Axes section of the style panel), kept in saved plots and exports
 - [ ] Multi-panel figures
-- [x] Redraw an existing saved plot at a chosen size and format (`render_saved_plot`; Time/Capacity stays gated)
+- [x] Redraw an existing saved plot at a chosen size and format (`render_saved_plot`, Time/Capacity included); points outside a manual axis range are reported
 - [ ] Figures when no app window is open (headless drawing)
 - [ ] Measured with the window covered by another app
 - [x] The 1-pixel PNG export truncation is fixed in the app's own export (scale from the rounded layout; a 1000 px request is 1000 px wide)

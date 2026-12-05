@@ -16,6 +16,7 @@ os.environ.setdefault("CELLXPLORER_DATA", tempfile.mkdtemp(prefix="cellxplorer-q
 sys.path.insert(0, str(ROOT / "backend"))
 sys.path.insert(0, str(ROOT))
 
+from app import config  # noqa: E402
 from app.models import AppSetting  # noqa: E402
 from app import process_identity  # noqa: E402
 from app.services import (  # noqa: E402
@@ -248,7 +249,8 @@ class RefusedFigureActivityTests(TimeCapacityBase):
 
     def test_a_refused_time_capacity_figure_is_recorded_as_failed(self):
         task = structured(self.start_tc(("c1",)))
-        result = call(self.db, "render_figure", task_id=task["task_id"])
+        with mock.patch.object(config, "MCP_TIME_CAPACITY_FIGURES", False):
+            result = call(self.db, "render_figure", task_id=task["task_id"])
         self.assertTrue(result["isError"])
         action = structured(call(self.db, "get_task", task_id=task["task_id"]))["actions"][-1]
         self.assertIn("Time/Capacity figures are not available yet", action["text"])

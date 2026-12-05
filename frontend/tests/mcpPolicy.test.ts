@@ -78,6 +78,11 @@ test("approval card buttons map to the four decisions", () => {
   assert.match(approvalButtons("change")[1].label, /changing existing things/);
 });
 
+test("a request asked every time offers only Allow once and Deny (Spec 126.18)", () => {
+  assert.deepEqual(approvalButtons("change", true).map((button) => button.decision), ["once", "deny"]);
+  assert.deepEqual(approvalButtons("change", false).map((button) => button.decision), ["once", "category", "all", "deny"]);
+});
+
 test("approval notifications are bounded, single-line and announced once", () => {
   assert.deepEqual(approvalNotificationText(null, "Save a new analysis 'A'"), {
     client: "An AI client", summary: "save a new analysis 'A'",

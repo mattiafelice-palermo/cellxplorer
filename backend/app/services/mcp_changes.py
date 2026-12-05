@@ -57,6 +57,18 @@ def describe(tool: str, arguments: dict, result: dict) -> tuple[str, str, str] |
             "analysis",
             str(analysis),
         )
+    if tool == "update_saved_plot":
+        if not result.get("changed") or analysis is None:
+            return None
+        return (
+            f"updated plot '{_clean(result.get('plot_name', ''))}' in analysis '{_clean(result.get('title', ''))}'",
+            "analysis",
+            str(analysis),
+        )
+    if tool == "delete_analysis":
+        if not result.get("deleted"):
+            return None
+        return f"deleted analysis '{_clean(result.get('title', ''))}'", "", ""
     if tool == "file_analysis":
         if analysis is None:
             return None

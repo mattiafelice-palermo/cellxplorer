@@ -860,6 +860,47 @@ def set_saved(task_id: str, analysis_id: int) -> None:
             _persist_locked()
 
 
+def tasks_linked_to_analysis(analysis_id: int) -> list[dict[str, Any]]:
+    """Every live task that names ``analysis_id`` (Spec 126.18), whoever owns it.
+
+    ``links`` says how: started from it, saved into it, or (``held``) the copy the scientist works in
+    after taking the task over. ``own`` is true for the calling client's own tasks.
+    """
+    with _lock:
+        _purge_locked()
+        rows = []
+        for task in _tasks.values():
+            held = task.held and task.held_copy_id == analysis_id
+            links = [
+                name
+                for name, value in (("started_from", task.source_analysis_id), ("saved_into", task.saved_analysis_id))
+                if value == analysis_id
+            ]
+            if held:
+                links.append("held_copy")
+            if links:
+                rows.append(
+                    {"task_id": task.id, "title": task.title, "links": links, "held": held, "own": _owned(task)}
+                )
+        return rows
+
+
+def unlink_analysis(analysis_id: int) -> int:
+    """Forget a deleted analysis in every task that was started from or saved into it; the count of tasks."""
+    with _lock:
+        changed = 0
+        for task in _tasks.values():
+            touched = False
+            if task.source_analysis_id == analysis_id:
+                task.source_analysis_id, touched = None, True
+            if task.saved_analysis_id == analysis_id:
+                task.saved_analysis_id, touched = None, True
+            changed += touched
+        if changed:
+            _persist_locked()
+        return changed
+
+
 def full_task(task_id: str) -> dict[str, Any] | None:
     """Raw fields for the app's Open a copy and the save path; None when gone."""
     with _lock:

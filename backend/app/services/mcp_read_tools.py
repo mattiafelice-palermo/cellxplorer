@@ -776,7 +776,8 @@ READ_TOOLS: list[dict[str, Any]] = [
         "description": (
             "Describe one saved plot of an analysis (family, samples, main settings) and, when a "
             "figure is already cached for its current data, return it as a PNG image and an SVG "
-            "resource."
+            "resource. The cached figure is the app's small card preview; to inspect the plot "
+            "itself at a readable size, use render_saved_plot."
         ),
         "input_model": GetSavedPlotInput,
         "handler": _get_saved_plot,

@@ -619,6 +619,8 @@ export interface McpPendingApproval {
   /** Real names and paths for this card only; never sent to the assistant. */
   details?: string[];
   accepted_findings?: string[];
+  /** Spec 126.18: answered here only, with Allow once or Deny (deleting an analysis). */
+  once_only?: boolean;
   /** "policy" when the category asks, "bulk" when the bulk guard tripped. */
   reason: "policy" | "bulk";
   created_at: string;
@@ -737,6 +739,9 @@ export async function uploadMcpRenderImage(
   if (!res.ok) throw new ApiError(res.status, res.statusText);
 }
 
+/** Spec 126.18: points the drawn figure leaves outside an axis range, sent before the image. */
+export const postMcpRenderNotes = (requestId: string, notes: { outside_range: unknown[] }) =>
+  post<{ accepted: boolean }>(`/api/mcp/render-queue/${encodeURIComponent(requestId)}/notes`, notes);
 export const failMcpRender = (requestId: string, message: string) =>
   post<{ accepted: boolean }>(`/api/mcp/render-queue/${encodeURIComponent(requestId)}/failed`, { message });
 export const putMcpSettings = (body: McpSettingsUpdate) => put<McpSettings>("/api/mcp/settings", body);
@@ -1757,7 +1762,7 @@ export interface PlotStyle {
   export_include_title: boolean;
   /**
    * Per-series appearance, keyed by series identity (`c<cell_id>`,
-   * `g<group_id>`, or those prefixed `ce:` for the CE overlay). Absent means
+   * `g<group_id>`, or `y2:coulombic_efficiency:<key>` for the CE overlay). Absent means
    * the plot renders exactly as it did before per-series styling existed.
    */
   series_overrides?: Record<string, SeriesStyleOverride>;

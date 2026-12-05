@@ -326,6 +326,7 @@ def _render_saved_plot(db: Session, args: RenderSavedPlotInput) -> dict:
         structured, args.format, files, f"cellxplorer://analysis/{args.analysis_id}/plot/{args.plot_id}"
     )
     structured["summary"] = f"Drew {args.format.upper()} {width} × {height or '?'} px of the saved plot."
+    mcp_task_tools.report_outside_range(structured, finished)
     return structured
 
 

@@ -182,7 +182,8 @@ function AiActivity({ tasks, onOpenAnalysis, onWatch, focusTaskId }: {
           <Accordion.Item value={task.task_id} key={task.task_id}>
             <Accordion.Control icon={<IconSparkles size={17} />}>
               <Group justify="space-between" wrap="nowrap" gap="xs" pr="xs">
-                <Box style={{ minWidth: 0 }}>
+                {/* A zero basis keeps a long title or action line truncated instead of widening the panel. */}
+                <Box style={{ minWidth: 0, flex: "1 1 0", width: 0 }}>
                   <Text size="sm" fw={700} truncate title={task.title}>{task.title}</Text>
                   <Text size="xs" c="dimmed" mt={2} truncate>
                     {task.client_name ? `${task.client_name} \u00b7 ` : ""}

@@ -98,8 +98,11 @@ test("the Codex line is the one the settings page tells the scientist to add", (
   assert.ok(settingsSource.includes(code!.replaceAll('"', "&quot;")) || settingsSource.includes(code!));
 });
 
-test("the help states that no model decides approvals and nothing is deleted", () => {
+test("the help states that no model decides approvals and what may be deleted", () => {
   const text = resolveHelpText(everyText().join("\n")).toLowerCase();
   assert.match(text, /no language model inside cellxplorer decides/);
-  assert.match(text, /never deletes anything that holds data/);
+  // Spec 126.18: only an analysis, each time allowed once in CellXplorer; never cells, files or source data.
+  assert.match(text, /delete an analysis only after you allow that one deletion in cellxplorer/);
+  assert.match(text, /cells, files and source data are never deleted/);
+  assert.match(text, /deleting an analysis always asks/);
 });

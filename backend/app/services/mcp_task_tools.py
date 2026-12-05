@@ -936,7 +936,29 @@ def _draw_figure(db: Session, args: RenderFigureInput) -> tuple[dict[str, Any], 
         "bytes": len(full),
     }
     structured["summary"] = f"Drew {fmt} {width} × {height or '?'} px for revision {revision}."
+    report_outside_range(structured, finished)
     return structured, files, finished
+
+
+def report_outside_range(structured: dict[str, Any], finished: Any) -> None:
+    """Say which points the figure's axis ranges leave out (Spec 126.18 D4); they are never dropped from the values."""
+    outside = getattr(finished, "outside_range", None)
+    if not outside:
+        return
+    structured["outside_axis_range"] = outside
+    parts = []
+    for entry in outside:
+        count = entry["below"] + entry["above"]
+        low, high = entry["range"]
+        lines = f" ({', '.join(entry['lines'][:3])})" if entry.get("lines") else ""
+        parts.append(
+            f"{count} point{'s' if count != 1 else ''} outside the {entry['axis']} axis range {low:g} to {high:g}, "
+            f"from {entry['min']:g} to {entry['max']:g}{lines}"
+        )
+    structured["summary"] += (
+        " Not drawn because of the axis range: " + "; ".join(parts) + ". They are still in the values; widen or "
+        "clear the range to show them."
+    )
 
 
 def _render_figure(db: Session, args: RenderFigureInput) -> dict:
@@ -1295,7 +1317,8 @@ TASK_TOOLS: list[dict[str, Any]] = [
             "Draw one plot's figure with CellXplorer's own plot builders as a PNG, SVG or PDF "
             "(width 320-4000 px). The open CellXplorer window draws it, so CellXplorer must be "
             "running; otherwise an error says so and get_task_values still works. PNG is returned "
-            "as an image the model can see. Time/Capacity figures are not available yet."
+            "as an image the model can see. A Time/Capacity figure keeps the plot's x range and draws "
+            "the rows inside it at the image's resolution, as the app's own export does."
         ),
         "input_model": RenderFigureInput,
         "handler": _render_figure,

@@ -252,6 +252,7 @@ Cellxplorer/
 │           ├── mcp_style.py        FigureStyle model, Python ports of normalizePlotStyle/applyPlotStyleGroups (Spec 126.10)
 │           ├── mcp_style_tools.py  set/get_figure_style, style presets, render_saved_plot (Spec 126.10)
 │           ├── mcp_library_tools.py MCP add_plots_to_analysis, file_analysis, create_replicate_group, rename_cell and the export tools (Spec 126.11)
+│           ├── mcp_analysis_tools.py MCP update_saved_plot, preview_analysis_deletion and always-asked delete_analysis (Spec 126.18)
 │           ├── mcp_exports.py      Task values as CSV/XLSX tables, units in headers (Spec 126.11)
 │           ├── download_files.py   Never-overwriting write into the download folder plus Downloads history, shared by POST /downloads and MCP exports (Spec 126.11)
 │           ├── replicate_groups.py Replicate-group creation rules shared by the route and the MCP tool (Spec 126.11)
@@ -341,7 +342,8 @@ Cellxplorer/
 │   │   │   ├── mcp/                AI figure render host, queue loop, AI activity policy; Watch panel, watch figure,
 │   │   │   │                       task copy and visibility policy (Specs 126.3/126.12)
 │   │   │   │                       and AiApprovals.tsx approval cards/sessions (Spec 126.5); mcpAccessPolicy.ts (Spec 126.14); mcpConnectPolicy.ts (choice list and default connection name, Spec 126.16);
-│   │   │   │                       AiHelp.tsx and mcpHelpContent.ts, the "How it works" help of Settings → AI connection (Spec 126.15)
+│   │   │   │                       AiHelp.tsx and mcpHelpContent.ts, the "How it works" help of Settings → AI connection (Spec 126.15);
+│   │   │   │                       mcpAxisRange.ts, points a drawn figure leaves outside a manual axis range (Spec 126.18)
 │   │   │   └── analyses/
 │   │   │       ├── database/       Analysis Database collection and preview workflow
 │   │   │       ├── editor/
@@ -457,6 +459,7 @@ Cellxplorer/
 │   ├── test_mcp_sources_review5.py MCP client-prompt, late-attach, hidden-name reason and memo-only header regressions (Spec 126.17 review 5)
 │   ├── test_mcp_sources_review6.py MCP attach pre-commit writes, late add_index_folder and app-attach callback regressions (Spec 126.17 review 6)
 │   ├── test_mcp_sources_notes.py   Merge keeps or appends notes instead of refusing; AI import fills notes from Remarks (Spec 126.17 Amendment 1)
+│   ├── test_mcp_saved_analysis.py  CE legend keys, update_saved_plot, analysis deletion, out-of-range reports (Spec 126.18)
 │   ├── test_mcp_bulk_raw.py        MCP batch plots/quantities/style, thresholds, step table, raw data file and its load rules (Spec 126.16)
 │   ├── test_mcp_family_golden_parity.py MCP family values against the routes on the golden corpus (Spec 126.8)
 │   ├── test_chargeability.py       Formula matching and raw-curve scientific tests

@@ -319,6 +319,7 @@ class EndpointTests(ConnectorTestBase):
              "get_step_table", "get_raw_data_file",
              "add_plots_to_analysis", "file_analysis", "create_replicate_group", "rename_cell",
              "export_values", "export_figure", "export_portable_report",
+             "update_saved_plot", "preview_analysis_deletion", "delete_analysis",
              "list_sources", "check_continuation", "attach_continuation", "merge_continuation_cell",
              "reorder_sources", "get_index_status", "search_indexed_files", "add_index_folder", "refresh_index",
              "check_files", "import_cells", "get_import_job"],
@@ -342,14 +343,19 @@ class EndpointTests(ConnectorTestBase):
              "get_cycle_values", "validate_cycle_settings", "browse_folders", "get_protocol", "get_analysis",
              "get_cycle_metrics", "compare_groups", "explain_quantity", "find_dcir_pulses", "get_task", "list_tasks",
              "get_figure_style", "list_style_presets", "render_saved_plot", "list_sources", "get_import_job",
-             "get_index_status", "search_indexed_files"},
+             "get_index_status", "search_indexed_files", "preview_analysis_deletion"},
         )
         for name, a in hints.items():
             self.assertEqual(set(a), {"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"}, name)
-            # No tool deletes data and none reaches outside the library; only rename_cell
-            # replaces something the scientist wrote (Spec 126.11) and merge_continuation_cell
-            # removes the empty shell of a merged cell (Spec 126.17).
-            self.assertEqual(a["destructiveHint"], name in {"rename_cell", "merge_continuation_cell"}, name)
+            # No tool deletes cell data and none reaches outside the library; rename_cell and
+            # update_saved_plot replace something the scientist wrote (Specs 126.11/126.18),
+            # merge_continuation_cell removes the empty shell of a merged cell (Spec 126.17) and
+            # delete_analysis removes one analysis, always asked (Spec 126.18).
+            self.assertEqual(
+                a["destructiveHint"],
+                name in {"rename_cell", "merge_continuation_cell", "update_saved_plot", "delete_analysis"},
+                name,
+            )
             self.assertFalse(a["openWorldHint"], name)
         # get_task_values records an action in the task, so it is not read-only.
         self.assertFalse(hints["get_task_values"]["readOnlyHint"])

@@ -9,6 +9,7 @@ import {
   getMcpSettings,
   nextMcpRenderRequest,
   postBlob,
+  postMcpRenderNotes,
   uploadMcpRenderImage,
   type McpRenderRequest,
   type TimeCapacityResult,
@@ -35,6 +36,7 @@ import {
   modelCopySize,
   pngDimensions,
 } from "./mcpPolicy";
+import { pointsOutsideAxisRanges } from "./mcpAxisRange";
 import { FAMILY_TAB, sourceFor } from "./mcpFamilySource";
 import { isStaleRenderRequest, serveRenderQueue } from "./mcpRenderQueue";
 
@@ -149,6 +151,16 @@ async function drawRequest(request: McpRenderRequest): Promise<void> {
     const problem = plotExportSizeProblem(request.format, plan);
     if (problem) throw new Error(`The image is too large to draw: ${problem}`);
     const figureOf = (traces: Plotly.Data[]) => exportFigure(traces, source.layout, style, request.plot.name, plan);
+    // Points the figure's axis ranges leave out are reported to the assistant, never dropped (Spec 126.18).
+    const outside = pointsOutsideAxisRanges(
+      figureOf(request.format === "png" ? source.pngTraces : source.traces) as unknown as {
+        data: unknown[];
+        layout: Record<string, unknown>;
+      },
+    );
+    if (outside.length > 0) {
+      await postMcpRenderNotes(request.id, { outside_range: outside }).catch(() => undefined);
+    }
     let blob: Blob;
     try {
       blob = await renderPlotImage(
