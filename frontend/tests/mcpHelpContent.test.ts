@@ -18,7 +18,7 @@ function everyText(): string[] {
 test("the help has the sections a scientist needs, each with content", () => {
   assert.deepEqual(
     HELP_SECTIONS.map((section) => section.id),
-    ["what-it-does", "what-leaves", "approvals", "control", "codex", "claude-desktop", "examples", "bulk-and-raw", "limits"],
+    ["what-it-does", "what-leaves", "approvals", "control", "codex", "claude-desktop", "examples", "bulk-and-raw", "files-imports-index", "limits"],
   );
   for (const section of HELP_SECTIONS) {
     assert.ok(section.title.length > 0, section.id);
@@ -51,7 +51,7 @@ test("the settings page renders the labels the help names", () => {
   assert.deepEqual(POLICY_ROWS.map((row) => row.label), ["Work", "Create", "Change"]);
   const helpText = everyText().join("\n");
   for (const row of POLICY_ROWS) assert.match(resolveHelpText(helpText), new RegExp(String.raw`\b${row.label}\b`));
-  assert.deepEqual(SHARE_FIELDS.map((field) => field.key).sort(), ["channel", "notes", "user_metadata"]);
+  assert.deepEqual(SHARE_FIELDS.map((field) => field.key).sort(), ["channel", "notes", "paths", "user_metadata"]);
 });
 
 test("names of buttons and tabs elsewhere in the app are the ones the help uses", () => {
@@ -74,10 +74,11 @@ test("what never leaves the computer matches the access settings", () => {
   const leaves = HELP_SOURCE.find((section) => section.id === "what-leaves");
   assert.ok(leaves);
   const never = (leaves.blocks.find((block) => block.items)?.items ?? []).join(" ").toLowerCase();
-  for (const word of ["file paths", "checksums", "barcodes", "remarks", "device", "raw source files", "activity log", "cell notes"]) {
+  for (const word of ["barcodes", "remarks", "device", "raw source files", "activity log", "cell notes"]) {
     assert.ok(never.includes(word), `the "never" list misses ${word}`);
   }
-  for (const word of ["Barcodes", "remarks", "device identifiers", "file paths", "checksums"]) {
+  assert.ok(never.includes("file paths") && never.includes("unless you tick"), "paths are shared only when ticked");
+  for (const word of ["Barcodes", "remarks", "device identifiers"]) {
     assert.ok(NEVER_SHARED.includes(word), `NEVER_SHARED no longer says ${word}`);
   }
 });
@@ -100,5 +101,5 @@ test("the Codex line is the one the settings page tells the scientist to add", (
 test("the help states that no model decides approvals and nothing is deleted", () => {
   const text = resolveHelpText(everyText().join("\n")).toLowerCase();
   assert.match(text, /no language model inside cellxplorer decides/);
-  assert.match(text, /never deletes anything/);
+  assert.match(text, /never deletes anything that holds data/);
 });

@@ -99,7 +99,8 @@ export const HELP_SOURCE: HelpSection[] = [
       {
         text:
           "When you allow it, the assistant can also save its work as a new analysis, add plots to an analysis, put an analysis in a folder, create a replicate group, " +
-          "rename a cell and export values, figures or a portable report into your Downloads folder. It never deletes anything, never imports or re-imports source files, and cannot edit cell notes.",
+          "rename a cell and export values, figures or a portable report into your Downloads folder. It never deletes anything that holds data, never deletes or changes your source files, and cannot edit cell notes. " +
+          "It can also look for source files on disk, import them as new cells, attach continuation files to a cell and merge a continuation that was imported as its own cell (see Files, imports and the index).",
       },
       {
         text:
@@ -121,11 +122,10 @@ export const HELP_SOURCE: HelpSection[] = [
       {
         text: "These never go to the AI provider, whatever the assistant asks:",
         items: [
-          "file paths and folder names on your disk, and file checksums",
           "barcodes, remarks and device or instrument identifiers",
           "the raw source files and their headers",
           "the activity log",
-          "cell notes and your own metadata entries, unless you tick them under [[extraDetails]]",
+          "cell notes, your own metadata entries, instrument channels and file paths with checksums, unless you tick them under [[extraDetails]]",
         ],
       },
       {
@@ -276,6 +276,37 @@ export const HELP_SOURCE: HelpSection[] = [
           "Only one file is prepared at a time, in the background at low priority. You see it under Processing in the [[activityCenter]] and can cancel it there.",
           "A file is reused while the cell is unchanged. Files not returned for 14 days are deleted, the folder is kept under 4 GB, and turning off [[enable]] deletes the folder.",
         ],
+      },
+    ],
+  },
+  {
+    id: "files-imports-index",
+    title: "Files, imports and the index",
+    blocks: [
+      {
+        text:
+          "Tick File paths and checksums under [[extraDetails]] and the assistant can see where each source file is and its checksum, for many cells at once. " +
+          "Those paths show real file and folder names even when [[hideNames]] is on. Barcodes, remarks and device identifiers are still never shared.",
+      },
+      {
+        text: "What the assistant can do with source files, by the category each action falls in:",
+        items: [
+          "Read: list the source files of cells, search the file index (files on disk, imported or not, for example every file with more than 300 cycles), read how far indexing has got and follow an import.",
+          "Work: check files before importing, check whether files or another cell continue a cell, and start a refresh of the index.",
+          "Create: import files as new cells, one file per cell or several files as one continued cell.",
+          "Change: attach continuation files to a cell, reorder a cell's sources, add a folder to the index, and merge a cell that was imported separately into the cell it continues.",
+        ],
+      },
+      {
+        text:
+          "Merging moves every source file of the second cell to the end of the first cell's chain; parsed data is kept and nothing is read again. " +
+          "The second cell is then removed because it is empty. This is the only removal an assistant can cause, and it is refused if that cell is in an analysis, a replicate group or a folder, or has notes, tags or your own metadata. " +
+          "The refusal lists what uses it so you can decide. You can also merge two cells yourself in Cell details.",
+      },
+      {
+        text:
+          "Importing never moves or changes the source files; CellXplorer only records where they are. With Chosen folders under [[reach]], searching the file index and importing are not limited by folders (files are not in folders yet), " +
+          "and a cell the assistant imports is placed in the folder it names, or in your first chosen folder.",
       },
     ],
   },

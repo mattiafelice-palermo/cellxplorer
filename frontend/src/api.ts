@@ -508,7 +508,7 @@ export interface McpSettings {
 export interface McpAccess {
   scope: { mode: "library" | "folders"; folder_ids: number[] };
   hide_names: boolean;
-  share: { channel: boolean; notes: boolean; user_metadata: boolean };
+  share: { channel: boolean; notes: boolean; user_metadata: boolean; paths: boolean };
 }
 
 export interface McpClient {
@@ -3173,6 +3173,47 @@ export function attachCellContinuations(cellId: number, body: AttachContinuation
 
 export function reorderCellSources(cellId: number, body: ReorderSourcesRequest) {
   return post<SourceLifecycleMutationResult>(`/api/cells/${cellId}/reorder`, body);
+}
+
+export interface CellMergeUse {
+  kind: string;
+  id?: number;
+  name?: string;
+  detail?: string;
+  via?: string;
+}
+
+export interface CellMergePreview {
+  cell: { id: number; name: string };
+  other: { id: number; name: string };
+  findings: ContinuationFinding[];
+  blocking_findings: ContinuationFinding[];
+  confirmation_findings: ContinuationFinding[];
+  inspection_complete: boolean;
+  suggested_order: string[];
+  moves_sources: { source_file_id: number; filename: string }[];
+  last_measurement_of_cell: string | null;
+  first_measurement_of_other: string | null;
+  uses: CellMergeUse[];
+  reasons: string[];
+  can_merge: boolean;
+}
+
+export interface CellMergeResult {
+  cell: { id: number; name: string };
+  removed_cell: { id: number; name: string };
+  moved_source_ids: number[];
+  sources: { file_id: number; filename: string }[];
+}
+
+/** Spec 126.17: the continuation check and the list of what uses the other cell. Changes nothing. */
+export function previewCellMerge(cellId: number, otherId: number) {
+  return get<CellMergePreview>(`/api/cells/${cellId}/merge-from/${otherId}/preview`);
+}
+
+/** Moves the other cell's sources to the end of this cell's chain and removes the empty other cell. */
+export function mergeCellFrom(cellId: number, otherId: number, acceptFindings: string[]) {
+  return post<CellMergeResult>(`/api/cells/${cellId}/merge-from/${otherId}`, { accept_findings: acceptFindings });
 }
 
 export function detachCellSource(cellId: number, fileId: number, body?: DetachSourceRequest) {

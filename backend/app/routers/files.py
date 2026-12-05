@@ -6935,6 +6935,41 @@ def reorder_cell_sources(
     return _cell_level_mutation_response(reorder_files(test.id, req, db))
 
 
+class MergeCellRequest(BaseModel):
+    accept_findings: list[str] = Field(default_factory=list, max_length=50)
+
+
+def _merge_http_error(error) -> HTTPException:
+    return HTTPException(error.status, {"message": error.message, **error.detail})
+
+
+@router.get("/cells/{cell_id}/merge-from/{other_id}/preview")
+def preview_cell_merge(cell_id: int, other_id: int, db: Session = Depends(get_db)):
+    """Check what merging another cell's sources into this one would do. Changes nothing (Spec 126.17)."""
+    from ..services import cell_merge
+
+    try:
+        return cell_merge.preview(db, cell_id, other_id)
+    except cell_merge.MergeError as error:
+        raise _merge_http_error(error) from None
+
+
+@router.post("/cells/{cell_id}/merge-from/{other_id}")
+def merge_cell_from(
+    cell_id: int,
+    other_id: int,
+    req: MergeCellRequest | None = None,
+    db: Session = Depends(get_db),
+):
+    """Move every source of another cell to the end of this cell's chain and remove the empty cell."""
+    from ..services import cell_merge
+
+    try:
+        return cell_merge.merge(db, cell_id, other_id, (req.accept_findings if req else []))
+    except cell_merge.MergeError as error:
+        raise _merge_http_error(error) from None
+
+
 @router.post("/cells/{cell_id}/detach/{file_id}")
 def detach_cell_source(
     cell_id: int,

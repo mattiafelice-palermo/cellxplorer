@@ -314,7 +314,7 @@ class OptInFieldTests(AccessBase):
         for secret in (CHANNEL, NOTE, USER_ENTRY):
             self.assertNotIn(secret, text)
         self.assertEqual(
-            mcp_access.settings_payload(self.db)["share"], {"channel": False, "notes": False, "user_metadata": False}
+            mcp_access.settings_payload(self.db)["share"], {"channel": False, "notes": False, "user_metadata": False, "paths": False}
         )
 
     def test_each_field_appears_only_when_ticked(self):

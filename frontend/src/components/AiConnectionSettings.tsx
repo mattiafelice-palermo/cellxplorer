@@ -369,7 +369,7 @@ export function AiConnectionSettings() {
               <div>
                 <Text size="sm" fw={600}>{SETTINGS_LABELS.reach}</Text>
                 <Text size="xs" c="dimmed">
-                  Chosen folders cover cells, replicate groups and analyses placed in them, with everything below. Anything else looks like it does not exist to the assistant.
+                  Chosen folders cover cells, replicate groups and analyses placed in them, with everything below. Anything else looks like it does not exist to the assistant. Searching the file index and importing files are not limited by folders (files are not in folders yet); a cell the assistant imports goes into the folder it names, or your first chosen folder.
                 </Text>
               </div>
               <SegmentedControl

@@ -244,6 +244,11 @@ Cellxplorer/
 │           ├── mcp_sessions.py     In-memory bridge sessions, session grants and bulk guard (Spec 126.5)
 │           ├── mcp_approvals.py    Pending approvals, waiting calls and decisions (Spec 126.5)
 │           ├── mcp_task_tools.py   Task, render_figure and save_as_new_analysis tools (Spec 126.3)
+│           ├── mcp_sources.py      MCP list_sources, check/attach/merge/reorder continuations (Spec 126.17)
+│           ├── mcp_file_inspect.py MCP opaque file_ref values and bounded file inspection (Spec 126.17)
+│           ├── mcp_import_tools.py MCP check_files, import_cells, get_import_job (Spec 126.17)
+│           ├── mcp_index_tools.py  MCP file-index status, search, add folder, refresh (Spec 126.17)
+│           ├── cell_merge.py       Merge one Cell's sources onto another's chain; MCP and app route (Spec 126.17)
 │           ├── mcp_style.py        FigureStyle model, Python ports of normalizePlotStyle/applyPlotStyleGroups (Spec 126.10)
 │           ├── mcp_style_tools.py  set/get_figure_style, style presets, render_saved_plot (Spec 126.10)
 │           ├── mcp_library_tools.py MCP add_plots_to_analysis, file_analysis, create_replicate_group, rename_cell and the export tools (Spec 126.11)
@@ -329,6 +334,7 @@ Cellxplorer/
 │   │   │   ├── BetaBootstrapCoordinator.tsx Shared Beta/Alpha first-launch setup (Specs 022/053.3)
 │   │   │   ├── WhatsNewCoordinator.tsx Next-release feature introduction and bundled search guide
 │   │   │   ├── AppUpdateModal.tsx
+│   │   │   ├── MergeCellModal.tsx   Merge another Cell into this one: preview, findings, uses (Spec 126.17)
 │   │   │   ├── FolderTrackingSettingsModal.tsx  Continued-Cell folder tracking settings (Spec 047.4)
 │   │   │   └── ImportProgressPanel.tsx  Staged import scan, inspection, and registration progress (Spec 035.6)
 │   │   ├── features/               Feature-owned frontend modules
@@ -394,6 +400,7 @@ Cellxplorer/
 │   │   ├── analysisUpdateNotifications.ts  Desktop data-update toast and activation bridge
 │   │   ├── analysisUpdateNoticePolicy.ts  Database-scoped update acknowledgement and counts
 │   │   ├── useImportJobProgress.ts   Tokenized staged import progress polling (Spec 035.6)
+│   │   ├── cellMergePolicy.ts        Merge-cell choices, confirmation state and wording (Spec 126.17)
 │   │   ├── continuationPolicy.ts     Continuation ordering, findings, and submission policy
 │   │   ├── continuedImportWorkspacePolicy.ts  Continued-import workspace projection and source identity policy (Spec 047)
 │   │   ├── continuedImportPreviewPolicy.ts  Combined continuation preview request/trace policy (Spec 047.2)
@@ -442,6 +449,7 @@ Cellxplorer/
 │   ├── test_mcp_review4.py         Review 4: Time/Capacity cache never freezes badges, export point budget (Spec 126)
 │   ├── test_mcp_review6.py         Review 6: truthful Time/Capacity series cap; capped exports refused (Spec 126)
 │   ├── test_mcp_qualification_fixes.py Defects found while qualifying on the installed test build (Spec 126)
+│   ├── test_mcp_sources_imports.py MCP paths, file index, imports, continuations, merge (Spec 126.17)
 │   ├── test_mcp_bulk_raw.py        MCP batch plots/quantities/style, thresholds, step table, raw data file and its load rules (Spec 126.16)
 │   ├── test_mcp_family_golden_parity.py MCP family values against the routes on the golden corpus (Spec 126.8)
 │   ├── test_chargeability.py       Formula matching and raw-curve scientific tests

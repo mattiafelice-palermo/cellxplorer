@@ -1,0 +1,718 @@
+"""Source files of cells and continuation work for the MCP bridge (Spec 126.17).
+
+Reads the sources of many cells at once (with paths and checksums only when the scientist ticked
+*File paths and checksums*), checks whether files or another cell continue a cell, and with the
+scientist's approval attaches continuations, merges a separately imported continuation cell and
+reorders a cell's sources. Every action goes through the app's own route functions or the
+``cell_merge`` service, so the validation, activity entry and cache invalidation are the app's.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime, timezone
+from typing import Any, Literal
+
+from fastapi import HTTPException
+from pydantic import Field, model_validator
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..models import Cell, SourceFile, Test, TestFile
+from . import cell_merge, mcp_access, mcp_file_inspect
+from .mcp_cycles import ToolInputError, _Strict
+from .mcp_library_tools import _http_text, _quoted, log_ai
+
+RETRY_AFTER_S = 5
+MAX_LIST_ROWS = 500
+MAX_ATTACH_FILES = 50
+
+MONITORING_MEANINGS = {
+    "active": (
+        "Expected to keep growing: CellXplorer re-checks the cell's last source file for new data. "
+        "It does not mean the cycler is running."
+    ),
+    "complete": "Marked complete: CellXplorer no longer re-checks the cell's last source file.",
+}
+
+
+# ------------------------------------------------------------------- helpers
+
+
+def _iso_ns(mtime_ns: int | None) -> str | None:
+    if not mtime_ns:
+        return None
+    return datetime.fromtimestamp(mtime_ns / 1e9, tz=timezone.utc).isoformat()
+
+
+def source_timing(source: SourceFile) -> dict:
+    """First and last point times from the raw layout index; nothing is built and no Parquet is opened."""
+    from . import cache, parsing
+
+    identity = parsing.current_parser_identity_for_source(source)
+    index = cache.try_load_raw_layout_index(source.hash, identity) if identity else None
+    if not index:
+        return {"first_point_at": None, "last_point_at": None, "times": "not prepared"}
+    return {
+        "first_point_at": index.get("timestamp_start"),
+        "last_point_at": index.get("timestamp_end"),
+        "times": "ready",
+    }
+
+
+def source_fields(source: SourceFile, position: int, access: "mcp_access.Access | None" = None) -> dict:
+    """The fields every source row carries (list_sources and inspect_sample)."""
+    access = access or mcp_access.current()
+    row = {
+        "position": position,
+        "source_id": source.id,
+        "filename": access.source_name(position, source.filename, source.ext),
+        "format": str(source.ext or "").lower().lstrip("."),
+        "size": source.size,
+        "modified": _iso_ns(source.observed_mtime_ns),
+        **source_timing(source),
+        "cycle_count": source.cycle_count,
+    }
+    if access.share_paths:
+        row["path"] = source.path
+        row["checksum"] = source.hash
+    return row
+
+
+def monitoring_of(db: Session, cell: Cell) -> dict:
+    from ..models import CellFolderWatch
+    from . import automation, cell_folder_watch, source_monitor
+
+    status = cell.cycling_status if cell.cycling_status in MONITORING_MEANINGS else "active"
+    result: dict[str, Any] = {"status": status, "meaning": MONITORING_MEANINGS[status]}
+    watch = db.query(CellFolderWatch).filter(CellFolderWatch.cell_id == cell.id).one_or_none()
+    if watch is not None:
+        payload = cell_folder_watch.watch_payload(
+            watch,
+            global_monitor_enabled=bool(source_monitor.monitoring_state(db)["enabled"]),
+            automation_paused=automation.is_paused(db),
+        )
+        folder = {
+            "status": payload["status"],
+            "last_scan_at": payload["last_scan_at"],
+            "last_status": payload["last_status"],
+        }
+        if mcp_access.current().share_paths:
+            folder["folder"] = payload["folder_path"]
+        result["folder_tracking"] = folder
+    return result
+
+
+def cells_with_path(db: Session, text: str) -> set[int]:
+    """Cells that have a source whose path contains ``text`` (case-insensitive)."""
+    needle = text.casefold()
+    found: set[int] = set()
+    for cell_id, path in db.execute(
+        select(Test.cell_id, SourceFile.path)
+        .join(TestFile, TestFile.test_id == Test.id)
+        .join(SourceFile, SourceFile.id == TestFile.file_id)
+    ):
+        if needle in str(path or "").casefold():
+            found.add(int(cell_id))
+    return found
+
+
+_ABSOLUTE_PATH = re.compile(r"(?:[A-Za-z]:[\\/]|\\\\)[^\s'\"<>|*?]*")
+
+
+def clean_text(text: str) -> str:
+    """Message text for the assistant; absolute paths shrink to file names unless paths are shared."""
+    if mcp_access.current().share_paths:
+        return text
+    return _ABSOLUTE_PATH.sub(lambda m: re.split(r"[\\/]", m.group(0).rstrip("\\/"))[-1] or "file", text)
+
+
+# ---------------------------------------------------------------- list_sources
+
+
+class ListSourcesInput(_Strict):
+    cell_ids: list[int] | None = Field(None, min_length=1, max_length=500, description="Cells to list (IDs from find_samples).")
+    all: bool = Field(False, description="List the sources of every cell instead (paged).")
+    include_archived: bool = False
+    limit: int = Field(200, ge=1, le=MAX_LIST_ROWS)
+    offset: int = Field(0, ge=0)
+
+    @model_validator(mode="after")
+    def _one_selection(self):
+        if (self.cell_ids is None) == (not self.all):
+            raise ValueError("Give either cell_ids or all true, not both and not neither.")
+        return self
+
+
+def _list_sources(db: Session, args: ListSourcesInput) -> dict:
+    access = mcp_access.current()
+    statement = (
+        select(Cell.id, Cell.name, TestFile.position, SourceFile)
+        .join(Test, Test.cell_id == Cell.id)
+        .join(TestFile, TestFile.test_id == Test.id)
+        .join(SourceFile, SourceFile.id == TestFile.file_id)
+    )
+    if args.cell_ids is not None:
+        ids = list(dict.fromkeys(args.cell_ids))
+        known = {cid for (cid,) in db.execute(select(Cell.id).where(Cell.id.in_(ids)))}
+        missing = [i for i in ids if i not in known]
+        if missing:
+            raise ToolInputError(f"No cell with ID {missing[0]}.")
+        statement = statement.where(Cell.id.in_(ids))
+    else:
+        if not args.include_archived:
+            statement = statement.where(Cell.archived.is_(False))
+        if access.restricted:
+            statement = statement.where(Cell.id.in_(access.cells or [0]))
+    numbered: list[tuple[int, str, int, SourceFile]] = []
+    counters: dict[int, int] = {}
+    for cell_id, cell_name, _position, source in db.execute(statement.order_by(Cell.id, TestFile.position)):
+        # Positions are 1-based within the cell's chain, as inspect_sample counts them.
+        counters[cell_id] = counters.get(cell_id, 0) + 1
+        numbered.append((cell_id, cell_name, counters[cell_id], source))
+    total = len(numbered)
+    page = numbered[args.offset : args.offset + args.limit]
+    sources = [
+        {"cell_id": cell_id, "cell_name": cell_name, **source_fields(source, index, access)}
+        for cell_id, cell_name, index, source in page
+    ]
+    end = args.offset + len(page)
+    return {
+        "summary": f"{total} source file(s); showing {len(sources)}.",
+        "total": total,
+        "offset": args.offset,
+        "has_more": end < total,
+        "next_offset": end if end < total else None,
+        "paths_shared": access.share_paths,
+        "sources": sources,
+        **(
+            {}
+            if access.share_paths
+            else {"note": "Paths and checksums are not shared; the scientist can allow them in Settings → AI connection."}
+        ),
+    }
+
+
+# --------------------------------------------------------- chain view helpers
+
+
+def _finding_view(finding: dict) -> dict:
+    return {
+        "id": finding["id"],
+        "code": finding["code"],
+        "severity": finding["severity"],
+        "title": finding.get("title"),
+        "message": clean_text(str(finding.get("message") or "")),
+    }
+
+
+def chain_view(analysis: dict, access: "mcp_access.Access", existing_count: int = 0) -> dict:
+    """The continuation analysis as the assistant sees it: order, first and last points, gaps, findings."""
+    sources = []
+    for index, source in enumerate(analysis.get("sources") or [], start=1):
+        existing = source.get("kind") == "existing"
+        row = {
+            "order": index,
+            "kind": "in the cell" if existing else "new file",
+            "filename": access.source_name(index, source.get("filename"), None) if existing else source.get("filename"),
+            "first_point_at": source.get("first_measurement"),
+            "last_point_at": source.get("last_measurement"),
+            "cycle_count": source.get("local_cycle_count"),
+            "status": source.get("inspection_status"),
+        }
+        if not existing:
+            row["key"] = source.get("key")
+        if access.share_paths:
+            row["path"] = source.get("source_path")
+            row["checksum"] = source.get("hash")
+        if source.get("inspection_error"):
+            row["error"] = clean_text(str(source["inspection_error"]))
+        sources.append(row)
+    gaps = []
+    for left, right in zip(sources, sources[1:]):
+        gap = _gap_seconds(left["last_point_at"], right["first_point_at"])
+        gaps.append({"between": [left["order"], right["order"]], "gap_s": gap})
+    findings = [_finding_view(f) for f in analysis.get("findings") or []]
+    ready = bool(analysis.get("inspection_complete"))
+    view: dict[str, Any] = {
+        "ready": ready,
+        "sources": sources,
+        "gaps": gaps,
+        "findings": findings,
+        "blocking": [f for f in findings if f["severity"] == "blocking"],
+        "needs_confirmation": [f for f in findings if f["severity"] == "confirmation"],
+        "suggested_order": list(analysis.get("suggested_order") or []),
+    }
+    if not ready:
+        view["retry_after_s"] = RETRY_AFTER_S
+        view["note"] = (
+            "Some sources are still being prepared by CellXplorer's own inspection; call again after "
+            f"{RETRY_AFTER_S} seconds."
+        )
+    return view
+
+
+def _gap_seconds(left: str | None, right: str | None) -> float | None:
+    try:
+        a = datetime.fromisoformat(str(left).replace("Z", "+00:00"))
+        b = datetime.fromisoformat(str(right).replace("Z", "+00:00"))
+        if a.tzinfo is None:
+            a = a.replace(tzinfo=timezone.utc)
+        if b.tzinfo is None:
+            b = b.replace(tzinfo=timezone.utc)
+        return round((b - a).total_seconds(), 1)
+    except (TypeError, ValueError):
+        return None
+
+
+def _refusal_for_findings(view: dict, accepted: list[str]) -> str | None:
+    """A plain reason when the chain may not go ahead with the findings accepted so far."""
+    if not view["ready"]:
+        return (
+            "Some sources are still being prepared; call check_continuation and retry in "
+            f"{RETRY_AFTER_S} seconds."
+        )
+    if view["blocking"]:
+        return "The chain cannot be used: " + " ".join(f["message"] for f in view["blocking"])
+    accepted_set = set(accepted)
+    open_findings = [f for f in view["needs_confirmation"] if f["id"] not in accepted_set and f["code"] not in accepted_set]
+    if open_findings:
+        return (
+            "These findings need the scientist's judgement; repeat the call with their codes in "
+            "accept_findings once the scientist has seen them: "
+            + " | ".join(f"{f['code']}: {f['message']}" for f in open_findings)
+        )
+    return None
+
+
+# --------------------------------------------------- staged files in a chain
+
+
+def _inspect_files(db: Session, items: list[str], read_mode: str) -> tuple[list[str], dict[str, dict]]:
+    paths = mcp_file_inspect.to_paths(items)
+    previews, failures = mcp_file_inspect.inspect(db, paths, read_mode)
+    if failures:
+        first = next(iter(failures.values()))
+        raise ToolInputError(
+            f"{first['filename']} could not be read: {clean_text(str(first['error']))}"
+            + (f" (and {len(failures) - 1} more)" if len(failures) > 1 else "")
+        )
+    return paths, previews
+
+
+def _staged_requests(paths: list[str], previews: dict[str, dict], read_mode: str) -> list:
+    from ..routers import files
+
+    requests = []
+    for index, path in enumerate(paths, start=1):
+        inspection = previews[path]["inspection"]
+        requests.append(
+            files.ContinuationInspectSourceRequest(
+                staged_name=f"mcp-{index}",
+                source_path=path,
+                read_mode=read_mode,
+                inspection=files.ImportIdentityReceipt(
+                    hash=inspection["hash"], size=inspection["size"], mtime_ns=inspection["mtime_ns"]
+                ),
+            )
+        )
+    return requests
+
+
+def _analyse_staged(db: Session, cell_id: int, requests: list) -> dict:
+    from ..routers import files
+
+    try:
+        return files.inspect_cell_continuation_sources(cell_id, files.ContinuationInspectRequest(sources=requests), db)
+    except HTTPException as error:
+        raise ToolInputError(clean_text(_http_text(error))) from None
+
+
+def analyse_files_in_suggested_order(
+    db: Session, cell_id: int, items: list[str], read_mode: str
+) -> tuple[dict, list]:
+    """The chain of the cell plus the files in the order the app suggests, and the requests in that order."""
+    paths, previews = _inspect_files(db, items, read_mode)
+    requests = _staged_requests(paths, previews, read_mode)
+    analysis = _analyse_staged(db, cell_id, requests)
+    suggested = [key for key in analysis.get("suggested_order") or [] if key.startswith("mcp-")]
+    by_key = {r.staged_name: r for r in requests}
+    if analysis.get("inspection_complete") and suggested and suggested != [r.staged_name for r in requests] and len(
+        suggested
+    ) == len(requests):
+        requests = [by_key[key] for key in suggested]
+        analysis = _analyse_staged(db, cell_id, requests)
+    return analysis, requests
+
+
+# -------------------------------------------------------- check_continuation
+
+
+class CheckContinuationInput(_Strict):
+    cell_id: int = Field(ge=1, description="The cell the files or the other cell would continue.")
+    file_refs: list[str] | None = Field(None, max_length=200, description="Files from search_indexed_files.")
+    paths: list[str] | None = Field(None, max_length=200, description="Absolute paths of source files.")
+    from_cell_id: int | None = Field(None, ge=1, description="Another cell whose sources would move to the end of this cell.")
+    read_mode: Literal["safe", "permissive"] = "safe"
+
+    @model_validator(mode="after")
+    def _one_kind(self):
+        given = [bool(self.file_refs or self.paths), self.from_cell_id is not None]
+        if sum(given) != 1:
+            raise ValueError("Give either file_refs/paths or from_cell_id, not both and not neither.")
+        return self
+
+
+def _check_continuation(db: Session, args: CheckContinuationInput) -> dict:
+    access = mcp_access.current()
+    cell = db.get(Cell, args.cell_id)
+    if cell is None:
+        raise ToolInputError(f"No cell with ID {args.cell_id}.")
+    if args.from_cell_id is not None:
+        try:
+            checked = cell_merge.preview(db, args.cell_id, args.from_cell_id)
+        except cell_merge.MergeError as error:
+            raise ToolInputError(clean_text(error.message)) from None
+        view = chain_view(checked["inspection"], access)
+        view.update(
+            summary=f"Checked cell {args.from_cell_id} as a continuation of cell {args.cell_id}.",
+            used_by=[{k: v for k, v in use.items() if k != "detail"} | {"text": cell_merge.describe_use(use)} for use in checked["uses"]],
+            can_merge=checked["can_merge"],
+            merge_blockers=[clean_text(r) for r in checked["reasons"]],
+        )
+        return view
+    analysis, _requests = analyse_files_in_suggested_order(
+        db, args.cell_id, [*(args.file_refs or []), *(args.paths or [])], args.read_mode
+    )
+    view = chain_view(analysis, access)
+    view["summary"] = (
+        f"Checked {len(_requests)} file(s) as a continuation of cell {args.cell_id}: "
+        + ("ready." if view["ready"] else "still being prepared.")
+    )
+    view["can_attach"] = view["ready"] and not view["blocking"]
+    return view
+
+
+# -------------------------------------------------------- attach_continuation
+
+
+class AttachContinuationInput(_Strict):
+    cell_id: int = Field(ge=1)
+    files: list[str] = Field(min_length=1, max_length=MAX_ATTACH_FILES, description="file_ref values or absolute paths.")
+    read_mode: Literal["safe", "permissive"] = "safe"
+    accept_findings: list[str] = Field(
+        default_factory=list, max_length=50, description="Codes (or ids) of confirmation findings the scientist accepted."
+    )
+
+
+def _precheck_attach(db: Session, args: AttachContinuationInput) -> None:
+    if db.get(Cell, args.cell_id) is None:
+        raise ToolInputError(f"No cell with ID {args.cell_id}.")
+    analysis, _ = analyse_files_in_suggested_order(db, args.cell_id, args.files, args.read_mode)
+    reason = _refusal_for_findings(chain_view(analysis, mcp_access.current()), args.accept_findings)
+    if reason:
+        raise ToolInputError(reason)
+
+
+def _attach_continuation(db: Session, args: AttachContinuationInput) -> dict:
+    from ..routers import files
+
+    cell = db.get(Cell, args.cell_id)
+    if cell is None:
+        raise ToolInputError(f"No cell with ID {args.cell_id}.")
+    analysis, requests = analyse_files_in_suggested_order(db, args.cell_id, args.files, args.read_mode)
+    reason = _refusal_for_findings(chain_view(analysis, mcp_access.current()), args.accept_findings)
+    if reason:
+        raise ToolInputError(reason)
+    name = cell.name
+    try:
+        result = files.attach_cell_continuations(args.cell_id, files.AttachContinuationsRequest(sources=requests), db)
+    except HTTPException as error:
+        db.rollback()
+        raise ToolInputError(clean_text(_http_text(error))) from None
+    log_ai(
+        db,
+        "ai_attach_continuation",
+        f"An AI client attached {len(requests)} file(s) to cell '{name}'.",
+        category="source",
+        entity_type="cell",
+        entity_id=args.cell_id,
+        files=len(requests),
+    )
+    access = mcp_access.current()
+    return {
+        "summary": f"Attached {len(requests)} file(s) to cell '{name}'; CellXplorer is preparing their data.",
+        "cell_id": args.cell_id,
+        "attached": len(requests),
+        "sources": [
+            {"position": i, "filename": access.source_name(i, s.get("filename"), None)}
+            for i, s in enumerate(result.get("sources") or [], start=1)
+        ],
+        "accepted_findings": list(args.accept_findings),
+        "invalidated_analyses": len(result.get("invalidated_analysis_ids") or []),
+    }
+
+
+# --------------------------------------------------- merge_continuation_cell
+
+
+class MergeContinuationInput(_Strict):
+    cell_id: int = Field(ge=1, description="The cell that keeps its identity and gets the sources.")
+    from_cell_id: int = Field(ge=1, description="The cell whose sources move to the end; it is removed afterwards.")
+    accept_findings: list[str] = Field(default_factory=list, max_length=50)
+
+    @model_validator(mode="after")
+    def _distinct(self):
+        if self.cell_id == self.from_cell_id:
+            raise ValueError("A cell cannot be merged into itself.")
+        return self
+
+
+def _merge_refusal(db: Session, args: MergeContinuationInput) -> dict:
+    access = mcp_access.current()
+    try:
+        checked = cell_merge.preview(db, args.cell_id, args.from_cell_id)
+    except cell_merge.MergeError as error:
+        raise ToolInputError(clean_text(error.message)) from None
+    if checked["uses"]:
+        raise ToolInputError(
+            clean_text(
+                f"Cell '{checked['other']['name']}' cannot be merged because it is still used by: "
+                + ", ".join(cell_merge.describe_use(u) for u in checked["uses"])
+                + ". The scientist can remove it from these in CellXplorer first."
+            ),
+            {"used_by": [{k: v for k, v in u.items() if k != "detail"} | {"text": cell_merge.describe_use(u)} for u in checked["uses"]]},
+        )
+    if any(r for r in checked["reasons"] if "archived" in r):
+        raise ToolInputError(clean_text(" ".join(checked["reasons"])))
+    reason = _refusal_for_findings(chain_view(checked["inspection"], access), args.accept_findings)
+    if reason:
+        raise ToolInputError(clean_text(reason))
+    return checked
+
+
+def _precheck_merge(db: Session, args: MergeContinuationInput) -> None:
+    _merge_refusal(db, args)
+
+
+def _merge_continuation_cell(db: Session, args: MergeContinuationInput) -> dict:
+    from . import mcp_tasks
+
+    _merge_refusal(db, args)
+    try:
+        result = cell_merge.merge(
+            db,
+            args.cell_id,
+            args.from_cell_id,
+            args.accept_findings,
+            actor={"client": mcp_tasks.CURRENT_CLIENT.get(), "session": mcp_tasks.CURRENT_SESSION.get(), "via": "ai"},
+        )
+    except cell_merge.MergeError as error:
+        db.rollback()
+        raise ToolInputError(clean_text(error.message)) from None
+    access = mcp_access.current()
+    return {
+        "summary": (
+            f"Moved {len(result['moved_source_ids'])} source file(s) of cell '{result['removed_cell']['name']}' to the end "
+            f"of cell '{result['cell']['name']}' and removed the now empty cell. Parsed data was kept."
+        ),
+        "cell_id": result["cell"]["id"],
+        "removed_cell": result["removed_cell"],
+        "moved_source_ids": result["moved_source_ids"],
+        "sources": [
+            {"position": i, "source_id": s["file_id"], "filename": access.source_name(i, s.get("filename"), None)}
+            for i, s in enumerate(result["sources"], start=1)
+        ],
+        "accepted_findings": list(args.accept_findings),
+    }
+
+
+# ------------------------------------------------------------ reorder_sources
+
+
+class ReorderSourcesInput(_Strict):
+    cell_id: int = Field(ge=1)
+    source_ids: list[int] = Field(min_length=2, max_length=500, description="Every source_id of the cell exactly once, in the new order.")
+    accept_findings: list[str] = Field(default_factory=list, max_length=50)
+
+
+def _reorder_check(db: Session, args: ReorderSourcesInput) -> None:
+    from ..routers import files
+    from . import analysis_usage, continuations
+
+    cell, test = _load(db, args.cell_id)
+    current = analysis_usage.ordered_test_file_ids(test)
+    try:
+        continuations.validate_exact_file_id_permutation(current, args.source_ids)
+    except continuations.ContinuationValidationError as error:
+        raise ToolInputError(
+            str(error.payload.get("message") or "Give every source_id of the cell exactly once.")
+            + f" The cell's source_ids in their current order are {current}."
+        ) from None
+    if list(args.source_ids) == current:
+        return
+    analysis = files._inspect_existing_order(db, test, list(args.source_ids))
+    reason = _refusal_for_findings(chain_view(analysis, mcp_access.current()), args.accept_findings)
+    if reason:
+        raise ToolInputError(clean_text(reason))
+
+
+def _load(db: Session, cell_id: int):
+    from ..routers import files
+
+    try:
+        return files._load_cell_single_test_or_404(db, cell_id)
+    except HTTPException as error:
+        raise ToolInputError(_http_text(error)) from None
+
+
+def _reorder_sources(db: Session, args: ReorderSourcesInput) -> dict:
+    from ..routers import files
+
+    _reorder_check(db, args)
+    cell, test = _load(db, args.cell_id)
+    name = cell.name
+    try:
+        result = files.reorder_cell_sources(args.cell_id, files.ReorderRequest(file_ids=list(args.source_ids)), db)
+    except HTTPException as error:
+        db.rollback()
+        raise ToolInputError(clean_text(_http_text(error))) from None
+    log_ai(
+        db,
+        "ai_reorder_sources",
+        f"An AI client reordered the sources of cell '{name}'.",
+        category="source",
+        entity_type="cell",
+        entity_id=args.cell_id,
+        source_ids=list(args.source_ids),
+    )
+    access = mcp_access.current()
+    return {
+        "summary": f"Reordered the sources of cell '{name}'.",
+        "cell_id": args.cell_id,
+        "sources": [
+            {"position": i, "source_id": s["file_id"], "filename": access.source_name(i, s.get("filename"), None)}
+            for i, s in enumerate(result.get("sources") or [], start=1)
+        ],
+    }
+
+
+# ------------------------------------------------------------------ registry
+
+
+def _names(items: list[str], limit: int = 4) -> str:
+    from pathlib import Path
+
+    shown = []
+    for item in items[:limit]:
+        text = str(item)
+        shown.append(_quoted(text if not mcp_file_inspect.REF_PATTERN.match(text) else _ref_name(text), 60))
+    more = f" and {len(items) - limit} more" if len(items) > limit else ""
+    return ", ".join(shown) + more
+
+
+def _ref_name(ref: str) -> str:
+    from pathlib import Path
+
+    try:
+        return Path(mcp_file_inspect.resolve_ref(ref)).name
+    except ToolInputError:
+        return "a file"
+
+
+def _describe_attach(args: AttachContinuationInput) -> str:
+    return (
+        f"Attach {len(args.files)} file(s) ({_names(args.files)}) as continuation of cell {args.cell_id}; "
+        f"findings accepted: {', '.join(args.accept_findings) or 'none'}"
+    )
+
+
+def _describe_check(args: CheckContinuationInput) -> str:
+    return f"Check whether files or another cell continue cell {args.cell_id}; nothing is changed"
+
+
+def _describe_merge(args: MergeContinuationInput) -> str:
+    return (
+        f"Move all source files of cell {args.from_cell_id} to the end of cell {args.cell_id}, then remove cell "
+        f"{args.from_cell_id}, which will be empty (it is used nowhere; its name stays in the activity log). Parsed data is kept"
+    )
+
+
+def _describe_reorder(args: ReorderSourcesInput) -> str:
+    return f"Reorder the {len(args.source_ids)} source files of cell {args.cell_id}"
+
+
+SOURCE_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "list_sources",
+        "category": "read",
+        "read_only": True,
+        "description": (
+            "List the source files of many cells at once (cell_ids up to 500, or all true, paged up to 500 rows): "
+            "position, source_id, file name, format, size, modified time, first and last point times (from the "
+            "prepared raw data; null with times 'not prepared' when it has not been built and nothing is built "
+            "here) and cycle count. File paths and sha256 checksums are included only when the scientist ticked "
+            "'File paths and checksums' in Settings → AI connection."
+        ),
+        "input_model": ListSourcesInput,
+        "handler": _list_sources,
+    },
+    {
+        "name": "check_continuation",
+        "category": "work",
+        "read_only": False,
+        "describe": _describe_check,
+        "description": (
+            "Check whether files (file_refs from search_indexed_files, or absolute paths) or another cell "
+            "(from_cell_id) continue a cell: suggested order, first and last point of each source, the gap "
+            "between them and findings with severity blocking or confirmation. Changes nothing. If a source "
+            "still needs preparing it answers ready false with retry_after_s instead of waiting."
+        ),
+        "input_model": CheckContinuationInput,
+        "handler": _check_continuation,
+    },
+    {
+        "name": "attach_continuation",
+        "category": "change",
+        "read_only": False,
+        "describe": _describe_attach,
+        "precheck": _precheck_attach,
+        "description": (
+            "Append source files that are in no cell yet to a cell, after the continuation check (the same one as "
+            "check_continuation). Blocking findings refuse; confirmation findings need their codes in accept_findings "
+            "once the scientist has seen them. The source files stay where they are."
+        ),
+        "input_model": AttachContinuationInput,
+        "handler": _attach_continuation,
+    },
+    {
+        "name": "merge_continuation_cell",
+        "category": "change",
+        "read_only": False,
+        "describe": _describe_merge,
+        "precheck": _precheck_merge,
+        "destructive": True,
+        "description": (
+            "Move every source file of cell from_cell_id to the end of cell cell_id's chain (parsed data and checksums "
+            "are kept, nothing is parsed again), then remove the now empty from_cell_id: for a continuation that was "
+            "imported as its own cell. Refused, with a list of what uses it, when from_cell_id is in an analysis, a "
+            "replicate group or a folder or has notes, tags or user metadata. Blocking findings refuse; confirmation "
+            "findings need accept_findings. This is the one removal the assistant can cause: an empty cell shell."
+        ),
+        "input_model": MergeContinuationInput,
+        "handler": _merge_continuation_cell,
+    },
+    {
+        "name": "reorder_sources",
+        "category": "change",
+        "read_only": False,
+        "describe": _describe_reorder,
+        "precheck": _reorder_check,
+        "description": (
+            "Reorder a cell's source files: source_ids is every source_id of the cell exactly once (from "
+            "list_sources or inspect_sample) in the new order. The continuation check runs on the new order."
+        ),
+        "input_model": ReorderSourcesInput,
+        "handler": _reorder_sources,
+    },
+]

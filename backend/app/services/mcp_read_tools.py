@@ -48,6 +48,15 @@ class FindSamplesInput(_Strict):
             "any filter is given only cells are returned."
         ),
     )
+    path_contains: str | None = Field(
+        None,
+        min_length=1,
+        max_length=300,
+        description=(
+            "Case-insensitive part of any source file's path. Only accepted when the scientist shares "
+            "'File paths and checksums' in Settings → AI connection. Only cells are returned."
+        ),
+    )
     limit: int = Field(25, ge=1, le=100)
     offset: int = Field(0, ge=0)
 
@@ -78,6 +87,17 @@ def _find_samples(db: Session, args: FindSamplesInput) -> dict:
     access = mcp_access.current()
     filters = args.filters
     has_filters = filters is not None and bool(filters.model_dump(exclude_none=True))
+    path_cells: set[int] | None = None
+    if args.path_contains:
+        if not access.share_paths:
+            raise ToolInputError(
+                "path_contains needs 'File paths and checksums' to be shared; the scientist can tick it in "
+                "Settings → AI connection."
+            )
+        from . import mcp_sources
+
+        path_cells = mcp_sources.cells_with_path(db, args.path_contains)
+        has_filters = True
     cell_rows: list[tuple[int, str]] = []
     loaded: dict[int, dict] = {}
     # Hidden names: the text matches the labels ("Cell 17"), never the real names, so a guess
@@ -85,9 +105,11 @@ def _find_samples(db: Session, args: FindSamplesInput) -> dict:
     sql_query = None if access.hide_names else args.query
     if args.kind in ("cell", "any"):
         cell_rows, loaded = mcp_discovery.find_cell_ids(
-            db, sql_query, args.include_archived, filters if has_filters else None
+            db, sql_query, args.include_archived, filters if filters is not None and filters.model_dump(exclude_none=True) else None
         )
         cell_rows = [(cid, name) for cid, name in cell_rows if access.cell_ok(cid)]
+        if path_cells is not None:
+            cell_rows = [(cid, name) for cid, name in cell_rows if cid in path_cells]
     needle = (args.query or "").strip().lower()
     pattern = f"%{_escape_like(needle)}%" if needle and not access.hide_names else None
     rows: list[tuple[str, str, int]] = [("cell", name, cid) for cid, name in cell_rows]
@@ -142,16 +164,15 @@ def _inspect_cell(db: Session, cell: Cell) -> dict:
     from . import analysis_engine as engine
 
     info = library.cell_dict(db, cell, tag_names=[], include_metadata=False)
+    from . import mcp_sources
+
     sources = []
     for position, link in enumerate(engine.ordered_cell_source_links(cell), start=1):
         source = link.file
         sources.append(
             {
-                "position": position,
-                "filename": mcp_access.current().source_name(position, source.filename, source.ext),
-                "format": str(source.ext or "").lower().lstrip("."),
+                **mcp_sources.source_fields(source, position),
                 "record_count": source.row_count,
-                "cycle_count": source.cycle_count,
                 "parse_status": source.parse_status,
                 "file_status": source.location_status,
             }
@@ -204,6 +225,7 @@ def _inspect_cell(db: Session, cell: Cell) -> dict:
         "name": cell.name,
         "archived": bool(cell.archived),
         "cycling_status": cell.cycling_status,
+        "monitoring": mcp_sources.monitoring_of(db, cell),
         "n_cycles": info["total_cycles"] if info["cycle_count_ready"] else None,
         "sources": sources,
         "facts": facts,
@@ -702,7 +724,8 @@ READ_TOOLS: list[dict[str, Any]] = [
             "active material, active mass, nominal capacity, electrode area, cycle count, source "
             "format, system, technique, start and update dates, cycling status, tags, folder, "
             "replicate group, same protocol as another cell). Returns IDs, names, archived state, "
-            "number of sources and cycles and each cell's facts; member count for groups. Paged."
+            "number of sources and cycles and each cell's facts; member count for groups. Paged. path_contains finds "
+            "cells by part of a source file's path (only when the scientist shares file paths)."
         ),
         "input_model": FindSamplesInput,
         "handler": _find_samples,
@@ -712,10 +735,13 @@ READ_TOOLS: list[dict[str, Any]] = [
         "read_only": True,
         "category": "read",
         "description": (
-            "Describe one cell (ordered source files by file name with format, system, technique, "
-            "start time, cycle and record counts and availability; scientific facts such as active "
-            "mass and nominal capacity; tags, folders, replicate groups) or one replicate group "
-            "(members with brief facts). Never returns file paths, raw headers or notes."
+            "Describe one cell (ordered source files by file name with source_id, format, size, modified "
+            "time, first and last point times, system, technique, start time, cycle and record counts and "
+            "availability; scientific facts such as active mass and nominal capacity; tags, folders, "
+            "replicate groups; monitoring) or one replicate group (members with brief facts). Source paths "
+            "and checksums only when the scientist shares them; never raw headers, barcodes, remarks or "
+            "device information. monitoring.status 'active' means CellXplorer re-checks the cell's last "
+            "source file for new data; it does not mean the cycler is running."
         ),
         "input_model": InspectSampleInput,
         "handler": _inspect_sample,

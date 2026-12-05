@@ -48,16 +48,22 @@ SHARE_KEYS = {
     "channel": "mcp.share.channel",
     "notes": "mcp.share.notes",
     "user_metadata": "mcp.share.metadata",
+    "paths": "mcp.share.paths",
 }
 SHARE_LABELS = {
     "channel": "Instrument channel of each source",
     "notes": "Cell notes",
     "user_metadata": "User metadata entries",
+    "paths": "File paths and checksums",
 }
 
 # Result keys whose values are protocol words, never names.
 _STRUCTURAL_KEYS = frozenset(
-    {"kind", "family", "state", "tool", "category", "type", "mimeType", "format", "quantity", "status", "uri"}
+    {
+        "kind", "family", "state", "tool", "category", "type", "mimeType", "format", "quantity", "status", "uri",
+        # Shared file paths and checksums are never rewritten (Spec 126.17); they are only present when ticked.
+        "path", "checksum", "file_ref",
+    }
 )
 # Argument fields whose text is the assistant's own and is kept as written.
 _ASSISTANT_RESULT_KEYS = frozenset({"title", "plot_name", "subtitle", "note", "comment"})
@@ -65,7 +71,7 @@ _ASSISTANT_TEXT_FIELDS = frozenset({"title", "name", "plot_name", "subtitle", "t
 
 # Tool input fields that name a library object, by what they name. A new tool with another
 # spelling fails ``test_every_id_field_of_every_tool_is_scoped``.
-CELL_FIELDS = ("cell_id", "same_protocol_as_cell")
+CELL_FIELDS = ("cell_id", "same_protocol_as_cell", "from_cell_id")
 CELL_LIST_FIELDS = ("cell_ids",)
 GROUP_FIELDS = ("replicate_group_id",)
 GROUP_LIST_FIELDS = ("groups",)
@@ -77,7 +83,10 @@ SCOPED_ID_FIELDS = frozenset(
 )
 # Fields that look like IDs but name something other than a library cell, group, analysis or folder.
 NON_LIBRARY_ID_FIELDS = frozenset(
-    {"task_id", "plot_id", "request_id", "segment_id", "series_id", "preset_id", "approval_id", "session_id", "call_id"}
+    {
+        "task_id", "plot_id", "request_id", "segment_id", "series_id", "preset_id", "approval_id", "session_id",
+        "call_id", "job_id", "source_id", "source_ids", "root_id",
+    }
 )
 
 
@@ -246,6 +255,7 @@ class Access:
     share_channel: bool = False
     share_notes: bool = False
     share_metadata: bool = False
+    share_paths: bool = False
     # real name -> label, for cells, groups and analyses; only when names are hidden.
     mapping: dict[str, str] = field(default_factory=dict)
     # Assistant-written strings that stay as written.
@@ -287,8 +297,11 @@ class Access:
         )(ident)
 
     def source_name(self, position: int, filename: str | None, ext: str | None = None) -> str | None:
-        """A source file's name; "Source N.ext" while real names are hidden (a file name carries the cell's name)."""
-        if filename is None or not self.hide_names:
+        """A source file's name; "Source N.ext" while real names are hidden (a file name carries the cell's name).
+
+        When the scientist shares file paths the real file name is shared too: it is part of the path (Spec 126.17).
+        """
+        if filename is None or not self.hide_names or self.share_paths:
             return filename
         suffix = str(ext or "").lower().lstrip(".") or os.path.splitext(filename)[1].lstrip(".").lower()
         return f"Source {position}.{suffix}" if suffix else f"Source {position}"
@@ -426,6 +439,7 @@ def build(db: Session) -> Access:
         share_channel=settings["share"]["channel"],
         share_notes=settings["share"]["notes"],
         share_metadata=settings["share"]["user_metadata"],
+        share_paths=settings["share"]["paths"],
     )
     if chosen is not None:
         folders = folder_closure(db, chosen)

@@ -7,9 +7,15 @@ export const SHARE_FIELDS: ReadonlyArray<{ key: keyof McpAccess["share"]; label:
   { key: "channel", label: "Instrument channel", description: "The tester channel each source was recorded on." },
   { key: "notes", label: "Cell notes", description: "The free-text note you wrote on a cell." },
   { key: "user_metadata", label: "User metadata entries", description: "Entries you added to a cell yourself, not the file's own header." },
+  {
+    key: "paths",
+    label: "File paths and checksums",
+    description:
+      "Where each source file is on your disk, and its sha256 checksum, also for many cells at once. Paths show real file and folder names even when Hide real names is on.",
+  },
 ];
 
-export const NEVER_SHARED = "Barcodes, remarks, device identifiers, file paths and checksums are never shared.";
+export const NEVER_SHARED = "Barcodes, remarks and device identifiers are never shared.";
 
 export interface FolderChoice {
   id: number;

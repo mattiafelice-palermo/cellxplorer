@@ -97,6 +97,7 @@ class McpShareUpdate(BaseModel):
     channel: bool | None = None
     notes: bool | None = None
     user_metadata: bool | None = None
+    paths: bool | None = None
 
 
 class McpSettingsUpdate(BaseModel):

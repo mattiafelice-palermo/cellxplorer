@@ -1,0 +1,81 @@
+// Spec 126.17: pure policy for "Merge another cell into this one" in Cell details.
+// Kept free of React so node tests can load it.
+
+import type { CellMergePreview, CellMergeUse } from "./api.ts";
+
+export const MERGE_EXPLANATION =
+  "The source files of the other cell move to the end of this cell's source chain. Parsed data is kept and nothing is read again. " +
+  "The other cell is then empty, so it is removed. The source files on disk are not touched.";
+
+export interface MergeCellChoice {
+  value: string;
+  label: string;
+}
+
+/** The other, non-archived cells as searchable choices; never the cell itself. */
+export function otherCellChoices(
+  cells: ReadonlyArray<{ id: number; name: string; archived?: boolean }>,
+  thisCellId: number,
+): MergeCellChoice[] {
+  return cells
+    .filter((cell) => cell.id !== thisCellId && !cell.archived)
+    .map((cell) => ({ value: String(cell.id), label: cell.name }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+}
+
+export function mergeUseText(use: CellMergeUse): string {
+  const quoted = use.name ? `'${use.name}'` : "";
+  switch (use.kind) {
+    case "analysis":
+      return `Analysis ${quoted}${use.via ? " (through a replicate group)" : ""}`;
+    case "replicate_group":
+      return `Replicate group ${quoted}`;
+    case "folder":
+      return `Folder ${quoted}`;
+    default:
+      return use.detail ? use.detail.charAt(0).toUpperCase() + use.detail.slice(1) : use.kind;
+  }
+}
+
+export function formatGap(seconds: number): string {
+  const abs = Math.abs(seconds);
+  const text =
+    abs < 90 ? `${Math.round(abs)} s` : abs < 5400 ? `${Math.round(abs / 60)} min` : abs < 129600 ? `${(abs / 3600).toFixed(1)} h` : `${(abs / 86400).toFixed(1)} days`;
+  return seconds < 0 ? `overlap of ${text}` : text;
+}
+
+/** The time between the last point of this cell and the first point of the other cell, if both are known. */
+export function mergeGapText(preview: Pick<CellMergePreview, "last_measurement_of_cell" | "first_measurement_of_other">): string | null {
+  const last = Date.parse(preview.last_measurement_of_cell ?? "");
+  const first = Date.parse(preview.first_measurement_of_other ?? "");
+  if (Number.isNaN(last) || Number.isNaN(first)) return null;
+  return formatGap((first - last) / 1000);
+}
+
+export interface MergeConfirmState {
+  /** Reasons the merge cannot go ahead; shown as a list. */
+  blockers: string[];
+  /** Findings the scientist must tick "I checked these" for. */
+  needsTick: boolean;
+  preparing: boolean;
+  canConfirm: boolean;
+}
+
+export function mergeConfirmState(preview: CellMergePreview | undefined, acknowledged: boolean): MergeConfirmState {
+  if (!preview) return { blockers: [], needsTick: false, preparing: true, canConfirm: false };
+  const preparing = !preview.inspection_complete;
+  const blockers = [...preview.reasons];
+  const needsTick = preview.confirmation_findings.length > 0;
+  const canConfirm = !preparing && blockers.length === 0 && preview.can_merge !== false && (!needsTick || acknowledged);
+  return { blockers, needsTick, preparing, canConfirm };
+}
+
+/** What the server must be told was checked: the codes of the confirmation findings shown. */
+export function acceptedFindingCodes(preview: CellMergePreview): string[] {
+  return [...new Set(preview.confirmation_findings.map((finding) => finding.code))];
+}
+
+export function mergeSuccessMessage(result: { cell: { name: string }; removed_cell: { name: string }; moved_source_ids: number[] }): string {
+  const count = result.moved_source_ids.length;
+  return `Moved ${count} source${count === 1 ? "" : "s"} of ${result.removed_cell.name} to the end of ${result.cell.name}; the empty cell was removed.`;
+}

@@ -72,6 +72,9 @@ class ToolSpec:
     schema_hook: Callable[[dict], None] | None = None
     # True for a tool that replaces something the scientist wrote (Spec 126.11: rename_cell).
     destructive: bool = False
+    # Refuses a call before the scientist is asked (Spec 126.17): raises ``ToolInputError`` for an
+    # argument that can never work, so no approval is spent on it. Read-only work stays in the handler.
+    precheck: Callable[[Session, Any], None] | None = None
 
     def input_schema(self) -> dict:
         schema = self.input_model.model_json_schema()
@@ -288,6 +291,33 @@ def _register_library_tools() -> None:
 
 
 _register_library_tools()
+
+
+def _register_source_tools() -> None:
+    """Source files, imports, continuations and the file index (Spec 126.17)."""
+    from . import mcp_import_tools, mcp_index_tools, mcp_sources
+
+    for tool in [*mcp_sources.SOURCE_TOOLS, *mcp_index_tools.INDEX_TOOLS, *mcp_import_tools.IMPORT_TOOLS]:
+        description = tool["description"]
+        if tool["category"] != "read":
+            description = f"{description} {APPROVAL_NOTE}"
+        register(
+            ToolSpec(
+                name=tool["name"],
+                description=f"{description} {DATA_NOTE}",
+                input_model=tool["input_model"],
+                handler=tool["handler"],
+                read_only=tool["read_only"],
+                category=tool["category"],
+                idempotent=tool.get("idempotent", False),
+                describe=tool.get("describe"),
+                destructive=tool.get("destructive", False),
+                precheck=tool.get("precheck"),
+            )
+        )
+
+
+_register_source_tools()
 
 
 # ------------------------------------------------------------------ dispatch
@@ -646,6 +676,16 @@ def _dispatch_inner(
         if isinstance(task_id, str) and mcp_tasks.is_held(task_id):
             # Before any approval: nothing may be asked for a task the scientist holds (Spec 126.12).
             return error_result(mcp_tasks.HELD_MESSAGE), parsed
+        if spec.precheck is not None:
+            # Anything that can never work is refused here, before the scientist is asked.
+            try:
+                spec.precheck(db, parsed)
+            except ToolInputError as error:
+                return error_result(str(error), error.structured), parsed
+            except Exception:
+                logger.exception("MCP tool %s failed its pre-approval check", spec.name)
+                db.rollback()
+                return error_result(UNEXPECTED_ERROR), parsed
         asked_revision = mcp_tasks.revision_of(task_id) if isinstance(task_id, str) else None
         refusal, counted = _gate(db, spec, parsed, session)
         if refusal is not None:

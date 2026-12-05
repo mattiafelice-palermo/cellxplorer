@@ -17,7 +17,7 @@ index. Child 126.17 adds these. D2 changes: source paths and checksums become an
 change calls behind D10; the one removal the assistant can cause is the empty shell of a cell whose
 sources were merged into another, and only when nothing else uses it. Barcodes, remarks, device
 identifiers, raw headers and the activity log stay withheld; the assistant still never deletes
-data, source files or a cell that holds data.
+data, source files or a cell that holds data. Child 126.17 is implemented (2026-12-05).
 
 **Amendment 3 (2026-12-05, owner request).** After the first real-client qualification the owner
 asked for fewer round trips and for full-resolution data the assistant can analyse itself. Child

@@ -23,7 +23,7 @@ test("scope updates: the whole library, chosen folders, and no empty folder choi
 });
 
 test("the scope summary says what the assistant can reach", () => {
-  const share = { channel: false, notes: false, user_metadata: false };
+  const share = { channel: false, notes: false, user_metadata: false, paths: false };
   assert.match(scopeSummary(undefined, 3), /whole library/);
   assert.match(scopeSummary({ scope: { mode: "library", folder_ids: [] }, hide_names: false, share }, 3), /whole library/);
   assert.match(scopeSummary({ scope: { mode: "folders", folder_ids: [] }, hide_names: false, share }, 3), /cannot reach any/);
@@ -32,7 +32,7 @@ test("the scope summary says what the assistant can reach", () => {
 });
 
 test("every opt-in field is listed once and none is a barcode, remark or device field", () => {
-  assert.deepEqual(SHARE_FIELDS.map((field) => field.key), ["channel", "notes", "user_metadata"]);
+  assert.deepEqual(SHARE_FIELDS.map((field) => field.key), ["channel", "notes", "user_metadata", "paths"]);
 });
 
 test("last call text", () => {
