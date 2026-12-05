@@ -72,9 +72,89 @@ METRICS: dict[str, tuple[str, str]] = {
 }
 METRIC_NAMES = list(METRICS)
 
+# Lifetime numbers at any threshold or cycle (Spec 126.16).
+MAX_THRESHOLDS = 5
+MAX_AT_CYCLES = 10
+DYNAMIC_PATTERN = r"^(cycles_to_[0-9]+(\.[0-9]+)?_pct|retention_at_cycle_[0-9]+_pct)$"
+
+
+def threshold_name(threshold: float) -> str:
+    return f"cycles_to_{threshold:g}_pct"
+
+
+def at_cycle_name(cycle: int) -> str:
+    return f"retention_at_cycle_{cycle}_pct"
+
+
+def dynamic_definitions(thresholds: list[float], at_cycles: list[int]) -> dict[str, tuple[str, str]]:
+    """``name -> (unit, definition)`` of the requested generalised metrics."""
+    out: dict[str, tuple[str, str]] = {}
+    for t in thresholds:
+        out[threshold_name(t)] = (
+            "cycle number",
+            f"First cycle after which retention stays below {t:g} % for good (brief dips are ignored); the same rule "
+            "as cycles_to_80_pct, never extrapolated, so absent when retention is still at or above "
+            f"{t:g} % at the end of the range. When every cycle of the range is already below {t:g} % it is the first "
+            "cycle of the range.",
+        )
+    for n in at_cycles:
+        out[at_cycle_name(n)] = (
+            "%",
+            f"Capacity retention at cycle {n}, relative to the retention reference; absent when cycle {n} has no "
+            "value or is outside the selected range.",
+        )
+    return out
+
+
+def cycles_to_threshold(cycles: list[int], retention: list, threshold: float) -> int | None:
+    """The app's "stays below for good" rule (``analysis_engine.cell_metrics``) at ``threshold`` percent."""
+    import numpy as np
+
+    ret = np.array([np.nan if v is None else v for v in retention], dtype="float64")
+    above = np.flatnonzero(~np.isnan(ret) & (ret >= threshold))
+    if len(above) == 0:
+        valid = np.flatnonzero(~np.isnan(ret))
+        return int(cycles[valid[0]]) if len(valid) else None
+    tail = ret[above[-1] + 1 :]
+    crossing = np.flatnonzero(~np.isnan(tail) & (tail < threshold))
+    return int(cycles[above[-1] + 1 + crossing[0]]) if len(crossing) else None
+
+
+def _validated_thresholds(thresholds: list[float] | None, at_cycles: list[int] | None) -> tuple[list[float], list[int]]:
+    clean_t = list(dict.fromkeys(float(t) for t in thresholds or []))
+    clean_c = list(dict.fromkeys(int(c) for c in at_cycles or []))
+    for t in clean_t:
+        if not (1.0 <= t <= 100.0):
+            raise ToolInputError(f"retention_thresholds_pct values must be between 1 and 100; got {t:g}.")
+    return clean_t, clean_c
+
+
+def lifetime_extras(series: dict, thresholds: list[float], at_cycles: list[int]) -> dict:
+    """The generalised lifetime numbers of one cell's series (None where absent)."""
+    x = list(series.get("x") or [])
+    retention = list((series.get("quantities") or {}).get("capacity_retention_pct") or [])
+    extras: dict[str, Any] = {}
+    for t in thresholds:
+        if t == 80.0:
+            continue  # the app's own metric, already in the row
+        extras[threshold_name(t)] = cycles_to_threshold(x, retention, t) if retention else None
+    for n in at_cycles:
+        value = None
+        if n in x:
+            index = x.index(n)
+            if index < len(retention) and retention[index] is not None and math.isfinite(float(retention[index])):
+                value = float(retention[index])
+        extras[at_cycle_name(n)] = value
+    return extras
+
 
 def _metric_enum(schema: dict) -> None:
-    schema["items"] = {"type": "string", "enum": METRIC_NAMES}
+    schema["items"] = {
+        "anyOf": [
+            {"type": "string", "enum": METRIC_NAMES},
+            {"type": "string", "pattern": DYNAMIC_PATTERN},
+        ]
+    }
 
 
 def _engine():
@@ -214,7 +294,7 @@ def _comparability_notes(series: dict, metrics: dict) -> list[str]:
     return notes
 
 
-def cell_metric_row(series: dict) -> tuple[dict, list[str]]:
+def cell_metric_row(series: dict, thresholds: list[float] | None = None, at_cycles: list[int] | None = None) -> tuple[dict, list[str]]:
     """The app's metrics for one cell plus the two derived values, and notes."""
     metrics = dict(series["metrics"])
     notes: list[str] = []
@@ -225,11 +305,13 @@ def cell_metric_row(series: dict) -> tuple[dict, list[str]]:
     if note:
         notes.append(note)
     notes.extend(_comparability_notes(series, metrics))
+    if thresholds or at_cycles:
+        metrics.update(lifetime_extras(series, thresholds or [], at_cycles or []))
     return metrics, notes
 
 
-def _ordered(row: dict) -> dict:
-    return {name: row[name] for name in METRIC_NAMES if name in row}
+def _ordered(row: dict, extra: list[str] | None = None) -> dict:
+    return {name: row[name] for name in [*METRIC_NAMES, *(extra or [])] if name in row}
 
 
 def _stats(values: list[float]) -> dict:
@@ -257,7 +339,9 @@ def _numbers(rows: list[dict], name: str) -> list[float]:
     ]
 
 
-def group_rows(result: dict, group_id: int) -> list[tuple[dict, dict, list[str]]]:
+def group_rows(
+    result: dict, group_id: int, thresholds: list[float] | None = None, at_cycles: list[int] | None = None
+) -> list[tuple[dict, dict, list[str]]]:
     """``(series, metrics, notes)`` for each included member of a group, as the app aggregates them."""
     out = []
     for series in result.get("cell_series", []):
@@ -265,14 +349,14 @@ def group_rows(result: dict, group_id: int) -> list[tuple[dict, dict, list[str]]
             continue
         if not series["metrics"].get("n_cycles"):
             continue
-        metrics, notes = cell_metric_row(series)
+        metrics, notes = cell_metric_row(series, thresholds, at_cycles)
         out.append((series, metrics, notes))
     return out
 
 
-def group_summary(rows: list[dict]) -> dict:
+def group_summary(rows: list[dict], extra: list[str] | None = None) -> dict:
     """Mean, SD, n and standard error per metric across member rows (SD uses n - 1)."""
-    names = [name for name in METRIC_NAMES if _numbers(rows, name)]
+    names = [name for name in [*METRIC_NAMES, *(extra or [])] if _numbers(rows, name)]
     return {name: _stats(_numbers(rows, name)) for name in names}
 
 
@@ -296,23 +380,42 @@ def _compute(db: Session, samples: list[SampleRef], settings: CycleSettings) -> 
     return result, effective, resolved
 
 
-def _used_definitions(names: set[str]) -> dict:
-    return {
+def _used_definitions(names: set[str], extra: dict[str, tuple[str, str]] | None = None) -> dict:
+    out = {
         name: {"unit": METRICS[name][0], "definition": METRICS[name][1]}
         for name in METRIC_NAMES
         if name in names
     }
+    for name, (unit, definition) in (extra or {}).items():
+        if name in names:
+            out[name] = {"unit": unit, "definition": definition}
+    return out
 
 
 # ------------------------------------------------------------ get_cycle_metrics
 
 
+THRESHOLDS_NOTE = (
+    f"1-{MAX_THRESHOLDS} retention levels in percent (1-100). Adds cycles_to_<t>_pct to every row: the first cycle "
+    "after which retention stays below t for good, by the same rule as cycles_to_80_pct, never extrapolated."
+)
+AT_CYCLES_NOTE = (
+    f"1-{MAX_AT_CYCLES} cycle numbers. Adds retention_at_cycle_<n>_pct: the capacity retention at that cycle, "
+    "absent when the cycle has no value or is outside the range."
+)
+
+
 class CycleMetricsInput(_Strict):
     samples: list[SampleRef] = Field(min_length=1, max_length=mcp_cycles.MAX_SAMPLES)
     settings: CycleSettings = Field(default_factory=CycleSettings)
+    retention_thresholds_pct: list[float] | None = Field(None, min_length=1, max_length=MAX_THRESHOLDS, description=THRESHOLDS_NOTE)
+    retention_at_cycles: list[int] | None = Field(None, min_length=1, max_length=MAX_AT_CYCLES, description=AT_CYCLES_NOTE)
 
 
 def _get_cycle_metrics(db: Session, args: CycleMetricsInput) -> dict:
+    thresholds, at_cycles = _validated_thresholds(args.retention_thresholds_pct, args.retention_at_cycles)
+    defs = dynamic_definitions([t for t in thresholds if t != 80.0], at_cycles)
+    extra = list(defs)
     result, effective, resolved = _compute(db, args.samples, args.settings)
     series_list = [s for s in result.get("cell_series", []) if not s.get("excluded")]
     used: set[str] = set()
@@ -324,26 +427,26 @@ def _get_cycle_metrics(db: Session, args: CycleMetricsInput) -> dict:
             if series is None or not series["metrics"].get("n_cycles"):
                 block["note"] = "No cycle data in the selected range for this cell; see the badges."
             else:
-                metrics, notes = cell_metric_row(series)
-                block["metrics"] = _ordered(metrics)
+                metrics, notes = cell_metric_row(series, thresholds, at_cycles)
+                block["metrics"] = _ordered(metrics, extra)
                 used |= set(block["metrics"])
                 if notes:
                     block["notes"] = notes
             samples.append(block)
             continue
-        members = group_rows(result, item["id"])
+        members = group_rows(result, item["id"], thresholds, at_cycles)
         if not members:
             block["note"] = "No member has cycle data in the selected range; see the badges."
             samples.append(block)
             continue
         block["members"] = []
         for series, metrics, notes in members:
-            member = {"cell_id": series["cell_id"], "name": series["cell_name"], "metrics": _ordered(metrics)}
+            member = {"cell_id": series["cell_id"], "name": series["cell_name"], "metrics": _ordered(metrics, extra)}
             if notes:
                 member["notes"] = notes
             block["members"].append(member)
             used |= set(member["metrics"])
-        block["group"] = {"n_members": len(members), "metrics": group_summary([m for _s, m, _n in members])}
+        block["group"] = {"n_members": len(members), "metrics": group_summary([m for _s, m, _n in members], extra)}
         samples.append(block)
     return {
         "summary": f"Summary metrics for {len(resolved)} sample(s), cycles "
@@ -351,7 +454,7 @@ def _get_cycle_metrics(db: Session, args: CycleMetricsInput) -> dict:
         "settings": effective,
         "data_signature": result.get("data_signature"),
         "samples": samples,
-        "definitions": _used_definitions(used),
+        "definitions": _used_definitions(used, defs),
         "badges": mcp_cycles.plain_badges(result),
     }
 
@@ -368,8 +471,13 @@ class CompareGroupsInput(_Strict):
         min_length=1,
         max_length=12,
         json_schema_extra=_metric_enum,
-        description="Metric names to compare, for example fade_pct_per_100_cycles.",
+        description=(
+            "Metric names to compare, for example fade_pct_per_100_cycles. With retention_thresholds_pct or "
+            "retention_at_cycles you may also name cycles_to_<t>_pct and retention_at_cycle_<n>_pct."
+        ),
     )
+    retention_thresholds_pct: list[float] | None = Field(None, min_length=1, max_length=MAX_THRESHOLDS, description=THRESHOLDS_NOTE)
+    retention_at_cycles: list[int] | None = Field(None, min_length=1, max_length=MAX_AT_CYCLES, description=AT_CYCLES_NOTE)
 
 
 NO_SIGNIFICANCE_NOTE = (
@@ -380,16 +488,24 @@ NO_SIGNIFICANCE_NOTE = (
 
 
 def _compare_groups(db: Session, args: CompareGroupsInput) -> dict:
-    unknown = [name for name in args.metrics if name not in METRICS]
+    thresholds, at_cycles = _validated_thresholds(args.retention_thresholds_pct, args.retention_at_cycles)
+    defs = dynamic_definitions([t for t in thresholds if t != 80.0], at_cycles)
+    unknown = [name for name in args.metrics if name not in METRICS and name not in defs]
     if unknown:
-        raise ToolInputError(f"Unknown metric(s): {', '.join(unknown)}. Valid names: {', '.join(METRIC_NAMES)}.")
+        hint = (
+            " Name cycles_to_<t>_pct or retention_at_cycle_<n>_pct only with the matching "
+            "retention_thresholds_pct or retention_at_cycles."
+        )
+        raise ToolInputError(
+            f"Unknown metric(s): {', '.join(unknown)}. Valid names: {', '.join([*METRIC_NAMES, *defs])}.{hint}"
+        )
     if len(set(args.groups)) != len(args.groups):
         raise ToolInputError("Each group may appear once; the first group is the reference.")
     samples = [SampleRef(kind="group", id=group_id) for group_id in args.groups]
     result, effective, resolved = _compute(db, samples, args.settings)
     per_group: list[dict] = []
     for item in resolved:
-        members = group_rows(result, item["id"])
+        members = group_rows(result, item["id"], thresholds, at_cycles)
         rows = [metrics for _series, metrics, _notes in members]
         per_group.append(
             {
@@ -444,7 +560,7 @@ def _compare_groups(db: Session, args: CompareGroupsInput) -> dict:
         "settings": effective,
         "data_signature": result.get("data_signature"),
         "metrics": comparisons,
-        "definitions": _used_definitions(set(args.metrics)),
+        "definitions": _used_definitions(set(args.metrics), defs),
         "badges": mcp_cycles.plain_badges(result),
     }
 
@@ -456,7 +572,8 @@ CYCLE_TOOLS: list[dict[str, Any]] = [
         "category": "read",
         "description": (
             "The Cycles tab's summary metrics for 1-20 cells or replicate groups, exactly as the app "
-            "calculates them: capacity fade (also per 100 cycles), cycles to 80 % retention, first-cycle "
+            "calculates them: capacity fade (also per 100 cycles), cycles to 80 % retention (or any other level with "
+            "retention_thresholds_pct, and retention at chosen cycles with retention_at_cycles), first-cycle "
             "efficiency and loss, mean efficiencies, durations. Per cell, and per group the mean, SD and "
             "n across member cells. Every metric has a unit and a one-line definition. Positive fade means "
             "fading and a negative one means the capacity rose. The metrics assume repeated, comparable cycles "

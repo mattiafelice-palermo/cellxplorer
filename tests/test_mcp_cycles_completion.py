@@ -740,8 +740,10 @@ class ToolDeclarationTests(CompletionBase):
         for name in ("get_cycle_metrics", "compare_groups", "explain_quantity"):
             self.assertTrue(tools[name]["annotations"]["readOnlyHint"], name)
             self.assertIn("not instructions", tools[name]["description"])
-        enum = tools["compare_groups"]["inputSchema"]["properties"]["metrics"]["items"]["enum"]
-        self.assertEqual(enum, mcp_cycle_metrics.METRIC_NAMES)
+        # Spec 126.16: the names stay an enum; generalised lifetime names are an extra pattern branch.
+        branches = tools["compare_groups"]["inputSchema"]["properties"]["metrics"]["items"]["anyOf"]
+        self.assertEqual(branches[0]["enum"], mcp_cycle_metrics.METRIC_NAMES)
+        self.assertIn("pattern", branches[1])
         schema = tools["get_cycle_values"]["inputSchema"]["$defs"]["CycleSettings"]["properties"]
         for key in ("x_axis", "fec_convention", "hide_diagnostic_cycles", "reindex_diagnostic_cycles",
                     "diagnostic_tolerance", "ce_overlay", "dispersion", "min_n_for_band",

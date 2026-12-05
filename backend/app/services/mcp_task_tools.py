@@ -194,6 +194,10 @@ FAMILY_NAMES = Literal["cycles", "steps", "dcir", "chargeability", "rate_capabil
 
 def _settings_schema(schema: dict) -> None:
     mcp_families.settings_schema(schema, patch=False)
+    # A batch call's plots name the same family settings (Spec 126.16).
+    plot = (schema.get("$defs") or {}).get("PlotSpec")
+    if plot is not None:
+        mcp_families.settings_schema({"$defs": schema["$defs"], "properties": plot["properties"]}, patch=False)
 
 
 def _patch_schema(schema: dict) -> None:
@@ -206,14 +210,75 @@ SETTINGS_NOTE = (
 )
 
 
+class PlotSpec(_Strict):
+    """One plot of a batch call (Spec 126.16)."""
+
+    family: FAMILY_NAMES
+    name: str | None = Field(None, min_length=1, max_length=200, description="Name of the saved plot; unique in the task.")
+    settings: dict[str, Any] | None = Field(None, description=SETTINGS_NOTE)
+
+
+PLOTS_NOTE = (
+    "Several plots in one call, each {family, name?, settings?}. Mutually exclusive with the single-plot "
+    "fields. Every plot is checked first; any problem refuses the whole call and lists every problem. "
+    f"A task holds at most {mcp_families.MAX_PLOTS} plots."
+)
+
+
 class StartTaskInput(_Strict):
     title: str = Field(min_length=1, max_length=120, description="Short title shown to the scientist.")
     samples: list[SampleRef] = Field(min_length=1, max_length=mcp_cycles.MAX_SAMPLES)
     family: FAMILY_NAMES = Field("cycles", description="Family of the task's first plot.")
     settings: dict[str, Any] | None = Field(None, description=SETTINGS_NOTE)
+    plots: list[PlotSpec] | None = Field(
+        None, min_length=1, max_length=mcp_families.MAX_PLOTS, description=PLOTS_NOTE
+    )
+
+
+def _batch_plots(db: Session, plots: list[PlotSpec], room: int) -> list[tuple[str, str | None, Any]]:
+    """Parsed ``(family, name, settings)`` of a batch; every settings problem is listed together."""
+    if len(plots) > room:
+        raise ToolInputError(
+            f"A task holds at most {mcp_families.MAX_PLOTS} plots; {room} more fit, but {len(plots)} were given."
+        )
+    parsed: list[tuple[str, str | None, Any]] = []
+    problems: list[str] = []
+    for index, plot in enumerate(plots):
+        try:
+            parsed.append((plot.family, plot.name, mcp_families.parse_settings(plot.family, plot.settings)))
+        except ToolInputError as error:
+            label = f" ('{plot.name}')" if plot.name else ""
+            problems.append(f"Plot {index + 1}{label}: {error}")
+    if problems:
+        raise ToolInputError("Cannot use these plots; nothing was created. " + " ".join(problems))
+    return parsed
 
 
 def _start_task(db: Session, args: StartTaskInput) -> dict:
+    if args.plots is not None:
+        if {"family", "settings"} & args.model_fields_set:
+            raise ToolInputError("Give either plots or the single-plot fields family and settings, not both.")
+        parsed = _batch_plots(db, args.plots, mcp_families.MAX_PLOTS)
+        problems: list[str] = []
+        for index, (family, name, settings) in enumerate(parsed):
+            label = (name or "").strip() or (args.title.strip() if index == 0 else f"{mcp_families.FAMILY_LABEL[family]} plot {index + 1}")
+            _effective, found, _resolved = mcp_families.validate(db, family, args.samples, settings)
+            problems.extend(f"Plot {index + 1} ('{label}'): {problem}" for problem in found)
+        names = [((n or "").strip() or (args.title.strip() if i == 0 else f"{mcp_families.FAMILY_LABEL[f]} plot {i + 1}")).casefold() for i, (f, n, _s) in enumerate(parsed)]
+        for index, name in enumerate(names):
+            if name in names[:index]:
+                problems.append(f"Plot {index + 1}: another plot of this call has the same name; choose another name.")
+        if problems:
+            raise ToolInputError("Cannot start the task; nothing was created. " + " ".join(problems))
+        first_family, first_name, first_settings = parsed[0]
+        snapshot = mcp_tasks.create_task(
+            db, args.title, args.samples, first_settings, _client(),
+            family=first_family, plot_name=first_name, extra_plots=parsed[1:],
+        )
+        return {
+            "summary": f"Started task {snapshot['task_id']} (revision 1) with {len(parsed)} plot(s).",
+            **snapshot,
+        }
     settings = mcp_families.parse_settings(args.family, args.settings)
     snapshot = mcp_tasks.create_task(
         db, args.title, args.samples, settings, _client(), family=args.family
@@ -361,12 +426,27 @@ def _update_task(db: Session, args: UpdateTaskInput) -> dict:
 class AddTaskPlotInput(_Strict):
     task_id: str
     expected_revision: int = Field(ge=1, description="The revision you last saw; a stale one is refused.")
-    family: FAMILY_NAMES
+    family: FAMILY_NAMES | None = Field(None, description="Family of the plot (omit when giving plots).")
     name: str | None = Field(None, min_length=1, max_length=200, description="Name of the saved plot; unique in the task.")
     settings: dict[str, Any] | None = Field(None, description=SETTINGS_NOTE)
+    plots: list[PlotSpec] | None = Field(
+        None, min_length=1, max_length=mcp_families.MAX_PLOTS, description=PLOTS_NOTE
+    )
 
 
 def _add_task_plot(db: Session, args: AddTaskPlotInput) -> dict:
+    if args.plots is not None:
+        if {"family", "name", "settings"} & args.model_fields_set:
+            raise ToolInputError("Give either plots or the single-plot fields family, name and settings, not both.")
+        task = mcp_tasks.all_plots(args.task_id)
+        parsed = _batch_plots(db, args.plots, mcp_families.MAX_PLOTS - len(task["plots"]))
+        snapshot = mcp_tasks.add_plots(db, args.task_id, args.expected_revision, parsed)
+        return {
+            "summary": f"Task is now at revision {snapshot['revision']} with {len(snapshot['plots'])} plot(s).",
+            **snapshot,
+        }
+    if args.family is None:
+        raise ToolInputError("Give family (one plot) or plots (several).")
     settings = mcp_families.parse_settings(args.family, args.settings)
     snapshot = mcp_tasks.add_plot(db, args.task_id, args.expected_revision, args.family, args.name, settings)
     return {
@@ -479,6 +559,18 @@ def hand_back_task(db: Session, task_id: str) -> dict:
 class TaskValuesInput(_Strict):
     task_id: str
     plot_key: str | None = Field(None, max_length=40, description=PLOT_KEY_NOTE)
+    plot_keys: list[str] | None = Field(
+        None,
+        min_length=1,
+        max_length=mcp_families.MAX_PLOTS,
+        description=(
+            "Several plots in one call (their plot_keys). Returns one entry per plot in task order, each "
+            "exactly what the single-plot call returns; a plot that cannot be calculated is an entry with "
+            "its error. Time/Capacity plots share one max_total_points budget, split evenly. "
+            "Exclusive with plot_key and all_plots."
+        ),
+    )
+    all_plots: bool = Field(False, description="Every plot of the task, as plot_keys does.")
     max_points: int | None = Field(
         None,
         ge=2,
@@ -551,12 +643,38 @@ BUSY_MARKER = "calculations are already running in CellXplorer"
 
 
 def _get_task_values(db: Session, args: TaskValuesInput) -> dict:
+    if args.plot_keys is not None or args.all_plots:
+        if args.plot_key is not None or (args.plot_keys is not None and args.all_plots):
+            raise ToolInputError("Give one of plot_key, plot_keys or all_plots.")
+        return _get_values_of_plots(db, args)
+    view = mcp_tasks.current_plot(args.task_id, args.plot_key)
+    mcp_tasks.begin_work(args.task_id)
+    data = _calculate_plot_values(db, args.task_id, view, args.max_points, args.max_total_points, end=True)
+    return {"task_id": args.task_id, "revision": view["revision"], "plot_key": view["plot_key"], **data}
+
+
+def _calculate_plot_values(
+    db: Session,
+    task_id: str,
+    view: dict,
+    max_points: int | None,
+    max_total_points: int | None,
+    *,
+    end: bool,
+) -> dict:
+    """One plot's values with the task's work state and action log kept as the single call does.
+
+    ``end`` closes the work state (a batch closes it once, after every plot).
+    """
     from . import mcp_read_tools
 
-    view = mcp_tasks.current_plot(args.task_id, args.plot_key)
     revision = view["revision"]
     prefix = f"{view['name']}: " if view["multi"] else ""
-    mcp_tasks.begin_work(args.task_id)
+
+    def finish(ok: bool) -> None:
+        if end:
+            mcp_tasks.end_work(task_id, ok)
+
     try:
         _prepare_values(db, view, "get_task_values")
         if view["family"] == "cycles":
@@ -567,33 +685,100 @@ def _get_task_values(db: Session, args: TaskValuesInput) -> dict:
             )
             label = (data.get("quantity") or {}).get("label") or view["settings"].quantity
         else:
-            data = _family_values(db, view, args.max_points, args.max_total_points)
+            data = _family_values(db, view, max_points, max_total_points)
             label = mcp_families.FAMILY_LABEL[view["family"]]
     except mcp_calc_jobs.StillCalculating as error:
         # Not a failure: the job continues and a repeat call collects it.
-        mcp_tasks.end_work(args.task_id, True)
-        mcp_tasks.add_action(args.task_id, f"{prefix}{str(error).split(';')[0]}")
+        finish(True)
+        mcp_tasks.add_action(task_id, f"{prefix}{str(error).split(';')[0]}")
         raise
     except mcp_calls.CallCancelled:
-        mcp_tasks.end_work(args.task_id, True)
-        mcp_tasks.add_action(args.task_id, f"{prefix}Calculation cancelled")
+        finish(True)
+        mcp_tasks.add_action(task_id, f"{prefix}Calculation cancelled")
         raise
     except Exception as error:
         if isinstance(error, ToolInputError) and BUSY_MARKER in str(error):
             # Every calculation slot is taken: retryable, not a failure of the task.
-            mcp_tasks.end_work(args.task_id, True)
-            mcp_tasks.add_action(args.task_id, f"{prefix}Waiting for a free calculation slot")
+            finish(True)
+            mcp_tasks.add_action(task_id, f"{prefix}Waiting for a free calculation slot")
             raise
-        mcp_tasks.end_work(args.task_id, False)
+        finish(False)
         # Only a ToolInputError's text is meant for the model; anything else may
         # carry paths or SQL and stays in the log.
         reason = str(error) if isinstance(error, ToolInputError) else "internal error"
-        mcp_tasks.add_action(args.task_id, f"{prefix}Calculation failed: {reason}", "failed")
+        mcp_tasks.add_action(task_id, f"{prefix}Calculation failed: {reason}", "failed")
         raise
-    mcp_tasks.end_work(args.task_id, True)
-    mcp_tasks.set_last_result_key(args.task_id, revision, data.get("data_signature"))
-    mcp_tasks.add_action(args.task_id, f"{prefix}Calculated {label}")
-    return {"task_id": args.task_id, "revision": revision, "plot_key": view["plot_key"], **data}
+    finish(True)
+    mcp_tasks.set_last_result_key(task_id, revision, data.get("data_signature"))
+    mcp_tasks.add_action(task_id, f"{prefix}Calculated {label}")
+    return data
+
+
+def _get_values_of_plots(db: Session, args: TaskValuesInput) -> dict:
+    """Several plots of a task in one call (Spec 126.16)."""
+    everything = mcp_tasks.all_plots(args.task_id)
+    known = [entry["plot_key"] for entry in everything["plots"]]
+    if args.plot_keys is not None:
+        unknown = [key for key in args.plot_keys if key not in known]
+        if unknown:
+            raise ToolInputError(
+                f"This task has no plot {', '.join(repr(k) for k in unknown)}. Its plots: {', '.join(known)}."
+            )
+        keys = [key for key in known if key in set(args.plot_keys)]
+    else:
+        keys = known
+    views = [mcp_tasks.current_plot(args.task_id, key) for key in keys]
+    # Every Time/Capacity plot gets an even share of one point budget.
+    n_time = sum(1 for view in views if view["family"] == "time_capacity")
+    total = args.max_total_points or mcp_time_capacity.DEFAULT_TOTAL_POINTS
+    share = max(2, total // n_time) if n_time else None
+    mcp_tasks.begin_work(args.task_id)
+    entries: list[dict] = []
+    failed = 0
+    try:
+        for view in views:
+            try:
+                data = _calculate_plot_values(
+                    db, args.task_id, view, args.max_points,
+                    share if view["family"] == "time_capacity" else None, end=False,
+                )
+            except (mcp_calc_jobs.StillCalculating, mcp_calls.CallCancelled):
+                raise
+            except ToolInputError as error:
+                if BUSY_MARKER in str(error):
+                    raise
+                failed += 1
+                entries.append(
+                    {"plot_key": view["plot_key"], "name": view["name"], "family": view["family"], "error": str(error)}
+                )
+                continue
+            except Exception:
+                failed += 1
+                entries.append(
+                    {"plot_key": view["plot_key"], "name": view["name"], "family": view["family"], "error": "internal error"}
+                )
+                continue
+            entries.append(
+                {
+                    "task_id": args.task_id,
+                    "revision": view["revision"],
+                    "plot_key": view["plot_key"],
+                    "name": view["name"],
+                    "family": view["family"],
+                    **data,
+                }
+            )
+    except BaseException:
+        mcp_tasks.end_work(args.task_id, True)
+        raise
+    mcp_tasks.end_work(args.task_id, failed == 0)
+    return {
+        "summary": f"Values of {len(entries) - failed} of {len(entries)} plot(s)."
+        + (f" {failed} could not be calculated; see their error." if failed else ""),
+        "task_id": args.task_id,
+        "revision": everything["revision"],
+        "plots": entries,
+    }
 
 
 class RenderFigureInput(_Strict):
@@ -921,6 +1106,11 @@ def _quoted(text: str, limit: int = 80) -> str:
 
 def _describe_start(args: StartTaskInput) -> str:
     count = len(args.samples)
+    if args.plots:
+        return (
+            f"Start an assistant task {_quoted(args.title)} with {len(args.plots)} plot"
+            f"{'' if len(args.plots) == 1 else 's'} on {count} sample{'' if count == 1 else 's'}"
+        )
     return f"Start an assistant task {_quoted(args.title)} on {count} sample{'' if count == 1 else 's'}"
 
 
@@ -942,6 +1132,10 @@ def _describe_values(args: TaskValuesInput) -> str:
 
 
 def _describe_add_plot(args: AddTaskPlotInput) -> str:
+    if args.plots:
+        return f"Add {len(args.plots)} plot{'' if len(args.plots) == 1 else 's'} to the assistant's task"
+    if args.family is None:
+        return "Add a plot to the assistant's task"
     return f"Add a {mcp_families.FAMILY_LABEL[args.family]} plot to the assistant's task"
 
 
@@ -979,7 +1173,9 @@ TASK_TOOLS: list[dict[str, Any]] = [
             "of a family (cycles by default; steps, dcir, chargeability, rate_capability or time_capacity) with its "
             "settings, validated like validate_cycle_settings. Steps and DCIR name protocol steps by "
             "the signatures and step numbers from get_protocol / find_dcir_pulses. Returns the task "
-            "snapshot with its ID, plot_key and revision 1. The scientist sees the task in Activity Center."
+            "snapshot with its ID, plot_key and revision 1. Give plots (up to the task limit) instead of "
+            "family/settings to start with several plots in one call; all are checked and nothing is created "
+            "if any is wrong. The scientist sees the task in Activity Center."
         ),
         "input_model": StartTaskInput,
         "handler": _start_task,
@@ -1021,7 +1217,8 @@ TASK_TOOLS: list[dict[str, Any]] = [
         "description": (
             f"Add another plot (at most {mcp_families.MAX_PLOTS} per task) of any supported family to a "
             "task; it shares the task's samples. Pass the revision you last saw. Returns the snapshot "
-            "with the new plot's plot_key."
+            "with the new plot's plot_key. Give plots instead of family/settings to add several at once, "
+            "all or nothing."
         ),
         "input_model": AddTaskPlotInput,
         "handler": _add_task_plot,
@@ -1079,7 +1276,8 @@ TASK_TOOLS: list[dict[str, Any]] = [
             "chargeability and capacity per rate for rate capability, at most "
             f"{mcp_families.MAX_VALUES} values per series. Time/Capacity returns voltage and current, "
             "dQ/dV, dV/dQ or charge balance and SOC per sample and cycle, downsampled to max_points "
-            f"(default {mcp_time_capacity.DEFAULT_MAX_POINTS}, at most {mcp_time_capacity.MAX_POINTS}) per curve."
+            f"(default {mcp_time_capacity.DEFAULT_MAX_POINTS}, at most {mcp_time_capacity.MAX_POINTS}) per curve. "
+            "plot_keys or all_plots returns several plots in one call, one entry each in task order."
         ),
         "input_model": TaskValuesInput,
         "handler": _get_task_values,

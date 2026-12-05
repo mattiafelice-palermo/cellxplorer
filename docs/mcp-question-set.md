@@ -296,6 +296,17 @@ data), as the golden tests load it, plus two replicate groups the checker create
   - The discharge peak of cycle 150 is still at 3.396 V
   - The charge-discharge gap of cycle 2 is about 58 mV
 
+### Q21. Step table
+
+> At what C-rate, and for how long, does golden-cycles-cell charge in cycle 2?
+
+- Kind: answer. The data answers it.
+- Tools a good assistant calls: `get_step_table`
+- Expected answer: At about C/10 (0.10C, a mean current near 5.1 mA on its 50.6 mAh nominal capacity), for about 10 hours (36031 s) in the constant-current/constant-voltage charge step.
+- Checked against the tool output:
+  - The cycle-2 charge runs at 0.10C
+  - The cycle-2 charge lasts about 36031 s
+
 <!-- question-set:end -->
 
 ## Findings from the checker (misleading tool output)

@@ -46,13 +46,96 @@ class SetFigureStyleInput(_Strict):
     task_id: str
     expected_revision: int = Field(ge=1, description="The revision you last saw; a stale one is refused.")
     plot_key: str | None = Field(None, max_length=40, description=mcp_task_tools.PLOT_KEY_NOTE)
+    plot_keys: list[str] | None = Field(
+        None,
+        min_length=1,
+        max_length=mcp_families.MAX_PLOTS,
+        description=(
+            "Apply the same style to several plots in ONE revision (their plot_keys). Exclusive with plot_key "
+            "and all_plots. Every series entry must name a line that exists in every targeted plot; "
+            "otherwise nothing is applied and the plots that lack it are named."
+        ),
+    )
+    all_plots: bool = Field(False, description="Every plot of the task, as plot_keys does.")
     style: mcp_style.FigureStyle = Field(description=STYLE_NOTE)
     clear: bool = Field(False, description="true: start from the app's default style instead of the plot's current one.")
+
+
+def _series_problems(db: Session, style: mcp_style.FigureStyle, plot: dict, samples: list) -> list[str]:
+    """Why a style's series entries do not name a line of ``plot`` (Spec 126.16); empty when they all do."""
+    from ..models import ReplicateGroupCell
+    from sqlalchemy import select
+
+    ids = {("cell", s.id) for s in samples if s.kind == "cell"}
+    groups = [s.id for s in samples if s.kind == "group"]
+    ids |= {("group", gid) for gid in groups}
+    if groups:
+        ids |= {
+            ("cell", cid)
+            for (cid,) in db.execute(select(ReplicateGroupCell.cell_id).where(ReplicateGroupCell.group_id.in_(groups)))
+        }
+    problems = []
+    for entry in style.series or []:
+        ref = (entry.sample.kind, entry.sample.id)
+        if ref not in ids:
+            problems.append(f"{entry.sample.kind} {entry.sample.id} is not a sample of this plot")
+        elif entry.part == "ce" and plot["family"] != "cycles":
+            problems.append("the coulombic-efficiency line exists only in Cycles plots")
+        elif entry.part in ("voltage", "working_potential", "counter_potential") and plot["family"] != "time_capacity":
+            problems.append(f"the {entry.part} line exists only in Time/Capacity plots")
+    return problems
+
+
+def _set_figure_style_many(db: Session, args: SetFigureStyleInput) -> dict:
+    if args.plot_key is not None or (args.plot_keys is not None and args.all_plots):
+        raise ToolInputError("Give one of plot_key, plot_keys or all_plots.")
+    everything = mcp_tasks.all_plots(args.task_id)
+    known = [entry["plot_key"] for entry in everything["plots"]]
+    if args.plot_keys is not None:
+        unknown = [key for key in args.plot_keys if key not in known]
+        if unknown:
+            raise ToolInputError(
+                f"This task has no plot {', '.join(repr(k) for k in unknown)}. Its plots: {', '.join(known)}."
+            )
+        keys = [key for key in known if key in set(args.plot_keys)]
+    else:
+        keys = known
+    _check_series_exist(db, args.style)
+    problems = []
+    for key in keys:
+        plot = next(p for p in everything["plots"] if p["plot_key"] == key)
+        for problem in _series_problems(db, args.style, plot, everything["samples"]):
+            problems.append(f"Plot '{plot['name']}' ({key}): {problem}.")
+    if problems:
+        raise ToolInputError("Cannot apply the style; nothing was changed. " + " ".join(problems))
+    styles: dict[str, dict] = {}
+    changed_all: list[str] = []
+    for key in keys:
+        view = mcp_tasks.current_plot(args.task_id, key)
+        base = view["style"] or mcp_task_tools.stored_style(db, _tab_of(view), view["kept"])
+        new, changed = mcp_style.apply_figure_style(base, args.style, clear=args.clear)
+        styles[key] = new
+        changed_all += changed
+    changed_all = list(dict.fromkeys(changed_all))
+    snapshot = mcp_tasks.set_plots_style(
+        args.task_id, args.expected_revision, styles, mcp_style.describe_changes(changed_all)
+    )
+    return {
+        "summary": (
+            f"Styled {len(keys)} plot(s); task is now at revision {snapshot['revision']}; "
+            f"changed: {', '.join(changed_all) or 'nothing'}."
+        ),
+        "changed": changed_all,
+        "styled_plots": keys,
+        **snapshot,
+    }
 
 
 def _set_figure_style(db: Session, args: SetFigureStyleInput) -> dict:
     if not args.style.model_fields_set and not args.clear:
         raise ToolInputError("The style has no fields; give at least one field to change.")
+    if args.plot_keys is not None or args.all_plots:
+        return _set_figure_style_many(db, args)
     _check_series_exist(db, args.style)
     view = mcp_tasks.current_plot(args.task_id, args.plot_key)
     tab = _tab_of(view)
@@ -267,7 +350,8 @@ STYLE_TOOLS: list[dict[str, Any]] = [
             "Style one plot of a task the way the scientist does in the app: colours and palette, line "
             "widths, markers, per-sample line overrides, fonts, legend, plot and axis titles, axis range "
             "and linear or logarithmic scale, grid and frame. Fields not given keep their value. Counts as "
-            "a task change (the revision increases). A log axis cannot show zero or negative data; the "
+            "a task change (the revision increases). plot_keys or all_plots apply the same style to several plots in one "
+            "revision. A log axis cannot show zero or negative data; the "
             "figure then says so. Pass the revision you last saw."
         ),
         "input_model": SetFigureStyleInput,

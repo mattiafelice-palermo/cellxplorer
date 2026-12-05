@@ -230,6 +230,8 @@ Cellxplorer/
 │           ├── mcp_read_tools.py   MCP find/inspect/list/saved-plot/cycle-value tools (Spec 126.2)
 │           ├── mcp_cycles.py       Cycles settings model, quantity list, cycles_spec() and kept plot settings (Spec 126.2/126.6)
 │           ├── mcp_discovery.py    MCP cell facts and filters, folder browsing, protocol memo, get_analysis (Spec 126.6)
+│           ├── mcp_step_table.py   MCP get_step_table: one row per protocol step, stitched clock, C-rate (Spec 126.16)
+│           ├── mcp_raw_data.py     MCP get_raw_data_file: separate low-priority build of a per-cell Parquet, reuse, cleanup (Spec 126.16)
 │           ├── mcp_cycle_metrics.py MCP summary metrics and group comparison (Spec 126.7)
 │           ├── mcp_explain.py     MCP explain_quantity over the generated explainer JSON (Spec 126.7)
 │           ├── mcp_families.py     MCP Steps/DCIR/Chargeability/Rate capability settings, validation, values, find_dcir_pulses (Spec 126.8)
@@ -426,7 +428,7 @@ Cellxplorer/
 │   ├── test_mcp_protocol.py        MCP call events, elicitation, cancellation, calc jobs, resources, prompts (Spec 126.13)
 │   ├── test_mcp_access_guard.py    Window token, Host check, client keys, Test runner, client config files (Spec 126.14)
 │   ├── test_mcp_access_scope.py    Folder scope, hidden names, opt-in fields across every AI path (Spec 126.14)
-│   ├── test_mcp_question_set.py    The 20-question set against the tools over the golden fixtures, generated doc, help numbers (Spec 126.15)
+│   ├── test_mcp_question_set.py    The 21-question set against the tools over the golden fixtures, generated doc, help numbers (Spec 126.15)
 │   ├── test_mcp_bridge_protocol.py Concurrent bridge, elicitation, progress, cancel, EOF shutdown and a source-run smoke (Spec 126.13)
 │   ├── test_mcp_family_tasks.py    MCP multi-plot tasks, family settings, parity, values, find_dcir_pulses (Spec 126.8)
 │   ├── test_mcp_time_capacity.py   MCP Time/Capacity settings, parity, downsampling, figure gate, provenance (Spec 126.9)
@@ -440,6 +442,7 @@ Cellxplorer/
 │   ├── test_mcp_review4.py         Review 4: Time/Capacity cache never freezes badges, export point budget (Spec 126)
 │   ├── test_mcp_review6.py         Review 6: truthful Time/Capacity series cap; capped exports refused (Spec 126)
 │   ├── test_mcp_qualification_fixes.py Defects found while qualifying on the installed test build (Spec 126)
+│   ├── test_mcp_bulk_raw.py        MCP batch plots/quantities/style, thresholds, step table, raw data file and its load rules (Spec 126.16)
 │   ├── test_mcp_family_golden_parity.py MCP family values against the routes on the golden corpus (Spec 126.8)
 │   ├── test_chargeability.py       Formula matching and raw-curve scientific tests
 │   ├── test_rate_capability.py     Sweep, CC-only, and common-rate normalization tests

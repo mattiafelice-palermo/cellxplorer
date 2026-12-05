@@ -18,7 +18,7 @@ function everyText(): string[] {
 test("the help has the sections a scientist needs, each with content", () => {
   assert.deepEqual(
     HELP_SECTIONS.map((section) => section.id),
-    ["what-it-does", "what-leaves", "approvals", "control", "codex", "claude-desktop", "examples", "limits"],
+    ["what-it-does", "what-leaves", "approvals", "control", "codex", "claude-desktop", "examples", "bulk-and-raw", "limits"],
   );
   for (const section of HELP_SECTIONS) {
     assert.ok(section.title.length > 0, section.id);

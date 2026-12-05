@@ -256,6 +256,30 @@ export const HELP_SOURCE: HelpSection[] = [
     ],
   },
   {
+    id: "bulk-and-raw",
+    title: "Bulk calls and raw data",
+    blocks: [
+      {
+        text:
+          "To save round trips, an assistant can start a task with several plots at once, add or style several plots in one call, " +
+          "read several quantities from one calculation, and ask for the step-by-step table of a cell (one row per protocol step, with its C-rate, time, voltage, capacity and energy).",
+      },
+      {
+        text:
+          "When a question needs every recorded point, a program the assistant writes (for example Python) can read a raw data file instead of the assistant reading rows through chat. " +
+          "CellXplorer writes that file for one cell on request, joined across the cell's sources the same way your analyses see it, and the assistant only receives the file's location.",
+      },
+      {
+        items: [
+          "The file holds measurements only: no cell names, notes, folders or file paths. Its location is inside CellXplorer's own data folder, under mcp\data.",
+          "The assistant's program runs on this computer, so the file does not leave it unless that program or the assistant sends it somewhere. What you allow under Work covers this file too.",
+          "Only one file is prepared at a time, in the background at low priority. You see it under Processing in the [[activityCenter]] and can cancel it there.",
+          "A file is reused while the cell is unchanged. Files not returned for 14 days are deleted, the folder is kept under 4 GB, and turning off [[enable]] deletes the folder.",
+        ],
+      },
+    ],
+  },
+  {
     id: "limits",
     title: "Good to know",
     blocks: [

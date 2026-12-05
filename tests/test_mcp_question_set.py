@@ -1,6 +1,6 @@
 """The MCP question set against the tools (Spec 126.15).
 
-``docs/mcp-question-set.json`` lists 20 typical scientist questions; the checker in
+``docs/mcp-question-set.json`` lists 21 typical scientist questions; the checker in
 ``scripts/check_mcp_question_set.py`` makes the calls a good assistant would make over a library built
 from the committed golden fixtures and checks each expected fact against the tool output. No AI client
 is involved. These tests also pin the file's shape, that the generated document is current, that the
@@ -49,9 +49,9 @@ class QuestionFileTests(unittest.TestCase):
         cls.spec = qs.load_questions()
         cls.questions = cls.spec["questions"]
 
-    def test_twenty_numbered_questions_with_checked_answers(self):
-        self.assertEqual([q["id"] for q in self.questions], list(range(1, 21)))
-        self.assertEqual(len({q["question"] for q in self.questions}), 20)
+    def test_numbered_questions_with_checked_answers(self):
+        self.assertEqual([q["id"] for q in self.questions], list(range(1, 22)))
+        self.assertEqual(len({q["question"] for q in self.questions}), 21)
         for q in self.questions:
             with self.subTest(question=q["id"]):
                 self.assertIn(q["kind"], qs.KINDS)

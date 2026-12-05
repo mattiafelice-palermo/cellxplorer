@@ -247,6 +247,27 @@ def _register_style_tools() -> None:
 _register_style_tools()
 
 
+def _register_bulk_tools() -> None:
+    """The step table and the raw data file (Spec 126.16)."""
+    from . import mcp_raw_data, mcp_step_table
+
+    for tool in [*mcp_step_table.STEP_TOOLS, *mcp_raw_data.RAW_TOOLS]:
+        register(
+            ToolSpec(
+                name=tool["name"],
+                description=f"{tool['description']} {APPROVAL_NOTE} {DATA_NOTE}",
+                input_model=tool["input_model"],
+                handler=tool["handler"],
+                read_only=tool["read_only"],
+                category=tool["category"],
+                describe=tool.get("describe"),
+            )
+        )
+
+
+_register_bulk_tools()
+
+
 def _register_library_tools() -> None:
     from . import mcp_library_tools
 
@@ -499,10 +520,21 @@ def _record_visibility(
                 client_name=session.client_name,
                 task_id=_task_id_of(parsed, result),
             )
-            mcp_sent_record.add_session_entry(entry)
-            # Only the task's own client records on it: another client's refused call or read is not its history.
-            if entry["task_id"] and mcp_tasks.visible_to(entry["task_id"], session.client_id):
-                mcp_tasks.add_sent(entry["task_id"], entry)
+            record = True
+            if spec.name == "get_raw_data_file":
+                # One record entry per cell per session; a reuse adds nothing (Spec 126.16).
+                from . import mcp_raw_data
+
+                note = mcp_raw_data.take_sent_note()
+                if note == "skip" and not result.get("isError"):
+                    record = False
+                elif note:
+                    entry["detail"] = note
+            if record:
+                mcp_sent_record.add_session_entry(entry)
+                # Only the task's own client records on it: another client's refused call or read is not its history.
+                if entry["task_id"] and mcp_tasks.visible_to(entry["task_id"], session.client_id):
+                    mcp_tasks.add_sent(entry["task_id"], entry)
         if spec.category in mcp_sessions.BULK_CATEGORIES and not result.get("isError"):
             # The app's own toast shows real names (the app is not the AI provider); only the sent record is scrubbed.
             structured = (real_result if real_result is not None else result).get("structuredContent")

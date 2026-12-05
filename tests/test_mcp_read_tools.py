@@ -460,6 +460,7 @@ class CycleToolTests(ReadToolsBase):
              "get_task", "list_tasks", "add_task_note",
              "get_task_values", "render_figure", "save_as_new_analysis", "finish_task",
              "set_figure_style", "get_figure_style", "list_style_presets", "apply_style_preset", "render_saved_plot",
+             "get_step_table", "get_raw_data_file",
              "add_plots_to_analysis", "file_analysis", "create_replicate_group", "rename_cell",
              "export_values", "export_figure", "export_portable_report"},
         )

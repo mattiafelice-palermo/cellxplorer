@@ -160,4 +160,4 @@ The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
 - [x] Codex qualified as a real client (all tools, PNG seen by the model, SVG/PDF as resources, repeat-safe save)
 - [ ] A second real client (Claude Desktop or VS Code) qualified
 - [ ] Full acceptance walkthrough with a real client (replicate group, turning the connection off)
-- [x] A set of 20 typical scientist questions with checked answers (`docs/mcp-question-set.md`; `scripts\check_mcp_question_set.py` checks them against the tools in-process). Running them through a real client is pending the scientist's approval (126.15)
+- [x] A set of 21 typical scientist questions with checked answers (`docs/mcp-question-set.md`; `scripts\check_mcp_question_set.py` checks them against the tools in-process). Running them through a real client is pending the scientist's approval (126.15)

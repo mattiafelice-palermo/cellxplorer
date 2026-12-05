@@ -21,7 +21,7 @@
   [126.13 — MCP protocol features](126.13-mcp-protocol-features.md),
   [126.14 — Access hardening and clients](126.14-mcp-access-clients.md),
   [126.15 — Qualification and help](126.15-mcp-qualification-help.md) (items 4 and 5 implemented; the real-client items are pending the scientist's approval),
-  [126.16 — Bulk calls, step table and raw data files](126.16-mcp-bulk-and-raw-data.md) (planned).
+  [126.16 — Bulk calls, step table and raw data files](126.16-mcp-bulk-and-raw-data.md) (implemented).
 
 - [125 — Managing many saved plots](125-saved-plots-management.md).
   **Merged with Revision 1 (header and selection layout); review 1 resolved; awaiting owner testing.** Scrollable Saved plots list with

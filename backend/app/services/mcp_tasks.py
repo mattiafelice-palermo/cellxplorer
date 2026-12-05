@@ -401,7 +401,13 @@ def create_task(
     kept: dict | None = None,
     kept_names: list[str] | None = None,
     source_analysis_id: int | None = None,
+    extra_plots: list[tuple[str, str | None, Any]] | None = None,
 ) -> dict:
+    """Create a task; ``extra_plots`` are further ``(family, name, settings)`` plots, already validated.
+
+    The first plot is validated here; the caller of a batch (Spec 126.16) has validated the others and
+    collected every problem before anything is created.
+    """
     _effective, problems, resolved = mcp_families.validate(db, family, samples, settings)
     if problems:
         raise ToolInputError("Cannot start the task: " + " ".join(problems))
@@ -441,7 +447,20 @@ def create_task(
         )
         _tasks[task.id] = task
         _append_locked(task, f"Started task '{task.title}'")
-        if family != "cycles":
+        if extra_plots:
+            added = []
+            for extra_family, extra_name, extra_settings in extra_plots:
+                key = f"p{task.next_plot}"
+                label = (extra_name or "").strip() or f"{mcp_families.FAMILY_LABEL[extra_family]} plot {task.next_plot}"
+                task.next_plot += 1
+                task.plots.append(TaskPlot(key=key, family=extra_family, name=label, settings=extra_settings))
+                added.append(f"{mcp_families.FAMILY_LABEL[extra_family]} plot '{label}' ({key})")
+            _append_locked(
+                task,
+                f"Started with {len(task.plots)} plots: "
+                f"{mcp_families.FAMILY_LABEL[family]} plot '{task.plots[0].name}' (p1), " + ", ".join(added),
+            )
+        elif family != "cycles":
             _append_locked(task, f"Added a {mcp_families.FAMILY_LABEL[family]} plot")
         _append_locked(task, describe_samples(resolved))
         return _snapshot_locked(task)
@@ -561,6 +580,65 @@ def add_plot(
         return _snapshot_locked(task)
 
 
+def add_plots(
+    db: Session,
+    task_id: str,
+    expected_revision: int,
+    plots: list[tuple[str, str | None, Any]],
+) -> dict:
+    """Add several ``(family, name, settings)`` plots in one revision; all or none (Spec 126.16).
+
+    Every plot is checked first and every problem is listed, prefixed with the plot's position.
+    """
+    with _lock:
+        task = _assistant_locked(task_id)
+        if task.finished:
+            raise ToolInputError("This task is finished; start a new task.")
+        if expected_revision != task.revision:
+            raise _conflict(task, expected_revision)
+        if len(task.plots) + len(plots) > mcp_families.MAX_PLOTS:
+            room = mcp_families.MAX_PLOTS - len(task.plots)
+            raise ToolInputError(
+                f"A task holds at most {mcp_families.MAX_PLOTS} plots and this one has {len(task.plots)}, "
+                f"so {room} more fit; remove one with remove_task_plot first."
+                if room > 0
+                else f"A task holds at most {mcp_families.MAX_PLOTS} plots; remove one with remove_task_plot first."
+            )
+        samples = list(task.samples)
+        taken = {p.name.casefold() for p in task.plots}
+        number = task.next_plot
+    problems: list[str] = []
+    labels: list[str] = []
+    for index, (family, name, settings) in enumerate(plots):
+        label = (name or "").strip() or f"{mcp_families.FAMILY_LABEL[family]} plot {number + index}"
+        where = f"Plot {index + 1} ('{label}')"
+        if label.casefold() in taken:
+            problems.append(f"{where}: the task already has a plot with this name; choose another name.")
+        taken.add(label.casefold())
+        labels.append(label)
+        _effective, found, _resolved = mcp_families.validate(db, family, samples, settings)
+        problems.extend(f"{where}: {problem}" for problem in found)
+    if problems:
+        raise ToolInputError("Cannot add the plots; nothing was added. " + " ".join(problems))
+    with _lock:
+        task = _assistant_locked(task_id)
+        if task.finished:
+            raise ToolInputError("This task is finished; start a new task.")
+        if task.revision != expected_revision or task.samples != samples:
+            raise _conflict(task, expected_revision)
+        added = []
+        for (family, _name, settings), label in zip(plots, labels):
+            plot = TaskPlot(key=f"p{task.next_plot}", family=family, name=label, settings=settings)
+            task.next_plot += 1
+            task.plots.append(plot)
+            added.append(f"{mcp_families.FAMILY_LABEL[family]} plot '{label}' ({plot.key})")
+        task.revision += 1
+        task.failed = False
+        task.last_result_key = None
+        _append_locked(task, f"Added {len(added)} plots: " + ", ".join(added))
+        return _snapshot_locked(task)
+
+
 def remove_plot(task_id: str, expected_revision: int, plot_key: str) -> dict:
     with _lock:
         task = _assistant_locked(task_id)
@@ -595,6 +673,27 @@ def set_plot_style(
         task.failed = False
         task.last_result_key = None
         _append_locked(task, _plot_prefix(task, plot) + text)
+        return _snapshot_locked(task)
+
+
+def set_plots_style(
+    task_id: str, expected_revision: int, styles: dict[str, dict], text: str
+) -> dict:
+    """Store a complete style on several plots in ONE revision (Spec 126.16)."""
+    with _lock:
+        task = _assistant_locked(task_id)
+        if task.finished:
+            raise ToolInputError("This task is finished; start a new task.")
+        if expected_revision != task.revision:
+            raise _conflict(task, expected_revision)
+        targets = [_plot_locked(task, key) for key in styles]
+        for plot in targets:
+            plot.style = copy.deepcopy(styles[plot.key])
+        task.revision += 1
+        task.failed = False
+        task.last_result_key = None
+        names = ", ".join(f"'{plot.name}' ({plot.key})" for plot in targets)
+        _append_locked(task, f"Styled {len(targets)} plots ({names}): {text}")
         return _snapshot_locked(task)
 
 

@@ -1,6 +1,6 @@
 """Check the MCP question set (Spec 126.15) against the tools, without a real AI client.
 
-``docs/mcp-question-set.json`` holds 20 typical scientist questions. Each lists the tool calls a
+``docs/mcp-question-set.json`` holds 21 typical scientist questions. Each lists the tool calls a
 good assistant would make and the facts its answer must rest on. This script builds a library from
 the committed golden fixtures in a disposable data folder, makes those calls in-process through
 ``mcp_tools.call_tool`` (the same entry the bridge uses) and checks every fact against the tool

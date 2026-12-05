@@ -285,6 +285,10 @@ def set_connector(
         else:
             _set(db, ENABLED_KEY, "0")
             remove_connector_file()
+            # The raw data files the assistant was given go with the connection (Spec 126.16).
+            from . import mcp_raw_data
+
+            mcp_raw_data.purge_all()
             # Keys, grants and waiting approvals belong to the connection that is gone.
             mcp_clients.clear_all(db)
             mcp_approvals.end_all_sessions()

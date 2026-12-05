@@ -545,15 +545,99 @@ def _cached_figure(db: Session, analysis: Analysis, plot: dict) -> dict | None:
 # ---------------------------------------------------- cycle values / validation
 
 
+MAX_QUANTITIES = 8
+
+
 class CycleValuesInput(_Strict):
     samples: list[SampleRef] = Field(min_length=1, max_length=mcp_cycles.MAX_SAMPLES)
     settings: CycleSettings = Field(default_factory=CycleSettings)
+    quantities: list[str] | None = Field(
+        None,
+        min_length=1,
+        max_length=MAX_QUANTITIES,
+        description=(
+            f"Several quantities in one call (1-{MAX_QUANTITIES}, distinct Cycles-tab keys). Exclusive with "
+            "settings.quantity. One calculation serves all of them: every block has the same samples, "
+            "cycle range and settings, and carries its own key, label, unit and caps."
+        ),
+    )
+
+
+def _get_many_cycle_values(db: Session, args: CycleValuesInput, kept: dict | None) -> dict:
+    """Several quantities from ONE cycle calculation (Spec 126.16)."""
+    from . import analysis_engine as engine
+    from .cycles_compute import compute_cycles_result
+
+    if "quantity" in args.settings.model_fields_set:
+        raise ToolInputError("Give either quantities or settings.quantity, not both.")
+    quantities = list(args.quantities or [])
+    if len(set(quantities)) != len(quantities):
+        raise ToolInputError("quantities must be distinct.")
+    per_quantity: list[tuple[CycleSettings, dict]] = []
+    problems: list[str] = []
+    resolved: list[dict] = []
+    for key in quantities:
+        settings = args.settings.model_copy(update={"quantity": key})
+        effective, found, resolved = mcp_cycles.validate(db, args.samples, settings)
+        for problem in found:
+            problems.append(problem)
+        per_quantity.append((settings, effective))
+    problems = list(dict.fromkeys(problems))
+    if problems:
+        raise ToolInputError("Cannot calculate: " + " ".join(problems))
+    first_settings = per_quantity[0][0]
+    spec = mcp_cycles.cycles_spec(args.samples, first_settings, "MCP cycle values", kept)
+    try:
+        result = compute_cycles_result(db, spec, None, background=True)
+    except engine.CanonicalCyclingUnavailable as error:
+        raise ToolInputError(str(error)) from error
+    first_effective = per_quantity[0][1]
+    hidden = mcp_cycles.hidden_diagnostic_cycles(result, spec)
+    shown = mcp_cycles.without_diagnostic_cycles(result, set(hidden), bool(first_effective["reindex_diagnostic_cycles"]))
+    blocks: list[dict] = []
+    capped = False
+    for settings, effective in per_quantity:
+        shaped = mcp_cycles.shape_result(shown, resolved, effective, settings)
+        capped = capped or any(
+            block.get("truncated")
+            for sample in shaped["samples"]
+            for block in [sample, sample.get("mean") or {}, *(sample.get("members") or [])]
+        )
+        blocks.append(
+            {
+                "key": effective["quantity"],
+                "label": effective["quantity_label"],
+                "unit": effective["unit"],
+                **shaped,
+            }
+        )
+    common = {
+        key: value
+        for key, value in first_effective.items()
+        if key not in ("quantity", "quantity_label", "unit", "column")
+    }
+    out: dict[str, Any] = {
+        "summary": (
+            f"{len(blocks)} quantities for {len(resolved)} sample(s), cycles "
+            f"{first_effective['cycle_start']}-{first_effective['cycle_end'] or 'last'}."
+            + (" Some series were capped; narrow the cycle range." if capped else "")
+        ),
+        "quantities": blocks,
+        "settings": common,
+        "data_signature": result.get("data_signature"),
+        "badges": mcp_cycles.plain_badges(result),
+    }
+    if args.settings.hide_diagnostic_cycles:
+        out["diagnostic_cycles_hidden"] = hidden
+    return out
 
 
 def _get_cycle_values(db: Session, args: CycleValuesInput, kept: dict | None = None) -> dict:
     from . import analysis_engine as engine
     from .cycles_compute import compute_cycles_result
 
+    if args.quantities is not None:
+        return _get_many_cycle_values(db, args, kept)
     effective, problems, resolved = mcp_cycles.validate(db, args.samples, args.settings)
     if problems:
         raise ToolInputError("Cannot calculate: " + " ".join(problems))
@@ -663,7 +747,8 @@ READ_TOOLS: list[dict[str, Any]] = [
         "description": (
             "Calculate per-cycle values of one Cycles-tab quantity for 1-20 cells or replicate "
             "groups, exactly as the Cycles tab does (replicate mean with spread, optional "
-            "individual cells, retention reference, coulombic efficiency). At most "
+            "individual cells, retention reference, coulombic efficiency). Pass quantities (1-8 keys) "
+            "instead of settings.quantity to get several quantities from one calculation, one block each. At most "
             f"{mcp_cycles.MAX_VALUES_PER_SAMPLE} values per series; narrow the cycle range if capped."
         ),
         "input_model": CycleValuesInput,
