@@ -51,7 +51,10 @@ def safe_text(text: Any) -> str:
 
 
 def with_unit(label: str, unit: str | None) -> str:
-    return f"{label} ({unit})" if unit else label
+    # Some quantity labels already name their unit ("Capacity retention / SoH (%)").
+    if not unit or label.rstrip().endswith(f"({unit})"):
+        return label
+    return f"{label} ({unit})"
 
 
 def _key_header(key: str) -> str:

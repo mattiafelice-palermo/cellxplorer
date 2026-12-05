@@ -83,6 +83,20 @@ export class AnalysisPersistGuard {
     return this.known;
   }
 
+  /**
+   * Take the server's analysis as the baseline after this editor itself wrote it by another route
+   * (the Recompute button saves the spec through the compute route). Queued behind any save, so a
+   * write in flight finishes first; a later save then carries the new time instead of being refused.
+   */
+  resync(fetchCurrent: () => Promise<PersistedAnalysis>): Promise<void> {
+    const turn = this.tail.then(async () => this.adopt(await fetchCurrent()));
+    this.tail = turn.then(
+      () => undefined,
+      () => undefined,
+    );
+    return turn;
+  }
+
   run<T extends PersistedAnalysis>(save: GuardedSave<T>): Promise<GuardOutcome<T>> {
     const generation = this.generation;
     const turn = this.tail.then(() => this.execute(save, generation));

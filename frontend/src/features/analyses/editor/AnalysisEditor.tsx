@@ -4348,6 +4348,8 @@ function AnalysisEditorView({
   const recompute = useMutation({
     mutationFn: () => post<ComputeResult>(`/api/analyses/${aid}/compute`, { spec, recompute: true }),
     onSuccess: () => {
+      // The compute route saved this editor's spec and a new modified_at (Spec 126.11, D12).
+      void persistGuard.resync(() => get<AnalysisFull>(`/api/analyses/${aid}`)).catch(() => undefined);
       qc.invalidateQueries({ queryKey: ["analysis", aid] });
       qc.invalidateQueries({ queryKey: ["compute", aid] });
       notifications.show({ message: "Recomputed at current parser/calc versions", color: "teal" });

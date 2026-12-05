@@ -527,6 +527,11 @@ class ExportTests(LibraryBase):
         table.add("=evil", [2])
         self.assertEqual(table.headers, ["'=evil", "'=evil #2"])
 
+    def test_a_label_that_already_names_its_unit_does_not_repeat_it(self):
+        self.assertEqual(mcp_exports.with_unit("Capacity retention / SoH (%)", "%"), "Capacity retention / SoH (%)")
+        self.assertEqual(mcp_exports.with_unit("Discharge capacity", "mAh"), "Discharge capacity (mAh)")
+        self.assertEqual(mcp_exports.with_unit("Cell – Retention (%)", None), "Cell – Retention (%)")
+
     def test_other_families_are_tabulated_side_by_side(self):
         lines = {
             "x_axis": "occurrence", "quantity": {"label": "Voltage", "unit": "V"},

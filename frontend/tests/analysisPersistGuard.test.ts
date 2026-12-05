@@ -166,3 +166,37 @@ test("the editor sends the precondition on every persist and reloads on a refusa
   assert.doesNotMatch(flow, /put<AnalysisFull>\(`\/api\/analyses/);
   assert.match(flow, /await persistAnalysis\(stableSpec, title\)/);
 });
+
+test("a resync after this editor's own Recompute takes the new time, after any save in flight", async () => {
+  const guard = new AnalysisPersistGuard();
+  guard.adopt(analysis("t1"));
+  const order: string[] = [];
+  let release!: () => void;
+  const saving = guard.run({
+    send: async () => {
+      await new Promise<void>((resolve) => (release = resolve));
+      order.push("save");
+      return analysis("t2");
+    },
+    fetchCurrent: async () => assert.fail("no conflict"),
+  });
+  const resynced = guard.resync(async () => (order.push("fetch"), analysis("t3", { title: "A", plots: [1, 2] })));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  release();
+  await Promise.all([saving, resynced]);
+  assert.deepEqual(order, ["save", "fetch"]);
+  assert.equal(guard.expectedModifiedAt, "t3");
+  const sent: (string | null)[] = [];
+  const next = await guard.run({
+    send: async (expected) => (sent.push(expected), analysis("t4")),
+    fetchCurrent: async () => assert.fail("no conflict"),
+  });
+  assert.equal(next.kind, "saved");
+  assert.deepEqual(sent, ["t3"]);
+});
+
+test("the Recompute button resyncs the guard", () => {
+  const editor = readFileSync(new URL("../src/features/analyses/editor/AnalysisEditor.tsx", import.meta.url), "utf8");
+  const recompute = editor.slice(editor.indexOf("const recompute = useMutation"), editor.indexOf("const duplicate = useMutation"));
+  assert.match(recompute, /persistGuard\.resync\(/);
+});
