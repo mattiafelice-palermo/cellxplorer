@@ -15,7 +15,7 @@ from pydantic import Field
 from sqlalchemy.orm import Session
 
 from .. import config
-from . import mcp_families, mcp_render_queue, mcp_style, mcp_task_tools, mcp_tasks
+from . import mcp_access, mcp_families, mcp_render_queue, mcp_style, mcp_task_tools, mcp_tasks
 from .mcp_cycles import ToolInputError, _Strict
 
 PLOT_KEY_NOTE = mcp_task_tools.PLOT_KEY_NOTE
@@ -191,6 +191,11 @@ def _render_saved_plot(db: Session, args: RenderSavedPlotInput) -> dict:
     plot = next((p for p in spec.get("saved_plots") or [] if str(p.get("id")) == args.plot_id), None)
     if plot is None:
         raise ToolInputError(f"Analysis {args.analysis_id} has no saved plot '{args.plot_id}'.")
+    if mcp_access.current().hide_names:
+        raise ToolInputError(
+            "Real names are hidden from the AI provider, and a redrawn saved plot shows them. Start a "
+            "task from this plot (start_task_from_analysis) and draw it with render_figure; its figure uses labels."
+        )
     family = plot_family(plot)
     if family not in mcp_families.TASK_FAMILIES:
         raise ToolInputError("This kind of plot cannot be drawn as an image.")

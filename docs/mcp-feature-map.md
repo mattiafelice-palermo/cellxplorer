@@ -10,7 +10,7 @@ The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
 
 - [x] AI connection switch per channel (Stable, Beta, Alpha), off by default
 - [x] Separate "Allow saving new analyses" switch, off by default
-- [x] Connector token in a file only the Windows user can read, replaced every time the connection is turned on
+- [x] The connector file holds no secret; each client's key is shown once and kept only as a hash
 - [x] Settings → AI connection shows the command to copy (`codex mcp add` and `mcpServers` JSON)
 - [x] Settings shows when a client last connected
 - [x] Installed bridge inside the app's own backend program (no Python needed)
@@ -19,9 +19,9 @@ The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
 - [x] Tool annotations (`readOnlyHint` and others): Codex runs the tools without asking by default
 - [x] Settings explains Codex's stricter `writes` approval mode (ask before anything but reading)
 - [ ] Approval guidance for other clients (Claude Desktop, VS Code) once they are qualified
-- [ ] "Add to Claude Desktop / Codex / VS Code" button that writes the client's settings, with consent
-- [ ] "Test connection" button in Settings
-- [ ] Named clients, with a list of connected clients and revocation per client
+- [x] "Add to Claude Desktop / Codex" writes the client's settings after a preview and confirmation, keeping a backup (VS Code later)
+- [x] "Test" button per client: runs its bridge with a scripted initialize, tool list and library read
+- [x] Named clients with their own keys (stored hashed), last call, active sessions, new key and revocation
 - [ ] Help page for scientists: what the assistant can do, what leaves the computer, example questions
 
 ## 2. Security and privacy
@@ -32,12 +32,12 @@ The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
 - [x] Library text (cell, group, analysis names) is labelled as data, not instructions
 - [x] No tool ever deletes or re-imports anything; tools that create or change library objects ask first (create/change policies)
 - [x] Limits: 20 tasks, 200 actions per task, 24 h idle expiry, figure queue and size limits
-- [ ] Token for the whole local API, not just the connector endpoints
-- [ ] Host check against DNS rebinding for the general API
-- [ ] Folder-scoped access (the assistant sees only chosen folders)
+- [x] Per-launch token for the whole local API (the window has it; other programs are refused), connector routes use client keys
+- [x] Host check against DNS rebinding for the whole API
+- [x] Folder-scoped access (the assistant sees only chosen folders, including resources, tasks, figures and exports)
 - [ ] Permission per capability (for example values yes, figures no)
-- [ ] Pseudonymised names: send "Cell A", "Group 1" instead of real names
-- [ ] Opt-in sharing of selected metadata fields or cell notes
+- [x] Hide real names from the AI provider: "Cell 12", "Group 3", "Analysis 8" in results, figures, progress and approval text
+- [x] Opt-in sharing of channel, cell notes and user metadata entries (off by default; barcodes, remarks and device IDs never)
 - [x] Per-task and per-session record of what was sent to the AI provider (tool, size, names, counts, figures; never values), exportable as JSON into Downloads
 
 ## 3. Finding and reading the library

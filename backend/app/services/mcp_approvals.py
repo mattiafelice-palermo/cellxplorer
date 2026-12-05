@@ -179,7 +179,8 @@ def await_decision(
                                 "approval_id": approval.approval_id,
                                 "tool": approval.tool,
                                 "category": approval.category,
-                                "summary": approval.summary,
+                                # The client is the provider's software: it sees labels, the app real names.
+                                "summary": call.scrub(approval.summary) if call.scrub else approval.summary,
                                 "reason": approval.reason,
                             },
                         )
@@ -327,6 +328,15 @@ def end_session(session_id: str) -> bool:
     # Calls still running for it (waiting for a figure or a calculation) are stopped too.
     mcp_calls.cancel_session(session_id)
     return ended
+
+
+def end_client_sessions(client_id: str) -> int:
+    """A client key was revoked: its sessions end, their approvals and running calls are cancelled."""
+    ids = mcp_sessions.end_client(client_id)
+    for session_id in ids:
+        cancel_session(session_id)
+        mcp_calls.cancel_session(session_id)
+    return len(ids)
 
 
 def end_all_sessions() -> None:

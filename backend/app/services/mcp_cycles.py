@@ -146,10 +146,18 @@ def default_settings() -> CycleSettings:
 
 def _resolve_samples(db: Session, samples: list[SampleRef]) -> tuple[list[dict], list[str]]:
     from ..models import Cell, ReplicateGroup
+    from . import mcp_access
 
+    access = mcp_access.current()
     resolved: list[dict] = []
     problems: list[str] = []
     for sample in samples:
+        if not access.sample_ok(sample.kind, sample.id):
+            # Outside the folders shared with the assistant: the same text as a missing ID (Spec 126.14).
+            problems.append(
+                f"Unknown cell ID {sample.id}." if sample.kind == "cell" else f"Unknown replicate group ID {sample.id}."
+            )
+            continue
         if sample.kind == "cell":
             row = db.get(Cell, sample.id)
             if row is None:

@@ -765,6 +765,13 @@ def full_task(task_id: str) -> dict[str, Any] | None:
 # ------------------------------------------------- visibility (Spec 126.12)
 
 
+def assistant_texts() -> list[str]:
+    """Titles and plot names the assistant chose; they stay as written when real names are hidden (Spec 126.14)."""
+    with _lock:
+        _purge_locked()
+        return [text for t in _tasks.values() for text in (t.title, *(p.name for p in t.plots))]
+
+
 def is_held(task_id: str) -> bool:
     """True while the scientist has taken the task over; an unknown task is not held. Never touches the task."""
     with _lock:

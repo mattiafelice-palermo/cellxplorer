@@ -19,7 +19,7 @@ from urllib.parse import quote, unquote
 
 from sqlalchemy.orm import Session
 
-from . import mcp_render_queue, mcp_sent_record, mcp_sessions, mcp_tasks, mcp_tools
+from . import mcp_access, mcp_render_queue, mcp_sent_record, mcp_sessions, mcp_tasks, mcp_tools
 from .mcp_cycles import ToolInputError
 
 LIST_LIMIT = 25
@@ -96,8 +96,11 @@ def _name(text: Any) -> str:
     return clean if len(clean) <= NAME_LIMIT else clean[: NAME_LIMIT - 1] + "…"
 
 
-def _read_tool(db: Session, tool: str, arguments: dict, client_name: str | None, session_id: str | None) -> dict:
-    result = mcp_tools.call_tool(db, tool, arguments, client_name, session_id)
+def _read_tool(
+    db: Session, tool: str, arguments: dict, client_name: str | None, session_id: str | None, client_id: str | None = None
+) -> dict:
+    # The same read tool, so the same folder scope, hidden names and recording apply (Spec 126.14).
+    result = mcp_tools.call_tool(db, tool, arguments, client_name, session_id, client_id=client_id)
     if result.get("isError"):
         message = (result.get("content") or [{}])[0].get("text") or "No such resource."
         raise ResourceNotFound(message)
@@ -109,10 +112,10 @@ def _json_contents(uri: str, result: dict) -> dict:
     return {"contents": [{"uri": uri, "mimeType": "application/json", "text": json.dumps(structured, ensure_ascii=False)}]}
 
 
-def list_resources(db: Session, client_name: str | None, session_id: str | None) -> dict:
+def list_resources(db: Session, client_name: str | None, session_id: str | None, client_id: str | None = None) -> dict:
     """Recent analyses, replicate groups and cells (a bounded page of each), by name."""
     resources: list[dict] = []
-    analyses = _read_tool(db, "list_analyses", {"limit": LIST_LIMIT}, client_name, session_id)["structuredContent"]
+    analyses = _read_tool(db, "list_analyses", {"limit": LIST_LIMIT}, client_name, session_id, client_id)["structuredContent"]
     for item in analyses.get("analyses", []):
         resources.append(
             {
@@ -134,7 +137,7 @@ def list_resources(db: Session, client_name: str | None, session_id: str | None)
             )
     for kind, label, uri_kind in (("group", "Replicate group", "group"), ("cell", "Cell", "cell")):
         found = _read_tool(
-            db, "find_samples", {"kind": kind, "limit": LIST_LIMIT}, client_name, session_id
+            db, "find_samples", {"kind": kind, "limit": LIST_LIMIT}, client_name, session_id, client_id
         )["structuredContent"]
         for item in found.get("samples", []):
             resources.append(
@@ -147,13 +150,16 @@ def list_resources(db: Session, client_name: str | None, session_id: str | None)
     return {"resources": resources}
 
 
-def _plot_contents(uri: str, db: Session, analysis_id: int, plot_id: str, extension: str, client_name, session_id) -> dict:
+def _plot_contents(
+    uri: str, db: Session, analysis_id: int, plot_id: str, extension: str, client_name, session_id, client_id=None
+) -> dict:
     result = _read_tool(
         db,
         "get_saved_plot",
         {"analysis_id": analysis_id, "plot_id": plot_id, "include_figure": True},
         client_name,
         session_id,
+        client_id,
     )
     for item in result.get("content") or []:
         if extension == "png" and item.get("type") == "image" and item.get("mimeType") == "image/png":
@@ -169,12 +175,24 @@ def _plot_contents(uri: str, db: Session, analysis_id: int, plot_id: str, extens
 
 
 def _task_figure_contents(
-    uri: str, task_id: str, revision: int, extension: str, client_name: str | None, session_id: str | None
+    db: Session,
+    uri: str,
+    task_id: str,
+    revision: int,
+    extension: str,
+    client_name: str | None,
+    session_id: str | None,
+    client_id: str | None = None,
 ) -> dict:
     try:
         mcp_tasks.get_task(task_id, touch=False)
     except ToolInputError as error:
         raise ResourceNotFound(str(error)) from error
+    # A task figure is a figure of the task's samples: outside the shared folders it does not exist (Spec 126.14).
+    task = mcp_tasks.full_task(task_id)
+    problem = mcp_access.task_problem(mcp_access.build(db), task["samples"]) if task else None
+    if problem is not None:
+        raise ResourceNotFound(f"Unknown task '{task_id}'.")
     request = mcp_render_queue.find_task_figure(task_id, revision, extension)
     data = mcp_render_queue.read_files(request)["full"] if request is not None else None
     if not data:
@@ -184,7 +202,10 @@ def _task_figure_contents(
     mime = FIGURE_MIME[extension]
     encoded = base64.b64encode(data).decode("ascii")
     # A figure read is a figure sent: it enters the same record as the tool that returned its link.
-    session = mcp_sessions.touch(session_id, client_name)
+    try:
+        session = mcp_sessions.touch(session_id, client_name, client_id=client_id)
+    except mcp_sessions.SessionOwnedByAnotherClient:
+        raise ResourceNotFound("This session belongs to another client.") from None
     entry = mcp_sent_record.describe_result(
         "resources/read",
         {"content": [{"type": "resource", "resource": {"uri": uri, "mimeType": mime, "blob": encoded}}], "isError": False},
@@ -197,22 +218,26 @@ def _task_figure_contents(
     return {"contents": [{"uri": uri, "mimeType": mime, "blob": encoded}]}
 
 
-def read_resource(db: Session, uri: str, client_name: str | None, session_id: str | None) -> dict:
+def read_resource(
+    db: Session, uri: str, client_name: str | None, session_id: str | None, client_id: str | None = None
+) -> dict:
     if not isinstance(uri, str) or not uri.startswith(SCHEME) or len(uri) > 600:
         raise ResourceInvalid("Unknown resource URI; CellXplorer resources start with cellxplorer://.")
     if match := _CELL.match(uri):
-        result = _read_tool(db, "inspect_sample", {"kind": "cell", "id": int(match.group(1))}, client_name, session_id)
+        result = _read_tool(db, "inspect_sample", {"kind": "cell", "id": int(match.group(1))}, client_name, session_id, client_id)
         return _json_contents(uri, result)
     if match := _GROUP.match(uri):
-        result = _read_tool(db, "inspect_sample", {"kind": "group", "id": int(match.group(1))}, client_name, session_id)
+        result = _read_tool(db, "inspect_sample", {"kind": "group", "id": int(match.group(1))}, client_name, session_id, client_id)
         return _json_contents(uri, result)
     if match := _ANALYSIS.match(uri):
-        result = _read_tool(db, "get_analysis", {"analysis_id": int(match.group(1))}, client_name, session_id)
+        result = _read_tool(db, "get_analysis", {"analysis_id": int(match.group(1))}, client_name, session_id, client_id)
         return _json_contents(uri, result)
     if match := _PLOT.match(uri):
         return _plot_contents(
-            uri, db, int(match.group(1)), unquote(match.group(2)), match.group(3), client_name, session_id
+            uri, db, int(match.group(1)), unquote(match.group(2)), match.group(3), client_name, session_id, client_id
         )
     if match := _TASK_FIGURE.match(uri):
-        return _task_figure_contents(uri, match.group(1), int(match.group(2)), match.group(3), client_name, session_id)
+        return _task_figure_contents(
+            db, uri, match.group(1), int(match.group(2)), match.group(3), client_name, session_id, client_id
+        )
     raise ResourceInvalid("Unknown resource URI; see resources/templates/list.")

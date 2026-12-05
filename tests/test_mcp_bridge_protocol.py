@@ -136,7 +136,7 @@ class BridgeCase(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.file = Path(self.temp.name) / "mcp" / "connector.json"
         self.file.parent.mkdir(parents=True)
-        self.file.write_text(json.dumps({"version": 1, "port": 9555, "token": "tok"}), encoding="utf-8")
+        self.file.write_text(json.dumps({"version": 2, "port": 9555}), encoding="utf-8")
         for name, value in (("EVENT_WAIT_S", 0.2), ("DRAIN_SECONDS", 0.3), ("JOIN_SECONDS", 3.0)):
             patcher = mock.patch.object(mcp_bridge, name, value)
             patcher.start()
@@ -146,7 +146,7 @@ class BridgeCase(unittest.TestCase):
         self.bridge = None
 
     def start(self, transport):
-        self.bridge = mcp_bridge.Bridge(self.file, transport)
+        self.bridge = mcp_bridge.Bridge(self.file, transport, client_key=getattr(self, "client_key", "cxk_tok"))
         self.serve_thread = threading.Thread(
             target=self.bridge.serve, args=(self.wire.stdin, self.wire), name="serve-under-test"
         )
@@ -854,7 +854,9 @@ class RealBackendCase(BridgeCase):
         self.app.dependency_overrides[get_db] = override
         self.db = self.factory()
         self.addCleanup(self.db.close)
-        mcp_connector.set_connector(self.db, enabled=True, policies={"work": "ask", "create": "ask", "change": "ask"})
+        self.client_key = mcp_connector.set_connector(
+            self.db, enabled=True, policies={"work": "ask", "create": "ask", "change": "ask"}
+        )["issued_key"]["key"]
         self.file = mcp_connector.connector_file_path()
         self.ran = []
         self.progress_gate = threading.Event()
@@ -1175,7 +1177,7 @@ class SourceRunTests(unittest.TestCase):
         bridge = subprocess.Popen(
             [sys.executable, "-m", "app.mcp_bridge", "--data", str(self.data)],
             cwd=ROOT / "backend",
-            env=self.env,
+            env={**self.env, "CELLXPLORER_CLIENT_KEY": state["issued_key"]["key"]},
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

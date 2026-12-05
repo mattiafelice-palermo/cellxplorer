@@ -116,14 +116,20 @@ startup gate merely to hide short sidecar startup time.
 AI clients (MCP) reach the library only through `/api/mcp/...`, and only while Settings → AI
 connection is on (off by default, `mcp.enabled` in `AppSetting`).
 
-- **Token file.** Enabling creates a token, stores only its SHA-256 (`mcp.token_sha256`) and writes
-  `<data root>/mcp/connector.json` (`version`, `port`, `token`, `channel`, `library_id`,
-  `app_version`) atomically. Disabling, a clean shutdown, and a startup with the connection off
-  delete it; every startup with it on rotates the token. The token never enters the database,
-  activity log or API responses.
-- **Routes.** `GET/PUT /api/mcp/settings` serve the app (no token). `GET /api/mcp/tools` and
-  `POST /api/mcp/tools/call` require `Authorization: Bearer` (403 when off, 401 on a bad token).
-  Tool failures are MCP `isError` results, not HTTP errors.
+- **Connector file and client keys (Spec 126.14).** `<data root>/mcp/connector.json` holds only
+  `version`, `port`, `pid`, `channel`, `library_id` and `app_version`, written atomically; it carries
+  no secret. Each connected AI client has its own key (`cxk_...`), stored only as a SHA-256 in
+  `AppSetting` `mcp.clients` (`services/mcp_clients.py`); the key is returned once, inside the commands
+  the scientist copies (`CELLXPLORER_CLIENT_KEY`). The bridge sends it as `Authorization: Bearer`;
+  the backend names the session's client from it, and a session belongs to one client. Disabling the
+  connection deletes the file and every key; revoking a client ends its sessions. A bridge without a
+  key stops with a message that says so; it never runs without one.
+- **Routes.** `/api/mcp/settings`, approvals, sessions, tasks and render-queue routes serve the app
+  window. The connector routes (`require_connector`) are exactly `api_guard.CONNECTOR_PATTERNS`
+  (a test compares them with the router): tools, call events/cancel, resources, prompts, session
+  end, and `approvals/{id}/client-decision`. That last one is the only approval route a client key
+  may use (the scientist answers in the client's own prompt); it is bound to the key's session and to
+  "Approve in the AI client too". Tool failures are MCP `isError` results, not HTTP errors.
 - **Tools live in the backend** (`services/mcp_tools.py`): a Pydantic input model per tool, with the
   schema generated from it. Tools never edit, delete or move data, and never return source paths,
   headers, notes or the activity log. Library names reach the model, so descriptions say they are data.
@@ -748,3 +754,36 @@ For packaging artifacts, signing keys, and the bootstrap-release limitation, see
 
 For schema and cache-version rules, see `docs/database-migrations.md` and the core data rules in
 `AGENTS.md`.
+
+## Local API protection and AI access limits (Spec 126.14)
+
+- **Window token.** The Tauri shell makes a random token per launch (`src-tauri/src/backend_token.rs`),
+  passes it to the sidecar as `CELLXPLORER_API_TOKEN` and gives it to its own window through the
+  `backend_api_token` command. `backend/app/api_guard.py` then requires `X-CellXplorer-Token` on every
+  `/api` request except `/api/health` and the connector routes (`403`). Frontend `api.ts` sends it on
+  every request (`apiAuth.ts` applies it last; a test scans that no source calls `fetch` outside
+  `apiFetch`). Without the variable (`python run.py`, the isolated preview configs) nothing is
+  required and one warning is logged. `start-webapp` makes a dev token and the Vite proxy adds the header
+  (`CELLXPLORER_DEV_API_TOKEN`, deliberately not `VITE_`-prefixed).
+- **Host check.** The request's `Host` name must be `127.0.0.1`, `localhost`, `[::1]` or
+  `tauri.localhost` on any port (`421` otherwise), which stops DNS rebinding for GET requests that
+  carry no `Origin`. It compares the host name only, because the dev proxy changes the port.
+  `CELLXPLORER_ALLOWED_HOSTS` adds names for special setups and tests.
+- **Folder scope, hidden names, shared fields** (`services/mcp_access.py`, settings in `AppSetting`).
+  `call_tool` builds an `Access` per call and holds it in a contextvar. Out of scope looks exactly
+  like "No cell/group/analysis/folder with ID N." Layers: `find_problem` walks every tool input for
+  library IDs (`SCOPED_ID_FIELDS`; `test_every_id_field_of_every_tool_is_scoped` fails when a tool adds
+  an ID field nobody listed), `mcp_cycles._resolve_samples`, and handler listing filters. A group
+  brings its member cells. Resources, prompts, tasks, background calculations, figures and exports go
+  through the same tool path. With names hidden every result is passed through `Access.scrub`
+  ("Cell 12"; text the assistant wrote is kept), and progress messages, the approval prompt text
+  and figure data for a task figure are scrubbed too. The app's own screens use real names; the
+  sent record stores what was sent and the app adds `real_names`. Cached saved-plot figures cannot be
+  relabelled, so they and `render_saved_plot` are refused while names are hidden.
+- **Client setup** (`mcp_client_config.py`, `mcp_client_test.py`). Config files are found through
+  `CELLXPLORER_CLAUDE_DESKTOP_CONFIG` / `CELLXPLORER_CODEX_CONFIG` (tests point both at temporary
+  files; production only checks existence to detect a client). A write needs the scientist's confirm,
+  keeps `<file>.bak`, preserves other entries (Codex TOML: only `[mcp_servers.<name>]` changes) and is
+  refused when the file does not parse. "Test" runs the client's bridge command with a 120 s internal
+  key and a scripted `initialize`, `tools/list` and `get_library_info`; it cannot check the key stored
+  inside the AI client.

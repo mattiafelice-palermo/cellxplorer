@@ -37,7 +37,7 @@ from ..models import (
     Test,
     TestFile,
 )
-from . import mcp_cycles
+from . import mcp_access, mcp_cycles
 from .mcp_cycles import ToolInputError, _Strict
 
 logger = logging.getLogger(__name__)
@@ -623,6 +623,20 @@ def _capped(items: list, noun: str) -> dict:
 
 
 def _browse_folders(db: Session, args: BrowseFoldersInput) -> dict:
+    access = mcp_access.current()
+    if args.folder_id is None and access.restricted:
+        # Folder scope: the chosen folders are the top level; nothing outside them is counted (Spec 126.14).
+        roots = [
+            f
+            for f in db.scalars(select(Folder).where(Folder.id.in_(access.chosen or [0])).order_by(Folder.position, Folder.name, Folder.id))
+            if f.parent_id is None or f.parent_id not in access.folders
+        ]
+        counts = _folder_counts(db, [f.id for f in roots])
+        return {
+            "summary": f"{len(roots)} shared folder(s).",
+            "folders": [_folder_item(f, counts[f.id]) for f in roots],
+            "note": "The scientist shares only these folders (and the folders below them) with you.",
+        }
     if args.folder_id is None:
         folders = db.scalars(select(Folder).where(Folder.parent_id.is_(None)).order_by(Folder.position, Folder.name, Folder.id)).all()
         counts = _folder_counts(db, [f.id for f in folders])
@@ -645,6 +659,8 @@ def _browse_folders(db: Session, args: BrowseFoldersInput) -> dict:
     if folder is None:
         raise ToolInputError(f"No folder with ID {args.folder_id}.")
     parent = db.get(Folder, folder.parent_id) if folder.parent_id else None
+    if parent is not None and not access.folder_ok(parent.id):
+        parent = None
     children = db.scalars(
         select(Folder).where(Folder.parent_id == folder.id).order_by(Folder.position, Folder.name, Folder.id)
     ).all()
@@ -833,8 +849,12 @@ class GetAnalysisInput(_Strict):
 
 def _sample_names(db: Session, entries: list[dict]) -> list[dict]:
     out = []
+    access = mcp_access.current()
     for entry in entries:
         group = entry.get("kind") == "replicate_group"
+        if not mcp_access.entry_sample_ok(access, entry):
+            out.append({"kind": "group" if group else "cell", "id": entry.get("ref_id"), "name": None, "outside_shared_folders": True})
+            continue
         row = db.get(ReplicateGroup if group else Cell, entry.get("ref_id"))
         out.append({"kind": "group" if group else "cell", "id": entry.get("ref_id"), "name": row.name if row else None})
     return out

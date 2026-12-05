@@ -27,6 +27,7 @@ import {
   holdErrorMessage,
   noteSlotsLeft,
   sentEntryLine,
+  sentNamesWithRealNames,
   sentTotals,
   watchRefetchInterval,
   watchSelectedPlot,
@@ -91,7 +92,9 @@ function SentRecord({ taskId, open }: { taskId: string; open: boolean }) {
                 <Text span c="dimmed">{clockTime(entry.at)} · </Text>{sentEntryLine(entry)}
               </Text>
               {entry.names.length ? (
-                <Text size="xs" c="dimmed" truncate title={entry.names.join(", ")}>{entry.names.join(", ")}</Text>
+                <Text size="xs" c="dimmed" truncate title={sentNamesWithRealNames(entry.names, record.data?.real_names)}>
+                  {sentNamesWithRealNames(entry.names, record.data?.real_names)}
+                </Text>
               ) : null}
             </Box>
           ))}

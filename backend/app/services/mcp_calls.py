@@ -48,8 +48,12 @@ class Call:
         *,
         elicitation: bool = False,
         progress: bool = False,
+        client_id: str | None = None,
     ):
         self.call_id = call_id
+        self.client_id = client_id
+        # Replaces real library names by labels in text sent to the client (Spec 126.14); None when names are shown.
+        self.scrub: Callable[[str], str] | None = None
         self.session_id = session_id
         self.client_name = client_name
         # May the client be asked to show approvals itself? (Client support and the app setting.)
@@ -143,13 +147,16 @@ def open_call(
     *,
     elicitation: bool = False,
     progress: bool = False,
+    client_id: str | None = None,
 ) -> "Call | None":
     """Register a call; ``None`` when the bridge sent no usable ID (an older bridge or a direct caller)."""
     if not valid_id(call_id):
         return None
     with _cond:
         _purge_locked()
-        call = Call(str(call_id), session_id, client_name, elicitation=elicitation, progress=progress)
+        call = Call(
+            str(call_id), session_id, client_name, elicitation=elicitation, progress=progress, client_id=client_id
+        )
         if _tombstones.pop(call.call_id, None) is not None:
             call.cancelled = True
         _calls[call.call_id] = call
@@ -199,7 +206,8 @@ def progress(call: "Call | None", message: str, completed: float | None = None, 
     with _cond:
         value = float(completed) if completed is not None and completed > call.progress_value else call.progress_value + 1.0
         call.progress_value = value
-        event: dict[str, Any] = {"type": "progress", "progress": value, "message": str(message)[:200]}
+        text = call.scrub(str(message)) if call.scrub is not None else str(message)
+        event: dict[str, Any] = {"type": "progress", "progress": value, "message": text[:200]}
         if total is not None and total >= value:
             event["total"] = float(total)
         _append_locked(call, event)

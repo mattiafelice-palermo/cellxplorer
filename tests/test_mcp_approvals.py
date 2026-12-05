@@ -401,8 +401,7 @@ class RouteTests(ApprovalBase):
             yield self.db
 
         self.app.dependency_overrides[get_db] = override
-        mcp_connector.set_connector(self.db, enabled=True)
-        self.token = self.read_file()["token"]
+        self.token = mcp_connector.set_connector(self.db, enabled=True)["issued_key"]["key"]
 
     def request(self, method, path, body=None, token=None, headers=None):
         merged = dict(headers or {})
@@ -446,7 +445,7 @@ class RouteTests(ApprovalBase):
         self.assertFalse(self.tool("probe_create")["isError"])
         event = self.db.query(ActivityEvent).filter_by(action="mcp_approval").one()
         self.assertEqual(
-            event.details, {"client": "Codex", "tool": "probe_create", "category": "create", "decision": "category"}
+            event.details, {"client": "Default", "tool": "probe_create", "category": "create", "decision": "category"}
         )
         self.assertIn("Probe r", event.message)
         status, _, _ = self.request("POST", f"/api/mcp/sessions/{SESSION}/revoke", {})
@@ -454,7 +453,7 @@ class RouteTests(ApprovalBase):
         self.assertEqual(self.request("GET", "/api/mcp/approvals")[2]["sessions"][0]["grants"], [])
         self.assertEqual(self.request("POST", "/api/mcp/sessions/nope/revoke", {})[0], 404)
 
-    def test_end_route_needs_the_token_and_ends_the_session(self):
+    def test_end_route_needs_the_client_key_and_ends_the_session(self):
         self.tool("probe_create")
         self.assertEqual(self.request("POST", f"/api/mcp/sessions/{SESSION}/end", {})[0], 401)
         status, _, body = self.request("POST", f"/api/mcp/sessions/{SESSION}/end", {}, token=self.token)
@@ -493,11 +492,11 @@ class BridgeSessionTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.file = Path(self.temp.name) / "mcp" / "connector.json"
         self.file.parent.mkdir(parents=True)
-        self.file.write_text(json.dumps({"version": 1, "port": 9555, "token": "tok"}), encoding="utf-8")
+        self.file.write_text(json.dumps({"version": 2, "port": 9555}), encoding="utf-8")
 
     def test_session_id_is_sent_on_every_call_and_is_stable(self):
         backend = FakeBackend((200, {"content": [], "isError": False}))
-        bridge = mcp_bridge.Bridge(self.file, backend)
+        bridge = mcp_bridge.Bridge(self.file, backend, client_key="cxk_tok")
         for _ in range(2):
             bridge.tools_call({"name": "get_library_info"})
         ids = {request[3]["session_id"] for request in backend.requests}
@@ -507,11 +506,11 @@ class BridgeSessionTests(unittest.TestCase):
 
     def test_end_call_on_eof(self):
         backend = FakeBackend((200, {"ended": True}))
-        bridge = mcp_bridge.Bridge(self.file, backend)
+        bridge = mcp_bridge.Bridge(self.file, backend, client_key="cxk_tok")
         bridge.serve(io.StringIO('{"jsonrpc":"2.0","id":1,"method":"ping"}\n'), io.StringIO())
         method, url, headers, _, timeout = backend.requests[-1]
         self.assertEqual((method, url), ("POST", f"http://127.0.0.1:9555/api/mcp/sessions/{bridge.session_id}/end"))
-        self.assertEqual(headers["Authorization"], "Bearer tok")
+        self.assertEqual(headers["Authorization"], "Bearer cxk_tok")
         self.assertLessEqual(timeout, 5)
 
     def test_end_call_failure_is_silent(self):

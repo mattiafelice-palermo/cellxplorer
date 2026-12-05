@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app_channel;
+mod backend_token;
 mod app_updates;
 mod local_installer;
 mod installation_scope;
@@ -34,6 +35,8 @@ use tauri_plugin_shell::ShellExt;
 struct BackendChild(Mutex<Option<CommandChild>>);
 
 struct BackendEndpoint(String);
+
+use backend_token::BackendToken;
 
 struct LifecycleState {
     quitting: AtomicBool,
@@ -384,6 +387,12 @@ fn backend_api_base(endpoint: tauri::State<'_, BackendEndpoint>) -> String {
     endpoint.0.clone()
 }
 
+/// The per-launch token the window adds to every API request (Spec 126.14).
+#[tauri::command]
+fn backend_api_token(token: tauri::State<'_, BackendToken>) -> String {
+    token.0.clone()
+}
+
 fn channel_for_app(app: &AppHandle) -> Result<AppChannel, String> {
     AppChannel::from_identifier(app.config().identifier.as_str())
 }
@@ -650,6 +659,7 @@ fn main() {
             apply_alpha_empty_bootstrap,
             alpha_bootstrap_gate_required,
             backend_api_base,
+            backend_api_token,
             is_autostart_enabled,
             is_main_window_visible,
             open_app_folder,
@@ -674,6 +684,8 @@ fn main() {
                 .expect("unsupported application identifier");
             let backend_port = available_backend_port()?;
             app.manage(BackendEndpoint(format!("http://127.0.0.1:{backend_port}")));
+            let api_token = backend_token::generate()?;
+            app.manage(BackendToken(api_token.clone()));
             let version = app.package_info().version.to_string();
             let install_instance_id = match app_channel {
                 AppChannel::Beta => beta_installer::current_beta_install_instance_id(),
@@ -696,6 +708,7 @@ fn main() {
                 .env("CELLXPLORER_STARTUP_MODE", startup_label)
                 .env("CELLXPLORER_APP_VERSION", version)
                 .env("CELLXPLORER_CHANNEL", app_channel.as_str())
+                .env("CELLXPLORER_API_TOKEN", api_token)
                 .env(
                     "CELLXPLORER_DATA",
                     app_data_dir_for_channel(app_channel).to_string_lossy().to_string(),

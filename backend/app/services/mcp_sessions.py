@@ -67,9 +67,15 @@ class Session:
     recent_runs: list[float] = field(default_factory=list)
     # What the client said it can do (Spec 126.13); only booleans, set by the bridge.
     elicitation_form: bool = False
+    # The connected client (Spec 126.14); a session belongs to one client and nobody else can use it.
+    client_id: str | None = None
 
     def covers(self, category: str) -> bool:
         return not self.ended and (self.grant_all or category in self.grants)
+
+
+class SessionOwnedByAnotherClient(Exception):
+    """A session ID that already belongs to a different client key."""
 
 
 def normalise_id(session_id: str | None, client_name: str | None) -> str:
@@ -110,8 +116,16 @@ def _trim_locked() -> None:
         del _sessions[oldest.id]
 
 
-def touch(session_id: str | None, client_name: str | None, elicitation_form: bool | None = None) -> Session:
-    """The live session for a call, created on first use; refreshes its idle time."""
+def touch(
+    session_id: str | None,
+    client_name: str | None,
+    elicitation_form: bool | None = None,
+    client_id: str | None = None,
+) -> Session:
+    """The live session for a call, created on first use; refreshes its idle time.
+
+    Raises ``SessionOwnedByAnotherClient`` when the session belongs to another client key.
+    """
     clean_client = (client_name or "").strip()[:80] or None
     key = normalise_id(session_id, clean_client)
     with _lock:
@@ -119,9 +133,13 @@ def touch(session_id: str | None, client_name: str | None, elicitation_form: boo
         session = _sessions.get(key)
         if session is None or session.ended:
             current = _clock()
-            session = Session(key, clean_client, current, current)
+            session = Session(key, clean_client, current, current, client_id=client_id)
             _sessions[key] = session
             _trim_locked()
+        elif client_id is not None and session.client_id not in (None, client_id):
+            raise SessionOwnedByAnotherClient()
+        elif client_id is not None:
+            session.client_id = client_id
         session.last_call_at = _clock()
         if clean_client:
             session.client_name = clean_client
@@ -144,6 +162,22 @@ def end(session_id: str) -> bool:
             return False
         _end_locked(session)
         return True
+
+
+def owned_by(session_id: str, client_id: str | None) -> bool:
+    """The session is unknown (nothing to protect) or belongs to ``client_id``."""
+    with _lock:
+        session = _sessions.get(session_id)
+        return session is None or session.client_id in (None, client_id)
+
+
+def end_client(client_id: str) -> list[str]:
+    """End every live session of a client (its key was revoked); returns their IDs."""
+    with _lock:
+        live = [s.id for s in _sessions.values() if not s.ended and s.client_id == client_id]
+        for session_id in live:
+            _end_locked(_sessions[session_id])
+        return live
 
 
 def end_all() -> list[str]:
@@ -233,6 +267,7 @@ def snapshot() -> list[dict]:
                 {
                     "session_id": session.id,
                     "client_name": session.client_name,
+                    "client_id": session.client_id,
                     "started_at": iso(session.started_at),
                     "last_call_at": iso(session.last_call_at),
                     "grants": "all" if session.grant_all else sorted(session.grants),

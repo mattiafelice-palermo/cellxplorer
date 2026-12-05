@@ -15,7 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..models import Analysis, Cell, Folder, FolderCell, ReplicateGroup, ReplicateGroupCell
-from . import mcp_cycle_metrics, mcp_cycles, mcp_discovery, mcp_explain, mcp_families
+from . import mcp_access, mcp_cycle_metrics, mcp_cycles, mcp_discovery, mcp_explain, mcp_families
 from .mcp_cycles import CycleSettings, SampleRef, ToolInputError, _Strict
 
 # Cell-level facts the app already shows that are safe to return. Everything
@@ -75,23 +75,36 @@ def _cell_summary(db: Session, cell: Cell, info: dict | None = None) -> dict:
 
 
 def _find_samples(db: Session, args: FindSamplesInput) -> dict:
+    access = mcp_access.current()
     filters = args.filters
     has_filters = filters is not None and bool(filters.model_dump(exclude_none=True))
     cell_rows: list[tuple[int, str]] = []
     loaded: dict[int, dict] = {}
+    # Hidden names: the text matches the labels ("Cell 17"), never the real names, so a guess
+    # cannot be confirmed; the order is by ID because the real names' order would reveal them.
+    sql_query = None if access.hide_names else args.query
     if args.kind in ("cell", "any"):
         cell_rows, loaded = mcp_discovery.find_cell_ids(
-            db, args.query, args.include_archived, filters if has_filters else None
+            db, sql_query, args.include_archived, filters if has_filters else None
         )
+        cell_rows = [(cid, name) for cid, name in cell_rows if access.cell_ok(cid)]
     needle = (args.query or "").strip().lower()
-    pattern = f"%{_escape_like(needle)}%" if needle else None
+    pattern = f"%{_escape_like(needle)}%" if needle and not access.hide_names else None
     rows: list[tuple[str, str, int]] = [("cell", name, cid) for cid, name in cell_rows]
     if args.kind in ("group", "any") and not has_filters:
         query = select(ReplicateGroup.id, ReplicateGroup.name)
         if pattern:
             query = query.where(func.lower(ReplicateGroup.name).like(pattern, escape="\\"))
-        rows += [("group", name, gid) for gid, name in db.execute(query)]
-    rows.sort(key=lambda row: (row[1].lower(), row[0], row[2]))
+        rows += [("group", name, gid) for gid, name in db.execute(query) if access.group_ok(gid)]
+    if access.hide_names:
+        if needle:
+            rows = [
+                row for row in rows
+                if needle in (mcp_access.cell_label(row[2]) if row[0] == "cell" else mcp_access.group_label(row[2])).lower()
+            ]
+        rows.sort(key=lambda row: (row[0], row[2]))
+    else:
+        rows.sort(key=lambda row: (row[1].lower(), row[0], row[2]))
     page = rows[args.offset : args.offset + args.limit]
     missing = [ident for kind, _name, ident in page if kind == "cell" and ident not in loaded]
     if missing:
@@ -155,6 +168,7 @@ def _inspect_cell(db: Session, cell: Cell) -> dict:
         if entry.key in CURATED_METADATA_KEYS
     }
     metadata.update({key: {"value": value, "origin": "source file"} for key, value in stored.items()})
+    access = mcp_access.current()
     groups = [
         {"id": group.id, "name": group.name}
         for group in db.scalars(
@@ -163,6 +177,7 @@ def _inspect_cell(db: Session, cell: Cell) -> dict:
             .where(ReplicateGroupCell.cell_id == cell.id)
             .order_by(ReplicateGroup.name)
         )
+        if access.group_ok(group.id)
     ]
     detail = mcp_discovery.cell_facts(db, [cell.id])[cell.id]
     by_position = {i: src for i, src in enumerate(detail["sources"], start=1)}
@@ -179,9 +194,10 @@ def _inspect_cell(db: Session, cell: Cell) -> dict:
             .where(FolderCell.cell_id == cell.id)
             .order_by(Folder.name)
         )
+        if access.folder_ok(fid)
     ]
     facts = mcp_discovery.public_facts(detail)
-    return {
+    result = {
         "summary": f"Cell '{cell.name}' with {len(sources)} source(s).",
         "kind": "cell",
         "id": cell.id,
@@ -196,6 +212,37 @@ def _inspect_cell(db: Session, cell: Cell) -> dict:
         "metadata": metadata,
         "replicate_groups": groups,
     }
+    _add_shared_fields(result, cell, access)
+    return result
+
+
+MAX_SHARED_NOTE_CHARS = 4000
+MAX_SHARED_METADATA = 50
+MAX_SHARED_VALUE_CHARS = 500
+# Entries that identify equipment or a person's own tracking number are never shared, ticked or not.
+NEVER_SHARED_KEY_WORDS = ("barcode", "remark", "device", "serial")
+
+
+def _add_shared_fields(result: dict, cell: Cell, access: "mcp_access.Access") -> None:
+    """Fields the scientist ticked in Settings -> AI connection (Spec 126.14); all off by default."""
+    if access.share_channel:
+        from . import analysis_engine as engine
+
+        for source, link in zip(result["sources"], engine.ordered_cell_source_links(cell)):
+            source["channel"] = link.file.channel
+    if access.share_notes:
+        notes = (cell.description or "").strip()
+        result["notes"] = notes[:MAX_SHARED_NOTE_CHARS] if notes else None
+    if access.share_metadata:
+        entries = {
+            entry.key: entry.value[:MAX_SHARED_VALUE_CHARS]
+            for entry in sorted(cell.metadata_entries, key=lambda e: e.key)
+            if not entry.key.startswith(("override.", "raw."))
+            and not any(word in entry.key.lower() for word in NEVER_SHARED_KEY_WORDS)
+            and entry.key not in CURATED_METADATA_KEYS
+            and entry.key not in mcp_discovery._FACT_METADATA_KEYS
+        }
+        result["user_metadata"] = dict(list(entries.items())[:MAX_SHARED_METADATA])
 
 
 def _origin(value: dict) -> str:
@@ -263,7 +310,7 @@ _plot_family = mcp_discovery.plot_family
 def _list_analyses(db: Session, args: ListAnalysesInput) -> dict:
     where = []
     needle = (args.query or "").strip().lower()
-    if needle:
+    if needle and not mcp_access.current().hide_names:
         where.append(func.lower(Analysis.title).like(f"%{_escape_like(needle)}%", escape="\\"))
     if args.folder_id is not None and args.unfiled_only:
         raise ToolInputError("Use either folder_id or unfiled_only, not both.")
@@ -271,6 +318,13 @@ def _list_analyses(db: Session, args: ListAnalysesInput) -> dict:
         where.append(Analysis.folder_id == args.folder_id)
     if args.unfiled_only:
         where.append(Analysis.folder_id.is_(None))
+    access = mcp_access.current()
+    if access.restricted:
+        where.append(Analysis.id.in_(access.analyses or [0]))
+    if access.hide_names and needle:
+        # Hidden names: match the labels ("Analysis 8"), not the real titles.
+        ids = [i for (i,) in db.execute(select(Analysis.id).where(*where)) if needle in mcp_access.analysis_label(i).lower()]
+        where.append(Analysis.id.in_(ids or [0]))
     total = int(db.scalar(select(func.count()).select_from(Analysis).where(*where)) or 0)
     rows = db.scalars(
         select(Analysis)
@@ -319,10 +373,14 @@ class GetSavedPlotInput(_Strict):
 
 def _entry_names(db: Session, entries: list[dict]) -> list[dict]:
     out = []
+    access = mcp_access.current()
     for entry in entries:
         kind = entry.get("kind")
         ref_id = entry.get("ref_id")
-        if kind == "replicate_group":
+        if not mcp_access.entry_sample_ok(access, entry):
+            # A sample outside the shared folders: its identity stays private (Spec 126.14).
+            out.append({"kind": "group" if kind == "replicate_group" else "cell", "id": ref_id, "name": None, "outside_shared_folders": True})
+        elif kind == "replicate_group":
             row = db.get(ReplicateGroup, ref_id)
             out.append({"kind": "group", "id": ref_id, "name": row.name if row else None})
         else:
@@ -422,7 +480,16 @@ def _get_saved_plot(db: Session, args: GetSavedPlotInput) -> dict:
     }
     if not args.include_figure:
         return result
-    figure = _cached_figure(db, analysis, plot)
+    figure = None if mcp_access.current().hide_names else _cached_figure(db, analysis, plot)
+    if figure is None and mcp_access.current().hide_names:
+        result["figure"] = {
+            "cached": False,
+            "note": (
+                "Real names are hidden from the AI provider, and a saved figure shows them. "
+                "Draw this plot from a task (start_task_from_analysis, then render_figure) to get a labelled figure."
+            ),
+        }
+        return result
     if figure is None:
         result["figure"] = {
             "cached": False,

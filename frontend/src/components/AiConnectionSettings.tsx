@@ -1,9 +1,21 @@
-import { Alert, Button, Code, CopyButton, Group, Paper, SegmentedControl, Stack, Switch, Text, Title } from "@mantine/core";
+import {
+  Alert, Badge, Button, Checkbox, Code, CopyButton, Group, Modal, MultiSelect, Paper, SegmentedControl, Stack, Switch, Text,
+  TextInput, Title,
+} from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { IconCheck, IconCopy } from "@tabler/icons-react";
+import { IconCheck, IconCopy, IconPlayerPlay, IconPlus, IconRefresh, IconTrash } from "@tabler/icons-react";
+import { useState } from "react";
 
-import { getMcpSettings, putMcpSettings, type McpPolicies, type McpSettings } from "../api";
+import {
+  applyMcpClientConfig, createMcpClient, detectMcpClientConfig, get, getMcpSettings, newMcpClientKey, previewMcpClientConfig,
+  putMcpSettings, revokeMcpClient, testMcpClient,
+  type McpClient, type McpConfigPreview, type McpConfigTarget, type McpIssuedKey, type McpPolicies, type McpSettings,
+  type McpTestResult, type Tree,
+} from "../api";
+import {
+  CONFIG_TARGETS, KEY_NOTICE, NEVER_SHARED, SHARE_FIELDS, folderChoices, lastCallText, scopeSummary, scopeUpdate,
+} from "../features/mcp/mcpAccessPolicy";
 import { POLICY_ROWS } from "../features/mcp/mcpPolicy";
 
 export const MCP_SETTINGS_QUERY_KEY = ["mcp-settings"];
@@ -16,6 +28,10 @@ export function describeLastContact(settings: Pick<McpSettings, "last_contact_at
     : seconds < 86400 ? `${Math.floor(seconds / 3600)} h ago`
     : `${Math.floor(seconds / 86400)} d ago`;
   return `Last used by ${settings.last_client_name ?? "an AI client"} ${ago}.`;
+}
+
+function errorText(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message ? error.message : fallback;
 }
 
 function CopyBlock({ label, value }: { label: string; value: string }) {
@@ -36,6 +52,138 @@ function CopyBlock({ label, value }: { label: string; value: string }) {
   );
 }
 
+function TestSteps({ result }: { result: McpTestResult }) {
+  return (
+    <Stack gap={2}>
+      {result.steps.map((step) => (
+        <Text key={step.name} size="xs" c={step.ok ? "teal" : "red"}>
+          {step.ok ? "Passed" : "Failed"} · {step.name}: {step.detail}
+        </Text>
+      ))}
+      <Text size="xs" c="dimmed">
+        The test runs the client's own command with a temporary key. It cannot see the key saved inside the AI client; if that client says it was refused, give it a new key.
+      </Text>
+    </Stack>
+  );
+}
+
+/** The one-time view of a key: the commands that carry it and the two guided setups. */
+function IssuedKeyPanel({ issued, onDone }: { issued: McpIssuedKey; onDone: () => void }) {
+  const [preview, setPreview] = useState<McpConfigPreview | null>(null);
+  const detected = useQuery({ queryKey: ["mcp-client-config-detect"], queryFn: detectMcpClientConfig });
+  const previewMutation = useMutation({
+    mutationFn: (target: McpConfigTarget) => previewMcpClientConfig({ target, client_id: issued.client.id, key: issued.key }),
+    onSuccess: setPreview,
+    onError: (error) => notifications.show({ message: errorText(error, "Could not prepare the change."), color: "red" }),
+  });
+  const apply = useMutation({
+    mutationFn: (target: McpConfigTarget) => applyMcpClientConfig({ target, client_id: issued.client.id, key: issued.key }),
+    onSuccess: (done) => {
+      setPreview(null);
+      notifications.show({
+        message: `Added CellXplorer to ${done.client}. Restart it to use the connection.${done.backup ? " The previous file was kept as a backup." : ""}`,
+        color: "teal",
+      });
+    },
+    onError: (error) => notifications.show({ message: errorText(error, "Could not write the configuration."), color: "red" }),
+  });
+
+  return (
+    <Paper withBorder p="md">
+      <Stack gap="sm">
+        <Group justify="space-between" wrap="nowrap" align="flex-start">
+          <div>
+            <Text fw={600}>Connect {issued.client.name}</Text>
+            <Text size="sm" c="dimmed">{KEY_NOTICE}</Text>
+          </div>
+          <Button size="xs" variant="default" onClick={onDone}>Done</Button>
+        </Group>
+        <Group gap="xs">
+          {CONFIG_TARGETS.map(({ target, label }) => (
+            <Button
+              key={target}
+              size="xs"
+              variant="default"
+              loading={previewMutation.isPending && previewMutation.variables === target}
+              onClick={() => previewMutation.mutate(target)}
+            >
+              Add to {label}{detected.data && !detected.data[target] ? " (not found)" : ""}
+            </Button>
+          ))}
+        </Group>
+        <CopyBlock label="Add to Codex (command)" value={issued.bridge.codex_command} />
+        <CopyBlock label="Other clients (mcpServers JSON)" value={issued.bridge.mcp_servers_json} />
+        <Text size="sm" c="dimmed">
+          CellXplorer asks you itself where it matters, so a client may run its tools without its own prompt. To have Codex also ask before anything other than reading, add{" "}
+          <Code>default_tools_approval_mode = "writes"</Code> under <Code>[mcp_servers.{issued.bridge.server_name}]</Code> in Codex's <Code>config.toml</Code>.
+        </Text>
+        {!issued.bridge.installed && (
+          <Text size="xs" c="dimmed">Development command: it runs the bridge from this source checkout.</Text>
+        )}
+      </Stack>
+      <Modal opened={preview !== null} onClose={() => setPreview(null)} title={preview ? `Add CellXplorer to ${preview.client}` : ""} size="lg">
+        {preview && (
+          <Stack gap="sm">
+            <Text size="sm">
+              {preview.action === "replace" ? "This replaces the existing CellXplorer entry in" : "This adds a CellXplorer entry to"}{" "}
+              <Code>{preview.path}</Code>
+              {preview.file_exists ? "." : ", a new file."}
+            </Text>
+            {preview.other_entries.length > 0 && (
+              <Text size="sm" c="dimmed">Your other entries stay as they are: {preview.other_entries.join(", ")}.</Text>
+            )}
+            <Code block style={{ whiteSpace: "pre-wrap", wordBreak: "break-all" }}>{preview.entry}</Code>
+            <Text size="xs" c="dimmed">
+              {preview.backup ? `The current file is first copied to ${preview.backup}. ` : ""}
+              The key is hidden here and written in full to the file. Nothing is written until you confirm.
+            </Text>
+            <Group justify="flex-end" gap="xs">
+              <Button variant="default" onClick={() => setPreview(null)}>Cancel</Button>
+              <Button loading={apply.isPending} onClick={() => apply.mutate(preview.target)}>Write to file</Button>
+            </Group>
+          </Stack>
+        )}
+      </Modal>
+    </Paper>
+  );
+}
+
+function ClientRow({
+  client, onNewKey, onRevoke, busy,
+}: { client: McpClient; onNewKey: () => void; onRevoke: () => void; busy: boolean }) {
+  const [result, setResult] = useState<McpTestResult | null>(null);
+  const test = useMutation({
+    mutationFn: () => testMcpClient(client.id),
+    onSuccess: setResult,
+    onError: (error) => notifications.show({ message: errorText(error, "The test could not run."), color: "red" }),
+  });
+  return (
+    <Stack gap={4}>
+      <Group justify="space-between" wrap="nowrap" align="center">
+        <div>
+          <Group gap="xs">
+            <Text size="sm" fw={600}>{client.name}</Text>
+            {client.active_sessions > 0 && <Badge size="xs" variant="light" color="teal">{client.active_sessions} active</Badge>}
+          </Group>
+          <Text size="xs" c="dimmed">{lastCallText(client)}</Text>
+        </div>
+        <Group gap="xs" wrap="nowrap">
+          <Button size="compact-xs" variant="default" leftSection={<IconPlayerPlay size={13} />} loading={test.isPending} onClick={() => test.mutate()}>
+            Test
+          </Button>
+          <Button size="compact-xs" variant="default" leftSection={<IconRefresh size={13} />} disabled={busy} onClick={onNewKey}>
+            New key
+          </Button>
+          <Button size="compact-xs" variant="default" color="red" leftSection={<IconTrash size={13} />} disabled={busy} onClick={onRevoke}>
+            Revoke
+          </Button>
+        </Group>
+      </Group>
+      {result && <TestSteps result={result} />}
+    </Stack>
+  );
+}
+
 export function AiConnectionSettings() {
   const queryClient = useQueryClient();
   const settings = useQuery({
@@ -43,13 +191,50 @@ export function AiConnectionSettings() {
     queryFn: getMcpSettings,
     refetchInterval: 10_000,
   });
+  const [issued, setIssued] = useState<McpIssuedKey | null>(null);
+  const [newName, setNewName] = useState("");
+  const [revoking, setRevoking] = useState<McpClient | null>(null);
+  const tree = useQuery({ queryKey: ["tree"], queryFn: () => get<Tree>("/api/tree"), enabled: settings.data?.enabled === true });
+  const refresh = () => queryClient.invalidateQueries({ queryKey: MCP_SETTINGS_QUERY_KEY });
   const update = useMutation({
     mutationFn: putMcpSettings,
-    onSuccess: (next) => queryClient.setQueryData(MCP_SETTINGS_QUERY_KEY, next),
-    onError: () => notifications.show({ message: "Could not change the AI connection.", color: "red" }),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: MCP_SETTINGS_QUERY_KEY }),
+    onSuccess: (next) => {
+      queryClient.setQueryData(MCP_SETTINGS_QUERY_KEY, { ...next, issued_key: undefined });
+      if (next.issued_key) setIssued(next.issued_key);
+      if (!next.enabled) setIssued(null);
+    },
+    onError: (error) => notifications.show({ message: errorText(error, "Could not change the AI connection."), color: "red" }),
+    onSettled: refresh,
+  });
+  const addClient = useMutation({
+    mutationFn: () => createMcpClient(newName),
+    onSuccess: (created) => {
+      setIssued(created);
+      setNewName("");
+    },
+    onError: (error) => notifications.show({ message: errorText(error, "Could not add the client."), color: "red" }),
+    onSettled: refresh,
+  });
+  const newKey = useMutation({
+    mutationFn: newMcpClientKey,
+    onSuccess: setIssued,
+    onError: (error) => notifications.show({ message: errorText(error, "Could not make a new key."), color: "red" }),
+    onSettled: refresh,
+  });
+  const revoke = useMutation({
+    mutationFn: revokeMcpClient,
+    onSuccess: () => {
+      setRevoking(null);
+      setIssued(null);
+    },
+    onError: (error) => notifications.show({ message: errorText(error, "Could not revoke the client."), color: "red" }),
+    onSettled: refresh,
   });
   const data = settings.data;
+  const access = data?.access;
+  const choices = folderChoices(tree.data?.folders ?? []);
+  const scopeMode = access?.scope.mode ?? "library";
+  const chosenIds = (access?.scope.folder_ids ?? []).map(String);
 
   return (
     <Paper withBorder p="lg">
@@ -115,21 +300,133 @@ export function AiConnectionSettings() {
             </Group>
           </Stack>
         </Paper>
+        <Paper withBorder p="md">
+          <Stack gap="sm">
+            <div>
+              <Text fw={600}>What assistants can see</Text>
+              <Text size="sm" c="dimmed">{scopeSummary(access, choices.length)}</Text>
+            </div>
+            <Group justify="space-between" wrap="nowrap" align="flex-start">
+              <div>
+                <Text size="sm" fw={600}>Reach</Text>
+                <Text size="xs" c="dimmed">
+                  Chosen folders cover cells, replicate groups and analyses placed in them, with everything below. Anything else looks like it does not exist to the assistant.
+                </Text>
+              </div>
+              <SegmentedControl
+                size="xs"
+                aria-label="What assistants can reach"
+                data={[{ label: "Whole library", value: "library" }, { label: "Chosen folders", value: "folders" }]}
+                value={scopeMode}
+                disabled={!data?.enabled || update.isPending}
+                onChange={(value) => {
+                  if (value === "library") update.mutate({ scope: { mode: "library" } });
+                  else update.mutate({ scope: { mode: "folders", folder_ids: access?.scope.folder_ids ?? [] } });
+                }}
+              />
+            </Group>
+            {scopeMode === "folders" && (
+              <MultiSelect
+                size="xs"
+                label="Folders the assistant may use"
+                placeholder={choices.length ? "Choose folders" : "No folders yet"}
+                searchable
+                data={choices.map((choice) => ({ value: String(choice.id), label: choice.label }))}
+                value={chosenIds}
+                disabled={!data?.enabled || update.isPending}
+                onChange={(values) => {
+                  const next = scopeUpdate("folders", values.map(Number));
+                  update.mutate(next ?? { scope: { mode: "folders", folder_ids: [] } });
+                }}
+              />
+            )}
+            <Group justify="space-between" wrap="nowrap" align="flex-start">
+              <div>
+                <Text size="sm" fw={600}>Hide real names from the AI provider</Text>
+                <Text size="xs" c="dimmed">
+                  The assistant sees "Cell 12", "Group 3" and "Analysis 8" instead of your names, in results, figures and the questions it shows. CellXplorer still shows real names. Text the assistant writes itself is kept as written.
+                </Text>
+              </div>
+              <Switch
+                checked={access?.hide_names ?? false}
+                disabled={!data?.enabled || update.isPending}
+                aria-label="Hide real names from the AI provider"
+                onChange={(event) => update.mutate({ hide_names: event.currentTarget.checked })}
+              />
+            </Group>
+            <div>
+              <Text size="sm" fw={600}>Extra details the assistant may read</Text>
+              <Text size="xs" c="dimmed">Off unless you tick them. {NEVER_SHARED}</Text>
+              <Stack gap={6} mt={6}>
+                {SHARE_FIELDS.map((field) => (
+                  <Checkbox
+                    key={field.key}
+                    size="xs"
+                    label={field.label}
+                    description={field.description}
+                    checked={access?.share[field.key] ?? false}
+                    disabled={!data?.enabled || update.isPending}
+                    onChange={(event) => update.mutate({ share: { [field.key]: event.currentTarget.checked } })}
+                  />
+                ))}
+              </Stack>
+            </div>
+          </Stack>
+        </Paper>
         {data?.enabled && (
           <Stack gap="md">
-            <CopyBlock label="Add to Codex" value={data.bridge.codex_command} />
-            <CopyBlock label="Other clients (mcpServers JSON)" value={data.bridge.mcp_servers_json} />
-            <Text size="sm" c="dimmed">
-              CellXplorer asks you itself where it matters, so a client may run its tools without its own prompt. To have Codex also ask before anything other than reading, add{" "}
-              <Code>default_tools_approval_mode = "writes"</Code> under <Code>[mcp_servers.{data.bridge.server_name}]</Code> in Codex's <Code>config.toml</Code>.
-            </Text>
-            {!data.bridge.installed && (
-              <Text size="xs" c="dimmed">Development command: it runs the bridge from this source checkout.</Text>
-            )}
+            {issued && <IssuedKeyPanel issued={issued} onDone={() => setIssued(null)} />}
+            <Paper withBorder p="md">
+              <Stack gap="sm">
+                <div>
+                  <Text fw={600}>Connected AI clients</Text>
+                  <Text size="sm" c="dimmed">
+                    Each client has its own key, so you can see what each one did and cut one off without affecting the others. A key is shown once, when you make it.
+                  </Text>
+                </div>
+                {(data.clients ?? []).map((client) => (
+                  <ClientRow
+                    key={client.id}
+                    client={client}
+                    busy={newKey.isPending || revoke.isPending}
+                    onNewKey={() => newKey.mutate(client.id)}
+                    onRevoke={() => setRevoking(client)}
+                  />
+                ))}
+                <Group gap="xs" align="flex-end" wrap="nowrap">
+                  <TextInput
+                    size="xs"
+                    style={{ flex: 1 }}
+                    label="Add a client"
+                    placeholder="For example Claude Desktop"
+                    maxLength={60}
+                    value={newName}
+                    onChange={(event) => setNewName(event.currentTarget.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && newName.trim()) addClient.mutate();
+                    }}
+                  />
+                  <Button size="xs" variant="default" leftSection={<IconPlus size={14} />} disabled={!newName.trim()} loading={addClient.isPending} onClick={() => addClient.mutate()}>
+                    Add client
+                  </Button>
+                </Group>
+              </Stack>
+            </Paper>
             <Text size="sm" c="dimmed">{describeLastContact(data)}</Text>
           </Stack>
         )}
       </Stack>
+      <Modal opened={revoking !== null} onClose={() => setRevoking(null)} title="Revoke this client?" size="sm">
+        <Stack gap="sm">
+          <Text size="sm">
+            {revoking ? `${revoking.name} stops working at once and its open sessions end. Add it again to give it a new key.` : ""}
+          </Text>
+          <Group justify="flex-end" gap="xs">
+            <Button variant="default" onClick={() => setRevoking(null)}>Cancel</Button>
+            <Button color="red" loading={revoke.isPending} onClick={() => revoking && revoke.mutate(revoking.id)}>Revoke</Button>
+          </Group>
+        </Stack>
+      </Modal>
     </Paper>
   );
 }

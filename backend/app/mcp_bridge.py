@@ -2,8 +2,9 @@
 
 Standard library only. Speaks MCP (JSON-RPC 2.0, one message per line) on
 stdin/stdout and forwards tools, resources and prompts to the running backend
-over loopback HTTP with the connector token. It never opens the database and
-never starts a backend. Logs go to stderr only.
+over loopback HTTP with the client's key (``CELLXPLORER_CLIENT_KEY``, Spec 126.14). It never
+opens the database and never starts a backend. The connector file it reads holds only the
+backend's port. Logs go to stderr only and never contain the key.
 
 Since Spec 126.13 the bridge serves several requests at once: the thread that
 reads stdin never blocks on the backend. ``tools/call`` runs on up to four worker
@@ -64,8 +65,14 @@ MSG_NOT_RUNNING_OR_OFF = (
 )
 MSG_OFF = "The CellXplorer AI connection is off. Turn it on in Settings → AI connection."
 MSG_RECONNECT = (
-    "CellXplorer refused the connection key. Turn Settings → AI connection off and on again."
+    "CellXplorer refused this client's key. It may have been revoked or replaced: copy the setup "
+    "command again from Settings → AI connection (New key)."
 )
+MSG_NO_KEY = (
+    "This client has no CellXplorer key. Copy the setup command again from Settings → AI "
+    "connection, so that CELLXPLORER_CLIENT_KEY is set."
+)
+CLIENT_KEY_ENV = "CELLXPLORER_CLIENT_KEY"
 
 # transport(method, url, headers, body_bytes_or_None, timeout) -> (status, parsed_json_or_None)
 Transport = Callable[[str, str, dict, "bytes | None", float], "tuple[int, Any]"]
@@ -144,9 +151,13 @@ def resolve_connector_file(data_root: "Path | None" = None) -> Path:
 
 
 class Bridge:
-    def __init__(self, connector_file: Path, transport: Transport = default_transport):
+    def __init__(
+        self, connector_file: Path, transport: Transport = default_transport, client_key: "str | None" = None
+    ):
         self.connector_file = Path(connector_file)
         self.transport = transport
+        # The key identifies this client to the backend; it comes from the client's own configuration.
+        self.client_key = (client_key if client_key is not None else os.environ.get(CLIENT_KEY_ENV, "")).strip()
         self.client_name: "str | None" = None
         # One bridge process is one session: the scientist's "for this session"
         # approvals (Spec 126.5) end with it.
@@ -177,41 +188,37 @@ class Bridge:
         try:
             data = json.loads(self.connector_file.read_text(encoding="utf-8"))
             port = int(data["port"])
-            token = str(data["token"])
         except (OSError, ValueError, KeyError, TypeError):
             raise BridgeError(MSG_NOT_RUNNING_OR_OFF) from None
-        if not 1 <= port <= 65535 or not token:
+        if not 1 <= port <= 65535:
             raise BridgeError(MSG_NOT_RUNNING_OR_OFF)
         if isinstance(data.get("app_version"), str):
             self.app_version = data["app_version"]
-        return {"port": port, "token": token}
+        return {"port": port}
 
     def _request(self, method: str, path: str, body: "dict | None", timeout: float) -> Any:
         payload = None if body is None else json.dumps(body).encode("utf-8")
-        # The connector file is read on every call, so a new key is picked up. A
-        # 401 can still race a rewrite; the backend refused before running
-        # anything, so one retry with a fresh read is safe.
-        for _attempt in (1, 2):
-            connector = self._read_connector()
-            headers = {"Authorization": f"Bearer {connector['token']}", "Accept": "application/json"}
-            if payload is not None:
-                headers["Content-Type"] = "application/json"
-            url = f"http://127.0.0.1:{connector['port']}{path}"
-            try:
-                status, parsed = self.transport(method, url, headers, payload, timeout)
-            except TimeoutError:
+        if not self.client_key:
+            raise BridgeError(MSG_NO_KEY)
+        # The port is read on every call, so a backend restarted on another port is found.
+        connector = self._read_connector()
+        headers = {"Authorization": f"Bearer {self.client_key}", "Accept": "application/json"}
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+        url = f"http://127.0.0.1:{connector['port']}{path}"
+        try:
+            status, parsed = self.transport(method, url, headers, payload, timeout)
+        except TimeoutError:
+            raise BridgeError(MSG_TIMEOUT) from None
+        except urllib.error.URLError as error:
+            # A connect timeout arrives wrapped; the backend is there but busy.
+            if isinstance(error.reason, TimeoutError):
                 raise BridgeError(MSG_TIMEOUT) from None
-            except urllib.error.URLError as error:
-                # A connect timeout arrives wrapped; the backend is there but busy.
-                if isinstance(error.reason, TimeoutError):
-                    raise BridgeError(MSG_TIMEOUT) from None
-                raise BridgeError(MSG_NOT_RUNNING) from None
-            except OSError:
-                raise BridgeError(MSG_NOT_RUNNING) from None
-            except http.client.HTTPException:  # e.g. IncompleteRead when the backend stops mid-reply
-                raise BridgeError("CellXplorer stopped before it finished answering.") from None
-            if status != 401:
-                break
+            raise BridgeError(MSG_NOT_RUNNING) from None
+        except OSError:
+            raise BridgeError(MSG_NOT_RUNNING) from None
+        except http.client.HTTPException:  # e.g. IncompleteRead when the backend stops mid-reply
+            raise BridgeError("CellXplorer stopped before it finished answering.") from None
         if status == 403:
             raise BridgeError(MSG_OFF)
         if status == 401:

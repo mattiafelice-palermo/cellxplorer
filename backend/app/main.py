@@ -11,6 +11,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import api_guard
 from .config import APP_VERSION, CALC_VERSION, FRONTEND_DIST
 from .db import SessionLocal, initialize_database
 from . import models  # noqa: F401 — register tables
@@ -41,7 +42,7 @@ DATABASE_INSTANCE_ID = _load_database_instance_id()
 
 
 def _rotate_mcp_connector_token() -> None:
-    """Give this process its own AI-connector token (Spec 126.1)."""
+    """Publish this process's port for the AI bridge (Specs 126.1, 126.14)."""
     db = SessionLocal()
     try:
         mcp_connector.rotate_on_startup(db)
@@ -74,6 +75,7 @@ async def _lifespan(_app: FastAPI):
     The callables below are synchronous and return promptly (they spawn
     daemon threads), which matches how Starlette invoked them before.
     """
+    api_guard.warn_if_unprotected()
     if DATABASE_STATUS.compatible:
         from .services import index_admission
         index_admission.start_runtime()
@@ -139,6 +141,11 @@ async def _refuse_foreign_origins(request: Request, call_next):
         return JSONResponse({"detail": "Requests from other sites are not accepted."}, status_code=403)
     return await call_next(request)
 
+
+# Spec 126.14: the local API answers only the CellXplorer window (host check, then per-launch token).
+# Added after the origin refusal and before CORS, so refusals still carry the CORS headers a window reads.
+app.middleware("http")(api_guard.token_guard)
+app.middleware("http")(api_guard.host_guard)
 
 app.add_middleware(
     CORSMiddleware,

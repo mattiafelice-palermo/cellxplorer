@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from . import (
     download_files,
+    mcp_access,
     mcp_calls,
     mcp_exports,
     mcp_families,
@@ -284,6 +285,9 @@ def _file_analysis(db: Session, args: FileAnalysisInput) -> dict:
     analysis = db.get(Analysis, args.analysis_id)
     if analysis is None:
         raise ToolInputError(f"No analysis with ID {args.analysis_id}.")
+    if args.unfile and mcp_access.current().restricted:
+        # An analysis taken out of every folder would leave the folders shared with the assistant.
+        raise ToolInputError("Only the shared folders are available; file the analysis in one of them instead.")
     before = analysis.folder_id
     try:
         analyses_router.update_analysis(
@@ -331,9 +335,13 @@ def _create_replicate_group(db: Session, args: CreateGroupInput) -> dict:
 
     name = args.name.strip()
     cell_ids = list(dict.fromkeys(args.cell_ids))
+    folder_ids = list(dict.fromkeys(args.folder_ids))
+    if not folder_ids and mcp_access.current().default_folder_id is not None:
+        # Folder scope: the new group goes into a shared folder, the first by default (Spec 126.14).
+        folder_ids = [mcp_access.current().default_folder_id]
     try:
         group = replicate_groups.create_group(
-            db, name=name, description=None, cell_ids=cell_ids, folder_ids=list(dict.fromkeys(args.folder_ids))
+            db, name=name, description=None, cell_ids=cell_ids, folder_ids=folder_ids
         )
     except replicate_groups.GroupRuleError as error:
         db.rollback()
@@ -357,7 +365,7 @@ def _create_replicate_group(db: Session, args: CreateGroupInput) -> dict:
         entity_type="replicate_group",
         entity_id=group.id,
         cells=len(cell_ids),
-        folders=len(args.folder_ids),
+        folders=len(folder_ids),
     )
     return {
         "summary": f"Created replicate group '{group.name}' of {len(cell_ids)} cells.",

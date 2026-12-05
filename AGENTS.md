@@ -207,6 +207,7 @@ Cellxplorer/
 │   ├── requirements.txt
 │   └── app/
 │       ├── main.py, config.py, db.py, models.py, responses.py
+│       ├── api_guard.py            Per-launch window token and Host check for the local API (Spec 126.14)
 │       ├── assets/                 Bundled browser assets for portable reports; mcp_explainers.json, mcp_style_groups.json
 │       │                           is generated from the frontend explainers (Spec 126.7)
 │       ├── migrations/             Forward-only database migration registry and revisions
@@ -220,7 +221,11 @@ Cellxplorer/
 │           ├── analysis_updates.py Durable adopted-source update notices and cheap readiness summaries
 │           ├── beta_bootstrap.py   Shared Beta/Alpha first-launch library bootstrap (Specs 022/053.3)
 │           ├── automation.py       Durable automation_paused_until helpers
-│           ├── mcp_connector.py    AI connection state and connector token file (Spec 126.1)
+│           ├── mcp_connector.py    AI connection state and connector file; client keys live in mcp_clients (Spec 126.1/126.14)
+│           ├── mcp_clients.py      Named AI clients, hashed keys, revocation, internal test keys (Spec 126.14)
+│           ├── mcp_access.py       Folder scope, hidden names and opt-in fields for what an AI client reaches (Spec 126.14)
+│           ├── mcp_client_config.py Preview/write of the Claude Desktop and Codex configuration entries (Spec 126.14)
+│           ├── mcp_client_test.py  Settings "Test": scripted bridge run (Spec 126.14)
 │           ├── mcp_tools.py        MCP tool registry and get_library_info (Spec 126.1)
 │           ├── mcp_read_tools.py   MCP find/inspect/list/saved-plot/cycle-value tools (Spec 126.2)
 │           ├── mcp_cycles.py       Cycles settings model, quantity list, cycles_spec() and kept plot settings (Spec 126.2/126.6)
@@ -297,9 +302,10 @@ Cellxplorer/
 │   ├── vendor/tabler-icons-react/   Pinned licensed subset of used icons and upstream SVG parity references
 │   ├── src/
 │   │   ├── main.tsx, App.tsx, app.css
+│   │   ├── apiAuth.ts              Window-token header for every API request (Spec 126.14)
 │   │   ├── api.ts                  Typed backend client
 │   │   ├── components/             Reusable UI and analysis/cell components
-│   │   │   ├── AiConnectionSettings.tsx  Settings → AI connection tab (Spec 126.1)
+│   │   │   ├── AiConnectionSettings.tsx  Settings → AI connection tab: access, clients, setup (Specs 126.1/126.14)
 │   │   │   ├── ActivityCenter.tsx   Updates notices and retained Processing job details
 │   │   │   ├── AnalysisUpdateIndicator.tsx  Persistent unread badge and anchored notification bubble
 │   │   │   ├── CellPreviewPlot.tsx Shared controls, legend, and Plotly surface for cell previews
@@ -326,7 +332,7 @@ Cellxplorer/
 │   │   ├── features/               Feature-owned frontend modules
 │   │   │   ├── mcp/                AI figure render host, queue loop, AI activity policy; Watch panel, watch figure,
 │   │   │   │                       task copy and visibility policy (Specs 126.3/126.12)
-│   │   │   │                       and AiApprovals.tsx approval cards/sessions (Spec 126.5)
+│   │   │   │                       and AiApprovals.tsx approval cards/sessions (Spec 126.5); mcpAccessPolicy.ts (Spec 126.14)
 │   │   │   └── analyses/
 │   │   │       ├── database/       Analysis Database collection and preview workflow
 │   │   │       ├── editor/
@@ -417,6 +423,8 @@ Cellxplorer/
 │   ├── test_mcp_library_changes.py MCP library changes and exports, plus the PUT /analyses write guard (Spec 126.11)
 │   ├── test_mcp_visibility.py      MCP hold/hand back, notes, what was sent, change events, task persistence (Spec 126.12)
 │   ├── test_mcp_protocol.py        MCP call events, elicitation, cancellation, calc jobs, resources, prompts (Spec 126.13)
+│   ├── test_mcp_access_guard.py    Window token, Host check, client keys, Test runner, client config files (Spec 126.14)
+│   ├── test_mcp_access_scope.py    Folder scope, hidden names, opt-in fields across every AI path (Spec 126.14)
 │   ├── test_mcp_bridge_protocol.py Concurrent bridge, elicitation, progress, cancel, EOF shutdown and a source-run smoke (Spec 126.13)
 │   ├── test_mcp_family_tasks.py    MCP multi-plot tasks, family settings, parity, values, find_dcir_pulses (Spec 126.8)
 │   ├── test_mcp_time_capacity.py   MCP Time/Capacity settings, parity, downsampling, figure gate, provenance (Spec 126.9)
@@ -539,6 +547,7 @@ Cellxplorer/
 │       ├── app_updates.rs          Pending-update state and narrow updater commands (Spec 017)
 │       ├── local_installer.rs      Signed local payload identity verification for the shared updater (Spec 080)
 │       ├── beta_installer.rs       Channel-scoped install identity lookup (Specs 023/053.3)
+│       ├── backend_token.rs        Per-launch API token for the window and the sidecar (Spec 126.14)
 │       ├── relaunch.rs             Parent-process-aware desktop relaunch helper
 │       └── update_notifications.rs Windows app/data update, AI approval and AI change toasts and activation events (Specs 020/061/126.5/126.12)
 ├── run.py                          Runs FastAPI with the built frontend

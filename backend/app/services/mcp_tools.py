@@ -21,6 +21,7 @@ from ..models import Analysis, Cell, ReplicateGroup
 from . import (
     app_channel,
     database_identity,
+    mcp_access,
     mcp_approvals,
     mcp_calls,
     mcp_changes,
@@ -125,14 +126,23 @@ def _get_library_info(db: Session, _args: GetLibraryInfoInput) -> dict:
     def count(model, *where) -> int:
         return int(db.scalar(select(func.count()).select_from(model).where(*where)) or 0)
 
+    access = mcp_access.current()
+    if access.restricted:
+        # Folder scope: only what the scientist shares is counted (Spec 126.14).
+        cells = count(Cell, Cell.archived.is_(False), Cell.id.in_(access.cells)) if access.cells else 0
+        groups, analyses = len(access.groups), len(access.analyses)
+    else:
+        cells, groups, analyses = count(Cell, Cell.archived.is_(False)), count(ReplicateGroup), count(Analysis)
     return {
         "channel": app_channel.app_channel(),
         "app_version": config.APP_VERSION,
         # Read-only: startup creates the identity, and a read tool never writes.
         "library_id": database_identity.database_instance_id(db),
-        "cells": count(Cell, Cell.archived.is_(False)),
-        "replicate_groups": count(ReplicateGroup),
-        "analyses": count(Analysis),
+        "cells": cells,
+        "replicate_groups": groups,
+        "analyses": analyses,
+        "folder_scope": access.restricted,
+        "names_hidden": access.hide_names,
         "policies": mcp_connector.get_policies(db),
         "supported_families": list(SUPPORTED_FAMILIES),
     }
@@ -357,11 +367,17 @@ def call_tool(
     call_id: str | None = None,
     elicitation_form: bool | None = None,
     progress: bool = False,
+    client_id: str | None = None,
 ) -> dict:
     spec = _TOOLS.get(name)
     if spec is None:
         return error_result(f"Unknown tool: {name}")
-    session = mcp_sessions.touch(session_id, client_name, elicitation_form)
+    try:
+        session = mcp_sessions.touch(session_id, client_name, elicitation_form, client_id)
+    except mcp_sessions.SessionOwnedByAnotherClient:
+        return error_result("This session belongs to another client.")
+    access = mcp_access.build(db)
+    mcp_access.with_keep(access, arguments or {}, mcp_tasks.assistant_texts())
     # The client may show approvals itself only while the scientist allows it (Spec 126.13).
     call = mcp_calls.open_call(
         call_id,
@@ -369,16 +385,49 @@ def call_tool(
         session.client_name,
         elicitation=session.elicitation_form and mcp_connector.approve_in_client(db),
         progress=progress,
+        client_id=client_id,
     )
+    if call is not None and access.hide_names:
+        # Progress and the approval text sent to the client use labels too (Spec 126.14).
+        call.scrub = access.scrub_text
     call_token = mcp_calls.CURRENT.set(call)
     try:
-        result, parsed = _dispatch(db, spec, arguments, client_name, session)
+        with mcp_access.use(access):
+            result, parsed = _dispatch(db, spec, arguments, client_name, session)
     finally:
         mcp_calls.CURRENT.reset(call_token)
         mcp_calls.close_call(call)
+    result = _scrub_result(access, result)
     # A cancelled call's reply is dropped by the bridge: nothing was sent, so nothing is recorded as sent.
     _record_visibility(spec, arguments or {}, parsed, result, session, sent=not (call and call.cancelled))
     return result
+
+
+def _scrub_result(access: mcp_access.Access, result: dict) -> dict:
+    """Replace real names by labels in everything text a result returns (Spec 126.14); figures are untouched."""
+    if not access.hide_names:
+        return result
+    out = dict(result)
+    structured = result.get("structuredContent")
+    scrubbed = access.scrub(structured) if isinstance(structured, (dict, list)) else structured
+    if structured is not None:
+        out["structuredContent"] = scrubbed
+    content = []
+    for item in result.get("content") or []:
+        if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str):
+            text = item["text"]
+            if isinstance(structured, (dict, list)) and text == json.dumps(structured, ensure_ascii=False):
+                text = json.dumps(scrubbed, ensure_ascii=False)
+            else:
+                text = access.scrub_text(text)
+            item = {**item, "text": text}
+        elif isinstance(item, dict) and item.get("type") == "resource":
+            resource = item.get("resource") or {}
+            if isinstance(resource.get("text"), str) and resource.get("mimeType") not in ("image/svg+xml",):
+                item = {**item, "resource": {**resource, "text": access.scrub_text(resource["text"])}}
+        content.append(item)
+    out["content"] = content
+    return out
 
 
 def _task_id_of(parsed: BaseModel | None, result: dict) -> str | None:
@@ -434,6 +483,15 @@ def _dispatch(
         parsed = spec.input_model.model_validate(arguments or {})
     except ValidationError as error:
         return error_result(_format_validation_error(error)), None
+    access = mcp_access.current()
+    problem = mcp_access.find_problem(access, parsed.model_dump(mode="python"))
+    task_id_arg = getattr(parsed, "task_id", None)
+    if problem is None and access.restricted and isinstance(task_id_arg, str):
+        task = mcp_tasks.full_task(task_id_arg)
+        problem = mcp_access.task_problem(access, task["samples"]) if task else None
+    if problem is not None:
+        # Out of scope looks exactly like missing: nothing is asked, nothing is revealed.
+        return error_result(problem), parsed
     call = mcp_calls.current()
     if call is not None and call.cancelled:
         return error_result(CALL_CANCELLED_MESSAGE), parsed

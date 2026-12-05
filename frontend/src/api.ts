@@ -1,3 +1,4 @@
+import { withTokenOptions } from "./apiAuth";
 import { secondsResultInDays } from "./plotTimeUnits";
 // Typed API client for the CellXplorer backend.
 import { addDebugEvent, describeRequestBody } from "./debug";
@@ -63,6 +64,25 @@ export async function apiUrl(url: string): Promise<string> {
   return `http://127.0.0.1:8642${url}`;
 }
 
+let desktopApiToken: Promise<string | null> | null = null;
+
+/** The per-launch token of the desktop shell (Spec 126.14); null outside it (the dev proxy adds its own). */
+async function apiToken(): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  desktopApiToken ??= import("@tauri-apps/api/core")
+    .then(({ invoke }) => invoke<string>("backend_api_token"))
+    .catch((error) => {
+      desktopApiToken = null;
+      throw error;
+    });
+  return desktopApiToken;
+}
+
+/** Every request to the local API goes through here, so the token is added in one place. */
+async function apiFetch(url: string, options: RequestInit | undefined, baseHeaders: Record<string, string>): Promise<Response> {
+  return fetch(url, withTokenOptions(baseHeaders, options, await apiToken()));
+}
+
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const targetUrl = await apiUrl(url);
   const isFormData = options?.body instanceof FormData;
@@ -72,13 +92,7 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
     url: targetUrl,
     body: describeRequestBody(options?.body),
   });
-  const res = await fetch(targetUrl, {
-    headers: {
-      ...(isFormData ? {} : { "Content-Type": "application/json" }),
-      ...(options?.headers ?? {}),
-    },
-    ...options,
-  });
+  const res = await apiFetch(targetUrl, options, isFormData ? {} : { "Content-Type": "application/json" });
   if (!res.ok) {
     let detail = res.statusText;
     let body: unknown = null;
@@ -107,13 +121,7 @@ async function requestBlob(url: string, options?: RequestInit): Promise<Blob> {
     url: targetUrl,
     body: describeRequestBody(options?.body),
   });
-  const res = await fetch(targetUrl, {
-    headers: {
-      "Content-Type": "application/json",
-      ...(options?.headers ?? {}),
-    },
-    ...options,
-  });
+  const res = await apiFetch(targetUrl, options, { "Content-Type": "application/json" });
   if (!res.ok) {
     let detail = res.statusText;
     try {
@@ -459,6 +467,8 @@ export interface SourceMonitoringSettings {
 export interface McpBridgeCommand {
   /** "cellxplorer", "cellxplorer-beta" or "cellxplorer-alpha". */
   server_name: string;
+  /** True only for the one-time commands of a just-created key; they carry CELLXPLORER_CLIENT_KEY (Spec 126.14). */
+  has_key?: boolean;
   /** True for the installed app's sidecar command; false for a development checkout. */
   installed: boolean;
   command: string;
@@ -487,7 +497,76 @@ export interface McpSettings {
   last_contact_at: string | null;
   last_client_name: string | null;
   port: number;
+  /** What an AI client may reach and see (Spec 126.14). */
+  access?: McpAccess;
+  clients?: McpClient[];
   bridge: McpBridgeCommand;
+  /** Present once, in the response that created a client key. */
+  issued_key?: McpIssuedKey;
+}
+
+export interface McpAccess {
+  scope: { mode: "library" | "folders"; folder_ids: number[] };
+  hide_names: boolean;
+  share: { channel: boolean; notes: boolean; user_metadata: boolean };
+}
+
+export interface McpClient {
+  id: string;
+  name: string;
+  created_at: string | null;
+  last_call_at: string | null;
+  active_sessions: number;
+}
+
+/** A client's key and the commands that carry it. Shown once; only a hash is kept. */
+export interface McpIssuedKey {
+  client: Pick<McpClient, "id" | "name">;
+  key: string;
+  bridge: McpBridgeCommand;
+}
+
+export interface McpSettingsUpdate {
+  enabled?: boolean;
+  policies?: Partial<McpPolicies>;
+  approve_in_client?: boolean;
+  scope?: { mode: "library" | "folders"; folder_ids?: number[] };
+  hide_names?: boolean;
+  share?: Partial<McpAccess["share"]>;
+}
+
+export interface McpTestStep {
+  name: string;
+  ok: boolean;
+  detail: string;
+}
+export interface McpTestResult {
+  ok: boolean;
+  steps: McpTestStep[];
+}
+
+export type McpConfigTarget = "claude_desktop" | "codex";
+export interface McpConfigDetect {
+  claude_desktop: boolean;
+  codex: boolean;
+}
+export interface McpConfigPreview {
+  target: McpConfigTarget;
+  client: string;
+  path: string;
+  file_exists: boolean;
+  action: "add" | "replace";
+  other_entries: string[];
+  /** The entry that will be written, with the key masked. */
+  entry: string;
+  backup: string | null;
+}
+export interface McpConfigApplied {
+  target: McpConfigTarget;
+  client: string;
+  path: string;
+  backup: string | null;
+  replaced: boolean;
 }
 
 export const getMcpSettings = () => get<McpSettings>("/api/mcp/settings");
@@ -617,12 +696,11 @@ export interface McpRenderRequest {
  * A POST with a JSON body, so a browser sends it from another site only after a
  * CORS preflight that the backend refuses. */
 export async function nextMcpRenderRequest(waitSeconds: number, signal?: AbortSignal): Promise<McpRenderRequest | null> {
-  const res = await fetch(await apiUrl(`/api/mcp/render-queue/next?wait=${waitSeconds}`), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: "{}",
-    signal,
-  });
+  const res = await apiFetch(
+    await apiUrl(`/api/mcp/render-queue/next?wait=${waitSeconds}`),
+    { method: "POST", body: "{}", signal },
+    { "Content-Type": "application/json" },
+  );
   if (res.status === 204) return null;
   if (!res.ok) throw new ApiError(res.status, res.statusText);
   return res.json();
@@ -648,18 +726,29 @@ export async function uploadMcpRenderImage(
   const query = new URLSearchParams({ variant: options.variant });
   if (options.width) query.set("width", String(options.width));
   if (options.height) query.set("height", String(options.height));
-  const res = await fetch(await apiUrl(`/api/mcp/render-queue/${encodeURIComponent(requestId)}/image?${query}`), {
-    method: "POST",
-    headers: { "Content-Type": options.contentType },
-    body: blob,
-  });
+  const res = await apiFetch(
+    await apiUrl(`/api/mcp/render-queue/${encodeURIComponent(requestId)}/image?${query}`),
+    { method: "POST", body: blob },
+    { "Content-Type": options.contentType },
+  );
   if (!res.ok) throw new ApiError(res.status, res.statusText);
 }
 
 export const failMcpRender = (requestId: string, message: string) =>
   post<{ accepted: boolean }>(`/api/mcp/render-queue/${encodeURIComponent(requestId)}/failed`, { message });
-export const putMcpSettings = (body: { enabled?: boolean; policies?: Partial<McpPolicies>; approve_in_client?: boolean }) =>
-  put<McpSettings>("/api/mcp/settings", body);
+export const putMcpSettings = (body: McpSettingsUpdate) => put<McpSettings>("/api/mcp/settings", body);
+export const createMcpClient = (name: string) => post<McpIssuedKey>("/api/mcp/clients", { name });
+export const newMcpClientKey = (clientId: string) =>
+  post<McpIssuedKey>(`/api/mcp/clients/${encodeURIComponent(clientId)}/new-key`, {});
+export const revokeMcpClient = (clientId: string) =>
+  post<{ revoked: boolean; sessions_ended: number }>(`/api/mcp/clients/${encodeURIComponent(clientId)}/revoke`, {});
+export const testMcpClient = (clientId: string) =>
+  post<McpTestResult>(`/api/mcp/clients/${encodeURIComponent(clientId)}/test`, {});
+export const detectMcpClientConfig = () => get<McpConfigDetect>("/api/mcp/client-config/detect");
+export const previewMcpClientConfig = (body: { target: McpConfigTarget; client_id: string; key: string }) =>
+  post<McpConfigPreview>("/api/mcp/client-config/preview", body);
+export const applyMcpClientConfig = (body: { target: McpConfigTarget; client_id: string; key: string }) =>
+  post<McpConfigApplied>("/api/mcp/client-config/apply", { ...body, confirm: true });
 export const getMcpApprovals = () => get<McpApprovals>("/api/mcp/approvals");
 export const decideMcpApproval = (approvalId: string, decision: McpApprovalDecision) =>
   post<{ approval_id: string; decision: McpApprovalDecision }>(
@@ -695,6 +784,8 @@ export interface McpSentEntry {
 }
 
 export interface McpSentRecord {
+  /** Label sent to the AI client ("Cell 12") -> the real name, for display in the app only (Spec 126.14). */
+  real_names?: Record<string, string>;
   entries: McpSentEntry[];
   dropped: number;
   client_name: string | null;

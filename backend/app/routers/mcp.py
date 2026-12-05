@@ -1,4 +1,16 @@
-"""AI connection settings (app) and tool endpoints (bridge) — Spec 126.1."""
+"""AI connection settings (app) and tool endpoints (bridge) — Specs 126.1, 126.14.
+
+Two kinds of route, never mixed:
+
+* **Connector routes** (``require_connector``): used by the stdio bridge with a client key. They are
+  the tool, resource, prompt, call-event and session-end routes and one approval route, the
+  scientist answering inside the AI client's own prompt (``client-decision``, session-bound and
+  gated by "Approve in the AI client too"). ``api_guard.CONNECTOR_PATTERNS`` lists exactly these
+  paths, and a test checks the two agree.
+* **App routes** (everything else): used by the CellXplorer window. When the desktop shell set a
+  per-launch ``CELLXPLORER_API_TOKEN`` they need it (``api_guard``), so an AI client, which only has
+  a client key, cannot decide approvals, revoke sessions or change settings.
+"""
 
 from __future__ import annotations
 
@@ -10,11 +22,16 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from ..db import get_db
+from ..models import Analysis, Cell, ReplicateGroup
 from ..responses import fast_json
 from ..services import (
+    mcp_access,
     mcp_approvals,
     mcp_calls,
     mcp_changes,
+    mcp_client_config,
+    mcp_client_test,
+    mcp_clients,
     mcp_connector,
     mcp_families,
     mcp_prompts,
@@ -46,11 +63,27 @@ class McpPoliciesUpdate(BaseModel):
     change: Literal["allow", "ask", "off"] | None = None
 
 
+class McpScopeUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["library", "folders"]
+    folder_ids: list[int] | None = Field(default=None, max_length=200)
+
+
+class McpShareUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    channel: bool | None = None
+    notes: bool | None = None
+    user_metadata: bool | None = None
+
+
 class McpSettingsUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool | None = None
     policies: McpPoliciesUpdate | None = None
     approve_in_client: bool | None = None
+    scope: McpScopeUpdate | None = None
+    hide_names: bool | None = None
+    share: McpShareUpdate | None = None
 
 
 class ApprovalDecision(BaseModel):
@@ -71,17 +104,33 @@ class ToolCallRequest(BaseModel):
     progress: bool = False
 
 
+def _bridge_info() -> dict:
+    """The bridge facts the Settings page needs; the copyable commands exist only with a fresh key."""
+    command = mcp_connector.bridge_command()
+    return {"server_name": command["server_name"], "installed": command["installed"], "has_key": False}
+
+
 def _settings_payload(db: Session) -> dict:
-    return {**mcp_connector.connector_state(db), "bridge": mcp_connector.bridge_command()}
+    return {**mcp_connector.connector_state(db), "bridge": _bridge_info()}
 
 
-def require_connector(request: Request, db: Session = Depends(get_db)) -> None:
+def _issued_payload(db: Session, client: dict, key: str) -> dict:
+    """The one-time view of a new key: the client and the commands that carry it."""
+    return {"client": client, "key": key, "bridge": mcp_connector.bridge_command(client_key=key)}
+
+
+def require_connector(request: Request, db: Session = Depends(get_db)) -> dict:
+    """The AI client behind the request's key (Spec 126.14); the bridge sends it as a bearer token."""
     if not mcp_connector.is_enabled(db):
         raise HTTPException(403, mcp_connector.OFF_MESSAGE)
     header = request.headers.get("authorization", "")
     scheme, _, presented = header.partition(" ")
-    if scheme.lower() != "bearer" or not mcp_connector.verify_token(db, presented.strip()):
-        raise HTTPException(401, "Missing or invalid CellXplorer connector token.")
+    client = mcp_connector.verify_key(db, presented.strip()) if scheme.lower() == "bearer" else None
+    if client is None:
+        raise HTTPException(401, "Missing or invalid CellXplorer client key.")
+    mcp_clients.note_call(client["id"])
+    request.state.mcp_client = client
+    return client
 
 
 @router.get("/settings")
@@ -92,38 +141,64 @@ def get_mcp_settings(db: Session = Depends(get_db)):
 @router.put("/settings")
 def put_mcp_settings(req: McpSettingsUpdate, db: Session = Depends(get_db)):
     policies = req.policies.model_dump(exclude_none=True) if req.policies else None
-    state = mcp_connector.set_connector(
-        db, enabled=req.enabled, policies=policies, approve_in_client_too=req.approve_in_client
-    )
+    access = None
+    if req.scope is not None or req.hide_names is not None or req.share is not None:
+        access = {
+            "scope_mode": req.scope.mode if req.scope else None,
+            "folder_ids": req.scope.folder_ids if req.scope else None,
+            "hide_names": req.hide_names,
+            "share": req.share.model_dump() if req.share else None,
+        }
+    try:
+        state = mcp_connector.set_connector(
+            db, enabled=req.enabled, policies=policies, approve_in_client_too=req.approve_in_client, access=access
+        )
+    except ValueError as error:
+        db.rollback()
+        raise HTTPException(422, str(error)) from error
     if not state["enabled"]:
         mcp_render_queue.cancel_all(mcp_connector.OFF_MESSAGE)
-    return _settings_payload(db)
+    payload = _settings_payload(db)
+    issued = state.get("issued_key")
+    if issued is not None:
+        payload["issued_key"] = _issued_payload(db, issued["client"], issued["key"])
+    return payload
 
 
-@router.get("/tools", dependencies=[Depends(require_connector)])
-def list_mcp_tools():
-    mcp_connector.record_contact(None)
+@router.get("/tools")
+def list_mcp_tools(client: dict = Depends(require_connector)):
+    mcp_connector.record_contact(client["name"])
     return {"tools": mcp_tools.list_tools()}
 
 
-@router.post("/tools/call", dependencies=[Depends(require_connector)])
-def call_mcp_tool(req: ToolCallRequest, db: Session = Depends(get_db)):
-    mcp_connector.record_contact(req.client_name)
+@router.post("/tools/call")
+def call_mcp_tool(req: ToolCallRequest, client: dict = Depends(require_connector), db: Session = Depends(get_db)):
+    # The client is named by its key, never by what it says about itself (Spec 126.14).
+    mcp_connector.record_contact(client["name"])
     return mcp_tools.call_tool(
         db,
         req.name,
         req.arguments,
-        req.client_name,
+        client["name"],
         req.session_id,
         call_id=req.call_id,
         elicitation_form=req.elicitation_form,
         progress=req.progress,
+        client_id=client["id"],
     )
 
 
-@router.get("/calls/{call_id}/events", dependencies=[Depends(require_connector)])
-def call_events(call_id: str, after: int = Query(0, ge=0), wait: float = Query(10, ge=0, le=15)):
+@router.get("/calls/{call_id}/events")
+def call_events(
+    call_id: str,
+    after: int = Query(0, ge=0),
+    wait: float = Query(10, ge=0, le=15),
+    client: dict = Depends(require_connector),
+):
     """Progress and approval events of one running call, long-polled by the bridge (Spec 126.13)."""
+    call = mcp_calls.get(call_id)
+    if call is not None and call.client_id not in (None, client["id"]):
+        return {"state": "unknown", "events": [], "done": False, "cancelled": False}
     return mcp_calls.events_after(call_id, after, wait)
 
 
@@ -132,9 +207,12 @@ class CallCancel(BaseModel):
     session_id: str | None = Field(default=None, max_length=200)
 
 
-@router.post("/calls/{call_id}/cancel", dependencies=[Depends(require_connector)])
-def cancel_call(call_id: str, body: CallCancel):
+@router.post("/calls/{call_id}/cancel")
+def cancel_call(call_id: str, body: CallCancel, client: dict = Depends(require_connector)):
     """The client cancelled a call: its approval, queued figure and background calculation are withdrawn."""
+    call = mcp_calls.get(call_id)
+    if call is not None and call.client_id not in (None, client["id"]):
+        return {"cancelled": False}
     return {"cancelled": mcp_calls.cancel(call_id, body.session_id)}
 
 
@@ -144,15 +222,22 @@ class ClientDecision(BaseModel):
     session_id: str = Field(min_length=1, max_length=200)
 
 
-@router.post("/approvals/{approval_id}/client-decision", dependencies=[Depends(require_connector)])
-def client_decision(approval_id: str, body: ClientDecision, db: Session = Depends(get_db)):
+@router.post("/approvals/{approval_id}/client-decision")
+def client_decision(
+    approval_id: str, body: ClientDecision, client: dict = Depends(require_connector), db: Session = Depends(get_db)
+):
     """The scientist answered in the AI client's own prompt (MCP elicitation, Spec 126.13).
 
-    Only the bridge, with the connector token, can post it, and only for an approval of its own
-    session that was offered to the client. The first answer, here or in the app, wins.
+    THE ONE EXCEPTION (Spec 126.14): every other approval and session route belongs to the app window
+    and needs the window token; a client key is refused there. This route stays connector-
+    authenticated because the answer is typed into the client's own prompt. It is bound to the
+    session (and so the client key) the approval was offered to, is gated by "Approve in the AI
+    client too", and the first answer, here or in the app, wins.
     """
     if not mcp_connector.approve_in_client(db):
         raise HTTPException(403, "Approving in the AI client is off in Settings → AI connection.")
+    if not mcp_sessions.owned_by(body.session_id, client["id"]):
+        raise HTTPException(404, "This approval is no longer waiting.")
     try:
         approval = mcp_approvals.decide(approval_id, body.decision, via="client", session_id=body.session_id)
     except KeyError:
@@ -191,17 +276,17 @@ def resource_templates():
     return mcp_resources.templates()
 
 
-@router.post("/resources/list", dependencies=[Depends(require_connector)])
-def list_mcp_resources(req: ResourceListRequest, db: Session = Depends(get_db)):
-    mcp_connector.record_contact(req.client_name)
-    return mcp_resources.list_resources(db, req.client_name, req.session_id)
+@router.post("/resources/list")
+def list_mcp_resources(req: ResourceListRequest, client: dict = Depends(require_connector), db: Session = Depends(get_db)):
+    mcp_connector.record_contact(client["name"])
+    return mcp_resources.list_resources(db, client["name"], req.session_id, client["id"])
 
 
-@router.post("/resources/read", dependencies=[Depends(require_connector)])
-def read_mcp_resource(req: ResourceReadRequest, db: Session = Depends(get_db)):
-    mcp_connector.record_contact(req.client_name)
+@router.post("/resources/read")
+def read_mcp_resource(req: ResourceReadRequest, client: dict = Depends(require_connector), db: Session = Depends(get_db)):
+    mcp_connector.record_contact(client["name"])
     try:
-        return mcp_resources.read_resource(db, req.uri, req.client_name, req.session_id)
+        return mcp_resources.read_resource(db, req.uri, client["name"], req.session_id, client["id"])
     except mcp_resources.ResourceInvalid as error:
         raise HTTPException(422, str(error)) from error
     except mcp_resources.ResourceNotFound as error:
@@ -227,14 +312,17 @@ def get_mcp_prompt(req: PromptGetRequest):
         raise HTTPException(422, str(error)) from error
 
 
-@router.post("/sessions/{session_id}/end", dependencies=[Depends(require_connector)])
-def end_mcp_session(session_id: str):
-    """The bridge's last act: the session's grants and waiting approvals go."""
+@router.post("/sessions/{session_id}/end")
+def end_mcp_session(session_id: str, client: dict = Depends(require_connector)):
+    """The bridge's last act: the session's grants and waiting approvals go (only its own client's)."""
+    if not mcp_sessions.owned_by(session_id, client["id"]):
+        return {"ended": False}
     return {"ended": mcp_approvals.end_session(session_id)}
 
 
 # ------------------------------------------------------------ AI activity (app)
-# App-side routes take no token, like the rest of the UI API (Spec 126 D1).
+# App routes: the window's own. With a per-launch API token they need it; a client key never works here
+# (Spec 126.14).
 
 
 @router.get("/tasks")
@@ -377,10 +465,26 @@ def _export_record(db: Session, scope: str, record: dict, stem: str, title: str 
     return {"file_name": saved["file_name"], "entries": len(record["entries"])}
 
 
+def _with_real_names(db: Session, record: dict) -> dict:
+    """The app shows real names next to the labels the client was sent (Spec 126.14)."""
+    labels: dict[str, str] = {}
+    for entry in record.get("entries") or []:
+        for name in entry.get("names") or []:
+            parsed = mcp_access.parse_label(name)
+            if parsed is None or name in labels:
+                continue
+            kind, ident = parsed
+            row = db.get({"cell": Cell, "group": ReplicateGroup, "analysis": Analysis}[kind], ident)
+            real = getattr(row, "title" if kind == "analysis" else "name", None) if row is not None else None
+            if real:
+                labels[name] = real
+    return {**record, "real_names": labels}
+
+
 @router.get("/tasks/{task_id}/sent-record")
-def get_task_sent_record(task_id: str):
+def get_task_sent_record(task_id: str, db: Session = Depends(get_db)):
     try:
-        return mcp_tasks.sent_record(task_id)
+        return _with_real_names(db, mcp_tasks.sent_record(task_id))
     except ToolInputError as error:
         raise _task_error(error) from error
 
@@ -395,11 +499,11 @@ def export_task_sent_record(task_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/sessions/{session_id}/sent-record")
-def get_session_sent_record(session_id: str):
+def get_session_sent_record(session_id: str, db: Session = Depends(get_db)):
     record = mcp_sent_record.session_record(session_id)
     if record is None:
         raise HTTPException(404, "No record is kept for this session (records last 24 hours).")
-    return record
+    return _with_real_names(db, record)
 
 
 @router.post("/sessions/{session_id}/sent-record/export")
@@ -459,6 +563,147 @@ def revoke_session(session_id: str):
     return {"revoked": True}
 
 
+# ------------------------------------------------------- clients and setup (app, Spec 126.14)
+
+
+class ClientCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=mcp_clients.NAME_LIMIT)
+
+
+def _require_on(db: Session) -> None:
+    if not mcp_connector.is_enabled(db):
+        raise HTTPException(409, "Turn on the AI connection first.")
+
+
+def _client_or_404(db: Session, client_id: str) -> dict:
+    client = mcp_clients.get_client(db, client_id)
+    if client is None:
+        raise HTTPException(404, "This client no longer exists.")
+    return client
+
+
+@router.post("/clients")
+def create_client(body: ClientCreate, db: Session = Depends(get_db)):
+    """A new client with its own key, shown once inside the returned setup commands."""
+    _require_on(db)
+    try:
+        client, key = mcp_clients.create_client(db, body.name)
+    except mcp_clients.ClientError as error:
+        raise HTTPException(409, str(error)) from error
+    record_activity(
+        db, category="settings", action="mcp_client_created", message=f"AI client '{client['name']}' was created."
+    )
+    db.commit()
+    return _issued_payload(db, client, key)
+
+
+@router.post("/clients/{client_id}/new-key")
+def new_client_key(client_id: str, db: Session = Depends(get_db)):
+    """Replace a client's key (for example after losing it). The old key stops working and its sessions end."""
+    _require_on(db)
+    _client_or_404(db, client_id)
+    client, key = mcp_clients.rotate_key(db, client_id)
+    mcp_approvals.end_client_sessions(client_id)
+    record_activity(
+        db, category="settings", action="mcp_client_new_key", message=f"AI client '{client['name']}' got a new key."
+    )
+    db.commit()
+    return _issued_payload(db, client, key)
+
+
+@router.post("/clients/{client_id}/revoke")
+def revoke_client(client_id: str, db: Session = Depends(get_db)):
+    """Invalidate a client's key at once and end its sessions."""
+    client = mcp_clients.remove_client(db, client_id)
+    if client is None:
+        raise HTTPException(404, "This client no longer exists.")
+    ended = mcp_approvals.end_client_sessions(client_id)
+    record_activity(
+        db,
+        category="settings",
+        action="mcp_client_revoked",
+        message=f"AI client '{client['name']}' was revoked.",
+        details={"sessions_ended": ended},
+    )
+    db.commit()
+    return {"revoked": True, "sessions_ended": ended}
+
+
+def _test_command(db: Session, client_id: str) -> dict:
+    """The command a client runs, with a short-lived test key for that client (a seam for tests)."""
+    return mcp_connector.bridge_command(client_key=mcp_clients.issue_test_key(db, client_id))
+
+
+@router.post("/clients/{client_id}/test")
+def test_client(client_id: str, db: Session = Depends(get_db)):
+    """Start the client's bridge and run initialize, tools/list and get_library_info against it."""
+    _require_on(db)
+    _client_or_404(db, client_id)
+    command = _test_command(db, client_id)
+    db.close()  # the test takes seconds; do not hold a pooled connection
+    try:
+        return mcp_client_test.run(command)
+    finally:
+        mcp_clients.revoke_test_keys(client_id)
+
+
+class ClientConfigRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    target: Literal["claude_desktop", "codex"]
+    client_id: str = Field(min_length=1, max_length=40)
+    key: str = Field(min_length=8, max_length=200)
+    confirm: bool = False
+
+
+def _config_bridge(db: Session, body: ClientConfigRequest) -> tuple[dict, dict]:
+    """The commands for a freshly issued key: the key must belong to the named client (it is checked, never stored)."""
+    _require_on(db)
+    client = mcp_connector.verify_key(db, body.key)
+    if client is None or client["id"] != body.client_id:
+        raise HTTPException(409, "This key is not current. Create a new key for the client and try again.")
+    return (
+        mcp_connector.bridge_command(client_key=body.key),
+        mcp_connector.bridge_command(client_key=mcp_client_config.mask(body.key)),
+    )
+
+
+@router.get("/client-config/detect")
+def detect_client_config():
+    """Which clients look installed (existence only; nothing is read)."""
+    return mcp_client_config.detect()
+
+
+@router.post("/client-config/preview")
+def preview_client_config(body: ClientConfigRequest, db: Session = Depends(get_db)):
+    bridge, masked = _config_bridge(db, body)
+    try:
+        return mcp_client_config.preview(body.target, bridge, masked)
+    except mcp_client_config.ConfigRefused as error:
+        raise HTTPException(409, str(error)) from error
+
+
+@router.post("/client-config/apply")
+def apply_client_config(body: ClientConfigRequest, db: Session = Depends(get_db)):
+    """Write the entry after the scientist confirmed the preview. Needs ``confirm: true``."""
+    if not body.confirm:
+        raise HTTPException(422, "Confirm the change first.")
+    bridge, _masked = _config_bridge(db, body)
+    try:
+        result = mcp_client_config.apply(body.target, bridge)
+    except mcp_client_config.ConfigRefused as error:
+        raise HTTPException(409, str(error)) from error
+    record_activity(
+        db,
+        category="settings",
+        action="mcp_client_config_written",
+        message=f"CellXplorer was added to the {result['client']} configuration.",
+        details={"target": body.target, "replaced": result["replaced"]},
+    )
+    db.commit()
+    return result
+
+
 # ------------------------------------------------------------ render queue (app)
 
 
@@ -492,6 +737,13 @@ async def next_render_request(
     return request.app_payload()
 
 
+def _figure_names(request: mcp_render_queue.RenderRequest, result):
+    access = request.access
+    if access is not None and access.hide_names and request.kind == "task":
+        return access.scrub(result)
+    return result
+
+
 def _claimed(request_id: str) -> mcp_render_queue.RenderRequest:
     request = mcp_render_queue.get(request_id)
     if request is None or request.state != "claimed":
@@ -516,7 +768,9 @@ def render_request_result(request_id: str, db: Session = Depends(get_db)):
         raise HTTPException(409, str(error)) from error
     finally:
         db.close()
-    return fast_json(result)
+    # The figure goes back to the AI client (the provider's software): with real names hidden it is
+    # drawn from labels (Spec 126.14).
+    return fast_json(_figure_names(request, result))
 
 
 class FigureDataRequest(BaseModel):
@@ -551,7 +805,7 @@ def render_request_figure_data(request_id: str, body: FigureDataRequest, db: Ses
         raise HTTPException(409, str(error)) from error
     finally:
         db.close()
-    return fast_json(result)
+    return fast_json(_figure_names(request, result))
 
 
 @router.post("/render-queue/{request_id}/image")

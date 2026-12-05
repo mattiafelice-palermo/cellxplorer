@@ -1,16 +1,15 @@
-"""AI-client connection state and connector token file (Spec 126.1).
+"""AI-client connection state and connector file (Specs 126.1, 126.14).
 
-The connection is off by default. Turning it on creates a token, stores only its
-SHA-256 in ``AppSetting`` and writes the token and backend port to
-``<data root>/mcp/connector.json`` for the stdio bridge. The file is the only
-place the token exists. Turning the connection off deletes it. See
-``docs/agent-knowledge/architecture.md`` (AI connector boundary).
+The connection is off by default. Turning it on creates the client "Default" and its key
+(``mcp_clients``: only the SHA-256 of a key is stored) and writes the backend's port and process ID
+to ``<data root>/mcp/connector.json`` so the stdio bridge finds the running backend. The file holds
+no secret: each AI client carries its own key (``CELLXPLORER_CLIENT_KEY``). Turning the connection
+off deletes the file and every client key. See ``docs/agent-knowledge/architecture.md`` (AI
+connector boundary).
 """
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import logging
 import os
@@ -24,7 +23,7 @@ from sqlalchemy.orm import Session
 
 from .. import config
 from ..models import AppSetting
-from . import app_channel, database_identity, mcp_approvals
+from . import app_channel, database_identity, mcp_access, mcp_approvals, mcp_clients
 from .activity_log import record_activity
 
 logger = logging.getLogger(__name__)
@@ -44,12 +43,14 @@ POLICY_VALUES = {
 }
 POLICY_DEFAULTS = {"work": "allow", "create": "ask", "change": "ask"}
 POLICY_LABELS = {"work": "Work", "create": "Create", "change": "Change"}
-TOKEN_HASH_KEY = "mcp.token_sha256"
+# The single token of 126.1-126.13; replaced by per-client keys (Spec 126.14) and only deleted now.
+LEGACY_TOKEN_HASH_KEY = "mcp.token_sha256"
 # "Approve in the AI client too" (Spec 126.13): CellXplorer may also ask the client to show an
 # approval (MCP elicitation). On unless the scientist turned it off.
 APPROVE_IN_CLIENT_KEY = "mcp.approve_in_client"
 
-CONNECTOR_FILE_VERSION = 1
+CONNECTOR_FILE_VERSION = 2
+CLIENT_KEY_ENV = "CELLXPLORER_CLIENT_KEY"
 DEFAULT_PORT = 8642
 SERVER_NAME = "cellxplorer"
 
@@ -98,10 +99,6 @@ def _set(db: Session, key: str, value: str | None) -> None:
         db.add(AppSetting(key=key, value=value))
 
 
-def _hash(token: str) -> str:
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
-
-
 def is_enabled(db: Session) -> bool:
     return _get(db, ENABLED_KEY) == "1"
 
@@ -144,13 +141,13 @@ def _carry_over_legacy_save(db: Session) -> None:
 # -------------------------------------------------------------- token file
 
 
-def _write_connector_file(db: Session, token: str) -> None:
+def _write_connector_file(db: Session) -> None:
+    """Port and owner only: the file holds no secret (Spec 126.14)."""
     path = connector_file_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "version": CONNECTOR_FILE_VERSION,
         "port": backend_port(),
-        "token": token,
         "channel": app_channel.app_channel(),
         "library_id": database_identity.ensure_database_instance_id(db),
         "app_version": config.APP_VERSION,
@@ -224,10 +221,10 @@ def release_on_shutdown() -> None:
         remove_connector_file()
 
 
-def _issue_token(db: Session) -> None:
-    token = secrets.token_urlsafe(32)
-    _write_connector_file(db, token)
-    _set(db, TOKEN_HASH_KEY, _hash(token))
+def _drop_legacy_token(db: Session) -> None:
+    legacy = db.get(AppSetting, LEGACY_TOKEN_HASH_KEY)
+    if legacy is not None:
+        db.delete(legacy)
 
 
 # ------------------------------------------------------------------- state
@@ -242,6 +239,8 @@ def connector_state(db: Session) -> dict:
         "enabled": enabled,
         "policies": get_policies(db),
         "approve_in_client": approve_in_client(db),
+        "access": mcp_access.settings_payload(db),
+        "clients": mcp_clients.runtime_rows(db) if enabled else [],
         "connector_file": str(connector_file_path()),
         "last_contact_at": contact.isoformat() if contact else None,
         "last_client_name": client,
@@ -254,8 +253,11 @@ def set_connector(
     enabled: bool | None = None,
     policies: dict[str, str | None] | None = None,
     approve_in_client_too: bool | None = None,
+    access: dict | None = None,
 ) -> dict:
+    """Apply settings. The result carries ``issued_key`` (client and key, once) when a client was created."""
     was_enabled = is_enabled(db)
+    issued: dict | None = None
     events: list[tuple[str, str]] = []
     changes = {category: value for category, value in (policies or {}).items() if value is not None}
     for category, value in changes.items():
@@ -266,15 +268,20 @@ def set_connector(
     if enabled is not None and enabled != was_enabled:
         if enabled:
             _set(db, ENABLED_KEY, "1")
-            _issue_token(db)
+            _drop_legacy_token(db)
+            _write_connector_file(db)
+            if mcp_clients.count(db) == 0:
+                client, key = mcp_clients.create_client(db, mcp_clients.DEFAULT_NAME)
+                issued = {"client": client, "key": key}
+                events.append(("mcp_client_created", f"AI client '{client['name']}' was created."))
             events.append(("mcp_connection_enabled", "AI connection turned on."))
         else:
             _set(db, ENABLED_KEY, "0")
-            _set(db, TOKEN_HASH_KEY, None)
             remove_connector_file()
-            # Grants and waiting approvals belong to the connection that is gone.
+            # Keys, grants and waiting approvals belong to the connection that is gone.
+            mcp_clients.clear_all(db)
             mcp_approvals.end_all_sessions()
-            events.append(("mcp_connection_disabled", "AI connection turned off."))
+            events.append(("mcp_connection_disabled", "AI connection turned off; all client keys were removed."))
     if changes:
         _carry_over_legacy_save(db)
     for category, value in changes.items():
@@ -296,14 +303,27 @@ def set_connector(
                 else "AI connection: approvals are asked in CellXplorer only.",
             )
         )
+    if access:
+        events.extend(
+            mcp_access.update_settings(
+                db,
+                scope_mode=access.get("scope_mode"),
+                folder_ids=access.get("folder_ids"),
+                hide_names=access.get("hide_names"),
+                share=access.get("share"),
+            )
+        )
     for action, message in events:
         record_activity(db, category="settings", action=action, message=message)
     db.commit()
-    return connector_state(db)
+    state = connector_state(db)
+    if issued is not None:
+        state["issued_key"] = issued
+    return state
 
 
 def rotate_on_startup(db: Session) -> bool:
-    """Issue a fresh token for this process when the connection is on.
+    """Publish this process's port when the connection is on (client keys persist across launches).
 
     Lifespan startup runs before the port is bound, so a second backend started
     on the same data root (which then fails to bind) gets here too. While the
@@ -315,18 +335,17 @@ def rotate_on_startup(db: Session) -> bool:
     if not is_enabled(db):
         remove_connector_file()
         return False
-    _issue_token(db)
+    _drop_legacy_token(db)
+    _write_connector_file(db)
     db.commit()
     return True
 
 
-def verify_token(db: Session, presented: str | None) -> bool:
+def verify_key(db: Session, presented: str | None) -> dict | None:
+    """The client a presented key belongs to while the connection is on, else ``None``."""
     if not presented or not is_enabled(db):
-        return False
-    stored = _get(db, TOKEN_HASH_KEY)
-    if not stored:
-        return False
-    return hmac.compare_digest(_hash(presented), stored)
+        return None
+    return mcp_clients.verify_key(db, presented)
 
 
 def record_contact(client_name: str | None) -> None:
@@ -354,13 +373,19 @@ def _quote(argument: str) -> str:
     return '"' + argument.replace('"', '\\"') + '"'
 
 
-def bridge_command(frozen: bool | None = None, executable: str | None = None) -> dict:
+def bridge_command(
+    frozen: bool | None = None, executable: str | None = None, client_key: str | None = None
+) -> dict:
     """The command an AI client runs to start the stdio bridge.
 
     Installed (frozen): the running sidecar executable with ``--mcp-bridge``
     (Spec 126.4). It pins the channel and this backend's exact data root, which
     the desktop shell passes to the sidecar, so the bridge reaches this library.
     Development: ``python -m app.mcp_bridge`` with ``backend/`` on the path.
+
+    ``client_key`` is the client's key, known only when it was just created; the command then carries
+    it as ``CELLXPLORER_CLIENT_KEY``. Without a key the commands are the same without that variable
+    and are not shown to the scientist.
     """
     frozen = getattr(sys, "frozen", False) if frozen is None else frozen
     executable = executable or sys.executable
@@ -374,6 +399,8 @@ def bridge_command(frozen: bool | None = None, executable: str | None = None) ->
         backend_dir = str(Path(config.__file__).resolve().parents[1])
         command, args, cwd = executable, ["-m", "app.mcp_bridge"], backend_dir
         env = {"CELLXPLORER_DATA": data_root, "PYTHONPATH": backend_dir}
+    if client_key:
+        env[CLIENT_KEY_ENV] = client_key
     server: dict = {"command": command, "args": args, "env": env}
     if cwd:
         server["cwd"] = cwd
@@ -384,6 +411,7 @@ def bridge_command(frozen: bool | None = None, executable: str | None = None) ->
     )
     return {
         "server_name": name,
+        "has_key": bool(client_key),
         "installed": bool(frozen),
         "command": command,
         "args": args,

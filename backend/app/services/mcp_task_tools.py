@@ -18,7 +18,7 @@ from pydantic import Field
 from sqlalchemy.orm import Session
 
 from .. import config
-from . import mcp_calc_jobs, mcp_calls, mcp_cycles, mcp_families, mcp_render_queue, mcp_tasks, mcp_time_capacity
+from . import mcp_access, mcp_calc_jobs, mcp_calls, mcp_cycles, mcp_families, mcp_render_queue, mcp_tasks, mcp_time_capacity
 from .mcp_cycles import CycleSettings, RetentionReference, SampleRef, ToolInputError, _Strict
 
 # Beyond this a figure is kept as a file but not sent inline to the client.
@@ -299,13 +299,17 @@ def _start_task_from_analysis(db: Session, args: StartFromAnalysisInput) -> dict
     ]
     if not samples:
         raise ToolInputError("This plot has no samples.")
+    access = mcp_access.current()
+    if any(not access.sample_ok(s.kind, s.id) for s in samples):
+        raise ToolInputError("This analysis uses samples outside the folders shared with the assistant.")
     if len(samples) > mcp_cycles.MAX_SAMPLES:
         raise ToolInputError(
             f"This analysis has {len(samples)} samples; a task takes at most {mcp_cycles.MAX_SAMPLES}."
         )
     settings = settings_from_saved_plot(family, plot, spec, samples)
     kept, names = mcp_cycles.kept_from_plot(plot, family)
-    title = (args.title or f"{analysis.title} - {plot.get('name') or 'Saved plot'}").strip()[:120] or "AI task"
+    shown_title = access.display("analysis", analysis.id, analysis.title)
+    title = (args.title or f"{shown_title} - {plot.get('name') or 'Saved plot'}").strip()[:120] or "AI task"
     snapshot = mcp_tasks.create_task(
         db,
         title,
@@ -399,7 +403,12 @@ class ListTasksInput(_Strict):
 
 
 def _list_tasks(db: Session, _args: ListTasksInput) -> dict:
-    tasks = mcp_tasks.list_tasks()
+    access = mcp_access.current()
+    tasks = [
+        task
+        for task in mcp_tasks.list_tasks()
+        if mcp_access.task_problem(access, task["samples"]) is None
+    ]
     return {"summary": f"{len(tasks)} task(s).", "tasks": tasks}
 
 
@@ -818,6 +827,10 @@ def _save_as_new_analysis(db: Session, args: SaveAnalysisInput) -> dict:
         raise ToolInputError("The title must contain text.")
     if args.folder_id is not None and db.get(Folder, args.folder_id) is None:
         raise ToolInputError(f"No folder with ID {args.folder_id}.")
+    # Folder scope: a new analysis lands in a shared folder, the first by default (Spec 126.14).
+    folder_id = args.folder_id if args.folder_id is not None else mcp_access.current().default_folder_id
+    if mcp_access.current().restricted and folder_id is None:
+        raise ToolInputError("No folder is shared with the assistant, so a new analysis cannot be filed anywhere.")
     with _save_lock:
         existing = _existing_save(db, args.task_id, args.request_id)
         if existing is not None:
@@ -841,7 +854,7 @@ def _save_as_new_analysis(db: Session, args: SaveAnalysisInput) -> dict:
                 prefix = f"{entry['name']}: " if len(plots) > 1 else ""
                 raise ToolInputError(prefix + str(error)) from None
         candidate, number = title, 1
-        while analysis_name_exists(db, candidate, args.folder_id):
+        while analysis_name_exists(db, candidate, folder_id):
             number += 1
             candidate = f"{title} ({number})"
         spec["title"] = candidate
@@ -856,7 +869,7 @@ def _save_as_new_analysis(db: Session, args: SaveAnalysisInput) -> dict:
             "saved_at": _now_iso(),
         }
         analysis = Analysis(
-            id=next_analysis_id(db), title=candidate, spec=spec, provenance=provenance, folder_id=args.folder_id
+            id=next_analysis_id(db), title=candidate, spec=spec, provenance=provenance, folder_id=folder_id
         )
         db.add(analysis)
         record_activity(
@@ -868,7 +881,7 @@ def _save_as_new_analysis(db: Session, args: SaveAnalysisInput) -> dict:
             entity_id=analysis.id,
             details={
                 "title": candidate,
-                "folder_id": args.folder_id,
+                "folder_id": folder_id,
                 "client": _client(),
                 "session": mcp_tasks.CURRENT_SESSION.get(),
             },

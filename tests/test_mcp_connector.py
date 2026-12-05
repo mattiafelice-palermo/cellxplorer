@@ -24,7 +24,7 @@ from app import config, mcp_bridge
 from app.db import Base, get_db
 from app.models import ActivityEvent, Analysis, AppSetting, Cell, ReplicateGroup
 from app.routers import mcp as mcp_router
-from app.services import mcp_approvals, mcp_connector, mcp_tools
+from app.services import mcp_approvals, mcp_clients, mcp_connector, mcp_tools
 
 
 def make_session():
@@ -81,6 +81,10 @@ class ConnectorTestBase(unittest.TestCase):
     def read_file(self):
         return json.loads(mcp_connector.connector_file_path().read_text(encoding="utf-8"))
 
+    def enable_key(self):
+        """Turn the connection on; the new "Default" client's key (shown once, Spec 126.14)."""
+        return mcp_connector.set_connector(self.db, enabled=True)["issued_key"]["key"]
+
 
 class ConnectorStateTests(ConnectorTestBase):
     def test_default_off_and_no_file(self):
@@ -91,48 +95,58 @@ class ConnectorStateTests(ConnectorTestBase):
         self.assertIsNone(state["last_client_name"])
         self.assertFalse(mcp_connector.connector_file_path().exists())
 
-    def test_enable_writes_file_with_matching_hash(self):
+    def test_enable_writes_a_secret_free_file_and_a_default_client(self):
         with mock.patch.dict(os.environ, {"CELLXPLORER_PORT": "9123"}):
             state = mcp_connector.set_connector(self.db, enabled=True)
             data = self.read_file()
         self.assertTrue(state["enabled"])
-        self.assertEqual(data["version"], 1)
+        self.assertEqual(data["version"], 2)
         self.assertEqual(data["port"], 9123)
         self.assertIn(data["channel"], {"stable", "beta", "alpha"})
         self.assertTrue(data["library_id"])
-        self.assertGreaterEqual(len(data["token"]), 32)
-        stored = self.db.get(AppSetting, mcp_connector.TOKEN_HASH_KEY).value
-        self.assertEqual(stored, mcp_connector._hash(data["token"]))
-        self.assertNotIn(data["token"], json.dumps(state))
-        self.assertTrue(mcp_connector.verify_token(self.db, data["token"]))
-        self.assertFalse(mcp_connector.verify_token(self.db, data["token"] + "x"))
-        self.assertFalse(mcp_connector.verify_token(self.db, None))
+        # Spec 126.14: no secret in the file; the key lives in the AI client's configuration.
+        self.assertNotIn("token", data)
+        self.assertFalse(any(str(v).startswith("cxk_") for v in data.values()))
+        key = state["issued_key"]["key"]
+        self.assertTrue(key.startswith("cxk_") and len(key) >= 40)
+        self.assertEqual(state["issued_key"]["client"]["name"], "Default")
+        self.assertEqual([c["name"] for c in state["clients"]], ["Default"])
+        self.assertNotIn(key, json.dumps({k: v for k, v in state.items() if k != "issued_key"}))
+        self.assertEqual(mcp_connector.verify_key(self.db, key)["name"], "Default")
+        self.assertIsNone(mcp_connector.verify_key(self.db, key + "x"))
+        self.assertIsNone(mcp_connector.verify_key(self.db, None))
         self.assertFalse(list(mcp_connector.connector_file_path().parent.glob("*.tmp")))
 
-    def test_database_never_stores_token(self):
-        mcp_connector.set_connector(self.db, enabled=True)
-        token = self.read_file()["token"]
-        values = [row.value for row in self.db.scalars(select(AppSetting))]
-        self.assertNotIn(token, values)
+    def test_database_stores_only_a_hash_of_each_key(self):
+        key = self.enable_key()
+        values = " ".join(str(row.value) for row in self.db.scalars(select(AppSetting)))
+        self.assertNotIn(key, values)
+        self.assertIn(mcp_clients.hash_key(key), values)
 
-    def test_disable_removes_file_and_rejects_old_token(self):
-        mcp_connector.set_connector(self.db, enabled=True)
-        token = self.read_file()["token"]
+    def test_disable_removes_file_and_every_key(self):
+        key = self.enable_key()
         mcp_connector.set_connector(self.db, enabled=False)
         self.assertFalse(mcp_connector.connector_file_path().exists())
-        self.assertFalse(mcp_connector.verify_token(self.db, token))
-        mcp_connector.set_connector(self.db, enabled=True)
-        self.assertNotEqual(self.read_file()["token"], token)
-        self.assertFalse(mcp_connector.verify_token(self.db, token))
+        self.assertIsNone(mcp_connector.verify_key(self.db, key))
+        self.assertEqual(mcp_clients.list_clients(self.db), [])
+        again = self.enable_key()
+        self.assertNotEqual(again, key)
+        self.assertIsNone(mcp_connector.verify_key(self.db, key))
 
-    def test_startup_rotation_replaces_token(self):
-        mcp_connector.set_connector(self.db, enabled=True)
-        old = self.read_file()["token"]
-        self.assertTrue(mcp_connector.rotate_on_startup(self.db))
-        new = self.read_file()["token"]
-        self.assertNotEqual(old, new)
-        self.assertFalse(mcp_connector.verify_token(self.db, old))
-        self.assertTrue(mcp_connector.verify_token(self.db, new))
+    def test_keys_survive_a_restart_and_only_the_port_is_rewritten(self):
+        key = self.enable_key()
+        with mock.patch.dict(os.environ, {"CELLXPLORER_PORT": "9456"}):
+            self.assertTrue(mcp_connector.rotate_on_startup(self.db))
+        self.assertEqual(self.read_file()["port"], 9456)
+        self.assertEqual(mcp_connector.verify_key(self.db, key)["name"], "Default")
+
+    def test_the_old_single_token_is_deleted_on_startup(self):
+        key = self.enable_key()
+        self.db.add(AppSetting(key=mcp_connector.LEGACY_TOKEN_HASH_KEY, value="x"))
+        self.db.commit()
+        mcp_connector.rotate_on_startup(self.db)
+        self.assertIsNone(self.db.get(AppSetting, mcp_connector.LEGACY_TOKEN_HASH_KEY))
+        self.assertIsNotNone(mcp_connector.verify_key(self.db, key))
 
     def test_startup_with_connection_off_clears_stale_file(self):
         path = mcp_connector.connector_file_path()
@@ -152,7 +166,6 @@ class ConnectorStateTests(ConnectorTestBase):
         path.write_text(json.dumps(other), encoding="utf-8")
         self.assertFalse(mcp_connector.rotate_on_startup(self.db))
         self.assertEqual(self.read_file(), other)
-        self.assertTrue(mcp_connector.verify_token(self.db, mine["token"]))
         mcp_connector.release_on_shutdown()
         self.assertTrue(path.exists())
 
@@ -166,7 +179,6 @@ class ConnectorStateTests(ConnectorTestBase):
         self.assertTrue(mcp_connector.rotate_on_startup(self.db))
         fresh = self.read_file()
         self.assertEqual(fresh["pid"], os.getpid())
-        self.assertNotEqual(fresh["token"], stale["token"])
         mcp_connector.release_on_shutdown()
         self.assertFalse(path.exists())
 
@@ -179,15 +191,14 @@ class ConnectorStateTests(ConnectorTestBase):
         mcp_connector.set_connector(self.db, enabled=False)
         self.assertEqual(mcp_connector.connector_state(self.db)["policies"]["create"], "allow")
 
-    def test_activity_entries_contain_no_token(self):
-        mcp_connector.set_connector(self.db, enabled=True, policies={"create": "allow"})
-        token = self.read_file()["token"]
+    def test_activity_entries_contain_no_key(self):
+        token = mcp_connector.set_connector(self.db, enabled=True, policies={"create": "allow"})["issued_key"]["key"]
         mcp_connector.set_connector(self.db, policies={"create": "ask"})
         mcp_connector.set_connector(self.db, enabled=False)
         events = list(self.db.scalars(select(ActivityEvent)))
         self.assertEqual(
             [e.action for e in events],
-            ["mcp_connection_enabled", "mcp_policy_changed", "mcp_policy_changed", "mcp_connection_disabled"],
+            ["mcp_client_created", "mcp_connection_enabled", "mcp_policy_changed", "mcp_policy_changed", "mcp_connection_disabled"],
         )
         for event in events:
             self.assertNotIn(token, json.dumps([event.message, event.details]))
@@ -244,8 +255,7 @@ class EndpointTests(ConnectorTestBase):
         return asgi_request(self.app, method, path, headers=headers, body=body)
 
     def enable(self):
-        mcp_connector.set_connector(self.db, enabled=True)
-        return self.read_file()["token"]
+        return self.enable_key()
 
     def test_settings_roundtrip(self):
         status, _, body = self.call("GET", "/api/mcp/settings")
@@ -255,7 +265,14 @@ class EndpointTests(ConnectorTestBase):
         status, _, body = self.call("PUT", "/api/mcp/settings", body={"enabled": True, "policies": {"create": "allow"}})
         self.assertEqual((status, body["enabled"], body["policies"]["create"]), (200, True, "allow"))
         self.assertTrue(mcp_connector.connector_file_path().exists())
-        self.assertNotIn("token", body)
+        # The new key is shown once, with commands that carry it; the settings view never shows it.
+        issued = body["issued_key"]
+        self.assertEqual(issued["bridge"]["env"]["CELLXPLORER_CLIENT_KEY"], issued["key"])
+        self.assertIn("CELLXPLORER_CLIENT_KEY", issued["bridge"]["codex_command"])
+        status, _, again = self.call("GET", "/api/mcp/settings")
+        self.assertNotIn("issued_key", again)
+        self.assertNotIn(issued["key"], json.dumps(again))
+        self.assertFalse(again["bridge"]["has_key"])
 
     def test_off_returns_403_for_connector_routes(self):
         for method, path, payload in [
@@ -266,7 +283,7 @@ class EndpointTests(ConnectorTestBase):
             self.assertEqual(status, 403)
             self.assertEqual(body["detail"], mcp_connector.OFF_MESSAGE)
 
-    def test_missing_or_wrong_token_returns_401(self):
+    def test_missing_or_wrong_key_returns_401(self):
         self.enable()
         self.assertEqual(self.call("GET", "/api/mcp/tools")[0], 401)
         self.assertEqual(self.call("GET", "/api/mcp/tools", token="wrong")[0], 401)
@@ -343,7 +360,7 @@ class EndpointTests(ConnectorTestBase):
         self.assertEqual(info["app_version"], config.APP_VERSION)
         self.assertEqual(json.loads(body["content"][0]["text"]), info)
         state = mcp_connector.connector_state(self.db)
-        self.assertEqual(state["last_client_name"], "Codex")
+        self.assertEqual(state["last_client_name"], "Default")
         self.assertIsNotNone(state["last_contact_at"])
         mcp_connector.set_connector(self.db, policies={"create": "allow"})
         _, _, body = self.call("POST", "/api/mcp/tools/call", token=token, body={"name": "get_library_info"})
@@ -413,12 +430,12 @@ class BridgeTests(unittest.TestCase):
 
     def write_file(self, **extra):
         self.file.parent.mkdir(parents=True, exist_ok=True)
-        data = {"version": 1, "port": 9555, "token": "tok", "channel": "stable", "library_id": "x", **extra}
+        data = {"version": 2, "port": 9555, "channel": "stable", "library_id": "x", **extra}
         self.file.write_text(json.dumps(data), encoding="utf-8")
 
     def bridge(self, outcome=(200, {"tools": []})):
         self.backend = FakeBackend(outcome)
-        return mcp_bridge.Bridge(self.file, self.backend)
+        return mcp_bridge.Bridge(self.file, self.backend, client_key="cxk_tok")
 
     def rpc(self, bridge, method, params=None, id=1):
         message = {"jsonrpc": "2.0", "id": id, "method": method}
@@ -454,14 +471,14 @@ class BridgeTests(unittest.TestCase):
         self.assertIsNone(bridge.handle_line(json.dumps({"jsonrpc": "2.0", "method": "whatever/else"})))
         self.assertEqual(self.rpc(bridge, "ping")["result"], {})
 
-    def test_tools_list_forwards_with_token(self):
+    def test_tools_list_forwards_with_the_client_key(self):
         self.write_file()
         tools = [{"name": "get_library_info", "description": "d", "inputSchema": {}}]
         bridge = self.bridge((200, {"tools": tools}))
         self.assertEqual(self.rpc(bridge, "tools/list")["result"], {"tools": tools})
         method, url, headers, _, timeout = self.backend.requests[0]
         self.assertEqual((method, url, timeout), ("GET", "http://127.0.0.1:9555/api/mcp/tools", 10))
-        self.assertEqual(headers["Authorization"], "Bearer tok")
+        self.assertEqual(headers["Authorization"], "Bearer cxk_tok")
 
     def test_tools_call_forwards_client_name_and_result(self):
         self.write_file()
@@ -495,10 +512,10 @@ class BridgeTests(unittest.TestCase):
         self.write_file()
         bridge = self.bridge((200, {"tools": []}))
         self.rpc(bridge, "tools/list")
-        self.write_file(port=9777, token="new")
+        self.write_file(port=9777)
         self.rpc(bridge, "tools/list")
         self.assertEqual(self.backend.requests[1][1], "http://127.0.0.1:9777/api/mcp/tools")
-        self.assertEqual(self.backend.requests[1][2]["Authorization"], "Bearer new")
+        self.assertEqual(self.backend.requests[1][2]["Authorization"], "Bearer cxk_tok")
 
     def call_error(self, bridge):
         result = self.rpc(bridge, "tools/call", {"name": "get_library_info"})["result"]
@@ -512,25 +529,32 @@ class BridgeTests(unittest.TestCase):
         self.write_file()
         self.assertEqual(self.call_error(self.bridge(ConnectionRefusedError())), "CellXplorer is not running.")
         self.assertIn("connection is off", self.call_error(self.bridge((403, {"detail": "x"}))))
-        self.assertIn("off and on again", self.call_error(self.bridge((401, {"detail": "x"}))))
-        self.assertEqual(len(self.backend.requests), 2)  # one retry with a fresh read
+        self.assertIn("refused this client's key", self.call_error(self.bridge((401, {"detail": "x"}))))
+        self.assertEqual(len(self.backend.requests), 1)  # a refused key is final
         self.assertEqual(self.rpc(self.bridge((403, {})), "tools/list")["result"], {"tools": []})
         self.assertIn("unexpected", self.call_error(self.bridge((500, None))))
 
-    def test_a_401_retries_once_with_the_rewritten_file(self):
+    def test_a_bridge_without_a_key_says_so_and_never_calls_the_backend(self):
         self.write_file()
-        outcomes = iter([(401, {"detail": "x"}), (200, {"content": [], "isError": False})])
-        seen = []
-
-        def transport(method, url, headers, body, timeout):
-            seen.append(headers["Authorization"])
-            self.write_file(token="new")  # the app rotated the key meanwhile
-            return next(outcomes)
-
-        bridge = mcp_bridge.Bridge(self.file, transport)
+        backend = FakeBackend((200, {"tools": []}))
+        with mock.patch.dict(os.environ, {"CELLXPLORER_CLIENT_KEY": ""}):
+            bridge = mcp_bridge.Bridge(self.file, backend)
         result = self.rpc(bridge, "tools/call", {"name": "get_library_info"})["result"]
-        self.assertFalse(result["isError"])
-        self.assertEqual(seen, ["Bearer tok", "Bearer new"])
+        self.assertTrue(result["isError"])
+        self.assertIn("CELLXPLORER_CLIENT_KEY", result["content"][0]["text"])
+        self.assertEqual(backend.requests, [])
+
+    def test_the_key_comes_from_the_environment_and_is_never_logged(self):
+        self.write_file()
+        backend = FakeBackend((200, {"tools": []}))
+        with mock.patch.dict(os.environ, {"CELLXPLORER_CLIENT_KEY": "cxk_fromenv"}):
+            bridge = mcp_bridge.Bridge(self.file, backend)
+        stderr = io.StringIO()
+        with mock.patch.object(sys, "stderr", stderr):
+            self.rpc(bridge, "tools/list")
+            self.rpc(bridge, "tools/call", {"name": "x"})
+        self.assertEqual(backend.requests[0][2]["Authorization"], "Bearer cxk_fromenv")
+        self.assertNotIn("cxk_fromenv", stderr.getvalue())
 
     def test_connect_timeout_and_cut_reply_are_tool_errors(self):
         import http.client
@@ -545,7 +569,7 @@ class BridgeTests(unittest.TestCase):
             def transport(method, url, headers, body, timeout, raised=raised):
                 raise raised
 
-            result = self.rpc(mcp_bridge.Bridge(self.file, transport), "tools/call", {"name": "x"})["result"]
+            result = self.rpc(mcp_bridge.Bridge(self.file, transport, client_key="cxk_tok"), "tools/call", {"name": "x"})["result"]
             self.assertTrue(result["isError"])
             self.assertIn(expected, result["content"][0]["text"])
 
@@ -702,16 +726,16 @@ class CorsTests(unittest.TestCase):
 
 
 class LifespanTests(unittest.TestCase):
-    def test_startup_rotates_token_and_shutdown_removes_file(self):
+    def test_startup_republishes_the_port_keeps_keys_and_shutdown_removes_file(self):
         from app.db import SessionLocal
         from app.main import app
 
         with tempfile.TemporaryDirectory() as temp, mock.patch.object(config, "APP_DATA_DIR", Path(temp)):
             db = SessionLocal()
             try:
-                mcp_connector.set_connector(db, enabled=True)
+                key = mcp_connector.set_connector(db, enabled=True)["issued_key"]["key"]
                 path = mcp_connector.connector_file_path()
-                old = json.loads(path.read_text(encoding="utf-8"))["token"]
+                path.write_text(json.dumps({"version": 2, "port": 1, "pid": 0}), encoding="utf-8")
                 seen = {}
 
                 async def run():
@@ -726,13 +750,15 @@ class LifespanTests(unittest.TestCase):
 
                     async def send(message):
                         if message["type"] == "lifespan.startup.complete":
-                            seen["token"] = json.loads(path.read_text(encoding="utf-8"))["token"]
+                            seen["file"] = json.loads(path.read_text(encoding="utf-8"))
                             gate.set()
 
                     await app({"type": "lifespan", "asgi": {"version": "3.0", "spec_version": "2.0"}}, receive, send)
 
                 asyncio.run(run())
-                self.assertNotEqual(seen["token"], old)
+                self.assertEqual(seen["file"]["pid"], os.getpid())
+                self.assertNotIn("token", seen["file"])
+                self.assertIsNotNone(mcp_connector.verify_key(db, key))
                 self.assertFalse(path.exists())
             finally:
                 mcp_connector.set_connector(db, enabled=False)

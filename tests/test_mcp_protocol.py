@@ -218,7 +218,9 @@ class CallApprovalBase(approvals_base.ApprovalBase):
         mcp_sent_record.reset_for_tests()
         self.addCleanup(mcp_calls.reset_for_tests)
         self.addCleanup(mcp_sent_record.reset_for_tests)
-        mcp_connector.set_connector(self.db, enabled=True, policies={"work": "ask", "create": "ask", "change": "ask"})
+        self.client_key = mcp_connector.set_connector(
+            self.db, enabled=True, policies={"work": "ask", "create": "ask", "change": "ask"}
+        )["issued_key"]["key"]
         long_wait = mock.patch.object(mcp_approvals, "WAIT_SECONDS", 20.0)
         long_wait.start()
         self.addCleanup(long_wait.stop)
@@ -497,7 +499,7 @@ class RouteBase(CallApprovalBase):
             yield self.db
 
         self.app.dependency_overrides[get_db] = override
-        self.token = self.read_file()["token"]
+        self.token = self.client_key
 
     def request(self, method, path, body=None, token="default"):
         headers = {"Authorization": f"Bearer {self.token if token == 'default' else token}"} if token else {}

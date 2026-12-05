@@ -153,3 +153,12 @@ export function changeTarget(activation: { targetKind: string; targetId: string 
   }
   return null;
 }
+
+/**
+ * The names an entry sent, for the app's own screens (Spec 126.14). When names are hidden the client
+ * received labels ("Cell 12"); the app shows the label with the real name beside it. The stored record
+ * is unchanged: it always says what was actually sent.
+ */
+export function sentNamesWithRealNames(names: readonly string[], realNames: Readonly<Record<string, string>> | undefined): string {
+  return names.map((name) => (realNames?.[name] && realNames[name] !== name ? `${name} (${realNames[name]})` : name)).join(", ");
+}

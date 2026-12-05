@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .. import config
-from . import mcp_calls, mcp_tasks
+from . import mcp_access, mcp_calls, mcp_tasks
 from .mcp_cycles import ToolInputError
 
 WAIT_FOR_WINDOW_SECONDS = 20.0
@@ -95,6 +95,9 @@ class RenderRequest:
     extra: dict = field(default_factory=dict)
     # The client cancelled the call that asked for it (Spec 126.13).
     cancelled: bool = False
+    # What the call that asked for it was allowed to see (Spec 126.14): with real names hidden, the
+    # window draws from labels, so the figure that goes back to the client carries none.
+    access: Any = None
 
     def app_payload(self) -> dict:
         return {
@@ -231,6 +234,7 @@ def submit(
             width=width,
             height=height,
             created=_monotonic(),
+            access=mcp_access.current(),
         )
         _requests[request.id] = request
         _cond.notify_all()
