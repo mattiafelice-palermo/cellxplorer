@@ -8,6 +8,13 @@ installed build, and Codex is qualified as a real client. Amendment 2 adds child
 which complete the feature in four rounds; none is implemented yet.
 Review document: [review 1](reviews/126-mcp-analysis-sessions-review.md).
 
+**Amendment 3 (2026-12-05, owner request).** After the first real-client qualification the owner
+asked for fewer round trips and for full-resolution data the assistant can analyse itself. Child
+126.16 adds batch forms of the task, values and style calls, a step table, lifetime numbers at any
+threshold, and a raw data file per cell. The file is written by the app into its own data root
+(`mcp/data/`, never Downloads), so the rows reach the assistant's local code without passing through
+the conversation; returning that file's path does not relax D2, which forbids *source* paths.
+
 **Amendment 2 (2026-12-04, owner request).** The owner asked to complete the feature map
 ([`docs/mcp-feature-map.md`](../mcp-feature-map.md)) on this branch, and for a way to give a
 standing approval for a session's next actions, or to let a second model decide when approval is
@@ -201,6 +208,7 @@ final cumulative review runs after round 4.
 | 4 | [126.13 — MCP protocol features](126.13-mcp-protocol-features.md) | Concurrent bridge; approvals by elicitation; progress, cancellation and long calculations; resources and prompts. |
 | 4 | [126.14 — Access hardening and clients](126.14-mcp-access-clients.md) | Per-launch API token and Host check, folder-scoped access, pseudonymised names, opt-in metadata, named clients with revocation, connection test. |
 | 4 | [126.15 — Qualification and help](126.15-mcp-qualification-help.md) | A second real client, an update while connected, the full acceptance walkthrough, a question set for answer quality, and the help page. |
+| 5 | [126.16 — Bulk calls, step table and raw data files](126.16-mcp-bulk-and-raw-data.md) | Several plots, quantities, values or styled plots per call; a step table with C-rates; lifetime numbers at any threshold; a stitched raw Parquet file per cell read by the assistant's own code (Amendment 3). |
 
 ## Later extensions
 
