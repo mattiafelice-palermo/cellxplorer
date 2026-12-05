@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
 from ..models import (
@@ -31,19 +32,6 @@ from ..models import (
     TestFile,
 )
 
-# Keys the import writes from a source file's header; any other key is a user's own entry
-# (``override.*`` values are the user's too).
-HEADER_SUMMARY_KEYS = frozenset(
-    {
-        "start_step_id", "part_number", "builder", "barcode", "channel", "device_info", "start_time",
-        "active_material_mg", "nominal_capacity_mah", "charge_cutoff_v", "discharge_cutoff_v",
-        "protection_voltage_upper_v", "protection_voltage_lower_v", "record_interval_s", "nda_version",
-        "source_format", "technique", "software_version", "reference_electrode", "voltage_capabilities",
-        "protocol_capabilities", "protocol_warnings", "cycling_support", "remarks",
-    }
-)
-
-
 class MergeError(Exception):
     """A merge that cannot go ahead; ``detail`` is shown to the scientist."""
 
@@ -54,12 +42,58 @@ class MergeError(Exception):
         self.detail = detail
 
 
-def _user_metadata_keys(cell: Cell) -> list[str]:
-    return sorted(
-        entry.key
-        for entry in cell.metadata_entries
-        if not entry.key.startswith("raw.") and entry.key not in HEADER_SUMMARY_KEYS
-    )
+# Keys the import writes from a source file's header (the curated summary); any other key is a user's own
+# entry (``override.*`` values are the user's too).
+HEADER_SUMMARY_KEYS = frozenset(
+    {
+        "start_step_id", "part_number", "builder", "barcode", "channel", "device_info", "start_time",
+        "active_material_mg", "nominal_capacity_mah", "charge_cutoff_v", "discharge_cutoff_v",
+        "protection_voltage_upper_v", "protection_voltage_lower_v", "record_interval_s", "nda_version",
+        "source_format", "technique", "software_version", "reference_electrode", "voltage_capabilities",
+        "protocol_capabilities", "protocol_warnings", "cycling_support", "remarks",
+    }
+)
+# The summary keys a source file keeps as its own columns: the cell's entry is the user's own when it
+# differs from what its sources record. The other summary keys are only ever written by the import.
+_SOURCE_COLUMN_FOR_KEY = {
+    "barcode": "barcode", "channel": "channel", "device_info": "device_info", "start_time": "start_time",
+    "remarks": "remarks", "active_material_mg": "active_mass_mg", "nominal_capacity_mah": "nominal_capacity_mah",
+}
+
+
+def _same_value(entry_value: object, recorded: object) -> bool:
+    if recorded in (None, ""):
+        return False
+    if str(entry_value).strip() == str(recorded).strip():
+        return True
+    try:
+        return float(str(entry_value)) == float(str(recorded))
+    except ValueError:
+        return False
+
+
+def _user_metadata_keys(db: Session, cell: Cell) -> list[str]:
+    """Metadata entries the user wrote or changed, not what the import wrote from the sources' headers.
+
+    A key that is not part of the header summary is the user's. A summary key counts as the user's
+    too when the sources record a different value for it, so a changed channel or mass is never lost.
+    """
+    from ..models import Test
+
+    test = db.query(Test).filter(Test.cell_id == cell.id).first()
+    sources = [link.file for link in test.file_links] if test is not None else []
+    keys = []
+    for entry in cell.metadata_entries:
+        key = entry.key
+        if key.startswith("raw."):
+            continue
+        if key not in HEADER_SUMMARY_KEYS:
+            keys.append(key)
+        elif key in _SOURCE_COLUMN_FOR_KEY and not any(
+            _same_value(entry.value, getattr(source, _SOURCE_COLUMN_FOR_KEY[key], None)) for source in sources
+        ):
+            keys.append(key)
+    return sorted(keys)
 
 
 def uses_of(db: Session, cell: Cell) -> list[dict]:
@@ -92,9 +126,13 @@ def uses_of(db: Session, cell: Cell) -> list[dict]:
     ]
     if (cell.description or "").strip():
         uses.append({"kind": "notes", "detail": "the cell has notes"})
-    keys = _user_metadata_keys(cell)
+    keys = _user_metadata_keys(db, cell)
     if keys:
         uses.append({"kind": "user_metadata", "detail": f"{len(keys)} user metadata entr{'y' if len(keys) == 1 else 'ies'}"})
+    from . import mcp_tasks
+
+    for task in mcp_tasks.open_tasks_using(cell.id, group_ids):
+        uses.append({"kind": "ai_task", "id": task["task_id"], "name": task["title"], "detail": f"the open AI task '{task['title']}'"})
     if db.query(CellTag).filter(CellTag.cell_id == cell.id).count():
         uses.append({"kind": "tags", "detail": "the cell has tags"})
     if db.query(CellFolderWatch).filter(CellFolderWatch.cell_id == cell.id).count():
@@ -115,6 +153,8 @@ def describe_use(use: dict) -> str:
         return f"replicate group '{use['name']}'"
     if kind == "folder":
         return f"folder '{use['name']}'"
+    if kind == "ai_task":
+        return f"the open AI task '{use['name']}'"
     return use.get("detail") or kind
 
 
@@ -153,6 +193,12 @@ def preview(db: Session, cell_id: int, other_id: int) -> dict:
             f"Cell '{other.name}' is still used by: " + ", ".join(describe_use(u) for u in uses) + ". "
             "Remove it from these first, or keep the cells separate."
         )
+    status_change = None
+    if other.cycling_status == "active" and cell.cycling_status != "active":
+        status_change = (
+            f"Cell '{cell.name}' becomes active: the last file moved in is still being recorded, so CellXplorer "
+            "will keep checking it for new data."
+        )
     count_a = len(_links(test))
     last_a = analysis["sources"][count_a - 1] if count_a else None
     first_b = analysis["sources"][count_a] if len(analysis["sources"]) > count_a else None
@@ -170,6 +216,7 @@ def preview(db: Session, cell_id: int, other_id: int) -> dict:
         ],
         "last_measurement_of_cell": last_a["last_measurement"] if last_a else None,
         "first_measurement_of_other": first_b["first_measurement"] if first_b else None,
+        "status_change": status_change,
         "uses": uses,
         "reasons": reasons,
         "can_merge": bool(analysis["inspection_complete"]) and not reasons,
@@ -225,8 +272,13 @@ def merge(
     other_name, other_id_value = other.name, other.id
     moving = _links(other_test)
     moved_ids = [link.file_id for link in moving]
-    base = max((link.position for link in test.file_links), default=-1) + 1
     try:
+        # Take the write lock first, then read the next position, so no other writer can append in between.
+        db.execute(text("UPDATE tests SET id = id WHERE id = :id"), {"id": test.id})
+        base = (db.query(func.max(TestFile.position)).filter(TestFile.test_id == test.id).scalar())
+        base = (base if base is not None else -1) + 1
+        if other.cycling_status == "active":
+            cell.cycling_status = "active"  # the new last source is the live one
         for offset, link in enumerate(moving):
             link.test_id = test.id
             link.position = base + offset
@@ -245,7 +297,7 @@ def merge(
         files._record_source_lifecycle_activity(
             db,
             action="cell_merged",
-            message=f"Merged cell '{other_name}' into {cell.name}",
+            message=f"{'An AI client merged' if actor else 'Merged'} cell '{other_name}' into {cell.name}",
             cell=cell,
             test=test,
             details={

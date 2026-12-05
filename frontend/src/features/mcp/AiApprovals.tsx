@@ -34,6 +34,13 @@ function ApprovalCard({ approval, busy, onDecide }: {
               {approval.asked_in_client ? "Also asked in the AI client · " : ""}
               {ageLabel(approval.created_at)}
             </Text>
+            {approval.details && approval.details.length > 0 ? (
+              <Stack gap={0} mt={4} style={{ maxHeight: 140, overflowY: "auto" }} aria-label="Details of this request">
+                {approval.details.map((line, index) => (
+                  <Text key={index} size="xs" c="dimmed" style={{ wordBreak: "break-all" }}>{line}</Text>
+                ))}
+              </Stack>
+            ) : null}
           </Box>
           <Badge variant="light" color="orange" size="sm" style={{ flexShrink: 0 }}>Approval needed</Badge>
         </Group>

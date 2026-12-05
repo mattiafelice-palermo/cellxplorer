@@ -616,6 +616,8 @@ export interface McpPendingApproval {
   tool: string;
   category: McpApprovalCategory;
   summary: string;
+  /** Real names and paths for this card only; never sent to the assistant. */
+  details?: string[];
   /** "policy" when the category asks, "bulk" when the bulk guard tripped. */
   reason: "policy" | "bulk";
   created_at: string;
@@ -3194,6 +3196,8 @@ export interface CellMergePreview {
   moves_sources: { source_file_id: number; filename: string }[];
   last_measurement_of_cell: string | null;
   first_measurement_of_other: string | null;
+  /** Set when the merged cell would become active because the other cell is. */
+  status_change?: string | null;
   uses: CellMergeUse[];
   reasons: string[];
   can_merge: boolean;

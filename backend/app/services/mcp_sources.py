@@ -15,8 +15,8 @@ from typing import Any, Literal
 
 from fastapi import HTTPException
 from pydantic import Field, model_validator
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, defer
 
 from ..models import Cell, SourceFile, Test, TestFile
 from . import cell_merge, mcp_access, mcp_file_inspect
@@ -117,14 +117,9 @@ def cells_with_path(db: Session, text: str) -> set[int]:
     return found
 
 
-_ABSOLUTE_PATH = re.compile(r"(?:[A-Za-z]:[\\/]|\\\\)[^\s'\"<>|*?]*")
-
-
-def clean_text(text: str) -> str:
-    """Message text for the assistant; absolute paths shrink to file names unless paths are shared."""
-    if mcp_access.current().share_paths:
-        return text
-    return _ABSOLUTE_PATH.sub(lambda m: re.split(r"[\\/]", m.group(0).rstrip("\\/"))[-1] or "file", text)
+def clean_text(text: str, code: str | None = None) -> str:
+    """Message text for the assistant; see ``mcp_file_inspect.clean_text``."""
+    return mcp_file_inspect.clean_text(text, code)
 
 
 # ---------------------------------------------------------------- list_sources
@@ -146,11 +141,17 @@ class ListSourcesInput(_Strict):
 
 def _list_sources(db: Session, args: ListSourcesInput) -> dict:
     access = mcp_access.current()
+    # One row per source with its 1-based position in the cell's chain; paged in SQL so a whole library
+    # is never loaded for one page.
     statement = (
-        select(Cell.id, Cell.name, TestFile.position, SourceFile)
+        select(
+            Cell.id.label("cell_id"),
+            Cell.name.label("cell_name"),
+            TestFile.file_id.label("file_id"),
+            func.row_number().over(partition_by=Cell.id, order_by=TestFile.position).label("number"),
+        )
         .join(Test, Test.cell_id == Cell.id)
         .join(TestFile, TestFile.test_id == Test.id)
-        .join(SourceFile, SourceFile.id == TestFile.file_id)
     )
     if args.cell_ids is not None:
         ids = list(dict.fromkeys(args.cell_ids))
@@ -164,17 +165,21 @@ def _list_sources(db: Session, args: ListSourcesInput) -> dict:
             statement = statement.where(Cell.archived.is_(False))
         if access.restricted:
             statement = statement.where(Cell.id.in_(access.cells or [0]))
-    numbered: list[tuple[int, str, int, SourceFile]] = []
-    counters: dict[int, int] = {}
-    for cell_id, cell_name, _position, source in db.execute(statement.order_by(Cell.id, TestFile.position)):
-        # Positions are 1-based within the cell's chain, as inspect_sample counts them.
-        counters[cell_id] = counters.get(cell_id, 0) + 1
-        numbered.append((cell_id, cell_name, counters[cell_id], source))
-    total = len(numbered)
-    page = numbered[args.offset : args.offset + args.limit]
+    numbered = statement.subquery()
+    total = int(db.scalar(select(func.count()).select_from(numbered)) or 0)
+    page = db.execute(
+        select(numbered).order_by(numbered.c.cell_id, numbered.c.number).offset(args.offset).limit(args.limit)
+    ).all()
+    by_id = {
+        source.id: source
+        for source in db.query(SourceFile)
+        .options(defer(SourceFile.header_meta))
+        .filter(SourceFile.id.in_([row.file_id for row in page]))
+    }
     sources = [
-        {"cell_id": cell_id, "cell_name": cell_name, **source_fields(source, index, access)}
-        for cell_id, cell_name, index, source in page
+        {"cell_id": row.cell_id, "cell_name": row.cell_name, **source_fields(by_id[row.file_id], row.number, access)}
+        for row in page
+        if row.file_id in by_id
     ]
     end = args.offset + len(page)
     return {
@@ -201,8 +206,8 @@ def _finding_view(finding: dict) -> dict:
         "id": finding["id"],
         "code": finding["code"],
         "severity": finding["severity"],
-        "title": finding.get("title"),
-        "message": clean_text(str(finding.get("message") or "")),
+        "title": clean_text(str(finding.get("title") or ""), finding.get("code")) or None,
+        "message": clean_text(str(finding.get("message") or ""), finding.get("code")),
     }
 
 
@@ -211,10 +216,21 @@ def chain_view(analysis: dict, access: "mcp_access.Access", existing_count: int 
     sources = []
     for index, source in enumerate(analysis.get("sources") or [], start=1):
         existing = source.get("kind") == "existing"
+        shown = (
+            access.source_name(index, source.get("filename"), None)
+            if existing
+            else mcp_file_inspect.file_label(access, index, source.get("filename"))
+        )
+        mcp_file_inspect.note_name(source.get("filename"), shown)
+        mcp_file_inspect.note_path(source.get("source_path"), shown)
+    for index, source in enumerate(analysis.get("sources") or [], start=1):
+        existing = source.get("kind") == "existing"
         row = {
             "order": index,
             "kind": "in the cell" if existing else "new file",
-            "filename": access.source_name(index, source.get("filename"), None) if existing else source.get("filename"),
+            "filename": access.source_name(index, source.get("filename"), None)
+            if existing
+            else mcp_file_inspect.file_label(access, index, source.get("filename")),
             "first_point_at": source.get("first_measurement"),
             "last_point_at": source.get("last_measurement"),
             "cycle_count": source.get("local_cycle_count"),
@@ -226,7 +242,7 @@ def chain_view(analysis: dict, access: "mcp_access.Access", existing_count: int 
             row["path"] = source.get("source_path")
             row["checksum"] = source.get("hash")
         if source.get("inspection_error"):
-            row["error"] = clean_text(str(source["inspection_error"]))
+            row["error"] = clean_text(str(source["inspection_error"]), "inspection_error")
         sources.append(row)
     gaps = []
     for left, right in zip(sources, sources[1:]):
@@ -265,13 +281,10 @@ def _gap_seconds(left: str | None, right: str | None) -> float | None:
         return None
 
 
-def _refusal_for_findings(view: dict, accepted: list[str]) -> str | None:
+def _refusal_for_findings(view: dict, accepted: list[str], retry: str = "call check_continuation and retry") -> str | None:
     """A plain reason when the chain may not go ahead with the findings accepted so far."""
     if not view["ready"]:
-        return (
-            "Some sources are still being prepared; call check_continuation and retry in "
-            f"{RETRY_AFTER_S} seconds."
-        )
+        return f"Some sources are still being prepared; {retry} in {RETRY_AFTER_S} seconds."
     if view["blocking"]:
         return "The chain cannot be used: " + " ".join(f["message"] for f in view["blocking"])
     accepted_set = set(accepted)
@@ -288,15 +301,35 @@ def _refusal_for_findings(view: dict, accepted: list[str]) -> str | None:
 # --------------------------------------------------- staged files in a chain
 
 
-def _inspect_files(db: Session, items: list[str], read_mode: str) -> tuple[list[str], dict[str, dict]]:
-    paths = mcp_file_inspect.to_paths(items)
-    previews, failures = mcp_file_inspect.inspect(db, paths, read_mode)
+def failure_name(failure: dict, number: int = 1) -> str:
+    """A file that could not be read, named the way the assistant may see it."""
+    access = mcp_access.current()
+    real = str(failure.get("filename") or "file")
+    shown = mcp_file_inspect.file_label(access, number, real) or real
+    mcp_file_inspect.note_name(real, shown)
+    mcp_file_inspect.note_path(failure.get("path"), shown)
+    return shown
+
+
+def _inspect_files(
+    db: Session, items: list[str], read_mode: str, *, before_approval: bool = False
+) -> tuple[list[str], dict[str, dict]]:
+    paths = mcp_file_inspect.to_paths(items, before_approval=before_approval)
+    previews, failures = mcp_file_inspect.inspect(db, paths, read_mode, memo_only=before_approval)
     if failures:
         first = next(iter(failures.values()))
+        name = failure_name(first, paths.index(first["path"]) + 1 if first.get("path") in paths else 1)
         raise ToolInputError(
-            f"{first['filename']} could not be read: {clean_text(str(first['error']))}"
+            f"{name} could not be read: {clean_text(str(first['error']))}"
             + (f" (and {len(failures) - 1} more)" if len(failures) > 1 else "")
         )
+    for number, path in enumerate(paths, start=1):
+        preview = previews.get(path)
+        if preview is not None:
+            mcp_file_inspect.note_name(
+                preview.get("filename"),
+                mcp_file_inspect.file_label(mcp_access.current(), number, preview.get("filename"), preview.get("ext")),
+            )
     return paths, previews
 
 
@@ -329,10 +362,10 @@ def _analyse_staged(db: Session, cell_id: int, requests: list) -> dict:
 
 
 def analyse_files_in_suggested_order(
-    db: Session, cell_id: int, items: list[str], read_mode: str
+    db: Session, cell_id: int, items: list[str], read_mode: str, *, before_approval: bool = False
 ) -> tuple[dict, list]:
     """The chain of the cell plus the files in the order the app suggests, and the requests in that order."""
-    paths, previews = _inspect_files(db, items, read_mode)
+    paths, previews = _inspect_files(db, items, read_mode, before_approval=before_approval)
     requests = _staged_requests(paths, previews, read_mode)
     analysis = _analyse_staged(db, cell_id, requests)
     suggested = [key for key in analysis.get("suggested_order") or [] if key.startswith("mcp-")]
@@ -374,12 +407,16 @@ def _check_continuation(db: Session, args: CheckContinuationInput) -> dict:
         except cell_merge.MergeError as error:
             raise ToolInputError(clean_text(error.message)) from None
         view = chain_view(checked["inspection"], access)
+        shown, hidden = visible_uses(checked["uses"], access)
         view.update(
             summary=f"Checked cell {args.from_cell_id} as a continuation of cell {args.cell_id}.",
-            used_by=[{k: v for k, v in use.items() if k != "detail"} | {"text": cell_merge.describe_use(use)} for use in checked["uses"]],
+            used_by=shown,
+            other_uses_not_visible=hidden,
             can_merge=checked["can_merge"],
-            merge_blockers=[clean_text(r) for r in checked["reasons"]],
+            merge_blockers=_merge_blockers(checked, shown, hidden),
         )
+        if checked.get("status_change"):
+            view["status_change"] = checked["status_change"]
         return view
     analysis, _requests = analyse_files_in_suggested_order(
         db, args.cell_id, [*(args.file_refs or []), *(args.paths or [])], args.read_mode
@@ -406,9 +443,14 @@ class AttachContinuationInput(_Strict):
 
 
 def _precheck_attach(db: Session, args: AttachContinuationInput) -> None:
+    """Before approval: arguments, local-file existence and, when check_continuation already read the
+    files, the chain findings. Nothing is hashed, parsed or prepared here."""
     if db.get(Cell, args.cell_id) is None:
         raise ToolInputError(f"No cell with ID {args.cell_id}.")
-    analysis, _ = analyse_files_in_suggested_order(db, args.cell_id, args.files, args.read_mode)
+    paths = mcp_file_inspect.to_paths(args.files, before_approval=True)
+    if not mcp_file_inspect.memoised(paths, args.read_mode):
+        return  # the handler reads them after the scientist agreed; check_continuation first avoids this
+    analysis, _ = analyse_files_in_suggested_order(db, args.cell_id, args.files, args.read_mode, before_approval=True)
     reason = _refusal_for_findings(chain_view(analysis, mcp_access.current()), args.accept_findings)
     if reason:
         raise ToolInputError(reason)
@@ -443,9 +485,10 @@ def _attach_continuation(db: Session, args: AttachContinuationInput) -> dict:
     return {
         "summary": f"Attached {len(requests)} file(s) to cell '{name}'; CellXplorer is preparing their data.",
         "cell_id": args.cell_id,
+        "cell_name": name,
         "attached": len(requests),
         "sources": [
-            {"position": i, "filename": access.source_name(i, s.get("filename"), None)}
+            {"position": i, "source_id": s.get("file_id"), "filename": access.source_name(i, s.get("filename"), None)}
             for i, s in enumerate(result.get("sources") or [], start=1)
         ],
         "accepted_findings": list(args.accept_findings),
@@ -468,6 +511,50 @@ class MergeContinuationInput(_Strict):
         return self
 
 
+def visible_uses(uses: list[dict], access: "mcp_access.Access") -> tuple[list[dict], int]:
+    """The uses the assistant may name, and how many others it cannot see (out of its reach)."""
+    shown: list[dict] = []
+    hidden = 0
+    for use in uses:
+        kind = use["kind"]
+        reachable = (
+            access.analysis_ok(use["id"]) if kind == "analysis"
+            else access.group_ok(use["id"]) if kind == "replicate_group"
+            else access.folder_ok(use["id"]) if kind == "folder"
+            else True
+        )
+        if not reachable:
+            hidden += 1
+            continue
+        item = {k: v for k, v in use.items() if k not in ("detail", "name")}
+        if "name" in use:
+            real = access.display(
+                "analysis" if kind == "analysis" else "group" if kind == "replicate_group" else "folder", use["id"], use["name"]
+            )
+            item["name"] = real
+        item["text"] = cell_merge.describe_use({**use, "name": item.get("name", use.get("name"))})
+        shown.append(item)
+    return shown, hidden
+
+
+def _uses_sentence(shown: list[dict], hidden: int) -> str:
+    parts = [u["text"] for u in shown]
+    if hidden:
+        parts.append(f"{hidden} other use{'s' if hidden != 1 else ''} the assistant cannot see")
+    return ", ".join(parts)
+
+
+def _merge_blockers(checked: dict, shown: list[dict], hidden: int) -> list[str]:
+    reasons = [
+        clean_text(r)
+        for r in checked["reasons"]
+        if not r.startswith(f"Cell '{checked['other']['name']}' is still used by")
+    ]
+    if shown or hidden:
+        reasons.append(f"The cell to merge is still used by: {_uses_sentence(shown, hidden)}.")
+    return reasons
+
+
 def _merge_refusal(db: Session, args: MergeContinuationInput) -> dict:
     access = mcp_access.current()
     try:
@@ -475,13 +562,13 @@ def _merge_refusal(db: Session, args: MergeContinuationInput) -> dict:
     except cell_merge.MergeError as error:
         raise ToolInputError(clean_text(error.message)) from None
     if checked["uses"]:
+        shown, hidden = visible_uses(checked["uses"], access)
         raise ToolInputError(
             clean_text(
-                f"Cell '{checked['other']['name']}' cannot be merged because it is still used by: "
-                + ", ".join(cell_merge.describe_use(u) for u in checked["uses"])
-                + ". The scientist can remove it from these in CellXplorer first."
+                f"Cell '{access.display('cell', args.from_cell_id, checked['other']['name'])}' cannot be merged because it "
+                f"is still used by: {_uses_sentence(shown, hidden)}. The scientist can remove it from these in CellXplorer first."
             ),
-            {"used_by": [{k: v for k, v in u.items() if k != "detail"} | {"text": cell_merge.describe_use(u)} for u in checked["uses"]]},
+            {"used_by": shown, "other_uses_not_visible": hidden},
         )
     if any(r for r in checked["reasons"] if "archived" in r):
         raise ToolInputError(clean_text(" ".join(checked["reasons"])))
@@ -517,6 +604,7 @@ def _merge_continuation_cell(db: Session, args: MergeContinuationInput) -> dict:
             f"of cell '{result['cell']['name']}' and removed the now empty cell. Parsed data was kept."
         ),
         "cell_id": result["cell"]["id"],
+        "cell_name": result["cell"]["name"],
         "removed_cell": result["removed_cell"],
         "moved_source_ids": result["moved_source_ids"],
         "sources": [
@@ -590,6 +678,7 @@ def _reorder_sources(db: Session, args: ReorderSourcesInput) -> dict:
     return {
         "summary": f"Reordered the sources of cell '{name}'.",
         "cell_id": args.cell_id,
+        "cell_name": name,
         "sources": [
             {"position": i, "source_id": s["file_id"], "filename": access.source_name(i, s.get("filename"), None)}
             for i, s in enumerate(result.get("sources") or [], start=1)
@@ -600,31 +689,29 @@ def _reorder_sources(db: Session, args: ReorderSourcesInput) -> dict:
 # ------------------------------------------------------------------ registry
 
 
-def _names(items: list[str], limit: int = 4) -> str:
-    from pathlib import Path
-
-    shown = []
-    for item in items[:limit]:
-        text = str(item)
-        shown.append(_quoted(text if not mcp_file_inspect.REF_PATTERN.match(text) else _ref_name(text), 60))
-    more = f" and {len(items) - limit} more" if len(items) > limit else ""
-    return ", ".join(shown) + more
-
-
-def _ref_name(ref: str) -> str:
-    from pathlib import Path
-
+def _real_path(item: str) -> str:
+    """The real path of a file_ref or path argument, for the scientist's approval card only."""
+    text = str(item).strip()
     try:
-        return Path(mcp_file_inspect.resolve_ref(ref)).name
+        return str(mcp_file_inspect.resolve_ref(text)) if mcp_file_inspect.REF_PATTERN.match(text) else text
     except ToolInputError:
-        return "a file"
+        return "(a file the assistant named by an expired reference)"
 
 
 def _describe_attach(args: AttachContinuationInput) -> str:
     return (
-        f"Attach {len(args.files)} file(s) ({_names(args.files)}) as continuation of cell {args.cell_id}; "
+        f"Attach {len(args.files)} file(s) as continuation of cell {args.cell_id}; "
         f"findings accepted: {', '.join(args.accept_findings) or 'none'}"
     )
+
+
+def _detail_attach(db: Session, args: AttachContinuationInput) -> list[str]:
+    cell = db.get(Cell, args.cell_id)
+    lines = [f"Cell: {cell.name if cell else '?'} (ID {args.cell_id})"]
+    lines += [f"Attach: {_real_path(item)}" for item in args.files]
+    if args.accept_findings:
+        lines.append("Findings accepted by the assistant: " + ", ".join(args.accept_findings))
+    return lines
 
 
 def _describe_check(args: CheckContinuationInput) -> str:
@@ -638,8 +725,31 @@ def _describe_merge(args: MergeContinuationInput) -> str:
     )
 
 
+def _detail_merge(db: Session, args: MergeContinuationInput) -> list[str]:
+    cell, other = db.get(Cell, args.cell_id), db.get(Cell, args.from_cell_id)
+    lines = [
+        f"Keeps its identity: {cell.name if cell else '?'} (ID {args.cell_id})",
+        f"Removed afterwards (empty): {other.name if other else '?'} (ID {args.from_cell_id})",
+    ]
+    if other is not None:
+        test = db.query(Test).filter(Test.cell_id == other.id).first()
+        if test is not None:
+            for link in sorted(test.file_links, key=lambda link: link.position):
+                lines.append(f"Moves: {link.file.path}")
+    return lines
+
+
 def _describe_reorder(args: ReorderSourcesInput) -> str:
     return f"Reorder the {len(args.source_ids)} source files of cell {args.cell_id}"
+
+
+def _detail_reorder(db: Session, args: ReorderSourcesInput) -> list[str]:
+    cell = db.get(Cell, args.cell_id)
+    lines = [f"Cell: {cell.name if cell else '?'} (ID {args.cell_id})", "New order:"]
+    for number, source_id in enumerate(args.source_ids, start=1):
+        source = db.get(SourceFile, source_id)
+        lines.append(f"{number}. {source.path if source else f'source {source_id}'}")
+    return lines
 
 
 SOURCE_TOOLS: list[dict[str, Any]] = [
@@ -676,10 +786,11 @@ SOURCE_TOOLS: list[dict[str, Any]] = [
         "category": "change",
         "read_only": False,
         "describe": _describe_attach,
+        "details": _detail_attach,
         "precheck": _precheck_attach,
         "description": (
             "Append source files that are in no cell yet to a cell, after the continuation check (the same one as "
-            "check_continuation). Blocking findings refuse; confirmation findings need their codes in accept_findings "
+            "check_continuation: call that first, so refusals come before the scientist is asked). Blocking findings refuse; confirmation findings need their codes in accept_findings "
             "once the scientist has seen them. The source files stay where they are."
         ),
         "input_model": AttachContinuationInput,
@@ -690,6 +801,7 @@ SOURCE_TOOLS: list[dict[str, Any]] = [
         "category": "change",
         "read_only": False,
         "describe": _describe_merge,
+        "details": _detail_merge,
         "precheck": _precheck_merge,
         "destructive": True,
         "description": (
@@ -707,6 +819,7 @@ SOURCE_TOOLS: list[dict[str, Any]] = [
         "category": "change",
         "read_only": False,
         "describe": _describe_reorder,
+        "details": _detail_reorder,
         "precheck": _reorder_check,
         "description": (
             "Reorder a cell's source files: source_ids is every source_id of the cell exactly once (from "

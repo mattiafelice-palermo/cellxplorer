@@ -286,7 +286,8 @@ export const HELP_SOURCE: HelpSection[] = [
       {
         text:
           "Tick File paths and checksums under [[extraDetails]] and the assistant can see where each source file is and its checksum, for many cells at once. " +
-          "Those paths show real file and folder names even when [[hideNames]] is on. Barcodes, remarks and device identifiers are still never shared.",
+          "Those paths show real file and folder names even when [[hideNames]] is on. Barcodes, remarks and device identifiers are still never shared. " +
+          "Without them, and with [[hideNames]] on, file names are replaced by labels such as File 3.ndax and the assistant cannot search or sort by file name.",
       },
       {
         text: "What the assistant can do with source files, by the category each action falls in:",
@@ -301,7 +302,13 @@ export const HELP_SOURCE: HelpSection[] = [
         text:
           "Merging moves every source file of the second cell to the end of the first cell's chain; parsed data is kept and nothing is read again. " +
           "The second cell is then removed because it is empty. This is the only removal an assistant can cause, and it is refused if that cell is in an analysis, a replicate group or a folder, or has notes, tags or your own metadata. " +
-          "The refusal lists what uses it so you can decide. You can also merge two cells yourself in Cell details.",
+          "The refusal lists what uses it so you can decide; things outside your chosen folders are only counted. You can also merge two cells yourself in Cell details.",
+      },
+      {
+        text:
+          "Import, attach, reorder, merge and adding an index folder ask in Activity Center → AI activity like other changes. " +
+          "The approval shows the real file names and paths; those lines stay in CellXplorer and are never sent to the assistant or to its own prompt. " +
+          "The assistant is told to check files first, so problems are refused before you are asked.",
       },
       {
         text:

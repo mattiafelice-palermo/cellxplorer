@@ -450,6 +450,7 @@ Cellxplorer/
 │   ├── test_mcp_review6.py         Review 6: truthful Time/Capacity series cap; capped exports refused (Spec 126)
 │   ├── test_mcp_qualification_fixes.py Defects found while qualifying on the installed test build (Spec 126)
 │   ├── test_mcp_sources_imports.py MCP paths, file index, imports, continuations, merge (Spec 126.17)
+│   ├── test_mcp_sources_e2e.py     MCP imports, attach, reorder, merge, privacy and prechecks with real golden files (Spec 126.17)
 │   ├── test_mcp_bulk_raw.py        MCP batch plots/quantities/style, thresholds, step table, raw data file and its load rules (Spec 126.16)
 │   ├── test_mcp_family_golden_parity.py MCP family values against the routes on the golden corpus (Spec 126.8)
 │   ├── test_chargeability.py       Formula matching and raw-curve scientific tests

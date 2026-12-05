@@ -19,7 +19,7 @@ import json
 import secrets
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from . import mcp_calls, mcp_sessions
@@ -72,6 +72,8 @@ class Approval:
     task_id: str | None = None
     task_revision: int | None = None
     cancel_reason: str | None = None
+    # Real names and paths for the card in CellXplorer; never sent to the assistant or the client (Spec 126.17).
+    details: list[str] = field(default_factory=list)
 
 
 def reset_for_tests() -> None:
@@ -138,6 +140,7 @@ def await_decision(
     wait_seconds: float | None = None,
     call: "mcp_calls.Call | None" = None,
     task: "tuple[str, int | None] | None" = None,
+    details: list[str] | None = None,
 ) -> tuple[str, Approval | None]:
     """Wait for the scientist's answer to a call; ``(outcome, approval)``.
 
@@ -187,6 +190,7 @@ def await_decision(
                         created=mcp_sessions.now(),
                         task_id=task[0] if task else None,
                         task_revision=task[1] if task else None,
+                        details=list(details or []),
                     )
                     _approvals[approval.approval_id] = approval
                 approval.waiters += 1
@@ -305,6 +309,7 @@ def pending_list() -> list[dict]:
                     "tool": approval.tool,
                     "category": approval.category,
                     "summary": approval.summary,
+                    "details": list(approval.details),
                     "reason": approval.reason,
                     "asked_in_client": approval.elicited,
                     "created_at": mcp_sessions.iso(approval.created),

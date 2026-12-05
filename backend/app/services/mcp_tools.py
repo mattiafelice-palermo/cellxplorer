@@ -75,6 +75,9 @@ class ToolSpec:
     # Refuses a call before the scientist is asked (Spec 126.17): raises ``ToolInputError`` for an
     # argument that can never work, so no approval is spent on it. Read-only work stays in the handler.
     precheck: Callable[[Session, Any], None] | None = None
+    # Lines for the approval card in CellXplorer only (Spec 126.17 review): real names and paths,
+    # resolved on the server. They are never sent to the assistant or to the client's own prompt.
+    details: Callable[[Session, Any], list[str]] | None = None
 
     def input_schema(self) -> dict:
         schema = self.input_model.model_json_schema()
@@ -313,6 +316,7 @@ def _register_source_tools() -> None:
                 describe=tool.get("describe"),
                 destructive=tool.get("destructive", False),
                 precheck=tool.get("precheck"),
+                details=tool.get("details"),
             )
         )
 
@@ -391,6 +395,25 @@ def _format_validation_error(error: ValidationError, model: Any = None) -> str:
     return "Invalid arguments. " + "; ".join(parts)
 
 
+def mcp_file_inspect_reset() -> None:
+    from . import mcp_file_inspect
+
+    mcp_file_inspect.reset_call_context()
+
+
+def _details(db: Session, spec: ToolSpec, parsed: BaseModel) -> list[str]:
+    """Approval-card lines (real names and paths); a failure only means a card without them."""
+    if spec.details is None:
+        return []
+    try:
+        lines = spec.details(db, parsed)
+    except Exception:
+        logger.exception("MCP tool %s could not describe its call in detail", spec.name)
+        db.rollback()
+        return []
+    return [" ".join(str(line).split())[:400] for line in lines[:80]]
+
+
 def _summary(spec: ToolSpec, parsed: BaseModel) -> str:
     try:
         text = spec.describe(parsed) if spec.describe else ""
@@ -452,6 +475,7 @@ def _gate(
     else:
         bulk = bulk_category and mcp_sessions.bulk_tripped(session)
     summary = _summary(spec, parsed)
+    detail_lines = _details(db, spec, parsed)
     task_id = getattr(parsed, "task_id", None)
     task = (task_id, mcp_tasks.revision_of(task_id)) if isinstance(task_id, str) else None
     reason = "bulk" if covered else "policy"
@@ -468,6 +492,7 @@ def _gate(
         reason,
         call=mcp_calls.current(),
         task=task,
+        details=detail_lines,
     )
     if outcome == mcp_approvals.RUN:
         return None, False
@@ -660,6 +685,7 @@ def _dispatch_inner(
         # Another client's task looks exactly like a missing one: nothing is asked, nothing is revealed.
         return error_result(f"Unknown task '{own_task_id}'. It may have expired after 24 hours without use."), parsed
     access = mcp_access.current()
+    mcp_file_inspect_reset()
     problem = mcp_access.find_problem(access, parsed.model_dump(mode="python"))
     task_id_arg = getattr(parsed, "task_id", None)
     if problem is None and access.restricted and isinstance(task_id_arg, str):

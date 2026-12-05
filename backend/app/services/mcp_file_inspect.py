@@ -9,6 +9,7 @@ between a tool's pre-approval check and its handler so a file is not read twice.
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import hmac
 import os
@@ -25,6 +26,71 @@ from sqlalchemy.orm import Session
 
 from . import import_inspection, mcp_access
 from .mcp_cycles import ToolInputError
+
+# What this call has named, so error and finding text can be cleaned exactly (Spec 126.17 review 1):
+# real path -> the text that replaces it, and real file name -> its label.
+_known_paths: contextvars.ContextVar[dict | None] = contextvars.ContextVar("mcp_known_paths", default=None)
+_known_names: contextvars.ContextVar[dict | None] = contextvars.ContextVar("mcp_known_names", default=None)
+
+
+_PATH_LEFT_OVER = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\\\\[^\s\\]|(?<![:/])//[^\s/]")
+
+
+def _loose(path: str) -> "re.Pattern[str]":
+    """The path as a pattern: either slash form matches, case ignored."""
+    parts = re.split(r"[\\/]+", path)
+    return re.compile(r"[\\/]+".join(re.escape(part) for part in parts), re.IGNORECASE)
+
+
+def clean_text(text: str, code: str | None = None) -> str:
+    """Message text for the assistant.
+
+    Paths this call has named are replaced exactly (by the file name, or its label while names are
+    hidden); real file names that are hidden become their labels. When a drive-letter or network
+    path still remains the whole message is replaced by a generic one that keeps the finding code.
+    """
+    if mcp_access.current().share_paths:
+        return text
+    for path, label in sorted(known_paths().items(), key=lambda item: len(item[0]), reverse=True):
+        text = _loose(path).sub(lambda _m, label=label: label, text)
+    for name, label in sorted(known_names().items(), key=lambda item: len(item[0]), reverse=True):
+        text = re.sub(re.escape(name), lambda _m, label=label: label, text, flags=re.IGNORECASE)
+    if _PATH_LEFT_OVER.search(text):
+        return "The details are withheld because they contain a file path" + (f" (finding {code})." if code else ".")
+    return text
+
+
+def reset_call_context() -> None:
+    _known_paths.set({})
+    _known_names.set({})
+
+
+def known_paths() -> dict:
+    value = _known_paths.get()
+    if value is None:
+        value = {}
+        _known_paths.set(value)
+    return value
+
+
+def known_names() -> dict:
+    value = _known_names.get()
+    if value is None:
+        value = {}
+        _known_names.set(value)
+    return value
+
+
+def note_path(path: str | None, label: str | None = None) -> None:
+    """Remember a real path of this call; its text becomes ``label`` (default: the file name)."""
+    if path:
+        known_paths()[str(path)] = label or Path(str(path)).name or "file"
+
+
+def note_name(filename: str | None, label: str | None) -> None:
+    """Remember a real file name and the label that stands for it while real names are hidden."""
+    if filename and label and filename != label:
+        known_names()[str(filename)] = label
 
 REF_PATTERN = re.compile(r"^f_[0-9a-f]{20}$")
 MAX_REFS = 20_000
@@ -59,32 +125,43 @@ def resolve_ref(ref: str) -> str:
         path = _refs.get(ref)
     if path is None:
         raise ToolInputError(
-            f"Unknown file_ref '{ref}'. References come from search_indexed_files and last until CellXplorer "
-            "restarts; search again to get a fresh one."
+            f"Unknown file_ref '{ref}'. References come from search_indexed_files, last until CellXplorer "
+            f"restarts and only the most recent {MAX_REFS} are remembered; search again to get a fresh one."
         )
     return path
 
 
-def to_paths(items: list[str]) -> list[str]:
-    """File paths for a mix of ``file_ref`` values and paths; every file must exist and be a supported source."""
+def _is_unc(path: str) -> bool:
+    return path.startswith("\\\\") or path.startswith("//")
+
+
+def to_paths(items: list[str], *, before_approval: bool = False) -> list[str]:
+    """Normalised file paths for a mix of ``file_ref`` values and paths, without duplicates.
+
+    Each file must exist and be a supported source. Before an approval only local (drive-letter)
+    paths are looked at; a network path is left for the handler to check once the scientist agreed.
+    """
     from . import parsing
 
     paths: list[str] = []
+    seen: set[str] = set()
     for item in items:
         text = str(item).strip()
-        path = resolve_ref(text) if REF_PATTERN.match(text) else text
-        candidate = Path(path)
-        if not candidate.is_absolute():
+        is_ref = bool(REF_PATTERN.match(text))
+        raw = resolve_ref(text) if is_ref else text
+        if not os.path.isabs(raw) and not _is_unc(raw):
             raise ToolInputError("Give absolute file paths (or file_ref values from search_indexed_files).")
-        if not candidate.is_file():
+        path = str(Path(raw))
+        candidate = Path(path)
+        note_path(path)
+        if not (before_approval and _is_unc(path)) and not candidate.is_file():
             raise ToolInputError(
-                f"{'The file' if REF_PATTERN.match(text) else path} does not exist or is not a file."
-                if REF_PATTERN.match(text)
-                else f"'{path}' does not exist or is not a file."
+                "The file does not exist or is not a file." if is_ref else f"'{candidate.name}' does not exist or is not a file."
             )
         if not parsing.source_filename_allowed(candidate.name):
             raise ToolInputError(f"{parsing.SUPPORTED_SOURCE_DESCRIPTION}; unsupported file: {candidate.name}")
-        if path not in paths:
+        if path.casefold() not in seen:
+            seen.add(path.casefold())
             paths.append(path)
     return paths
 
@@ -97,35 +174,77 @@ def _stat_key(path: str, read_mode: str) -> tuple | None:
     return (path, info.st_size, info.st_mtime_ns, read_mode)
 
 
-def inspect(db: Session, paths: list[str], read_mode: str = "safe") -> tuple[dict[str, dict], dict[str, dict]]:
-    """``(previews by path, failures by path)`` through the app's import inspection; recent results are reused."""
+def memoised(paths: list[str], read_mode: str = "safe") -> bool:
+    """True when every path has a recent inspection in the memo (a check tool already read it)."""
+    now = time.monotonic()
+    with _lock:
+        for path in paths:
+            key = _stat_key(path, read_mode)
+            hit = _memo.get(key) if key else None
+            if hit is None or now - hit[0] >= MEMO_SECONDS:
+                return False
+    return True
+
+
+def _fresh_matches(db: Session, previews: list[dict], read_mode: str) -> None:
+    """Only the file's identity is memoised; whether it is already in the library is asked every time."""
+    try:
+        snapshot = import_inspection.build_identity_snapshot(db)
+        for preview in previews:
+            inspection = preview.get("inspection") or {}
+            try:
+                meta = import_inspection.cached_header_metadata(
+                    inspection["hash"], int(inspection["size"]), int(inspection["mtime_ns"]),
+                    **({"read_mode": read_mode} if read_mode != "safe" else {}),
+                )
+            except (KeyError, TypeError, ValueError):
+                meta = None
+            preview["import_match"] = import_inspection.match_import(
+                snapshot, inspection.get("hash"), preview.get("filename"), meta if isinstance(meta, dict) else {}
+            )
+    except Exception:  # a stale answer is not worse than none, but never fail the check for it
+        pass
+
+
+def inspect(
+    db: Session, paths: list[str], read_mode: str = "safe", *, memo_only: bool = False
+) -> tuple[dict[str, dict], dict[str, dict]]:
+    """``(previews by path, failures by path)`` through the app's import inspection.
+
+    A recent result is reused for the file's identity; its library match is computed again. With
+    ``memo_only`` nothing is read: a file without a recent result is simply absent from both.
+    """
     from ..routers import files
 
     previews: dict[str, dict] = {}
     failures: dict[str, dict] = {}
     todo: list[str] = []
+    reused: list[dict] = []
     now = time.monotonic()
     with _lock:
         for path in paths:
             key = _stat_key(path, read_mode)
             hit = _memo.get(key) if key else None
             if hit is not None and now - hit[0] < MEMO_SECONDS:
-                previews[path] = hit[1]
+                previews[path] = dict(hit[1])
+                reused.append(previews[path])
             else:
                 todo.append(path)
-    if todo:
+    if reused:
+        _fresh_matches(db, reused, read_mode)
+    if todo and not memo_only:
         try:
             result = files.inspect_import_paths(files.ImportPathInspectRequest(paths=todo, read_mode=read_mode), db)
         except HTTPException as error:
             detail = error.detail
-            raise ToolInputError(str(detail.get("message") if isinstance(detail, dict) else detail)) from None
+            raise ToolInputError(clean_text(str(detail.get("message") if isinstance(detail, dict) else detail))) from None
         for preview in result["files"]:
             path = preview["source_path"]
             previews[path] = preview
             key = _stat_key(path, read_mode)
             if key:
                 with _lock:
-                    _memo[key] = (time.monotonic(), preview)
+                    _memo[key] = (time.monotonic(), dict(preview))
                     while len(_memo) > MEMO_LIMIT:
                         _memo.popitem(last=False)
         for failure in result["failures"]:
@@ -148,12 +267,24 @@ def cycle_count_of(preview: dict, read_mode: str) -> int | None:
     return import_file_hints._cycle_count_hint(meta) if isinstance(meta, dict) else None
 
 
-def public_file(preview: dict, read_mode: str, ref: str | None = None) -> dict:
+def file_label(access: "mcp_access.Access", number: int, filename: str | None, ext: str | None = None) -> str | None:
+    """A file's name for the assistant: "File N.ext" while real names are hidden and paths are not shared."""
+    if filename is None or not access.hide_names or access.share_paths:
+        return filename
+    suffix = str(ext or "").lower().lstrip(".") or os.path.splitext(filename)[1].lstrip(".").lower()
+    return f"File {number}.{suffix}" if suffix else f"File {number}"
+
+
+def public_file(preview: dict, read_mode: str, ref: str | None = None, number: int = 1) -> dict:
     """What the assistant may read about an inspected file; barcodes, remarks and device info never."""
     access = mcp_access.current()
     match = preview.get("import_match")
+    real_name = preview.get("filename")
+    shown = file_label(access, number, real_name, preview.get("ext"))
+    note_name(real_name, shown)
+    note_path(preview.get("source_path"), shown)
     row: dict[str, Any] = {
-        "filename": preview.get("filename"),
+        "filename": shown,
         "format": str(preview.get("ext") or "").lower(),
         "size": preview.get("size"),
         "read_mode": read_mode,
@@ -168,7 +299,7 @@ def public_file(preview: dict, read_mode: str, ref: str | None = None) -> dict:
     if ref:
         row["file_ref"] = ref
     if isinstance(match, dict):
-        cell = {"id": match.get("cell_id"), "name": match.get("cell_name")}
+        cell = {"id": match.get("cell_id"), "name": access.display("cell", match.get("cell_id") or 0, match.get("cell_name"))}
         if not access.cell_ok(match.get("cell_id") or 0):
             cell = {"id": None, "name": None}  # out of the shared folders: indistinguishable from "no such cell"
         if match.get("kind") == "exact_duplicate":

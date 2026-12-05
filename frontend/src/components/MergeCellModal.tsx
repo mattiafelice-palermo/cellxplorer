@@ -13,12 +13,13 @@ import {
 import {
   MERGE_EXPLANATION,
   acceptedFindingCodes,
+  confirmationKey,
   mergeConfirmState,
+  mergeFindingText,
   mergeGapText,
   mergeSuccessMessage,
   otherCellChoices,
 } from "../cellMergePolicy";
-import { findingSummary } from "../continuationPolicy";
 import {
   invalidateAnalysisQueries,
   invalidateSourceScientificQueries,
@@ -38,7 +39,8 @@ export function MergeCellModal({
 }) {
   const queryClient = useQueryClient();
   const [otherId, setOtherId] = useState<string | null>(null);
-  const [acknowledged, setAcknowledged] = useState(false);
+  // The tick belongs to the set of confirmation findings it was given for; new findings need it again.
+  const [acknowledgedFor, setAcknowledgedFor] = useState<string | null>(null);
 
   const cells = useQuery({
     queryKey: ["cells", ""],
@@ -51,10 +53,10 @@ export function MergeCellModal({
   useEffect(() => {
     if (!opened) {
       setOtherId(null);
-      setAcknowledged(false);
+      setAcknowledgedFor(null);
     }
   }, [opened]);
-  useEffect(() => setAcknowledged(false), [otherId]);
+  useEffect(() => setAcknowledgedFor(null), [otherId]);
 
   const preview = useQuery<CellMergePreview>({
     queryKey: ["cell-merge-preview", cell.id, otherId],
@@ -64,7 +66,10 @@ export function MergeCellModal({
     refetchInterval: (query) => (query.state.data && !query.state.data.inspection_complete ? 3000 : false),
     retry: false,
   });
-  const state = mergeConfirmState(otherId === null ? undefined : preview.data, acknowledged);
+  const shown = otherId === null ? undefined : preview.data;
+  const currentKey = confirmationKey(shown);
+  const acknowledged = acknowledgedFor !== null && acknowledgedFor === currentKey;
+  const state = mergeConfirmState(shown, acknowledged);
   const gap = preview.data ? mergeGapText(preview.data) : null;
 
   const merge = useMutation({
@@ -96,6 +101,7 @@ export function MergeCellModal({
           label="Cell to merge into this one"
           placeholder={cells.isPending ? "Loading cells…" : "Search cells"}
           searchable
+          limit={50}
           clearable
           nothingFoundMessage="No other cell found"
           data={choices}
@@ -119,9 +125,10 @@ export function MergeCellModal({
             </List>
             {gap && <Text size="xs" c="dimmed">Time between the last point of this cell and the first point of {preview.data.other.name}: {gap}.</Text>}
             {state.preparing && <Alert color="blue">Preparing the sources for the check… this updates by itself.</Alert>}
+            {preview.data.status_change && <Alert color="blue">{preview.data.status_change}</Alert>}
             {preview.data.findings.map((finding) => (
               <Alert key={finding.id} color={finding.severity === "blocking" ? "red" : "yellow"} title={finding.severity === "blocking" ? "Cannot merge" : "Please check"}>
-                {findingSummary(finding)}
+                {mergeFindingText(finding)}
               </Alert>
             ))}
             {state.blockers.length > 0 && (
@@ -136,7 +143,7 @@ export function MergeCellModal({
                 size="xs"
                 label="I checked these findings"
                 checked={acknowledged}
-                onChange={(event) => setAcknowledged(event.currentTarget.checked)}
+                onChange={(event) => setAcknowledgedFor(event.currentTarget.checked ? currentKey : null)}
               />
             )}
           </Stack>

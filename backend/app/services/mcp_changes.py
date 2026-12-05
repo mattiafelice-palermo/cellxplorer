@@ -73,6 +73,26 @@ def describe(tool: str, arguments: dict, result: dict) -> tuple[str, str, str] |
             "",
             "",
         )
+    if tool == "import_cells":
+        if result.get("already_started"):
+            return None
+        cells = result.get("cells") or []
+        return f"started importing {_plural(len(cells), 'cell')} from files", "", ""
+    if tool == "attach_continuation":
+        if not result.get("attached"):
+            return None
+        return (
+            f"attached {_plural(int(result['attached']), 'file')} to cell '{_clean(result.get('cell_name', ''))}'",
+            "",
+            "",
+        )
+    if tool == "merge_continuation_cell":
+        removed = (result.get("removed_cell") or {}).get("name", "")
+        return f"merged cell '{_clean(removed)}' into cell '{_clean(result.get('cell_name', ''))}'", "", ""
+    if tool == "reorder_sources":
+        return f"reordered the source files of cell '{_clean(result.get('cell_name', ''))}'", "", ""
+    if tool == "add_index_folder":
+        return "added a folder to the file index", "", ""
     if tool in ("export_values", "export_figure", "export_portable_report"):
         file_name = result.get("file_name")
         what = {"export_values": "values", "export_figure": "a figure", "export_portable_report": "a report"}[tool]

@@ -318,7 +318,7 @@ class IndexSearchTests(IndexBase):
         return call(self.db, "search_indexed_files", **args)
 
     def test_cycle_range_with_unknowns_and_counts(self):
-        data = structured(self.search(ranges={"cycle_count": {"min": 300}}))
+        data = structured(self.search(ranges={"cycle_count": {"min": 300}}, unknown_counts=True))
         self.assertEqual([r["filename"] for r in data["files"]], ["beta_two.ndax"])
         self.assertEqual(data["unknown_values"], {"cycle_count": 1})  # only the .mpr has no known count
         self.assertEqual(structured(self.search(ranges={"cycle_count": {"min": 300, "unknown": "include"}}))["total"], 2)
@@ -381,6 +381,71 @@ class IndexSearchTests(IndexBase):
         shared = structured(self.search(text="cycling"))
         self.assertEqual(shared["total"], 3)  # the path is searched only when shared
         self.assertTrue(all(r["path"].startswith("C:\\cycling\\") for r in shared["files"]))
+
+    def test_hidden_names_label_every_file_and_refuse_name_oracles(self):
+        self.make_cell("Imported-alpha", HASH_A, path="C:\\cycling\\alpha_one.ndax")
+        self.share(hide_names=True)
+        data = structured(self.search())
+        names = [r["filename"] for r in data["files"]]
+        self.assertEqual(names, ["File 1.ndax", "File 2.ndax", "File 3.mpr"])
+        self.assertNotIn("alpha", dump(data))
+        imported = structured(self.search(imported="yes"))["files"][0]
+        self.assertEqual(imported["imported_as"][0]["name"], f"Cell {imported['imported_as'][0]['id']}")
+        for refused in (
+            dict(text="alpha"),
+            dict(conditions=[{"field": "filename", "operator": "contains", "value": "alpha"}]),
+            dict(conditions=[{"field": "cell_name", "operator": "contains", "value": "Imported"}]),
+            dict(conditions=[{"field": "analysis", "operator": "contains", "value": "x"}]),
+            dict(conditions=[{"field": "replicate", "operator": "contains", "value": "x"}]),
+            dict(sort="name"),
+            dict(sort="filename_desc"),
+        ):
+            self.assertIn("refused", error_text(self.search(**refused)), refused)
+        self.assertEqual(structured(self.search(sort="cycle_count_desc"))["files"][0]["filename"], "File 1.ndax")
+        # With the paths shared the real names are part of the path.
+        self.share(paths=True)
+        shared = structured(self.search(text="alpha"))
+        self.assertEqual(shared["files"][0]["filename"], "alpha_one.ndax")
+
+    def test_withheld_and_unshared_sort_fields_are_refused(self):
+        for sort in ("barcode_asc", "remarks_desc", "part_number_asc", "device_info_desc", "path_asc", "folder_desc", "channel_asc"):
+            self.assertIn("Sorting by", error_text(self.search(sort=sort)), sort)
+        self.assertFalse(self.search(sort="modified")["isError"])
+        self.assertIn("Unknown condition field", error_text(self.search(conditions=[{"field": "nonsense", "value": "x"}])))
+
+    def test_restricted_reach_counts_only_reachable_cells_as_imported(self):
+        mine = self.make_cell("Mine", HASH_A, path="C:\\cycling\\alpha_one.ndax")
+        self.make_cell("Theirs", HASH_B, path="C:\\cycling\\beta_two.ndax")
+        folder = Folder(name="Scope")
+        self.db.add(folder)
+        self.db.flush()
+        self.db.add(FolderCell(folder_id=folder.id, cell_id=mine.id))
+        self.db.commit()
+        everything = structured(self.search(imported="yes"))
+        self.assertEqual(sorted(r["filename"] for r in everything["files"]), ["alpha_one.ndax", "beta_two.ndax"])
+        mcp_access.update_settings(self.db, scope_mode="folders", folder_ids=[folder.id])
+        self.db.commit()
+        reach = structured(self.search(imported="yes"))
+        self.assertEqual([r["filename"] for r in reach["files"]], ["alpha_one.ndax"])
+        self.assertEqual(sorted(r["filename"] for r in structured(self.search(imported="no"))["files"]), ["beta_two.ndax", "gamma.mpr"])
+        self.assertNotIn("Theirs", dump(self.search()))
+
+    def test_date_bounds_keep_their_offset_and_unknown_formats_are_reported(self):
+        from app.services import mcp_index_tools
+
+        self.assertEqual(
+            mcp_index_tools._bound("start_time", "2026-01-02T00:00:00+02:00") - mcp_index_tools._bound("start_time", "2026-01-02T00:00:00Z"),
+            -7200,
+        )
+        self.assertEqual(mcp_index_tools._bound("start_time", "2026-01-02"), mcp_index_tools._bound("start_time", "2026-01-02T00:00:00Z"))
+        data = structured(self.search(formats=[".xyz"]))
+        self.assertEqual(data["formats_not_indexed"], [".xyz"])
+        self.assertIn("not enabled", data["formats_note"])
+
+    def test_unknown_counts_are_only_computed_on_request(self):
+        data = structured(self.search(ranges={"cycle_count": {"min": 300}}))
+        self.assertNotIn("unknown_values", data)
+        self.assertIn("unknown_counts", data["unknown_note"])
 
     def test_no_folders_says_so(self):
         import_search_index.save_config(self.db, index_config())
@@ -622,11 +687,11 @@ class ImportCellsTests(FileCheckBase):
         self.failures["b.ndax"] = f"Cannot read {b}"
         existing = self.make_cell("Taken", HASH_A)
         self.hashes["a.ndax"] = HASH_A
+        call(self.db, "check_files", paths=[a, b])  # reading the files first is what lets the refusals come before the approval
         cases = {
             "used by more than one": dict(cells=[{"name": "Same", "files": [a]}, {"name": "Same", "files": [b]}]),
             "already exists": dict(cells=[{"name": "Taken", "files": [b]}]),
             "already in the library": dict(cells=[{"name": "Fresh", "files": [a]}]),
-            "cannot be imported": dict(cells=[{"name": "Fresh", "files": [b]}]),
         }
         for expected, args in cases.items():
             with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
@@ -637,10 +702,14 @@ class ImportCellsTests(FileCheckBase):
             self.assertEqual(mcp_approvals.pending_count(), 0, expected)
         self.assertEqual(self.accepted, [])
         self.assertIn(existing.name, error_text(self.run_import(cells=[{"name": "Fresh", "files": [a]}])))
+        # An unreadable file is only found by reading it, which waits for the approval.
+        mcp_connector.set_connector(self.db, policies={"create": "allow"})
+        self.assertIn("cannot be imported", error_text(self.run_import(cells=[{"name": "Fresh", "files": [b]}])))
 
     def test_a_blocking_chain_finding_is_refused_before_asking(self):
         a, b = self.paths("a.ndax", "b.ndax")
         mcp_connector.set_connector(self.db, policies={"create": "ask"})
+        call(self.db, "check_files", paths=[a, b])
         self.chains.append(chain(["mcp-0-0", "mcp-0-1"], findings=[finding("hash_already_linked", "blocking")]))
         with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
             text = error_text(self.run_import(cells=[{"name": "Chain", "files": [a, b]}]))
@@ -710,7 +779,7 @@ class ImportCellsTests(FileCheckBase):
         data = structured(call(self.db, "get_import_job", job_id=job_id))
         self.assertEqual(data["created_cell_ids"], [7, 8])
         self.assertEqual(data["files_done"], 2)  # the app counts failed items as done
-        self.assertEqual(data["failures"][0]["reason"], "Broken at two.ndax")
+        self.assertEqual(data["failures"][0]["reason"], "The details are withheld because they contain a file path.")
         self.assertIn("No such import job", error_text(call(self.db, "get_import_job", job_id=987654)))
         self.assertTrue(call(self.db, "get_import_job")["isError"])
         background_jobs.clear_jobs()
@@ -798,6 +867,7 @@ class AttachAndReorderTests(ContinuationBase):
     def test_blocking_refuses_and_confirmation_needs_accept_findings(self):
         mcp_connector.set_connector(self.db, policies={"change": "ask"})
         self.analysis["findings"] = [finding("hash_already_linked", "blocking")]
+        call(self.db, "check_continuation", cell_id=self.a.id, paths=[self.path])
         with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
             self.assertIn("hash_already_linked text", error_text(call(self.db, "attach_continuation", cell_id=self.a.id, files=[self.path])))
         self.assertEqual(mcp_approvals.pending_count(), 0)

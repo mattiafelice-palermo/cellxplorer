@@ -61,12 +61,25 @@ export interface MergeConfirmState {
   canConfirm: boolean;
 }
 
+/** A finding as one line for the scientist; the raw source keys the server uses internally are left out. */
+export function mergeFindingText(finding: Pick<CellMergePreview["findings"][number], "title" | "message">): string {
+  return finding.title && !finding.message.startsWith(finding.title) ? `${finding.title}: ${finding.message}` : finding.message;
+}
+
+/** Identifies the set of confirmation findings shown; the tick is only valid for the set it was given for. */
+export function confirmationKey(preview: Pick<CellMergePreview, "confirmation_findings"> | undefined): string {
+  return preview ? preview.confirmation_findings.map((finding) => finding.id).sort().join("|") : "";
+}
+
 export function mergeConfirmState(preview: CellMergePreview | undefined, acknowledged: boolean): MergeConfirmState {
   if (!preview) return { blockers: [], needsTick: false, preparing: true, canConfirm: false };
   const preparing = !preview.inspection_complete;
-  const blockers = [...preview.reasons];
+  // Blocking findings are shown once, as findings; the other reasons are listed here.
+  const blockingTexts = new Set(preview.blocking_findings.map((finding) => finding.message));
+  const blockers = preview.reasons.filter((reason) => !blockingTexts.has(reason));
   const needsTick = preview.confirmation_findings.length > 0;
-  const canConfirm = !preparing && blockers.length === 0 && preview.can_merge !== false && (!needsTick || acknowledged);
+  const canConfirm =
+    !preparing && preview.reasons.length === 0 && preview.can_merge !== false && (!needsTick || acknowledged);
   return { blockers, needsTick, preparing, canConfirm };
 }
 

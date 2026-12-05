@@ -18,12 +18,15 @@ from fastapi import HTTPException
 from pydantic import Field
 from sqlalchemy.orm import Session
 
-from . import import_search_filters, import_search_index, mcp_access, mcp_discovery, mcp_file_inspect
+from . import import_search_filters, import_search_index, mcp_access, mcp_file_inspect
 from .mcp_cycles import ToolInputError, _Strict
 from .mcp_library_tools import _http_text, _quoted, log_ai
 
 WITHHELD_TEXT_FIELDS = ("any", "barcode", "remarks", "part_number", "device_info")
 PRIVATE_LIBRARY_FIELDS = ("cell_notes", "cell_metadata")
+# Fields whose text is a name of something in the library (hidden with the real names).
+NAME_FIELDS = ("cell_name", "analysis", "replicate")
+WITHHELD_SORT_FIELDS = ("barcode", "remarks", "part_number", "device_info")
 MAX_SEARCH_ROWS = 200
 STATUS_TEXT = {
     "queued": "queued",
@@ -141,6 +144,9 @@ class SearchIndexedFilesInput(_Strict):
     ranges: RangesInput | None = None
     conditions: list[ConditionInput] | None = Field(None, max_length=8, description="Extra text conditions (all must hold).")
     imported: Literal["any", "yes", "no"] = "any"
+    unknown_counts: bool = Field(
+        False, description="Also count, per range, the files whose value is unknown (one extra query per range)."
+    )
     sort: str = Field("relevance", max_length=40, description="relevance, name, modified, started or <field>_asc / <field>_desc (cycle_count_desc).")
     offset: int = Field(0, ge=0)
     limit: int = Field(50, ge=1, le=MAX_SEARCH_ROWS)
@@ -154,13 +160,38 @@ def _bound(field: str, value: float | str | None) -> float | None:
     if value is None:
         return None
     if isinstance(value, str):
-        parsed = mcp_discovery._parse_when(value)
-        if parsed is None:
-            raise ToolInputError(f"ranges.{field}: '{value}' is not a number or an ISO date.")
-        return parsed.replace(tzinfo=timezone.utc).timestamp()
-    if field in _DATE_RANGES:
-        return float(value)
+        text = value.strip()
+        try:
+            parsed = datetime.fromisoformat(text.replace("/", "-").replace("Z", "+00:00").replace(" ", "T", 1))
+        except ValueError:
+            try:
+                return float(text)
+            except ValueError:
+                raise ToolInputError(f"ranges.{field}: '{value}' is not a number or an ISO date.") from None
+        # A date with an offset keeps it; one without is read as UTC.
+        return (parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)).timestamp()
     return float(value)
+
+
+def _name_hidden(access: "mcp_access.Access") -> bool:
+    """File names are withheld while real names are hidden and paths are not shared."""
+    return access.hide_names and not access.share_paths
+
+
+def _sort_allowed(sort: str, access: "mcp_access.Access") -> None:
+    if sort == "relevance":
+        return
+    field = sort.rsplit("_", 1)[0] if sort.endswith(("_asc", "_desc")) else sort
+    named = {"name": "filename", "modified": "modified_at", "created": "file_created_at", "indexed": "first_indexed_at", "started": "start_time"}
+    field = named.get(field, field)
+    if field in WITHHELD_SORT_FIELDS:
+        raise ToolInputError(f"Sorting by '{field}' is refused: barcodes, remarks, part numbers and device information are never shared.")
+    if field in ("path", "folder") and not access.share_paths:
+        raise ToolInputError(f"Sorting by '{field}' needs 'File paths and checksums' to be shared in Settings → AI connection.")
+    if field == "channel" and not access.share_channel:
+        raise ToolInputError("Sorting by 'channel' needs the instrument channel to be shared in Settings → AI connection.")
+    if field == "filename" and _name_hidden(access):
+        raise ToolInputError("Sorting by file name is refused while real names are hidden: the order would reveal them.")
 
 
 def _filters_of(args: SearchIndexedFilesInput) -> dict:
@@ -176,6 +207,9 @@ def _filters_of(args: SearchIndexedFilesInput) -> dict:
     if ranges:
         filters["ranges"] = ranges
     conditions: list[dict] = []
+    if args.text and _name_hidden(access):
+        raise ToolInputError("Searching text in file names is refused while real names are hidden; use ranges, formats or imported.")
+    _sort_allowed(args.sort, access)
     for term in (args.text or "").split()[:8]:
         conditions.append({"field": "path" if access.share_paths else "filename", "operator": "contains", "value": term})
     for item in args.conditions or []:
@@ -184,6 +218,12 @@ def _filters_of(args: SearchIndexedFilesInput) -> dict:
                 f"Text conditions on '{item.field}' are refused: barcodes, remarks, part numbers and device "
                 "information are never shared with the assistant."
             )
+        if item.field not in import_search_filters.TEXT_FIELDS:
+            raise ToolInputError(f"Unknown condition field '{item.field}'.")
+        if item.field in NAME_FIELDS and access.hide_names:
+            raise ToolInputError(f"Text conditions on '{item.field}' are refused while real names are hidden.")
+        if item.field == "filename" and _name_hidden(access):
+            raise ToolInputError("Text conditions on the file name are refused while real names are hidden.")
         if item.field in PRIVATE_LIBRARY_FIELDS and not (
             (item.field == "cell_notes" and access.share_notes) or (item.field == "cell_metadata" and access.share_metadata)
         ):
@@ -220,6 +260,14 @@ def _search(db: Session, args: SearchIndexedFilesInput, filters: dict, offset: i
         config = {**config, "formats": [f for f in config["formats"] if f.casefold() in wanted]}
     states = service.catalog.roots(counts=False)
     library, _options = import_search_filters.library_snapshot(db, states)
+    access = mcp_access.current()
+    if access.restricted:
+        # Only cells the assistant can reach count as imported; the others look like files in no cell.
+        library = {
+            key: fact
+            for key, fact in library.items()
+            if fact.get("cells") and all(access.cell_ok(c["id"]) for c in fact["cells"])
+        }
     try:
         result = import_search_filters.filtered_search(
             service.catalog, config, "", filters, offset, limit, library
@@ -229,13 +277,16 @@ def _search(db: Session, args: SearchIndexedFilesInput, filters: dict, offset: i
     return result, config
 
 
-def _row(item: dict, access: "mcp_access.Access") -> dict:
+def _row(item: dict, access: "mcp_access.Access", number: int) -> dict:
     values = item.get("indexed_values") or {}
     metadata = item.get("metadata") or {}
     cells = [c for c in item.get("cells") or [] if access.cell_ok(c["id"])]
+    shown = mcp_file_inspect.file_label(access, number, item.get("name"), item.get("extension"))
+    mcp_file_inspect.note_name(item.get("name"), shown)
+    mcp_file_inspect.note_path(item.get("path"), shown)
     row: dict[str, Any] = {
         "file_ref": mcp_file_inspect.make_ref(item["path"], item.get("canonical")),
-        "filename": item.get("name"),
+        "filename": shown,
         "format": str(item.get("extension") or "").lstrip(".").lower(),
         "size": item.get("size"),
         "modified": item.get("modified_at"),
@@ -245,7 +296,7 @@ def _row(item: dict, access: "mcp_access.Access") -> dict:
         "nominal_capacity_mah": _number(values.get("nominal_capacity_mah")),
         "duration_s": _number(values.get("duration_s")),
         "imported": bool(cells),
-        "imported_as": [{"id": c["id"], "name": c["name"]} for c in cells],
+        "imported_as": [{"id": c["id"], "name": access.display("cell", c["id"], c["name"])} for c in cells],
     }
     if access.share_channel:
         row["channel"] = metadata.get("channel") or None
@@ -264,7 +315,7 @@ def _search_indexed_files(db: Session, args: SearchIndexedFilesInput) -> dict:
     limit = 1 if args.count_only else args.limit
     result, _config = _search(db, args, filters, 0 if args.count_only else args.offset, limit)
     unknown: dict[str, int] = {}
-    for field, bounds in (filters.get("ranges") or {}).items():
+    for field, bounds in (filters.get("ranges") or {}).items() if args.unknown_counts else []:
         if bounds.get("unknown") == "only":
             continue
         only = {**filters, "ranges": {**filters["ranges"], field: {"unknown": "only"}}}
@@ -277,9 +328,21 @@ def _search_indexed_files(db: Session, args: SearchIndexedFilesInput) -> dict:
     if unknown:
         out["unknown_values"] = unknown
         out["unknown_note"] = (
-            "Files whose value is unknown for a range are listed in unknown_values per field; set that range's "
+            "Files whose value is unknown for a range are counted per field in unknown_values; set that range's "
             "unknown to include or only to see them."
         )
+    if args.ranges and not args.unknown_counts:
+        out["unknown_note"] = (
+            "Files whose value is unknown for a range are left out; pass unknown_counts true to count them per range."
+        )
+    if args.formats:
+        enabled = {f.casefold() for f in import_search_index.load_config(db)["formats"]}
+        missing = sorted(f for f in {x if x.startswith(".") else "." + x for x in args.formats} if f.casefold() not in enabled)
+        if missing:
+            out["formats_not_indexed"] = missing
+            out["formats_note"] = (
+                "These formats are not enabled in the file index, so no file of them can be found: " + ", ".join(missing) + "."
+            )
     if note:
         out["note"] = note
     if args.count_only:
@@ -289,7 +352,7 @@ def _search_indexed_files(db: Session, args: SearchIndexedFilesInput) -> dict:
         offset=args.offset,
         has_more=end < result["total"],
         next_offset=end if end < result["total"] else None,
-        files=[_row(item, access) for item in result["items"]],
+        files=[_row(item, access, args.offset + i) for i, item in enumerate(result["items"], start=1)],
     )
     return out
 
@@ -301,11 +364,13 @@ class AddIndexFolderInput(_Strict):
     path: str = Field(min_length=3, max_length=1000, description="An existing folder on this computer or network.")
 
 
-def _precheck_add_folder(db: Session, args: AddIndexFolderInput) -> None:
+def _precheck_add_folder(db: Session, args: AddIndexFolderInput, *, before_approval: bool = True) -> None:
     path = args.path.strip()
-    if not os.path.isabs(path):
+    if not os.path.isabs(path) and not mcp_file_inspect._is_unc(path):
         raise ToolInputError("Give an absolute folder path.")
-    if not Path(path).is_dir():
+    mcp_file_inspect.note_path(path, "the folder")
+    # A network path is not touched before the scientist agreed; the handler checks it afterwards.
+    if not (before_approval and mcp_file_inspect._is_unc(path)) and not Path(path).is_dir():
         raise ToolInputError("That folder does not exist.")
     config = import_search_index.load_config(db)
     if any(import_search_index.path_key(root["path"]) == import_search_index.path_key(path) for root in config["roots"]):
@@ -319,13 +384,13 @@ def _add_index_folder(db: Session, args: AddIndexFolderInput) -> dict:
 
     from ..routers import import_search
 
-    _precheck_add_folder(db, args)
+    _precheck_add_folder(db, args, before_approval=False)
     config = import_search_index.load_config(db)
     root = {
         "id": str(uuid.uuid4()),
         "path": args.path.strip(),
         "enabled": True,
-        "refresh_hours": config.get("refresh_hours", 24),
+        "refresh_hours": 24,
         "network_load_acknowledged": False,
     }
     try:
@@ -376,7 +441,11 @@ def _refresh_index(db: Session, args: RefreshIndexInput) -> dict:
 
 
 def _describe_add_folder(args: AddIndexFolderInput) -> str:
-    return f"Add the folder {_quoted(args.path.strip(), 200)} to CellXplorer's file index and scan it for source files"
+    return "Add a folder to CellXplorer's file index and scan it for source files"
+
+
+def _detail_add_folder(db: Session, args: AddIndexFolderInput) -> list[str]:
+    return [f"Folder: {args.path.strip()}", "Rescanned every 24 hours; the files inside are only read, never changed."]
 
 
 INDEX_TOOLS: list[dict[str, Any]] = [
@@ -414,8 +483,8 @@ INDEX_TOOLS: list[dict[str, Any]] = [
         "category": "change",
         "read_only": False,
         "describe": _describe_add_folder,
+        "details": _detail_add_folder,
         "precheck": _precheck_add_folder,
-        "idempotent": True,
         "description": "Add an existing folder to the file index (this changes CellXplorer's file-search settings and starts a scan).",
         "input_model": AddIndexFolderInput,
         "handler": _add_index_folder,

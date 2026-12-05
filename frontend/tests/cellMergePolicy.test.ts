@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  acceptedFindingCodes, formatGap, mergeConfirmState, mergeGapText, mergeSuccessMessage, mergeUseText, otherCellChoices,
+  acceptedFindingCodes, confirmationKey, formatGap, mergeConfirmState, mergeFindingText, mergeGapText, mergeSuccessMessage,
+  mergeUseText, otherCellChoices,
 } from "../src/cellMergePolicy.ts";
 
 const finding = (severity: "blocking" | "confirmation", code = "gap") => ({
@@ -66,4 +67,28 @@ test("use text and success message", () => {
   assert.equal(mergeUseText({ kind: "analysis", name: "X", via: "replicate group" }), "Analysis 'X' (through a replicate group)");
   assert.equal(mergeUseText({ kind: "notes", detail: "the cell has notes" }), "The cell has notes");
   assert.match(mergeSuccessMessage({ cell: { name: "A" }, removed_cell: { name: "B" }, moved_source_ids: [5] }), /Moved 1 source of B to the end of A/);
+});
+
+test("a blocking finding is listed once: as a finding, not again among the reasons", () => {
+  const blocking = finding("blocking", "timestamp_overlap");
+  const state = mergeConfirmState(
+    preview({ blocking_findings: [blocking], findings: [blocking], reasons: [blocking.message, "Cell 'B' is still used by: folder 'F'."], can_merge: false }),
+    true,
+  );
+  assert.deepEqual(state.blockers, ["Cell 'B' is still used by: folder 'F'."]);
+  assert.equal(state.canConfirm, false);
+});
+
+test("the tick belongs to the set of confirmation findings it was given for", () => {
+  const one = preview({ confirmation_findings: [finding("confirmation", "a")] });
+  const two = preview({ confirmation_findings: [finding("confirmation", "a"), finding("confirmation", "b")] });
+  assert.notEqual(confirmationKey(one), confirmationKey(two));
+  assert.equal(confirmationKey(one), confirmationKey(preview({ confirmation_findings: [finding("confirmation", "a")] })));
+  assert.equal(confirmationKey(undefined), "");
+});
+
+test("finding text leaves out the internal source keys", () => {
+  const text = mergeFindingText({ title: "Gap", message: "There is a gap." });
+  assert.equal(text, "Gap: There is a gap.");
+  assert.equal(mergeFindingText({ title: "Gap", message: "Gap between files." }), "Gap between files.");
 });
