@@ -21,7 +21,7 @@ from typing import Any, Iterator, Literal
 from pydantic import Field
 from sqlalchemy.orm import Session
 
-from . import mcp_access
+from . import mcp_access, mcp_calls
 from .lazy_module import LazyModule
 from .mcp_cycles import ToolInputError, _Strict
 
@@ -43,6 +43,8 @@ pd = LazyModule(_load_pandas)
 
 MAX_CELLS = 4
 MAX_ROWS = 2000
+# Cycles looked at per call, matching steps or not, so a narrow step_kinds filter cannot scan a whole record.
+MAX_SCAN_CYCLES = 500
 # Cycles read per indexed request, which bounds memory while the table fills up.
 CYCLE_CHUNK = 25
 STEP_KINDS = ("charge", "discharge", "rest", "other")
@@ -68,7 +70,7 @@ _REST_WORDS = ("rest", "ocv", "pause", "wait")
 # ----------------------------------------------------------------- the clock
 
 
-def _time_column(frame: pd.DataFrame) -> str | None:
+def _time_column(frame: pd.DataFrame) -> str | None:  # the column time_capacity_derived.continued_source_time uses
     return next((name for name in TIME_COLUMNS if name in frame), None)
 
 
@@ -95,11 +97,16 @@ def test_clock_s(frame: pd.DataFrame, facts: dict[int, tuple[float, float]] | No
     segments = segment_codes(frame)
     column = _time_column(frame)
     cycles = pd.to_numeric(frame["cycle"], errors="coerce").to_numpy(dtype="float64") if "cycle" in frame else None
+    # Only the clock column is needed: a copy of the whole frame per source is never made.
+    times = pd.to_numeric(frame[column], errors="coerce").to_numpy(dtype="float64") if column is not None else None
     running = 0.0
     previous_last: float | None = None
     for segment in pd.unique(segments):
         positions = np.flatnonzero(segments == segment)
-        part = frame.iloc[positions]
+        if times is None:
+            part = pd.DataFrame(index=range(len(positions)))
+        else:
+            part = pd.DataFrame({column: times[positions]})
         relative = continued_source_time(part, 0.0)
         if facts and cycles is not None:
             first_cycle = cycles[positions[0]]
@@ -110,7 +117,7 @@ def test_clock_s(frame: pd.DataFrame, facts: dict[int, tuple[float, float]] | No
         if column is None:
             clock[positions] = relative
             continue
-        raw = pd.to_numeric(part[column], errors="coerce").to_numpy(dtype="float64")
+        raw = times[positions]
         finite = np.flatnonzero(np.isfinite(raw) & np.isfinite(relative))
         if not len(finite):
             clock[positions] = relative + running
@@ -148,6 +155,8 @@ def row_kinds(frame: pd.DataFrame) -> np.ndarray:
         restlike = status.str.contains("|".join(_REST_WORDS), regex=True).to_numpy(dtype=bool)
         other = (kinds == "rest") & ~np.isfinite(current) & ~restlike
         kinds[other] = "other"
+    # Only the four documented kinds leave this module ("unverified" and anything else is "other").
+    kinds[~np.isin(kinds, STEP_KINDS)] = "other"
     return kinds
 
 
@@ -392,9 +401,11 @@ def _get_step_table(db: Session, args: StepTableInput) -> dict:
         cells.append(cell)
     wanted = set(args.step_kinds) if args.step_kinds else None
     remaining = MAX_ROWS
+    scan_left = MAX_SCAN_CYCLES
     truncated = False
     first_missing: dict | None = None
     blocks: list[dict] = []
+    call = mcp_calls.current()
     for cell in cells:
         nominal = engine.cell_nominal_capacity_mah(cell)
         name = access.display("cell", cell.id, cell.name)
@@ -408,15 +419,23 @@ def _get_step_table(db: Session, args: StepTableInput) -> dict:
                 else "This cell has no nominal capacity, so c_rate is absent."
             ),
             "rows": [],
+            "truncated": False,
         }
         blocks.append(block)
-        if remaining <= 0:
-            truncated = True
-            first_missing = first_missing or {"cell_id": cell.id, "cycle": args.cycle_start}
+        if truncated:
+            # An earlier cell used up the rows or the scan: this one was not read at all.
+            block["truncated"] = True
+            block["first_cycle_not_returned"] = args.cycle_start
+            block["n_rows"] = 0
             continue
         done = False
         for frame, clock, cycles in iter_cell_frames(cell, args.cycle_start, args.cycle_end):
-            for row in build_steps(frame, clock, nominal, cycles=cycles, kinds_wanted=wanted, limit=remaining + 1):
+            if call is not None:
+                call.check()  # a cancelled call stops between chunks
+            ordered = sorted(cycles)
+            allowed = set(ordered[:scan_left])
+            scan_left -= len(allowed)
+            for row in build_steps(frame, clock, nominal, cycles=allowed, kinds_wanted=wanted, limit=remaining + 1):
                 if remaining <= 0:
                     # One row beyond the limit proves there is more; its cycle is the first not returned.
                     truncated = True
@@ -427,8 +446,15 @@ def _get_step_table(db: Session, args: StepTableInput) -> dict:
                 remaining -= 1
             if done:
                 break
-        # A cut inside a cycle must not look complete: drop that cycle's returned rows? Keep them and say so.
+            if len(allowed) < len(ordered):
+                # The scan bound stopped here (cycles with no matching step count too).
+                truncated = True
+                first_missing = {"cell_id": cell.id, "cycle": ordered[len(allowed)]}
+                break
         block["n_rows"] = len(block["rows"])
+        if truncated:
+            block["truncated"] = True
+            block["first_cycle_not_returned"] = first_missing["cycle"] if first_missing else args.cycle_start
     if truncated and first_missing is not None:
         for block in blocks:
             if block["cell_id"] == first_missing["cell_id"] and block["rows"] and block["rows"][-1]["cycle"] == first_missing["cycle"]:
@@ -441,7 +467,14 @@ def _get_step_table(db: Session, args: StepTableInput) -> dict:
     result: dict[str, Any] = {
         "summary": (
             f"{total} step row(s) for {len(blocks)} cell(s), cycles {args.cycle_start}-{args.cycle_end or 'last'}."
-            + (f" Truncated at {MAX_ROWS} rows; ask again from cycle {first_missing['cycle']}." if truncated and first_missing else "")
+            + (
+                f" Truncated (at most {MAX_ROWS} rows and {MAX_SCAN_CYCLES} cycles per call); "
+                f"ask again from cycle {first_missing['cycle']}"
+                + (f" of cell {first_missing['cell_id']}" if len(blocks) > 1 else "")
+                + "."
+                if truncated and first_missing
+                else ""
+            )
         ),
         "cells": blocks,
         "truncated": truncated,
@@ -467,7 +500,8 @@ STEP_TOOLS: list[dict[str, Any]] = [
             "duration_s, start and end voltage, mean and maximum absolute current, c_rate (mean |current| over the "
             "cell's nominal capacity; absent without one), capacity_mah and energy_mwh. Calculated from the stitched "
             f"record, so multi-source cells number cycles and steps as the app does. At most {MAX_ROWS} rows per call, "
-            "cut at a cycle boundary: truncated and first_cycle_not_returned say where to continue."
+            "cut at a cycle boundary, and at most "
+            f"{MAX_SCAN_CYCLES} cycles looked at: truncated and first_cycle_not_returned say where to continue."
         ),
         "input_model": StepTableInput,
         "handler": _get_step_table,

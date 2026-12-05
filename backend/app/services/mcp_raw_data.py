@@ -12,7 +12,12 @@ Load on the app (binding, owner requirement)
   wrote itself after a restart.
 * A build runs in a separate spawned worker process at below-normal priority (a no-op outside
   Windows), at most one in the whole app, visible and cancellable in Activity Center -> Processing.
-  It writes row group by row group and holds one stitched copy of the record plus one row group.
+  It writes row group by row group (a group never exceeds twice ``ROW_GROUP_ROWS`` rows, even
+  inside one long cycle).
+
+Memory peak of the worker: the one stitched frame of the whole record (``stitch.stitch_raw``
+returns it in one piece; there is no per-source streaming), three 8-byte-per-row arrays (the clock,
+the source codes and the cycle numbers) and one row group's arrays. Nothing else copies the frame.
 
 The stitched record is ``stitch.stitch_raw``'s (nothing re-stitches); the clock is
 ``mcp_step_table.test_clock_s``, so the file agrees with the step table.
@@ -73,7 +78,7 @@ COLUMNS: list[tuple[str, str, str, str]] = [
     ("discharge_energy_mwh", "mWh", "Discharge energy counter, where recorded.", "float64"),
     ("working_potential_v", "V", "Working-electrode potential, where recorded.", "float64"),
     ("counter_potential_v", "V", "Counter-electrode potential, where recorded.", "float64"),
-    ("timestamp", "", "Absolute timestamp, where the source has one.", "timestamp"),
+    ("timestamp", "", "Absolute timestamp as the source wrote it (no time zone), where the source has one. Values that carry a time zone are converted to UTC first; digits finer than a microsecond are dropped (floored).", "timestamp"),
 ]
 # raw column -> file column for the plain copies
 _COPY = {
@@ -155,6 +160,30 @@ def column_docs(names: list[str] | None = None) -> list[dict]:
 # ---------------------------------------------------------------- the writer
 
 
+def to_arrow(values: Any, kind: str) -> Any:
+    """One column slice as an Arrow array of the file's type (missing values become nulls)."""
+    import pandas as pd
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    if kind == "string":
+        # A missing value (None, NaN or pandas NA: a Rest step has no mode) becomes a null.
+        try:
+            return pa.array(values, type=pa.string(), from_pandas=True)
+        except (pa.ArrowInvalid, pa.ArrowTypeError, TypeError):
+            return pa.array(pd.Series(values).astype("string"), type=pa.string(), from_pandas=True)
+    if kind == "timestamp":
+        stamps = pd.to_datetime(pd.Series(values), errors="coerce", utc=False)
+        if getattr(stamps.dt, "tz", None) is not None:
+            stamps = stamps.dt.tz_convert("UTC").dt.tz_localize(None)  # explicit: naive UTC
+        stamps = stamps.dt.floor("us")  # finer digits are dropped, never an error
+        return pa.array(stamps.to_numpy(dtype="datetime64[us]"), type=pa.timestamp("us"), from_pandas=True)
+    array = pa.array(pd.to_numeric(pd.Series(values), errors="coerce").to_numpy(dtype="float64"), from_pandas=True)
+    return pc.cast(array, pa.int64()) if kind == "int64" else array
+
+
+
+
 def write_raw_file(
     refs: list,
     out_path: Path,
@@ -170,7 +199,6 @@ def write_raw_file(
     import numpy as np
     import pandas as pd
     import pyarrow as pa
-    import pyarrow.compute as pc
     import pyarrow.parquet as pq
 
     from . import stitch
@@ -204,21 +232,16 @@ def write_raw_file(
 
     boundaries = np.flatnonzero(cycle_numbers[1:] != cycle_numbers[:-1]) + 1 if total > 1 else np.array([], dtype=int)
     cuts = [0]
+    limit = max(1, row_group_rows)
     while cuts[-1] < total:
-        target = cuts[-1] + max(1, row_group_rows)
+        target = cuts[-1] + limit
         if target >= total:
             cuts.append(total)
             break
         index = int(np.searchsorted(boundaries, target))
-        cuts.append(int(boundaries[index]) if index < len(boundaries) else total)
-
-    def to_arrow(values: Any, kind: str) -> "pa.Array":
-        if kind == "string":
-            return pa.array(pd.Series(values).astype("string").tolist(), type=pa.string())
-        if kind == "timestamp":
-            return pa.array(pd.to_datetime(pd.Series(values), errors="coerce"), type=pa.timestamp("us"), from_pandas=True)
-        array = pa.array(pd.to_numeric(pd.Series(values), errors="coerce").to_numpy(dtype="float64"), from_pandas=True)
-        return pc.cast(array, pa.int64()) if kind == "int64" else array
+        cut = int(boundaries[index]) if index < len(boundaries) else total
+        # Prefer a cycle boundary, but never let one group grow beyond twice the target.
+        cuts.append(min(cut, cuts[-1] + 2 * limit))
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     cycles_seen: list[float] = []
@@ -238,7 +261,9 @@ def write_raw_file(
                     elif name == "mode":
                         arrays.append(
                             to_arrow(
-                                mcp_step_table.row_modes(part["status"]) if "status" in part else [None] * len(part),
+                                mcp_step_table.row_modes(part["status"])
+                                if "status" in part
+                                else np.full(len(part), None, dtype=object),
                                 kind,
                             )
                         )
@@ -271,13 +296,15 @@ def _worker_main(
     conn, refs: list[tuple[str, str]], out_path: str, meta: dict, row_group_rows: int, cache_root: str | None = None
 ) -> None:
     """Entry point of the build process: low priority, dies with its parent, reports through ``conn``."""
-    from . import cache as cache_module, process_priority, stitch
-
-    if cache_root:
-        cache_module.CACHE_DIR = Path(cache_root)  # the parent's cache, whatever the child's environment says
+    # Priority first: the heavy imports below (pandas, pyarrow) already run at the lowered priority.
+    from . import process_priority
 
     process_priority.install_parent_death_watchdog()
     process_priority.apply_background_process_priority()
+    from . import cache as cache_module, stitch
+
+    if cache_root:
+        cache_module.CACHE_DIR = Path(cache_root)  # the parent's cache, whatever the child's environment says
     try:
         facts = write_raw_file(
             [stitch.CachedSourceRef(h, v) for h, v in refs],
@@ -327,14 +354,18 @@ _known: dict[str, dict] = {}
 _returned: dict[str, float] = {}
 LEDGER_NAME = "returned.json"
 LEDGER_SAVE_SECONDS = 3600.0
-_logged: set[tuple[str, int]] = set()
+_ledger_loaded = False
+PENDING_NAME = "purge-pending.json"
+LOGGED_LIMIT = 2000
+_logged: dict[tuple[str, int], None] = {}
 _local = threading.local()
 _clock: Callable[[], float] = time.monotonic
 
 
 def reset_for_tests() -> None:
-    global _clock
+    global _clock, _ledger_loaded
     with _cond:
+        _ledger_loaded = False
         for build in _builds.values():
             build.cancel.set()
         _builds.clear()
@@ -359,10 +390,21 @@ def _purge_locked() -> None:
 # ------------------------------------------------------------------- cleanup
 
 
+def _write_atomic(path: Path, text: str) -> None:
+    tmp = path.with_name(f"{path.name}.tmp-{uuid.uuid4().hex[:8]}")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def _save_ledger(directory: Path) -> None:
     try:
         directory.mkdir(parents=True, exist_ok=True)
-        (directory / LEDGER_NAME).write_text(json.dumps(_returned), encoding="utf-8")
+        with _cond:
+            text = json.dumps(_returned)
+        _write_atomic(directory / LEDGER_NAME, text)
     except OSError:
         logger.warning("Could not save the raw data ledger", exc_info=True)
 
@@ -381,6 +423,11 @@ def _load_ledger(directory: Path) -> None:
 
 def mark_returned(path: Path) -> None:
     """Note that ``path`` was handed to the assistant now (memory; saved at most hourly and at builds)."""
+    global _ledger_loaded
+    if not _ledger_loaded:
+        # After a restart the memory is empty: merge the saved ledger before the first save replaces it.
+        _load_ledger(path.parent)
+        _ledger_loaded = True
     now = time.time()
     with _cond:
         previous = _returned.get(path.name)
@@ -398,7 +445,7 @@ def _entries(directory: Path) -> list[tuple[Path, float, int]]:
     out = []
     try:
         for entry in os.scandir(directory):
-            if entry.is_file() and entry.name != LEDGER_NAME:
+            if entry.is_file() and entry.name not in (LEDGER_NAME, PENDING_NAME):
                 info = entry.stat()
                 out.append((Path(entry.path), info.st_mtime, info.st_size))
     except OSError:
@@ -413,17 +460,25 @@ def _delete(path: Path) -> None:
                 target.unlink(missing_ok=True)
             except OSError:
                 logger.warning("Could not remove %s", target, exc_info=True)
-    _known.pop(str(path), None)
-    _returned.pop(path.name, None)
+    with _cond:
+        _known.pop(str(path), None)
+        _returned.pop(path.name, None)
 
 
 def cleanup_before_build(directory: Path, now: float | None = None) -> None:
-    """Only called from a build: stale temporary files and files not returned for 14 days."""
+    """Only called from a build: leftovers of an earlier purge, stale temporary files, files not returned for 14 days."""
+    global _ledger_loaded
     now = time.time() if now is None else now
+    retry_pending_purge(directory)
     _load_ledger(directory)
-    for path, mtime, _size in _entries(directory):
+    _ledger_loaded = True
+    entries = _entries(directory)
+    parquet_names = {path.name for path, _m, _s in entries if path.suffix == ".parquet"}
+    for path, mtime, _size in entries:
         if ".tmp-" in path.name:
             _delete(path)
+        elif path.suffix == ".json" and path.with_suffix(".parquet").name not in parquet_names:
+            _delete(path)  # a sidecar whose file never arrived
         elif path.suffix == ".parquet" and now - last_returned(path, mtime) > KEEP_DAYS * 86400:
             _delete(path)
 
@@ -449,10 +504,67 @@ def remove_other_versions(directory: Path, cell_id: int, keep: Path) -> None:
             _delete(path)
 
 
-def purge_all() -> None:
-    """The connection was turned off: stop a running build and delete the whole folder, once."""
-    from .filesystem_cleanup import remove_tree
+def _write_pending(directory: Path, names: list[str]) -> None:
+    try:
+        if names:
+            _write_atomic(directory / PENDING_NAME, json.dumps(sorted(names)))
+        else:
+            (directory / PENDING_NAME).unlink(missing_ok=True)
+    except OSError:
+        logger.warning("Could not record the raw data files still to delete", exc_info=True)
 
+
+def _remove_files(directory: Path, names: list[str]) -> list[str]:
+    """Delete ``names`` one by one; returns the names that could not be deleted (logged)."""
+    left = []
+    for name in names:
+        try:
+            (directory / name).unlink(missing_ok=True)
+        except OSError:
+            left.append(name)
+            logger.warning("Could not delete the AI raw data file %s (in use?); it is retried later", name, exc_info=True)
+    return left
+
+
+def _finish_purge(directory: Path, names: list[str]) -> None:
+    left = _remove_files(directory, names)
+    _write_pending(directory, left)
+    if not left:
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
+
+
+def retry_pending_purge(directory: Path | None = None) -> None:
+    """Delete what an earlier connection-off could not (a file an assistant still had open).
+
+    Called when the connection is turned on and at the start of a build; one small file read, and only
+    when a purge left something behind.
+    """
+    directory = data_dir() if directory is None else directory
+    try:
+        names = json.loads((directory / PENDING_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if isinstance(names, list):
+        names = [n for n in names if isinstance(n, str) and "/" not in n and "\\" not in n]
+        with _cond:
+            for name in names:
+                _known.pop(str(directory / name), None)
+                _returned.pop(name, None)
+        _finish_purge(directory, names)
+    else:
+        _write_pending(directory, [])
+
+
+def purge_all() -> None:
+    """The connection was turned off: stop a running build and delete the whole folder, once.
+
+    Files are removed one by one, so one locked file does not stop the rest; whatever stays is logged
+    and retried when the connection is turned on again and at the next build.
+    """
+    global _ledger_loaded
     with _cond:
         for build in _running():
             build.cancel.set()
@@ -460,12 +572,14 @@ def purge_all() -> None:
         _known.clear()
         _returned.clear()
         _logged.clear()
+        _ledger_loaded = False
     directory = data_dir()
-    if directory.exists():
-        try:
-            remove_tree(directory, ignore_errors=True)
-        except Exception:
-            logger.warning("Could not remove the AI raw data folder", exc_info=True)
+    try:
+        names = [entry.name for entry in os.scandir(directory) if entry.is_file()]
+    except OSError:
+        return
+    names = [n for n in names if n != PENDING_NAME]
+    _finish_purge(directory, names)
 
 
 # --------------------------------------------------------------- supervising
@@ -565,6 +679,11 @@ def _finish(build: Build, state: str, *, facts: dict | None = None, error: str |
     background_jobs.update_job(build.job_id, **values)
 
 
+def _check_not_cancelled(build: Build) -> None:
+    if build.cancel.is_set() or background_jobs.is_cancelled(job_id=build.job_id):
+        raise _Cancelled()
+
+
 def _supervise(build: Build, refs: list[tuple[str, str]], meta: dict) -> None:
     directory = build.path.parent
     try:
@@ -572,16 +691,23 @@ def _supervise(build: Build, refs: list[tuple[str, str]], meta: dict) -> None:
         cleanup_before_build(directory)
         runner = _run_process if RUN_IN_PROCESS else _run_thread
         facts = runner(build, refs, meta)
-        os.replace(build.tmp, build.path)
-        size = build.path.stat().st_size
+        _check_not_cancelled(build)
+        size = build.tmp.stat().st_size
         facts = {**facts, "size_bytes": size}
         if size > FOLDER_BYTES:
-            _delete(build.path)
             raise BuildError(
                 f"This cell's file would be {human_size(size)}, larger than the "
                 f"{human_size(FOLDER_BYTES)} the raw data folder may hold."
             )
-        sidecar_path(build.path).write_text(json.dumps(facts), encoding="utf-8")
+        # The sidecar first, then the rename: a file that exists always has its facts next to it.
+        sidecar = sidecar_path(build.path)
+        _write_atomic(sidecar, json.dumps(facts))
+        try:
+            _check_not_cancelled(build)  # the connection may have been turned off while the file was written
+            os.replace(build.tmp, build.path)
+        except BaseException:
+            sidecar.unlink(missing_ok=True)
+            raise
         remove_other_versions(directory, build.cell_id, build.path)
         mark_returned(build.path)
         enforce_budget(directory, build.path)
@@ -628,7 +754,8 @@ def reuse_path(cell_id: int, signature: str) -> Path | None:
     return path if info.st_size > 0 else None
 
 
-def _facts_for(path: Path) -> dict:
+def _facts_for(path: Path) -> dict | None:
+    """The file's facts from memory or its sidecar; None when neither exists (the file is then rebuilt)."""
     with _cond:
         known = _known.get(str(path))
     if known is not None:
@@ -636,7 +763,9 @@ def _facts_for(path: Path) -> dict:
     try:
         facts = json.loads(sidecar_path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {}
+        return None
+    if not isinstance(facts, dict) or not facts.get("rows"):
+        return None
     with _cond:
         _known[str(path)] = facts
     return facts
@@ -690,7 +819,9 @@ def _log_first(db: Session, cell_id: int) -> bool:
     with _cond:
         if (session, cell_id) in _logged:
             return False
-        _logged.add((session, cell_id))
+        _logged[(session, cell_id)] = None
+        while len(_logged) > LOGGED_LIMIT:
+            del _logged[next(iter(_logged))]
     from .activity_log import record_activity
 
     record_activity(
@@ -722,8 +853,8 @@ def _get_raw_data_file(db: Session, args: RawDataFileInput) -> dict:
     cell_id = cell.id
 
     existing = reuse_path(cell_id, signature)
-    if existing is not None:
-        facts = _facts_for(existing)
+    facts = _facts_for(existing) if existing is not None else None
+    if existing is not None and facts is not None:
         mark_returned(existing)  # the 14-day and budget cleanups order by this, not by the file's mtime
         first = _log_first(db, cell_id)
         _local.note = f"raw data file for cell {cell_id}" if first else "skip"
@@ -752,6 +883,10 @@ def _get_raw_data_file(db: Session, args: RawDataFileInput) -> dict:
         "cellxplorer_raw_data_version": str(CONTRACT_VERSION),
     }
     db.close()  # a wait can last minutes: no pooled connection is held through it
+    with _cond:
+        finished = _builds.get(cell_id)
+        if finished is not None and finished.state != "running":
+            del _builds[cell_id]  # whatever it built is gone or has no facts any more: build again
     build = _obtain_build(cell_id, signature, path, pairs, meta)
     with _cond:
         state, facts, error = build.state, build.facts, build.error

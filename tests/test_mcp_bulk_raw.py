@@ -54,10 +54,49 @@ def text_of(result):
     return " ".join(str(item.get("text", "")) for item in result.get("content", []))
 
 
+def rich_raw(n_cycles: int, start: str = "2026-01-01 00:00:00") -> pd.DataFrame:
+    """A realistic cycle: Rest, CC charge, CV charge, Rest, CC discharge; irregular sampling; one null-status
+    row in cycle 1; timestamps with nanosecond digits (Spec 126.16 review 1)."""
+    plan = [
+        (1, "Rest", 0.0, [0, 60, 540], 3.40),
+        (2, "CC_Chg", 1000.0, [10, 100, 400, 1800], 3.5),
+        (3, "CV_Chg", None, [5, 300, 1300, 2500], 4.2),
+        (4, "Rest", 0.0, [0, 600], 4.1),
+        (5, "CC_DChg", -1000.0, [10, 700, 1900], 4.0),
+    ]
+    rows, index, step, clock = [], 0, 0, 0.0
+    origin = pd.Timestamp(start)
+    for cycle in range(1, n_cycles + 1):
+        for step_index, status, current, times, volts in plan:
+            step += 1
+            capacity, previous = 0.0, 0.0
+            for k, elapsed in enumerate(times):
+                index += 1
+                amps = 1000.0 * (1 - elapsed / 3000.0) if status == "CV_Chg" else current
+                capacity += abs(amps) * (elapsed - previous) / 3600.0
+                clock += elapsed - previous
+                previous = elapsed
+                charging = status.endswith("Chg") and not status.endswith("DChg")
+                discharging = status.endswith("DChg")
+                rows.append({
+                    "record_index": index, "cycle": cycle, "step": step, "step_index": step_index,
+                    "status": None if (cycle == 1 and step_index == 5 and k == 1) else status,
+                    "time_s": float(elapsed),
+                    "voltage_v": volts + (0.05 * k if charging else -0.1 * k if discharging else 0.0),
+                    "current_ma": float(amps),
+                    "charge_capacity_mah": capacity if charging else 0.0,
+                    "discharge_capacity_mah": capacity if discharging else 0.0,
+                    "charge_energy_mwh": capacity * 3.7 if charging else 0.0,
+                    "discharge_energy_mwh": capacity * 3.6 if discharging else 0.0,
+                    "timestamp": origin + pd.Timedelta(seconds=clock) + pd.Timedelta(nanoseconds=index * 7 + 123),
+                })
+    return pd.DataFrame(rows)
+
+
 class BulkBase(tasks_base.TasksBase):
     """The Spec 126.2 library plus a two-source cell (5 cycles) and a cell without nominal capacity."""
 
-    EXTRA = {"m1": "11" * 32, "m2": "22" * 32, "n1": "33" * 32}
+    EXTRA = {"m1": "11" * 32, "m2": "22" * 32, "n1": "33" * 32, "r1": "44" * 32, "r2": "55" * 32}
 
     @classmethod
     def setUpClass(cls):
@@ -65,6 +104,8 @@ class BulkBase(tasks_base.TasksBase):
         cls.FRAMES[cls.EXTRA["m1"]] = synth_raw(3, 2.0, 0.005)
         cls.FRAMES[cls.EXTRA["m2"]] = synth_raw(2, 2.0, 0.005)
         cls.FRAMES[cls.EXTRA["n1"]] = synth_raw(4, 2.0, 0.005)
+        cls.FRAMES[cls.EXTRA["r1"]] = rich_raw(3)
+        cls.FRAMES[cls.EXTRA["r2"]] = rich_raw(2, "2026-02-01 00:00:00")
         for source_hash in cls.EXTRA.values():
             directory = cache.raw_path(source_hash).parent
             if directory.exists():
@@ -1091,6 +1132,282 @@ class RawLoadOnAppTests(BulkBase):
                     break
                 time.sleep(0.1)
         self.assertFalse(done["isError"], done)
+
+
+# ------------------------------------------------------------ review 1 fixes
+
+
+class RichFixtureTests(BulkBase):
+    """Rest, CV charge, a null status row and nanosecond timestamps (review 1: R1-F1, F2, F8, test gaps)."""
+
+    def setUp(self):
+        super().setUp()
+        self.rich = self.make_cell("cell-rich", ["r1", "r2"], 2.0)
+
+    def stitched(self):
+        refs = engine.current_source_refs([link.file for link in engine.ordered_cell_source_links(self.rich)])
+        return stitch.stitch_raw(refs)[0]
+
+    def test_the_real_spawned_worker_builds_a_cell_with_rest_cv_null_status_and_nanoseconds(self):
+        with mock.patch.object(mcp_raw_data, "RUN_IN_PROCESS", True):
+            answer = structured(call(self.db, "get_raw_data_file", cell_id=self.rich.id))
+        frame = pd.read_parquet(answer["path"])
+        stitched = self.stitched()
+        self.assertEqual(len(frame), len(stitched))
+        self.assertEqual(set(frame["kind"]), {"charge", "discharge", "rest"})
+        self.assertEqual(set(frame["mode"].dropna()), {"CC", "CV"})
+        self.assertTrue(frame.loc[frame["kind"] == "rest", "mode"].isna().all())
+        nulls = frame[frame["status"].isna()]
+        self.assertEqual(len(nulls), 2)  # cycle 1 of each source
+        self.assertEqual(set(nulls["kind"]), {"discharge"})
+        self.assertTrue(nulls["mode"].isna().all())
+        self.assertEqual(str(frame["timestamp"].dtype), "datetime64[us]")
+        self.assertEqual(frame["timestamp"].tolist(), stitched["timestamp"].dt.floor("us").tolist())
+        self.assertEqual(
+            frame["test_time_s"].tolist(), mcp_step_table.test_clock_s(stitched).tolist()
+        )
+
+    def test_selective_and_whole_record_paths_agree_on_an_irregular_two_source_cell(self):
+        def rows():
+            return structured(call(self.db, "get_step_table", cell_ids=[self.rich.id]))["cells"][0]["rows"]
+
+        indexed = rows()
+        with mock.patch.object(time_capacity_path, "load_indexed_time_capacity_raw", return_value=None):
+            whole = rows()
+        self.assertEqual(indexed, whole)
+        self.assertEqual({r["kind"] for r in indexed}, {"charge", "discharge", "rest"})
+        self.assertIn("CV", {r.get("mode") for r in indexed})
+        self.assertEqual(max(r["cycle"] for r in indexed), 5)
+        # a partial range anchors the clock the same way
+        with mock.patch.object(stitch, "stitch_raw", wraps=stitch.stitch_raw) as spy:
+            part = structured(call(self.db, "get_step_table", cell_ids=[self.rich.id], cycle_start=3, cycle_end=5))
+        spy.assert_not_called()
+        self.assertEqual(part["cells"][0]["rows"], [r for r in indexed if r["cycle"] >= 3])
+        # and it is the file's clock: a step starts at its first row's clock less its step time
+        frame = pd.read_parquet(structured(call(self.db, "get_raw_data_file", cell_id=self.rich.id))["path"])
+        for row in indexed:
+            group = frame[(frame["cycle"] == row["cycle"]) & (frame["step_index"] == row["step_index"])]
+            start = (group["test_time_s"].iloc[0] - group["step_time_s"].iloc[0]) / 3600.0
+            self.assertAlmostEqual(row["start_time_h"], start, places=9, msg=str(row))
+
+    def test_only_the_four_documented_kinds_leave_the_step_table_and_the_file(self):
+        frame = pd.DataFrame({"status": ["Unverified", "CC_Chg", "CC_DChg", "Rest"], "current_ma": [0.0, 1.0, -1.0, 0.0]})
+        self.assertEqual(mcp_step_table.row_kinds(frame).tolist(), ["other", "charge", "discharge", "rest"])
+        with mock.patch("app.services.time_capacity_derived.phase_from_raw", return_value=["weird", "charge", "rest", "unverified"]):
+            self.assertEqual(
+                mcp_step_table.row_kinds(frame.assign(status=["a", "b", "c", "d"])).tolist(),
+                ["other", "charge", "rest", "other"],
+            )
+
+    def test_arrow_conversion_of_missing_strings_and_timestamps(self):
+        import numpy as np
+
+        strings = mcp_raw_data.to_arrow(np.array(["CC", None, pd.NA, float("nan")], dtype=object), "string")
+        self.assertEqual(strings.to_pylist(), ["CC", None, None, None])
+        nanos = pd.Series([pd.Timestamp("2026-01-01 00:00:01.123456789"), pd.NaT])
+        self.assertEqual(
+            mcp_raw_data.to_arrow(nanos.to_numpy(), "timestamp").to_pylist(),
+            [pd.Timestamp("2026-01-01 00:00:01.123456").to_pydatetime(), None],
+        )
+        aware = pd.Series(pd.to_datetime(["2026-01-01T02:00:00.123456789+02:00"]))
+        self.assertEqual(
+            mcp_raw_data.to_arrow(aware, "timestamp").to_pylist(),
+            [pd.Timestamp("2026-01-01 00:00:00.123456").to_pydatetime()],  # naive UTC
+        )
+        self.assertIn("UTC", dict((c[0], c[2]) for c in mcp_raw_data.COLUMNS)["timestamp"])
+
+    def test_hidden_names_never_rewrite_the_path_even_for_cells_named_data_and_mcp(self):
+        for name in ("data", "mcp"):
+            self.db.add(Cell(name=name))
+        self.db.commit()
+        mcp_access.update_settings(self.db, hide_names=True)
+        self.db.commit()
+        answer = structured(call(self.db, "get_raw_data_file", cell_id=self.rich.id))
+        path = Path(answer["path"])
+        self.assertTrue(path.exists())
+        self.assertEqual(path.parent, mcp_raw_data.data_dir())
+        self.assertIn(str(path), answer["read_example"])
+        again = structured(call(self.db, "get_raw_data_file", cell_id=self.rich.id))
+        self.assertEqual(again["path"], str(path))
+        self.assertNotIn("cell-rich", json.dumps(answer))
+        self.assertNotIn("PRIVATE", json.dumps(answer))
+
+
+class StepTableBoundsTests(BulkBase):
+    def test_a_cancelled_call_stops_between_chunks(self):
+        fake = mock.Mock()
+        fake.check.side_effect = mcp_calls.CallCancelled()
+        with mock.patch.object(mcp_calls, "current", return_value=fake), mcp_access.use(mcp_access.build(self.db)):
+            with self.assertRaises(mcp_calls.CallCancelled):
+                mcp_step_table._get_step_table(self.db, mcp_step_table.StepTableInput(cell_ids=[self.multi.id]))
+        fake.check.assert_called()
+
+    def test_the_scan_is_bounded_and_names_the_next_cycle(self):
+        with mock.patch.object(mcp_step_table, "MAX_SCAN_CYCLES", 2):
+            result = structured(call(self.db, "get_step_table", cell_ids=[self.multi.id, self.nonom.id], step_kinds=["rest"]))
+        self.assertTrue(result["truncated"])
+        self.assertEqual(result["first_cycle_not_returned"], {"cell_id": self.multi.id, "cycle": 3})
+        first, second = result["cells"]
+        self.assertEqual(first["rows"], [])  # no rest steps: the cut is by cycles looked at, not rows
+        self.assertTrue(first["truncated"])
+        self.assertEqual(first["first_cycle_not_returned"], 3)
+        self.assertTrue(second["truncated"])
+        self.assertEqual((second["rows"], second["first_cycle_not_returned"]), ([], 1))
+        self.assertIn("ask again from cycle 3", result["summary"])
+
+    def test_cells_after_a_row_truncation_carry_their_own_marker(self):
+        with mock.patch.object(mcp_step_table, "MAX_ROWS", 4):
+            result = structured(call(self.db, "get_step_table", cell_ids=[self.multi.id, self.nonom.id]))
+        first, second = result["cells"]
+        self.assertEqual((first["truncated"], first["first_cycle_not_returned"]), (True, 3))
+        self.assertEqual((second["truncated"], second["first_cycle_not_returned"], second["n_rows"]), (True, 1, 0))
+        whole = structured(call(self.db, "get_step_table", cell_ids=[self.multi.id, self.nonom.id]))
+        self.assertFalse(whole["truncated"])
+        self.assertFalse(any(block["truncated"] for block in whole["cells"]))
+
+
+class MetricNitTests(BulkBase):
+    def test_thresholds_keep_two_decimals_and_cycles_start_at_one(self):
+        refused = call(self.db, "get_cycle_metrics", samples=[self.sample("c1")], retention_thresholds_pct=[79.999999])
+        self.assertTrue(refused["isError"])
+        self.assertIn("at most 2 decimals", text_of(refused))
+        ok = structured(call(self.db, "get_cycle_metrics", samples=[self.sample("c1")], retention_thresholds_pct=[79.99, 80]))
+        names = {key for sample in ok["samples"] for key in sample.get("metrics", {})}
+        self.assertIn("cycles_to_79.99_pct", names)
+        self.assertIn("cycles_to_80_pct", names)
+        for bad in ([0], [-3]):
+            self.assertTrue(call(self.db, "get_cycle_metrics", samples=[self.sample("c1")], retention_at_cycles=bad)["isError"])
+        schema = {t["name"]: t for t in mcp_tools.list_tools()}["get_cycle_metrics"]["inputSchema"]
+        branches = schema["properties"]["retention_at_cycles"]["anyOf"]
+        self.assertEqual(next(b for b in branches if b.get("type") == "array")["items"]["minimum"], 1)
+
+
+class PlotErrorLoggingTests(BulkBase):
+    def test_an_unexpected_plot_error_is_logged_with_its_traceback(self):
+        task = structured(call(self.db, "start_task", title="logs", samples=[self.sample("c1")], plots=self.three_plots()))
+        real = mcp_task_tools._family_values
+
+        def broken(db, view, *args, **kwargs):
+            if view["family"] == "time_capacity":
+                raise RuntimeError("boom-in-plot")
+            return real(db, view, *args, **kwargs)
+
+        with mock.patch.object(mcp_task_tools, "_family_values", broken), \
+                self.assertLogs("app.services.mcp_task_tools", level="ERROR") as logs:
+            many = structured(call(self.db, "get_task_values", task_id=task["task_id"], all_plots=True))
+        self.assertEqual(many["plots"][2]["error"], "internal error")
+        self.assertIn("boom-in-plot", "\n".join(logs.output))
+
+
+class RawReviewTests(BulkBase):
+    def raw(self, cell=None):
+        return call(self.db, "get_raw_data_file", cell_id=(cell or self.multi).id)
+
+    def test_a_row_group_never_exceeds_twice_the_target_even_inside_one_cycle(self):
+        with mock.patch.object(mcp_raw_data, "ROW_GROUP_ROWS", 1):
+            answer = structured(self.raw())
+        parquet = pq.ParquetFile(answer["path"])
+        sizes = [parquet.metadata.row_group(i).num_rows for i in range(parquet.num_row_groups)]
+        self.assertEqual(sum(sizes), 20)
+        self.assertLessEqual(max(sizes), 2)
+
+    def test_the_sidecar_is_in_place_before_the_file_is_renamed(self):
+        seen = []
+        real = os.replace
+
+        def spy(source, target, *a, **k):
+            if str(target).endswith(".parquet"):
+                seen.append(mcp_raw_data.sidecar_path(Path(target)).exists())
+            return real(source, target, *a, **k)
+
+        with mock.patch.object(mcp_raw_data.os, "replace", spy):
+            structured(self.raw())
+        self.assertEqual(seen, [True])
+
+    def test_a_missing_sidecar_means_rebuild_not_a_degraded_answer(self):
+        first = structured(self.raw())
+        sidecar = mcp_raw_data.sidecar_path(Path(first["path"]))
+        self.assertTrue(sidecar.exists())
+        sidecar.unlink()
+        mcp_raw_data._known.clear()
+        again = structured(self.raw())
+        self.assertFalse(again["reused"])
+        self.assertEqual(again["rows"], 20)
+        self.assertTrue(sidecar.exists())
+        self.assertTrue(structured(self.raw())["reused"])
+
+    def test_a_cancel_between_the_write_and_the_rename_leaves_nothing(self):
+        real = mcp_raw_data.write_raw_file
+
+        def then_off(refs, out_path, meta, rows, progress=None):
+            facts = real(refs, out_path, meta, rows, progress)
+            mcp_connector.set_connector(Session(bind=self.db.get_bind()), enabled=False)
+            return facts
+
+        with mock.patch.object(mcp_raw_data, "write_raw_file", then_off):
+            result = self.raw()
+        self.assertTrue(result["isError"])
+        directory = mcp_raw_data.data_dir()
+        self.assertEqual(list(directory.glob("*")) if directory.exists() else [], [])
+        mcp_connector.set_connector(self.db, enabled=True)
+
+    def test_the_ledger_survives_a_restart_and_is_written_atomically(self):
+        first = Path(structured(self.raw())["path"])
+        directory = first.parent
+        ledger = directory / mcp_raw_data.LEDGER_NAME
+        self.assertIn(first.name, json.loads(ledger.read_text()))
+        stamp = json.loads(ledger.read_text())[first.name]
+        # a restart: the memory is empty, the ledger holds an older entry too
+        ledger.write_text(json.dumps({first.name: stamp, "cell-7-aaaaaaaaaaaa.parquet": 5.0}))
+        mcp_raw_data.reset_for_tests()
+        structured(self.raw())  # a reuse: must merge, not overwrite
+        saved = json.loads(ledger.read_text())
+        self.assertIn("cell-7-aaaaaaaaaaaa.parquet", saved)
+        self.assertGreaterEqual(saved[first.name], stamp)
+        # and a build after another restart keeps both entries
+        mcp_raw_data.reset_for_tests()
+        second = Path(structured(self.raw(self.nonom))["path"])
+        saved = json.loads(ledger.read_text())
+        self.assertTrue({first.name, second.name, "cell-7-aaaaaaaaaaaa.parquet"} <= set(saved))
+        self.assertEqual([p.name for p in directory.glob("*.tmp-*")], [])
+
+    def test_logged_pairs_are_bounded(self):
+        token = mcp_tasks.CURRENT_SESSION.set("bound-session")
+        self.addCleanup(mcp_tasks.CURRENT_SESSION.reset, token)
+        with mock.patch.object(mcp_raw_data, "LOGGED_LIMIT", 3):
+            for cell_id in range(1, 8):
+                mcp_raw_data._log_first(self.db, cell_id)
+        self.assertEqual(len(mcp_raw_data._logged), 3)
+        self.assertIn(("bound-session", 7), mcp_raw_data._logged)
+
+    @unittest.skipUnless(os.name == "nt", "an open file blocks deletion on Windows only")
+    def test_a_file_still_open_survives_the_purge_is_logged_and_goes_at_the_next_connection_on(self):
+        path = Path(structured(self.raw())["path"])
+        other = path.parent / "cell-9-aaaaaaaaaaaa.parquet"
+        other.write_bytes(b"x")
+        with open(path, "rb"):
+            with self.assertLogs("app.services.mcp_raw_data", level="WARNING") as logs:
+                mcp_connector.set_connector(self.db, enabled=False)
+            self.assertTrue(path.exists())  # an assistant is still reading it
+            self.assertFalse(other.exists())  # the others went
+            self.assertTrue((path.parent / mcp_raw_data.PENDING_NAME).exists())
+            self.assertIn(path.name, "\n".join(logs.output))
+        mcp_connector.set_connector(self.db, enabled=True)  # retry
+        self.assertFalse(path.exists())
+        self.assertFalse(mcp_raw_data.data_dir().exists())
+
+    @unittest.skipUnless(os.name == "nt", "an open file blocks deletion on Windows only")
+    def test_a_left_over_file_is_retried_at_the_next_build_without_touching_new_files(self):
+        path = Path(structured(self.raw())["path"])
+        with open(path, "rb"):
+            with self.assertLogs("app.services.mcp_raw_data", level="WARNING"):
+                mcp_raw_data.purge_all()
+            self.assertTrue(path.exists())
+        # connection still on in this test: a build for another cell runs the retry first
+        newer = Path(structured(self.raw(self.nonom))["path"])
+        self.assertFalse(path.exists())
+        self.assertTrue(newer.exists())
+        self.assertFalse((newer.parent / mcp_raw_data.PENDING_NAME).exists())
 
 
 if __name__ == "__main__":

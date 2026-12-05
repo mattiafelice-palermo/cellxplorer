@@ -457,7 +457,7 @@ def call_tool(
         mcp_calls.CURRENT.reset(call_token)
         mcp_calls.close_call(call)
     real_result = result
-    result = _scrub_result(access, result)
+    result = _scrub_result(access, result, name)
     # A cancelled call's reply is dropped by the bridge: nothing was sent, so nothing is recorded as sent.
     _record_visibility(
         spec, arguments or {}, parsed, result, session, sent=not (call and call.cancelled), real_result=real_result
@@ -465,13 +465,18 @@ def call_tool(
     return result
 
 
-def _scrub_result(access: mcp_access.Access, result: dict) -> dict:
+def _scrub_result(access: mcp_access.Access, result: dict, tool: str = "") -> dict:
     """Replace real names by labels in everything text a result returns (Spec 126.14); figures are untouched."""
     if not access.hide_names:
         return result
     out = dict(result)
     structured = result.get("structuredContent")
     scrubbed = access.scrub(structured) if isinstance(structured, (dict, list)) else structured
+    if tool == "get_raw_data_file" and isinstance(structured, dict) and isinstance(scrubbed, dict):
+        # The path and the read example are the app's own text: a library name such as "data" must not rewrite them.
+        for key in ("path", "read_example"):
+            if key in structured:
+                scrubbed[key] = structured[key]
     if structured is not None:
         out["structuredContent"] = scrubbed
     content = []

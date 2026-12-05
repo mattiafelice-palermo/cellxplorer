@@ -282,6 +282,10 @@ def set_connector(
                 issued = {"client": client, "key": key}
                 events.append(("mcp_client_created", f"AI client '{client['name']}' was created."))
             events.append(("mcp_connection_enabled", "AI connection turned on."))
+            # Raw data files an earlier turn-off could not delete (one still open) go now (Spec 126.16).
+            from . import mcp_raw_data
+
+            mcp_raw_data.retry_pending_purge()
         else:
             _set(db, ENABLED_KEY, "0")
             remove_connector_file()

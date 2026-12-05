@@ -12,7 +12,7 @@ descriptive statistics of ``compare_groups``, which makes no significance claim.
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import Field
 from sqlalchemy.orm import Session
@@ -126,6 +126,12 @@ def _validated_thresholds(thresholds: list[float] | None, at_cycles: list[int] |
     for t in clean_t:
         if not (1.0 <= t <= 100.0):
             raise ToolInputError(f"retention_thresholds_pct values must be between 1 and 100; got {t:g}.")
+        if abs(t * 100 - round(t * 100)) > 1e-6:
+            # The metric's name carries the value: 79.999999 must never be reported as the app's 80.
+            raise ToolInputError(f"retention_thresholds_pct values may have at most 2 decimals; got {t!r}.")
+    for c in clean_c:
+        if c < 1:
+            raise ToolInputError(f"retention_at_cycles values must be 1 or more; got {c}.")
     return clean_t, clean_c
 
 
@@ -409,7 +415,7 @@ class CycleMetricsInput(_Strict):
     samples: list[SampleRef] = Field(min_length=1, max_length=mcp_cycles.MAX_SAMPLES)
     settings: CycleSettings = Field(default_factory=CycleSettings)
     retention_thresholds_pct: list[float] | None = Field(None, min_length=1, max_length=MAX_THRESHOLDS, description=THRESHOLDS_NOTE)
-    retention_at_cycles: list[int] | None = Field(None, min_length=1, max_length=MAX_AT_CYCLES, description=AT_CYCLES_NOTE)
+    retention_at_cycles: list[Annotated[int, Field(ge=1)]] | None = Field(None, min_length=1, max_length=MAX_AT_CYCLES, description=AT_CYCLES_NOTE)
 
 
 def _get_cycle_metrics(db: Session, args: CycleMetricsInput) -> dict:
@@ -477,7 +483,7 @@ class CompareGroupsInput(_Strict):
         ),
     )
     retention_thresholds_pct: list[float] | None = Field(None, min_length=1, max_length=MAX_THRESHOLDS, description=THRESHOLDS_NOTE)
-    retention_at_cycles: list[int] | None = Field(None, min_length=1, max_length=MAX_AT_CYCLES, description=AT_CYCLES_NOTE)
+    retention_at_cycles: list[Annotated[int, Field(ge=1)]] | None = Field(None, min_length=1, max_length=MAX_AT_CYCLES, description=AT_CYCLES_NOTE)
 
 
 NO_SIGNIFICANCE_NOTE = (

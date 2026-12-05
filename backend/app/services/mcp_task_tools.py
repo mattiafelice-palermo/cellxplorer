@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import logging
 import threading
 from datetime import datetime, timezone
 from typing import Any, Literal
@@ -20,6 +21,8 @@ from sqlalchemy.orm import Session
 from .. import config
 from . import mcp_access, mcp_calc_jobs, mcp_calls, mcp_cycles, mcp_families, mcp_render_queue, mcp_tasks, mcp_time_capacity
 from .mcp_cycles import CycleSettings, RetentionReference, SampleRef, ToolInputError, _Strict
+
+logger = logging.getLogger(__name__)
 
 # Beyond this a figure is kept as a file but not sent inline to the client.
 MAX_INLINE_BYTES = 8 * 1024 * 1024
@@ -753,6 +756,7 @@ def _get_values_of_plots(db: Session, args: TaskValuesInput) -> dict:
                 )
                 continue
             except Exception:
+                logger.exception("MCP get_task_values: plot %s of task %s failed", view["plot_key"], args.task_id)
                 failed += 1
                 entries.append(
                     {"plot_key": view["plot_key"], "name": view["name"], "family": view["family"], "error": "internal error"}
