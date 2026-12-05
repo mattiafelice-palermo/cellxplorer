@@ -497,6 +497,16 @@ class ExportValuesInput(_Strict):
             f"(at most {mcp_time_capacity.MAX_POINTS})."
         ),
     )
+    max_total_points: int | None = Field(
+        None,
+        ge=2,
+        le=mcp_time_capacity.MAX_TOTAL_POINTS,
+        description=(
+            "Time/Capacity only: the most points over all curves in the file; default "
+            f"{mcp_time_capacity.MAX_TOTAL_POINTS} (a file is not sent to the assistant, so it keeps far more "
+            "than get_task_values returns)."
+        ),
+    )
 
 
 def _reduction_markers(values: dict) -> dict:
@@ -520,14 +530,21 @@ def _reduction_markers(values: dict) -> dict:
     if downsampled:
         markers["downsampled"] = True
         notes.append(
-            "The file holds downsampled curves (at most max_points points per series); "
-            "ask for fewer cycles or a larger max_points for more detail."
+            "The file holds downsampled curves (at most max_points points per series"
+            + (
+                f", and {values.get('max_total_points')} points over all curves"
+                if values.get("total_budget_applied")
+                else ""
+            )
+            + "); ask for fewer cycles, or a larger max_points or max_total_points, for more detail."
         )
     if truncated:
         markers["truncated"] = True
         notes.append("Some series were capped at their value limit; the file does not hold all of their values.")
     if values.get("engine_sampled"):
         markers["engine_sampled"] = True
+    if values.get("total_budget_applied"):
+        markers["total_budget_applied"] = True
     if notes:
         markers["note"] = " ".join(notes)
     return markers
@@ -537,7 +554,12 @@ def _export_values(db: Session, args: ExportValuesInput) -> dict:
     view = mcp_tasks.current_plot(args.task_id, args.plot_key)
     values = mcp_task_tools._get_task_values(
         db,
-        mcp_task_tools.TaskValuesInput(task_id=args.task_id, plot_key=args.plot_key, max_points=args.max_points),
+        mcp_task_tools.TaskValuesInput(
+            task_id=args.task_id,
+            plot_key=args.plot_key,
+            max_points=args.max_points,
+            max_total_points=args.max_total_points or mcp_time_capacity.MAX_TOTAL_POINTS,
+        ),
     )
     table = mcp_exports.values_table(view["family"], values)
     rows = mcp_exports.row_count(table)

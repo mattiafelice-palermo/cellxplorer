@@ -295,3 +295,33 @@ Preflight: the first run failed in `tests.test_analysis_family_workers` and
 provenance-saving compute and wrote them into the result, which can be the cached object. Fixed as
 described above; the two modules and `tests.test_mcp_review2_editor` passed (30 tests), then
 `python scripts\preflight.py`: PREFLIGHT PASSED, exit 0 (308 test files/modules, 4/4 stages).
+
+# 126 — Driving CellXplorer analyses through MCP: review 4
+
+Independent read-only re-review of the review-3 fixes (`2b6764a3..c7b5cfa7`), 2026-12-05. The
+reviewer confirmed R3-F1 to R3-F7 and the nits as fixed: approvals, the bridge, export naming,
+task-figure ownership, the compute-route baseline and the editor's quiet adoption, with no science
+defect and no way for the editor to lose unsaved or just-saved work or to loop. One important and
+two minor findings remained, all in the new Time/Capacity answer cache and budget.
+
+- **R4-F1 — important — the Time/Capacity answer cache froze badges, including real file names.**
+  A repeat call after "Hide real names" was turned on returned the badges rendered while names
+  were shown. Resolved: badges are never cached; every call, hit or miss, renders them from the
+  current result under the current setting. Test: toggling hiding between two identical calls.
+- **R4-F2 — minor — the cache froze source-availability badges** (offline, changed), which are
+  outside the data signature. Resolved by the same change; test: a second call without the badge
+  returns none.
+- **R4-F3 — minor — exports were cut to the 15,000-point answer budget.** A file is not sent to the
+  assistant, so `export_values` now asks for up to 200,000 points over all curves (its own
+  `max_total_points` input), reports `total_budget_applied`, and its note names the total budget
+  when that was the limit.
+- **Nits.** The total budget is shared only over the series that can be returned (400), not 800.
+  Accepted: the per-series floor of 4 points can exceed a tiny `max_total_points`; the phase
+  coding in `_groups` stays a comprehension (output matched the old loop); the post-gate revision
+  check can refuse a call that needed no approval in a tiny window (the tool's own
+  `expected_revision` would refuse it anyway); two identical in-flight calls that join one
+  approval share one client prompt entry (predates this work); a quiet reload returns a clean
+  editor to its opening view (nothing is lost).
+
+Verification: `tests.test_mcp_review4` (5 tests) plus the related Time/Capacity, privacy, export
+and science modules, 102 tests OK. `python scripts\preflight.py`: PREFLIGHT PASSED, exit 0, first run (4/4 stages).

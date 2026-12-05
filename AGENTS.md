@@ -437,6 +437,7 @@ Cellxplorer/
 │   ├── test_mcp_review3_privacy.py Review 3: badge source labels, task-figure ownership, export names (Spec 126)
 │   ├── test_mcp_review3_timecap.py Review 3: Time/Capacity total point budget, exact pass, cache (Spec 126)
 │   ├── test_mcp_review3_approvals.py Review 3: timed-out waits, task revision during approval (Spec 126)
+│   ├── test_mcp_review4.py         Review 4: Time/Capacity cache never freezes badges, export point budget (Spec 126)
 │   ├── test_mcp_family_golden_parity.py MCP family values against the routes on the golden corpus (Spec 126.8)
 │   ├── test_chargeability.py       Formula matching and raw-curve scientific tests
 │   ├── test_rate_capability.py     Sweep, CC-only, and common-rate normalization tests

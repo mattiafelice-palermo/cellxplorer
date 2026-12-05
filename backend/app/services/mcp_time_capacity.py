@@ -361,12 +361,14 @@ def shape_values(
             hit = _shaped_cache.get(key)
             if hit is not None:
                 _shaped_cache.move_to_end(key)
-                return copy.deepcopy(hit)
+                # Badges are never cached: they follow source availability (outside the data
+                # signature) and the current "Hide real names" setting (Review 4, R4-F1/F2).
+                return {**copy.deepcopy(hit), "badges": mcp_cycles.plain_badges(result)}
     out = _shape(result, spec, settings, max_points, db, total_points)
     unavailable = out.pop("exact_unavailable", False)
     if key is not None and not unavailable:
         with _shaped_lock:
-            _shaped_cache[key] = copy.deepcopy(out)
+            _shaped_cache[key] = copy.deepcopy({k: v for k, v in out.items() if k != "badges"})
             while len(_shaped_cache) > _SHAPED_CACHE_SIZE:
                 _shaped_cache.popitem(last=False)
     return out
@@ -407,7 +409,7 @@ def _shape(result: dict, spec: dict, settings: Any, max_points: int, db: Any, to
             continue
         plans.append((trace, length, _groups(trace, length, derivative)))
     allotment = allocate_points(
-        [len(rows) for _t, _n, groups in plans for _c, _p, rows in groups][: MAX_SERIES * 2], max_points, total_points
+        [len(rows) for _t, _n, groups in plans for _c, _p, rows in groups][:MAX_SERIES], max_points, total_points
     )
     budget_thinned = sum(
         min(len(rows), max_points) for _t, _n, groups in plans for _c, _p, rows in groups
