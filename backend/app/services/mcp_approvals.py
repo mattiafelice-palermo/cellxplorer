@@ -101,8 +101,9 @@ def _purge_locked() -> None:
             approval.cancel_reason = TASK_CHANGED
             if approval.waiters <= 0:
                 _approvals.pop(approval.approval_id, None)
-    # A session that ended (idle expiry) cannot answer for its pending requests.
-    for approval in _approvals.values():
+    # A session that ended (idle expiry) cannot answer for its pending requests. A snapshot: the
+    # session lookup may end a session whose bridge is gone, which removes answered approvals.
+    for approval in list(_approvals.values()):
         if approval.state == "pending":
             session = mcp_sessions.get(approval.session_id)
             if session is None or session.ended:

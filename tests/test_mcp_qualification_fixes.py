@@ -114,6 +114,27 @@ class DeadBridgeTests(ConnectorTestBase):
         self.now += 60
         self.assertEqual(len(mcp_sessions.snapshot()), 1)
 
+    def test_a_bridge_found_dead_while_approvals_are_listed_does_not_break_the_list(self):
+        # The approval list looks up each pending request's session; that lookup may end another
+        # session whose bridge is gone, which removes that session's answered approvals.
+        self.open("session-dead-2", 4246)
+        live = self.open("session-live-2", 4247)
+        with mcp_approvals._cond:
+            mcp_approvals._approvals["a-answered"] = mcp_approvals.Approval(
+                "a-answered", "session-dead-2", "Codex", "rename_cell", "change", "Rename", "h2",
+                "policy", self.now, state="approved", decision="once",
+            )
+            mcp_approvals._approvals["a-pending"] = mcp_approvals.Approval(
+                "a-pending", live.id, "Codex", "create_analysis", "create", "Make", "h3",
+                "policy", self.now,
+            )
+        self.verdicts[4246] = process_identity.GONE
+        self.now += mcp_sessions.LIVENESS_INTERVAL_SECONDS + 1
+        listed = mcp_approvals.pending_list()
+        self.assertEqual([a["approval_id"] for a in listed], ["a-pending"])
+        self.assertNotIn("a-answered", mcp_approvals._approvals)
+        self.assertEqual([s["session_id"] for s in mcp_sessions.snapshot()], [live.id])
+
     def test_the_check_is_throttled(self):
         calls = []
         mcp_sessions.set_liveness_for_tests(lambda pid, started: calls.append(pid) or process_identity.ALIVE)
