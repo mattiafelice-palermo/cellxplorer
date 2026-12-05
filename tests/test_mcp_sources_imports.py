@@ -399,7 +399,7 @@ class IndexSearchTests(IndexBase):
         self.share(hide_names=True)
         data = structured(self.search())
         names = [r["filename"] for r in data["files"]]
-        label = lambda path, ext: f"File {mcp_file_inspect.make_ref(path)[2:8]}.{ext}"
+        label = lambda path, ext: f"File {mcp_file_inspect.make_ref(path)[2:14]}.{ext}"
         self.assertEqual(
             sorted(names),
             sorted([label("C:\\cycling\\alpha_one.ndax", "ndax"), label("C:\\cycling\\beta_two.ndax", "ndax"), label("C:\\cycling\\gamma.mpr", "mpr")]),

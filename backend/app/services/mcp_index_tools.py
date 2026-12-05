@@ -9,6 +9,7 @@ barcodes, remarks, part numbers and device information are never returned or sea
 
 from __future__ import annotations
 
+import ntpath
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -398,11 +399,11 @@ class AddIndexFolderInput(_Strict):
 
 def _precheck_add_folder(db: Session, args: AddIndexFolderInput, *, before_approval: bool = True) -> None:
     path = args.path.strip()
-    if not os.path.isabs(path) and not mcp_file_inspect._is_unc(path):
+    if not os.path.isabs(path) and not mcp_file_inspect.is_network_path(path):
         raise ToolInputError("Give an absolute folder path.")
     mcp_file_inspect.note_path(path, "the folder")
     # A network path is not touched before the scientist agreed; the handler checks it afterwards.
-    if not (before_approval and mcp_file_inspect._is_unc(path)) and not Path(path).is_dir():
+    if not (before_approval and mcp_file_inspect.is_network_path(path)) and not Path(path).is_dir():
         raise ToolInputError("That folder does not exist.")
     config = import_search_index.load_config(db)
     if any(import_search_index.path_key(root["path"]) == import_search_index.path_key(path) for root in config["roots"]):
@@ -418,9 +419,12 @@ def _add_index_folder(db: Session, args: AddIndexFolderInput) -> dict:
 
     _precheck_add_folder(db, args, before_approval=False)
     config = import_search_index.load_config(db)
+    folder = args.path.strip()
+    if mcp_file_inspect.is_network_path(folder):
+        folder = ntpath.normpath(folder.replace("/", chr(92)))  # one spelling, whatever the assistant typed
     root = {
         "id": str(uuid.uuid4()),
-        "path": args.path.strip(),
+        "path": folder,
         "enabled": True,
         "refresh_hours": 24,
         "network_load_acknowledged": False,

@@ -121,11 +121,16 @@ class Env:
         raise AssertionError("the import did not finish")
 
     def prepare(self, *names):
-        """Build the caches the continuation check reads (the app does this in the background)."""
+        """Let the app prepare the sources the way an AI client does: check them as a new chain until ready."""
         paths = [self.path(n) for n in names]
-        previews, _failures = mcp_file_inspect.inspect(self.db, paths, "safe")
-        for path in paths:
-            cache.build(previews[path]["hash"], path)
+        if not paths:
+            return None
+        for _ in range(600):
+            view = structured(mcp_tools.call_tool(self.db, "check_continuation", {"paths": paths}))
+            if view["ready"]:
+                return view
+            time.sleep(0.1)
+        raise AssertionError("the sources were not prepared")
 
     def import_cells(self, cells, **extra):
         self.prepare(*{Path(f).name for entry in cells for f in entry["files"] if len(entry["files"]) > 1})
@@ -210,9 +215,27 @@ class ImportTests(EndToEndBase):
         self.assertEqual(self.db.query(Cell).filter(Cell.name == "Other").count(), 0)
         again = structured(as_client("client-a", "import_cells", cells=cells, request_id="shared-id"))
         self.assertTrue(again["already_started"])
-        self.assertEqual(again["job_id"], job_id)
+        self.assertIsNone(again["job_id"])  # no live job: the answer comes from the stored submission
+        self.assertEqual(again["status"], "completed")
         self.assertEqual(self.db.query(Cell).filter(Cell.name == "Single").count(), 1)
         self.assertEqual(job["status"], "completed")
+
+    def test_a_reused_job_id_after_a_restart_is_not_taken_for_the_submission_job(self):
+        env = self.env
+        cells = [{"name": "Single", "files": [env.path("cell one.ndax")]}]
+        first = call(self.db, "import_cells", cells=cells, request_id="reuse-id")
+        env.wait(first)
+        job_id = structured(first)["job_id"]
+        background_jobs.clear_jobs()  # a restart: the counter starts again, so the next job gets the same number
+        other = background_jobs.create_job(
+            kind="import_register", title="t", description="d", total=1, items=[{"id": "0", "label": "x"}], token="somebody-else"
+        )
+        self.assertEqual(other, job_id)
+        again = structured(call(self.db, "import_cells", cells=cells, request_id="reuse-id"))
+        self.assertTrue(again["already_started"])
+        self.assertIsNone(again["job_id"])
+        self.assertEqual(again["status"], "completed")
+        self.assertEqual(structured(call(self.db, "get_import_job", request_id="reuse-id"))["status"], "completed")
 
     def test_a_repeated_call_still_asks_and_its_card_says_it_only_reports(self):
         env = self.env
@@ -299,7 +322,7 @@ class ContinuationTests(EndToEndBase):
         text = json.dumps(view)
         for real in ("cell one.ndax", "cell three.ndax", "my data"):
             self.assertNotIn(real, text)
-        label = lambda path: f"File {mcp_file_inspect.make_ref(path)[2:8]}.ndax"  # the file's own id, in every tool
+        label = lambda path: f"File {mcp_file_inspect.make_ref(path)[2:14]}.ndax"  # the file's own id, in every tool
         self.assertIn(label(three), text)
         self.assertIn("Source 1.ndax", text)
         two = self.env.path("cell two.ndax")

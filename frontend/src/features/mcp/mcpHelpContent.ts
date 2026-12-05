@@ -287,7 +287,7 @@ export const HELP_SOURCE: HelpSection[] = [
         text:
           "Tick File paths and checksums under [[extraDetails]] and the assistant can see where each source file is and its checksum, for many cells at once. " +
           "Those paths show real file and folder names even when [[hideNames]] is on. Barcodes, remarks and device identifiers are still never shared. " +
-          "Without them, and with [[hideNames]] on, file names are replaced by labels such as File 3f9a2c.ndax (the same file always has the same label) and the assistant cannot search or sort by file name. " +
+          "Without them, and with [[hideNames]] on, file names are replaced by labels such as File 3f9a2c71b0de.ndax (the same file always has the same label) and the assistant cannot search or sort by file name. " +
           "A file that is already imported in a cell outside your chosen folders is reported as imported without naming the cell. " +
           "Files on a network share are only read when they are in a folder of the file index, which you choose; the assistant asks you before adding one.",
       },
@@ -295,7 +295,7 @@ export const HELP_SOURCE: HelpSection[] = [
         text: "What the assistant can do with source files, by the category each action falls in:",
         items: [
           "Read: list the source files of cells, search the file index (files on disk, imported or not, for example every file with more than 300 cycles), read how far indexing has got and follow an import.",
-          "Work: check files before importing, check whether files or another cell continue a cell, and start a refresh of the index.",
+          "Work: check files before importing, check whether files or another cell continue a cell (or, without a cell, how several files would form one new cell, which also starts preparing them), and start a refresh of the index.",
           "Create: import files as new cells, one file per cell or several files as one continued cell.",
           "Change: attach continuation files to a cell, reorder a cell's sources, add a folder to the index, and merge a cell that was imported separately into the cell it continues.",
         ],
@@ -310,8 +310,8 @@ export const HELP_SOURCE: HelpSection[] = [
         text:
           "Import, attach, reorder, merge and adding an index folder ask in Activity Center → AI activity like other changes. " +
           "The approval shows the real file names and paths; those lines stay in CellXplorer and are never sent to the assistant or to its own prompt. " +
-          "The assistant is told to check files first, so problems are refused before you are asked. " +
-          "When the assistant says you accepted findings (for example a gap between files), CellXplorer always asks, whatever the category is set to, and lists each finding in the approval.",
+          "The assistant is told to check files first (check_files, and check_continuation for a cell of several files), so problems are refused before you are asked; after you agree, an import waits up to two minutes for the files to be prepared. " +
+          "When the assistant says you accepted findings (for example a gap between files), CellXplorer always asks, whatever the category is set to, and lists each finding in the approval; the call is refused until the files have been read so the findings can be shown, and it is refused again if a finding appears that the approval did not show.",
       },
       {
         text:

@@ -267,7 +267,7 @@ class IndexPrivacyTests(base.IndexBase):
         )
         # All files share one modified time: the order is the keyed hash of the path, whatever the names are.
         shown = structured(self.search())["files"]
-        label = lambda p: f"File {mcp_file_inspect.make_ref(p)[2:8]}.ndax"
+        label = lambda p: f"File {mcp_file_inspect.make_ref(p)[2:14]}.ndax"
         self.assertEqual([r["filename"] for r in shown], [label(p) for p in expected])
         # A sort by another field breaks ties the same way.
         by_size = structured(self.search(sort="size_desc"))["files"]
@@ -294,7 +294,7 @@ class LabelAcrossToolsTests(Review2Base):
         via_path = structured(call(self.db, "check_files", paths=[path.upper().replace("SAME.NDAX", "same.ndax")]))["files"][0]
         self.assertEqual(searched["filename"], checked["filename"])
         self.assertEqual(searched["filename"], via_path["filename"])
-        self.assertRegex(searched["filename"], r"^File [0-9a-f]{6}\.ndax$")
+        self.assertRegex(searched["filename"], r"^File [0-9a-f]{12}\.ndax$")
         # The same file in a different company keeps its label.
         other = self.paths("another.ndax")[0]
         both = structured(call(self.db, "check_files", paths=[other, path]))["files"]

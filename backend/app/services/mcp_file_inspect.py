@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextvars
 import hashlib
 import hmac
+import ntpath
 import os
 import re
 import secrets
@@ -102,12 +103,15 @@ _SECRET = secrets.token_bytes(16)
 _lock = threading.Lock()
 _refs: "OrderedDict[str, str]" = OrderedDict()
 _memo: "OrderedDict[tuple, tuple[float, dict]]" = OrderedDict()
+# For network files, which memo entry belongs to a path: they are found by path alone before an approval.
+_path_memo: dict[tuple[str, str], tuple] = {}
 
 
 def reset_for_tests() -> None:
     with _lock:
         _refs.clear()
         _memo.clear()
+        _path_memo.clear()
 
 
 def make_ref(path: str, canonical: str | None = None) -> str:
@@ -138,8 +142,16 @@ def resolve_ref(ref: str) -> str:
     return path
 
 
-def _is_unc(path: str) -> bool:
-    return path.startswith("\\\\") or path.startswith("//")
+def is_network_path(path: str) -> bool:
+    """Whether a path names a network location, in any slash spelling (backslashes, slashes or a mix).
+
+    Decided by text on the normalised path; nothing is opened.
+    """
+    text = str(path).strip().replace("/", chr(92))
+    return text.startswith(chr(92) * 2) or ntpath.normpath(text).startswith(chr(92) * 2)
+
+
+_is_unc = is_network_path
 
 
 UNC_REFUSAL = (
@@ -180,10 +192,10 @@ def to_paths(db: Session, items: list[str], *, before_approval: bool = False) ->
         raw = resolve_ref(text) if is_ref else text
         if not os.path.isabs(raw) and not _is_unc(raw):
             raise ToolInputError("Give absolute file paths (or file_ref values from search_indexed_files).")
-        path = str(Path(raw))
+        path = ntpath.normpath(raw.replace("/", chr(92))) if is_network_path(raw) else str(Path(raw))
         candidate = Path(path)
         note_path(path)
-        if _is_unc(path) and not is_ref and not in_index_folder(db, path):
+        if is_network_path(path) and not in_index_folder(db, path):
             raise ToolInputError(UNC_REFUSAL)
         if not (before_approval and _is_unc(path)) and not candidate.is_file():
             raise ToolInputError(
@@ -205,17 +217,23 @@ def _stat_key(path: str, read_mode: str) -> tuple | None:
     return (path, info.st_size, info.st_mtime_ns, read_mode)
 
 
+def _lookup_key(path: str, read_mode: str, *, before_approval: bool) -> tuple | None:
+    """The memo key of a file. Before an approval a network file is found by its path alone (no stat)."""
+    if before_approval and is_network_path(path):
+        return _path_memo.get((path.casefold(), read_mode))
+    return _stat_key(path, read_mode)
+
+
 def memoised(paths: list[str], read_mode: str = "safe") -> bool:
     """True when every path has a recent inspection in the memo (a check tool already read it).
 
-    A network path never counts: finding out would mean touching it.
+    Nothing is touched: a network file is looked up by its path only, so a file that changed since the
+    check is noticed by the handler, which compares its findings with those the card showed.
     """
     now = time.monotonic()
     with _lock:
         for path in paths:
-            if _is_unc(path):
-                return False
-            key = _stat_key(path, read_mode)
+            key = _lookup_key(path, read_mode, before_approval=True)
             hit = _memo.get(key) if key else None
             if hit is None or now - hit[0] >= MEMO_SECONDS:
                 return False
@@ -259,9 +277,7 @@ def inspect(
     now = time.monotonic()
     with _lock:
         for path in paths:
-            if memo_only and _is_unc(path):
-                continue  # never touched before the scientist agreed
-            key = _stat_key(path, read_mode)
+            key = _lookup_key(path, read_mode, before_approval=memo_only)
             hit = _memo.get(key) if key else None
             if hit is not None and now - hit[0] < MEMO_SECONDS:
                 previews[path] = dict(hit[1])
@@ -283,6 +299,7 @@ def inspect(
             if key:
                 with _lock:
                     _memo[key] = (time.monotonic(), dict(preview))
+                    _path_memo[(path.casefold(), read_mode)] = key
                     while len(_memo) > MEMO_LIMIT:
                         _memo.popitem(last=False)
         for failure in result["failures"]:
@@ -313,7 +330,7 @@ def file_label(access: "mcp_access.Access", path: str | None, filename: str | No
     if filename is None or not access.hide_names or access.share_paths:
         return filename
     suffix = str(ext or "").lower().lstrip(".") or os.path.splitext(filename)[1].lstrip(".").lower()
-    ident = make_ref(path or filename)[2:8]
+    ident = make_ref(path or filename)[2:14]  # 12 hex digits: labels of different files do not collide
     return f"File {ident}.{suffix}" if suffix else f"File {ident}"
 
 

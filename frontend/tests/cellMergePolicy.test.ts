@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  acceptedFindingCodes, confirmationKey, confirmedFindingIds, formatGap, mergeConfirmState, mergeFindingColor, mergeFindingText,
+  acceptedFindingCodes, confirmationKey, confirmedFindingIds, earlierGroupOpen, entryLabel, formatGap, mergeConfirmState, mergeFindingColor, mergeFindingText,
   mergeFindingTitle, mergeGapText, mergeSuccessMessage, mergeUseText, otherCellChoices, splitMergeFindings,
 } from "../src/cellMergePolicy.ts";
 
@@ -113,4 +113,16 @@ test("severity colors: blocking red, decisions caution orange, information neutr
 test("the confirm request names the confirmation findings that were shown", () => {
   const shown = preview({ confirmation_findings: [{ ...finding("confirmation", "b"), id: "b-1" }, { ...finding("confirmation", "a"), id: "a-1" }] });
   assert.deepEqual(confirmedFindingIds(shown), ["a-1", "b-1"]);
+});
+
+test("the cell's earlier findings open by themselves when one needs the tick", () => {
+  assert.equal(earlierGroupOpen([{ severity: "info" }], false), false);
+  assert.equal(earlierGroupOpen([{ severity: "info" }, { severity: "confirmation" }], false), true);
+  assert.equal(earlierGroupOpen([{ severity: "info" }], true), true);
+});
+
+test("entries that are not kept are named in words, not by internal key", () => {
+  assert.equal(entryLabel("part_number"), "Part number");
+  assert.equal(entryLabel("protection_voltage_lower_v"), "Lower protection voltage");
+  assert.equal(entryLabel("some_new_entry_mah"), "Some new entry");
 });

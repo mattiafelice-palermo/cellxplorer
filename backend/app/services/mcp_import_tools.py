@@ -340,8 +340,8 @@ def _refuse_library_duplicates(db: Session, hashes: dict[str, str]) -> None:
         raise ToolInputError(f"{_quoted(hashes[stray[0]])} is already registered in the library.")
 
 
-def _order_chain(db: Session, draft, accepted: list[str], *, before_approval: bool = False, collect: list | None = None):
-    """Order a multi-file draft the way the app suggests and apply the chain findings."""
+def _analyse_draft(db: Session, draft):
+    """The draft's chain in the order the app suggests, with its analysis."""
     from ..routers import files
 
     try:
@@ -354,6 +354,21 @@ def _order_chain(db: Session, draft, accepted: list[str], *, before_approval: bo
                 analysis = files._inspect_cell_draft_chain(draft, db)
     except HTTPException as error:
         raise ToolInputError(mcp_sources.clean_text(_http_text(error))) from None
+    return draft, analysis
+
+
+def _order_chain(db: Session, draft, accepted: list[str], *, before_approval: bool = False, collect: list | None = None):
+    """Order a multi-file draft the way the app suggests and apply the chain findings.
+
+    After the approval it waits (up to two minutes, cancellable) for the sources to be prepared.
+    """
+    if before_approval:
+        draft, analysis = _analyse_draft(db, draft)
+    else:
+        draft, analysis = mcp_sources.await_ready(
+            lambda: _analyse_draft(db, draft), lambda result: bool(result[1].get("inspection_complete"))
+        )
+        mcp_sources.ensure_findings_were_shown(list(analysis.get("findings") or []))
     if collect is not None:
         collect.extend(analysis.get("findings") or [])
     view = mcp_sources.chain_view(analysis, mcp_access.current(), mcp_sources.staged_paths(draft.sources))
@@ -365,10 +380,59 @@ def _order_chain(db: Session, draft, accepted: list[str], *, before_approval: bo
     return draft
 
 
+def check_new_chain(db: Session, items: list[str], read_mode: str) -> dict:
+    """check_continuation without a cell: the files as one new chain, ordered the way import_cells orders them.
+
+    Like the app's import dialog it starts preparing the sources; until they are ready it answers ``ready false``.
+    """
+    from ..routers import files
+
+    paths = mcp_file_inspect.to_paths(db, items)
+    previews, failures = mcp_file_inspect.inspect(db, paths, read_mode)
+    if failures:
+        first = next(iter(failures.values()))
+        raise ToolInputError(
+            f"{mcp_sources.failure_name(first)} cannot be checked: "
+            f"{mcp_sources.clean_text(str(first['error']), 'unreadable_file')}"
+        )
+    sources = [
+        files.ImportSourceDraft(
+            read_mode=read_mode,
+            staged_name=f"mcp-0-{n}",
+            source_path=path,
+            filename=previews[path]["filename"],
+            inspection=files.ImportIdentityReceipt(**{k: previews[path]["inspection"][k] for k in ("hash", "size", "mtime_ns")}),
+        )
+        for n, path in enumerate(paths)
+    ]
+    for number, path in enumerate(paths, start=1):
+        _shown(previews[path], number)
+    draft = files.ImportCellDraft(cell_name="the new cell", read_mode=read_mode, sources=sources)
+    draft, analysis = _analyse_draft(db, draft)
+    view = mcp_sources.chain_view(analysis, mcp_access.current(), mcp_sources.staged_paths(draft.sources))
+    view["summary"] = (
+        f"Checked {len(paths)} file(s) as one new cell: " + ("ready." if view["ready"] else "still being prepared.")
+    )
+    view["can_import"] = view["ready"] and not view["blocking"]
+    return view
+
+
 def _precheck_import(db: Session, args: ImportCellsInput) -> None:
     if args.request_id and _repeat_of(db, args) is not None:
         return  # a repeated call is answered with its job, not refused as a duplicate
-    _plan(db, args, before_approval=True)
+    request, _previews = _plan(db, args, before_approval=True)
+    if request is None and args.accept_findings:
+        raise ToolInputError(mcp_sources.mcp_tools_no_findings())  # the scientist could not be shown the findings
+
+
+def _import_findings(db: Session, args: ImportCellsInput) -> list[dict] | None:
+    """The chain findings of the multi-file cells as the card shows them; ``None`` before the files were read."""
+    found: list[dict] = []
+    try:
+        request, _previews = _plan(db, args, before_approval=True, collect=found)
+    except ToolInputError:
+        return None
+    return None if request is None else found
 
 
 def _import_cells(db: Session, args: ImportCellsInput) -> dict:
@@ -378,12 +442,11 @@ def _import_cells(db: Session, args: ImportCellsInput) -> dict:
     if submission is not None:
         # A known request_id answers with its job at once; nothing is planned or read again.
         token = submission.token
-        job = background_jobs.find_by_token(token) or (
-            background_jobs.get_job(submission.job_id) if submission.job_id is not None else None
-        )
+        # Job IDs start again after a restart: a live job counts only when it carries this submission's token.
+        job = background_jobs.find_by_token(token)
         return {
             "summary": f"This import was already started ({submission.status}); get_import_job follows it.",
-            "job_id": job["id"] if job else submission.job_id,
+            "job_id": job["id"] if job else None,
             "status": job.get("status") if job else submission.status,
             "cells": [{"index": i, "name": entry.name.strip()} for i, entry in enumerate(args.cells)],
             "already_started": True,
@@ -450,6 +513,7 @@ def _get_import_job(db: Session, args: GetImportJobInput) -> dict:
             submission = (
                 db.query(ImportSubmission)
                 .filter(ImportSubmission.job_id == args.job_id, ImportSubmission.token.like(prefix + "%"))
+                .order_by(ImportSubmission.id.desc())
                 .first()
             )
     else:
@@ -460,9 +524,7 @@ def _get_import_job(db: Session, args: GetImportJobInput) -> dict:
             .first()
         )
         if submission is not None:
-            job = background_jobs.find_by_token(submission.token)
-            if job is None and submission.job_id is not None:
-                job = background_jobs.get_job(submission.job_id)
+            job = background_jobs.find_by_token(submission.token)  # by token: job IDs are reused after a restart
     if job is None and submission is None:
         raise ToolInputError("No such import job; it may have been forgotten after CellXplorer restarted.")
     if job is None:
@@ -520,14 +582,7 @@ def _detail_import(db: Session, args: ImportCellsInput) -> list[str]:
     if args.replicate_group is not None:
         lines.append(f"Replicate group: {args.replicate_group.name.strip()} ({len(args.replicate_group.cells)} cells)")
     if args.accept_findings:
-        findings: list[dict] | None = []
-        try:
-            request, _previews = _plan(db, args, before_approval=True, collect=findings)
-            if request is None:
-                findings = None
-        except ToolInputError:
-            findings = None
-        lines += mcp_sources.accepted_lines(findings, args.accept_findings)
+        lines += mcp_sources.accepted_lines(_import_findings(db, args), args.accept_findings)
     return lines
 
 
@@ -555,13 +610,15 @@ IMPORT_TOOLS: list[dict[str, Any]] = [
         "describe": _describe_import,
         "details": _detail_import,
         "precheck": _precheck_import,
+        "findings": _import_findings,
         "description": (
             "Import source files as NEW cells: up to 50 cells and 200 files per call; each entry has a name and "
             "files (file_ref or path). Several files in one entry make one continued cell, ordered by the app's "
             "suggested order and checked like the import dialog's chain (confirmation findings need accept_findings). "
-            "Call check_files first: names, local files and, for files check_files already read, duplicates, "
+            "Call check_files first (and check_continuation without cell_id for a cell of several files, which also "
+            "prepares them): names, local files and, for files check_files already read, duplicates, "
             "unreadable files and blocking chain findings are refused before the scientist is asked; anything else "
-            "is checked after the scientist agreed. Returns a job_id at once; get_import_job "
+            "is checked after the scientist agreed, where it waits up to two minutes for the files to be prepared. Returns a job_id at once; get_import_job "
             "follows it. A cell can be placed in a folder with folder_id (one folder per call); an optional "
             "replicate_group groups cells of this call. Pass request_id so a retry never imports twice. The source "
             "files are never moved or changed."

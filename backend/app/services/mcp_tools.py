@@ -75,6 +75,9 @@ class ToolSpec:
     # Refuses a call before the scientist is asked (Spec 126.17): raises ``ToolInputError`` for an
     # argument that can never work, so no approval is spent on it. Read-only work stays in the handler.
     precheck: Callable[[Session, Any], None] | None = None
+    # The confirmation findings a call with accept_findings would show on its card: ``None`` when they cannot be
+    # worked out without reading files. The IDs shown travel with the approval to the handler (never to the client).
+    findings: Callable[[Session, Any], list[dict] | None] | None = None
     # Lines for the approval card in CellXplorer only (Spec 126.17 review): real names and paths,
     # resolved on the server. They are never sent to the assistant or to the client's own prompt.
     details: Callable[[Session, Any], list[str]] | None = None
@@ -316,6 +319,7 @@ def _register_source_tools() -> None:
                 describe=tool.get("describe"),
                 destructive=tool.get("destructive", False),
                 precheck=tool.get("precheck"),
+                findings=tool.get("findings"),
                 details=tool.get("details"),
             )
         )
@@ -399,6 +403,9 @@ def mcp_file_inspect_reset() -> None:
     from . import mcp_file_inspect
 
     mcp_file_inspect.reset_call_context()
+    from . import mcp_sources
+
+    mcp_sources.SHOWN_FINDING_IDS.set(None)
 
 
 MAX_DETAIL_LINES = 80
@@ -435,6 +442,28 @@ def _details(db: Session, spec: ToolSpec, parsed: BaseModel) -> list[str]:
     if len(lines) > MAX_DETAIL_LINES:
         shown = shown[: MAX_DETAIL_LINES - 1] + [f"… and {len(lines) - (MAX_DETAIL_LINES - 1)} more"]
     return shown
+
+
+NO_FINDINGS_TO_SHOW = (
+    "The findings behind accept_findings cannot be shown to the scientist yet. Call check_continuation or "
+    "check_files first (they read the files), then repeat this call."
+)
+
+
+def _shown_findings(db: Session, spec: ToolSpec, parsed: BaseModel) -> list[dict] | None:
+    """The confirmation findings of a call, as its card shows them; ``None`` when they cannot be known yet."""
+    if spec.findings is None:
+        return []
+    from . import continuations
+
+    try:
+        with continuations.without_cache_scheduling():
+            found = spec.findings(db, parsed)
+    except Exception:
+        logger.exception("MCP tool %s could not work out its findings", spec.name)
+        db.rollback()
+        return None
+    return None if found is None else [f for f in found if f.get("severity", "confirmation") == "confirmation"]
 
 
 def _summary(spec: ToolSpec, parsed: BaseModel) -> str:
@@ -502,6 +531,12 @@ def _gate(
         bulk = bulk_category and mcp_sessions.bulk_tripped(session)
     summary = _summary(spec, parsed)
     detail_lines = _details(db, spec, parsed)
+    shown_ids: list[str] | None = None
+    if accepts_findings:
+        shown = _shown_findings(db, spec, parsed)
+        if shown is None:
+            return error_result(NO_FINDINGS_TO_SHOW), False
+        shown_ids = [f["id"] for f in shown]
     task_id = getattr(parsed, "task_id", None)
     task = (task_id, mcp_tasks.revision_of(task_id)) if isinstance(task_id, str) else None
     reason = "bulk" if covered else "policy"
@@ -519,8 +554,13 @@ def _gate(
         call=mcp_calls.current(),
         task=task,
         details=detail_lines,
+        shown_findings=shown_ids,
     )
     if outcome == mcp_approvals.RUN:
+        from . import mcp_sources
+
+        # What the scientist saw on the card is what the handler may act on.
+        mcp_sources.SHOWN_FINDING_IDS.set(list(approval.shown_findings) if approval and approval.shown_findings is not None else None)
         return None, False
     if outcome == mcp_approvals.DENIED:
         return _declined(spec, parsed, summary), False

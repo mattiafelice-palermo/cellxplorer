@@ -9,7 +9,9 @@ reorders a cell's sources. Every action goes through the app's own route functio
 
 from __future__ import annotations
 
+import contextvars
 import re
+import time
 from datetime import datetime, timezone
 from typing import Any, Literal
 
@@ -19,11 +21,17 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, defer
 
 from ..models import Cell, SourceFile, Test, TestFile
-from . import cell_merge, mcp_access, mcp_file_inspect
+from . import cell_merge, mcp_access, mcp_calls, mcp_file_inspect
 from .mcp_cycles import ToolInputError, _Strict
 from .mcp_library_tools import _http_text, _quoted, log_ai
 
 RETRY_AFTER_S = 5
+# After the scientist agreed, a handler waits this long for the sources to be prepared (cancellable, with progress).
+PREPARE_WAIT_S = 120.0
+PREPARE_POLL_S = 2.0
+
+# The IDs of the confirmation findings the approval card showed; set by the gate for the handler that follows.
+SHOWN_FINDING_IDS: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("mcp_shown_finding_ids", default=None)
 MAX_LIST_ROWS = 500
 MAX_ATTACH_FILES = 50
 
@@ -315,6 +323,35 @@ def _refusal_for_findings(
     return None
 
 
+def ensure_findings_were_shown(findings: list[dict]) -> None:
+    """Refuse when a confirmation finding was not on the card the scientist answered (it appeared or changed since)."""
+    shown = SHOWN_FINDING_IDS.get()
+    if shown is None:
+        return
+    if any(f.get("severity") == "confirmation" and f["id"] not in shown for f in findings):
+        raise ToolInputError(
+            "The findings changed after the scientist saw them; check again with check_continuation and repeat the call."
+        )
+
+
+def await_ready(compute, is_ready, what: str = "the source files"):
+    """``compute()`` until ``is_ready(result)``, up to ``PREPARE_WAIT_S``; for a handler, after the approval.
+
+    Cancelled with its call; reports progress when the client sent a progress token. A result that is
+    still not ready is returned, and the caller refuses with "still being prepared".
+    """
+    call = mcp_calls.current()
+    deadline = time.monotonic() + PREPARE_WAIT_S
+    while True:
+        result = compute()
+        if is_ready(result) or time.monotonic() >= deadline:
+            return result
+        if call is not None and call.cancelled:
+            raise mcp_calls.CallCancelled()
+        mcp_calls.progress(call, f"Preparing {what}")
+        time.sleep(min(PREPARE_POLL_S, max(0.0, deadline - time.monotonic())))
+
+
 # --------------------------------------------------- staged files in a chain
 
 
@@ -399,7 +436,10 @@ def analyse_files_in_suggested_order(
 
 
 class CheckContinuationInput(_Strict):
-    cell_id: int = Field(ge=1, description="The cell the files or the other cell would continue.")
+    cell_id: int | None = Field(
+        None, ge=1,
+        description="The cell the files or the other cell would continue. Leave it out to check files as a new chain, ordered as import_cells would.",
+    )
     file_refs: list[str] | None = Field(None, max_length=200, description="Files from search_indexed_files.")
     paths: list[str] | None = Field(None, max_length=200, description="Absolute paths of source files.")
     from_cell_id: int | None = Field(None, ge=1, description="Another cell whose sources would move to the end of this cell.")
@@ -410,11 +450,17 @@ class CheckContinuationInput(_Strict):
         given = [bool(self.file_refs or self.paths), self.from_cell_id is not None]
         if sum(given) != 1:
             raise ValueError("Give either file_refs/paths or from_cell_id, not both and not neither.")
+        if self.cell_id is None and self.from_cell_id is not None:
+            raise ValueError("from_cell_id needs the cell_id it would continue.")
         return self
 
 
 def _check_continuation(db: Session, args: CheckContinuationInput) -> dict:
     access = mcp_access.current()
+    if args.cell_id is None:
+        from . import mcp_import_tools
+
+        return mcp_import_tools.check_new_chain(db, [*(args.file_refs or []), *(args.paths or [])], args.read_mode)
     cell = db.get(Cell, args.cell_id)
     if cell is None:
         raise ToolInputError(f"No cell with ID {args.cell_id}.")
@@ -473,6 +519,8 @@ def _precheck_attach(db: Session, args: AttachContinuationInput) -> None:
         raise ToolInputError(f"No cell with ID {args.cell_id}.")
     paths = mcp_file_inspect.to_paths(db, args.files, before_approval=True)
     if not mcp_file_inspect.memoised(paths, args.read_mode):
+        if args.accept_findings:  # the scientist could not be shown what is being accepted
+            raise ToolInputError(mcp_tools_no_findings())
         return  # the handler reads them after the scientist agreed; check_continuation first avoids this
     analysis, _requests = analyse_files_in_suggested_order(db, args.cell_id, args.files, args.read_mode, before_approval=True)
     reason = _refusal_for_findings(
@@ -482,13 +530,35 @@ def _precheck_attach(db: Session, args: AttachContinuationInput) -> None:
         raise ToolInputError(reason)
 
 
+def mcp_tools_no_findings() -> str:
+    from .mcp_tools import NO_FINDINGS_TO_SHOW
+
+    return NO_FINDINGS_TO_SHOW
+
+
+def _attach_findings(db: Session, args: AttachContinuationInput) -> list[dict] | None:
+    """The chain findings as the card shows them; ``None`` when the files have not been read yet."""
+    try:
+        paths = mcp_file_inspect.to_paths(db, args.files, before_approval=True)
+        if not mcp_file_inspect.memoised(paths, args.read_mode):
+            return None
+        analysis, _ = analyse_files_in_suggested_order(db, args.cell_id, args.files, args.read_mode, before_approval=True)
+    except ToolInputError:
+        return None
+    return list(analysis.get("findings") or [])
+
+
 def _attach_continuation(db: Session, args: AttachContinuationInput) -> dict:
     from ..routers import files
 
     cell = db.get(Cell, args.cell_id)
     if cell is None:
         raise ToolInputError(f"No cell with ID {args.cell_id}.")
-    analysis, requests = analyse_files_in_suggested_order(db, args.cell_id, args.files, args.read_mode)
+    analysis, requests = await_ready(
+        lambda: analyse_files_in_suggested_order(db, args.cell_id, args.files, args.read_mode),
+        lambda result: bool(result[0].get("inspection_complete")),
+    )
+    ensure_findings_were_shown(list(analysis.get("findings") or []))
     reason = _refusal_for_findings(chain_view(analysis, mcp_access.current(), staged_paths(requests)), args.accept_findings)
     if reason:
         raise ToolInputError(reason)
@@ -589,7 +659,13 @@ def _merge_blockers(checked: dict, shown: list[dict], hidden: int) -> list[str]:
 def _merge_refusal(db: Session, args: MergeContinuationInput, *, before_approval: bool = False) -> dict:
     access = mcp_access.current()
     try:
-        checked = cell_merge.preview(db, args.cell_id, args.from_cell_id)
+        if before_approval:
+            checked = cell_merge.preview(db, args.cell_id, args.from_cell_id)
+        else:
+            checked = await_ready(
+                lambda: cell_merge.preview(db, args.cell_id, args.from_cell_id),
+                lambda result: bool(result["inspection_complete"]),
+            )
     except cell_merge.MergeError as error:
         raise ToolInputError(clean_text(error.message)) from None
     if checked["uses"]:
@@ -615,10 +691,18 @@ def _precheck_merge(db: Session, args: MergeContinuationInput) -> None:
     _merge_refusal(db, args, before_approval=True)
 
 
+def _merge_findings(db: Session, args: MergeContinuationInput) -> list[dict] | None:
+    try:
+        return list(cell_merge.preview(db, args.cell_id, args.from_cell_id)["confirmation_findings"])
+    except cell_merge.MergeError:
+        return None
+
+
 def _merge_continuation_cell(db: Session, args: MergeContinuationInput) -> dict:
     from . import mcp_tasks
 
-    _merge_refusal(db, args)
+    checked = _merge_refusal(db, args)
+    ensure_findings_were_shown(list(checked["confirmation_findings"]))
     try:
         result = cell_merge.merge(
             db,
@@ -629,7 +713,9 @@ def _merge_continuation_cell(db: Session, args: MergeContinuationInput) -> dict:
         )
     except cell_merge.MergeError as error:
         db.rollback()
-        raise ToolInputError(clean_text(error.message)) from None
+        # Something changed since the check above: say it the way the check does (labels, counted uses).
+        _merge_refusal(db, args)
+        raise ToolInputError("The merge could not go ahead because something changed meanwhile; check again.") from None
     access = mcp_access.current()
     return {
         "summary": (
@@ -663,7 +749,8 @@ def _precheck_reorder(db: Session, args: ReorderSourcesInput) -> None:
     _reorder_check(db, args, before_approval=True)
 
 
-def _reorder_check(db: Session, args: ReorderSourcesInput, *, before_approval: bool = False) -> None:
+def _reorder_check(db: Session, args: ReorderSourcesInput, *, before_approval: bool = False) -> list[dict]:
+    """Refuse an order that cannot go ahead; returns the chain's findings (for what the card shows)."""
     from ..routers import files
     from . import analysis_usage, continuations
 
@@ -677,11 +764,28 @@ def _reorder_check(db: Session, args: ReorderSourcesInput, *, before_approval: b
             + f" The cell's source_ids in their current order are {current}."
         ) from None
     if list(args.source_ids) == current:
-        return
-    analysis = files._inspect_existing_order(db, test, list(args.source_ids))
+        return []
+    if before_approval:
+        analysis = files._inspect_existing_order(db, test, list(args.source_ids))
+    else:
+        analysis = await_ready(
+            lambda: files._inspect_existing_order(db, test, list(args.source_ids)),
+            lambda result: bool(result.get("inspection_complete")),
+        )
     reason = _refusal_for_findings(chain_view(analysis, mcp_access.current()), args.accept_findings, before_approval=before_approval)
     if reason:
         raise ToolInputError(clean_text(reason))
+    return list(analysis.get("findings") or [])
+
+
+def _reorder_findings(db: Session, args: ReorderSourcesInput) -> list[dict] | None:
+    from ..routers import files
+
+    try:
+        _cell, test = _load(db, args.cell_id)
+        return list(files._inspect_existing_order(db, test, list(args.source_ids)).get("findings") or [])
+    except Exception:
+        return None
 
 
 def _load(db: Session, cell_id: int):
@@ -696,7 +800,7 @@ def _load(db: Session, cell_id: int):
 def _reorder_sources(db: Session, args: ReorderSourcesInput) -> dict:
     from ..routers import files
 
-    _reorder_check(db, args)
+    ensure_findings_were_shown(_reorder_check(db, args))
     cell, test = _load(db, args.cell_id)
     name = cell.name
     try:
@@ -773,17 +877,7 @@ def _detail_attach(db: Session, args: AttachContinuationInput) -> list[str]:
     cell = db.get(Cell, args.cell_id)
     lines = [f"Cell: {cell.name if cell else '?'} (ID {args.cell_id})"]
     lines += [f"Attach: {_real_path(item)}" for item in args.files]
-    findings = None
-    if args.accept_findings:
-        try:
-            paths = mcp_file_inspect.to_paths(db, args.files, before_approval=True)
-            if mcp_file_inspect.memoised(paths, args.read_mode):
-                analysis, _ = analyse_files_in_suggested_order(
-                    db, args.cell_id, args.files, args.read_mode, before_approval=True
-                )
-                findings = list(analysis.get("findings") or [])
-        except ToolInputError:
-            findings = None
+    findings = _attach_findings(db, args) if args.accept_findings else None
     return lines + accepted_lines(findings, args.accept_findings)
 
 
@@ -862,9 +956,11 @@ SOURCE_TOOLS: list[dict[str, Any]] = [
         "describe": _describe_check,
         "description": (
             "Check whether files (file_refs from search_indexed_files, or absolute paths) or another cell "
-            "(from_cell_id) continue a cell: suggested order, first and last point of each source, the gap "
-            "between them and findings with severity blocking or confirmation. Changes nothing. If a source "
-            "still needs preparing it answers ready false with retry_after_s instead of waiting."
+            "(from_cell_id) continue a cell (cell_id): suggested order, first and last point of each source, the gap "
+            "between them and findings with severity blocking or confirmation. Without cell_id the files are checked "
+            "as one new chain, ordered as import_cells would order them: call that before importing several files as "
+            "one cell. Changes no cell; it starts preparing the sources the way the import dialog does. If a source "
+            "still needs preparing it answers ready false with retry_after_s instead of waiting: call again."
         ),
         "input_model": CheckContinuationInput,
         "handler": _check_continuation,
@@ -876,6 +972,7 @@ SOURCE_TOOLS: list[dict[str, Any]] = [
         "describe": _describe_attach,
         "details": _detail_attach,
         "precheck": _precheck_attach,
+        "findings": _attach_findings,
         "description": (
             "Append source files that are in no cell yet to a cell, after the continuation check (the same one as "
             "check_continuation: call that first, so refusals come before the scientist is asked). Blocking findings refuse; confirmation findings need their codes in accept_findings "
@@ -891,6 +988,7 @@ SOURCE_TOOLS: list[dict[str, Any]] = [
         "describe": _describe_merge,
         "details": _detail_merge,
         "precheck": _precheck_merge,
+        "findings": _merge_findings,
         "destructive": True,
         "description": (
             "Move every source file of cell from_cell_id to the end of cell cell_id's chain (parsed data and checksums "
@@ -909,6 +1007,7 @@ SOURCE_TOOLS: list[dict[str, Any]] = [
         "describe": _describe_reorder,
         "details": _detail_reorder,
         "precheck": _precheck_reorder,
+        "findings": _reorder_findings,
         "description": (
             "Reorder a cell's source files: source_ids is every source_id of the cell exactly once (from "
             "list_sources or inspect_sample) in the new order. The continuation check runs on the new order."

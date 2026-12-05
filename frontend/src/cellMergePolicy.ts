@@ -107,6 +107,39 @@ export function splitMergeFindings(
   return { involvingMoved, alreadyInCell };
 }
 
+/** The cell's own earlier findings stay collapsed unless one of them is a confirmation the tick covers. */
+export function earlierGroupOpen(alreadyInCell: ReadonlyArray<{ severity: string }>, userOpened: boolean): boolean {
+  return userOpened || alreadyInCell.some((finding) => finding.severity === "confirmation");
+}
+
+const ENTRY_LABELS: Record<string, string> = {
+  start_step_id: "Start step",
+  part_number: "Part number",
+  builder: "Builder",
+  nda_version: "NDA version",
+  source_format: "Source format",
+  technique: "Technique",
+  software_version: "Software version",
+  reference_electrode: "Reference electrode",
+  record_interval_s: "Record interval",
+  charge_cutoff_v: "Charge cut-off voltage",
+  discharge_cutoff_v: "Discharge cut-off voltage",
+  protection_voltage_upper_v: "Upper protection voltage",
+  protection_voltage_lower_v: "Lower protection voltage",
+  voltage_capabilities: "Voltage capabilities",
+  protocol_capabilities: "Protocol capabilities",
+  protocol_warnings: "Protocol warnings",
+  cycling_support: "Cycling support",
+};
+
+/** A metadata key as words, never the internal key. */
+export function entryLabel(key: string): string {
+  const known = ENTRY_LABELS[key];
+  if (known) return known;
+  const words = key.replace(/(_v|_s|_mg|_mah)$/, "").replace(/[_.]+/g, " ").trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : key;
+}
+
 /** Blocking findings are red, those that need a decision are the caution orange, information is neutral. */
 export function mergeFindingColor(severity: MergeFinding["severity"]): "red" | "orange" | "gray" {
   return severity === "blocking" ? "red" : severity === "info" ? "gray" : "orange";

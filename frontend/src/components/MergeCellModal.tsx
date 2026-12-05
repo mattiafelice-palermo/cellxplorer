@@ -15,6 +15,8 @@ import {
   acceptedFindingCodes,
   confirmationKey,
   confirmedFindingIds,
+  earlierGroupOpen,
+  entryLabel,
   mergeConfirmState,
   mergeFindingColor,
   mergeFindingText,
@@ -81,6 +83,8 @@ export function MergeCellModal({
   const state = mergeConfirmState(shown, acknowledged);
   const gap = shown ? mergeGapText(shown) : null;
   const groups = shown ? splitMergeFindings(shown) : null;
+  // A confirmation finding the tick covers is never left hidden.
+  const earlierOpen = groups ? earlierGroupOpen(groups.alreadyInCell, showEarlier) : false;
 
   const merge = useMutation({
     mutationFn: () =>
@@ -110,7 +114,17 @@ export function MergeCellModal({
   });
 
   return (
-    <Modal opened={opened} onClose={onClose} title="Merge another cell into this one" size="lg">
+    <Modal
+      opened={opened}
+      onClose={() => {
+        if (!merge.isPending) onClose();
+      }}
+      closeOnClickOutside={!merge.isPending}
+      closeOnEscape={!merge.isPending}
+      withCloseButton={!merge.isPending}
+      title="Merge another cell into this one"
+      size="lg"
+    >
       <Stack gap="sm">
         <Text size="sm">{MERGE_EXPLANATION}</Text>
         <Select
@@ -140,8 +154,8 @@ export function MergeCellModal({
               {shown.moves_sources.map((source) => <List.Item key={source.source_file_id}>{source.filename}</List.Item>)}
             </List>
             {gap && <Text size="xs" c="dimmed">Time between the last point of this cell and the first point of {shown.other.name}: {gap}.</Text>}
-            {state.preparing && <Alert color="blue">Preparing the sources for the check… this updates by itself.</Alert>}
-            {shown.status_change && <Alert color="blue">{shown.status_change}</Alert>}
+            {state.preparing && <Alert color="gray">Preparing the sources for the check… this updates by itself.</Alert>}
+            {shown.status_change && <Alert color="orange">{shown.status_change}</Alert>}
             {groups.involvingMoved.map((finding) => (
               <Alert key={finding.id} color={mergeFindingColor(finding.severity)} title={mergeFindingTitle(finding.severity)}>
                 {mergeFindingText(finding)}
@@ -151,14 +165,14 @@ export function MergeCellModal({
               <Stack gap={4}>
                 <UnstyledButton
                   onClick={() => setShowEarlier((value) => !value)}
-                  aria-expanded={showEarlier}
+                  aria-expanded={earlierOpen}
                   aria-controls="merge-earlier-findings"
                 >
                   <Text size="xs" c="dimmed">
-                    {showEarlier ? "Hide" : "Show"} already in this cell ({groups.alreadyInCell.length})
+                    {earlierOpen ? "Hide" : "Show"} already in this cell ({groups.alreadyInCell.length})
                   </Text>
                 </UnstyledButton>
-                <Collapse in={showEarlier} id="merge-earlier-findings">
+                <Collapse in={earlierOpen} id="merge-earlier-findings">
                   <Stack gap="xs">
                     {groups.alreadyInCell.map((finding) => (
                       <Alert key={finding.id} color={mergeFindingColor(finding.severity)} title={mergeFindingTitle(finding.severity)}>
@@ -172,7 +186,7 @@ export function MergeCellModal({
             {shown.entries_not_kept && shown.entries_not_kept.length > 0 && (
               <Alert color="gray" title="These entries of the merged cell are not kept">
                 <Text size="xs">
-                  {shown.entries_not_kept.map((entry) => entry.key).join(", ")} differ from this cell's values; this cell's values stay.
+                  {shown.entries_not_kept.map((entry) => entryLabel(entry.key)).join(", ")} differ from this cell's values; this cell's values stay.
                 </Text>
               </Alert>
             )}

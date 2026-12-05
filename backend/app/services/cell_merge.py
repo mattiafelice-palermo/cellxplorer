@@ -224,10 +224,14 @@ def preview(db: Session, cell_id: int, other_id: int) -> dict:
             "Remove it from these first, or keep the cells separate."
         )
     status_change = None
-    if other.cycling_status == "active" and cell.cycling_status != "active":
+    if other.cycling_status != cell.cycling_status:
+        # The file moved in last is the tail of the chain, so its cell's status is the merged cell's.
         status_change = (
             f"Cell '{cell.name}' becomes active: the last file moved in is still being recorded, so CellXplorer "
             "will keep checking it for new data."
+            if other.cycling_status == "active"
+            else f"Cell '{cell.name}' becomes {other.cycling_status}: the last file moved in belongs to a cell marked "
+            f"{other.cycling_status}, so CellXplorer no longer re-checks it."
         )
     count_a = len(_links(test))
     last_a = analysis["sources"][count_a - 1] if count_a else None
@@ -327,8 +331,7 @@ def merge(
         db.execute(text("UPDATE tests SET id = id WHERE id = :id"), {"id": test.id})
         base = (db.query(func.max(TestFile.position)).filter(TestFile.test_id == test.id).scalar())
         base = (base if base is not None else -1) + 1
-        if other.cycling_status == "active":
-            cell.cycling_status = "active"  # the new last source is the live one
+        cell.cycling_status = other.cycling_status  # the new last source is the tail, and it follows its own cell
         for offset, link in enumerate(moving):
             link.test_id = test.id
             link.position = base + offset
