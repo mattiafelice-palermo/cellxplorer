@@ -4,6 +4,10 @@ import { brandingForChannel, parseAppChannel } from "./src/appChannel";
 import { bootAccentForChannel } from "./src/channelPalette";
 
 const backendPort = process.env.VITE_BACKEND_PORT ?? "8642";
+// Spec 126.14: start-webapp gives the backend a per-run token; the proxy adds it so the dev tab needs none.
+// Without it (the isolated preview setups) the backend runs unprotected as before and nothing is added.
+// Deliberately not VITE_-prefixed: Vite would embed that in the browser bundle.
+const devApiToken = process.env.CELLXPLORER_DEV_API_TOKEN;
 
 let bootBranding = brandingForChannel("stable");
 const bootSplashBranding: Plugin = {
@@ -28,7 +32,10 @@ export default defineConfig({
   plugins: [react(), bootSplashBranding],
   server: {
     proxy: {
-      "/api": `http://127.0.0.1:${backendPort}`,
+      "/api": {
+        target: `http://127.0.0.1:${backendPort}`,
+        headers: devApiToken ? { "X-CellXplorer-Token": devApiToken } : undefined,
+      },
     },
   },
   build: {

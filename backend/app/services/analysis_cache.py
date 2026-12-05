@@ -944,6 +944,48 @@ def load_latest_thumbnail(
     return None
 
 
+def load_latest_svg(
+    analysis_id: int,
+    plot_id: str,
+    *,
+    expected_data_signature: str,
+) -> str | None:
+    """Newest cached SVG whose thumbnail record carries the expected data signature.
+
+    Thumbnail and artifact files share one name, so the thumbnail's recorded
+    data signature identifies the matching artifact without a client signature.
+    Read-only: unlike ``load_artifact`` it never deletes a stale entry.
+    """
+    safe_plot = "".join(character if character.isalnum() or character in "_-" else "_" for character in plot_id)
+    directory = _THUMBNAILS / str(analysis_id) / safe_plot
+    if not directory.is_dir():
+        return None
+    candidates = sorted(
+        (path for path in directory.glob("*.json.gz") if path.is_file()),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+    for path in candidates:
+        try:
+            with gzip.open(path, "rb") as source:
+                record = json.loads(source.read())
+            if record.get("data_signature") != expected_data_signature:
+                continue
+            artifact_path = _ARTIFACTS / str(analysis_id) / safe_plot / path.name
+            if not artifact_path.is_file():
+                continue
+            with gzip.open(artifact_path, "rb") as source:
+                value = json.loads(source.read())
+            artifact = value.get("artifact")
+            if value.get("cache_version") == PLOT_ARTIFACT_CACHE_VERSION and isinstance(
+                artifact, dict
+            ) and isinstance(artifact.get("svg"), str):
+                return artifact["svg"]
+        except (OSError, EOFError, UnicodeDecodeError, json.JSONDecodeError, AttributeError):
+            continue
+    return None
+
+
 def load_artifact(analysis_id: int, plot_id: str, signature: str) -> dict | None:
     path = _artifact_path(analysis_id, plot_id, signature)
     if not path.is_file():

@@ -457,6 +457,51 @@ function layoutMargins(
   return margin;
 }
 
+/**
+ * The scale that makes a layout side of `layoutSide` logical pixels come out
+ * as exactly `pixelSide` raster pixels. Plotly's canvas truncates
+ * `side x scale`, so an exactly divided scale that lands a rounding error
+ * below the target would draw one pixel short; the relative 1e-12 keeps it
+ * above without moving the result (Spec 126.10).
+ */
+export function exactExportScale(pixelSide: number, layoutSide: number): number {
+  return (pixelSide / layoutSide) * (1 + 1e-12);
+}
+
+/** The raster side Plotly draws for a layout side at `scale` (it truncates). */
+export function rasterSide(layoutSide: number, scale: number): number {
+  return Math.floor(layoutSide * scale);
+}
+
+/**
+ * For a custom width and height the logical layout is integer-sized, so the
+ * height is only exact when a layout side times the scale lands in the
+ * requested pixel. When the card's own layout does not, search the nearest
+ * integer layouts (a few logical pixels wider and taller) that do. Returns
+ * null when none is found; the width is exact either way.
+ */
+function fitCustomCanvas(
+  pixelWidth: number,
+  pixelHeight: number,
+  layoutWidth: number,
+  layoutHeight: number,
+  minLayoutWidth: number,
+): { layoutWidth: number; layoutHeight: number; scale: number } | null {
+  let best: { layoutWidth: number; layoutHeight: number; scale: number; cost: number } | null = null;
+  for (let dw = -8; dw <= 8; dw += 1) {
+    const width = layoutWidth + dw;
+    if (width < minLayoutWidth) continue;
+    const scale = exactExportScale(pixelWidth, width);
+    for (let dh = -3; dh <= 3; dh += 1) {
+      const height = layoutHeight + dh;
+      if (height < 120 || rasterSide(height, scale) !== pixelHeight) continue;
+      const cost = Math.abs(dw) / layoutWidth + Math.abs(dh) / layoutHeight;
+      if (!best || cost < best.cost) best = { layoutWidth: width, layoutHeight: height, scale, cost };
+    }
+  }
+  return best;
+}
+
 export function resolveExportPlan(
   style: PlotStyle,
   viewSize: { width: number; height: number } | null,
@@ -476,11 +521,11 @@ export function resolveExportPlan(
   // in the raster scale, never in the font sizes or authored trace styles.
   let layoutHeight = viewInnerHeight + margin.t + margin.b;
   let layoutWidth: number;
-  let pixelHeight: number;
+  let requestedHeight: number | null = null;
   let innerRatio: number;
   if (aspect === "custom") {
-    pixelHeight = Math.max(240, Math.round(style.export_height || viewHeight * pixelWidth / viewWidth));
-    const outerRatio = pixelWidth / pixelHeight;
+    requestedHeight = Math.max(240, Math.round(style.export_height || viewHeight * pixelWidth / viewWidth));
+    const outerRatio = pixelWidth / requestedHeight;
     // Extremely narrow custom canvases still need room for the axis margins.
     layoutHeight = Math.max(layoutHeight, (margin.l + margin.r + 120) / outerRatio);
     layoutWidth = layoutHeight * outerRatio;
@@ -488,12 +533,26 @@ export function resolveExportPlan(
   } else {
     innerRatio = aspectRatioValue(aspect, viewRatio);
     layoutWidth = viewInnerHeight * innerRatio + margin.l + margin.r;
-    pixelHeight = Math.max(240, Math.round(layoutHeight * pixelWidth / layoutWidth));
   }
-  const scale = pixelWidth / layoutWidth;
+  // The image is drawn from the rounded layout size, so the scale comes from
+  // that size, not from the unrounded one (Spec 126.10).
+  let roundedWidth = Math.round(layoutWidth);
+  let roundedHeight = Math.round(layoutHeight);
+  let scale = exactExportScale(pixelWidth, roundedWidth);
+  let pixelHeight: number;
+  if (requestedHeight !== null) {
+    pixelHeight = requestedHeight;
+    if (rasterSide(roundedHeight, scale) !== pixelHeight) {
+      const fit = fitCustomCanvas(pixelWidth, pixelHeight, roundedWidth, roundedHeight, margin.l + margin.r + 120);
+      if (fit) ({ layoutWidth: roundedWidth, layoutHeight: roundedHeight, scale } = fit);
+    }
+  } else {
+    // The height the canvas really has, so the plan never claims more than is drawn.
+    pixelHeight = Math.max(1, rasterSide(roundedHeight, scale));
+  }
   return {
-    layoutWidth: Math.round(layoutWidth),
-    layoutHeight: Math.round(layoutHeight),
+    layoutWidth: roundedWidth,
+    layoutHeight: roundedHeight,
     pixelWidth,
     pixelHeight,
     scale,
@@ -517,7 +576,8 @@ export function exportFigure(
     margin: { ...plan.margin },
   });
   if (style.export_include_title) {
-    exportLayout.title = { text: plotName, font: { size: style.axis_title_size + 3 } };
+    // A title the scientist wrote (Spec 126.10) replaces the plot's name.
+    exportLayout.title = { text: style.plot_title?.trim() || plotName, font: { size: style.axis_title_size + 3 } };
   }
   const note = layout.meta?.cellxplorer_source_note;
   if (typeof note === "string" && note) {

@@ -1,3 +1,4 @@
+import { withTokenOptions } from "./apiAuth";
 import { secondsResultInDays } from "./plotTimeUnits";
 // Typed API client for the CellXplorer backend.
 import { addDebugEvent, describeRequestBody } from "./debug";
@@ -37,7 +38,7 @@ function isTauriRuntime(): boolean {
   return "__TAURI_INTERNALS__" in window;
 }
 
-async function apiUrl(url: string): Promise<string> {
+export async function apiUrl(url: string): Promise<string> {
   if (/^https?:\/\//i.test(url)) return url;
   const host = window.location.hostname;
   const isLocalhost = host === "127.0.0.1" || host === "localhost";
@@ -63,6 +64,25 @@ async function apiUrl(url: string): Promise<string> {
   return `http://127.0.0.1:8642${url}`;
 }
 
+let desktopApiToken: Promise<string | null> | null = null;
+
+/** The per-launch token of the desktop shell (Spec 126.14); null outside it (the dev proxy adds its own). */
+async function apiToken(): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  desktopApiToken ??= import("@tauri-apps/api/core")
+    .then(({ invoke }) => invoke<string>("backend_api_token"))
+    .catch((error) => {
+      desktopApiToken = null;
+      throw error;
+    });
+  return desktopApiToken;
+}
+
+/** Every request to the local API goes through here, so the token is added in one place. */
+async function apiFetch(url: string, options: RequestInit | undefined, baseHeaders: Record<string, string>): Promise<Response> {
+  return fetch(url, withTokenOptions(baseHeaders, options, await apiToken()));
+}
+
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const targetUrl = await apiUrl(url);
   const isFormData = options?.body instanceof FormData;
@@ -72,13 +92,7 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
     url: targetUrl,
     body: describeRequestBody(options?.body),
   });
-  const res = await fetch(targetUrl, {
-    headers: {
-      ...(isFormData ? {} : { "Content-Type": "application/json" }),
-      ...(options?.headers ?? {}),
-    },
-    ...options,
-  });
+  const res = await apiFetch(targetUrl, options, isFormData ? {} : { "Content-Type": "application/json" });
   if (!res.ok) {
     let detail = res.statusText;
     let body: unknown = null;
@@ -107,13 +121,7 @@ async function requestBlob(url: string, options?: RequestInit): Promise<Blob> {
     url: targetUrl,
     body: describeRequestBody(options?.body),
   });
-  const res = await fetch(targetUrl, {
-    headers: {
-      "Content-Type": "application/json",
-      ...(options?.headers ?? {}),
-    },
-    ...options,
-  });
+  const res = await apiFetch(targetUrl, options, { "Content-Type": "application/json" });
   if (!res.ok) {
     let detail = res.statusText;
     try {
@@ -455,6 +463,337 @@ export interface SourceMonitoringSettings {
   last_finished_at: string | null;
   last_status: string | null;
 }
+
+export interface McpBridgeCommand {
+  /** "cellxplorer", "cellxplorer-beta" or "cellxplorer-alpha". */
+  server_name: string;
+  /** True only for the one-time commands of a just-created key; they carry CELLXPLORER_CLIENT_KEY (Spec 126.14). */
+  has_key?: boolean;
+  /** True for the installed app's sidecar command; false for a development checkout. */
+  installed: boolean;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  cwd: string | null;
+  codex_command: string;
+  mcp_servers_json: string;
+}
+
+/** Spec 126.5: what each kind of assistant action needs. Read is always allowed. */
+export type McpWorkPolicy = "allow" | "ask";
+export type McpChangePolicy = "allow" | "ask" | "off";
+export interface McpPolicies {
+  work: McpWorkPolicy;
+  create: McpChangePolicy;
+  change: McpChangePolicy;
+}
+
+export interface McpSettings {
+  enabled: boolean;
+  policies: McpPolicies;
+  connector_file: string;
+  last_contact_at: string | null;
+  last_client_name: string | null;
+  port: number;
+  /** What an AI client may reach and see (Spec 126.14). */
+  access?: McpAccess;
+  clients?: McpClient[];
+  bridge: McpBridgeCommand;
+  /** Present once, in the response that created a client key. */
+  issued_key?: McpIssuedKey;
+}
+
+export interface McpAccess {
+  scope: { mode: "library" | "folders"; folder_ids: number[] };
+  hide_names: boolean;
+  share: { channel: boolean; notes: boolean; user_metadata: boolean; paths: boolean };
+}
+
+export interface McpClient {
+  id: string;
+  name: string;
+  created_at: string | null;
+  last_call_at: string | null;
+  active_sessions: number;
+}
+
+/** A client's key and the commands that carry it. Shown once; only a hash is kept. */
+export interface McpIssuedKey {
+  client: Pick<McpClient, "id" | "name">;
+  key: string;
+  bridge: McpBridgeCommand;
+}
+
+export interface McpSettingsUpdate {
+  enabled?: boolean;
+  policies?: Partial<McpPolicies>;
+  scope?: { mode: "library" | "folders"; folder_ids?: number[] };
+  hide_names?: boolean;
+  share?: Partial<McpAccess["share"]>;
+}
+
+export interface McpTestStep {
+  name: string;
+  ok: boolean;
+  detail: string;
+}
+export interface McpTestResult {
+  ok: boolean;
+  steps: McpTestStep[];
+}
+
+export type McpConfigTarget = "claude_desktop" | "codex";
+export interface McpConfigDetect {
+  claude_desktop: boolean;
+  codex: boolean;
+}
+export interface McpConfigPreview {
+  target: McpConfigTarget;
+  client: string;
+  path: string;
+  file_exists: boolean;
+  action: "add" | "replace";
+  other_entries: string[];
+  /** The entry that will be written, with the key masked. */
+  entry: string;
+  backup: string | null;
+}
+export interface McpConfigApplied {
+  target: McpConfigTarget;
+  client: string;
+  path: string;
+  backup: string | null;
+  replaced: boolean;
+}
+
+export const getMcpSettings = () => get<McpSettings>("/api/mcp/settings");
+
+// Spec 126.3: AI activity and the figure render queue.
+export type McpTaskState = "ready" | "working" | "failed" | "finished" | "held";
+
+export interface McpTaskAction {
+  seq: number;
+  at: string;
+  revision: number;
+  text: string;
+  outcome: "ok" | "failed";
+}
+
+export interface McpTaskSummary {
+  task_id: string;
+  title: string;
+  client_name: string | null;
+  state: McpTaskState;
+  revision: number;
+  updated_at: string;
+  last_action: McpTaskAction | null;
+  saved_analysis_id: number | null;
+  /** The scientist has taken the task over (Spec 126.12). */
+  held?: boolean;
+  /** Results returned to the AI client for this task, including dropped ones. */
+  sent_count?: number;
+}
+
+export interface McpTaskList {
+  tasks: McpTaskSummary[];
+  working: number;
+  /** Number of the newest create/change event, for desktop notifications (Spec 126.12). */
+  latest_change_seq?: number;
+}
+
+// Spec 126.5: sessions and their grants. Approvals are asked only in the AI client (Spec 126.20).
+export type McpApprovalCategory = "work" | "create" | "change";
+
+export interface McpSessionRow {
+  session_id: string;
+  client_name: string | null;
+  started_at: string;
+  last_call_at: string;
+  grants: "all" | McpApprovalCategory[];
+  /** What this session was sent (Spec 126.12): results returned and their bytes. */
+  sent?: { count: number; bytes: number };
+}
+
+export interface McpSessions {
+  sessions: McpSessionRow[];
+}
+
+export interface McpTaskDetail {
+  task_id: string;
+  title: string;
+  client_name: string | null;
+  state: McpTaskState;
+  revision: number;
+  actions: McpTaskAction[];
+  n_actions: number;
+  earlier_actions_dropped: number;
+  saved_analysis_id: number | null;
+  /** The task's analysis spec; `saved_plots` holds every plot of the task (Spec 126.8). */
+  spec: AnalysisSpec;
+  /** The first plot of the task. */
+  plot: SavedAnalysisPlot;
+  plots?: Array<{ plot_key: string; family: McpTaskFamily; name: string }>;
+  held?: boolean;
+  n_notes?: number;
+  n_comments?: number;
+  /** The assistant's notes and the scientist's comments (Spec 126.12). */
+  notes?: McpNote[];
+  comments?: McpNote[];
+}
+
+export interface McpNote {
+  id: number;
+  at: string;
+  text: string;
+  label?: string;
+}
+
+export const getMcpTasks = () => get<McpTaskList>("/api/mcp/tasks");
+export const getMcpTask = (taskId: string) => get<McpTaskDetail>(`/api/mcp/tasks/${encodeURIComponent(taskId)}`);
+
+export type McpTaskFamily = "cycles" | "steps" | "dcir" | "chargeability" | "rate_capability" | "time_capacity";
+
+export interface McpRenderRequest {
+  id: string;
+  /** "saved_plot" redraws an existing analysis's plot (Spec 126.10); "portable_report" builds an
+   * analysis's portable HTML report (Spec 126.11); the default is a task's plot. */
+  kind?: "task" | "saved_plot" | "portable_report";
+  analysis_id?: number | null;
+  plot_id?: string | null;
+  family?: McpTaskFamily;
+  task_id: string;
+  revision: number;
+  spec: AnalysisSpec;
+  plot: SavedAnalysisPlot;
+  result_key: string | null;
+  /** A report request carries "html", which only the report builder reads. */
+  format: "png" | "svg" | "pdf";
+  width: number;
+  height: number | null;
+}
+
+/** Long poll: claim the oldest queued figure request, or null after the wait (204).
+ * A POST with a JSON body, so a browser sends it from another site only after a
+ * CORS preflight that the backend refuses. */
+export async function nextMcpRenderRequest(waitSeconds: number, signal?: AbortSignal): Promise<McpRenderRequest | null> {
+  const res = await apiFetch(
+    await apiUrl(`/api/mcp/render-queue/next?wait=${waitSeconds}`),
+    { method: "POST", body: "{}", signal },
+    { "Content-Type": "application/json" },
+  );
+  if (res.status === 204) return null;
+  if (!res.ok) throw new ApiError(res.status, res.statusText);
+  return res.json();
+}
+
+/** The family's own result shape; the caller knows it from the request's family. */
+export const getMcpRenderResult = <T = ComputeResult>(requestId: string) =>
+  get<T>(`/api/mcp/render-queue/${encodeURIComponent(requestId)}/result`);
+
+/** Time/Capacity only (Spec 126.9): the full-detail rows of the claimed request's figure inside its x range,
+ * at the image's resolution; the MCP-scoped twin of `/analyses/{id}/time-capacity/figure`. */
+export const getMcpRenderFigureData = <T extends TimeCapacityResult = TimeCapacityResult>(
+  requestId: string,
+  body: { x_range: [number, number] | null; max_points_per_cell: number },
+) => post<T>(`/api/mcp/render-queue/${encodeURIComponent(requestId)}/figure-data`, body);
+
+/** Raw upload of a drawn figure; `variant: "model"` is the reduced PNG copy. */
+export async function uploadMcpRenderImage(
+  requestId: string,
+  blob: Blob,
+  options: { variant: "full" | "model"; contentType: string; width?: number; height?: number },
+): Promise<void> {
+  const query = new URLSearchParams({ variant: options.variant });
+  if (options.width) query.set("width", String(options.width));
+  if (options.height) query.set("height", String(options.height));
+  const res = await apiFetch(
+    await apiUrl(`/api/mcp/render-queue/${encodeURIComponent(requestId)}/image?${query}`),
+    { method: "POST", body: blob },
+    { "Content-Type": options.contentType },
+  );
+  if (!res.ok) throw new ApiError(res.status, res.statusText);
+}
+
+/** Spec 126.18: points the drawn figure leaves outside an axis range, sent before the image. */
+export const postMcpRenderNotes = (requestId: string, notes: { outside_range: unknown[] }) =>
+  post<{ accepted: boolean }>(`/api/mcp/render-queue/${encodeURIComponent(requestId)}/notes`, notes);
+export const failMcpRender = (requestId: string, message: string) =>
+  post<{ accepted: boolean }>(`/api/mcp/render-queue/${encodeURIComponent(requestId)}/failed`, { message });
+export const putMcpSettings = (body: McpSettingsUpdate) => put<McpSettings>("/api/mcp/settings", body);
+export const createMcpClient = (name: string) => post<McpIssuedKey>("/api/mcp/clients", { name });
+export const newMcpClientKey = (clientId: string) =>
+  post<McpIssuedKey>(`/api/mcp/clients/${encodeURIComponent(clientId)}/new-key`, {});
+export const revokeMcpClient = (clientId: string) =>
+  post<{ revoked: boolean; sessions_ended: number }>(`/api/mcp/clients/${encodeURIComponent(clientId)}/revoke`, {});
+export const testMcpClient = (clientId: string) =>
+  post<McpTestResult>(`/api/mcp/clients/${encodeURIComponent(clientId)}/test`, {});
+export const detectMcpClientConfig = () => get<McpConfigDetect>("/api/mcp/client-config/detect");
+export const previewMcpClientConfig = (body: { target: McpConfigTarget; client_id: string; key: string }) =>
+  post<McpConfigPreview>("/api/mcp/client-config/preview", body);
+export const applyMcpClientConfig = (body: { target: McpConfigTarget; client_id: string; key: string }) =>
+  post<McpConfigApplied>("/api/mcp/client-config/apply", { ...body, confirm: true });
+export const getMcpSessions = () => get<McpSessions>("/api/mcp/sessions");
+export const revokeMcpSession = (sessionId: string) =>
+  post<{ revoked: boolean }>(`/api/mcp/sessions/${encodeURIComponent(sessionId)}/revoke`, {});
+
+// Spec 126.12: watch, take over, comments, what was sent, change notifications.
+export interface McpTaskFigure {
+  family: McpTaskFamily;
+  plot_key: string;
+  name: string;
+  revision: number;
+  figure_available: boolean;
+  reason?: string;
+  spec?: AnalysisSpec;
+  plot?: SavedAnalysisPlot;
+  result?: unknown;
+}
+
+export interface McpSentEntry {
+  at: string;
+  tool: string;
+  session_id: string;
+  client_name: string | null;
+  task_id: string | null;
+  bytes: number;
+  names: string[];
+  value_count: number;
+  figures: number;
+  figure_format: string | null;
+  error: boolean;
+}
+
+export interface McpSentRecord {
+  /** Label sent to the AI client ("Cell 12") -> the real name, for display in the app only (Spec 126.14). */
+  real_names?: Record<string, string>;
+  entries: McpSentEntry[];
+  dropped: number;
+  client_name: string | null;
+}
+
+export interface McpChangeEvent {
+  seq: number;
+  at: string;
+  client_name: string | null;
+  text: string;
+  target_kind: "task" | "analysis" | "";
+  target_id: string;
+}
+
+const taskUrl = (taskId: string) => `/api/mcp/tasks/${encodeURIComponent(taskId)}`;
+export const getMcpTaskFigure = (taskId: string, plotKey: string) =>
+  get<McpTaskFigure>(`${taskUrl(taskId)}/plots/${encodeURIComponent(plotKey)}/figure`);
+export const takeOverMcpTask = (taskId: string, body: { analysis_id: number; expected_revision: number }) =>
+  post<McpTaskDetail>(`${taskUrl(taskId)}/take-over`, body);
+export const releaseMcpTask = (taskId: string) => post<McpTaskDetail>(`${taskUrl(taskId)}/release`, {});
+export const handBackMcpTask = (taskId: string) => post<McpTaskDetail>(`${taskUrl(taskId)}/hand-back`, {});
+export const commentOnMcpTask = (taskId: string, text: string) => post<McpNote>(`${taskUrl(taskId)}/comments`, { text });
+export const getMcpTaskSentRecord = (taskId: string) => get<McpSentRecord>(`${taskUrl(taskId)}/sent-record`);
+export const exportMcpTaskSentRecord = (taskId: string) =>
+  post<{ file_name: string; entries: number }>(`${taskUrl(taskId)}/sent-record/export`, {});
+export const exportMcpSessionSentRecord = (sessionId: string) =>
+  post<{ file_name: string; entries: number }>(`/api/mcp/sessions/${encodeURIComponent(sessionId)}/sent-record/export`, {});
+export const getMcpChanges = (after: number) => get<{ events: McpChangeEvent[]; latest: number }>(`/api/mcp/changes?after=${after}`);
 
 export interface AutomationPauseState {
   paused: boolean;
@@ -1132,6 +1471,8 @@ export type PlotAspectRatioKey =
   | "custom";
 
 export interface PlotAxisStyle {
+  /** Absent means linear, so saved plots are unchanged (Spec 126.10). */
+  type?: "linear" | "log";
   mode: "auto" | "manual";
   min: number | null;
   max: number | null;
@@ -1330,6 +1671,8 @@ export interface PlotStyle {
   x_title: string | null;
   y_title: string | null;
   y2_title: string | null; // CE overlay axis
+  /** A title drawn above the plot; absent or empty draws none (Spec 126.10). */
+  plot_title?: string | null;
   x_axis: PlotAxisStyle;
   y_axis: PlotAxisStyle;
   y2_axis: PlotAxisStyle;
@@ -1391,7 +1734,7 @@ export interface PlotStyle {
   export_include_title: boolean;
   /**
    * Per-series appearance, keyed by series identity (`c<cell_id>`,
-   * `g<group_id>`, or those prefixed `ce:` for the CE overlay). Absent means
+   * `g<group_id>`, or `y2:coulombic_efficiency:<key>` for the CE overlay). Absent means
    * the plot renders exactly as it did before per-series styling existed.
    */
   series_overrides?: Record<string, SeriesStyleOverride>;
@@ -2810,6 +3153,61 @@ export function attachCellContinuations(cellId: number, body: AttachContinuation
 
 export function reorderCellSources(cellId: number, body: ReorderSourcesRequest) {
   return post<SourceLifecycleMutationResult>(`/api/cells/${cellId}/reorder`, body);
+}
+
+export interface CellMergeUse {
+  kind: string;
+  id?: number;
+  name?: string;
+  detail?: string;
+  via?: string;
+}
+
+export interface CellMergePreview {
+  cell: { id: number; name: string };
+  other: { id: number; name: string };
+  findings: ContinuationFinding[];
+  blocking_findings: ContinuationFinding[];
+  confirmation_findings: ContinuationFinding[];
+  inspection_complete: boolean;
+  suggested_order: string[];
+  moves_sources: { source_file_id: number; filename: string }[];
+  last_measurement_of_cell: string | null;
+  first_measurement_of_other: string | null;
+  /** Set when the merged cell would become active because the other cell is. */
+  status_change?: string | null;
+  /** Summary entries of the other cell that differ from this cell's and are not kept (information only). */
+  entries_not_kept?: { key: string; value: string; kept_value: string | null }[];
+  /** What the merge does with the other cell's notes (Spec 126.17 Amendment 1); never a blocker. */
+  notes?: { kind: "none" | "remarks" | "appended"; message: string | null; preview: string | null };
+  uses: CellMergeUse[];
+  /** Folders holding a plain reference to the other cell; removed with it and not a blocker. */
+  removed_from_folders?: { id: number; name: string }[];
+  reasons: string[];
+  can_merge: boolean;
+}
+
+export interface CellMergeResult {
+  cell: { id: number; name: string };
+  removed_cell: { id: number; name: string };
+  moved_source_ids: number[];
+  removed_from_folders?: { id: number; name: string }[];
+  sources: { file_id: number; filename: string }[];
+  /** Set when the merge was committed but refreshing the dependent analyses did not finish. */
+  note?: string;
+}
+
+/** Spec 126.17: the continuation check and the list of what uses the other cell. Changes nothing. */
+export function previewCellMerge(cellId: number, otherId: number) {
+  return get<CellMergePreview>(`/api/cells/${cellId}/merge-from/${otherId}/preview`);
+}
+
+/** Moves the other cell's sources to the end of this cell's chain and removes the empty other cell. */
+export function mergeCellFrom(cellId: number, otherId: number, acceptFindings: string[], confirmedFindingIds: string[]) {
+  return post<CellMergeResult>(`/api/cells/${cellId}/merge-from/${otherId}`, {
+    accept_findings: acceptFindings,
+    confirmed_finding_ids: confirmedFindingIds,
+  });
 }
 
 export function detachCellSource(cellId: number, fileId: number, body?: DetachSourceRequest) {

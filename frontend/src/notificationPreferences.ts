@@ -1,12 +1,12 @@
 export const NOTIFICATION_PREFERENCES_CHANGED = "cellxplorer-notification-preferences-changed";
 const KEY = "cellxplorer-notification-preferences";
 type StorageLike = Pick<Storage, "getItem" | "setItem">;
-export interface NotificationPreferences { inAppEnabled: boolean; windowsDataUpdatesEnabled: boolean }
+export interface NotificationPreferences { inAppEnabled: boolean; windowsDataUpdatesEnabled: boolean; aiChangesEnabled: boolean }
 export function loadNotificationPreferences(storage: StorageLike): NotificationPreferences {
   try {
     const value = JSON.parse(storage.getItem(KEY) ?? "{}");
-    return { inAppEnabled: value?.inAppEnabled !== false, windowsDataUpdatesEnabled: value?.windowsDataUpdatesEnabled !== false };
-  } catch { return { inAppEnabled: true, windowsDataUpdatesEnabled: true }; }
+    return { inAppEnabled: value?.inAppEnabled !== false, windowsDataUpdatesEnabled: value?.windowsDataUpdatesEnabled !== false, aiChangesEnabled: value?.aiChangesEnabled !== false };
+  } catch { return { inAppEnabled: true, windowsDataUpdatesEnabled: true, aiChangesEnabled: true }; }
 }
 export function saveNotificationPreferences(storage: StorageLike, value: NotificationPreferences): void {
   storage.setItem(KEY, JSON.stringify(value));
@@ -34,4 +34,15 @@ export function isAnalysisNotificationActivation(value: unknown): value is Analy
   if (!value || typeof value !== "object") return false;
   const payload = value as Partial<AnalysisNotificationActivation>;
   return payload.kind === ANALYSIS_NOTIFICATION_KIND && typeof payload.databaseId === "string" && payload.databaseId.trim().length > 0;
+}
+
+// Spec 126.12: an AI client created or changed something.
+export const AI_CHANGE_NOTIFICATION_KIND = "cellxplorer-ai-change";
+export interface AiChangeNotificationActivation { kind: string; targetKind: "task" | "analysis" | ""; targetId: string }
+export function isAiChangeNotificationActivation(value: unknown): value is AiChangeNotificationActivation {
+  if (!value || typeof value !== "object") return false;
+  const payload = value as Partial<AiChangeNotificationActivation>;
+  return payload.kind === AI_CHANGE_NOTIFICATION_KIND
+    && (payload.targetKind === "task" || payload.targetKind === "analysis" || payload.targetKind === "")
+    && typeof payload.targetId === "string";
 }

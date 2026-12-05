@@ -207,17 +207,62 @@ Cellxplorer/
 │   ├── requirements.txt
 │   └── app/
 │       ├── main.py, config.py, db.py, models.py, responses.py
-│       ├── assets/                 Bundled browser assets for portable reports
+│       ├── mcp_guide.py            AI assistant working guide: connect instructions, get_working_guide, cellxplorer://guide (Spec 126.19)
+│       ├── api_guard.py            Per-launch window token and Host check for the local API (Spec 126.14)
+│       ├── assets/                 Bundled browser assets for portable reports; mcp_explainers.json, mcp_style_groups.json
+│       │                           is generated from the frontend explainers (Spec 126.7)
 │       ├── migrations/             Forward-only database migration registry and revisions
 │       ├── routers/                FastAPI `/api` endpoint modules
 │       │   ├── automation.py       Pause/resume for background automation
 │       │   ├── import_search.py    Indexed discovery and root-management API (Spec 060)
+│       │   ├── mcp.py              AI connection settings and bridge tool endpoints (Spec 126.1)
 │       │   └── beta_bootstrap.py   Shared Beta/Alpha first-launch setup routes (Specs 022/053.3)
 │       └── services/               Parsing, caches, calculations, analysis, imports, jobs
 │           ├── analysis_usage.py   Destructive-removal impact preview for analyses/plots
 │           ├── analysis_updates.py Durable adopted-source update notices and cheap readiness summaries
 │           ├── beta_bootstrap.py   Shared Beta/Alpha first-launch library bootstrap (Specs 022/053.3)
 │           ├── automation.py       Durable automation_paused_until helpers
+│           ├── mcp_connector.py    AI connection state and connector file; client keys live in mcp_clients (Spec 126.1/126.14)
+│           ├── mcp_clients.py      Named AI clients, hashed keys, revocation, internal test keys (Spec 126.14)
+│           ├── mcp_access.py       Folder scope, hidden names and opt-in fields for what an AI client reaches (Spec 126.14)
+│           ├── mcp_client_config.py Preview/write of the Claude Desktop and Codex configuration entries (Spec 126.14)
+│           ├── mcp_client_test.py  Settings "Test": scripted bridge run (Spec 126.14)
+│           ├── mcp_tools.py        MCP tool registry and get_library_info (Spec 126.1)
+│           ├── mcp_read_tools.py   MCP find/inspect/list/saved-plot/cycle-value tools (Spec 126.2)
+│           ├── mcp_cycles.py       Cycles settings model, quantity list, cycles_spec() and kept plot settings (Spec 126.2/126.6)
+│           ├── mcp_discovery.py    MCP cell facts and filters, folder browsing, protocol memo, get_analysis (Spec 126.6)
+│           ├── mcp_step_table.py   MCP get_step_table: one row per protocol step, stitched clock, C-rate (Spec 126.16)
+│           ├── mcp_raw_data.py     MCP get_raw_data_file: separate low-priority build of a per-cell Parquet, reuse, cleanup (Spec 126.16)
+│           ├── mcp_cycle_metrics.py MCP summary metrics and group comparison (Spec 126.7)
+│           ├── mcp_explain.py     MCP explain_quantity over the generated explainer JSON (Spec 126.7)
+│           ├── mcp_families.py     MCP Steps/DCIR/Chargeability/Rate capability settings, validation, values, find_dcir_pulses (Spec 126.8)
+│           ├── mcp_time_capacity.py MCP Time/Capacity values: columnar curves, downsampling, duration/range facts (Spec 126.9)
+│           ├── time_capacity_compute.py Shared Time/Capacity miss compute, overview and figure rows for routes and MCP (Spec 126.9)
+│           ├── family_compute.py   Shared Steps/DCIR/Chargeability/Rate capability compute path for routes and MCP (Spec 126.8)
+│           ├── mcp_tasks.py        AI tasks, revisions, action log, hold, notes, limits and tasks.json persistence (Spec 126.3/126.12)
+│           ├── mcp_sent_record.py  Local record of what each AI result sent: sizes, names, counts, never values (Spec 126.12)
+│           ├── mcp_changes.py      Create/change events for desktop notifications (Spec 126.12)
+│           ├── mcp_sessions.py     In-memory bridge sessions, session grants and bulk guard (Spec 126.5)
+│           ├── mcp_approvals.py    Approvals asked in the AI client, waiting calls and decisions (Specs 126.5/126.20)
+│           ├── mcp_task_tools.py   Task, render_figure and save_as_new_analysis tools (Spec 126.3)
+│           ├── mcp_sources.py      MCP list_sources, check/attach/merge/reorder continuations (Spec 126.17)
+│           ├── mcp_file_inspect.py MCP opaque file_ref values and bounded file inspection (Spec 126.17)
+│           ├── mcp_import_tools.py MCP check_files, import_cells, get_import_job (Spec 126.17)
+│           ├── mcp_index_tools.py  MCP file-index status, search, add folder, refresh (Spec 126.17)
+│           ├── cell_merge.py       Merge one Cell's sources onto another's chain; MCP and app route (Spec 126.17)
+│           ├── mcp_style.py        FigureStyle model, Python ports of normalizePlotStyle/applyPlotStyleGroups (Spec 126.10)
+│           ├── mcp_style_tools.py  set/get_figure_style, style presets, render_saved_plot (Spec 126.10)
+│           ├── mcp_library_tools.py MCP add_plots_to_analysis, file_analysis, create_replicate_group, rename_cell and the export tools (Spec 126.11)
+│           ├── mcp_analysis_tools.py MCP update_saved_plot, preview_analysis_deletion and always-asked, state-bound delete_analysis (Specs 126.18/126.19)
+│           ├── mcp_exports.py      Task values as CSV/XLSX tables, units in headers (Spec 126.11)
+│           ├── download_files.py   Never-overwriting write into the download folder plus Downloads history, shared by POST /downloads and MCP exports (Spec 126.11)
+│           ├── replicate_groups.py Replicate-group creation rules shared by the route and the MCP tool (Spec 126.11)
+│           ├── mcp_render_queue.py Figure render queue, long-poll claim and render files (Spec 126.3)
+│           ├── mcp_calls.py        In-flight tool calls: event channel, progress, cancel hooks (Spec 126.13)
+│           ├── mcp_calc_jobs.py    Long task calculations as background jobs with a bounded wait (Spec 126.13)
+│           ├── mcp_resources.py    cellxplorer:// resources served through the read tools (Spec 126.13)
+│           ├── mcp_prompts.py      Four ready-made MCP prompts (Spec 126.13)
+│           ├── cycles_compute.py   Cycles compute without an Analysis row, shared by route and MCP (Spec 126.2)
 │           ├── chargeability.py    Semantic chargeability matching and curve extraction
 │           ├── rate_capability.py  Rate-sweep recognition and CC capacity extraction
 │           ├── canonical_cycling.py Canonical raw cycling-data contract/validation (Spec 040.1)
@@ -259,12 +304,17 @@ Cellxplorer/
 │                                   Indexed Time/Capacity raw planning and selective access (Spec 050.3)
 ├── frontend/
 │   ├── package.json, vite.config.ts, tsconfig.json, index.html
+│   ├── scripts/                    export_explainers.mjs (writes the MCP explainer JSON) and
+│   │                               diagnostic_cycle_marks.mjs (detector runner for parity) (Spec 126.7);
+│   │                               export_style_groups.mjs (style defaults/groups JSON and parity runner) (Spec 126.10)
 │   ├── public/                     Static application assets, including whats-new/ MP4, poster and captions
 │   ├── vendor/tabler-icons-react/   Pinned licensed subset of used icons and upstream SVG parity references
 │   ├── src/
 │   │   ├── main.tsx, App.tsx, app.css
+│   │   ├── apiAuth.ts              Window-token header for every API request (Spec 126.14)
 │   │   ├── api.ts                  Typed backend client
 │   │   ├── components/             Reusable UI and analysis/cell components
+│   │   │   ├── AiConnectionSettings.tsx  Settings → AI connection tab: access, clients, setup (Specs 126.1/126.14)
 │   │   │   ├── ActivityCenter.tsx   Updates notices and retained Processing job details
 │   │   │   ├── AnalysisUpdateIndicator.tsx  Persistent unread badge and anchored notification bubble
 │   │   │   ├── CellPreviewPlot.tsx Shared controls, legend, and Plotly surface for cell previews
@@ -286,9 +336,15 @@ Cellxplorer/
 │   │   │   ├── BetaBootstrapCoordinator.tsx Shared Beta/Alpha first-launch setup (Specs 022/053.3)
 │   │   │   ├── WhatsNewCoordinator.tsx Next-release feature introduction and bundled search guide
 │   │   │   ├── AppUpdateModal.tsx
+│   │   │   ├── MergeCellModal.tsx   Merge another Cell into this one: preview, findings, uses (Spec 126.17)
 │   │   │   ├── FolderTrackingSettingsModal.tsx  Continued-Cell folder tracking settings (Spec 047.4)
 │   │   │   └── ImportProgressPanel.tsx  Staged import scan, inspection, and registration progress (Spec 035.6)
 │   │   ├── features/               Feature-owned frontend modules
+│   │   │   ├── mcp/                AI figure render host, queue loop, AI activity policy; Watch panel, watch figure,
+│   │   │   │                       task copy and visibility policy (Specs 126.3/126.12)
+│   │   │   │                       and AiSessions.tsx sessions, grants and Revoke (Specs 126.5/126.20); mcpAccessPolicy.ts (Spec 126.14); mcpConnectPolicy.ts (choice list and default connection name, Spec 126.16);
+│   │   │   │                       AiHelp.tsx and mcpHelpContent.ts, the "How it works" help of Settings → AI connection (Spec 126.15);
+│   │   │   │                       mcpAxisRange.ts, points a drawn figure leaves outside a manual axis range (Spec 126.18)
 │   │   │   └── analyses/
 │   │   │       ├── database/       Analysis Database collection and preview workflow
 │   │   │       ├── editor/
@@ -320,6 +376,7 @@ Cellxplorer/
 │   │   │       │   │                ImageExportControls.tsx (shared export controls), imageSizeLimits.ts
 │   │   │       │   │                (canvas limits) and storedZip.ts (in-app ZIP writer) (Spec 125)
 │   │   │       │   ├── policies/   Analysis draft, plot, visibility, multi-source, and sample-picker policies
+│   │   │       │   │                analysisPersistGuard.ts (expected_modified_at save guard and reload decision, Spec 126.11),
 │   │   │       │   │                analysisSpecLifecycle.ts (editor edits, saves and dead-group cleanup) (Spec 120),
 │   │   │       │   │                savedPlotSelection.ts and savedPlotStyleBatch.ts (Spec 125)
 │   │   │       │   ├── protocol/   Protocol selection, normalization, and read-only structure views
@@ -341,9 +398,11 @@ Cellxplorer/
 │   │   ├── importFolderHistory.ts  Successful-folder Back navigation for the import picker (Spec 088)
 │   │   ├── importProgress.ts         Truthful staged import progress policy (Spec 035.6)
 │   │   ├── notificationPreferences.ts  Independent notification preferences and native batch baseline
+│   │   ├── aiChangeNotifications.ts    Native Windows AI-change notification adapter (Spec 126.12)
 │   │   ├── analysisUpdateNotifications.ts  Desktop data-update toast and activation bridge
 │   │   ├── analysisUpdateNoticePolicy.ts  Database-scoped update acknowledgement and counts
 │   │   ├── useImportJobProgress.ts   Tokenized staged import progress polling (Spec 035.6)
+│   │   ├── cellMergePolicy.ts        Merge-cell choices, confirmation state and wording (Spec 126.17)
 │   │   ├── continuationPolicy.ts     Continuation ordering, findings, and submission policy
 │   │   ├── continuedImportWorkspacePolicy.ts  Continued-import workspace projection and source identity policy (Spec 047)
 │   │   ├── continuedImportPreviewPolicy.ts  Combined continuation preview request/trace policy (Spec 047.2)
@@ -360,11 +419,51 @@ Cellxplorer/
 │   ├── test_golden_approval_checkpoints.py  Fail-closed scientific/privacy approval checks
 │   ├── test_golden_analysis.py     Full-source golden analysis regression tests
 │   ├── fixtures/
+│   │   ├── mcp_diagnostic_series.json  Synthetic series for the detector/Python-twin parity test (Spec 126.7)
 │   │   ├── golden_analysis/        Committed Neware sources + specs + expected JSON (Spec 015)
 │   │   └── rate_capability_corpus.json  Synthetic positive/negative protocol families
 │   ├── test_analysis_usage.py      Impact preview for cell/group removal
 │   ├── test_analysis_updates.py    Durable update batching, counts and preparation-state regressions
 │   ├── test_automation.py          Automation pause endpoint and source-monitor skip
+│   ├── test_mcp_connector.py       AI connection token file, endpoints, bridge and CORS (Spec 126.1)
+│   ├── test_mcp_read_tools.py      MCP read tools, route parity and privacy (Spec 126.2)
+│   ├── test_mcp_tasks.py           MCP tasks, render queue, saving and app routes (Spec 126.3)
+│   ├── test_mcp_approvals.py       MCP policies, approvals, session grants and bulk guard (Spec 126.5)
+│   ├── test_mcp_discovery.py       MCP metadata search, folders, protocol, get_analysis, start from analysis (Spec 126.6)
+│   ├── test_mcp_cycles_completion.py MCP Cycles settings, diagnostics, metrics, comparison, explainers (Spec 126.7)
+│   ├── test_mcp_figure_style.py    MCP figure style, presets, frontend parity, saved-plot redraw (Spec 126.10)
+│   ├── test_mcp_library_changes.py MCP library changes and exports, plus the PUT /analyses write guard (Spec 126.11)
+│   ├── test_mcp_visibility.py      MCP hold/hand back, notes, what was sent, change events, task persistence (Spec 126.12)
+│   ├── test_mcp_protocol.py        MCP call events, elicitation, cancellation, calc jobs, resources, prompts (Spec 126.13)
+│   ├── test_mcp_access_guard.py    Window token, Host check, client keys, Test runner, client config files (Spec 126.14)
+│   ├── test_mcp_access_scope.py    Folder scope, hidden names, opt-in fields across every AI path (Spec 126.14)
+│   ├── test_mcp_question_set.py    The 21-question set against the tools over the golden fixtures, generated doc, help numbers (Spec 126.15)
+│   ├── test_mcp_bridge_protocol.py Concurrent bridge, elicitation, progress, cancel, EOF shutdown and a source-run smoke (Spec 126.13)
+│   ├── test_mcp_family_tasks.py    MCP multi-plot tasks, family settings, parity, values, find_dcir_pulses (Spec 126.8)
+│   ├── test_mcp_time_capacity.py   MCP Time/Capacity settings, parity, downsampling, figure gate, provenance (Spec 126.9)
+│   ├── test_mcp_review2_privacy.py Review 2: hidden names, source labels, figure scope (Spec 126)
+│   ├── test_mcp_review2_science.py Review 2: metrics settings, export markers, thinning, group oracle (Spec 126)
+│   ├── test_mcp_review2_golden.py  Review 2: Time/Capacity values against exact golden rows (Spec 126)
+│   ├── test_mcp_review2_editor.py  Review 2: Recompute compare-and-swap (Spec 126)
+│   ├── test_mcp_review3_privacy.py Review 3: badge source labels, task-figure ownership, export names (Spec 126)
+│   ├── test_mcp_review3_timecap.py Review 3: Time/Capacity total point budget, exact pass, cache (Spec 126)
+│   ├── test_mcp_review3_approvals.py Review 3: timed-out waits, task revision during approval (Spec 126)
+│   ├── test_mcp_review4.py         Review 4: Time/Capacity cache never freezes badges, export point budget (Spec 126)
+│   ├── test_mcp_review6.py         Review 6: truthful Time/Capacity series cap; capped exports refused (Spec 126)
+│   ├── test_mcp_qualification_fixes.py Defects found while qualifying on the installed test build (Spec 126)
+│   ├── test_mcp_sources_imports.py MCP paths, file index, imports, continuations, merge (Spec 126.17)
+│   ├── test_mcp_sources_e2e.py     MCP imports, attach, reorder, merge, privacy and prechecks with real golden files (Spec 126.17)
+│   ├── test_mcp_sources_review2.py MCP network-path, precheck, index-search privacy, import-token and merge regressions (Spec 126.17 review 2)
+│   ├── test_mcp_sources_review3.py MCP restart job-ID reuse, mixed-slash network paths, unseen findings and preparation-wait regressions (Spec 126.17 review 3)
+│   ├── test_mcp_sources_review4.py MCP memo-only prechecks, post-wait refresh, call deadline, card findings and folder-reference regressions (Spec 126.17 review 4)
+│   ├── test_mcp_sources_review5.py MCP client-prompt, late-attach, hidden-name reason and memo-only header regressions (Spec 126.17 review 5)
+│   ├── test_mcp_sources_review6.py MCP attach pre-commit writes, late add_index_folder and app-attach callback regressions (Spec 126.17 review 6)
+│   ├── test_mcp_sources_notes.py   Merge keeps or appends notes instead of refusing; AI import fills notes from Remarks (Spec 126.17 Amendment 1)
+│   ├── test_mcp_saved_analysis.py  CE legend keys, update_saved_plot, analysis deletion, out-of-range reports (Spec 126.18)
+│   ├── mcp_client_answer.py        Test helper: tool calls from an asking client, answered as the scientist would (Spec 126.20)
+│   ├── test_mcp_client_approvals.py Working guide, questions only in the client, refusals, script bridges, state binding, dismiss (Specs 126.19/126.20)
+│   ├── test_mcp_bulk_raw.py        MCP batch plots/quantities/style, thresholds, step table, raw data file and its load rules (Spec 126.16)
+│   ├── test_mcp_family_golden_parity.py MCP family values against the routes on the golden corpus (Spec 126.8)
 │   ├── test_chargeability.py       Formula matching and raw-curve scientific tests
 │   ├── test_rate_capability.py     Sweep, CC-only, and common-rate normalization tests
 │   ├── test_neware_excel.py         Structured Neware Excel parser and analysis integration tests (Specs 039.1/039.4)
@@ -420,6 +519,8 @@ Cellxplorer/
 │   └── test_benchmark_test_runners.py Persistent-runner isolation tests (Spec 048.2)
 ├── docs/
 │   ├── biologic-mpr-format.md      Independent MPR binary-format notebook (Spec 041.1)
+│   ├── mcp-feature-map.md          AI connection (MCP) feature checklist (Spec 126)
+│   ├── mcp-question-set.md/.json   20 scientist questions with checked answers; the doc is generated from the JSON (Spec 126.15)
 │   ├── specs/                      Numbered feature specs (`NNN-*.md`) and `reviews/` follow-ups
 │   └── agent-knowledge/            Durable architecture and change playbooks
 │       ├── chargeability-analysis.md
@@ -438,6 +539,7 @@ Cellxplorer/
 │   ├── benchmark_test_runners.py  Diagnostic A/B/C backend runner benchmark (Spec 048.2)
 │   ├── check_versions.py           Read-only version declaration consistency check
 │   ├── check_local_installer.py    Signed harmless local-update verifier fixtures; never installs
+│   ├── check_mcp_question_set.py   Runs docs/mcp-question-set.json in-process over the golden library; renders the doc (Spec 126.15)
 │   ├── bump_version.py             Synchronized SemVer bump + CHANGELOG prepend
 │   ├── preflight.py                Canonical local verification command
 │   ├── profile_raw_cache_layout.py Diagnostic raw Parquet row-group benchmark (Spec 050.2)
@@ -483,8 +585,9 @@ Cellxplorer/
 │       ├── app_updates.rs          Pending-update state and narrow updater commands (Spec 017)
 │       ├── local_installer.rs      Signed local payload identity verification for the shared updater (Spec 080)
 │       ├── beta_installer.rs       Channel-scoped install identity lookup (Specs 023/053.3)
+│       ├── backend_token.rs        Per-launch API token for the window and the sidecar (Spec 126.14)
 │       ├── relaunch.rs             Parent-process-aware desktop relaunch helper
-│       └── update_notifications.rs Windows app/data update toast display and activation events (Specs 020/061)
+│       └── update_notifications.rs Windows app/data update and AI change toasts and activation events (Specs 020/061/126.12)
 ├── run.py                          Runs FastAPI with the built frontend
 ├── README.md                       Project overview and quick-start commands
 ├── spec.md                         Original domain specification

@@ -27,7 +27,7 @@ IMPORT_DIR.mkdir(parents=True, exist_ok=True)
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 
 DB_URL = f"sqlite:///{DB_PATH.as_posix()}"
-APP_VERSION = "0.29.0-alpha.62"
+APP_VERSION = "0.29.0-alpha.63"
 INSTALL_INSTANCE_ID = os.environ.get("CELLXPLORER_INSTALL_INSTANCE_ID", "").strip() or None
 
 # Version of our derived per-cycle calculation code. Bump when the
@@ -63,5 +63,11 @@ INSTALL_INSTANCE_ID = os.environ.get("CELLXPLORER_INSTALL_INSTANCE_ID", "").stri
 #        historically also invalidated unrelated Neware results. Versions 1.6.4
 #        and 1.6.5 are explicitly equivalent for Neware source caches (Spec 090).
 CALC_VERSION = "1.6.5"
+
+# Spec 126.9 (D9): the AI connection draws Time/Capacity figures only after a run on a real
+# recording has matched the app's own saved-plot export. Values are always available.
+# Spec 126.18 ran that gate on the MCP Test library (voltage/current, dQ/dV and charge balance
+# with SOC against the app's saved-plot export) and switched figures on. Set False to switch off.
+MCP_TIME_CAPACITY_FIGURES = True
 
 FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"

@@ -34,6 +34,13 @@ Useful options:
 The script passes the selected backend port to both `run.py` and Vite, so the second command keeps
 API proxying working when the default ports are occupied.
 
+Since Spec 126.14 the script also makes a random per-run API token. The backend requires it on every
+`/api` request (except `/api/health` and the AI-client routes) and the Vite proxy adds it, so the
+browser tab on the Vite port works without any setup while a program that calls the backend port
+directly is refused. The token lives only in the two child processes' environment (`CELLXPLORER_API_TOKEN`
+for the backend, `CELLXPLORER_DEV_API_TOKEN` for Vite). `python run.py` on its own, and the isolated
+preview configurations, start without a token and keep working as before; the backend logs one warning.
+
 If either selected backend or frontend port is already occupied, the launcher lists the owning program, process ID, and
 executable when available. Confirm the prompt with `y` to stop that exact process tree and continue launching;
 answering anything else leaves it running and exits without starting the app.

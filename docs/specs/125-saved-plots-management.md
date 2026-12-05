@@ -1,6 +1,6 @@
 # 125 — Managing many saved plots
 
-**Status:** Merged, including Revision 1 (header and selection layout); Revision 2 (preview failure reasons) on the branch; awaiting owner testing.
+**Status:** Merged, including Revision 1 (header and selection layout) and Revision 2 (preview failure reasons); awaiting owner testing.
 **Branch:** `feature/saved-plots-management`, from `main` at `859971b3`.
 **Depends on:** 120 (series styles and the default-style resolver), 123 (full-detail image exports).
 Read `docs/agent-knowledge/visual-style-guide.md` before any UI work, and the saved-plot and

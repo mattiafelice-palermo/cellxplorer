@@ -98,6 +98,7 @@ class ProcessPriorityTests(unittest.TestCase):
             ("services/import_search_index.py", "scan_changes"),
             ("services/import_search_index.py", "self.worker"),
             ("services/import_search_live.py", "self.worker"),
+            ("services/mcp_raw_data.py", "_worker_main"),
         ])
 
     @unittest.skipUnless(os.name == "nt", "Windows-only orphan prevention check")

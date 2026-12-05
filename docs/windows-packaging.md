@@ -58,6 +58,12 @@ by shared image name alone. After the last matching process disappears, the help
 consecutive quiet checks before NSIS overwrites binaries; this covers the short Windows image-release
 race without killing the other channel.
 
+The AI connector bridge (Spec 126.4) is that same sidecar started as
+`cellxplorer-backend.exe --mcp-bridge` by an AI client, so an update or uninstall also stops every
+connected bridge of that channel; the client reports the server as stopped until it restarts it.
+Not yet tested: a client that restarts its server at once could appear during the quiet checks and
+make the update stop with "could not stop its running application" (Spec 126 review, F9).
+
 ### Installation scope and updates (Spec 070)
 
 The shared NSIS configuration uses `currentUser` and an `asInvoker` manifest.

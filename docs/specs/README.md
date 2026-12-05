@@ -1,5 +1,32 @@
 # Feature specs
 
+- [126 — Driving CellXplorer analyses through MCP](126-mcp-analysis-sessions.md).
+  **Implemented; review 1 resolved; minimised-window run passed; Codex qualified; second-client and update-while-connected checks open.** A local MCP connection (off by default) lets an AI
+  client find samples, read saved analyses, calculate Cycles values, get figures drawn by the app
+  and, if allowed, save a new analysis. Activity Center lists AI tasks; Open a copy.
+  Implementation order is [126.1 — Connector access and bridge](126.1-mcp-connector-access.md),
+  [126.2 — Read and calculate tools](126.2-mcp-read-tools.md),
+  [126.3 — Tasks, figures and saving](126.3-mcp-tasks-figures.md), then
+  [126.4 — Desktop delivery and acceptance](126.4-mcp-desktop-delivery.md).
+  [Review 1 and review 2](reviews/126-mcp-analysis-sessions-review.md).
+  **Amendment 2 (planned 2026-12-04):** approvals and session grants, then the remaining features in
+  four rounds. Round 1: [126.5 — Permissions and approvals](126.5-mcp-permissions-approvals.md),
+  [126.6 — Library discovery](126.6-mcp-library-discovery.md),
+  [126.7 — Cycles completion](126.7-mcp-cycles-completion.md). Round 2:
+  [126.8 — Family tasks](126.8-mcp-family-tasks.md),
+  [126.9 — Time/Capacity](126.9-mcp-time-capacity.md),
+  [126.10 — Figure style](126.10-mcp-figure-style.md). Round 3:
+  [126.11 — Library changes and exports](126.11-mcp-library-changes.md),
+  [126.12 — Scientist visibility](126.12-mcp-scientist-visibility.md). Round 4:
+  [126.13 — MCP protocol features](126.13-mcp-protocol-features.md),
+  [126.14 — Access hardening and clients](126.14-mcp-access-clients.md),
+  [126.15 — Qualification and help](126.15-mcp-qualification-help.md) (items 4 and 5 implemented; the real-client items are pending the scientist's approval),
+  [126.16 — Bulk calls, step table and raw data files](126.16-mcp-bulk-and-raw-data.md) (implemented),
+  [126.17 — Source files, imports, continuations and the file index](126.17-mcp-sources-imports-index.md) (implemented),
+  [126.18 — Finishing a saved analysis](126.18-mcp-saved-analysis-editing.md) (implemented 2026-12-05),
+  [126.19 — Working guide and approvals in the AI client](126.19-mcp-guide-and-client-approvals.md) (implemented 2026-12-05),
+  [126.20 — Questions only in the AI client](126.20-mcp-questions-only-in-the-client.md) (implemented 2026-12-05).
+
 - [125 — Managing many saved plots](125-saved-plots-management.md).
   **Merged with Revision 1 (header and selection layout); review 1 resolved; awaiting owner testing.** Scrollable Saved plots list with
   selection, batch delete, style groups for presets and applying a style to selected plots, batch image

@@ -262,6 +262,25 @@ const NORMALIZED: Record<string, { formula: string; equation: PlotEquation }> = 
   cv_charge_capacity: massNormalized("CV charge capacity", "CV charge capacity", "mAh/g", "mAh"),
 };
 
+/**
+ * Every Cycles quantity `getCycleQuantityExplainer` describes by name, in a fixed
+ * order. The MCP explainer export (frontend/scripts/export_explainers.mjs, Spec
+ * 126.7) walks this list; a quantity missing here has no entry in
+ * backend/app/assets/mcp_explainers.json (a backend test names it).
+ */
+export const CYCLE_EXPLAINER_QUANTITIES: readonly string[] = [
+  ...Object.keys(CYCLE_EXPLAINERS),
+  "cumulative_charge_capacity",
+  "cumulative_discharge_capacity",
+  "capacity_throughput",
+  "net_coulomb_imbalance",
+  "cumulative_charge_energy",
+  "cumulative_discharge_energy",
+  "energy_throughput",
+  "net_energy_imbalance",
+  "fec",
+];
+
 export function getCycleQuantityExplainer(quantity: string, normalizeByMass: boolean, fecConvention = "combined_throughput"): PlotExplainer {
   const fullHistoryNotes = [
     "Includes every recorded cycle in the ordered Cell source chain before range, protocol or diagnostic filtering.",

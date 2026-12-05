@@ -5,10 +5,14 @@ Pure comparison logic lives here; routers collect source metadata and call
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import hashlib
 import json
 from datetime import datetime, timezone
 from typing import Any, Literal
+
+import pandas as pd
 
 from ..config import CALC_VERSION
 from . import cache, parsing, protocol
@@ -825,7 +829,30 @@ def analyze_continuation_chain(
     )
 
 
+_cache_scheduling_off: contextvars.ContextVar[bool] = contextvars.ContextVar("continuation_cache_scheduling_off", default=False)
+
+
+@contextlib.contextmanager
+def without_cache_scheduling():
+    """Inside this block an inspection only reports what is prepared; it never starts a cache build.
+
+    Used for checks that run before anyone has agreed to the action (Spec 126.17).
+    """
+    token = _cache_scheduling_off.set(True)
+    try:
+        yield
+    finally:
+        _cache_scheduling_off.reset(token)
+
+
+def cache_scheduling_is_off() -> bool:
+    """True inside ``without_cache_scheduling``: only what is already prepared may be read."""
+    return _cache_scheduling_off.get()
+
+
 def _maybe_schedule_cache_build(file_hash: str, source_path, read_mode: str = "safe") -> dict[str, str | None]:
+    if _cache_scheduling_off.get():
+        return {"status": "pending", "error": None}
     if source_path is None:
         return {"status": "failed", "error": "Source path is unavailable for cache preparation."}
     return cache.schedule_build(file_hash, source_path, **({"read_mode": read_mode} if read_mode != "safe" else {}))
@@ -833,7 +860,7 @@ def _maybe_schedule_cache_build(file_hash: str, source_path, read_mode: str = "s
 
 def enrich_source_timing(source: dict[str, Any], *, source_path=None) -> dict[str, Any]:
     """Fill timing/cycle fields from existing caches when available."""
-    if source_path is not None:
+    if source_path is not None and not _cache_scheduling_off.get():  # a known rejection costs a stat
         from . import source_readability
 
         rejection = source_readability.known_rejection(source_path) if source.get("read_mode", "safe") == "safe" else None
@@ -882,7 +909,10 @@ def enrich_source_timing(source: dict[str, Any], *, source_path=None) -> dict[st
 
     if raw_ready:
         raw_index = cache.try_load_raw_layout_index(file_hash, expected_identity)
-        if raw_index is None:
+        if raw_index is None and _cache_scheduling_off.get():
+            raw_frame = None
+            raw_ready = False  # a check before an approval never loads or waits for a whole raw cache
+        elif raw_index is None:
             # Preserve compatibility with legacy raw caches that have no
             # validated index. Current caches carry timestamp bounds in the
             # index, so a full Parquet read is not needed for inspection.
@@ -893,7 +923,13 @@ def enrich_source_timing(source: dict[str, Any], *, source_path=None) -> dict[st
 
     # A raw-only cache can derive the current cycle cache without rereading the
     # source. The result is still incomplete if that derivation is unavailable.
-    if cycles_ready or raw_ready:
+    if _cache_scheduling_off.get():
+        # Before an approval nothing is derived and nothing waits for a running build: a cycle cache
+        # is read only when it already exists, anything else is reported as still pending.
+        cycles_path = cache.existing_cycles_path(file_hash, expected_identity, CALC_VERSION) if cycles_ready else None
+        cycles_frame = pd.read_parquet(cycles_path) if cycles_path is not None else None
+        cycles_ready = cycles_frame is not None
+    elif cycles_ready or raw_ready:
         cycles_frame = cache.load_cycles(file_hash, expected_identity, CALC_VERSION)
         cycles_ready = cycles_frame is not None
 

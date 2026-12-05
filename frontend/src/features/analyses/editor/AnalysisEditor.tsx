@@ -198,6 +198,11 @@ import {
   DebouncedTextInput,
 } from "../../../components/DebouncedInputs";
 import { deadGroupCleanup, editedSpec, persistableSpec } from "./policies/analysisSpecLifecycle";
+import {
+  ANALYSIS_CHANGED_NOTICE,
+  AnalysisReloadedError,
+  persistGuardFor,
+} from "./policies/analysisPersistGuard";
 import { PlotStylePanel } from "./plotting/PlotStylePanel";
 import {
   copyRememberedPlotStyleSections,
@@ -4033,6 +4038,7 @@ function AnalysisEditorView({
     staleTime: 5 * 60_000,
     refetchOnMount: false,
   });
+  const persistGuard = persistGuardFor(aid);
   const groupsQuery = useQuery({
     queryKey: ["replicate-groups"],
     queryFn: () => get<ReplicateGroupSummary[]>("/api/replicate-groups"),
@@ -4233,6 +4239,7 @@ function AnalysisEditorView({
 
   useEffect(() => {
     if (analysis.data && spec === null) {
+      persistGuard.adopt(analysis.data);
       const loadedSpec = normalizeSpec(analysis.data.spec);
       const opened = resolveColdOpenWorkspace({
         spec: loadedSpec,
@@ -4256,7 +4263,7 @@ function AnalysisEditorView({
         normalWorkspaceRef.current = captureNormalWorkspace(nextSpec, activeTab);
       }
     }
-  }, [activeTab, analysis.data, spec]);
+  }, [activeTab, analysis.data, persistGuard, spec]);
 
   // Explode/ungroup deletes the group and strips it server-side; keep-mounted
   // editors still hold the old selection until we drop those dead entries.
@@ -4339,7 +4346,42 @@ function AnalysisEditorView({
   });
 
   const recompute = useMutation({
-    mutationFn: () => post<ComputeResult>(`/api/analyses/${aid}/compute`, { spec, recompute: true }),
+    mutationFn: async () => {
+      // Review 2 (R2-F7): the compute route writes this spec back, so it goes through the persist
+      // guard like a save: serialized with saves, repeated once when only bookkeeping moved, and
+      // refused (the server's analysis is reloaded) when the analysis changed elsewhere.
+      let result: ComputeResult | null = null;
+      const outcome = await persistGuard.run({
+        send: async (expectedModifiedAt) => {
+          const computed = await post<
+            ComputeResult & { analysis_modified_at?: string; analysis_spec?: unknown }
+          >(`/api/analyses/${aid}/compute`, {
+            spec,
+            recompute: true,
+            ...(expectedModifiedAt ? { expected_modified_at: expectedModifiedAt } : {}),
+          });
+          result = computed;
+          // The compute route saved the spec and a new modified_at: that is the new baseline. It
+          // returns both, so no write can slip in between the compute and a separate read.
+          if (computed.analysis_modified_at && computed.analysis_spec !== undefined) {
+            return {
+              modified_at: computed.analysis_modified_at,
+              spec: computed.analysis_spec,
+            } as AnalysisFull;
+          }
+          return get<AnalysisFull>(`/api/analyses/${aid}`);
+        },
+        fetchCurrent: () => get<AnalysisFull>(`/api/analyses/${aid}`),
+      });
+      if (outcome.kind !== "saved") {
+        if (outcome.kind === "reloaded") reloadAfterConflict(outcome.current);
+        throw new AnalysisReloadedError();
+      }
+      return result as ComputeResult | null;
+    },
+    onError: (error) => {
+      if (!(error instanceof AnalysisReloadedError)) notifications.show({ message: (error as Error).message, color: "red" });
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["analysis", aid] });
       qc.invalidateQueries({ queryKey: ["compute", aid] });
@@ -4411,17 +4453,48 @@ function AnalysisEditorView({
     spec,
   ]);
 
+  // Spec 126.11 (D12): the analysis changed elsewhere (for example an AI assistant added plots).
+  // Show the server's version, say so, and drop this save; the user's edit is not applied.
+  const reloadAfterConflict = (current: AnalysisFull, options?: { quiet?: boolean }) => {
+    qc.setQueryData(["analysis", aid], current);
+    void qc.invalidateQueries({ queryKey: ["analyses"] });
+    void invalidateAnalysisQueries(qc, aid);
+    clearAnalysisWorkspaceEditorState(aid);
+    normalWorkspaceRef.current = null;
+    setSpec(null);
+    setRendered(null);
+    setActiveSavedPlotId(null);
+    setActivePlotBaselineSignature(null);
+    setPlotWorkspaceTouched(false);
+    setDirty(false);
+    setSaveStatus("saved");
+    if (!options?.quiet) {
+      notifications.show({ ...ANALYSIS_CHANGED_NOTICE, color: "yellow", autoClose: false });
+    }
+  };
+
   const persistAnalysisSpec = (
     persistSpec: AnalysisSpec,
     persistTitle = title,
     options?: { invalidateScientific?: boolean },
   ) => {
     setSaveStatus("saving");
-    return put<AnalysisFull>(`/api/analyses/${aid}`, {
-      title: persistTitle,
-      spec: persistableSpec(persistSpec),
-    })
-      .then((saved) => {
+    return persistGuard
+      .run({
+        send: (expectedModifiedAt) =>
+          put<AnalysisFull>(`/api/analyses/${aid}`, {
+            title: persistTitle,
+            spec: persistableSpec(persistSpec),
+            ...(expectedModifiedAt ? { expected_modified_at: expectedModifiedAt } : {}),
+          }),
+        fetchCurrent: () => get<AnalysisFull>(`/api/analyses/${aid}`),
+      })
+      .then((outcome) => {
+        if (outcome.kind !== "saved") {
+          if (outcome.kind === "reloaded") reloadAfterConflict(outcome.current);
+          throw new AnalysisReloadedError();
+        }
+        const saved = outcome.saved;
         setSaveStatus("saved");
         void refreshPersistedAnalysisQueries(qc, aid, saved);
         if (options?.invalidateScientific) {
@@ -4430,6 +4503,7 @@ function AnalysisEditorView({
         return saved;
       })
       .catch((error: Error) => {
+        if (error instanceof AnalysisReloadedError) throw error;
         setSaveStatus("error");
         notifications.show({ message: error.message, color: "red" });
         throw error;
@@ -4437,6 +4511,23 @@ function AnalysisEditorView({
   };
 
   const displayResult = rendered?.result ?? compute.data;
+  // R3-F7: another writer (an AI assistant adding plots) changed the analysis while this editor sat
+  // open. A clean editor takes the new version quietly, so its next edit is not refused and lost;
+  // a bookkeeping-only change just moves the baseline. Mid-edit, the refusal path still decides.
+  useEffect(() => {
+    if (!analysis.data || spec === null) return;
+    const clean =
+      !dirty &&
+      !plotWorkspaceTouched &&
+      saveStatus === "saved" &&
+      !(plotSessionActive && activeSavedPlotId === null);
+    if (persistGuard.observe(analysis.data, clean) === "reload") {
+      reloadAfterConflict(analysis.data, { quiet: true });
+    }
+    // reloadAfterConflict only closes over stable setters and the query client.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [analysis.data, spec, dirty, plotWorkspaceTouched, saveStatus, plotSessionActive, activeSavedPlotId]);
+
   const cycleNotes = displayResult?.badges.filter(b =>
     ["cycle_detection_available", "cycles_detected", "no_charge_first_pairs"].includes(b.kind)
   ) ?? [];
@@ -5012,8 +5103,8 @@ function AnalysisEditorView({
     const persistSpec = buildPersistPayload(next) ?? stripDraftPlots(next);
     const persistTitle = title;
     setSpec(next);
-    void persistAnalysisSpec(persistSpec, persistTitle).catch(() => {
-      setDirty(true);
+    void persistAnalysisSpec(persistSpec, persistTitle).catch((error: unknown) => {
+      if (!(error instanceof AnalysisReloadedError)) setDirty(true);
     });
   };
 
@@ -5229,8 +5320,8 @@ function AnalysisEditorView({
           }
         }
       })
-      .catch(() => {
-        setDirty(true);
+      .catch((error: unknown) => {
+        if (!(error instanceof AnalysisReloadedError)) setDirty(true);
       });
   };
 
@@ -5701,8 +5792,8 @@ function AnalysisEditorView({
       setPlotSessionActive(false);
     }
     setSpec(localSpec);
-    void persistAnalysisSpec(persistSpec, persistTitle).catch(() => {
-      setDirty(true);
+    void persistAnalysisSpec(persistSpec, persistTitle).catch((error: unknown) => {
+      if (!(error instanceof AnalysisReloadedError)) setDirty(true);
     });
     return true;
   };
@@ -5752,8 +5843,8 @@ function AnalysisEditorView({
     }
     const persistSpec = buildPersistPayload(localSpec) ?? stripDraftPlots(localSpec);
     setSpec(localSpec);
-    void persistAnalysisSpec(persistSpec, title).catch(() => {
-      setDirty(true);
+    void persistAnalysisSpec(persistSpec, title).catch((error: unknown) => {
+      if (!(error instanceof AnalysisReloadedError)) setDirty(true);
     });
     const batch: SavedPlotStyleBatchUndo = { tab, previous, workspace };
     const notificationId = `saved-plot-style-${Date.now()}`;
@@ -5809,8 +5900,8 @@ function AnalysisEditorView({
     }
     const persistSpec = buildPersistPayload(localSpec) ?? stripDraftPlots(localSpec);
     setSpec(localSpec);
-    void persistAnalysisSpec(persistSpec, title).catch(() => {
-      setDirty(true);
+    void persistAnalysisSpec(persistSpec, title).catch((error: unknown) => {
+      if (!(error instanceof AnalysisReloadedError)) setDirty(true);
     });
     return true;
   };
@@ -5941,6 +6032,7 @@ function AnalysisEditorView({
             sourceCompatibilityPending={activeProtocolPolicy.pending}
             normalizeSpec={normalizeSpec}
             persistSpec={buildPersistPayload}
+            persistAnalysis={(stableSpec, specTitle) => persistAnalysisSpec(stableSpec, specTitle)}
           />
           <ActionIcon
             variant="subtle"

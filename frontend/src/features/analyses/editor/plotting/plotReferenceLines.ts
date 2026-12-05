@@ -1,4 +1,5 @@
 import type { PlotReferenceAxisId, PlotReferenceBinding, PlotReferenceLine, PlotStyle } from "../../../../api";
+import { withPlotTitle } from "./plotAxisLayout.ts";
 
 export const MAX_REFERENCE_LINES = 64;
 export const REFERENCE_NAME_PREFIX = "cellxplorer-reference:";
@@ -101,6 +102,8 @@ export function referenceLabelText(line: PlotReferenceLine): string {
 
 /** Append to family geometry. The meta carries the exact axes into the draft editor. */
 export function withReferenceLines(layout: Partial<Plotly.Layout>, style: PlotStyle, axes: ReferenceAxis[]): Partial<Plotly.Layout> {
+  // Every family's layout ends here, so the plot title (Spec 126.10) is applied once for all of them.
+  layout = withPlotTitle(layout, style);
   const shapes = [...(layout.shapes ?? [])], annotations = [...(layout.annotations ?? [])];
   const labelDomains: Record<string, { x: string; y: string }> = {};
   for (const line of normalizeReferenceLines(style.reference_lines)) {

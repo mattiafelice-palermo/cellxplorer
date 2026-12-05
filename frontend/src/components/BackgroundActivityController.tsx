@@ -1,4 +1,4 @@
-import { Button, Group, Progress, Stack, Text } from "@mantine/core";
+import { Badge, Button, Group, Progress, Stack, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconActivity, IconLoader2 } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -15,7 +15,7 @@ import {
   readSeenUpdates,
   unreadUpdates,
 } from "../analysisUpdateNoticePolicy";
-import { get, type BackgroundJob, type SourceCheckJob } from "../api";
+import { get, getMcpChanges, getMcpSettings, getMcpTasks, type BackgroundJob, type SourceCheckJob } from "../api";
 import { APP_BRANDING } from "../appChannel";
 import { isTauriApp } from "../downloads";
 import {
@@ -27,6 +27,16 @@ import {
   importProgressCount,
   importProgressPercent,
 } from "../importProgress";
+import {
+  markAnalysisWorkspaceMounted,
+  openAnalysisWorkspaceTab,
+  showAnalysisWorkspaceView,
+} from "../features/analyses/workspace/analysisWorkspace";
+import { aiHeaderLabel, aiSavedNewAnalysis, savedAnalysisSignature } from "../features/mcp/mcpPolicy";
+import { listenForAiChangeNotification, showAiChangeNotification } from "../aiChangeNotifications";
+import { changeInvalidationKeys, changeNotificationText, changeTarget, changesToAnnounce, collapseAnnouncements } from "../features/mcp/mcpVisibilityPolicy";
+import { loadNotificationPreferences, NOTIFICATION_PREFERENCES_CHANGED } from "../notificationPreferences";
+import { MCP_SETTINGS_QUERY_KEY } from "./AiConnectionSettings";
 import { ActivityCenter } from "./ActivityCenter";
 import { AnalysisUpdateIndicator } from "./AnalysisUpdateIndicator";
 import { SearchIndexProgressBar } from "./SearchIndexProgress";
@@ -46,6 +56,97 @@ export function BackgroundActivityController({
 }) {
   const queryClient = useQueryClient();
   const [activityOpen, setActivityOpen] = useState(false);
+  const [activityTab, setActivityTab] = useState("updates");
+  const [focusTaskId, setFocusTaskId] = useState<string | null>(null);
+  const mcpSettings = useQuery({
+    queryKey: MCP_SETTINGS_QUERY_KEY,
+    queryFn: getMcpSettings,
+    enabled,
+    refetchInterval: 10_000,
+  });
+  // The header shows "AI · N working" only while a task works; polling is
+  // light (in-memory state) and only while the AI connection is on.
+  const aiWorking = useQuery({
+    queryKey: ["mcp-tasks", "working"],
+    queryFn: getMcpTasks,
+    enabled: enabled && mcpSettings.data?.enabled === true,
+    refetchInterval: 3000,
+    // In the desktop app the poll continues while minimised, so a change made by an
+    // AI client can raise its Windows notification (Spec 126.12).
+    refetchIntervalInBackground: isTauriApp(),
+    select: (data) => ({
+      working: data.working,
+      saved: savedAnalysisSignature(data.tasks),
+      changeSeq: data.latest_change_seq,
+    }),
+  });
+  const aiLabel = aiHeaderLabel(aiWorking.data?.working ?? 0);
+  const [notificationPreferences, setNotificationPreferences] = useState(
+    () => loadNotificationPreferences(window.localStorage),
+  );
+  useEffect(() => {
+    const refresh = () => setNotificationPreferences(loadNotificationPreferences(window.localStorage));
+    window.addEventListener(NOTIFICATION_PREFERENCES_CHANGED, refresh);
+    return () => window.removeEventListener(NOTIFICATION_PREFERENCES_CHANGED, refresh);
+  }, []);
+  // A Windows notification for what an AI client created or changed (Spec 126.12). The first poll only
+  // records the newest event number, so opening the window never replays old changes.
+  const seenChange = useRef<number | null>(null);
+  const changeFetchInFlight = useRef(false);
+  const [changeRetry, setChangeRetry] = useState(0);
+  const aiChangeSeq = aiWorking.data?.changeSeq;
+  useEffect(() => {
+    if (aiChangeSeq === undefined || changeFetchInFlight.current) return;
+    const seen = seenChange.current;
+    if (seen === null || aiChangeSeq < seen) { seenChange.current = aiChangeSeq; return; }
+    if (aiChangeSeq === seen) return;
+    changeFetchInFlight.current = true;
+    // Advance only after the events arrived, so a failed fetch is retried by the next poll.
+    void getMcpChanges(seen).then(({ events }) => {
+      const { announce, seen: next } = changesToAnnounce(seen, aiChangeSeq, events);
+      seenChange.current = next;
+      // Every change refreshes the views it touches, whatever the notification preference says.
+      const stale = new Map<string, readonly unknown[]>();
+      announce.forEach((event) => changeInvalidationKeys(event).forEach((key) => stale.set(JSON.stringify(key), key)));
+      stale.forEach((queryKey) => { void queryClient.invalidateQueries({ queryKey }); });
+      changeFetchInFlight.current = false;
+      setChangeRetry((tick) => tick + 1);
+      if (!isTauriApp() || !notificationPreferences.aiChangesEnabled) return;
+      collapseAnnouncements(announce).forEach((event) => {
+        const text = changeNotificationText(event);
+        void showAiChangeNotification(text.client, text.text, event.target_kind, event.target_id);
+      });
+    }).catch(() => {
+      changeFetchInFlight.current = false;
+      window.setTimeout(() => setChangeRetry((tick) => tick + 1), 3000);
+    });
+  }, [aiChangeSeq, notificationPreferences.aiChangesEnabled, queryClient, changeRetry]);
+  const navigateRef = useRef(onNavigate);
+  navigateRef.current = onNavigate;
+  useEffect(() => {
+    let disposed = false;
+    let unlisten = () => undefined as void;
+    void listenForAiChangeNotification((activation) => {
+      const target = changeTarget(activation);
+      if (target?.kind === "analysis") { navigateRef.current(`/analyses/${target.id}`); return; }
+      setFocusTaskId(target?.kind === "task" ? target.id : null);
+      setActivityTab("ai");
+      setActivityOpen(true);
+    }).then((stop) => { if (disposed) stop(); else unlisten = stop; });
+    return () => { disposed = true; unlisten(); };
+  }, []);
+  // An analysis an AI client saves must appear in open lists without navigation.
+  const seenAiSaves = useRef<string | null>(null);
+  const aiSaved = aiWorking.data?.saved;
+  useEffect(() => {
+    if (aiSaved === undefined) return;
+    if (aiSavedNewAnalysis(seenAiSaves.current, aiSaved)) {
+      void queryClient.invalidateQueries({ queryKey: ["analyses"] });
+      void queryClient.invalidateQueries({ queryKey: ["tree"] });
+      void queryClient.invalidateQueries({ queryKey: ["activity"] });
+    }
+    seenAiSaves.current = aiSaved;
+  }, [aiSaved, queryClient]);
   const [acknowledgedFailedJobId, setAcknowledgedFailedJobId] = useState<number | null>(
     () => readAcknowledgedFailedJobId(window.localStorage),
   );
@@ -185,7 +286,7 @@ export function BackgroundActivityController({
       <AnalysisUpdateIndicator
         databaseId={databaseId}
         activityOpen={activityOpen}
-        onOpen={() => setActivityOpen(true)}
+        onOpen={() => { setActivityTab("updates"); setActivityOpen(true); }}
         onSettings={() => onNavigate("/settings/notifications")}
       >
         <Button
@@ -204,7 +305,7 @@ export function BackgroundActivityController({
               <IconActivity size={14} />
             )
           }
-          onClick={() => setActivityOpen(true)}
+          onClick={() => { setActivityTab("updates"); setActivityOpen(true); }}
         >
           {activeJob ? (
             <Stack gap={2} className="background-activity-content">
@@ -237,14 +338,22 @@ export function BackgroundActivityController({
           )}
         </Button>
       </AnalysisUpdateIndicator>
+      {aiLabel ? (
+        <Badge component="button" type="button" variant="light" size="sm" style={{ cursor: "pointer" }}
+          onClick={() => { setActivityTab("ai"); setActivityOpen(true); }}>
+          {aiLabel}
+        </Badge>
+      ) : null}
       {activityOpen ? (
         <ActivityCenter
           opened={activityOpen}
+          initialTab={activityTab}
+          focusTaskId={focusTaskId}
           onSettings={() => {
             setActivityOpen(false);
             onNavigate("/settings/notifications");
           }}
-          onClose={() => setActivityOpen(false)}
+          onClose={() => { setActivityOpen(false); setFocusTaskId(null); }}
           jobs={backgroundJobs.data ?? []}
           databaseId={databaseId}
           onUpdatesViewed={(notices) => {
@@ -254,9 +363,22 @@ export function BackgroundActivityController({
           }}
           loading={backgroundJobs.isLoading}
           failed={backgroundJobs.isError}
-          onOpenAnalysis={(id) => {
+          onOpenAnalysis={(id, view) => {
             setActivityOpen(false);
-            onNavigate(`/analyses/${id}`);
+            const query = new URLSearchParams();
+            if (view?.tab) query.set("tab", view.tab);
+            if (view?.plot) query.set("plot", view.plot);
+            const path = `/analyses/${id}${query.size ? `?${query}` : ""}`;
+            if (!query.size) {
+              onNavigate(path);
+              return;
+            }
+            // As the Analysis Database opens a plot: register the workspace tab
+            // with its deep link first, so the editor mounts once and sees it.
+            openAnalysisWorkspaceTab({ id, title: view?.title ?? `Analysis ${id}`, path });
+            markAnalysisWorkspaceMounted(id);
+            showAnalysisWorkspaceView(id);
+            window.requestAnimationFrame(() => onNavigate(path));
           }}
           onProcessingViewed={acknowledgeFailedJobs}
         />

@@ -1,6 +1,7 @@
 """Local-only indexed filters. No scientific parser, cache, hash or source I/O."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import multiprocessing
@@ -33,11 +34,12 @@ def validate_filters(value):
     if not isinstance(value, dict):
         raise ValueError("Invalid search filters")
     unknown_keys = set(value) - {"root_id", "extension", "supplier", "technique", "ranges", "conditions", "match",
-                                 "registered", "analysis_usage", "replicate_usage", "analysis_id", "replicate_id", "sort"}
+                                 "registered", "analysis_usage", "replicate_usage", "analysis_id", "replicate_id", "sort",
+                                 "neutral_key"}
     if unknown_keys:
         raise ValueError("Unknown search filter")
     output = dict(value)
-    for key in ("root_id", "extension", "supplier", "technique"):
+    for key in ("root_id", "extension", "supplier", "technique", "neutral_key"):
         item = value.get(key)
         if item is not None and (not isinstance(item, str) or len(item) > 512):
             raise ValueError("Invalid search facet")
@@ -292,7 +294,10 @@ def _query(catalog_path, config, q, filters, offset, limit, library):
     sort_expressions = {**{field: f"casefold(nullif({fields[field]},''))" for field in fields if field != "any"}, **numbers,
                         "extension": "casefold(nullif(e.extension,''))", "supplier": "casefold(nullif(e.supplier,''))"}
     sort_expression = sort_expressions.get(sort_field) if sort_field in SORT_FIELDS else None
-    ordering = "e.name_fold,e.canonical"
+    # With a neutral key (the AI bridge, while real names are hidden) ties are ordered by a keyed hash of the
+    # path instead of the file name.
+    neutral_key = filters.get("neutral_key")
+    ordering = "search_neutral(e.canonical)" if neutral_key else "e.name_fold,e.canonical"
     if sort_expression:
         ordering = f"{sort_expression} IS NULL,{sort_expression} {'ASC' if direction == 'asc' else 'DESC'}," + ordering
     elif sort == "relevance" and q.strip():
@@ -321,6 +326,11 @@ def _query(catalog_path, config, q, filters, offset, limit, library):
         connection.create_function("search_number", 1, number, deterministic=True)
         connection.create_function("search_date", 1, date, deterministic=True)
         connection.create_function("search_regex", 3, regex, deterministic=True)
+        connection.create_function(
+            "search_neutral", 1,
+            lambda canonical: hashlib.sha256(f"{neutral_key}|{canonical}".encode("utf-8", "replace")).hexdigest(),
+            deterministic=True,
+        )
         connection.create_function("search_folder", 1, lambda path: ntpath.dirname(path) if "\\" in path else path.rsplit("/", 1)[0], deterministic=True)
         connection.commit()  # Temporary library writes precede the catalog read snapshot.
         connection.execute("BEGIN")

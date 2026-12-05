@@ -13,6 +13,7 @@ import math
 from pathlib import Path
 import re
 import tempfile
+import threading
 from time import perf_counter
 from typing import Literal
 from urllib.parse import unquote, urlparse
@@ -382,13 +383,74 @@ class AnalysisUpdate(BaseModel):
     spec: dict | None = None
     folder_id: int | None = None
     unfile: bool = False
+    # Spec 126.11 (D12): a compare-and-swap precondition. When given, the write is refused with
+    # 409 ``analysis_changed`` unless it equals the analysis's current ``modified_at``. Requests
+    # without it behave exactly as before.
+    expected_modified_at: str | None = Field(default=None, max_length=100)
+
+
+def _utc_naive(value: datetime) -> datetime:
+    return value.astimezone(timezone.utc).replace(tzinfo=None) if value.tzinfo else value
+
+
+def _same_modified_at(expected: str, current: datetime | None) -> bool:
+    """Whether ``expected`` names ``current``'s instant, whichever way either was written.
+
+    A save returns the timestamp it just set, with a UTC offset; the same row read back from
+    SQLite has none. Both mean the same instant, so a client may send either form.
+    """
+    if current is None:
+        return False
+    try:
+        return _utc_naive(datetime.fromisoformat(expected.strip())) == _utc_naive(current)
+    except ValueError:
+        return False
+
+
+# Held only by guarded writes, so the check and the commit cannot interleave with another guarded
+# write in this process; unguarded writes take no lock and behave as they always did.
+_GUARDED_UPDATE_LOCK = threading.Lock()
+
+
+def _refuse_if_changed(db: Session, a: Analysis, expected: str | None) -> None:
+    if expected is None:
+        return
+    db.refresh(a)
+    if not _same_modified_at(expected, a.modified_at):
+        raise HTTPException(
+            409,
+            detail={
+                "code": "analysis_changed",
+                "message": "This analysis was changed elsewhere.",
+                "modified_at": a.modified_at.isoformat() if a.modified_at else None,
+            },
+        )
 
 
 @router.put("/analyses/{analysis_id}")
 def update_analysis(analysis_id: int, req: AnalysisUpdate, db: Session = Depends(get_db)):
+    if req.expected_modified_at is None:
+        return _update_analysis(analysis_id, req, db)
+    with _GUARDED_UPDATE_LOCK:
+        return _update_analysis(analysis_id, req, db)
+
+
+def _update_analysis(analysis_id: int, req: AnalysisUpdate, db: Session):
     a = db.get(Analysis, analysis_id)
     if a is None:
         raise HTTPException(404, "No such analysis")
+    if req.expected_modified_at is not None:
+        db.refresh(a)
+        current = a.modified_at.isoformat() if a.modified_at else None
+        if not _same_modified_at(req.expected_modified_at, a.modified_at):
+            raise HTTPException(
+                409,
+                detail={
+                    "code": "analysis_changed",
+                    "message": "This analysis was changed elsewhere.",
+                    "modified_at": current,
+                },
+            )
     next_title = (req.title.strip() or a.title) if req.title is not None else a.title
     next_folder_id = None if req.unfile else req.folder_id if req.folder_id is not None else a.folder_id
     if next_folder_id is not None and db.get(Folder, next_folder_id) is None:
@@ -464,6 +526,10 @@ class ComputeRequest(BaseModel):
     # window is final it computes that window, which then owns the cache identity, and returns it
     # as ``resolved_window``. Otherwise it computes ``spec`` unchanged and omits the field.
     default_window: TimeCapacityDefaultWindow | None = None
+    # Review 2 (R2-F7): the same compare-and-swap precondition as the save route. A recompute
+    # writes ``spec`` back, so an editor that names the ``modified_at`` it last saw is refused with
+    # 409 ``analysis_changed`` instead of overwriting what was added elsewhere. Absent: as before.
+    expected_modified_at: str | None = Field(default=None, max_length=100)
 
 
 class TimeCapacityExportVoltageSeries(BaseModel):
@@ -1007,6 +1073,7 @@ def compute_analysis(analysis_id: int, req: ComputeRequest, db: Session = Depend
     a = db.get(Analysis, analysis_id)
     if a is None:
         raise HTTPException(404, "No such analysis")
+    _refuse_if_changed(db, a, req.expected_modified_at)
     spec = req.spec or a.spec
     _guard_canonical_cycling(db, spec)
     key = analysis_cache.result_key(
@@ -1041,42 +1108,19 @@ def compute_analysis(analysis_id: int, req: ComputeRequest, db: Session = Depend
     job_id = req.job_id
     try:
         if result is None:
-            from ..services.process_priority import background_thread_priority
+            from ..services import cycles_compute
 
             if job_id is None and req.job_token:
                 job_id = _open_compute_job(db, a, spec, "cycles", req.job_token)
-            with background_thread_priority(req.background):
-                from ..services import analysis_family_workers
-
-                progress = _progress_callback(job_id)
-                # Exact hits return above without building request context.
-                # Once a miss is known, resolve the owner context once and
-                # reuse it for the promoted threshold decision, the worker
-                # helper, and the serial fallback.
-                request_context = engine.build_analysis_request_context(
-                    db,
-                    spec,
-                    a.provenance,
-                    use_current_versions=req.recompute,
-                )
-                result = analysis_family_workers.try_compute_family(
-                    db,
-                    spec,
-                    a.provenance,
-                    family="cycles",
-                    use_current_versions=req.recompute,
-                    request_context=request_context,
-                    progress=progress,
-                )
-                if result is None:
-                    result = engine.compute(
-                        db,
-                        spec,
-                        a.provenance,
-                        use_current_versions=req.recompute,
-                        request_context=request_context,
-                        progress=progress,
-                    )
+            result = cycles_compute.compute_cycles_miss(
+                db,
+                spec,
+                a.provenance,
+                recompute=req.recompute,
+                background=req.background,
+                progress=_progress_callback(job_id),
+                engine_module=engine,
+            )
             result["cache_status"] = "miss"
             result["data_signature"] = key
             analysis_cache.store_result("cycles", key, result)
@@ -1086,12 +1130,21 @@ def compute_analysis(analysis_id: int, req: ComputeRequest, db: Session = Depend
         _finish_job(job_id, error=str(exc))
         raise
     if req.save_provenance or req.recompute:
-        a.provenance = engine.build_provenance(result)
-        if req.spec is not None:
-            req.spec["title"] = a.title
-            a.spec = req.spec
-        a.modified_at = datetime.now(timezone.utc)
-        db.commit()
+        with _GUARDED_UPDATE_LOCK:
+            # The computation can be long; check again before writing.
+            _refuse_if_changed(db, a, req.expected_modified_at)
+            a.provenance = engine.build_provenance(result)
+            if req.spec is not None:
+                req.spec["title"] = a.title
+                a.spec = req.spec
+            a.modified_at = datetime.now(timezone.utc)
+            db.commit()
+            if req.expected_modified_at is not None:
+                # Review 3: the editor's guarded Recompute takes its new write baseline from this
+                # response, not from a second read another writer could slip in front of. A copy:
+                # ``result`` may be the cached object, which must not change.
+                db.refresh(a)  # the stored form, the one a later GET reports
+                result = {**result, "analysis_modified_at": a.modified_at.isoformat(), "analysis_spec": a.spec}
     # Results are plain JSON types and can reach tens of megabytes; bypass
     # FastAPI's encoder rather than walking the whole payload twice.
     return fast_json(result)
@@ -1156,7 +1209,7 @@ def compute_steps_analysis(analysis_id: int, req: ComputeRequest, db: Session = 
     job_id = req.job_id
     try:
         if result is None:
-            from ..services.process_priority import background_thread_priority
+            from ..services import family_compute
 
             if job_id is None and req.job_token:
                 job_id = _open_compute_job(
@@ -1167,28 +1220,17 @@ def compute_steps_analysis(analysis_id: int, req: ComputeRequest, db: Session = 
                     req.job_token,
                     request_context=request_context,
                 )
-            with background_thread_priority(req.background):
-                from ..services import analysis_family_workers
-
-                progress = _progress_callback(job_id)
-                result = analysis_family_workers.try_compute_family(
-                    db,
-                    spec,
-                    a.provenance,
-                    family="steps",
-                    use_current_versions=req.recompute,
-                    request_context=request_context,
-                    progress=progress,
-                )
-                if result is None:
-                    result = engine.compute_steps(
-                        db,
-                        spec,
-                        a.provenance,
-                        use_current_versions=req.recompute,
-                        progress=progress,
-                        request_context=request_context,
-                    )
+            result = family_compute.compute_family_miss(
+                db,
+                "steps",
+                spec,
+                a.provenance,
+                request_context=request_context,
+                recompute=req.recompute,
+                background=req.background,
+                progress=_progress_callback(job_id),
+                engine_module=engine,
+            )
             result["cache_status"] = "miss"
             result["data_signature"] = key
             analysis_cache.store_result("steps", key, result)
@@ -1213,66 +1255,16 @@ def get_dcir_protocols(
     spec = req.spec or analysis.spec
     _guard_canonical_cycling(db, spec)
     _guard_protocol_analysis(db, spec, "dcir")
-    from ..services import dcir
-    from ..services import protocol as protocol_service
+    from ..services import family_compute
 
-    units, _missing = engine.resolve_selection(db, spec)
-    cells = list({unit["cell"].id: unit["cell"] for unit in units}.values())
-    engine.preload_cell_sources(db, cells)
-    scalar_metadata = engine.load_scalar_metadata(db, cells)
-    families: dict[str, dict] = {}
-    for cell in cells:
-        nominal = engine.cell_nominal_capacity_mah(
-            cell, scalar_metadata.get(cell.id)
-        )
-        _hashes, files = engine.cell_ordered_hashes(db, cell)
-        for source_file in files:
-            protocol = protocol_service.reconstruct_protocol(
-                source_file.header_meta, nominal
-            )
-            signature = str(protocol.get("signature") or "")
-            if not signature:
-                continue
-            family = families.setdefault(
-                signature,
-                {
-                    "signature": signature,
-                    "protocol": protocol,
-                    "cell_ids": [],
-                    "cell_names": [],
-                    "files": [],
-                },
-            )
-            if cell.id not in family["cell_ids"]:
-                family["cell_ids"].append(cell.id)
-                family["cell_names"].append(cell.name)
-            family["files"].append(
-                {
-                    "cell_id": cell.id,
-                    "cell_name": cell.name,
-                    "filename": source_file.filename,
-                }
-            )
-    candidates: list[dict] = []
-    for family in families.values():
-        for candidate in dcir.detect_candidates(
-            family["protocol"],
+    return fast_json(
+        family_compute.dcir_protocol_candidates(
+            db,
+            spec,
             min_rest_s=req.min_rest_s,
             max_pulse_s=req.max_pulse_s,
             min_ratio=req.min_ratio,
-        ):
-            candidates.append(
-                {
-                    **candidate,
-                    "compatible_cell_ids": family["cell_ids"],
-                    "compatible_cell_names": family["cell_names"],
-                }
-            )
-    return fast_json(
-        {
-            "protocols": list(families.values()),
-            "candidates": candidates,
-        }
+        )
     )
 
 
@@ -1339,7 +1331,7 @@ def compute_dcir_analysis(
     job_id = req.job_id
     try:
         if result is None:
-            from ..services.process_priority import background_thread_priority
+            from ..services import family_compute
 
             if job_id is None and req.job_token:
                 job_id = _open_compute_job(
@@ -1350,28 +1342,17 @@ def compute_dcir_analysis(
                     req.job_token,
                     request_context=request_context,
                 )
-            with background_thread_priority(req.background):
-                from ..services import analysis_family_workers
-
-                progress = _recognition_progress_callback(job_id)
-                result = analysis_family_workers.try_compute_family(
-                    db,
-                    spec,
-                    analysis.provenance,
-                    family="dcir",
-                    use_current_versions=req.recompute,
-                    request_context=request_context,
-                    progress=progress,
-                )
-                if result is None:
-                    result = engine.compute_dcir(
-                        db,
-                        spec,
-                        analysis.provenance,
-                        use_current_versions=req.recompute,
-                        progress=progress,
-                        request_context=request_context,
-                    )
+            result = family_compute.compute_family_miss(
+                db,
+                "dcir",
+                spec,
+                analysis.provenance,
+                request_context=request_context,
+                recompute=req.recompute,
+                background=req.background,
+                progress=_recognition_progress_callback(job_id),
+                engine_module=engine,
+            )
             result["cache_status"] = "miss"
             result["data_signature"] = key
             analysis_cache.store_result("dcir", key, result)
@@ -1406,7 +1387,6 @@ def compute_chargeability_analysis(
         "chargeability",
         request_context=request_context,
     )
-    from ..services import chargeability
     key = analysis_cache.result_key(
         db,
         "chargeability",
@@ -1451,7 +1431,7 @@ def compute_chargeability_analysis(
     job_id = req.job_id
     try:
         if result is None:
-            from ..services.process_priority import background_thread_priority
+            from ..services import family_compute
 
             if job_id is None and req.job_token:
                 job_id = _open_compute_job(
@@ -1462,15 +1442,17 @@ def compute_chargeability_analysis(
                     req.job_token,
                     request_context=request_context,
                 )
-            with background_thread_priority(req.background):
-                result = chargeability.compute(
-                    db,
-                    spec,
-                    analysis.provenance,
-                    use_current_versions=req.recompute,
-                    progress=_recognition_progress_callback(job_id),
-                    request_context=request_context,
-                )
+            result = family_compute.compute_family_miss(
+                db,
+                "chargeability",
+                spec,
+                analysis.provenance,
+                request_context=request_context,
+                recompute=req.recompute,
+                background=req.background,
+                progress=_recognition_progress_callback(job_id),
+                engine_module=engine,
+            )
             result["cache_status"] = "miss"
             result["data_signature"] = key
             analysis_cache.store_result("chargeability", key, result)
@@ -1505,7 +1487,6 @@ def compute_rate_capability_analysis(
         "rate_capability",
         request_context=request_context,
     )
-    from ..services import rate_capability
     key = analysis_cache.result_key(
         db,
         "rate_capability",
@@ -1550,7 +1531,7 @@ def compute_rate_capability_analysis(
     job_id = req.job_id
     try:
         if result is None:
-            from ..services.process_priority import background_thread_priority
+            from ..services import family_compute
 
             if job_id is None and req.job_token:
                 job_id = _open_compute_job(
@@ -1561,28 +1542,17 @@ def compute_rate_capability_analysis(
                     req.job_token,
                     request_context=request_context,
                 )
-            with background_thread_priority(req.background):
-                from ..services import analysis_family_workers
-
-                progress = _recognition_progress_callback(job_id)
-                result = analysis_family_workers.try_compute_family(
-                    db,
-                    spec,
-                    analysis.provenance,
-                    family="rate_capability",
-                    use_current_versions=req.recompute,
-                    request_context=request_context,
-                    progress=progress,
-                )
-                if result is None:
-                    result = rate_capability.compute(
-                        db,
-                        spec,
-                        analysis.provenance,
-                        use_current_versions=req.recompute,
-                        progress=progress,
-                        request_context=request_context,
-                    )
+            result = family_compute.compute_family_miss(
+                db,
+                "rate_capability",
+                spec,
+                analysis.provenance,
+                request_context=request_context,
+                recompute=req.recompute,
+                background=req.background,
+                progress=_recognition_progress_callback(job_id),
+                engine_module=engine,
+            )
             result["cache_status"] = "miss"
             result["data_signature"] = key
             analysis_cache.store_result("rate_capability", key, result)
@@ -1740,7 +1710,7 @@ def compute_time_capacity_analysis(analysis_id: int, req: ComputeRequest, db: Se
         backend_compute_ms: float | None = None
         if result is None:
             with time_capacity_profiling.profiled_stage(request_profile, "compute_request_setup"):
-                from ..services.process_priority import background_thread_priority
+                from ..services import time_capacity_compute
 
             # Spec 052.6: a transient request is a range the user is dragging
             # past. It is never persisted, so it always misses the result cache
@@ -1760,28 +1730,25 @@ def compute_time_capacity_analysis(analysis_id: int, req: ComputeRequest, db: Se
                         request_context=request_context,
                     )
             with time_capacity_profiling.profiled_stage(request_profile, "compute_request_setup"):
-                compute_options = {
-                    "use_current_versions": req.recompute,
-                    "viewport_width": req.viewport_width,
-                    "precision": req.precision,
-                    "compact": req.compact,
-                    "progress": _progress_callback(job_id),
-                    "request_context": request_context,
-                    "display_origin_cycle_start": req.absolute_time_origin_cycle,
-                }
-                if req.profile:
-                    compute_options["access_diagnostics"] = access_diagnostics
+                progress_callback = _progress_callback(job_id)
             compute_started = perf_counter()
             with time_capacity_profiling.profiled_stage(request_profile, "engine_compute"):
-                from ..services import cache
-
-                with background_thread_priority(req.background), cache.background_layout_reads(req.background):
-                    result = engine.compute_time_capacity(
-                        db,
-                        spec,
-                        a.provenance,
-                        **compute_options,
-                    )
+                # Spec 126.9: the engine call is shared with the AI connection's values path.
+                result = time_capacity_compute.compute_time_capacity_miss(
+                    db,
+                    spec,
+                    a.provenance,
+                    request_context=request_context,
+                    recompute=req.recompute,
+                    viewport_width=req.viewport_width,
+                    precision=req.precision,
+                    compact=req.compact,
+                    background=req.background,
+                    progress=progress_callback,
+                    display_origin_cycle_start=req.absolute_time_origin_cycle,
+                    access_diagnostics=access_diagnostics if req.profile else None,
+                    engine_module=engine,
+                )
             backend_compute_ms = (perf_counter() - compute_started) * 1000.0
             result["cache_status"] = "miss"
             result["data_signature"] = key
@@ -1849,15 +1816,16 @@ def time_capacity_figure_export_data(
         use_current_versions=False,
     )
     _guard_canonical_cycling(db, spec, request_context=request_context)
-    result = engine.compute_time_capacity(
+    from ..services import time_capacity_compute
+
+    result = time_capacity_compute.compute_figure_rows(
         db,
         spec,
         analysis.provenance,
-        precision="standard",
-        compact=True,
+        x_range=x_range,
+        max_points_per_cell=req.max_points_per_cell,
         request_context=request_context,
-        display_x_range=x_range,
-        display_max_points=req.max_points_per_cell,
+        engine_module=engine,
     )
     return fast_json(result)
 

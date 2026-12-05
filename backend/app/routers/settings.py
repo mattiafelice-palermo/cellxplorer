@@ -5,7 +5,6 @@ import math
 import os
 import uuid
 from pathlib import Path
-from shutil import copyfileobj
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
@@ -15,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import AppSetting
-from ..services import download_registry, source_monitor
+from ..services import download_files, download_registry, source_monitor
 
 router = APIRouter(prefix="/api", tags=["settings"])
 
@@ -286,17 +285,7 @@ def _safe_filename(filename: str | None) -> str:
     return name
 
 
-def _available_path(folder: Path, filename: str) -> Path:
-    candidate = folder / filename
-    if not candidate.exists():
-        return candidate
-    stem, suffix = candidate.stem, candidate.suffix
-    counter = 2
-    while True:
-        candidate = folder / f"{stem} ({counter}){suffix}"
-        if not candidate.exists():
-            return candidate
-        counter += 1
+_available_path = download_files.available_path
 
 
 @router.get("/settings", response_model=DownloadSettings)
@@ -670,20 +659,13 @@ def save_download(file: UploadFile = File(...), db: Session = Depends(get_db)):
     if settings.download_mode != "folder":
         raise HTTPException(status_code=409, detail="No default download folder is enabled.")
     folder = _validated_folder(settings.download_folder)
-    destination = _available_path(folder, _safe_filename(file.filename))
+    filename = _safe_filename(file.filename)
     try:
-        with destination.open("xb") as output:
-            copyfileobj(file.file, output, length=1024 * 1024)
+        destination, entry = download_files.write_file(folder, filename, file.file)
     except OSError as exc:
-        destination.unlink(missing_ok=True)
         raise HTTPException(status_code=500, detail=f"Could not save the download: {exc}")
     finally:
         file.file.close()
-    entry = download_registry.record(
-        filename=destination.name,
-        path=str(destination),
-        bytes_=destination.stat().st_size if destination.is_file() else None,
-    )
     return {
         "saved": True,
         "filename": destination.name,

@@ -269,6 +269,16 @@ try {
         Invoke-Checked "npm.cmd" @("install", "--no-audit", "--no-fund") $frontendRoot
     }
 
+    # Spec 126.14: a random token for this run. The backend requires it on every /api request except
+    # the AI-client routes; the Vite proxy adds it, so the browser tab needs no token of its own.
+    # Both children inherit it from this process; it is never printed or written to a file.
+    $tokenBytes = New-Object byte[] 32
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($tokenBytes) } finally { $rng.Dispose() }
+    $devToken = [Convert]::ToBase64String($tokenBytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+    $env:CELLXPLORER_API_TOKEN = $devToken
+    $env:CELLXPLORER_DEV_API_TOKEN = $devToken
+
     Write-Host "Starting backend on http://127.0.0.1:$BackendPort ..." -ForegroundColor Yellow
     $backend = Start-ChildCommand "set CELLXPLORER_PORT=$BackendPort&& python run.py" $repoRoot
     $startedProcesses += $backend

@@ -38,7 +38,9 @@ def validate(report: dict) -> None:
     if report["files"] == 0:
         raise ValueError("Empty backend payload")
     paths = {row["path"] for row in report["inventory"]}
-    for required in ["cellxplorer-backend.exe", "_internal/app/assets/plotly.min.js", "_internal/tzdata.zip"]:
+    for required in ["cellxplorer-backend.exe", "_internal/app/assets/plotly.min.js",
+                     "_internal/app/assets/mcp_explainers.json",
+                     "_internal/app/assets/mcp_style_groups.json", "_internal/tzdata.zip"]:
         if required not in paths:
             raise ValueError(f"Required runtime payload missing: {required}")
     for package in ["pyarrow", "numpy", "pandas", "tzdata.zip"]:

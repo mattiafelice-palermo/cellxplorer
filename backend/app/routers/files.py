@@ -5,10 +5,12 @@ import logging
 import os
 import re
 import threading
+import contextvars
 import uuid
 import json
 import hashlib
 import time
+from types import SimpleNamespace
 from collections import OrderedDict
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, ThreadPoolExecutor, as_completed, wait
 from datetime import date, datetime, timezone
@@ -25,7 +27,7 @@ from ..services.source_extensions import MACCOR_CHANNEL_FORMAT, extension_key, s
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import func
+from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
@@ -3081,8 +3083,11 @@ def _continuation_staged_source(
         source["inspection_status"] = "error"
         return source
 
+    # Before an approval (Spec 126.17) a file that carries its inspection receipt is described from that
+    # receipt and the cached header alone: the path is not resolved, statted or opened.
+    memo_only = continuations.cache_scheduling_is_off() and bool(draft.source_path and draft.inspection)
     try:
-        source_path = _continuation_read_path(draft)
+        source_path = Path(draft.source_path) if memo_only else _continuation_read_path(draft)
     except ValueError as exc:
         source["inspection_status"] = "error"
         source["inspection_error"] = str(exc)
@@ -3096,7 +3101,11 @@ def _continuation_staged_source(
     # commit performs the one full fingerprint pass. Direct callers without a
     # receipt retain the original full identity read.
     inspection_values = _inspection_identity_values(draft.inspection)
-    if inspection_values:
+    if memo_only and inspection_values:
+        source_stat = SimpleNamespace(st_size=int(inspection_values["size"]), st_mtime_ns=int(inspection_values["mtime_ns"]))
+        integrity = {"missing": False, "unreadable": False, "changing": False, "message": None,
+                     "hash": inspection_values["hash"]}
+    elif inspection_values:
         try:
             source_stat = _import_file_stat(source_path)
         except OSError as exc:
@@ -3148,7 +3157,16 @@ def _continuation_staged_source(
     # the preview binds rejection notifications to this hash before pruning.
     source["hash"] = file_hash
     try:
-        meta = _continuation_header(source_path, fingerprint, draft.read_mode)
+        if memo_only:
+            # The cached header alone: no support or known-rejection lookup, which would resolve and stat the file.
+            meta = import_inspection.cached_header_metadata(
+                fingerprint.hash, fingerprint.size, fingerprint.mtime_ns,
+                **({"read_mode": draft.read_mode} if draft.read_mode != "safe" else {}),
+            )
+            if meta is None:
+                return source  # the header was not kept: reading it is for after the approval
+        else:
+            meta = _continuation_header(source_path, fingerprint, draft.read_mode)
     except ValueError as exc:
         source["inspection_status"] = "error"
         source["inspection_error"] = str(exc)
@@ -6611,6 +6629,11 @@ def preview_test_source_change(
     )
 
 
+# Set by the MCP attach handler (Spec 126.17): called after the final digest, immediately before the commit.
+# The app's own callers leave it unset. A context variable keeps the route signature free of a callback.
+ATTACH_BEFORE_COMMIT: contextvars.ContextVar = contextvars.ContextVar("attach_before_commit", default=None)
+
+
 @router.post("/tests/{test_id}/continuations")
 def attach_continuations(
     test_id: int,
@@ -6636,7 +6659,10 @@ def attach_continuations(
         _raise_continuation_validation(exc)
     _validate_staged_source_snapshots(req.sources, inspected_hashes_by_staged_name)
 
-    base_position = max((link.position for link in test.file_links), default=-1) + 1
+    # Take the write lock first, then read the next position by query, so no other writer can append in between.
+    db.execute(text("UPDATE tests SET id = id WHERE id = :id"), {"id": test.id})
+    last_position = db.query(func.max(TestFile.position)).filter(TestFile.test_id == test.id).scalar()
+    base_position = (last_position if last_position is not None else -1) + 1
     attached_ids: list[int] = []
     recent_import_folders: list[Path] = []
     cache_jobs: list[dict] = []
@@ -6705,6 +6731,8 @@ def attach_continuations(
         )
         _validate_registered_source_fingerprints(db, attached_ids)
         _remember_import_folders(db, recent_import_folders)
+        if (before_commit := ATTACH_BEFORE_COMMIT.get()) is not None:
+            before_commit()  # an AI client's call that was cancelled or ran late during the digest stops here
         db.commit()
     except HTTPException:
         db.rollback()
@@ -6933,6 +6961,49 @@ def reorder_cell_sources(
 ):
     _cell, test = _load_cell_single_test_or_404(db, cell_id)
     return _cell_level_mutation_response(reorder_files(test.id, req, db))
+
+
+class MergeCellRequest(BaseModel):
+    accept_findings: list[str] = Field(default_factory=list, max_length=50)
+    # The IDs of the confirmation findings the dialog showed; a finding not among them is refused (409).
+    confirmed_finding_ids: list[str] | None = Field(default=None, max_length=200)
+
+
+def _merge_http_error(error) -> HTTPException:
+    return HTTPException(error.status, {"message": error.message, **error.detail})
+
+
+@router.get("/cells/{cell_id}/merge-from/{other_id}/preview")
+def preview_cell_merge(cell_id: int, other_id: int, db: Session = Depends(get_db)):
+    """Check what merging another cell's sources into this one would do. Changes nothing (Spec 126.17)."""
+    from ..services import cell_merge
+
+    try:
+        return cell_merge.preview(db, cell_id, other_id)
+    except cell_merge.MergeError as error:
+        raise _merge_http_error(error) from None
+
+
+@router.post("/cells/{cell_id}/merge-from/{other_id}")
+def merge_cell_from(
+    cell_id: int,
+    other_id: int,
+    req: MergeCellRequest | None = None,
+    db: Session = Depends(get_db),
+):
+    """Move every source of another cell to the end of this cell's chain and remove the empty cell."""
+    from ..services import cell_merge
+
+    try:
+        return cell_merge.merge(
+            db,
+            cell_id,
+            other_id,
+            (req.accept_findings if req else []),
+            confirmed_ids=(req.confirmed_finding_ids if req else None),
+        )
+    except cell_merge.MergeError as error:
+        raise _merge_http_error(error) from None
 
 
 @router.post("/cells/{cell_id}/detach/{file_id}")

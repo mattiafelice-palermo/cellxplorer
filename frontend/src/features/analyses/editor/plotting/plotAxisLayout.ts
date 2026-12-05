@@ -1,6 +1,7 @@
-import type { PlotAxisStyle } from "../../../../api";
+import type { PlotAxisStyle, PlotStyle } from "../../../../api";
 
 export type AxisOverrides = {
+  type?: "log";
   autorange?: boolean;
   range?: [number, number];
   tickmode?: "linear" | "array";
@@ -93,19 +94,29 @@ export function axisLayout(
         }
       : axis;
   const out: AxisOverrides = {};
-  const hasMin = axisForLayout.min !== null && axisForLayout.min !== undefined;
-  const hasMax = axisForLayout.max !== null && axisForLayout.max !== undefined;
-  const validManualRange = hasMin && hasMax && axisForLayout.min! < axisForLayout.max!;
+  const log = axisForLayout.type === "log";
+  // Plotly gives a log axis its range in powers of ten; a bound at or below
+  // zero has no logarithm and is ignored (Spec 126.10).
+  const bound = (value: number | null | undefined): number | null =>
+    value === null || value === undefined ? null : log ? (value > 0 ? Math.log10(value) : null) : value;
+  const lowBound = bound(axisForLayout.min);
+  const highBound = bound(axisForLayout.max);
+  const hasMin = lowBound !== null;
+  const hasMax = highBound !== null;
+  const validManualRange = hasMin && hasMax && lowBound < highBound;
+  if (log) out.type = "log";
   if (axisForLayout.mode === "manual" && validManualRange) {
     out.autorange = false;
-    out.range = [axisForLayout.min!, axisForLayout.max!];
+    out.range = [lowBound, highBound];
   } else if (axisForLayout.mode === "manual" && hasMin !== hasMax) {
     out.autorange = true;
     out.autorangeoptions = {
-      ...(hasMin ? { minallowed: axisForLayout.min! } : {}),
-      ...(hasMax ? { maxallowed: axisForLayout.max! } : {}),
+      ...(hasMin ? { minallowed: lowBound } : {}),
+      ...(hasMax ? { maxallowed: highBound } : {}),
     };
   }
+  // Tick steps are in axis units, which a log axis does not share.
+  if (log) return out;
   if (axisForLayout.tick_mode === "step" && axisForLayout.dtick !== null && axisForLayout.dtick > 0) {
     out.tickmode = "linear";
     out.dtick = axisForLayout.dtick;
@@ -124,4 +135,56 @@ export function axisLayout(
     }
   }
   return out;
+}
+
+const AXIS_LETTER: Record<string, "x" | "y"> = { x: "x", y: "y" };
+
+/**
+ * Why a figure cannot be drawn on its logarithmic axes: a log axis has no
+ * place for zero or negative values, and Plotly silently drops them. Returns
+ * null when no axis is logarithmic or all of its values are positive.
+ */
+export function logAxisProblem(traces: Plotly.Data[], layout: Partial<Plotly.Layout>): string | null {
+  const axes = layout as unknown as Record<string, { type?: string } | undefined>;
+  for (const key of Object.keys(axes)) {
+    const match = /^([xy])axis(\d*)$/.exec(key);
+    if (!match || axes[key]?.type !== "log") continue;
+    const letter = AXIS_LETTER[match[1]];
+    const traceAxis = `${letter}${match[2]}`;
+    let lowest = Number.POSITIVE_INFINITY;
+    for (const raw of traces) {
+      const trace = raw as Record<string, unknown>;
+      if (String(trace[`${letter}axis`] ?? letter) !== traceAxis) continue;
+      const values = trace[letter];
+      if (!values || typeof (values as { [Symbol.iterator]?: unknown })[Symbol.iterator] !== "function") continue;
+      for (const item of values as Iterable<unknown>) {
+        const value = typeof item === "number" ? item : Number(item);
+        if (Number.isFinite(value) && value < lowest) lowest = value;
+      }
+    }
+    if (lowest <= 0) {
+      const name = match[1] === "x" ? "x" : match[2] === "2" ? "secondary y" : "y";
+      return (
+        `the ${name} axis is logarithmic but its data includes ${lowest === 0 ? "zero" : "negative values"} ` +
+        `(lowest ${lowest}); a log axis cannot show them. Use a linear axis or a range of positive values.`
+      );
+    }
+  }
+  return null;
+}
+
+/**
+ * The plot title above the figure: `style.plot_title`, in the axis-title font a
+ * little larger, with the top margin it needs. Absent or blank returns the
+ * layout unchanged, so plots without a title look as before (Spec 126.10).
+ */
+export function withPlotTitle(layout: Partial<Plotly.Layout>, style: PlotStyle): Partial<Plotly.Layout> {
+  const text = typeof style.plot_title === "string" ? style.plot_title.trim() : "";
+  if (!text) return layout;
+  const margin = (layout.margin ?? {}) as Partial<Record<"l" | "r" | "t" | "b", number>>;
+  return {
+    ...layout,
+    title: { text, font: { size: style.axis_title_size + 3 } },
+    margin: { ...margin, t: Number(margin.t ?? 20) + style.axis_title_size + 22 },
+  };
 }

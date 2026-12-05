@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from contextlib import asynccontextmanager
 
@@ -10,12 +11,13 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import api_guard
 from .config import APP_VERSION, CALC_VERSION, FRONTEND_DIST
 from .db import SessionLocal, initialize_database
 from . import models  # noqa: F401 — register tables
-from .routers import activity, analyses, automation, beta_bootstrap, cache_management, diagnostics, files, import_search, library, replicates, settings, tree
+from .routers import activity, analyses, automation, beta_bootstrap, cache_management, diagnostics, files, import_search, library, mcp, replicates, settings, tree
 from .services.activity_log import record_activity
-from .services import cache_maintenance, database_identity, import_search_index, sessions, source_monitor
+from .services import cache_maintenance, database_identity, import_search_index, mcp_connector, mcp_render_queue, mcp_tasks, sessions, source_monitor
 
 logging.basicConfig(level=logging.INFO)
 
@@ -39,6 +41,26 @@ def _load_database_instance_id() -> str | None:
 DATABASE_INSTANCE_ID = _load_database_instance_id()
 
 
+def _rotate_mcp_connector_token() -> None:
+    """Publish this process's port for the AI bridge (Specs 126.1, 126.14)."""
+    db = SessionLocal()
+    try:
+        mcp_connector.rotate_on_startup(db)
+    except Exception:
+        db.rollback()
+        logging.getLogger(__name__).exception("Could not prepare the AI connector file")
+    finally:
+        db.close()
+
+
+def _load_mcp_tasks() -> None:
+    """Bring back the AI tasks of the last run (Spec 126.12); a problem never stops the app."""
+    try:
+        mcp_tasks.load_from_disk()
+    except Exception:
+        logging.getLogger(__name__).exception("Could not load the saved AI tasks")
+
+
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     """Start and stop the background services around the serving window.
@@ -53,6 +75,7 @@ async def _lifespan(_app: FastAPI):
     The callables below are synchronous and return promptly (they spawn
     daemon threads), which matches how Starlette invoked them before.
     """
+    api_guard.warn_if_unprotected()
     if DATABASE_STATUS.compatible:
         from .services import index_admission
         index_admission.start_runtime()
@@ -64,6 +87,9 @@ async def _lifespan(_app: FastAPI):
         source_monitor.start_source_monitor()
         cache_maintenance.start_cache_maintenance()
         import_search_index.start_search_index()
+        mcp_render_queue.cleanup_on_startup()
+        _rotate_mcp_connector_token()
+        _load_mcp_tasks()
     try:
         yield
     finally:
@@ -78,7 +104,13 @@ async def _lifespan(_app: FastAPI):
             cache_maintenance.stop_cache_maintenance()
             import_search_index.stop_search_index()
             sessions.finish_runtime_session("backend_shutdown")
+        mcp_connector.release_on_shutdown()
+        mcp_tasks.stop_persistence()
 
+
+ALLOWED_ORIGIN_REGEX = (
+    r"^(tauri://localhost|https?://tauri\.localhost|https?://(localhost|127\.0\.0\.1)(:\d+)?)$"
+)
 
 app = FastAPI(title="CellXplorer", version=APP_VERSION, lifespan=_lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=4096, compresslevel=5)
@@ -90,9 +122,37 @@ async def _foreground_index_admission(request: Request, call_next):
     with foreground_request_scope(request.url.path):
         return await call_next(request)
 
+_ALLOWED_ORIGIN = re.compile(ALLOWED_ORIGIN_REGEX)
+
+
+@app.middleware("http")
+async def _refuse_foreign_origins(request: Request, call_next):
+    """Refuse requests a page on another site sends (Spec 126 review F4).
+
+    CORS only hides responses; a browser still delivers simple requests, such as
+    a ``no-cors`` POST with no content type, which FastAPI parses as JSON. Every
+    browser request that is not a same-origin GET carries ``Origin``, so refusing
+    a foreign one stops those requests before they run. Requests without an
+    ``Origin`` (the MCP bridge, tests, same-origin pages) are unaffected;
+    preflights are answered by the CORS middleware.
+    """
+    origin = request.headers.get("origin")
+    if origin is not None and request.method != "OPTIONS" and not _ALLOWED_ORIGIN.match(origin):
+        return JSONResponse({"detail": "Requests from other sites are not accepted."}, status_code=403)
+    return await call_next(request)
+
+
+# Spec 126.14: the local API answers only the CellXplorer window (host check, then per-launch token).
+# Added after the origin refusal and before CORS, so refusals still carry the CORS headers a window reads.
+app.middleware("http")(api_guard.token_guard)
+app.middleware("http")(api_guard.host_guard)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    # Only the app's own origins (Tauri window, local dev servers) may call the
+    # local API from a browser context. Requests without an Origin header (the
+    # MCP bridge, tests, the backend-served page) are not CORS requests.
+    allow_origin_regex=ALLOWED_ORIGIN_REGEX,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -207,6 +267,7 @@ app.include_router(replicates.router)
 app.include_router(activity.router)
 app.include_router(settings.router)
 app.include_router(automation.router)
+app.include_router(mcp.router)
 app.include_router(cache_management.router)
 app.include_router(diagnostics.router)
 app.include_router(beta_bootstrap.router)

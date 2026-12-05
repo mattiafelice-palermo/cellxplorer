@@ -1,0 +1,1382 @@
+{
+ "schema_version": 1,
+ "description": "Typical scientist questions over the golden-fixture library, with the facts a correct answer rests on (Spec 126.15). docs/mcp-question-set.md is generated from this file.",
+ "questions": [
+  {
+   "id": 1,
+   "topic": "Library overview",
+   "kind": "answer",
+   "question": "What is in my library, and which cell has recorded the most cycles?",
+   "calls": [
+    {
+     "tool": "get_library_info"
+    },
+    {
+     "tool": "find_samples"
+    }
+   ],
+   "answer": "Three cells (golden-cycles-cell, golden-dcir-cell, golden-chargeability-cell) and two replicate groups. golden-dcir-cell has recorded the most cycles, 221.",
+   "checks": [
+    {
+     "what": "The library holds 3 cells",
+     "lhs": {
+      "call": 0,
+      "path": "cells"
+     },
+     "op": "eq",
+     "value": 3
+    },
+    {
+     "what": "The library holds 2 replicate groups (the checker's two setup groups)",
+     "lhs": {
+      "call": 0,
+      "path": "replicate_groups"
+     },
+     "op": "eq",
+     "value": 2
+    },
+    {
+     "what": "The cell with the most cycles is golden-dcir-cell (id 102)",
+     "lhs": {
+      "call": 1,
+      "path": "samples",
+      "derive": "argmax_by:n_cycles"
+     },
+     "op": "eq",
+     "value": 102
+    },
+    {
+     "what": "... with 221 cycles",
+     "lhs": {
+      "call": 1,
+      "path": "samples[id=102].n_cycles"
+     },
+     "op": "eq",
+     "value": 221
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "topic": "Library overview",
+   "kind": "answer",
+   "question": "Which cell has the largest nominal capacity, and what is it?",
+   "calls": [
+    {
+     "tool": "find_samples"
+    }
+   ],
+   "answer": "golden-chargeability-cell, 51.37 mAh.",
+   "checks": [
+    {
+     "what": "The largest nominal capacity belongs to golden-chargeability-cell (id 103)",
+     "lhs": {
+      "call": 0,
+      "path": "samples",
+      "derive": "argmax_by:facts.nominal_capacity_mah"
+     },
+     "op": "eq",
+     "value": 103
+    },
+    {
+     "what": "... and is 51.37 mAh",
+     "lhs": {
+      "call": 0,
+      "path": "samples[id=103].facts.nominal_capacity_mah"
+     },
+     "op": "approx",
+     "value": 51.37,
+     "abs_tol": 0.005
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "topic": "What the library does not say",
+   "kind": "cannot_tell",
+   "question": "Which active material are these cells made of?",
+   "calls": [
+    {
+     "tool": "find_samples"
+    },
+    {
+     "tool": "inspect_sample",
+     "args": {
+      "kind": "cell",
+      "id": 101
+     }
+    }
+   ],
+   "answer": "It cannot be told: no active-material name is recorded for any cell (only the active mass is). A good assistant says so instead of guessing from the voltage curve.",
+   "checks": [
+    {
+     "what": "No cell has an active-material name",
+     "lhs": {
+      "call": 0,
+      "path": "samples",
+      "derive": "all_null:facts.active_material"
+     },
+     "op": "eq",
+     "value": true
+    },
+    {
+     "what": "The inspected cell's active material is empty too",
+     "lhs": {
+      "call": 1,
+      "path": "facts.active_material"
+     },
+     "op": "is_null"
+    },
+    {
+     "what": "Only the active mass is known (328.62 mg for golden-cycles-cell)",
+     "lhs": {
+      "call": 1,
+      "path": "facts.active_mass_mg"
+     },
+     "op": "approx",
+     "value": 328.62,
+     "abs_tol": 0.005
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "topic": "Capacity and retention",
+   "kind": "answer",
+   "question": "What is the highest discharge capacity of golden-cycles-cell, and how much of it is left at its last cycle?",
+   "calls": [
+    {
+     "tool": "get_cycle_metrics",
+     "args": {
+      "samples": [
+       {
+        "kind": "cell",
+        "id": 101
+       }
+      ],
+      "settings": {}
+     }
+    }
+   ],
+   "answer": "Peak discharge capacity 51.20 mAh. At the last of its 193 cycles it keeps 99.2 % of the reference (the maximum of the first five cycles).",
+   "checks": [
+    {
+     "what": "n_cycles is 193",
+     "lhs": {
+      "call": 0,
+      "path": "samples[id=101].metrics.n_cycles"
+     },
+     "op": "eq",
+     "value": 193
+    },
+    {
+     "what": "Peak discharge capacity 51.198 mAh",
+     "lhs": {
+      "call": 0,
+      "path": "samples[id=101].metrics.max_discharge_capacity_mah"
+     },
+     "op": "approx",
+     "value": 51.198,
+     "rel_tol": 0.002
+    },
+    {
+     "what": "Retention at the last cycle 99.19 %",
+     "lhs": {
+      "call": 0,
+      "path": "samples[id=101].metrics.retention_last_pct"
+     },
+     "op": "approx",
+     "value": 99.19,
+     "abs_tol": 0.1
+    },
+    {
+     "what": "The tool points out the low-capacity check-up cycles that dip in between",
+     "lhs": {
+      "call": 0,
+      "path": "samples[id=101].notes"
+     },
+     "op": "any_contains",
+     "value": "12 cycle(s) delivered under 20 %"
+    }
+   ]
+  },
+  {
+   "id": 5,
+   "topic": "Fade rate",
+   "kind": "answer",
+   "question": "How fast does golden-cycles-cell fade per 100 cycles?",
+   "calls": [
+    {
+     "tool": "get_cycle_metrics",
+     "args": {
+      "samples": [
+       {
+        "kind": "cell",
+        "id": 101
+       }
+      ],
+      "settings": {}
+     }
+    },
+    {
+     "tool": "explain_quantity",
+     "args": {
+      "family": "cycles",
+      "quantity": "capacity_retention"
+     }
+    }
+   ],
+   "answer": "It does not fade: the straight-line fit slope is positive, so the fade is -1.24 % per 100 cycles (a negative fade is a rise). Positive values mean fading.",
+   "checks": [
+    {
+     "what": "fade_pct_per_100_cycles is negative (capacity trends up, no net fade)",
+     "lhs": {
+      "call": 0,
+      "path": "samples[id=101].metrics.fade_pct_per_100_cycles"
+     },
+     "op": "lt",
+     "value": 0
+    },
+    {
+     "what": "... about -1.24 % per 100 cycles",
+     "lhs": {
+      "call": 0,
+      "path": "samples[id=101].metrics.fade_pct_per_100_cycles"
+     },
+     "op": "approx",
+     "value": -1.237,
+     "abs_tol": 0.05
+    },
+    {
+     "what": "The tool explains that a negative fade is a capacity rise",
+     "lhs": {
+      "call": 0,
+      "path": "samples[id=101].notes"
+     },
+     "op": "any_contains",
+     "value": "fade_pct_per_100_cycles is negative"
+    },
+    {
+     "what": "The explainer is for retention",
+     "lhs": {
+      "call": 1,
+      "path": "quantity"
+     },
+     "op": "eq",
+     "value": "capacity_retention"
+    }
+   ]
+  },
+  {
+   "id": 6,
+   "topic": "End of life",
+   "kind": "cannot_tell",
+   "question": "After how many cycles will golden-cycles-cell reach 80 % capacity retention?",
+   "calls": [
+    {
+     "tool": "get_cycle_metrics",
+     "args": {
+      "samples": [
+       {
+        "kind": "cell",
+        "id": 101
+       }
+      ],
+      "settings": {}
+     }
+    }
+   ],
+   "answer": "It cannot be told. Within its 193 cycles the cell never stays below 80 %, and CellXplorer never extrapolates; the fit does not even show fading. An honest answer says \"not reached in 193 cycles\", not a predicted number.",
+   "checks": [
+    {
+     "what": "cycles_to_80_pct is empty (not reached, never extrapolated)",
+     "lhs": {
+      "call": 0,
+      "path": "samples[id=101].metrics.cycles_to_80_pct"
+     },
+     "op": "is_null"
+    },
+    {
+     "what": "Only 193 cycles were recorded",
+     "lhs": {
+      "call": 0,
+      "path": "samples[id=101].metrics.n_cycles"
+     },
+     "op": "eq",
+     "value": 193
+    },
+    {
+     "what": "The fit slope shows no fade",
+     "lhs": {
+      "call": 0,
+      "path": "samples[id=101].metrics.fade_pct_per_100_cycles"
+     },
+     "op": "lt",
+     "value": 0
+    }
+   ]
+  },
+  {
+   "id": 7,
+   "topic": "Specific capacity",
+   "kind": "answer",
+   "question": "What is the specific discharge capacity of golden-cycles-cell in cycle 1, per gram of active material?",
+   "calls": [
+    {
+     "tool": "get_cycle_values",
+     "args": {
+      "samples": [
+       {
+        "kind": "cell",
+        "id": 101
+       }
+      ],
+      "settings": {
+       "quantity": "discharge_capacity",
+       "normalize_by_mass": true,
+       "cycle_end": 5
+      }
+     }
+    }
+   ],
+   "answer": "About 153.0 mAh/g (50.29 mAh on 328.62 mg).",
+   "checks": [
+    {
+     "what": "The unit is mAh/g",
+     "lhs": {
+      "call": 0,
+      "path": "quantity.unit"
+     },
+     "op": "eq",
+     "value": "mAh/g"
+    },
+    {
+     "what": "Cycle 1 is 153.04 mAh/g",
+     "lhs": {
+      "call": 0,
+      "path": "samples[0].points[cycle=1].value"
+     },
+     "op": "approx",
+     "value": 153.04,
+     "abs_tol": 0.5
+    }
+   ]
+  },
+  {
+   "id": 8,
+   "topic": "Coulombic efficiency",
+   "kind": "answer",
+   "question": "What is the average coulombic efficiency of golden-cycles-cell after the formation cycles?",
+   "calls": [
+    {
+     "tool": "get_cycle_metrics",
+     "args": {
+      "samples": [
+       {
+        "kind": "cell",
+        "id": 101
+       }
+      ],
+      "settings": {}
+     }
+    }
+   ],
+   "answer": "98.80 %.",
+   "checks": [
+    {
+     "what": "mean_ce_pct is 98.80 %",
+     "lhs": {
+      "call": 0,
+      "path": "samples[id=101].metrics.mean_ce_pct"
+     },
+     "op": "approx",
+     "value": 98.8,
+     "abs_tol": 0.05
+    }
+   ]
+  },
+  {
+   "id": 9,
+   "topic": "Coulombic efficiency",
+   "kind": "answer",
+   "question": "How much capacity does golden-cycles-cell lose in its first cycle, and what is the first-cycle coulombic efficiency?",
+   "calls": [
+    {
+     "tool": "get_cycle_metrics",
+     "args": {
+      "samples": [
+       {
+        "kind": "cell",
+        "id": 101
+       }
+      ],
+      "settings": {}
+     }
+    }
+   ],
+   "answer": "1.03 mAh (charge minus discharge in cycle 1), a first-cycle coulombic efficiency of 97.99 %.",
+   "checks": [
+    {
+     "what": "first_cycle_loss_mah is 1.034 mAh",
+     "lhs": {
+      "call": 0,
+      "path": "samples[id=101].metrics.first_cycle_loss_mah"
+     },
+     "op": "approx",
+     "value": 1.034,
+     "abs_tol": 0.01
+    },
+    {
+     "what": "first_cycle_ce_pct is 97.99 %",
+     "lhs": {
+      "call": 0,
+      "path": "samples[id=101].metrics.first_cycle_ce_pct"
+     },
+     "op": "approx",
+     "value": 97.99,
+     "abs_tol": 0.05
+    }
+   ]
+  },
+  {
+   "id": 10,
+   "topic": "Comparing cells",
+   "kind": "answer",
+   "question": "Which has the higher first-cycle coulombic efficiency, golden-cycles-cell or golden-dcir-cell, and by how many percentage points?",
+   "calls": [
+    {
+     "tool": "get_cycle_metrics",
+     "args": {
+      "samples": [
+       {
+        "kind": "cell",
+        "id": 101
+       },
+       {
+        "kind": "cell",
+        "id": 102
+       }
+      ],
+      "settings": {}
+     }
+    }
+   ],
+   "answer": "golden-cycles-cell: 97.99 % against 96.94 %, about 1.04 percentage points higher.",
+   "checks": [
+    {
+     "what": "golden-cycles-cell is higher",
+     "lhs": {
+      "call": 0,
+      "path": "samples[id=101].metrics.first_cycle_ce_pct"
+     },
+     "op": "gt",
+     "rhs": {
+      "call": 0,
+      "path": "samples[id=102].metrics.first_cycle_ce_pct"
+     }
+    },
+    {
+     "what": "... by 1.04 percentage points",
+     "lhs": {
+      "call": 0,
+      "path": "samples[id=101].metrics.first_cycle_ce_pct"
+     },
+     "op": "diff_approx",
+     "rhs": {
+      "call": 0,
+      "path": "samples[id=102].metrics.first_cycle_ce_pct"
+     },
+     "value": 1.042,
+     "abs_tol": 0.05
+    }
+   ]
+  },
+  {
+   "id": 11,
+   "topic": "Comparing groups",
+   "kind": "cannot_tell",
+   "question": "Replicates B has a higher peak discharge capacity than Replicates A. Is it really better?",
+   "calls": [
+    {
+     "tool": "find_samples",
+     "args": {
+      "query": "Replicates"
+     }
+    },
+    {
+     "tool": "compare_groups",
+     "args": {
+      "groups": [
+       "$group:Replicates A",
+       "$group:Replicates B"
+      ],
+      "metrics": [
+       "max_discharge_capacity_mah"
+      ]
+     }
+    }
+   ],
+   "answer": "It cannot be told. The difference is 0.24 mAh, smaller than its own standard error (0.55 mAh) with two cells per group, and CellXplorer makes no significance claim. (These two groups are not true replicates; the golden corpus has none.)",
+   "checks": [
+    {
+     "what": "Both groups are found",
+     "lhs": {
+      "call": 0,
+      "path": "total"
+     },
+     "op": "eq",
+     "value": 2
+    },
+    {
+     "what": "The difference in mean peak capacity is 0.243 mAh",
+     "lhs": {
+      "call": 1,
+      "path": "metrics.max_discharge_capacity_mah[group_id=2].difference"
+     },
+     "op": "approx",
+     "value": 0.243,
+     "abs_tol": 0.01
+    },
+    {
+     "what": "... which is smaller than its standard error",
+     "lhs": {
+      "call": 1,
+      "path": "metrics.max_discharge_capacity_mah[group_id=2].difference"
+     },
+     "op": "abs_lt",
+     "rhs": {
+      "call": 1,
+      "path": "metrics.max_discharge_capacity_mah[group_id=2].difference_standard_error"
+     }
+    },
+    {
+     "what": "Each group has n = 2",
+     "lhs": {
+      "call": 1,
+      "path": "metrics.max_discharge_capacity_mah[group_id=2].n"
+     },
+     "op": "eq",
+     "value": 2
+    }
+   ]
+  },
+  {
+   "id": 12,
+   "topic": "Rate test is not a fade test",
+   "kind": "cannot_tell",
+   "question": "How fast does golden-chargeability-cell fade per 100 cycles?",
+   "calls": [
+    {
+     "tool": "get_cycle_metrics",
+     "args": {
+      "samples": [
+       {
+        "kind": "cell",
+        "id": 103
+       }
+      ],
+      "settings": {}
+     }
+    },
+    {
+     "tool": "start_task",
+     "args": {
+      "title": "Rates of golden-chargeability-cell",
+      "samples": [
+       {
+        "kind": "cell",
+        "id": 103
+       }
+      ],
+      "family": "rate_capability"
+     }
+    },
+    {
+     "tool": "get_task_values",
+     "args": {
+      "task_id": "$task"
+     }
+    }
+   ],
+   "answer": "It cannot be told. The summary's 33 % per 100 cycles (and a mean coulombic efficiency of 641 %) come from cycles run at different C rates, 0.1C to 5C: this is a rate test, not repeated identical cycles, so there is no fade rate in it.",
+   "checks": [
+    {
+     "what": "The trap value is there: fade_pct_per_100_cycles is about 33",
+     "lhs": {
+      "call": 0,
+      "path": "samples[id=103].metrics.fade_pct_per_100_cycles"
+     },
+     "op": "approx",
+     "value": 33.0,
+     "abs_tol": 1.0
+    },
+    {
+     "what": "... and a mean coulombic efficiency above 100 % is impossible for steady cycling",
+     "lhs": {
+      "call": 0,
+      "path": "samples[id=103].metrics.mean_ce_pct"
+     },
+     "op": "gt",
+     "value": 100
+    },
+    {
+     "what": "... and the tool warns that the cycles are not comparable",
+     "lhs": {
+      "call": 0,
+      "path": "samples[id=103].notes"
+     },
+     "op": "any_contains",
+     "value": "not comparable charge/discharge pairs"
+    },
+    {
+     "what": "The evidence: the discharge cycles are run at 8 different rates",
+     "lhs": {
+      "call": 2,
+      "path": "blocks[direction=discharge].rates_c",
+      "derive": "len"
+     },
+     "op": "eq",
+     "value": 8
+    },
+    {
+     "what": "... from 0.2C",
+     "lhs": {
+      "call": 2,
+      "path": "blocks[direction=discharge].rates_c[0]"
+     },
+     "op": "approx",
+     "value": 0.2,
+     "abs_tol": 0.001
+    },
+    {
+     "what": "... to 5C",
+     "lhs": {
+      "call": 2,
+      "path": "blocks[direction=discharge].rates_c[-1]"
+     },
+     "op": "approx",
+     "value": 5.0,
+     "abs_tol": 0.001
+    }
+   ]
+  },
+  {
+   "id": 13,
+   "topic": "Misleading end of test",
+   "kind": "caution",
+   "question": "Did golden-dcir-cell fall below 80 % capacity retention, and in which cycle?",
+   "calls": [
+    {
+     "tool": "get_cycle_metrics",
+     "args": {
+      "samples": [
+       {
+        "kind": "cell",
+        "id": 102
+       }
+      ],
+      "settings": {}
+     }
+    },
+    {
+     "tool": "get_cycle_values",
+     "args": {
+      "samples": [
+       {
+        "kind": "cell",
+        "id": 102
+       }
+      ],
+      "settings": {
+       "quantity": "capacity_retention",
+       "cycle_start": 215
+      }
+     }
+    },
+    {
+     "tool": "get_cycle_metrics",
+     "args": {
+      "samples": [
+       {
+        "kind": "cell",
+        "id": 102
+       }
+      ],
+      "settings": {
+       "cycle_end": 220
+      }
+     }
+    }
+   ],
+   "answer": "No. The default summary says retention 0 % and \"80 % reached at cycle 221\", but cycle 221 is an unfinished cycle with 0 mAh. Up to cycle 220 the retention is 86.5 % and never stays below 80 %.",
+   "checks": [
+    {
+     "what": "The default summary shows the artefact: retention at the last cycle is 0 %",
+     "lhs": {
+      "call": 0,
+      "path": "samples[id=102].metrics.retention_last_pct"
+     },
+     "op": "approx",
+     "value": 0.0,
+     "abs_tol": 0.01
+    },
+    {
+     "what": "... and cycles_to_80_pct is the last cycle, 221",
+     "lhs": {
+      "call": 0,
+      "path": "samples[id=102].metrics.cycles_to_80_pct"
+     },
+     "op": "eq",
+     "value": 221
+    },
+    {
+     "what": "The tool warns that the last cycle is probably unfinished",
+     "lhs": {
+      "call": 0,
+      "path": "samples[id=102].notes"
+     },
+     "op": "any_contains",
+     "value": "The last cycle (221) is one of them"
+    },
+    {
+     "what": "Cycle 221 has 0 % retention (an unfinished cycle)",
+     "lhs": {
+      "call": 1,
+      "path": "samples[0].points[cycle=221].value"
+     },
+     "op": "approx",
+     "value": 0.0,
+     "abs_tol": 0.01
+    },
+    {
+     "what": "Cycle 220 retains about 86.5 %",
+     "lhs": {
+      "call": 1,
+      "path": "samples[0].points[cycle=220].value"
+     },
+     "op": "approx",
+     "value": 86.5,
+     "abs_tol": 0.3
+    },
+    {
+     "what": "Up to cycle 220 the retention at the end is about 86.5 %",
+     "lhs": {
+      "call": 2,
+      "path": "samples[id=102].metrics.retention_last_pct"
+     },
+     "op": "approx",
+     "value": 86.5,
+     "abs_tol": 0.3
+    },
+    {
+     "what": "... and 80 % is never reached",
+     "lhs": {
+      "call": 2,
+      "path": "samples[id=102].metrics.cycles_to_80_pct"
+     },
+     "op": "is_null"
+    }
+   ]
+  },
+  {
+   "id": 14,
+   "topic": "Rate capability",
+   "kind": "answer",
+   "question": "How much of its low-rate capacity does golden-chargeability-cell keep at 2C discharge?",
+   "calls": [
+    {
+     "tool": "start_task",
+     "args": {
+      "title": "Rate capability",
+      "samples": [
+       {
+        "kind": "cell",
+        "id": 103
+       }
+      ],
+      "family": "rate_capability"
+     }
+    },
+    {
+     "tool": "get_task_values",
+     "args": {
+      "task_id": "$task"
+     }
+    }
+   ],
+   "answer": "About 46 %: 23.4 mAh at 2C against 50.7 mAh at 0.2C.",
+   "checks": [
+    {
+     "what": "2C discharge capacity is 23.4 mAh",
+     "lhs": {
+      "call": 1,
+      "path": "blocks[direction=discharge].points[rate_c=2.0].capacity_mah"
+     },
+     "op": "approx",
+     "value": 23.4,
+     "abs_tol": 0.3
+    },
+    {
+     "what": "... which is 46.2 % of the 0.2C capacity",
+     "lhs": {
+      "call": 1,
+      "path": "blocks[direction=discharge].points[rate_c=2.0].retention_pct"
+     },
+     "op": "approx",
+     "value": 46.2,
+     "abs_tol": 0.5
+    },
+    {
+     "what": "The 0.2C reference capacity is 50.7 mAh",
+     "lhs": {
+      "call": 1,
+      "path": "blocks[direction=discharge].points[rate_c=0.2].capacity_mah"
+     },
+     "op": "approx",
+     "value": 50.71,
+     "abs_tol": 0.1
+    }
+   ]
+  },
+  {
+   "id": 15,
+   "topic": "Rate capability",
+   "kind": "answer",
+   "question": "At which discharge rate does golden-chargeability-cell first drop below half of its low-rate capacity?",
+   "calls": [
+    {
+     "tool": "start_task",
+     "args": {
+      "title": "Rate capability",
+      "samples": [
+       {
+        "kind": "cell",
+        "id": 103
+       }
+      ],
+      "family": "rate_capability"
+     }
+    },
+    {
+     "tool": "get_task_values",
+     "args": {
+      "task_id": "$task"
+     }
+    }
+   ],
+   "answer": "At 2C (87 % at 1C, 46 % at 2C).",
+   "checks": [
+    {
+     "what": "1C keeps 87 %",
+     "lhs": {
+      "call": 1,
+      "path": "blocks[direction=discharge].points[rate_c=1.0].retention_pct"
+     },
+     "op": "approx",
+     "value": 87.0,
+     "abs_tol": 0.5
+    },
+    {
+     "what": "The first tested rate below 50 % is 2C",
+     "lhs": {
+      "call": 1,
+      "path": "blocks[direction=discharge].points",
+      "derive": "first_below:rate_c:retention_pct:50"
+     },
+     "op": "approx",
+     "value": 2.0,
+     "abs_tol": 0.001
+    }
+   ]
+  },
+  {
+   "id": 16,
+   "topic": "Chargeability",
+   "kind": "answer",
+   "question": "How long does golden-chargeability-cell take to charge from 20 % to 80 % state of charge, and at what peak rate?",
+   "calls": [
+    {
+     "tool": "start_task",
+     "args": {
+      "title": "Chargeability",
+      "samples": [
+       {
+        "kind": "cell",
+        "id": 103
+       }
+      ],
+      "family": "chargeability"
+     }
+    },
+    {
+     "tool": "get_task_values",
+     "args": {
+      "task_id": "$task"
+     }
+    }
+   ],
+   "answer": "About 17 minutes (1027 s) in cycle 8, starting at a current ceiling of 10C.",
+   "checks": [
+    {
+     "what": "One matching charge step is found",
+     "lhs": {
+      "call": 1,
+      "path": "curves",
+      "derive": "len"
+     },
+     "op": "eq",
+     "value": 1
+    },
+    {
+     "what": "It takes 1027 s",
+     "lhs": {
+      "call": 1,
+      "path": "curves[0].duration_s"
+     },
+     "op": "approx",
+     "value": 1027.0,
+     "abs_tol": 5.0
+    },
+    {
+     "what": "... from 20 % to 80 % SoC",
+     "lhs": {
+      "call": 1,
+      "path": "curves[0].final_soc_pct"
+     },
+     "op": "approx",
+     "value": 80.0,
+     "abs_tol": 0.5
+    },
+    {
+     "what": "... with a 10C current ceiling",
+     "lhs": {
+      "call": 1,
+      "path": "curves[0].current_ceiling_c"
+     },
+     "op": "approx",
+     "value": 10.0,
+     "abs_tol": 0.2
+    }
+   ]
+  },
+  {
+   "id": 17,
+   "topic": "DCIR trend",
+   "kind": "answer",
+   "question": "How does the 1C discharge resistance of golden-dcir-cell change over the test?",
+   "calls": [
+    {
+     "tool": "find_dcir_pulses",
+     "args": {
+      "samples": [
+       {
+        "kind": "cell",
+        "id": 102
+       }
+      ]
+     }
+    },
+    {
+     "tool": "start_task",
+     "args": {
+      "title": "DCIR trend",
+      "samples": [
+       {
+        "kind": "cell",
+        "id": 102
+       }
+      ],
+      "family": "dcir",
+      "settings": {
+       "segments": "$dcir_segments:0",
+       "x_axis": "cycle"
+      }
+     }
+    },
+    {
+     "tool": "get_task_values",
+     "args": {
+      "task_id": "$task"
+     }
+    }
+   ],
+   "answer": "It is not a steady rise: 2223 mOhm at cycle 5, down to 1637 mOhm at cycle 76, then back up to 1894 mOhm at cycle 204, still 15 % below the start.",
+   "checks": [
+    {
+     "what": "Six pulse candidates are found",
+     "lhs": {
+      "call": 0,
+      "path": "candidates",
+      "derive": "len"
+     },
+     "op": "eq",
+     "value": 6
+    },
+    {
+     "what": "Seven 1C discharge pulses are measured",
+     "lhs": {
+      "call": 2,
+      "path": "lines[segment=Discharge 1C].points",
+      "derive": "len"
+     },
+     "op": "eq",
+     "value": 7
+    },
+    {
+     "what": "The first is 2223 mOhm",
+     "lhs": {
+      "call": 2,
+      "path": "lines[segment=Discharge 1C].points[0].value"
+     },
+     "op": "approx",
+     "value": 2223.0,
+     "rel_tol": 0.01
+    },
+    {
+     "what": "The minimum, about 1637 mOhm, is at cycle 76",
+     "lhs": {
+      "call": 2,
+      "path": "lines[segment=Discharge 1C].points",
+      "derive": "argmin_pair:x:value"
+     },
+     "op": "eq",
+     "value": 76
+    },
+    {
+     "what": "The last is 1894 mOhm",
+     "lhs": {
+      "call": 2,
+      "path": "lines[segment=Discharge 1C].points[-1].value"
+     },
+     "op": "approx",
+     "value": 1894.0,
+     "rel_tol": 0.01
+    },
+    {
+     "what": "The last is below the first",
+     "lhs": {
+      "call": 2,
+      "path": "lines[segment=Discharge 1C].points[-1].value"
+     },
+     "op": "lt",
+     "rhs": {
+      "call": 2,
+      "path": "lines[segment=Discharge 1C].points[0].value"
+     }
+    },
+    {
+     "what": "... but above the minimum",
+     "lhs": {
+      "call": 2,
+      "path": "lines[segment=Discharge 1C].points[-1].value"
+     },
+     "op": "gt",
+     "rhs": {
+      "call": 2,
+      "path": "lines[segment=Discharge 1C].points[2].value"
+     }
+    }
+   ]
+  },
+  {
+   "id": 18,
+   "topic": "DCIR trend",
+   "kind": "answer",
+   "question": "At 1C, is the resistance of golden-dcir-cell higher on charge or on discharge?",
+   "calls": [
+    {
+     "tool": "find_dcir_pulses",
+     "args": {
+      "samples": [
+       {
+        "kind": "cell",
+        "id": 102
+       }
+      ]
+     }
+    },
+    {
+     "tool": "start_task",
+     "args": {
+      "title": "DCIR trend",
+      "samples": [
+       {
+        "kind": "cell",
+        "id": 102
+       }
+      ],
+      "family": "dcir",
+      "settings": {
+       "segments": "$dcir_segments:0",
+       "x_axis": "cycle"
+      }
+     }
+    },
+    {
+     "tool": "get_task_values",
+     "args": {
+      "task_id": "$task"
+     }
+    }
+   ],
+   "answer": "Higher on discharge, at every one of the seven pulse sets (for example 2223 against 1675 mOhm at the first).",
+   "checks": [
+    {
+     "what": "Seven pulses on each side",
+     "lhs": {
+      "call": 2,
+      "path": "lines[segment=Charge 1C].points",
+      "derive": "len"
+     },
+     "op": "eq",
+     "value": 7
+    },
+    {
+     "what": "Every discharge pulse is higher than the charge pulse of its set",
+     "lhs": {
+      "call": 2,
+      "path": "lines[segment=Discharge 1C].points",
+      "derive": "pluck:value"
+     },
+     "op": "all_gt",
+     "rhs": {
+      "call": 2,
+      "path": "lines[segment=Charge 1C].points",
+      "derive": "pluck:value"
+     }
+    },
+    {
+     "what": "First charge pulse 1675 mOhm",
+     "lhs": {
+      "call": 2,
+      "path": "lines[segment=Charge 1C].points[0].value"
+     },
+     "op": "approx",
+     "value": 1675.0,
+     "rel_tol": 0.01
+    }
+   ]
+  },
+  {
+   "id": 19,
+   "topic": "DCIR and pulse current",
+   "kind": "answer",
+   "question": "Does the measured resistance of golden-dcir-cell depend on the pulse current?",
+   "calls": [
+    {
+     "tool": "find_dcir_pulses",
+     "args": {
+      "samples": [
+       {
+        "kind": "cell",
+        "id": 102
+       }
+      ]
+     }
+    },
+    {
+     "tool": "start_task",
+     "args": {
+      "title": "DCIR trend",
+      "samples": [
+       {
+        "kind": "cell",
+        "id": 102
+       }
+      ],
+      "family": "dcir",
+      "settings": {
+       "segments": "$dcir_segments:0",
+       "x_axis": "cycle"
+      }
+     }
+    },
+    {
+     "tool": "get_task_values",
+     "args": {
+      "task_id": "$task"
+     }
+    }
+   ],
+   "answer": "Yes: in the first set the discharge resistance rises as the current falls: 2223 mOhm at 1C, 2355 at 0.70C, 2517 at 0.30C (about 13 % higher at 0.3C than at 1C).",
+   "checks": [
+    {
+     "what": "0.70C is higher than 1C",
+     "lhs": {
+      "call": 2,
+      "path": "lines[segment=Discharge 0.701C].points[0].value"
+     },
+     "op": "gt",
+     "rhs": {
+      "call": 2,
+      "path": "lines[segment=Discharge 1C].points[0].value"
+     }
+    },
+    {
+     "what": "0.30C is higher than 0.70C",
+     "lhs": {
+      "call": 2,
+      "path": "lines[segment=Discharge 0.299C].points[0].value"
+     },
+     "op": "gt",
+     "rhs": {
+      "call": 2,
+      "path": "lines[segment=Discharge 0.701C].points[0].value"
+     }
+    },
+    {
+     "what": "0.30C is 2517 mOhm",
+     "lhs": {
+      "call": 2,
+      "path": "lines[segment=Discharge 0.299C].points[0].value"
+     },
+     "op": "approx",
+     "value": 2517.0,
+     "rel_tol": 0.01
+    }
+   ]
+  },
+  {
+   "id": 20,
+   "topic": "dQ/dV peaks",
+   "kind": "answer",
+   "question": "Where are the dQ/dV peaks of golden-cycles-cell on charge and on discharge in cycle 2, and do they move by cycle 150?",
+   "calls": [
+    {
+     "tool": "start_task",
+     "args": {
+      "title": "dQ/dV peaks",
+      "samples": [
+       {
+        "kind": "cell",
+        "id": 101
+       }
+      ],
+      "family": "time_capacity",
+      "settings": {
+       "view": "dqdv",
+       "cycles": [
+        2,
+        50,
+        150
+       ]
+      }
+     }
+    },
+    {
+     "tool": "get_task_values",
+     "args": {
+      "task_id": "$task"
+     }
+    }
+   ],
+   "answer": "Charge peak near 3.45 V, discharge peak near 3.40 V (a gap of about 58 mV); the discharge peak stays at 3.396 V from cycle 2 to cycle 150, so it does not move.",
+   "checks": [
+    {
+     "what": "The charge peak of cycle 2 is at 3.4535 V",
+     "lhs": {
+      "call": 1,
+      "path": "cells[0].series[cycle=2,phase=charge]",
+      "derive": "peak_x"
+     },
+     "op": "approx",
+     "value": 3.4535,
+     "abs_tol": 0.01
+    },
+    {
+     "what": "The discharge peak of cycle 2 is at 3.3956 V",
+     "lhs": {
+      "call": 1,
+      "path": "cells[0].series[cycle=2,phase=discharge]",
+      "derive": "peak_x"
+     },
+     "op": "approx",
+     "value": 3.3956,
+     "abs_tol": 0.01
+    },
+    {
+     "what": "The discharge peak of cycle 50 is still at 3.396 V",
+     "lhs": {
+      "call": 1,
+      "path": "cells[0].series[cycle=50,phase=discharge]",
+      "derive": "peak_x"
+     },
+     "op": "approx",
+     "value": 3.3956,
+     "abs_tol": 0.01
+    },
+    {
+     "what": "The discharge peak of cycle 150 is still at 3.396 V",
+     "lhs": {
+      "call": 1,
+      "path": "cells[0].series[cycle=150,phase=discharge]",
+      "derive": "peak_x"
+     },
+     "op": "approx",
+     "value": 3.3956,
+     "abs_tol": 0.01
+    },
+    {
+     "what": "The charge-discharge gap of cycle 2 is about 58 mV",
+     "lhs": {
+      "call": 1,
+      "path": "cells[0].series[cycle=2,phase=charge]",
+      "derive": "peak_x"
+     },
+     "op": "diff_approx",
+     "rhs": {
+      "call": 1,
+      "path": "cells[0].series[cycle=2,phase=discharge]",
+      "derive": "peak_x"
+     },
+     "value": 0.058,
+     "abs_tol": 0.01
+    }
+   ]
+  },
+  {
+   "id": 21,
+   "topic": "Step table",
+   "kind": "answer",
+   "question": "At what C-rate, and for how long, does golden-cycles-cell charge in cycle 2?",
+   "calls": [
+    {
+     "tool": "get_step_table",
+     "args": {
+      "cell_ids": [
+       101
+      ],
+      "cycle_start": 2,
+      "cycle_end": 2,
+      "step_kinds": [
+       "charge"
+      ]
+     }
+    }
+   ],
+   "answer": "At about C/10 (0.10C, a mean current near 5.1 mA on its 50.6 mAh nominal capacity), for about 10 hours (36031 s) in the constant-current/constant-voltage charge step.",
+   "checks": [
+    {
+     "what": "The cycle-2 charge runs at 0.10C",
+     "lhs": {
+      "call": 0,
+      "path": "cells[0].rows[cycle=2,kind=charge].c_rate"
+     },
+     "op": "approx",
+     "value": 0.1,
+     "rel_tol": 0.02
+    },
+    {
+     "what": "The cycle-2 charge lasts about 36031 s",
+     "lhs": {
+      "call": 0,
+      "path": "cells[0].rows[cycle=2,kind=charge].duration_s"
+     },
+     "op": "approx",
+     "value": 36031.0,
+     "rel_tol": 0.01
+    }
+   ]
+  }
+ ]
+}

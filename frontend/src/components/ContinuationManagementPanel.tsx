@@ -10,7 +10,7 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { IconAlertTriangle, IconArrowUp, IconDeviceFloppy, IconPlus, IconTrash } from "@tabler/icons-react";
+import { IconAlertTriangle, IconArrowUp, IconDeviceFloppy, IconPlus, IconStack2, IconTrash } from "@tabler/icons-react";
 import { useNavigate } from "react-router-dom";
 import { useEffect, useMemo, useState } from "react";
 
@@ -46,6 +46,7 @@ import {
 import { ImportFilesystemPickerModal, ImportSourceSelection } from "./ImportFilesystemPickerModal";
 import { ContinuationSourceList } from "./ContinuationSourceList";
 import { FolderTrackingSettingsModal } from "./FolderTrackingSettingsModal";
+import { MergeCellModal } from "./MergeCellModal";
 
 type SourceChainFile = Omit<CellSource, "position" | "tracked_tail">;
 
@@ -139,6 +140,7 @@ export function ContinuationManagementPanel({
   const [mode, setMode] = useState<Mode>(null);
   const [detachFileId, setDetachFileId] = useState<number | null>(null);
   const [trackingSettingsOpen, setTrackingSettingsOpen] = useState(false);
+  const [mergeOpen, setMergeOpen] = useState(false);
 
   useEffect(() => {
     setOrder(currentFileIds);
@@ -356,6 +358,7 @@ export function ContinuationManagementPanel({
         <Group gap="xs">
           {dirty && <Button size="xs" leftSection={<IconDeviceFloppy size={14} />} loading={proposalQuery.isFetching} onClick={() => { setMode("reorder"); }}>Review order</Button>}
           <Button size="xs" leftSection={<IconPlus size={14} />} onClick={() => setPickerOpen(true)}>Add continuation</Button>
+          <Button size="xs" variant="default" leftSection={<IconStack2 size={14} />} onClick={() => setMergeOpen(true)}>Merge another cell into this one</Button>
         </Group>
       </Group>
       {folderWatch && (
@@ -456,6 +459,7 @@ export function ContinuationManagementPanel({
         disabled={lifecycleMutation.isPending}
       />
 
+      <MergeCellModal opened={mergeOpen} cell={cell} onClose={() => setMergeOpen(false)} onMerged={onChanged} />
       <ImportFilesystemPickerModal opened={pickerOpen} loading={pickerLoading} onClose={() => setPickerOpen(false)} onConfirm={loadStagedSources} />
       <FolderTrackingSettingsModal
         opened={trackingSettingsOpen}
