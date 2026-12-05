@@ -358,8 +358,9 @@ class Bridge:
     def _spawn(self, target: Any, args: tuple, name: str) -> None:
         thread = threading.Thread(target=target, args=args, name=name, daemon=True)
         with self._state:
-            # Keep the list to live threads; a long session starts many short ones.
-            self._threads[:] = [t for t in self._threads if t.is_alive()]
+            # Keep the list to live threads; a long session starts many short ones. A thread another
+            # call appended but has not started yet is not alive either, and must stay listed.
+            self._threads[:] = [t for t in self._threads if t.ident is None or t.is_alive()]
             self._threads.append(thread)
         thread.start()
 

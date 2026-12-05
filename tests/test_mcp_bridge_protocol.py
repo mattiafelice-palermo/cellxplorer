@@ -752,6 +752,19 @@ class ShutdownTests(BridgeCase):
         # Ending the session is what cancels the backend's calls; the bridge posts nothing else for them.
         self.assertEqual(backend.posted("/cancel"), [])
 
+    def test_a_thread_listed_but_not_yet_started_survives_another_spawn(self):
+        # Two calls spawn watchers at once: the first is listed under the lock and started after it.
+        # The second spawn's prune must not drop it, or shutdown never joins it.
+        bridge = mcp_bridge.Bridge(self.file, ScriptedBackend(), client_key="cxk_tok")
+        release = threading.Event()
+        pending = threading.Thread(target=release.wait, name="mcp-bridge-pending", daemon=True)
+        bridge._threads.append(pending)
+        bridge._spawn(lambda: None, (), "mcp-bridge-quick")
+        self.assertIn(pending, bridge._threads)
+        pending.start()
+        release.set()
+        pending.join(5)
+
     def test_a_request_already_read_is_answered_within_the_grace_period(self):
         backend = ScriptedBackend()
         self.start(backend)
