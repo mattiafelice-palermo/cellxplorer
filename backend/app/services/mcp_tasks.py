@@ -193,6 +193,18 @@ def _require_locked(task_id: str, touch: bool = True) -> Task:
     return task
 
 
+def _assistant_locked(task_id: str) -> Task:
+    """The task for an assistant change: refused while the scientist holds it.
+
+    ``mcp_tools`` refuses held tasks before and after the approval wait; this closes the last
+    window, a take over that lands while the change itself runs (Spec 126.12 review).
+    """
+    task = _require_locked(task_id)
+    if task.held:
+        raise ToolInputError(HELD_MESSAGE)
+    return task
+
+
 def _plural(count: int, word: str) -> str:
     return f"{count} {word}{'' if count == 1 else 's'}"
 
@@ -428,7 +440,7 @@ def update_task(
     plot_key: str | None = None,
 ) -> dict:
     with _lock:
-        task = _require_locked(task_id)
+        task = _assistant_locked(task_id)
         if task.finished:
             raise ToolInputError("This task is finished; start a new task.")
         if expected_revision != task.revision:
@@ -454,7 +466,7 @@ def update_task(
         except ToolInputError as error:
             raise ToolInputError("Cannot apply the change: " + str(error)) from None
     with _lock:
-        task = _require_locked(task_id)
+        task = _assistant_locked(task_id)
         if task.finished:
             raise ToolInputError("This task is finished; start a new task.")
         if task.revision != expected_revision:
@@ -484,7 +496,7 @@ def add_plot(
     settings: Any,
 ) -> dict:
     with _lock:
-        task = _require_locked(task_id)
+        task = _assistant_locked(task_id)
         if task.finished:
             raise ToolInputError("This task is finished; start a new task.")
         if expected_revision != task.revision:
@@ -503,7 +515,7 @@ def add_plot(
     if problems:
         raise ToolInputError("Cannot add the plot: " + " ".join(problems))
     with _lock:
-        task = _require_locked(task_id)
+        task = _assistant_locked(task_id)
         if task.finished:
             raise ToolInputError("This task is finished; start a new task.")
         if task.revision != expected_revision:
@@ -522,7 +534,7 @@ def add_plot(
 
 def remove_plot(task_id: str, expected_revision: int, plot_key: str) -> dict:
     with _lock:
-        task = _require_locked(task_id)
+        task = _assistant_locked(task_id)
         if task.finished:
             raise ToolInputError("This task is finished; start a new task.")
         if expected_revision != task.revision:
@@ -543,7 +555,7 @@ def set_plot_style(
 ) -> dict:
     """Store ``style`` as one plot's complete style; an accepted change like any other (Spec 126.10)."""
     with _lock:
-        task = _require_locked(task_id)
+        task = _assistant_locked(task_id)
         if task.finished:
             raise ToolInputError("This task is finished; start a new task.")
         if expected_revision != task.revision:
@@ -600,7 +612,7 @@ def working_count() -> int:
 
 def finish_task(task_id: str) -> dict:
     with _lock:
-        task = _require_locked(task_id)
+        task = _assistant_locked(task_id)
         if not task.finished:
             task.finished = True
             _append_locked(task, "Finished the task")
@@ -854,7 +866,7 @@ def _add_note_locked(task: Task, author: str, text: str) -> dict:
 def add_note(task_id: str, text: str) -> dict:
     """The assistant's note (``add_task_note``)."""
     with _lock:
-        task = _require_locked(task_id)
+        task = _assistant_locked(task_id)
         try:
             note = _add_note_locked(task, "assistant", text)
         except TaskRefused as error:

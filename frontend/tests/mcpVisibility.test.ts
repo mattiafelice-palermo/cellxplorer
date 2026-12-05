@@ -94,6 +94,7 @@ test("sent-record lines show sizes, names, counts and figures but never values",
     "render figure · 4.9 kB · 1 PNG figure",
   );
   assert.ok(sentEntryLine({ ...entry, error: true }).endsWith("error"));
+  assert.equal(sentEntryLine({ ...entry, names: [], value_count: 1 }), "get task values · 31 kB · 1 number");
   assert.equal(sentTotals([], 0), "Nothing has been sent yet.");
   assert.equal(sentTotals([entry, entry], 3), "5 results sent · 62 kB · 3 older not listed");
   assert.equal(sessionSentLabel(undefined), "Nothing sent yet");

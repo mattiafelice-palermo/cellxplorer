@@ -83,6 +83,25 @@ class HoldTests(VisibilityBase):
         self.assertEqual(got["actions"][-1]["text"], "The scientist took over this task")
         self.assertEqual(structured(call(self.db, "list_tasks"))["tasks"][0]["state"], "held")
 
+    def test_a_take_over_during_the_approval_wait_still_refuses_the_call(self):
+        task = self.start_for(self.group_sample())
+        saved = self.save_task(task, "visibility-0009")
+        task_id = task["task_id"]
+        real_gate = mcp_tools._gate
+
+        def approved_after_take_over(*args, **kwargs):
+            # The scientist takes the task over while the call waits; then the approval arrives.
+            mcp_router.take_over_ai_task(
+                task_id, mcp_router.TakeOver(analysis_id=saved["analysis_id"], expected_revision=1), self.db
+            )
+            self.assertIsNone(real_gate(*args, **kwargs))
+            return None
+
+        with mock.patch.object(mcp_tools, "_gate", side_effect=approved_after_take_over):
+            result = call(self.db, "update_task", task_id=task_id, expected_revision=1, settings={"cycle_end": 5})
+        self.assertEqual(error_text(result), mcp_tasks.HELD_MESSAGE)
+        self.assertEqual(mcp_tasks.get_task(task_id, touch=False)["revision"], 1)
+
     def test_release_returns_the_task_unchanged(self):
         task, _analysis_id = self.held_task()
         snapshot = mcp_router.release_ai_task(task["task_id"], self.db)

@@ -87,7 +87,7 @@ export interface SentEntryView {
 export function sentEntryLine(entry: SentEntryView): string {
   const parts = [entry.tool.replaceAll("_", " "), formatBytes(entry.bytes)];
   if (entry.names.length) parts.push(`${entry.names.length} name${entry.names.length === 1 ? "" : "s"}`);
-  if (entry.value_count) parts.push(`${entry.value_count.toLocaleString("en-US")} numbers`);
+  if (entry.value_count) parts.push(`${entry.value_count.toLocaleString("en-US")} number${entry.value_count === 1 ? "" : "s"}`);
   if (entry.figures) parts.push(`${entry.figures} ${entry.figure_format ? entry.figure_format.toUpperCase() + " " : ""}figure${entry.figures === 1 ? "" : "s"}`);
   if (entry.error) parts.push("error");
   return parts.join(" · ");

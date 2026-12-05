@@ -412,6 +412,9 @@ def _dispatch(
         refusal = _gate(db, spec, parsed, session)
         if refusal is not None:
             return refusal, parsed
+        if isinstance(task_id, str) and mcp_tasks.is_held(task_id):
+            # Taken over while the call waited for its approval: the hold still wins.
+            return error_result(mcp_tasks.HELD_MESSAGE), parsed
         if spec.category in mcp_sessions.BULK_CATEGORIES:
             mcp_sessions.record_run(session)
     token = mcp_tasks.CURRENT_CLIENT.set((client_name or "").strip()[:80] or None)
