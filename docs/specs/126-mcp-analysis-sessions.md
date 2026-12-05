@@ -235,6 +235,7 @@ final cumulative review runs after round 4.
 | 7 | [126.18 — Finishing a saved analysis](126.18-mcp-saved-analysis-editing.md) | CE legend key fix, update a saved plot from a task plot, Time/Capacity figures, out-of-range point report, delete an analysis (Amendment 5). |
 | 8 | [126.19 — Working guide and approvals in the AI client](126.19-mcp-guide-and-client-approvals.md) | Working guide at connect, deletion questions in the client with consequences, state-bound approvals, explained pending results (Amendment 6). |
 | 9 | [126.20 — Questions only in the AI client](126.20-mcp-questions-only-in-the-client.md) | No approval cards, badge or notification in CellXplorer; every approval is the client's question; clients that cannot ask are refused (Amendment 7). |
+| 10 | [126.21 — Stress-test fixes](126.21-mcp-stress-test-fixes.md) | After the merge: fixes for the owner's live stress test (permissive imports, manual axis ranges, mass conflicts, measurement-only Cells, MB gaps, overlapping groups and reply-contract errors), on its own branch from `main`. |
 
 ## Later extensions
 

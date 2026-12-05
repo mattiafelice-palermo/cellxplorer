@@ -26,6 +26,7 @@
   [126.18 — Finishing a saved analysis](126.18-mcp-saved-analysis-editing.md) (implemented 2026-12-05),
   [126.19 — Working guide and approvals in the AI client](126.19-mcp-guide-and-client-approvals.md) (implemented 2026-12-05),
   [126.20 — Questions only in the AI client](126.20-mcp-questions-only-in-the-client.md) (implemented 2026-12-05).
+  After the merge (2026-12-06): [126.21 — Stress-test fixes](126.21-mcp-stress-test-fixes.md) (planned; [stress-test report](reviews/126.21-mcp-stress-test-review.md)).
 
 - [125 — Managing many saved plots](125-saved-plots-management.md).
   **Merged with Revision 1 (header and selection layout); review 1 resolved; awaiting owner testing.** Scrollable Saved plots list with
