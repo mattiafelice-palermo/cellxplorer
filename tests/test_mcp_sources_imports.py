@@ -981,23 +981,24 @@ class MergeTests(ContinuationBase):
         self.db.add(CellMetadata(cell_id=self.b.id, key="lab_book", value="mine"))
         self.db.commit()
         text = error_text(self.merge())
-        for expected in ("analysis 'Study'", "replicate group 'Pair'", "notes", "user metadata"):
+        for expected in ("analysis 'Study'", "replicate group 'Pair'", "user metadata"):
             self.assertIn(expected, text)
+        self.assertNotIn("notes", text)  # notes never block a merge (Amendment 1)
         self.assertNotIn("folder", text)  # a plain folder reference never blocks a merge
         used_by = self.merge()["structuredContent"]["used_by"]
-        self.assertGreaterEqual(len(used_by), 4)
+        self.assertEqual(len(used_by), 3)  # analysis, replicate group, user metadata; not the notes
         self.db.expire_all()
         self.assertIsNotNone(self.db.get(Cell, self.b.id))
         self.assertEqual([s.hash for s in self.source_of(self.b)], [HASH_B])  # nothing moved
         self.assertEqual(self.db.query(ActivityEvent).filter_by(action="cell_merged").count(), 0)
 
     def test_the_refusal_is_before_the_approval(self):
-        self.b.description = "keep me"
+        self.db.add(CellMetadata(cell_id=self.b.id, key="lab_book", value="keep me"))
         self.db.commit()
         mcp_connector.set_connector(self.db, policies={"change": "ask"})
         with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
             text = error_text(self.merge())
-        self.assertIn("notes", text)
+        self.assertIn("user metadata", text)
         self.assertNotIn("Waiting for approval", text)
         self.assertEqual(mcp_approvals.pending_count(), 0)
 

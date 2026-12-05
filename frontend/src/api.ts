@@ -3201,6 +3201,8 @@ export interface CellMergePreview {
   status_change?: string | null;
   /** Summary entries of the other cell that differ from this cell's and are not kept (information only). */
   entries_not_kept?: { key: string; value: string; kept_value: string | null }[];
+  /** What the merge does with the other cell's notes (Spec 126.17 Amendment 1); never a blocker. */
+  notes?: { kind: "none" | "remarks" | "appended"; message: string | null; preview: string | null };
   uses: CellMergeUse[];
   /** Folders holding a plain reference to the other cell; removed with it and not a blocker. */
   removed_from_folders?: { id: number; name: string }[];

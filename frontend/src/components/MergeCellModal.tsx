@@ -19,6 +19,7 @@ import {
   earlierGroupOpen,
   entryLabel,
   mergeFoldersText,
+  mergeNotesText,
   mergeConfirmState,
   mergeFindingColor,
   mergeFindingText,
@@ -84,6 +85,7 @@ export function MergeCellModal({
   const acknowledged = acknowledgedFor !== null && acknowledgedFor === currentKey;
   const state = mergeConfirmState(shown, acknowledged);
   const gap = shown ? mergeGapText(shown) : null;
+  const notesText = shown ? mergeNotesText(shown) : null;
   const groups = shown ? splitMergeFindings(shown) : null;
   // A confirmation finding the tick covers is never left hidden.
   const earlierOpen = groups ? earlierGroupOpen(groups.alreadyInCell, showEarlier) : false;
@@ -159,6 +161,11 @@ export function MergeCellModal({
             {state.preparing && <Alert color="gray">Preparing the sources for the check… this updates by itself.</Alert>}
             {shown.status_change && <Alert color="orange">{shown.status_change}</Alert>}
             {mergeFoldersText(shown) && <Alert color="gray">{mergeFoldersText(shown)}</Alert>}
+            {notesText && (
+              <Alert color="gray" title={notesText.title}>
+                {notesText.body && <Text size="xs" style={{ whiteSpace: "pre-wrap" }}>{notesText.body}</Text>}
+              </Alert>
+            )}
             {groups.involvingMoved.map((finding) => (
               <Alert key={finding.id} color={mergeFindingColor(finding.severity)} title={mergeFindingTitle(finding.severity)}>
                 {mergeFindingText(finding)}

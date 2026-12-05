@@ -3,7 +3,7 @@ import test from "node:test";
 
 import {
   acceptedFindingCodes, confirmationKey, confirmedFindingIds, earlierGroupForced, earlierGroupOpen, entryLabel, formatGap, mergeConfirmState, mergeFindingColor, mergeFindingText,
-  mergeFindingTitle, mergeFoldersText, mergeGapText, mergeSuccessMessage, mergeUseText, otherCellChoices, splitMergeFindings,
+  mergeFindingTitle, mergeFoldersText, mergeGapText, mergeNotesText, mergeSuccessMessage, mergeUseText, otherCellChoices, splitMergeFindings,
 } from "../src/cellMergePolicy.ts";
 
 const finding = (severity: "blocking" | "confirmation" | "info", code = "gap") => ({
@@ -138,4 +138,16 @@ test("folder references are listed as a removal and never as a blocker", () => {
 test("the earlier group is forced open, and has no toggle, only when it holds a confirmation", () => {
   assert.equal(earlierGroupForced([{ severity: "confirmation" }]), true);
   assert.equal(earlierGroupForced([{ severity: "info" }]), false);
+});
+
+test("the other cell's notes never block and say where they go (Spec 126.17 Amendment 1)", () => {
+  assert.equal(mergeNotesText(preview()), null);
+  assert.equal(mergeNotesText(preview({ notes: { kind: "none", message: null, preview: null } })), null);
+  const remarks = mergeNotesText(preview({ notes: { kind: "remarks", message: "m", preview: null } }));
+  assert.equal(remarks?.title, "The notes of B are its file's Remarks");
+  assert.match(remarks?.body ?? "", /stay with the file/);
+  const appended = mergeNotesText(preview({ notes: { kind: "appended", message: "m", preview: "Electrolyte refilled" } }));
+  assert.equal(appended?.title, "The notes of B are added to the end of this cell's notes");
+  assert.equal(appended?.body, "Electrolyte refilled");
+  assert.deepEqual(mergeConfirmState(preview({ notes: { kind: "appended", message: "m", preview: "x" } }), true).blockers, []);
 });

@@ -282,6 +282,11 @@ def _plan(db: Session, args: ImportCellsInput, *, before_approval: bool = False,
         else:
             draft = files.ImportCellDraft(cell_name=names[index], read_mode=entry.read_mode, sources=sources)
             draft = _order_chain(db, draft, args.accept_findings, before_approval=before_approval, collect=collect)
+        # Like the app's import dialog, the cell's notes start as the Remarks of its first file (as the call
+        # lists it). Filled here on the server: the Remarks are never returned to the assistant.
+        remarks = str(previews[(entry.read_mode, paths[0])].get("remarks") or "").strip()
+        if remarks:
+            draft = draft.model_copy(update={"description": remarks})
         drafts.append(draft)
 
     groups = []

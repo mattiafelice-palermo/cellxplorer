@@ -4,9 +4,12 @@ Cell B's sources move to the end of cell A's source chain. The ``SourceFile`` ro
 checksums and their regenerable caches are kept as they are (nothing is parsed again); only the
 internal ``TestFile`` links change owner. A's dependent analyses are invalidated the way an
 ordinary continuation attach invalidates them. Cell B, now without sources, is removed in the same
-transaction, and only when nothing else uses it: an analysis sample, a replicate group, a note,
-a user metadata entry, a tag, a folder-tracking rule or an open AI task would otherwise be lost silently.
+transaction, and only when nothing else uses it: an analysis sample, a replicate group, a user
+metadata entry, a tag, a folder-tracking rule or an open AI task would otherwise be lost silently.
 A plain folder reference is not a use: it is removed with the cell and reported (``folders_of``).
+B's notes are not a use either (Spec 126.17 Amendment 1, ``notes_outcome``): notes equal to the
+Remarks of one of B's files stay on that file as after Add continuation, and any other notes are
+appended to A's notes.
 
 Exactly one internal Test row per Cell is preserved: B's links move onto A's one Test, and B's
 own Test row is deleted with B. No second Test row is ever created.
@@ -119,6 +122,42 @@ def entries_not_kept(cell: Cell, other: Cell) -> list[dict]:
     return rows
 
 
+NOTES_PREVIEW_CHARS = 200
+
+
+def notes_outcome(cell: Cell, other: Cell, other_sources: list) -> dict:
+    """What a merge does with B's notes (Spec 126.17 Amendment 1).
+
+    ``kind`` is ``none`` (no notes), ``remarks`` (the notes are the Remarks of one of B's files, which
+    the import dialog copied into the notes; the text stays on that file) or ``appended`` (the
+    scientist's own notes, added to A's notes). ``message`` names no note text and may go to the
+    assistant; ``preview`` holds the start of the text for the scientist's own screens only.
+    """
+    notes = (other.description or "").strip()
+    if not notes:
+        return {"kind": "none", "message": None, "preview": None}
+    remarks = {str(source.remarks or "").strip() for source in other_sources}
+    if notes in remarks:
+        return {
+            "kind": "remarks",
+            "message": f"The notes of cell '{other.name}' are its file's Remarks; they stay with the file, as after Add continuation.",
+            "preview": None,
+        }
+    return {
+        "kind": "appended",
+        "message": f"The notes of cell '{other.name}' are added to the end of the notes of cell '{cell.name}'.",
+        "preview": notes[:NOTES_PREVIEW_CHARS] + ("…" if len(notes) > NOTES_PREVIEW_CHARS else ""),
+    }
+
+
+def merged_notes(cell: Cell, other: Cell, when: str) -> str:
+    """A's notes with B's own notes appended under a header naming B and the merge date."""
+    text = (other.description or "").strip()
+    block = f"Notes from cell '{other.name}' (merged {when}):" + "\n" + text
+    mine = (cell.description or "").rstrip()
+    return mine + "\n\n" + block if mine else block
+
+
 def folders_of(db: Session, cell: Cell) -> list[dict]:
     """The folders that hold a plain reference to ``cell``. A reference is removed with the cell; it blocks nothing."""
     return [
@@ -151,8 +190,6 @@ def uses_of(db: Session, cell: Cell) -> list[dict]:
         elif group_ids and _analysis_references_cell(analysis, cell.id, group_ids):
             uses.append({"kind": "analysis", "id": analysis.id, "name": analysis.title, "via": "replicate group"})
     uses += [{"kind": "replicate_group", "id": gid, "name": name} for gid, name in group_rows]
-    if (cell.description or "").strip():
-        uses.append({"kind": "notes", "detail": "the cell has notes"})
     keys = _user_metadata_keys(db, cell)
     if keys:
         uses.append({"kind": "user_metadata", "detail": f"{len(keys)} user metadata entr{'y' if len(keys) == 1 else 'ies'}"})
@@ -221,6 +258,7 @@ def preview(db: Session, cell_id: int, other_id: int) -> dict:
     analysis = continuations.analyze_existing_order_chain(ordered)
     uses = uses_of(db, other)
     removed_from_folders = folders_of(db, other)
+    notes = notes_outcome(cell, other, [link.file for link in _links(other_test)])
     blocking = [f for f in analysis["findings"] if f["severity"] == "blocking"]
     confirmation = [f for f in analysis["findings"] if f["severity"] == "confirmation"]
     reasons += [f["message"] for f in blocking]
@@ -258,6 +296,7 @@ def preview(db: Session, cell_id: int, other_id: int) -> dict:
         "first_measurement_of_other": first_b["first_measurement"] if first_b else None,
         "status_change": status_change,
         "entries_not_kept": entries_not_kept(cell, other),
+        "notes": notes,
         "uses": uses,
         "removed_from_folders": removed_from_folders,
         "reasons": reasons,
@@ -339,6 +378,10 @@ def merge(
         base = (db.query(func.max(TestFile.position)).filter(TestFile.test_id == test.id).scalar())
         base = (base if base is not None else -1) + 1
         cell.cycling_status = other.cycling_status  # the new last source is the tail, and it follows its own cell
+        if checked["notes"]["kind"] == "appended":
+            from datetime import date
+
+            cell.description = merged_notes(cell, other, date.today().isoformat())
         for offset, link in enumerate(moving):
             link.test_id = test.id
             link.position = base + offset
@@ -366,6 +409,7 @@ def merge(
                 "merged_cell_name": other_name,
                 "moved_source_ids": moved_ids,
                 "removed_from_folder_ids": [f["id"] for f in checked["removed_from_folders"]],
+                "notes": checked["notes"]["kind"],
                 "moved_hash_prefixes": [
                     continuations.hash_prefix(link.file.hash) for link in moving
                 ],
@@ -407,5 +451,6 @@ def merge(
         "invalidated_analysis_ids": invalidated.get("analysis_ids", []),
         "findings_accepted": [f["code"] for f in checked["confirmation_findings"]],
         "entries_not_kept": len(checked["entries_not_kept"]),
+        "notes": {"kind": checked["notes"]["kind"], "message": checked["notes"]["message"]},
         **({"note": note} if note else {}),
     }

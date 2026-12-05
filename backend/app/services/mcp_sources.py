@@ -510,6 +510,8 @@ def _check_continuation(db: Session, args: CheckContinuationInput) -> dict:
             merge_blockers=_merge_blockers(checked, shown, hidden),
         )
         view.update(folder_removal(checked["removed_from_folders"], access))
+        if NOTES_SENTENCES.get((checked.get("notes") or {}).get("kind")):
+            view["notes_note"] = NOTES_SENTENCES[checked["notes"]["kind"]]
         if checked.get("status_change"):
             view["status_change"] = checked["status_change"]
         if checked.get("entries_not_kept"):
@@ -778,6 +780,11 @@ def _merge_continuation_cell(db: Session, args: MergeContinuationInput) -> dict:
         "moved_source_ids": result["moved_source_ids"],
         "entries_not_kept": result.get("entries_not_kept", 0),
         **folder_removal(result.get("removed_from_folders") or [], access),
+        **(
+            {"notes_note": NOTES_SENTENCES[(result.get("notes") or {}).get("kind")]}
+            if NOTES_SENTENCES.get((result.get("notes") or {}).get("kind"))
+            else {}
+        ),
         **({"note": result["note"]} if result.get("note") else {}),
         "sources": [
             {"position": i, "source_id": s["file_id"], "filename": access.source_name(i, s.get("filename"), None)}
@@ -944,6 +951,14 @@ def _describe_merge(args: MergeContinuationInput) -> str:
     )
 
 
+# What the assistant is told about the merged-in cell's notes (Spec 126.17 Amendment 1): never the
+# text, whatever the notes tick says, and no cell names.
+NOTES_SENTENCES = {
+    "remarks": "The merged-in cell's notes are its file's Remarks; they stay with the file, as after a continuation attach.",
+    "appended": "The merged-in cell has notes of the scientist's own; they are added to the end of the kept cell's notes.",
+}
+
+
 def _detail_merge(db: Session, args: MergeContinuationInput) -> list[str]:
     cell, other = db.get(Cell, args.cell_id), db.get(Cell, args.from_cell_id)
     lines = [
@@ -958,6 +973,12 @@ def _detail_merge(db: Session, args: MergeContinuationInput) -> list[str]:
         folders = cell_merge.folders_of(db, other)
         if folders:
             lines.append("Removed from folders: " + ", ".join(f["name"] for f in folders))
+        if cell is not None and test is not None:
+            notes = cell_merge.notes_outcome(cell, other, [link.file for link in test.file_links])
+            if notes["kind"] == "remarks":
+                lines.append("Notes: they are the file's Remarks and stay with the file")
+            elif notes["kind"] == "appended":
+                lines.append(f"Notes added to the kept cell's notes: {notes['preview']}")
     return lines
 
 
@@ -1034,8 +1055,9 @@ SOURCE_TOOLS: list[dict[str, Any]] = [
             "Move every source file of cell from_cell_id to the end of cell cell_id's chain (parsed data and checksums "
             "are kept, nothing is parsed again), then remove the now empty from_cell_id: for a continuation that was "
             "imported as its own cell. Refused, with a list of what uses it, when from_cell_id is in an analysis, a "
-            "replicate group, tracks a folder or has notes, tags or user metadata (a plain folder reference does not block: "
-            "it is removed with the cell and the result names those folders). Blocking findings refuse; confirmation "
+            "replicate group, tracks a folder or has tags or user metadata (a plain folder reference does not block: "
+            "it is removed with the cell and the result names those folders; its notes do not block either: notes_note "
+            "says whether they are its file's Remarks or are added to the kept cell's notes). Blocking findings refuse; confirmation "
             "findings need accept_findings. This is the one removal the assistant can cause: an empty cell shell."
         ),
         "input_model": MergeContinuationInput,

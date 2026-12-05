@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 
 from sqlalchemy.orm import sessionmaker
 
-from app.models import Cell, Folder, FolderCell, ImportSubmission, SourceFile, TestFile
+from app.models import Cell, CellMetadata, Folder, FolderCell, ImportSubmission, SourceFile, TestFile
 from app.routers import files as files_router
 from app.services import (
     cell_merge,
@@ -124,7 +124,7 @@ class Stop(Exception):
 
 
 class StaleWaitTests(base.ContinuationBase):
-    def test_a_note_written_on_b_during_the_wait_keeps_the_merge_from_going_ahead(self):
+    def test_a_metadata_entry_written_on_b_during_the_wait_keeps_the_merge_from_going_ahead(self):
         real_preview = cell_merge.preview
         calls = {"n": 0}
 
@@ -135,13 +135,13 @@ class StaleWaitTests(base.ContinuationBase):
 
         def sleep(_seconds):
             writer = other_session(self.db)
-            writer.get(Cell, self.b.id).description = "A note the scientist wrote during the wait"
+            writer.add(CellMetadata(cell_id=self.b.id, key="lab_book", value="written during the wait"))
             writer.commit()
             writer.close()
 
         with mock.patch.object(cell_merge, "preview", preview), mock.patch.object(mcp_sources.time, "sleep", sleep):
             text = error_text(call(self.db, "merge_continuation_cell", cell_id=self.a.id, from_cell_id=self.b.id))
-        self.assertIn("notes", text)
+        self.assertIn("user metadata", text)
         verify = other_session(self.db)
         self.addCleanup(verify.close)
         self.assertIsNotNone(verify.get(Cell, self.b.id))
@@ -400,7 +400,7 @@ class FolderReferenceTests(base.ContinuationBase):
         self.assertEqual(self.db.get(Folder, folder.id).name, "Shelf")
 
     def test_other_uses_still_block(self):
-        self.b.description = "a note"
+        self.db.add(CellMetadata(cell_id=self.b.id, key="lab_book", value="mine"))
         self.db.commit()
         self.assertFalse(cell_merge.preview(self.db, self.a.id, self.b.id)["can_merge"])
 

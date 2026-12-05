@@ -44,6 +44,21 @@ export function mergeFoldersText(preview: Pick<CellMergePreview, "other" | "remo
   return `${preview.other.name} is removed from folders: ${folders.map((folder) => folder.name).join(", ")}.`;
 }
 
+/** What happens to the other cell's notes: kept with its file as Remarks, or added to this cell's notes. */
+export function mergeNotesText(
+  preview: Pick<CellMergePreview, "cell" | "other" | "notes">,
+): { title: string; body: string | null } | null {
+  const notes = preview.notes;
+  if (!notes || notes.kind === "none") return null;
+  if (notes.kind === "remarks") {
+    return {
+      title: `The notes of ${preview.other.name} are its file's Remarks`,
+      body: "They stay with the file, as after Add continuation, and are not copied into this cell's notes.",
+    };
+  }
+  return { title: `The notes of ${preview.other.name} are added to the end of this cell's notes`, body: notes.preview };
+}
+
 export function formatGap(seconds: number): string {
   const abs = Math.abs(seconds);
   const text =

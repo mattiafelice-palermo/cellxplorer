@@ -456,6 +456,7 @@ Cellxplorer/
 │   ├── test_mcp_sources_review4.py MCP memo-only prechecks, post-wait refresh, call deadline, card findings and folder-reference regressions (Spec 126.17 review 4)
 │   ├── test_mcp_sources_review5.py MCP client-prompt, late-attach, hidden-name reason and memo-only header regressions (Spec 126.17 review 5)
 │   ├── test_mcp_sources_review6.py MCP attach pre-commit writes, late add_index_folder and app-attach callback regressions (Spec 126.17 review 6)
+│   ├── test_mcp_sources_notes.py   Merge keeps or appends notes instead of refusing; AI import fills notes from Remarks (Spec 126.17 Amendment 1)
 │   ├── test_mcp_bulk_raw.py        MCP batch plots/quantities/style, thresholds, step table, raw data file and its load rules (Spec 126.16)
 │   ├── test_mcp_family_golden_parity.py MCP family values against the routes on the golden corpus (Spec 126.8)
 │   ├── test_chargeability.py       Formula matching and raw-curve scientific tests
