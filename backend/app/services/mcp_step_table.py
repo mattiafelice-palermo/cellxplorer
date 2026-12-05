@@ -181,6 +181,11 @@ def _weighted(values: np.ndarray, elapsed: np.ndarray) -> float | None:
     return float(np.mean(values[ok]))
 
 
+def _step_delta(values: np.ndarray) -> float | None:
+    finite = values[np.isfinite(values)]
+    return _finite(max(0.0, float(finite.max() - finite.min()))) if len(finite) else None
+
+
 def build_steps(
     frame: pd.DataFrame,
     clock: np.ndarray,
@@ -265,10 +270,12 @@ def build_steps(
             if charge_e is not None or discharge_e is not None:
                 row["energy_mwh"] = 0.0
         else:
+            # The app's per-step rule (calc.phase_total, step_blocks._sum_step_capacity): max - min,
+            # right whether the counter resets at each step or keeps counting across steps.
             if capacity is not None and np.isfinite(capacity[sl]).any():
-                row["capacity_mah"] = _finite(np.nanmax(capacity[sl]))
+                row["capacity_mah"] = _step_delta(capacity[sl])
             if energy is not None and np.isfinite(energy[sl]).any():
-                row["energy_mwh"] = _finite(np.nanmax(energy[sl]))
+                row["energy_mwh"] = _step_delta(energy[sl])
         yield row
         produced += 1
         if limit is not None and produced >= limit:

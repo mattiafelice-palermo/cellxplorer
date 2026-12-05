@@ -410,15 +410,29 @@ class StepTableTests(BulkBase):
         self.assertAlmostEqual(first["c_rate"], 500.0)
         self.assertAlmostEqual(second["mean_current_ma"], -1000.0)
         self.assertAlmostEqual(second["c_rate"], 500.0)
-        self.assertAlmostEqual(first["capacity_mah"], 2.0)
-        self.assertAlmostEqual(second["capacity_mah"], 1.98)
-        self.assertAlmostEqual(first["energy_mwh"], 7.0)
+        # The app's per-step rule (max - min of the counter): the same 1.0 / 0.99 mAh that
+        # get_cycle_values reports for cycle 1 (this synthetic source has no row at a step's start).
+        self.assertAlmostEqual(first["capacity_mah"], 1.0)
+        self.assertAlmostEqual(second["capacity_mah"], 0.99)
+        self.assertAlmostEqual(first["energy_mwh"], 3.5)
         # Every step lasts 1800 s on a continuous clock; the second source continues the first.
         self.assertEqual([r["start_time_h"] for r in rows], [0.5 * i for i in range(10)])
         self.assertEqual(rows[6]["cycle"], 4)  # the second source's first cycle follows the first's last
         self.assertEqual(result["cells"][0]["nominal_capacity_mah"], 2.0)
         self.assertIn("nominal capacity of 2", result["cells"][0]["note"])
         self.assertFalse(result["truncated"])
+
+    def test_step_capacities_add_up_to_the_apps_cycle_capacities(self):
+        _result, rows = self.rows()
+        values = structured(call(
+            self.db, "get_cycle_values", samples=[{"kind": "cell", "id": self.multi.id}],
+            quantities=["charge_capacity", "discharge_capacity"],
+        ))
+        for block in values["quantities"]:
+            kind = block["key"].split("_")[0]
+            for point in block["samples"][0]["points"]:
+                total = sum(r["capacity_mah"] for r in rows if r["cycle"] == point["cycle"] and r["kind"] == kind)
+                self.assertAlmostEqual(total, point["value"], places=9, msg=f"{kind} cycle {point['cycle']}")
 
     def test_cycle_range_and_kind_filter_and_partial_reads_keep_the_clock(self):
         _result, rows = self.rows(cycle_start=4, cycle_end=5)
@@ -593,6 +607,24 @@ class RawFileTests(BulkBase):
         self.assertIn("voltage_v", [c["name"] for c in answer["columns"]])
         self.assertIn("filters=", answer["read_example"])
         self.assertTrue(answer["size_bytes"] > 0)
+
+    def test_clock_matches_the_time_capacity_test_start_axis(self):
+        # The file counts from the first step's start; the app's consecutive "from test start" axis
+        # from the first recorded row. They differ by exactly the first row's step time, in every
+        # cycle of both sources.
+        task = structured(call(
+            self.db, "start_task", title="clock", samples=[{"kind": "cell", "id": self.multi.id}],
+            family="time_capacity",
+            settings={"view": "voltage_current", "x_axis": "time", "display_mode": "consecutive",
+                      "time_reference": "test_start", "time_unit": "min", "cycles": [1, 2, 3, 4, 5]},
+        ))
+        values = structured(call(self.db, "get_task_values", task_id=task["task_id"], max_points=1000))
+        app_minutes = [x for series in values["cells"][0]["series"] for x in series["x"]]
+        frame = pd.read_parquet(structured(self.raw())["path"])
+        offset = frame["step_time_s"].iloc[0]
+        self.assertEqual(len(app_minutes), len(frame))
+        for app, file_s in zip(app_minutes, frame["test_time_s"]):
+            self.assertAlmostEqual(app * 60.0, file_s - offset, places=6)
 
     def test_file_carries_no_names_paths_or_notes(self):
         answer = structured(self.raw())

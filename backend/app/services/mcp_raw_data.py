@@ -54,7 +54,7 @@ RUN_IN_PROCESS = True
 
 COLUMNS: list[tuple[str, str, str, str]] = [
     # (name, unit, meaning, arrow type)
-    ("test_time_s", "s", "Seconds on the cell's continuous test clock (continues across sources).", "float64"),
+    ("test_time_s", "s", "Seconds since the test began (the first step's start) on the cell's continuous clock, which continues across sources. The app's Time/Capacity 'from test start' axis starts at the first recorded row instead, so it reads this value minus the first row's step_time_s.", "float64"),
     ("source_position", "", "1-based place of the row's source in the cell's source chain.", "int64"),
     ("cycle", "", "Cycle number as the app numbers it across the whole chain; 0 or null for rows outside a cycle.", "int64"),
     ("step_index", "", "Protocol step number.", "int64"),
