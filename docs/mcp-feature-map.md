@@ -22,7 +22,7 @@ The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
 - [x] "Add to Claude Desktop / Codex" writes the client's settings after a preview and confirmation, keeping a backup (VS Code later)
 - [x] "Test" button per client: runs its bridge with a scripted initialize, tool list and library read
 - [x] Named clients with their own keys (stored hashed), last call, active sessions, new key and revocation
-- [ ] Help page for scientists: what the assistant can do, what leaves the computer, example questions
+- [x] Help page for scientists (Settings → AI connection → "How it works"): what the assistant can do, what leaves the computer, approvals, Codex and Claude Desktop setup, example questions
 
 ## 2. Security and privacy
 
@@ -160,4 +160,4 @@ The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
 - [x] Codex qualified as a real client (all tools, PNG seen by the model, SVG/PDF as resources, repeat-safe save)
 - [ ] A second real client (Claude Desktop or VS Code) qualified
 - [ ] Full acceptance walkthrough with a real client (replicate group, turning the connection off)
-- [ ] A set of typical scientist questions to check the quality of the assistant's answers
+- [x] A set of 20 typical scientist questions with checked answers (`docs/mcp-question-set.md`; `scripts\check_mcp_question_set.py` checks them against the tools in-process). Running them through a real client is pending the scientist's approval (126.15)

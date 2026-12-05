@@ -20,7 +20,7 @@
   [126.12 — Scientist visibility](126.12-mcp-scientist-visibility.md). Round 4:
   [126.13 — MCP protocol features](126.13-mcp-protocol-features.md),
   [126.14 — Access hardening and clients](126.14-mcp-access-clients.md),
-  [126.15 — Qualification and help](126.15-mcp-qualification-help.md).
+  [126.15 — Qualification and help](126.15-mcp-qualification-help.md) (items 4 and 5 implemented; the real-client items are pending the scientist's approval).
 
 - [125 — Managing many saved plots](125-saved-plots-management.md).
   **Merged with Revision 1 (header and selection layout); review 1 resolved; awaiting owner testing.** Scrollable Saved plots list with

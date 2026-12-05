@@ -16,6 +16,8 @@ import {
 import {
   CONFIG_TARGETS, KEY_NOTICE, NEVER_SHARED, SHARE_FIELDS, folderChoices, lastCallText, scopeSummary, scopeUpdate,
 } from "../features/mcp/mcpAccessPolicy";
+import { AiHelp } from "../features/mcp/AiHelp";
+import { SETTINGS_LABELS } from "../features/mcp/mcpHelpContent";
 import { POLICY_ROWS } from "../features/mcp/mcpPolicy";
 
 export const MCP_SETTINGS_QUERY_KEY = ["mcp-settings"];
@@ -107,7 +109,7 @@ function IssuedKeyPanel({ issued, onDone }: { issued: McpIssuedKey; onDone: () =
               loading={previewMutation.isPending && previewMutation.variables === target}
               onClick={() => previewMutation.mutate(target)}
             >
-              Add to {label}{detected.data && !detected.data[target] ? " (not found)" : ""}
+              {label === "Codex" ? SETTINGS_LABELS.addToCodex : SETTINGS_LABELS.addToClaudeDesktop}{detected.data && !detected.data[target] ? " (not found)" : ""}
             </Button>
           ))}
         </Group>
@@ -169,13 +171,13 @@ function ClientRow({
         </div>
         <Group gap="xs" wrap="nowrap">
           <Button size="compact-xs" variant="default" leftSection={<IconPlayerPlay size={13} />} loading={test.isPending} onClick={() => test.mutate()}>
-            Test
+            {SETTINGS_LABELS.test}
           </Button>
           <Button size="compact-xs" variant="default" leftSection={<IconRefresh size={13} />} disabled={busy} onClick={onNewKey}>
-            New key
+            {SETTINGS_LABELS.newKey}
           </Button>
           <Button size="compact-xs" variant="default" color="red" leftSection={<IconTrash size={13} />} disabled={busy} onClick={onRevoke}>
-            Revoke
+            {SETTINGS_LABELS.revoke}
           </Button>
         </Group>
       </Group>
@@ -245,17 +247,18 @@ export function AiConnectionSettings() {
             When on, an AI client you connect can read cell and analysis names, per-cycle values and figures from this library. What it reads is sent to that client's AI provider.
           </Text>
         </div>
+        <AiHelp />
         {settings.isError && <Alert color="red" variant="light">Could not read the AI connection settings.</Alert>}
         <Paper withBorder p="md">
           <Group justify="space-between" wrap="nowrap">
             <div>
-              <Text fw={600}>Allow AI clients to use this library</Text>
+              <Text fw={600}>{SETTINGS_LABELS.enable}</Text>
               <Text size="sm" c="dimmed">Off by default. Clients can read and calculate. Creating or changing things follows the choices below, and nothing is ever deleted.</Text>
             </div>
             <Switch
               checked={data?.enabled ?? false}
               disabled={!data || update.isPending}
-              aria-label="Allow AI clients to use this library"
+              aria-label={SETTINGS_LABELS.enable}
               onChange={(event) => update.mutate({ enabled: event.currentTarget.checked })}
             />
           </Group>
@@ -263,7 +266,7 @@ export function AiConnectionSettings() {
         <Paper withBorder p="md">
           <Stack gap="sm">
             <div>
-              <Text fw={600}>What assistants may do</Text>
+              <Text fw={600}>{SETTINGS_LABELS.policies}</Text>
               <Text size="sm" c="dimmed">
                 Reading and calculating for a figure is always allowed while the connection is on. For the rest, CellXplorer asks you in Activity Center before the action runs when set to Ask. Nothing is ever deleted.
               </Text>
@@ -286,7 +289,7 @@ export function AiConnectionSettings() {
             ))}
             <Group justify="space-between" wrap="nowrap" align="flex-start">
               <div>
-                <Text size="sm" fw={600}>Approve in the AI client too</Text>
+                <Text size="sm" fw={600}>{SETTINGS_LABELS.approveInClient}</Text>
                 <Text size="xs" c="dimmed">
                   Clients that support it also show the question themselves. Whichever answer comes first counts, and you can still answer in Activity Center.
                 </Text>
@@ -294,7 +297,7 @@ export function AiConnectionSettings() {
               <Switch
                 checked={data?.approve_in_client ?? true}
                 disabled={!data?.enabled || update.isPending}
-                aria-label="Approve in the AI client too"
+                aria-label={SETTINGS_LABELS.approveInClient}
                 onChange={(event) => update.mutate({ approve_in_client: event.currentTarget.checked })}
               />
             </Group>
@@ -303,12 +306,12 @@ export function AiConnectionSettings() {
         <Paper withBorder p="md">
           <Stack gap="sm">
             <div>
-              <Text fw={600}>What assistants can see</Text>
+              <Text fw={600}>{SETTINGS_LABELS.access}</Text>
               <Text size="sm" c="dimmed">{scopeSummary(access, choices.length)}</Text>
             </div>
             <Group justify="space-between" wrap="nowrap" align="flex-start">
               <div>
-                <Text size="sm" fw={600}>Reach</Text>
+                <Text size="sm" fw={600}>{SETTINGS_LABELS.reach}</Text>
                 <Text size="xs" c="dimmed">
                   Chosen folders cover cells, replicate groups and analyses placed in them, with everything below. Anything else looks like it does not exist to the assistant.
                 </Text>
@@ -342,7 +345,7 @@ export function AiConnectionSettings() {
             )}
             <Group justify="space-between" wrap="nowrap" align="flex-start">
               <div>
-                <Text size="sm" fw={600}>Hide real names from the AI provider</Text>
+                <Text size="sm" fw={600}>{SETTINGS_LABELS.hideNames}</Text>
                 <Text size="xs" c="dimmed">
                   The assistant sees "Cell 12", "Group 3" and "Analysis 8" instead of your names, in results, figures and the questions it shows. CellXplorer still shows real names. Text the assistant writes itself is kept as written.
                 </Text>
@@ -350,12 +353,12 @@ export function AiConnectionSettings() {
               <Switch
                 checked={access?.hide_names ?? false}
                 disabled={!data?.enabled || update.isPending}
-                aria-label="Hide real names from the AI provider"
+                aria-label={SETTINGS_LABELS.hideNames}
                 onChange={(event) => update.mutate({ hide_names: event.currentTarget.checked })}
               />
             </Group>
             <div>
-              <Text size="sm" fw={600}>Extra details the assistant may read</Text>
+              <Text size="sm" fw={600}>{SETTINGS_LABELS.extraDetails}</Text>
               <Text size="xs" c="dimmed">Off unless you tick them. {NEVER_SHARED}</Text>
               <Stack gap={6} mt={6}>
                 {SHARE_FIELDS.map((field) => (
@@ -379,7 +382,7 @@ export function AiConnectionSettings() {
             <Paper withBorder p="md">
               <Stack gap="sm">
                 <div>
-                  <Text fw={600}>Connected AI clients</Text>
+                  <Text fw={600}>{SETTINGS_LABELS.clients}</Text>
                   <Text size="sm" c="dimmed">
                     Each client has its own key, so you can see what each one did and cut one off without affecting the others. A key is shown once, when you make it.
                   </Text>
@@ -397,7 +400,7 @@ export function AiConnectionSettings() {
                   <TextInput
                     size="xs"
                     style={{ flex: 1 }}
-                    label="Add a client"
+                    label={SETTINGS_LABELS.addClient}
                     placeholder="For example Claude Desktop"
                     maxLength={60}
                     value={newName}

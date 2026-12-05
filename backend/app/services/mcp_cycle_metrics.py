@@ -331,7 +331,10 @@ CYCLE_TOOLS: list[dict[str, Any]] = [
             "The Cycles tab's summary metrics for 1-20 cells or replicate groups, exactly as the app "
             "calculates them: capacity fade (also per 100 cycles), cycles to 80 % retention, first-cycle "
             "efficiency and loss, mean efficiencies, durations. Per cell, and per group the mean, SD and "
-            "n across member cells. Every metric has a unit and a one-line definition."
+            "n across member cells. Every metric has a unit and a one-line definition. Positive fade means "
+            "fading and a negative one means the capacity rose. The metrics assume repeated, comparable cycles "
+            "and a finished last cycle: after a rate test, diagnostic cycles or an unfinished final cycle they "
+            "can mislead, so look at the per-cycle values (get_cycle_values) before drawing a conclusion."
         ),
         "input_model": CycleMetricsInput,
         "handler": _get_cycle_metrics,

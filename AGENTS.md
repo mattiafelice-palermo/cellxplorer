@@ -332,7 +332,8 @@ Cellxplorer/
 │   │   ├── features/               Feature-owned frontend modules
 │   │   │   ├── mcp/                AI figure render host, queue loop, AI activity policy; Watch panel, watch figure,
 │   │   │   │                       task copy and visibility policy (Specs 126.3/126.12)
-│   │   │   │                       and AiApprovals.tsx approval cards/sessions (Spec 126.5); mcpAccessPolicy.ts (Spec 126.14)
+│   │   │   │                       and AiApprovals.tsx approval cards/sessions (Spec 126.5); mcpAccessPolicy.ts (Spec 126.14);
+│   │   │   │                       AiHelp.tsx and mcpHelpContent.ts, the "How it works" help of Settings → AI connection (Spec 126.15)
 │   │   │   └── analyses/
 │   │   │       ├── database/       Analysis Database collection and preview workflow
 │   │   │       ├── editor/
@@ -425,6 +426,7 @@ Cellxplorer/
 │   ├── test_mcp_protocol.py        MCP call events, elicitation, cancellation, calc jobs, resources, prompts (Spec 126.13)
 │   ├── test_mcp_access_guard.py    Window token, Host check, client keys, Test runner, client config files (Spec 126.14)
 │   ├── test_mcp_access_scope.py    Folder scope, hidden names, opt-in fields across every AI path (Spec 126.14)
+│   ├── test_mcp_question_set.py    The 20-question set against the tools over the golden fixtures, generated doc, help numbers (Spec 126.15)
 │   ├── test_mcp_bridge_protocol.py Concurrent bridge, elicitation, progress, cancel, EOF shutdown and a source-run smoke (Spec 126.13)
 │   ├── test_mcp_family_tasks.py    MCP multi-plot tasks, family settings, parity, values, find_dcir_pulses (Spec 126.8)
 │   ├── test_mcp_time_capacity.py   MCP Time/Capacity settings, parity, downsampling, figure gate, provenance (Spec 126.9)
@@ -484,6 +486,8 @@ Cellxplorer/
 │   └── test_benchmark_test_runners.py Persistent-runner isolation tests (Spec 048.2)
 ├── docs/
 │   ├── biologic-mpr-format.md      Independent MPR binary-format notebook (Spec 041.1)
+│   ├── mcp-feature-map.md          AI connection (MCP) feature checklist (Spec 126)
+│   ├── mcp-question-set.md/.json   20 scientist questions with checked answers; the doc is generated from the JSON (Spec 126.15)
 │   ├── specs/                      Numbered feature specs (`NNN-*.md`) and `reviews/` follow-ups
 │   └── agent-knowledge/            Durable architecture and change playbooks
 │       ├── chargeability-analysis.md
@@ -502,6 +506,7 @@ Cellxplorer/
 │   ├── benchmark_test_runners.py  Diagnostic A/B/C backend runner benchmark (Spec 048.2)
 │   ├── check_versions.py           Read-only version declaration consistency check
 │   ├── check_local_installer.py    Signed harmless local-update verifier fixtures; never installs
+│   ├── check_mcp_question_set.py   Runs docs/mcp-question-set.json in-process over the golden library; renders the doc (Spec 126.15)
 │   ├── bump_version.py             Synchronized SemVer bump + CHANGELOG prepend
 │   ├── preflight.py                Canonical local verification command
 │   ├── profile_raw_cache_layout.py Diagnostic raw Parquet row-group benchmark (Spec 050.2)
