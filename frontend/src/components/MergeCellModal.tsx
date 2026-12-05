@@ -15,6 +15,7 @@ import {
   acceptedFindingCodes,
   confirmationKey,
   confirmedFindingIds,
+  earlierGroupForced,
   earlierGroupOpen,
   entryLabel,
   mergeFoldersText,
@@ -165,15 +166,19 @@ export function MergeCellModal({
             ))}
             {groups.alreadyInCell.length > 0 && (
               <Stack gap={4}>
-                <UnstyledButton
-                  onClick={() => setShowEarlier((value) => !value)}
-                  aria-expanded={earlierOpen}
-                  aria-controls="merge-earlier-findings"
-                >
-                  <Text size="xs" c="dimmed">
-                    {earlierOpen ? "Hide" : "Show"} already in this cell ({groups.alreadyInCell.length})
-                  </Text>
-                </UnstyledButton>
+                {earlierGroupForced(groups.alreadyInCell) ? (
+                  <Text size="xs" c="dimmed">Already in this cell ({groups.alreadyInCell.length})</Text>
+                ) : (
+                  <UnstyledButton
+                    onClick={() => setShowEarlier((value) => !value)}
+                    aria-expanded={earlierOpen}
+                    aria-controls="merge-earlier-findings"
+                  >
+                    <Text size="xs" c="dimmed">
+                      {earlierOpen ? "Hide" : "Show"} already in this cell ({groups.alreadyInCell.length})
+                    </Text>
+                  </UnstyledButton>
+                )}
                 <Collapse in={earlierOpen} id="merge-earlier-findings">
                   <Stack gap="xs">
                     {groups.alreadyInCell.map((finding) => (

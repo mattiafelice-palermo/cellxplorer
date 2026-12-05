@@ -168,7 +168,7 @@ export const HELP_SOURCE: HelpSection[] = [
       {
         text:
           "[[approveInClient]] is off by default. Turning it on trusts the AI client program: a client that can run commands could answer for you. " +
-          "With it on, a client that supports it also shows the question itself; whichever answer comes first counts, and you can still answer in CellXplorer. An answer given in the client allows that one call only: Allow for this session and [[allowEverything]] are answered only in CellXplorer. " +
+          "With it on, a client that supports it also shows the question itself; whichever answer comes first counts, and you can still answer in CellXplorer. An answer given in the client allows that one call only: Allow for this session and [[allowEverything]] are answered only in CellXplorer, and so is any approval that carries findings the assistant accepts for you, because the client's prompt cannot show them. " +
           "Because CellXplorer asks where it matters, a client may run its tools without its own prompt.",
       },
       {

@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import threading
+import contextvars
 import uuid
 import json
 import hashlib
@@ -3155,13 +3156,17 @@ def _continuation_staged_source(
     # Keep the established content identity on terminal semantic failures too;
     # the preview binds rejection notifications to this hash before pruning.
     source["hash"] = file_hash
-    if memo_only and import_inspection.cached_header_metadata(
-        fingerprint.hash, fingerprint.size, fingerprint.mtime_ns,
-        **({"read_mode": draft.read_mode} if draft.read_mode != "safe" else {}),
-    ) is None:
-        return source  # the header was not kept: reading it is for after the approval
     try:
-        meta = _continuation_header(source_path, fingerprint, draft.read_mode)
+        if memo_only:
+            # The cached header alone: no support or known-rejection lookup, which would resolve and stat the file.
+            meta = import_inspection.cached_header_metadata(
+                fingerprint.hash, fingerprint.size, fingerprint.mtime_ns,
+                **({"read_mode": draft.read_mode} if draft.read_mode != "safe" else {}),
+            )
+            if meta is None:
+                return source  # the header was not kept: reading it is for after the approval
+        else:
+            meta = _continuation_header(source_path, fingerprint, draft.read_mode)
     except ValueError as exc:
         source["inspection_status"] = "error"
         source["inspection_error"] = str(exc)
@@ -6624,6 +6629,11 @@ def preview_test_source_change(
     )
 
 
+# Set by the MCP attach handler (Spec 126.17): called after the final digest, immediately before the commit.
+# The app's own callers leave it unset. A context variable keeps the route signature free of a callback.
+ATTACH_BEFORE_COMMIT: contextvars.ContextVar = contextvars.ContextVar("attach_before_commit", default=None)
+
+
 @router.post("/tests/{test_id}/continuations")
 def attach_continuations(
     test_id: int,
@@ -6721,6 +6731,8 @@ def attach_continuations(
         )
         _validate_registered_source_fingerprints(db, attached_ids)
         _remember_import_folders(db, recent_import_folders)
+        if (before_commit := ATTACH_BEFORE_COMMIT.get()) is not None:
+            before_commit()  # an AI client's call that was cancelled or ran late during the digest stops here
         db.commit()
     except HTTPException:
         db.rollback()

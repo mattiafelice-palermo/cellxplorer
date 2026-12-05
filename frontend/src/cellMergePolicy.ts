@@ -115,8 +115,12 @@ export function splitMergeFindings(
 }
 
 /** The cell's own earlier findings stay collapsed unless one of them is a confirmation the tick covers. */
+export function earlierGroupForced(alreadyInCell: ReadonlyArray<{ severity: string }>): boolean {
+  return alreadyInCell.some((finding) => finding.severity === "confirmation");
+}
+
 export function earlierGroupOpen(alreadyInCell: ReadonlyArray<{ severity: string }>, userOpened: boolean): boolean {
-  return userOpened || alreadyInCell.some((finding) => finding.severity === "confirmation");
+  return userOpened || earlierGroupForced(alreadyInCell);
 }
 
 const ENTRY_LABELS: Record<string, string> = {

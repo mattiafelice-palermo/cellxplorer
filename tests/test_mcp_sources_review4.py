@@ -85,21 +85,20 @@ class MemoisedNetworkFileTests(StrictGuard, base.FileCheckBase, base.IndexBase):
         cell = self.make_cell("A-cell", HASH_A, cycles=10)
         import_search_index.save_config(self.db, base.index_config(NAS))
         mcp_connector.set_connector(self.db, policies={"change": "ask", "create": "ask", "work": "allow"})
-        key = (UNC, 10, 1, "safe")
+        two = NAS + BS + "two.ndax"
         real_is_file = Path.is_file
-        # The check tool read the file once (as it may after the scientist chose the folder).
-        with mock.patch.object(mcp_file_inspect, "_stat_key", return_value=key), \
-                mock.patch.object(Path, "is_file", lambda p, *a, **k: True if network(p) else real_is_file(p, *a, **k)):
-            structured(call(self.db, "check_files", paths=[UNC]))
-        self.assertTrue(mcp_file_inspect.memoised([UNC]))
+        # The check tool read both files once (as it may after the scientist chose the folder).
+        with mock.patch.object(mcp_file_inspect, "_stat_key", side_effect=lambda path, mode: (path, 10, 1, mode)),                 mock.patch.object(Path, "is_file", lambda p, *a, **k: True if network(p) else real_is_file(p, *a, **k)):
+            structured(call(self.db, "check_files", paths=[UNC, two]))
+        self.assertTrue(mcp_file_inspect.memoised([UNC, two]))
         self.guard()
-        analysis = {"sources": [], "suggested_order": [], "findings": [], "inspection_complete": False, "can_submit": False}
         with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
             attach = call(self.db, "attach_continuation", cell_id=cell.id, files=[UNC])
-            imported = call(self.db, "import_cells", cells=[{"name": "Fresh", "files": [UNC, NAS + BS + "two.ndax"]}])
-        self.assertIn("Waiting for approval", error_text(attach) + error_text(imported))
-        self.assertEqual(self.inspect_calls, [[UNC]])
-        del analysis
+            imported = call(self.db, "import_cells", cells=[{"name": "Fresh", "files": [UNC, two]}])  # a memoised chain
+        self.assertIn("Waiting for approval", error_text(attach))
+        self.assertIn("Waiting for approval", error_text(imported))
+        self.assertEqual(mcp_approvals.pending_count(), 2)
+        self.assertEqual(self.inspect_calls, [[UNC, two]])  # nothing was read again
 
     def test_the_staged_chain_row_of_a_new_file_comes_from_its_receipt_before_an_approval(self):
         touched = []
@@ -118,6 +117,10 @@ class MemoisedNetworkFileTests(StrictGuard, base.FileCheckBase, base.IndexBase):
 
 
 # ------------------------------------------------------------------ 2, 10: state refreshed after the wait
+
+
+class Stop(Exception):
+    pass
 
 
 class StaleWaitTests(base.ContinuationBase):
@@ -196,13 +199,14 @@ class StaleWaitTests(base.ContinuationBase):
         positions = []
 
         def register(db, **kwargs):
-            return SimpleNamespace(id=999, hash="ab" * 32, parse_status="metadata_only", header_meta={})
+            return SimpleNamespace(id=999, hash="ab" * 32, parse_status="metadata_only", header_meta={}, observed_size=1, size=1, observed_mtime_ns=1)
 
         original_add = self.db.add
 
         def add(obj):
             if isinstance(obj, TestFile):
                 positions.append(obj.position)
+                raise Stop  # the position it chose is all this test needs
             return original_add(obj)
 
         request = files_router.AttachContinuationsRequest(sources=[files_router.ContinuationInspectSourceRequest(
@@ -212,11 +216,9 @@ class StaleWaitTests(base.ContinuationBase):
                 mock.patch.object(files_router, "_validate_staged_source_snapshots"), \
                 mock.patch.object(self.db, "add", add), \
                 mock.patch.object(files_router.continuations, "ensure_submittable_chain"):
-            try:
+            with self.assertRaises(Stop):
                 files_router.attach_continuations(test.id, request, self.db)
-            except Exception:
-                pass  # only the position it chose matters here
-        self.assertEqual(positions[:1], [2])
+        self.assertEqual(positions, [2])
 
 
 # ------------------------------------------------------------------ 4, 10: one deadline per call

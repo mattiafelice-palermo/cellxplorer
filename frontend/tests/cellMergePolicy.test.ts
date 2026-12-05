@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  acceptedFindingCodes, confirmationKey, confirmedFindingIds, earlierGroupOpen, entryLabel, formatGap, mergeConfirmState, mergeFindingColor, mergeFindingText,
+  acceptedFindingCodes, confirmationKey, confirmedFindingIds, earlierGroupForced, earlierGroupOpen, entryLabel, formatGap, mergeConfirmState, mergeFindingColor, mergeFindingText,
   mergeFindingTitle, mergeFoldersText, mergeGapText, mergeSuccessMessage, mergeUseText, otherCellChoices, splitMergeFindings,
 } from "../src/cellMergePolicy.ts";
 
@@ -133,4 +133,9 @@ test("folder references are listed as a removal and never as a blocker", () => {
   assert.equal(mergeFoldersText(preview()), null);
   assert.deepEqual(mergeConfirmState(withFolders, true).blockers, []);
   assert.equal(mergeConfirmState(withFolders, true).canConfirm, true);
+});
+
+test("the earlier group is forced open, and has no toggle, only when it holds a confirmation", () => {
+  assert.equal(earlierGroupForced([{ severity: "confirmation" }]), true);
+  assert.equal(earlierGroupForced([{ severity: "info" }]), false);
 });

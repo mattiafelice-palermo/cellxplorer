@@ -206,7 +206,14 @@ def await_decision(
                     _approvals[approval.approval_id] = approval
                 approval.waiters += 1
                 try:
-                    if call is not None and call.elicitation and approval.state == "pending" and announced is not approval:
+                    # An approval that accepts findings is answered in CellXplorer only: the client's prompt cannot show them.
+                    if (
+                        call is not None
+                        and call.elicitation
+                        and not approval.accepted
+                        and approval.state == "pending"
+                        and announced is not approval
+                    ):
                         # The client may show it too; whichever answer arrives first wins.
                         approval.elicited = True
                         announced = approval

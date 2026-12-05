@@ -592,11 +592,15 @@ def _attach_continuation(db: Session, args: AttachContinuationInput) -> dict:
         raise ToolInputError(reason)
     ensure_still_wanted(db)
     name = cell.name
+    # The app's attach re-reads and hashes the files before it commits: stop there for a call that is late.
+    token = files.ATTACH_BEFORE_COMMIT.set(lambda: ensure_still_wanted(db))
     try:
         result = files.attach_cell_continuations(args.cell_id, files.AttachContinuationsRequest(sources=requests), db)
     except HTTPException as error:
         db.rollback()
         raise ToolInputError(clean_text(_http_text(error))) from None
+    finally:
+        files.ATTACH_BEFORE_COMMIT.reset(token)
     log_ai(
         db,
         "ai_attach_continuation",
@@ -931,7 +935,7 @@ def _describe_check(args: CheckContinuationInput) -> str:
 def _describe_merge(args: MergeContinuationInput) -> str:
     return (
         f"Move all source files of cell {args.from_cell_id} to the end of cell {args.cell_id}, then remove cell "
-        f"{args.from_cell_id}, which will be empty (it is used nowhere; its name stays in the activity log). Parsed data is kept"
+        f"{args.from_cell_id}, which will be empty (nothing that holds data uses it; any plain folder reference to it is removed with it; its name stays in the activity log). Parsed data is kept"
     )
 
 
@@ -1025,7 +1029,8 @@ SOURCE_TOOLS: list[dict[str, Any]] = [
             "Move every source file of cell from_cell_id to the end of cell cell_id's chain (parsed data and checksums "
             "are kept, nothing is parsed again), then remove the now empty from_cell_id: for a continuation that was "
             "imported as its own cell. Refused, with a list of what uses it, when from_cell_id is in an analysis, a "
-            "replicate group or a folder or has notes, tags or user metadata. Blocking findings refuse; confirmation "
+            "replicate group, tracks a folder or has notes, tags or user metadata (a plain folder reference does not block: "
+            "it is removed with the cell and the result names those folders). Blocking findings refuse; confirmation "
             "findings need accept_findings. This is the one removal the assistant can cause: an empty cell shell."
         ),
         "input_model": MergeContinuationInput,

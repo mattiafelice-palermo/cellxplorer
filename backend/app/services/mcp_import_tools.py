@@ -504,6 +504,18 @@ class GetImportJobInput(_Strict):
         return self
 
 
+def _generic_reason(text: str) -> str:
+    """A failure reason by its kind, without any name from the original text."""
+    low = text.lower()
+    if "missing" in low or "not found" in low or "does not exist" in low:
+        return "the file was missing"
+    if "already" in low:
+        return "the file is already registered"
+    if "changed" in low or "changing" in low or "unavailable" in low or "unreadable" in low:
+        return "the file became unavailable"
+    return "the file could not be registered"
+
+
 def _get_import_job(db: Session, args: GetImportJobInput) -> dict:
     job = None
     submission = None
@@ -530,6 +542,13 @@ def _get_import_job(db: Session, args: GetImportJobInput) -> dict:
             job = background_jobs.find_by_token(submission.token)  # by token: job IDs are reused after a restart
     if job is None and submission is None:
         raise ToolInputError("No such import job; it may have been forgotten after CellXplorer restarted.")
+    access = mcp_access.current()
+    hide = access.hide_names
+
+    def reason(text: str) -> str:
+        # While file names are hidden a reason is a generic sentence: the original text names the file.
+        return _generic_reason(text) if hide and not access.share_paths else mcp_sources.clean_text(text)
+
     if job is None:
         return {
             "summary": f"The import is {submission.status}.",
@@ -537,22 +556,21 @@ def _get_import_job(db: Session, args: GetImportJobInput) -> dict:
             "phase": None,
             "files_done": None,
             "created_cell_ids": [],
-            "failures": [{"reason": mcp_sources.clean_text(submission.error)}] if submission.error else [],
+            "failures": [{"reason": reason(submission.error)}] if submission.error else [],
             "note": "CellXplorer was restarted since the import ran; its live progress is no longer available.",
         }
-    created = list(job.get("created_cell_ids") or [])
-    hide = mcp_access.current().hide_names
     failures = [
         {
             # Under Hide real names a failed cell is named by its place in the import, not by name or file.
             "item": f"cell {number} of this import" if hide else item.get("label"),
-            "reason": mcp_sources.clean_text(str(item.get("error"))),
+            "reason": reason(str(item.get("error"))),
         }
         for number, item in enumerate(job.get("items") or [], start=1)
         if item.get("status") == "failed"
     ]
     if job.get("status") == "failed" and job.get("error"):
-        failures.append({"reason": mcp_sources.clean_text(str(job["error"]))})
+        failures.append({"reason": reason(str(job["error"]))})
+    created = list(job.get("created_cell_ids") or [])
     return {
         "summary": f"The import is {job.get('status')}; {len(created)} cell(s) created.",
         "job_id": job["id"],

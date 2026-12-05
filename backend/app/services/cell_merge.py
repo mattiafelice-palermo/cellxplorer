@@ -4,8 +4,9 @@ Cell B's sources move to the end of cell A's source chain. The ``SourceFile`` ro
 checksums and their regenerable caches are kept as they are (nothing is parsed again); only the
 internal ``TestFile`` links change owner. A's dependent analyses are invalidated the way an
 ordinary continuation attach invalidates them. Cell B, now without sources, is removed in the same
-transaction, and only when nothing else uses it: an analysis sample, a replicate group, a folder,
-a note, a user metadata entry, a tag or a folder-tracking rule would otherwise be lost silently.
+transaction, and only when nothing else uses it: an analysis sample, a replicate group, a note,
+a user metadata entry, a tag, a folder-tracking rule or an open AI task would otherwise be lost silently.
+A plain folder reference is not a use: it is removed with the cell and reported (``folders_of``).
 
 Exactly one internal Test row per Cell is preserved: B's links move onto A's one Test, and B's
 own Test row is deleted with B. No second Test row is ever created.
