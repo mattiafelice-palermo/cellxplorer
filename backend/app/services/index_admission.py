@@ -57,7 +57,7 @@ def foreground_request(path):
     # settings) run whenever the connection is on; they must not hold indexing off.
     return not (path.startswith((
         "/api/automation/", "/api/source-check-jobs/", "/api/mcp/render-queue/", "/api/mcp/tasks",
-        "/api/mcp/approvals", "/api/mcp/sessions/",
+        "/api/mcp/approvals/", "/api/mcp/sessions",
     )) or path in {
         "/api/mcp/settings",
         "/api/health", "/api/database/status", "/api/meta", "/api/background-jobs",

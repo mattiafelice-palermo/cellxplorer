@@ -33,7 +33,7 @@ from app.services import (
 )
 from tests import test_mcp_sources_imports as base
 from tests import test_mcp_sources_review2 as review2
-from tests.test_mcp_sources_imports import HASH_A, HASH_B, call, call_asking, error_text, finding, make_files, structured
+from tests.test_mcp_sources_imports import HASH_A, HASH_B, call, error_text, finding, make_files, structured
 
 BS = chr(92)
 NAS = BS * 2 + "nas.example" + BS + "lab"
@@ -97,12 +97,13 @@ class MixedSlashTests(Review3Base):
 
     def test_add_index_folder_does_not_look_at_any_spelling_before_the_approval(self):
         mcp_connector.set_connector(self.db, policies={"change": "ask"})
+        questions = []
         for form in FORMS:
-            with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-                text = error_text(call(self.db, "add_index_folder", path=form))
-            self.assertIn("Waiting for approval", text, form)
-            self.assertNotIn("evil.example", text)
-        self.assertEqual(mcp_approvals.pending_count(), len(FORMS))
+            result, asked = base.ask(self.db, "add_index_folder", path=form)
+            base.unanswered(result)
+            self.assertNotIn("evil.example", error_text(result))
+            questions += asked.asked
+        self.assertEqual(len(questions), len(FORMS))  # each one asked in the client, nothing looked at
 
     def test_the_file_tools_refuse_every_spelling_outside_the_index_before_any_approval(self):
         mcp_connector.set_connector(self.db, policies={"create": "ask", "change": "ask"})
@@ -115,17 +116,18 @@ class MixedSlashTests(Review3Base):
                 ("attach_continuation", dict(cell_id=self.cell.id, files=[path])),
                 ("import_cells", dict(cells=[{"name": "Fresh", "files": [path]}])),
             ):
-                with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-                    self.assertIn("add_index_folder", error_text(call(self.db, tool, **args)), (tool, form))
-        self.assertEqual(mcp_approvals.pending_count(), 0)
+                result, asked = base.ask(self.db, tool, **args)
+                self.assertIn("add_index_folder", error_text(result), (tool, form))
+                self.assertEqual(asked.asked, [], (tool, form))
         self.assertEqual(self.inspect_calls, [])
 
     def test_a_mixed_spelling_inside_an_index_folder_is_the_folders_file(self):
         import_search_index.save_config(self.db, base.index_config(NAS))
         mixed = "/" + BS + "nas.example/lab/run.ndax"
         mcp_connector.set_connector(self.db, policies={"create": "ask"})
-        with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-            self.assertIn("Waiting for approval", error_text(call(self.db, "import_cells", cells=[{"name": "Fresh", "files": [mixed]}])))
+        result, asked = base.ask(self.db, "import_cells", cells=[{"name": "Fresh", "files": [mixed]}])
+        base.unanswered(result)
+        self.assertEqual(len(asked.asked), 1)
         self.assertEqual(self.inspect_calls, [])
 
     def test_a_file_ref_loses_its_index_folder_when_the_folder_is_removed(self):
@@ -133,8 +135,9 @@ class MixedSlashTests(Review3Base):
         import_search_index.save_config(self.db, config)
         ref = mcp_file_inspect.make_ref(NAS + BS + "run.ndax")
         mcp_connector.set_connector(self.db, policies={"create": "ask"})
-        with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-            self.assertIn("Waiting for approval", error_text(call(self.db, "import_cells", cells=[{"name": "Fresh", "files": [ref]}])))
+        result, asked = base.ask(self.db, "import_cells", cells=[{"name": "Fresh", "files": [ref]}])
+        base.unanswered(result)
+        self.assertEqual(len(asked.asked), 1)
         import_search_index.save_config(self.db, dict(config, roots=[]))
         mcp_approvals.reset_for_tests()
         for tool, args in (
@@ -142,9 +145,9 @@ class MixedSlashTests(Review3Base):
             ("check_continuation", dict(cell_id=self.cell.id, file_refs=[ref])),
             ("import_cells", dict(cells=[{"name": "Fresh", "files": [ref]}])),
         ):
-            with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-                self.assertIn("add_index_folder", error_text(call(self.db, tool, **args)), tool)
-        self.assertEqual(mcp_approvals.pending_count(), 0)
+            result, asked = base.ask(self.db, tool, **args)
+            self.assertIn("add_index_folder", error_text(result), tool)
+            self.assertEqual(asked.asked, [], tool)
 
 
 # ------------------------------------------------------------------ 3: findings the scientist could not see
@@ -178,42 +181,46 @@ class AcceptedFindingsTests(base.ContinuationBase):
         self.attached.append(cell_id)
         return {"cell": {"id": cell_id, "name": "A-cell"}, "sources": [{"file_id": 1, "filename": "x.ndax"}], "invalidated_analysis_ids": []}
 
-    def attach(self, accept):
-        return call(self.db, "attach_continuation", cell_id=self.a.id, files=[self.path], accept_findings=accept)
+    def attach(self, accept, answer=None):
+        """The attach from a client that asks; ``(result, asked)``."""
+        return base.ask(self.db, "attach_continuation", answer, cell_id=self.a.id, files=[self.path], accept_findings=accept)
 
     def test_accepting_findings_without_a_prior_check_is_refused_before_any_approval(self):
-        with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-            text = error_text(self.attach(["nominal_capacity_mismatch"]))
-        self.assertIn("check_continuation or check_files first", text)
-        self.assertEqual(mcp_approvals.pending_count(), 0)
+        result, asked = self.attach(["nominal_capacity_mismatch"], "once")
+        self.assertIn("check_continuation or check_files first", error_text(result))
+        self.assertEqual(asked.asked, [])  # refused before the client was asked
         self.assertEqual(self.attached, [])
 
     def test_after_a_check_the_card_is_asked_and_the_call_goes_through(self):
         structured(call(self.db, "check_continuation", cell_id=self.a.id, paths=[self.path]))
-        done = structured(call_asking(self.db, "attach_continuation", cell_id=self.a.id, files=[self.path],
-                                      accept_findings=["nominal_capacity_mismatch"]))
+        result, asked = self.attach(["nominal_capacity_mismatch"], "once")
+        done = structured(result)
+        self.assertEqual(len(asked.asked), 1)
+        self.assertIn("  - nominal_capacity_mismatch text", asked.asked[0]["consequences"])  # shown in the client's question
         self.assertEqual(done["accepted_findings"], ["nominal_capacity_mismatch"])
         self.assertEqual(self.attached, [self.a.id])
 
     def test_a_finding_that_appears_between_the_card_and_the_call_is_refused(self):
         structured(call(self.db, "check_continuation", cell_id=self.a.id, paths=[self.path]))
         accept = ["nominal_capacity_mismatch", "order_reversed"]  # the assistant already names a finding that is not there yet
-        with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-            first = self.attach(accept)
-        self.assertEqual(first["structuredContent"]["state"], "pending")
-        self.analysis["findings"] = [finding("nominal_capacity_mismatch", "confirmation"), finding("order_reversed", "confirmation")]
-        mcp_approvals.decide(first["structuredContent"]["approval_id"], "once")
-        text = error_text(self.attach(accept))
-        self.assertIn("findings changed", text)
+
+        def appears_then_allow(event):  # the finding appears after the question was shown, before the handler
+            self.analysis["findings"] = [finding("nominal_capacity_mismatch", "confirmation"), finding("order_reversed", "confirmation")]
+            return "once"
+
+        result, asked = self.attach(accept, appears_then_allow)
+        self.assertEqual(len(asked.asked), 1)
+        self.assertFalse(any("order_reversed text" in line for line in asked.asked[0]["consequences"]))  # not shown
+        self.assertIn("findings changed", error_text(result))
         self.assertEqual(self.attached, [])
 
     def test_shown_findings_never_travel_through_the_assistant(self):
         structured(call(self.db, "check_continuation", cell_id=self.a.id, paths=[self.path]))
-        with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-            first = self.attach(["nominal_capacity_mismatch"])
-        pending = first["structuredContent"]
-        self.assertNotIn("shown", " ".join(pending))
-        approval = next(iter(mcp_approvals._approvals.values()))
+        result, asked = self.attach(["nominal_capacity_mismatch"])
+        self.assertNotIn("shown", " ".join(base.unanswered(result)))
+        self.assertNotIn("shown", " ".join(asked.asked[0]))  # nor through the client's question
+        self.assertNotIn("-id:", base.dump(asked.asked[0]))
+        approval = asked.approvals[0]
         self.assertTrue(any(token.startswith("nominal_capacity_mismatch-id:") for token in approval.shown_findings))
 
 

@@ -77,7 +77,7 @@ class HoldTests(VisibilityBase):
             with self.subTest(tool):
                 self.assertEqual(error_text(call(self.db, tool, task_id=task_id, **extra)), mcp_tasks.HELD_MESSAGE)
         # Nothing was put in front of the scientist for a held task.
-        self.assertEqual(mcp_approvals.pending_count(), 0)
+        self.assertEqual(mcp_approvals._approvals, {})
         got = structured(call(self.db, "get_task", task_id=task_id))
         self.assertEqual((got["state"], got["held"], got["revision"]), ("held", True, 1))
         self.assertEqual(got["actions"][-1]["text"], "The scientist took over this task")
@@ -296,7 +296,7 @@ class SentRecordTests(VisibilityBase):
         summary = mcp_sent_record.session_summary("session-aaaa1111")
         self.assertEqual(summary["count"], 2)
         self.assertEqual(summary["bytes"], sum(e["bytes"] for e in record["entries"]))
-        rows = mcp_router.list_approvals()["sessions"]
+        rows = mcp_router.list_sessions()["sessions"]
         self.assertEqual(
             {r["session_id"]: r["sent"]["count"] for r in rows},
             {"session-aaaa1111": 2, "session-bbbb2222": 1},

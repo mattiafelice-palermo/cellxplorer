@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextvars
 import hashlib
+import ntpath
 import re
 import time
 from datetime import datetime, timezone
@@ -901,6 +902,15 @@ def _real_path(item: str) -> str:
         return "(a file the assistant named by an expired reference)"
 
 
+def file_label(item: str) -> str:
+    """A file's name for the AI client's question (Spec 126.20): the base name the assistant already
+    sees as the file's label, never the folder path."""
+    path = _real_path(item)
+    if path.startswith("("):
+        return path
+    return ntpath.basename(path.replace("/", "\\")) or "file"
+
+
 def _describe_attach(args: AttachContinuationInput) -> str:
     return (
         f"Attach {len(args.files)} file(s) as continuation of cell {args.cell_id}; "
@@ -937,6 +947,14 @@ def _detail_attach(db: Session, args: AttachContinuationInput) -> list[str]:
     cell = db.get(Cell, args.cell_id)
     lines = [f"Cell: {cell.name if cell else '?'} (ID {args.cell_id})"]
     lines += [f"Attach: {_real_path(item)}" for item in args.files]
+    return lines
+
+
+def _client_attach(db: Session, args: AttachContinuationInput) -> list[str]:
+    cell = db.get(Cell, args.cell_id)
+    lines = [f"Cell: {cell.name if cell else '?'} (ID {args.cell_id})"]
+    lines += [f"Attach: {file_label(item)}" for item in args.files]
+    lines.append("The source files stay where they are.")
     return lines
 
 
@@ -982,6 +1000,30 @@ def _detail_merge(db: Session, args: MergeContinuationInput) -> list[str]:
     return lines
 
 
+def _client_merge(db: Session, args: MergeContinuationInput) -> list[str]:
+    """The merge for the client's question: cells and file names, never folder names or note text."""
+    cell, other = db.get(Cell, args.cell_id), db.get(Cell, args.from_cell_id)
+    lines = [
+        f"Keeps its identity: {cell.name if cell else '?'} (ID {args.cell_id})",
+        f"Removed afterwards (empty): {other.name if other else '?'} (ID {args.from_cell_id})",
+    ]
+    if other is not None:
+        test = db.query(Test).filter(Test.cell_id == other.id).first()
+        if test is not None:
+            for link in sorted(test.file_links, key=lambda link: link.position):
+                lines.append(f"Moves: {file_label(link.file.path)}")
+        folders = cell_merge.folders_of(db, other)
+        if folders:
+            lines.append(f"Its reference in {len(folders)} folder(s) is removed with it")
+        if cell is not None and test is not None:
+            notes = cell_merge.notes_outcome(cell, other, [link.file for link in test.file_links])
+            if notes["kind"] == "remarks":
+                lines.append("Notes: they are the file's Remarks and stay with the file")
+            elif notes["kind"] == "appended":
+                lines.append("Notes: its own notes are added to the end of the kept cell's notes")
+    return lines
+
+
 def _describe_reorder(args: ReorderSourcesInput) -> str:
     return f"Reorder the {len(args.source_ids)} source files of cell {args.cell_id}"
 
@@ -992,6 +1034,15 @@ def _detail_reorder(db: Session, args: ReorderSourcesInput) -> list[str]:
     for number, source_id in enumerate(args.source_ids, start=1):
         source = db.get(SourceFile, source_id)
         lines.append(f"{number}. {source.path if source else f'source {source_id}'}")
+    return lines
+
+
+def _client_reorder(db: Session, args: ReorderSourcesInput) -> list[str]:
+    cell = db.get(Cell, args.cell_id)
+    lines = [f"Cell: {cell.name if cell else '?'} (ID {args.cell_id})", "New order:"]
+    for number, source_id in enumerate(args.source_ids, start=1):
+        source = db.get(SourceFile, source_id)
+        lines.append(f"{number}. {file_label(source.path) if source else f'source {source_id}'}")
     return lines
 
 
@@ -1032,6 +1083,7 @@ SOURCE_TOOLS: list[dict[str, Any]] = [
         "read_only": False,
         "describe": _describe_attach,
         "details": _detail_attach,
+        "client_details": _client_attach,
         "precheck": _precheck_attach,
         "findings": _attach_findings,
         "description": (
@@ -1048,6 +1100,7 @@ SOURCE_TOOLS: list[dict[str, Any]] = [
         "read_only": False,
         "describe": _describe_merge,
         "details": _detail_merge,
+        "client_details": _client_merge,
         "precheck": _precheck_merge,
         "findings": _merge_findings,
         "destructive": True,
@@ -1069,6 +1122,7 @@ SOURCE_TOOLS: list[dict[str, Any]] = [
         "read_only": False,
         "describe": _describe_reorder,
         "details": _detail_reorder,
+        "client_details": _client_reorder,
         "precheck": _precheck_reorder,
         "findings": _reorder_findings,
         "description": (

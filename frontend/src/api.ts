@@ -491,8 +491,6 @@ export interface McpPolicies {
 export interface McpSettings {
   enabled: boolean;
   policies: McpPolicies;
-  /** Also offer approvals in the AI client itself (Spec 126.13); the first answer counts. */
-  approve_in_client?: boolean;
   connector_file: string;
   last_contact_at: string | null;
   last_client_name: string | null;
@@ -529,7 +527,6 @@ export interface McpIssuedKey {
 export interface McpSettingsUpdate {
   enabled?: boolean;
   policies?: Partial<McpPolicies>;
-  approve_in_client?: boolean;
   scope?: { mode: "library" | "folders"; folder_ids?: number[] };
   hide_names?: boolean;
   share?: Partial<McpAccess["share"]>;
@@ -600,33 +597,12 @@ export interface McpTaskSummary {
 export interface McpTaskList {
   tasks: McpTaskSummary[];
   working: number;
-  pending_approvals: number;
   /** Number of the newest create/change event, for desktop notifications (Spec 126.12). */
   latest_change_seq?: number;
 }
 
-// Spec 126.5: approvals and sessions.
+// Spec 126.5: sessions and their grants. Approvals are asked only in the AI client (Spec 126.20).
 export type McpApprovalCategory = "work" | "create" | "change";
-export type McpApprovalDecision = "once" | "category" | "all" | "deny";
-
-export interface McpPendingApproval {
-  approval_id: string;
-  session_id: string;
-  client_name: string | null;
-  tool: string;
-  category: McpApprovalCategory;
-  summary: string;
-  /** Real names and paths for this card only; never sent to the assistant. */
-  details?: string[];
-  accepted_findings?: string[];
-  /** Spec 126.18: answered here only, with Allow once or Deny (deleting an analysis). */
-  once_only?: boolean;
-  /** "policy" when the category asks, "bulk" when the bulk guard tripped. */
-  reason: "policy" | "bulk";
-  created_at: string;
-  /** True when the AI client was also asked to show this approval (Spec 126.13). */
-  asked_in_client?: boolean;
-}
 
 export interface McpSessionRow {
   session_id: string;
@@ -638,8 +614,7 @@ export interface McpSessionRow {
   sent?: { count: number; bytes: number };
 }
 
-export interface McpApprovals {
-  pending: McpPendingApproval[];
+export interface McpSessions {
   sessions: McpSessionRow[];
 }
 
@@ -757,10 +732,7 @@ export const previewMcpClientConfig = (body: { target: McpConfigTarget; client_i
   post<McpConfigPreview>("/api/mcp/client-config/preview", body);
 export const applyMcpClientConfig = (body: { target: McpConfigTarget; client_id: string; key: string }) =>
   post<McpConfigApplied>("/api/mcp/client-config/apply", { ...body, confirm: true });
-export const getMcpApprovals = () => get<McpApprovals>("/api/mcp/approvals");
-export const decideMcpApproval = (approvalId: string, decision: McpApprovalDecision) =>
-  post<{ approval_id: string; decision: McpApprovalDecision }>(
-    `/api/mcp/approvals/${encodeURIComponent(approvalId)}/decision`, { decision });
+export const getMcpSessions = () => get<McpSessions>("/api/mcp/sessions");
 export const revokeMcpSession = (sessionId: string) =>
   post<{ revoked: boolean }>(`/api/mcp/sessions/${encodeURIComponent(sessionId)}/revoke`, {});
 

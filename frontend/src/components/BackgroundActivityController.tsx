@@ -15,7 +15,7 @@ import {
   readSeenUpdates,
   unreadUpdates,
 } from "../analysisUpdateNoticePolicy";
-import { get, getMcpApprovals, getMcpChanges, getMcpSettings, getMcpTasks, type BackgroundJob, type SourceCheckJob } from "../api";
+import { get, getMcpChanges, getMcpSettings, getMcpTasks, type BackgroundJob, type SourceCheckJob } from "../api";
 import { APP_BRANDING } from "../appChannel";
 import { isTauriApp } from "../downloads";
 import {
@@ -32,9 +32,7 @@ import {
   openAnalysisWorkspaceTab,
   showAnalysisWorkspaceView,
 } from "../features/analyses/workspace/analysisWorkspace";
-import { aiHeaderLabel, aiSavedNewAnalysis, approvalNotificationText, savedAnalysisSignature, unannouncedApprovals } from "../features/mcp/mcpPolicy";
-import { MCP_APPROVALS_QUERY_KEY } from "../features/mcp/AiApprovals";
-import { listenForAiApprovalNotification, showAiApprovalNotification } from "../aiApprovalNotifications";
+import { aiHeaderLabel, aiSavedNewAnalysis, savedAnalysisSignature } from "../features/mcp/mcpPolicy";
 import { listenForAiChangeNotification, showAiChangeNotification } from "../aiChangeNotifications";
 import { changeInvalidationKeys, changeNotificationText, changeTarget, changesToAnnounce, collapseAnnouncements } from "../features/mcp/mcpVisibilityPolicy";
 import { loadNotificationPreferences, NOTIFICATION_PREFERENCES_CHANGED } from "../notificationPreferences";
@@ -73,18 +71,16 @@ export function BackgroundActivityController({
     queryFn: getMcpTasks,
     enabled: enabled && mcpSettings.data?.enabled === true,
     refetchInterval: 3000,
-    // In the desktop app the poll continues while minimised, so an approval
-    // request can raise its Windows notification (Spec 126.5).
+    // In the desktop app the poll continues while minimised, so a change made by an
+    // AI client can raise its Windows notification (Spec 126.12).
     refetchIntervalInBackground: isTauriApp(),
     select: (data) => ({
       working: data.working,
-      pending: data.pending_approvals ?? 0,
       saved: savedAnalysisSignature(data.tasks),
       changeSeq: data.latest_change_seq,
     }),
   });
-  const aiPending = aiWorking.data?.pending ?? 0;
-  const aiLabel = aiHeaderLabel(aiWorking.data?.working ?? 0, aiPending);
+  const aiLabel = aiHeaderLabel(aiWorking.data?.working ?? 0);
   const [notificationPreferences, setNotificationPreferences] = useState(
     () => loadNotificationPreferences(window.localStorage),
   );
@@ -92,32 +88,6 @@ export function BackgroundActivityController({
     const refresh = () => setNotificationPreferences(loadNotificationPreferences(window.localStorage));
     window.addEventListener(NOTIFICATION_PREFERENCES_CHANGED, refresh);
     return () => window.removeEventListener(NOTIFICATION_PREFERENCES_CHANGED, refresh);
-  }, []);
-  // Details are fetched only while something waits; one notification per approval.
-  const pendingApprovals = useQuery({
-    queryKey: MCP_APPROVALS_QUERY_KEY,
-    queryFn: getMcpApprovals,
-    enabled: enabled && aiPending > 0,
-    refetchInterval: 3000,
-    refetchIntervalInBackground: isTauriApp(),
-  });
-  const announcedApprovals = useRef(new Set<string>());
-  useEffect(() => {
-    const pending = pendingApprovals.data?.pending ?? [];
-    const fresh = unannouncedApprovals(pending, announcedApprovals.current);
-    fresh.forEach((approval) => announcedApprovals.current.add(approval.approval_id));
-    if (!fresh.length || !isTauriApp() || !notificationPreferences.aiApprovalsEnabled) return;
-    fresh.forEach((approval) => {
-      const text = approvalNotificationText(approval.client_name, approval.summary);
-      void showAiApprovalNotification(text.client, text.summary);
-    });
-  }, [pendingApprovals.data, notificationPreferences.aiApprovalsEnabled]);
-  useEffect(() => {
-    let disposed = false;
-    let unlisten = () => undefined as void;
-    void listenForAiApprovalNotification(() => { setActivityTab("ai"); setActivityOpen(true); })
-      .then((stop) => { if (disposed) stop(); else unlisten = stop; });
-    return () => { disposed = true; unlisten(); };
   }, []);
   // A Windows notification for what an AI client created or changed (Spec 126.12). The first poll only
   // records the newest event number, so opening the window never replays old changes.

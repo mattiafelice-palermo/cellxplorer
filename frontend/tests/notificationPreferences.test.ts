@@ -8,10 +8,10 @@ function storage() {
 }
 test("notification channels default on and persist independently", () => {
   const store = storage();
-  assert.deepEqual(loadNotificationPreferences(store), { inAppEnabled: true, windowsDataUpdatesEnabled: true, aiApprovalsEnabled: true, aiChangesEnabled: true });
-  saveNotificationPreferences(store, { inAppEnabled: false, windowsDataUpdatesEnabled: true, aiApprovalsEnabled: true, aiChangesEnabled: true });
-  assert.deepEqual(loadNotificationPreferences(store), { inAppEnabled: false, windowsDataUpdatesEnabled: true, aiApprovalsEnabled: true, aiChangesEnabled: true });
-  assert.deepEqual(loadNotificationPreferences({ getItem: () => "broken", setItem: () => {} }), { inAppEnabled: true, windowsDataUpdatesEnabled: true, aiApprovalsEnabled: true, aiChangesEnabled: true });
+  assert.deepEqual(loadNotificationPreferences(store), { inAppEnabled: true, windowsDataUpdatesEnabled: true, aiChangesEnabled: true });
+  saveNotificationPreferences(store, { inAppEnabled: false, windowsDataUpdatesEnabled: true, aiChangesEnabled: true });
+  assert.deepEqual(loadNotificationPreferences(store), { inAppEnabled: false, windowsDataUpdatesEnabled: true, aiChangesEnabled: true });
+  assert.deepEqual(loadNotificationPreferences({ getItem: () => "broken", setItem: () => {} }), { inAppEnabled: true, windowsDataUpdatesEnabled: true, aiChangesEnabled: true });
 });
 test("native baseline is scoped, bounded, and counts each batch only once", () => {
   const store = storage();
@@ -29,21 +29,17 @@ test("native activation rejects other event identities and empty databases", () 
     assert.equal(isAnalysisNotificationActivation(value), false);
   }
 });
-test("AI approval notification preference defaults on and activation is identified", async () => {
+test("there is no AI approval notification or preference (Spec 126.20)", async () => {
   const mod = await import("../src/notificationPreferences.ts");
-  assert.equal(mod.loadNotificationPreferences(storage()).aiApprovalsEnabled, true);
-  const store = storage();
-  mod.saveNotificationPreferences(store, { inAppEnabled: true, windowsDataUpdatesEnabled: true, aiApprovalsEnabled: false, aiChangesEnabled: true });
-  assert.equal(mod.loadNotificationPreferences(store).aiApprovalsEnabled, false);
-  assert.equal(mod.isAiApprovalNotificationActivation({ kind: "cellxplorer-ai-approval" }), true);
-  assert.equal(mod.isAiApprovalNotificationActivation({ kind: "other" }), false);
-  assert.equal(mod.isAiApprovalNotificationActivation(null), false);
+  const loaded = mod.loadNotificationPreferences({ getItem: () => JSON.stringify({ aiApprovalsEnabled: false }), setItem: () => {} });
+  assert.equal("aiApprovalsEnabled" in loaded, false);
+  assert.equal("isAiApprovalNotificationActivation" in mod, false);
 });
 test("AI change notification preference defaults on and activation carries a bounded target", async () => {
   const mod = await import("../src/notificationPreferences.ts");
   const store = storage();
   assert.equal(mod.loadNotificationPreferences(store).aiChangesEnabled, true);
-  mod.saveNotificationPreferences(store, { inAppEnabled: true, windowsDataUpdatesEnabled: true, aiApprovalsEnabled: true, aiChangesEnabled: false });
+  mod.saveNotificationPreferences(store, { inAppEnabled: true, windowsDataUpdatesEnabled: true, aiChangesEnabled: false });
   assert.equal(mod.loadNotificationPreferences(store).aiChangesEnabled, false);
   assert.equal(mod.isAiChangeNotificationActivation({ kind: "cellxplorer-ai-change", targetKind: "analysis", targetId: "4" }), true);
   assert.equal(mod.isAiChangeNotificationActivation({ kind: "cellxplorer-ai-change", targetKind: "", targetId: "" }), true);

@@ -739,7 +739,7 @@ class CorsTests(unittest.TestCase):
         from app.services.index_admission import foreground_request
 
         for path in ["/api/mcp/render-queue/next", "/api/mcp/render-queue/r_1/result",
-                     "/api/mcp/approvals", "/api/mcp/approvals/a_1/decision", "/api/mcp/sessions/s_1/revoke",
+                     "/api/mcp/sessions", "/api/mcp/approvals/a_1/client-decision", "/api/mcp/sessions/s_1/revoke",
                      "/api/mcp/tasks", "/api/mcp/tasks/t_1", "/api/mcp/settings"]:
             self.assertFalse(foreground_request(path), path)
         self.assertTrue(foreground_request("/api/mcp/tools/call"))

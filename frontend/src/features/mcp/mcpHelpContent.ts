@@ -11,7 +11,6 @@ export const SETTINGS_LABELS = {
   help: "How it works",
   enable: "Allow AI clients to use this library",
   policies: "What assistants may do",
-  approveInClient: "Approve in the AI client too",
   access: "What assistants can see",
   reach: "Reach",
   hideNames: "Hide real names from the AI provider",
@@ -35,8 +34,9 @@ export const APP_LABELS = {
   openCopy: "Open a copy",
   sentRecord: "What was sent to the AI provider",
   exportRecord: "Export record",
+  // The answers of CellXplorer's question in the AI client; the bridge (backend/app/mcp_bridge.py) offers them.
   allowOnce: "Allow once",
-  allowEverything: "Allow everything for this session",
+  allowChanges: "Allow changes for this session",
   deny: "Deny",
 } as const;
 
@@ -99,7 +99,7 @@ export const HELP_SOURCE: HelpSection[] = [
       {
         text:
           "When you allow it, the assistant can also save its work as a new analysis, add plots to an analysis, update one saved plot from a task plot's style or settings, put an analysis in a folder, create a replicate group, " +
-          "rename a cell and export values, figures or a portable report into your Downloads folder. It can delete an analysis only after you allow that one deletion, in CellXplorer or, if you let it ask there, in the AI client's question (cells, files and source data are never deleted); " +
+          "rename a cell and export values, figures or a portable report into your Downloads folder. It can delete an analysis only after you allow that one deletion in the AI client's question (cells, files and source data are never deleted); " +
           "it never deletes or changes your source files and cannot edit cell notes. " +
           "It can also look for source files on disk, import them as new cells, attach continuation files to a cell and merge a continuation that was imported as its own cell (see Files, imports and the index).",
       },
@@ -158,22 +158,22 @@ export const HELP_SOURCE: HelpSection[] = [
       },
       {
         text:
-          "When a call needs your approval, CellXplorer asks in its own window: a card in [[aiActivity]], a badge in the header and a Windows notification. " +
-          "It says in plain words which client wants to do what. Your answers are [[allowOnce]], Allow for this session for that category, [[allowEverything]], or [[deny]]. " +
-          "Deleting an analysis always asks, whatever Change is set to and whatever was granted, and can only be allowed once; the card lists its saved plots, folder and tasks first. " +
-          "If the analysis changes before you answer, nothing is deleted and the assistant has to ask again.",
+          "When a call needs your approval, CellXplorer asks you in the AI client, as a question in your conversation, and never in its own window. " +
+          "The question says in plain words what will happen and what it affects. Your answers are [[allowOnce]], Allow for this session for that kind of action (for example [[allowChanges]]), or [[deny]]. " +
+          "Deleting an analysis always asks, whatever Change is set to and whatever was granted, and can only be allowed once; the question lists its saved plots and linked AI tasks first. " +
+          "If the analysis changes before you answer, nothing is deleted and the assistant has to ask again. " +
+          "If you close the question or do not answer within about two minutes, nothing runs; the assistant is told to ask you in the conversation and try again only if you want it.",
       },
       {
         text:
-          "A session is one connection of one client. Its grants end when the client disconnects, after {{sessionIdleHours}} hours without calls, or when you revoke them in the [[activityCenter]]. " +
+          "A session is one connection of one client. Allow for this session covers that kind of action for that connection only. Its grants end when the client disconnects, after {{sessionIdleHours}} hours without calls, or when you revoke them in [[aiActivity]] in the [[activityCenter]]. " +
           "A grant never covers a category that is set to Off. Even with a grant or Allow, CellXplorer asks again when one session makes more than {{bulkGuardCalls}} create or change calls within {{bulkGuardMinutes}} minutes.",
       },
       {
         text:
-          "[[approveInClient]] is off by default. Turning it on trusts the AI client program: a client that can run commands could answer for you. " +
-          "With it on, a client that supports it also shows the question itself; whichever answer comes first counts, and you can still answer in CellXplorer. An answer given in the client allows that one call only: Allow for this session and [[allowEverything]] are answered only in CellXplorer, and so is any approval that carries findings the assistant accepts for you, because the client's prompt cannot show them. " +
-          "A deletion is asked in the client too, with what it removes, but never when the connection was started by a script or a shell instead of by the client itself. " +
-          "Because CellXplorer asks where it matters, a client may run its tools without its own prompt.",
+          "The question needs a client that can show it (Codex can). A client that cannot, or a connection that was started by a script or a shell instead of by the client itself, is refused at once and nothing runs: " +
+          "set that kind of action to Allow if it should go ahead without asking. A deletion, and a change that accepts findings for you, are only ever done after the question, so such a client can never do them. " +
+          "Trust the AI client you connect: it shows the question and returns your answer. Because CellXplorer asks where it matters, a client may run its tools without its own prompt.",
       },
       {
         text:
@@ -220,7 +220,7 @@ export const HELP_SOURCE: HelpSection[] = [
         text:
           "Codex may first ask its own question (\"Allow the … MCP server to run tool …?\") before a tool that changes something runs; CellXplorer cannot see that answer, so its own question follows. " +
           "Codex's own approval settings, including its automatic approval reviewer, are described in Codex's documentation; they are separate from CellXplorer's. " +
-          "If Codex is set to let its reviewer or a never-ask policy answer questions, keep [[approveInClient]] off.",
+          "Keep Codex set so that you answer its questions yourself: if its reviewer or a never-ask policy answered them, CellXplorer's question would be answered for you.",
       },
     ],
   },
@@ -312,15 +312,15 @@ export const HELP_SOURCE: HelpSection[] = [
           "Merging moves every source file of the second cell to the end of the first cell's chain; parsed data is kept and nothing is read again. " +
           "The second cell is then removed because it is empty. This is the only removal an assistant can cause, and it is refused if that cell is in an analysis or a replicate group, tracks a folder, is used by an open AI task, or has tags or your own metadata. " +
           "Its notes do not stop the merge: notes that are just its file's Remarks (the import copies them into the notes) stay with the file, and notes you wrote are added to the end of the first cell's notes under a line naming the merged cell. " +
-          "A plain reference to it in a folder does not stop the merge: it is removed together with the cell, and the approval card, the check and the result say from which folders. " +
+          "A plain reference to it in a folder does not stop the merge: it is removed together with the cell; the question says how many folders, and the check and the result say which. " +
           "The refusal lists what uses it so you can decide; things outside your chosen folders are only counted. You can also merge two cells yourself in Cell details.",
       },
       {
         text:
-          "Import, attach, reorder, merge and adding an index folder ask in Activity Center → AI activity like other changes. " +
-          "The approval shows the real file names and paths; those lines stay in CellXplorer and are never sent to the assistant or to its own prompt. " +
+          "Import, attach, reorder, merge and adding an index folder ask in the AI client's question like other changes. " +
+          "The question names the cells and the files by their file names; the folders the files are in are not shown there and are never sent to the assistant. " +
           "The assistant is told to check files first (check_files, and check_continuation for a cell of several files), so problems are refused before you are asked; after you agree, an import waits up to two minutes for the files to be prepared. " +
-          "When the assistant says you accepted findings (for example a gap between files), CellXplorer always asks, whatever the category is set to, and lists each finding in the approval; the call is refused until the files have been read so the findings can be shown, and it is refused again if a finding appears that the approval did not show.",
+          "When the assistant says you accepted findings (for example a gap between files), CellXplorer always asks, whatever the category is set to, lists each finding in the question and offers only [[allowOnce]] or [[deny]]; the call is refused until the files have been read so the findings can be shown, and it is refused again if a finding appears that the question did not show.",
       },
       {
         text:

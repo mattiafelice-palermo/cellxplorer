@@ -350,57 +350,11 @@ pub fn show_analysis_update_notification(app: AppHandle, database_id: String, an
     }
 }
 
-pub const AI_APPROVAL_NOTIFICATION_EVENT: &str = "ai-approval-notification-activated";
-pub const AI_APPROVAL_NOTIFICATION_KIND: &str = "cellxplorer-ai-approval";
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AiApprovalActivatedPayload {
-    pub kind: String,
-}
-
-/// Client and summary come from an AI client and the library, so they are data:
+/// Client and text come from an AI client and the library, so they are data:
 /// control characters become spaces and both are length-bounded.
 fn bounded_text(value: &str, limit: usize) -> String {
     let cleaned: String = value.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(limit).collect()
-}
-
-pub fn ai_approval_body(client: &str, summary: &str) -> Option<String> {
-    let summary = bounded_text(summary, 240);
-    if summary.is_empty() {
-        return None;
-    }
-    let client = bounded_text(client, 80);
-    let client = if client.is_empty() { "An AI client".to_string() } else { client };
-    Some(format!("{client} asks to {summary}"))
-}
-
-/// An AI client needs an approval. Clicking opens Activity Center on the AI tab.
-#[tauri::command]
-pub fn show_ai_approval_notification(app: AppHandle, client: String, summary: String) -> Result<(), String> {
-    let body = ai_approval_body(&client, &summary).ok_or("Invalid approval request.")?;
-    #[cfg(not(windows))]
-    { let _ = (app, body); Err("Windows notifications are only supported on Windows.".to_string()) }
-    #[cfg(windows)]
-    {
-        let channel = AppChannel::from_identifier(app.config().identifier.as_str())?;
-        let mut notification = notify_rust::Notification::new();
-        notification.summary(&format!("{}: approval needed", channel.product_name())).body(&body);
-        if let Some(app_id) = toast_app_id(&app.config().identifier) { notification.app_id(&app_id); }
-        let handle = notification.show().map_err(|error| format!("Could not show approval notification: {error}"))?;
-        thread::spawn(move || {
-            let _ = handle.wait_for_response(|response: &notify_rust::NotificationResponse| {
-                if !matches!(response, notify_rust::NotificationResponse::Default) { return; }
-                show_main_window(&app);
-                let _ = app.emit(
-                    AI_APPROVAL_NOTIFICATION_EVENT,
-                    AiApprovalActivatedPayload { kind: AI_APPROVAL_NOTIFICATION_KIND.to_string() },
-                );
-            });
-        });
-        Ok(())
-    }
 }
 
 pub const AI_CHANGE_NOTIFICATION_EVENT: &str = "ai-change-notification-activated";
@@ -486,16 +440,6 @@ mod tests {
         assert_eq!(payload.kind, UPDATE_NOTIFICATION_KIND);
         assert_eq!(payload.tag, UPDATE_NOTIFICATION_TAG);
         assert_eq!(payload.version, "0.16.0");
-    }
-
-    #[test]
-    fn ai_approval_body_is_single_line_and_bounded() {
-        assert_eq!(ai_approval_body("Codex", "Save a new analysis").as_deref(), Some("Codex asks to Save a new analysis"));
-        assert_eq!(ai_approval_body("  ", "x").as_deref(), Some("An AI client asks to x"));
-        assert!(ai_approval_body("Codex", "  ").is_none());
-        let long = ai_approval_body("c", &format!("a{}b{}", "\n", "z".repeat(500))).expect("body");
-        assert!(!long.contains('\n'));
-        assert!(long.chars().count() <= 80 + 12 + 240);
     }
 
     #[test]

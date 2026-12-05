@@ -12,6 +12,8 @@ Review document: [review 1](reviews/126-mcp-analysis-sessions-review.md).
 
 **Amendment 6 (2026-12-05, owner request).** The connection gives the assistant a working guide at connect (and as a tool and resource), and a scientist who turned on "Approve in the AI client too" can also answer a deletion in the client's own question, which shows its consequences; never when the bridge was started by a script or shell. Approvals bind to the target's state, and a pending result says why the client did not ask and where to answer. Child 126.19 adds these and amends 126.18 decision 5.
 
+**Amendment 7 (2026-12-05, owner decision).** "We never ever must have any request to be accepted in CellXplorer; all permission questions happen in the AI client." CellXplorer no longer asks anything in its own window: no approval cards, no header badge or count, no approval notification and no "Approve in the AI client too" switch. Every approval is a question in the AI client (Allow once, Allow <category> for this session, Deny; deletions and accepted findings once or Deny). A client that cannot show the question, or a bridge started by a script or shell, is refused at once, and an unanswered or dismissed question is withdrawn with nothing run. A session grant may now come from the client (reversing Review 2 R2-F1). D10's approval cards and 126.19 decisions 2, 3, 6 and 7 are superseded where they rely on the card. Child 126.20 makes these changes.
+
 **Amendment 4 (2026-12-05, owner request).** After using the connection from Codex on a real
 library, the owner decided that the assistant should know source paths and checksums (also in
 bulk), should import files as new cells with or without continuations, attach continuations, merge
@@ -162,7 +164,9 @@ tasks, task calculations and figures), **create** (adds a new analysis, replicat
 file; never changes an existing one) or **change** (alters an existing cell name, analysis or
 folder placement). Settings → AI connection sets a policy per category: read is always allowed
 while the connection is on; work is Allow (default) or Ask; create and change are Allow, Ask
-(default) or Off. This replaces the "Allow saving" switch. When a call needs approval,
+(default) or Off. This replaces the "Allow saving" switch. *Amended (Amendment 7, Spec 126.20):
+the approval is asked only in the AI client's own question and never in CellXplorer's window; the
+card, badge and notification below were removed.* When a call needs approval,
 CellXplorer shows it in its own window (an approval card in Activity Center → AI activity, the
 header badge, and a Windows notification), naming the client, the tool and what will happen in
 plain words. The scientist answers **Allow once**, **Allow <category> for this session**, **Allow
@@ -226,6 +230,8 @@ final cumulative review runs after round 4.
 | 5 | [126.16 — Bulk calls, step table and raw data files](126.16-mcp-bulk-and-raw-data.md) | Several plots, quantities, values or styled plots per call; a step table with C-rates; lifetime numbers at any threshold; a stitched raw Parquet file per cell read by the assistant's own code (Amendment 3). |
 | 6 | [126.17 — Source files, imports, continuations and the file index](126.17-mcp-sources-imports-index.md) | Paths and checksums (opt-in, bulk), index search, progress and folders, import as new cells, attach and reorder continuations, merge a continuation cell (Amendment 4). |
 | 7 | [126.18 — Finishing a saved analysis](126.18-mcp-saved-analysis-editing.md) | CE legend key fix, update a saved plot from a task plot, Time/Capacity figures, out-of-range point report, delete an analysis (Amendment 5). |
+| 8 | [126.19 — Working guide and approvals in the AI client](126.19-mcp-guide-and-client-approvals.md) | Working guide at connect, deletion questions in the client with consequences, state-bound approvals, explained pending results (Amendment 6). |
+| 9 | [126.20 — Questions only in the AI client](126.20-mcp-questions-only-in-the-client.md) | No approval cards, badge or notification in CellXplorer; every approval is the client's question; clients that cannot ask are refused (Amendment 7). |
 
 ## Later extensions
 

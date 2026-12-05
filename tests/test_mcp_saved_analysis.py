@@ -23,6 +23,7 @@ from app.routers import analyses as analyses_router
 from app.services import mcp_approvals, mcp_connector, mcp_render_queue, mcp_style, mcp_task_tools, mcp_tasks
 from app.services.mcp_cycles import SampleRef
 from tests import test_mcp_figure_style as style_base
+from tests.mcp_client_answer import ClientAnswers, client_call
 from tests.test_mcp_figure_style import NODE, node_json
 
 CE = mcp_style.CE_KEY_PREFIX
@@ -160,6 +161,9 @@ class SavedAnalysisBase(style_base.StyleBase):
         )
 
 
+DELETE_SESSION = "saved-analysis-session-1"
+
+
 class UpdateSavedPlotTests(SavedAnalysisBase):
     def test_style_only_changes_that_plot_and_nothing_else(self):
         task = self.hide_ce_legend(self.task_from_plot())
@@ -263,16 +267,28 @@ class UpdateSavedPlotTests(SavedAnalysisBase):
         self.assertIn("twice in a row; nothing was changed", text(refused))
         self.assertEqual(self.spec(), before)
 
-    def test_the_approval_card_names_the_plot_and_what_stays(self):
+    def test_the_approval_names_the_plot_and_what_stays(self):
+        # Spec 126.20: asked in the client's own question; the real names stay with the approval on the server.
         mcp_connector.set_connector(self.db, policies={"change": "ask"})
         task = self.hide_ce_legend(self.task_from_plot())
-        with mock.patch.object(mcp_approvals, "WAIT_SECONDS", 0.05):
-            pending = self.update(task, apply="style")
-        self.assertEqual(pending["structuredContent"]["state"], "pending")
-        card = mcp_approvals.pending_list()[0]
-        self.assertEqual(card["category"], "change")
-        self.assertFalse(card["once_only"])
-        details = "\n".join(card["details"])
+        seen = {}
+
+        def answer(event):
+            seen["event"] = event
+            seen["details"] = list(mcp_approvals._approvals[event["approval_id"]].details)
+            return "deny"
+
+        with mock.patch.object(mcp_approvals, "WAIT_SECONDS", 5), ClientAnswers(answer):
+            declined = client_call(
+                self.db, "update_saved_plot",
+                {"task_id": task["task_id"], "expected_revision": task["revision"], "analysis_id": self.analysis_id,
+                 "plot_id": self.plot_id, "apply": "style"},
+                "Codex", DELETE_SESSION,
+            )
+        self.assertIn("The scientist declined", text(declined))
+        self.assertEqual(seen["event"]["category"], "change")
+        self.assertFalse(seen["event"]["once_only"])
+        details = "\n".join(seen["details"])
         self.assertIn("Analysis: 'Six-cell'", details)
         self.assertIn("Applies: the figure style only", details)
         self.assertIn("Unchanged: the other plots", details)
@@ -292,11 +308,16 @@ class DeleteAnalysisTests(SavedAnalysisBase):
         wait.start()
         self.addCleanup(wait.stop)
 
-    def delete(self, title="Six-cell", analysis_id=None):
-        return call(self.db, "delete_analysis", analysis_id=analysis_id or self.analysis_id, title=title)
-
-    def approve_once(self):
-        mcp_approvals.decide(mcp_approvals.pending_list()[0]["approval_id"], "once")
+    def delete(self, title="Six-cell", analysis_id=None, answer=None):
+        """A deletion from a client that asks; ``answer`` is the scientist's in the client's question (Spec 126.20)."""
+        with ClientAnswers(answer) as answers:
+            result = client_call(
+                self.db, "delete_analysis", {"analysis_id": analysis_id or self.analysis_id, "title": title},
+                "Codex", DELETE_SESSION,
+            )
+        self.asked = answers.asked
+        self.answer_errors = answers.errors
+        return result
 
     def test_the_preview_says_what_goes_and_what_stays(self):
         task = self.task_from_plot()
@@ -313,19 +334,23 @@ class DeleteAnalysisTests(SavedAnalysisBase):
         self.assertIsNotNone(self.db.get(Analysis, self.analysis_id))
 
     def test_deletion_always_asks_and_only_once(self):
-        # Change is set to Allow, yet deleting still asks.
-        pending = self.delete()
-        self.assertEqual(pending["structuredContent"]["state"], "pending")
-        card = mcp_approvals.pending_list()[0]
-        self.assertTrue(card["once_only"])
-        self.assertIn("This cannot be undone.", card["details"])
-        self.assertIn("Saved plots removed: 2 (2 Cycles)", card["details"])
-        for choice in ("category", "all"):
-            with self.assertRaises(ValueError):
-                mcp_approvals.decide(card["approval_id"], choice)
-        self.assertIsNotNone(self.db.get(Analysis, self.analysis_id))
-        self.approve_once()
-        done = structured(self.delete())
+        # Change is set to Allow, yet deleting still asks, and only "Allow once" or "Deny" are offered.
+        seen = {}
+
+        def answer(event):
+            seen["event"] = event
+            for choice in ("category", "all"):
+                with self.assertRaises(ValueError):
+                    mcp_approvals.decide(event["approval_id"], choice, session_id=DELETE_SESSION)
+            self.assertIsNotNone(self.db.get(Analysis, self.analysis_id))
+            return "once"
+
+        done = structured(self.delete(answer=answer))
+        self.assertEqual(self.answer_errors, [])
+        event = seen["event"]
+        self.assertTrue(event["once_only"])
+        self.assertIn("This cannot be undone.", event["consequences"])
+        self.assertIn("Saved plots removed: 2 (2 Cycles)", event["consequences"])
         self.assertTrue(done["deleted"])
         self.db.expire_all()
         self.assertIsNone(self.db.get(Analysis, self.analysis_id))
@@ -335,23 +360,35 @@ class DeleteAnalysisTests(SavedAnalysisBase):
     def test_a_session_grant_does_not_cover_a_deletion(self):
         mcp_connector.set_connector(self.db, policies={"change": "ask"})
         task = self.hide_ce_legend(self.task_from_plot())
-        asked = self.update(task, apply="style")
-        mcp_approvals.decide(asked["structuredContent"]["approval_id"], "all")
-        self.assertTrue(structured(self.update(task, apply="style"))["changed"])  # the grant covers ordinary changes
+        arguments = {
+            "task_id": task["task_id"], "expected_revision": task["revision"], "analysis_id": self.analysis_id,
+            "plot_id": self.plot_id, "apply": "style",
+        }
+        with ClientAnswers("category") as granted:
+            self.assertTrue(structured(client_call(self.db, "update_saved_plot", arguments, "Codex", DELETE_SESSION))["changed"])
+        self.assertEqual(len(granted.asked), 1)
+        with ClientAnswers(None) as covered:
+            # The grant covers ordinary changes ...
+            self.assertFalse(client_call(self.db, "update_saved_plot", arguments, "Codex", DELETE_SESSION)["isError"])
+        self.assertEqual(covered.asked, [])
+        # ... but a deletion still asks, and nobody answered.
         pending = self.delete()
-        self.assertEqual(pending["structuredContent"]["state"], "pending")
+        self.assertEqual(len(self.asked), 1)
+        self.assertEqual(pending["structuredContent"]["state"], "unanswered")
         self.assertIsNotNone(self.db.get(Analysis, self.analysis_id))
 
     def test_off_refuses(self):
         mcp_connector.set_connector(self.db, policies={"change": "off"})
-        self.assertIn("off in Settings", text(self.delete()))
-        self.assertEqual(mcp_approvals.pending_list(), [])
+        self.assertIn("off in Settings", text(self.delete(answer="once")))
+        self.assertEqual(self.asked, [])
+        self.assertEqual(mcp_approvals._approvals, {})
         self.assertIsNotNone(self.db.get(Analysis, self.analysis_id))
 
     def test_a_wrong_title_is_refused_before_asking(self):
-        refused = self.delete(title="Keep me")
+        refused = self.delete(title="Keep me", answer="once")
         self.assertIn("is titled 'Six-cell', not 'Keep me'", text(refused))
-        self.assertEqual(mcp_approvals.pending_list(), [])
+        self.assertEqual(self.asked, [])
+        self.assertEqual(mcp_approvals._approvals, {})
         self.assertIsNotNone(self.db.get(Analysis, self.analysis_id))
 
     def test_a_held_copy_cannot_be_deleted(self):
@@ -364,9 +401,7 @@ class DeleteAnalysisTests(SavedAnalysisBase):
 
     def test_tasks_lose_the_link_to_a_deleted_analysis(self):
         task = self.task_from_plot()
-        self.delete()
-        self.approve_once()
-        self.assertEqual(structured(self.delete())["tasks_unlinked"], 2)  # the saving task and this one
+        self.assertEqual(structured(self.delete(answer="once"))["tasks_unlinked"], 2)  # the saving task and this one
         self.assertEqual(mcp_tasks.tasks_linked_to_analysis(self.analysis_id), [])
         self.assertFalse(call(self.db, "get_task", task_id=task["task_id"])["isError"])
 

@@ -523,6 +523,8 @@ INDEX_TOOLS: list[dict[str, Any]] = [
         "read_only": False,
         "describe": _describe_add_folder,
         "details": _detail_add_folder,
+        # The assistant named this folder itself, so the client's question may show it (Spec 126.20).
+        "client_details": _detail_add_folder,
         "precheck": _precheck_add_folder,
         "description": "Add an existing folder to the file index (this changes CellXplorer's file-search settings and starts a scan).",
         "input_model": AddIndexFolderInput,

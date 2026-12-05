@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 sys.path.insert(0, str(ROOT))
 
 from app.models import ActivityEvent, Cell, CellMetadata, SourceFile
-from app.services import cell_merge, mcp_access, mcp_approvals, mcp_connector
+from app.services import cell_merge, mcp_access, mcp_connector
 from tests import test_mcp_sources_e2e as e2e
 from tests import test_mcp_sources_imports as base
 from tests.test_mcp_sources_imports import REMARK, call, error_text, structured
@@ -110,10 +110,13 @@ class MergeNotesTests(base.ContinuationBase):
         self.b.description = SCIENTIST_NOTE
         self.db.commit()
         mcp_connector.set_connector(self.db, policies={"change": "ask"})
-        with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-            asked = self.merge()
-        self.assertNotIn("zebra-7", dump(asked))
-        details = "\n".join(mcp_approvals.pending_list()[0]["details"])
+        result, asked = base.ask(self.db, "merge_continuation_cell", cell_id=self.a.id, from_cell_id=self.b.id)
+        base.unanswered(result)
+        self.assertNotIn("zebra-7", dump(result))
+        # The client's question says what happens to the notes, never their text.
+        self.assertNotIn("zebra-7", dump(asked.asked))
+        self.assertIn("Notes: its own notes are added to the end of the kept cell's notes", asked.asked[0]["consequences"])
+        details = "\n".join(asked.approvals[0].details)  # kept on the server only
         self.assertIn(f"Notes added to the kept cell's notes: {SCIENTIST_NOTE}", details)
 
 

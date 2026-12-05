@@ -20,7 +20,7 @@ from app import config  # noqa: E402
 from app.models import AppSetting  # noqa: E402
 from app import process_identity  # noqa: E402
 from app.services import (  # noqa: E402
-    mcp_approvals, mcp_clients, mcp_connector, mcp_families, mcp_sessions, mcp_task_tools, mcp_tasks,
+    mcp_approvals, mcp_calls, mcp_clients, mcp_connector, mcp_families, mcp_sessions, mcp_task_tools, mcp_tasks,
 )
 from tests.test_mcp_connector import ConnectorTestBase  # noqa: E402
 from tests.test_mcp_family_tasks import FamilyBase, call, structured  # noqa: E402
@@ -78,26 +78,37 @@ class DeadBridgeTests(ConnectorTestBase):
 
     def test_a_dead_bridge_ends_its_session_and_withdraws_its_approval(self):
         session = self.open("session-dead-1", 4242)
+        # The question is asked in the client (Spec 126.20): the call shows it through form elicitation.
+        call = mcp_calls.open_call("call-dead-0001", session.id, "Codex", elicitation=True)
+        self.addCleanup(mcp_calls.close_call, call)
         outcome: list = []
         waiter = threading.Thread(
             target=lambda: outcome.append(
-                mcp_approvals.await_decision(session, "create_analysis", "create", "Make a thing", "h1", "ask", 20)
+                mcp_approvals.await_decision(
+                    session, "create_analysis", "create", "Make a thing", "h1", "ask", 20, call=call
+                )
             )
         )
         waiter.start()
         self.addCleanup(waiter.join, 5)
+
+        def waiting():
+            return [a for a in mcp_approvals._approvals.values() if a.state == "pending"]
+
         for _ in range(100):
-            if mcp_approvals.pending_list():
+            if waiting():
                 break
             time.sleep(0.02)
-        self.assertEqual(len(mcp_approvals.pending_list()), 1)
+        self.assertEqual(len(waiting()), 1)
         self.assertEqual(len(mcp_sessions.snapshot()), 1)
         self.verdicts[4242] = process_identity.GONE
         self.now += mcp_sessions.LIVENESS_INTERVAL_SECONDS + 1
         self.assertEqual(mcp_sessions.snapshot(), [])
         waiter.join(5)
         self.assertFalse(waiter.is_alive(), "the waiting call stops waiting")
-        self.assertEqual(mcp_approvals.pending_list(), [])
+        self.assertEqual(outcome[0][0], mcp_approvals.CALL_CANCELLED)
+        self.assertEqual(waiting(), [])
+        self.assertEqual(mcp_approvals._approvals, {})
 
     def test_a_live_bridge_and_a_session_without_pid_stay(self):
         self.open("session-live-1", 4243)
@@ -115,25 +126,26 @@ class DeadBridgeTests(ConnectorTestBase):
         self.now += 60
         self.assertEqual(len(mcp_sessions.snapshot()), 1)
 
-    def test_a_bridge_found_dead_while_approvals_are_listed_does_not_break_the_list(self):
-        # The approval list looks up each pending request's session; that lookup may end another
-        # session whose bridge is gone, which removes that session's answered approvals.
+    def test_a_bridge_found_dead_while_approvals_are_checked_does_not_break_the_answer(self):
+        # Answering looks up each waiting request's session; that lookup may end another session
+        # whose bridge is gone, which removes that session's answered approvals.
         self.open("session-dead-2", 4246)
         live = self.open("session-live-2", 4247)
         with mcp_approvals._cond:
             mcp_approvals._approvals["a-answered"] = mcp_approvals.Approval(
                 "a-answered", "session-dead-2", "Codex", "rename_cell", "change", "Rename", "h2",
-                "policy", self.now, state="approved", decision="once",
+                "policy", self.now, state="approved", decision="once", elicited=True,
             )
             mcp_approvals._approvals["a-pending"] = mcp_approvals.Approval(
                 "a-pending", live.id, "Codex", "create_analysis", "create", "Make", "h3",
-                "policy", self.now,
+                "policy", self.now, elicited=True,
             )
         self.verdicts[4246] = process_identity.GONE
         self.now += mcp_sessions.LIVENESS_INTERVAL_SECONDS + 1
-        listed = mcp_approvals.pending_list()
-        self.assertEqual([a["approval_id"] for a in listed], ["a-pending"])
+        answered = mcp_approvals.decide("a-pending", "once", session_id=live.id)
+        self.assertEqual((answered.approval_id, answered.state), ("a-pending", "approved"))
         self.assertNotIn("a-answered", mcp_approvals._approvals)
+        self.assertEqual(list(mcp_approvals._approvals), ["a-pending"])
         self.assertEqual([s["session_id"] for s in mcp_sessions.snapshot()], [live.id])
 
     def test_the_check_is_throttled(self):

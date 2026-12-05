@@ -9,10 +9,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
 import {
-  ApiError, get, getMcpApprovals, getMcpSettings, getMcpTask, getMcpTasks,
+  ApiError, get, getMcpSessions, getMcpSettings, getMcpTask, getMcpTasks,
   type AnalysisFull, type AnalysisUpdateNotice, type BackgroundJob, type McpTaskSummary,
 } from "../api";
-import { AiApprovals, MCP_APPROVALS_QUERY_KEY } from "../features/mcp/AiApprovals";
+import { AiSessions, MCP_SESSIONS_QUERY_KEY } from "../features/mcp/AiSessions";
 import { AiTaskWatch } from "../features/mcp/AiTaskWatch";
 import { actionsOldestFirst, showAiActivity, taskStatePresentation } from "../features/mcp/mcpPolicy";
 import { afterTaskCopy, copyOpenView, createTaskCopy } from "../features/mcp/mcpTaskCopy";
@@ -217,9 +217,9 @@ export function ActivityCenter({ opened, onClose, jobs, loading, failed, onOpenA
     // Same cadence as the other views, and only while the panel is open.
     refetchInterval: opened ? 2000 : false,
   });
-  const aiApprovals = useQuery({
-    queryKey: MCP_APPROVALS_QUERY_KEY,
-    queryFn: getMcpApprovals,
+  const aiSessions = useQuery({
+    queryKey: MCP_SESSIONS_QUERY_KEY,
+    queryFn: getMcpSessions,
     enabled: opened,
     refetchInterval: opened ? 2000 : false,
   });
@@ -256,8 +256,7 @@ export function ActivityCenter({ opened, onClose, jobs, loading, failed, onOpenA
               activeCount ? <Badge variant="light" size="xs">{activeCount}</Badge> : undefined}>Processing</Tabs.Tab>
           {aiVisible ? (
             <Tabs.Tab value="ai" leftSection={<IconSparkles size={15} />}
-              rightSection={aiTasks.data?.pending_approvals ? <Badge variant="light" color="orange" size="xs">{aiTasks.data.pending_approvals} to approve</Badge> :
-                aiTasks.data?.working ? <Badge variant="light" size="xs">{aiTasks.data.working}</Badge> : undefined}>AI activity</Tabs.Tab>
+              rightSection={aiTasks.data?.working ? <Badge variant="light" size="xs">{aiTasks.data.working}</Badge> : undefined}>AI activity</Tabs.Tab>
           ) : null}
         </Tabs.List>
         <Tabs.Panel value="updates">
@@ -284,7 +283,7 @@ export function ActivityCenter({ opened, onClose, jobs, loading, failed, onOpenA
               aiTasks.isError ? <Alert color="red" title="Could not load AI activity">
                 <Button variant="subtle" size="compact-sm" onClick={() => void aiTasks.refetch()}>Try again</Button>
               </Alert> : <>
-                <AiApprovals approvals={aiApprovals.data} />
+                <AiSessions data={aiSessions.data} />
                 <AiActivity tasks={aiTasks.data?.tasks ?? []} onOpenAnalysis={onOpenAnalysis} onWatch={setWatchTaskId} focusTaskId={focusTaskId} />
               </>}
             </ScrollArea.Autosize>

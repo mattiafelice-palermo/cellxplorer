@@ -15,6 +15,7 @@ os.environ.setdefault("CELLXPLORER_DATA", str(ROOT / ".test-cellxplorer"))
 sys.path.insert(0, str(ROOT / "backend"))
 sys.path.insert(0, str(ROOT))
 
+from tests.mcp_client_answer import client_call
 from app.db import get_db
 from app.models import Analysis, Cell, SourceFile, Test, TestFile
 from app.routers import analyses as analyses_router
@@ -993,14 +994,15 @@ class GateAndSchemaTests(FamilyBase):
     def test_the_approval_gate_covers_the_new_work_tools(self):
         task = self.start()
         mcp_connector.set_connector(self.db, policies={"work": "ask"})
-        with mock.patch.object(mcp_tools.mcp_approvals, "await_decision", return_value=("pending", mock.Mock(approval_id="a_1"))) as gate:
-            result = mcp_tools.call_tool(
+        unanswered = mock.Mock(approval_id="a_1", summary="x", unanswered="timeout")
+        with mock.patch.object(mcp_tools.mcp_approvals, "await_decision", return_value=(mcp_tools.mcp_approvals.UNANSWERED, unanswered)) as gate:
+            result = client_call(
                 self.db, "add_task_plot",
                 {"task_id": task["task_id"], "expected_revision": 1, "family": "chargeability"},
                 "client", "session-1",
             )
         self.assertTrue(result["isError"])
-        self.assertIn("Waiting for approval", result["content"][0]["text"])
+        self.assertEqual(result["structuredContent"]["state"], "unanswered")
         self.assertEqual(gate.call_args.args[1:3], ("add_task_plot", "work"))
         self.assertEqual(gate.call_args.args[3], "Add a Chargeability plot to the assistant's task")
         # Nothing was added while approval was pending.

@@ -34,6 +34,7 @@ from app.services import (
 from tests import test_mcp_sources_e2e as e2e
 from tests import test_mcp_sources_imports as base
 from tests.test_mcp_sources_imports import call, error_text, structured
+from tests.mcp_client_answer import ClientAnswers, client_call
 
 BS = chr(92)
 UNC = BS * 2 + "nas.example" + BS + "lab" + BS + "next.ndax"
@@ -43,37 +44,48 @@ UNC = BS * 2 + "nas.example" + BS + "lab" + BS + "next.ndax"
 
 
 class ClientPromptTests(base.ContinuationBase):
+    """Spec 126.20: every approval, including one that accepts findings, is asked in the client's own question."""
+
     def setUp(self):
         super().setUp()
         self.addCleanup(mcp_calls.reset_for_tests)
-        mcp_connector.set_connector(self.db, policies={"change": "ask"}, approve_in_client_too=True)
+        mcp_connector.set_connector(self.db, policies={"change": "ask"})
 
-    def ask(self, call_id, **extra):
-        with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-            mcp_tools.call_tool(
-                self.db, "merge_continuation_cell",
-                {"cell_id": self.a.id, "from_cell_id": self.b.id, **extra}, "client", None, call_id=call_id, elicitation_form=True,
-            )
-        events = [e for e in mcp_calls.get(call_id).events if e.get("type") == "approval_wait"]
-        return mcp_approvals.pending_list()[0], events
+    def ask(self, answer, **extra):
+        return base.ask(self.db, "merge_continuation_cell", answer, cell_id=self.a.id, from_cell_id=self.b.id, **extra)
 
-    def test_an_approval_with_accepted_findings_is_not_offered_to_the_client_and_it_cannot_answer(self):
+    def test_an_approval_with_accepted_findings_is_asked_in_the_client_with_the_findings_once_only(self):
         self.source_of(self.b)[0].nominal_capacity_mah = 3.5
         self.db.commit()
         base.structured(call(self.db, "check_continuation", cell_id=self.a.id, from_cell_id=self.b.id))
-        card, events = self.ask("r5-with-findings", accept_findings=["nominal_capacity_mismatch"])
-        self.assertTrue(card["accepted_findings"])
-        self.assertEqual(events, [])  # the client's prompt could not show the findings
-        with self.assertRaises(KeyError):
-            mcp_approvals.decide(card["approval_id"], "once", via="client", session_id=card["session_id"])
-        self.assertEqual(mcp_approvals.pending_count(), 1)
-        mcp_approvals.decide(card["approval_id"], "once")  # CellXplorer answers it
+        accept = dict(accept_findings=["nominal_capacity_mismatch"])
+        result, asked = self.ask("category", **accept)
+        question = asked.asked[0]
+        self.assertTrue(question["once_only"])
+        self.assertEqual(question["consequences"][0], "Findings the assistant accepts on your behalf:")
+        self.assertTrue(any(line.startswith("  - ") and "apacity" in line for line in question["consequences"]))
+        # The session grant is not on offer for a call that accepts findings; the question stays open.
+        self.assertEqual([type(error) for error in asked.errors], [ValueError])
+        base.unanswered(result)
+        self.db.expire_all()
+        self.assertIsNotNone(self.db.get(base.Cell, self.b.id))
+        result, asked = self.ask("once", **accept)  # the repeat call asks again; allowed once, it runs
+        self.assertEqual(len(asked.asked), 1)
+        structured(result)
+        self.db.expire_all()
+        self.assertIsNone(self.db.get(base.Cell, self.b.id))
 
-    def test_every_other_approval_is_still_offered_to_the_client(self):
-        card, events = self.ask("r5-plain")
-        self.assertEqual(len(events), 1)
-        approval = mcp_approvals.decide(card["approval_id"], "once", via="client", session_id=card["session_id"])
-        self.assertEqual(approval.answered_via, "client")
+    def test_every_other_approval_is_asked_in_the_client_and_bound_to_its_session(self):
+        def other_session_then_allow(event):
+            with self.assertRaises(KeyError):  # another session cannot answer this question
+                mcp_approvals.decide(event["approval_id"], "once", session_id="some-other-session")
+            return "once"
+
+        result, asked = self.ask(other_session_then_allow)
+        self.assertEqual(len(asked.asked), 1)
+        self.assertFalse(asked.asked[0]["once_only"])
+        self.assertEqual(asked.approvals[0].answered_via, "client")
+        structured(result)
 
 
 # ------------------------------------------------------------------ 2: a late or cancelled call does not commit
@@ -140,11 +152,9 @@ class LateMergeAndReorderTests(base.ContinuationBase):
         accept = ["order_reversed"]
         args = {"cell_id": self.a.id, "source_ids": ids[::-1], "accept_findings": accept}
         mcp_connector.set_connector(self.db, policies={"change": "ask"})
-        with self.late():
-            with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-                first = mcp_tools.call_tool(self.db, "reorder_sources", args, call_id="r5-reorder-1")
-            mcp_approvals.decide(first["structuredContent"]["approval_id"], "once")
-            result = mcp_tools.call_tool(self.db, "reorder_sources", args, call_id="r5-reorder-2")
+        with self.late(), ClientAnswers("once") as answers:  # allowed in the client, then the call is past its deadline
+            result = client_call(self.db, "reorder_sources", args, call_id="r5-reorder-1")
+        self.assertEqual(len(answers.asked), 1)
         self.assertIn("time limit", error_text(result))
         self.db.expire_all()
         self.assertEqual([s.id for s in self.source_of(self.a)], ids)

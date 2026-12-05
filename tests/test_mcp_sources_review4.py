@@ -28,7 +28,6 @@ from app.services import (
     continuations,
     header_io,
     import_search_index,
-    mcp_approvals,
     mcp_calls,
     mcp_connector,
     mcp_file_inspect,
@@ -92,12 +91,11 @@ class MemoisedNetworkFileTests(StrictGuard, base.FileCheckBase, base.IndexBase):
             structured(call(self.db, "check_files", paths=[UNC, two]))
         self.assertTrue(mcp_file_inspect.memoised([UNC, two]))
         self.guard()
-        with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-            attach = call(self.db, "attach_continuation", cell_id=cell.id, files=[UNC])
-            imported = call(self.db, "import_cells", cells=[{"name": "Fresh", "files": [UNC, two]}])  # a memoised chain
-        self.assertIn("Waiting for approval", error_text(attach))
-        self.assertIn("Waiting for approval", error_text(imported))
-        self.assertEqual(mcp_approvals.pending_count(), 2)
+        attach, asked_attach = base.ask(self.db, "attach_continuation", cell_id=cell.id, files=[UNC])
+        imported, asked_import = base.ask(self.db, "import_cells", cells=[{"name": "Fresh", "files": [UNC, two]}])  # a memoised chain
+        base.unanswered(attach)
+        base.unanswered(imported)
+        self.assertEqual(len(asked_attach.asked) + len(asked_import.asked), 2)  # both asked in the client
         self.assertEqual(self.inspect_calls, [[UNC, two]])  # nothing was read again
 
     def test_the_staged_chain_row_of_a_new_file_comes_from_its_receipt_before_an_approval(self):
@@ -318,13 +316,16 @@ class CardTests(base.ContinuationBase):
         self.db.commit()
         args = dict(cell_id=self.a.id, from_cell_id=self.b.id, accept_findings=["nominal_capacity_mismatch"])
         structured(call(self.db, "check_continuation", cell_id=self.a.id, from_cell_id=self.b.id))
-        with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01), \
-                mock.patch.object(mcp_tools, "MAX_DETAIL_LINES", 2):
-            self.assertIn("Waiting for approval", error_text(call(self.db, "merge_continuation_cell", **args)))
-        card = mcp_approvals.pending_list()[0]
-        self.assertTrue(any("apacity" in line for line in card["accepted_findings"]))
-        self.assertFalse(any("apacity" in line for line in card["details"]))
-        self.assertTrue(card["details"][-1].startswith("…"))  # the details are cut, the accepted findings are not
+        with mock.patch.object(mcp_tools, "MAX_DETAIL_LINES", 2):
+            result, asked = base.ask(self.db, "merge_continuation_cell", **args)
+        base.unanswered(result)
+        approval = asked.approvals[0]
+        lines = asked.asked[0]["consequences"]
+        self.assertTrue(any("apacity" in line for line in approval.accepted))
+        self.assertEqual(lines[: len(approval.accepted)], approval.accepted)  # the question lists them first and uncut
+        self.assertLessEqual(len(lines) - len(approval.accepted), 2)  # only the other lines are cut
+        self.assertFalse(any("apacity" in line for line in approval.details))
+        self.assertTrue(approval.details[-1].startswith("…"))  # the details are cut, the accepted findings are not
 
     def test_the_shown_token_follows_the_finding_text_not_only_its_id(self):
         shown = [mcp_sources.finding_token(finding("gap", "confirmation"))]
@@ -336,10 +337,12 @@ class CardTests(base.ContinuationBase):
             mcp_sources.ensure_findings_were_shown([changed])
 
     def test_more_than_fifty_accepted_findings_are_refused_before_asking(self):
-        result = call(self.db, "merge_continuation_cell", cell_id=self.a.id, from_cell_id=self.b.id,
-                      accept_findings=[f"code_{n}" for n in range(51)])
+        result, asked = base.ask(self.db, "merge_continuation_cell", "once", cell_id=self.a.id, from_cell_id=self.b.id,
+                                 accept_findings=[f"code_{n}" for n in range(51)])
         self.assertTrue(result["isError"])
-        self.assertEqual(mcp_approvals.pending_count(), 0)
+        self.assertNotIn("state", result.get("structuredContent") or {})
+        self.assertEqual(asked.asked, [])
+        self.assertIsNotNone(self.db.get(Cell, self.b.id))
 
 
 # ------------------------------------------------------------------ 5: a retried import
@@ -391,9 +394,12 @@ class FolderReferenceTests(base.ContinuationBase):
         self.assertEqual([f["name"] for f in preview["removed_from_folders"]], ["Shelf"])
         self.assertTrue(preview["can_merge"])
         mcp_connector.set_connector(self.db, policies={"change": "ask"})
-        with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-            call(self.db, "merge_continuation_cell", cell_id=self.a.id, from_cell_id=self.b.id)
-        self.assertIn("Removed from folders: Shelf", "\n".join(mcp_approvals.pending_list()[0]["details"]))
+        result, asked = base.ask(self.db, "merge_continuation_cell", cell_id=self.a.id, from_cell_id=self.b.id)
+        base.unanswered(result)
+        self.assertIn("Removed from folders: Shelf", "\n".join(asked.approvals[0].details))  # kept on the server
+        sent = "\n".join(asked.asked[0]["consequences"])
+        self.assertIn("Its reference in 1 folder(s) is removed with it", sent)  # the client's question counts them
+        self.assertNotIn("Shelf", sent)  # never the folder names
         result = cell_merge.merge(self.db, self.a.id, self.b.id)
         self.assertEqual([f["name"] for f in result["removed_from_folders"]], ["Shelf"])
         self.assertEqual(self.db.query(FolderCell).count(), 0)

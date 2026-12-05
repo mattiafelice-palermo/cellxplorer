@@ -21,6 +21,7 @@ os.environ.setdefault("CELLXPLORER_DATA", str(ROOT / ".test-cellxplorer"))
 sys.path.insert(0, str(ROOT / "backend"))
 sys.path.insert(0, str(ROOT))
 
+from tests.mcp_client_answer import ClientAnswers, client_call
 from app.models import ActivityEvent, Analysis, Cell, Folder, ReplicateGroup
 from app.routers import analyses as analyses_router
 from app.routers import replicates as replicates_router
@@ -727,10 +728,15 @@ class CategoryAndSafetyTests(LibraryBase):
             ("create_replicate_group", dict(name="Nope", cell_ids=[self.cells["c1"].id, self.cells["c2"].id])),
             ("file_analysis", dict(analysis_id=1, unfile=True)),
         ):
-            with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-                result = call(self.db, name, **arguments)
+            # Asked in the client (Spec 126.20) and left unanswered: nothing runs.
+            with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01), ClientAnswers(None) as answers:
+                result = client_call(self.db, name, arguments, "Codex", "session-ask00001")
             self.assertTrue(result["isError"], name)
-            self.assertIn("Waiting for approval", result["content"][0]["text"], name)
+            self.assertEqual(result["structuredContent"]["state"], "unanswered", name)
+            self.assertEqual(len(answers.asked), 1, name)
+            # A client that cannot ask is refused at once.
+            refused = call(self.db, name, **arguments)
+            self.assertEqual(refused["structuredContent"]["state"], "refused", name)
         self.db.expire_all()
         self.assertEqual(self.db.query(Cell).filter_by(name="cell-c1").count(), before)
         self.assertIsNone(self.db.query(ReplicateGroup).filter_by(name="Nope").first())

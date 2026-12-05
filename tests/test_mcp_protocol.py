@@ -211,7 +211,7 @@ class CallRegistryTests(unittest.TestCase):
 
 
 class CallApprovalBase(approvals_base.ApprovalBase):
-    """The Spec 126.5 probe tools plus a task probe; waits are long enough to answer."""
+    """The Spec 126.5 probe tools plus a task probe; waits are long enough to answer in the client."""
 
     def setUp(self):
         super().setUp()
@@ -223,7 +223,6 @@ class CallApprovalBase(approvals_base.ApprovalBase):
             self.db,
             enabled=True,
             policies={"work": "ask", "create": "ask", "change": "ask"},
-            approve_in_client_too=True,
         )
         self.client_key = mcp_clients.create_client(self.db, "Default")[1]
         self.db.commit()
@@ -253,7 +252,8 @@ class CallApprovalBase(approvals_base.ApprovalBase):
         return call_id
 
     def pending_rows(self):
-        return wait_for(lambda: self.pending())
+        """The approvals a waiting call asked in the client (Spec 126.20: they live only while it waits)."""
+        return wait_for(lambda: self.waiting())
 
     def finish(self, key):
         wait_for(lambda: key in self.results)
@@ -264,13 +264,14 @@ class ElicitationAnswerTests(CallApprovalBase):
     def test_the_call_announces_the_approval_to_the_client_and_a_client_answer_runs_it(self):
         call_id = self.start_call("a")
         row = self.pending_rows()[0]
-        self.assertTrue(row["asked_in_client"])
+        self.assertTrue(row.elicited)
         events = mcp_calls.events_after(call_id, 0, 5)["events"]
         wait = next(e for e in events if e["type"] == "approval_wait")
-        self.assertEqual(wait["approval_id"], row["approval_id"])
+        self.assertEqual(wait["approval_id"], row.approval_id)
         self.assertEqual((wait["tool"], wait["category"]), ("probe_work", "work"))
         self.assertIn("Probe x", wait["summary"])
-        approval = mcp_approvals.decide(wait["approval_id"], "once", via="client", session_id=SESSION)
+        self.assertFalse(wait["once_only"])
+        approval = mcp_approvals.decide(wait["approval_id"], "once", session_id=SESSION)
         self.assertEqual(approval.answered_via, "client")
         result = self.finish("a")
         self.assertFalse(result["isError"])
@@ -280,117 +281,148 @@ class ElicitationAnswerTests(CallApprovalBase):
 
     def test_a_decline_denies_and_a_category_answer_grants_the_session(self):
         self.start_call("d")
-        approval_id = self.pending_rows()[0]["approval_id"]
-        mcp_approvals.decide(approval_id, "deny", via="client", session_id=SESSION)
-        self.assertIn("declined", self.text(self.finish("d")))
+        approval_id = self.pending_rows()[0].approval_id
+        mcp_approvals.decide(approval_id, "deny", session_id=SESSION)
+        self.assertIn("declined (answered in this AI client's question)", self.text(self.finish("d")))
         self.assertEqual(self.calls, [])
         self.start_call("g", name="y", call_id="call-grant001")
-        approval_id = self.pending_rows()[0]["approval_id"]
-        with self.assertRaises(ValueError):  # a client may only answer once or deny (Review 2 R2-F1)
-            mcp_approvals.decide(approval_id, "category", via="client", session_id=SESSION)
-        with self.assertRaises(ValueError):
-            mcp_approvals.decide(approval_id, "all", via="client", session_id=SESSION)
+        approval_id = self.pending_rows()[0].approval_id
+        with self.assertRaises(ValueError):  # never "everything" (Spec 126.20)
+            mcp_approvals.decide(approval_id, "all", session_id=SESSION)
         self.assertEqual(mcp_sessions.get(SESSION).grants, set())
-        mcp_approvals.decide(approval_id, "category")  # the app window may grant the session
-        self.finish("g")
+        # Spec 126.20 (reversing R2-F1): the client's "Allow for this session" grants the category.
+        mcp_approvals.decide(approval_id, "category", session_id=SESSION)
+        self.assertFalse(self.finish("g")["isError"])
         self.assertEqual(mcp_sessions.get(SESSION).grants, {"work"})
+        self.assertFalse(mcp_sessions.get(SESSION).grant_all)
         self.assertFalse(self.call("work", name="z")["isError"])  # covered without asking again
+        self.assertEqual(self.asked, [])
+        self.assertEqual(self.calls, ["y", "z"])
 
-    def test_the_first_answer_wins_in_either_order(self):
+    def test_the_first_answer_wins(self):
         self.start_call("a")
-        approval_id = self.pending_rows()[0]["approval_id"]
-        mcp_approvals.decide(approval_id, "once")  # the app answers first
-        with self.assertRaises(ValueError):
-            mcp_approvals.decide(approval_id, "deny", via="client", session_id=SESSION)
+        approval_id = self.pending_rows()[0].approval_id
+        mcp_approvals.decide(approval_id, "once", session_id=SESSION)
+        with self.assertRaises((ValueError, KeyError)):  # answered (or already used and gone)
+            mcp_approvals.decide(approval_id, "deny", session_id=SESSION)
         self.assertFalse(self.finish("a")["isError"])
         self.assertEqual(self.calls, ["x"])
         self.start_call("b", name="b", call_id="call-second01")
-        approval_id = self.pending_rows()[0]["approval_id"]
-        mcp_approvals.decide(approval_id, "deny", via="client", session_id=SESSION)  # the client first
-        with self.assertRaises(ValueError):
-            mcp_approvals.decide(approval_id, "once")
+        approval_id = self.pending_rows()[0].approval_id
+        mcp_approvals.decide(approval_id, "deny", session_id=SESSION)
+        with self.assertRaises((ValueError, KeyError)):
+            mcp_approvals.decide(approval_id, "once", session_id=SESSION)
         self.assertIn("declined", self.text(self.finish("b")))
+        self.assertEqual(self.calls, ["x"])
 
-    def test_the_client_cannot_answer_what_it_was_not_asked_or_for_another_session(self):
-        self.start_call("n", elicitation=False)
-        row = self.pending_rows()[0]
-        self.assertFalse(row["asked_in_client"])
-        with self.assertRaises(KeyError):
-            mcp_approvals.decide(row["approval_id"], "once", via="client", session_id=SESSION)
-        mcp_approvals.decide(row["approval_id"], "deny")
-        self.finish("n")
+    def test_the_client_cannot_answer_for_another_session(self):
         self.start_call("o", call_id="call-other001", name="o")
         row = self.pending_rows()[0]
         with self.assertRaises(KeyError):
-            mcp_approvals.decide(row["approval_id"], "once", via="client", session_id=OTHER)
-        mcp_approvals.decide(row["approval_id"], "deny")
-        self.finish("o")
+            mcp_approvals.decide(row.approval_id, "once", session_id=OTHER)
+        self.assertFalse(mcp_approvals.dismiss_in_client(row.approval_id, OTHER))
+        self.assertEqual(row.state, "pending")
+        with self.assertRaises(KeyError):
+            mcp_approvals.decide("a_unknown", "once", session_id=SESSION)
+        mcp_approvals.decide(row.approval_id, "deny", session_id=SESSION)
+        self.assertIn("declined", self.text(self.finish("o")))
         self.assertEqual(self.calls, [])
 
-    def test_no_event_is_sent_when_the_client_cannot_or_the_setting_is_off(self):
-        call_id = self.start_call("n", elicitation=False)
-        self.pending_rows()
-        self.assertNotIn("approval_wait", [e["type"] for e in mcp_calls.events_after(call_id, 0, 0)["events"]])
-        mcp_approvals.decide(self.pending()[0]["approval_id"], "deny")
-        self.finish("n")
-        state = mcp_connector.set_connector(self.db, approve_in_client_too=False)
-        self.assertFalse(state["approve_in_client"])
+    def test_a_client_that_cannot_ask_is_refused_at_once_and_nothing_waits(self):
+        # Spec 126.20: no client question (no form elicitation, or no call at all) means the call is refused.
+        for call_id, elicitation in (("call-noform01", False), (None, True)):
+            started = time.monotonic()
+            result = mcp_tools.call_tool(
+                self.db, "probe_work", {"name": "n"}, "Codex", SESSION, call_id=call_id, elicitation_form=elicitation
+            )
+            self.assertLess(time.monotonic() - started, 5)  # nothing waited for the 20 s question
+            self.assertTrue(result["isError"])
+            self.assertTrue(self.text(result).startswith("Not run: Probe n."), self.text(result))
+            self.assertEqual(
+                result["structuredContent"],
+                {"state": "refused", "reason": "client_cannot_ask", "asked_in_client": False, "nothing_ran": True},
+            )
+            self.assertEqual(mcp_approvals._approvals, {})
+            if call_id:
+                self.assertNotIn(
+                    "approval_wait", [e["type"] for e in mcp_calls.events_after(call_id, 0, 0)["events"]]
+                )
+        self.assertEqual(self.calls, [])
+
+    def test_the_old_in_app_switch_is_gone_and_a_stored_value_changes_nothing(self):
+        # Spec 126.20: "Approve in the AI client too" was removed; asking in the client is the only way.
+        self.assertFalse(hasattr(mcp_connector, "APPROVE_IN_CLIENT_KEY"))
+        self.assertFalse(hasattr(mcp_connector, "approve_in_client"))
+        with self.assertRaises(TypeError):
+            mcp_connector.set_connector(self.db, approve_in_client_too=False)
+        self.db.add(AppSetting(key="mcp.approve_in_client", value="0"))
+        self.db.commit()
+        self.assertNotIn("approve_in_client", mcp_connector.connector_state(self.db))
         call_id = self.start_call("s", call_id="call-setting1", name="s")
         row = self.pending_rows()[0]
-        self.assertFalse(row["asked_in_client"])
-        self.assertNotIn("approval_wait", [e["type"] for e in mcp_calls.events_after(call_id, 0, 0)["events"]])
-        mcp_approvals.decide(row["approval_id"], "deny")
+        self.assertTrue(row.elicited)
+        self.assertIn("approval_wait", [e["type"] for e in mcp_calls.events_after(call_id, 0, 0)["events"]])
+        mcp_approvals.decide(row.approval_id, "deny", session_id=SESSION)
         self.finish("s")
+        self.assertEqual(self.db.query(ActivityEvent).filter_by(action="mcp_approve_in_client_changed").count(), 0)
 
-    def test_the_setting_defaults_off_and_is_logged(self):
-        row = self.db.get(AppSetting, mcp_connector.APPROVE_IN_CLIENT_KEY)
-        self.db.delete(row)  # a stored setting that never set it explicitly
-        self.db.commit()
-        self.assertFalse(mcp_connector.approve_in_client(self.db))
-        count = lambda: self.db.query(ActivityEvent).filter_by(action="mcp_approve_in_client_changed").count()
-        before = count()
-        mcp_connector.set_connector(self.db, approve_in_client_too=False)  # unchanged: nothing logged
-        mcp_connector.set_connector(self.db, approve_in_client_too=True)
-        mcp_connector.set_connector(self.db, approve_in_client_too=True)
-        mcp_connector.set_connector(self.db, approve_in_client_too=False)
-        self.assertEqual(count() - before, 2)
-
-    def test_a_call_is_not_offered_to_the_client_while_the_setting_is_off(self):
-        mcp_connector.set_connector(self.db, approve_in_client_too=False)
-        call_id = self.start_call("o", call_id="call-default01")
-        row = self.pending_rows()[0]
-        self.assertFalse(row["asked_in_client"])
-        self.assertNotIn("approval_wait", [e["type"] for e in mcp_calls.events_after(call_id, 0, 0)["events"]])
-        mcp_approvals.decide(row["approval_id"], "deny")
-        self.finish("o")
-
-    def test_a_repeat_call_after_a_timeout_is_asked_in_the_client_again(self):
+    def test_an_unanswered_question_is_withdrawn_and_a_repeat_call_asks_again(self):
         with mock.patch.object(mcp_approvals, "WAIT_SECONDS", 0.05):
             first = mcp_tools.call_tool(
                 self.db, "probe_work", {"name": "r"}, "Codex", SESSION, call_id="call-repeat01", elicitation_form=True
             )
-        self.assertIn("Waiting for approval", self.text(first))
+        self.assertTrue(first["isError"])
+        self.assertIn("was not answered in time, so nothing ran and the question was withdrawn", self.text(first))
+        structured_first = first["structuredContent"]
+        self.assertEqual(
+            {k: structured_first[k] for k in ("state", "client_question", "withdrawn")},
+            {"state": "unanswered", "client_question": "timeout", "withdrawn": True},
+        )
+        first_id = structured_first["approval_id"]
+        events = [e["type"] for e in mcp_calls.events_after("call-repeat01", 0, 0)["events"]]
+        self.assertIn("approval_wait", events)
+        self.assertIn("approval_resolved", events)  # the client's question is closed on a timeout too
+        self.assertEqual(self.waiting(), [])
+        with self.assertRaises(KeyError):  # a late answer finds nothing and runs nothing
+            mcp_approvals.decide(first_id, "once", session_id=SESSION)
         self.start_call("r", name="r", call_id="call-repeat02")
-        wait_for(
+        waits = wait_for(
             lambda: [e for e in mcp_calls.events_after("call-repeat02", 0, 0)["events"] if e["type"] == "approval_wait"]
         )
-        self.assertEqual(len(self.pending()), 1)
-        mcp_approvals.decide(self.pending()[0]["approval_id"], "once")
+        self.assertNotEqual(waits[0]["approval_id"], first_id)  # asked again, as a new question
+        self.assertEqual(len(self.waiting()), 1)
+        mcp_approvals.decide(waits[0]["approval_id"], "once", session_id=SESSION)
         self.assertFalse(self.finish("r")["isError"])
+        self.assertEqual(self.calls, ["r"])
+
+    def test_a_question_dismissed_in_the_client_is_withdrawn(self):
+        call_id = self.start_call("x", name="dis", call_id="call-dismis01")
+        row = self.pending_rows()[0]
+        self.assertTrue(mcp_approvals.dismiss_in_client(row.approval_id, SESSION))
+        result = self.finish("x")
+        self.assertTrue(result["isError"])
+        self.assertIn("was closed without an answer, so nothing ran", self.text(result))
+        self.assertEqual(result["structuredContent"]["client_question"], "dismissed")
+        self.assertTrue(result["structuredContent"]["withdrawn"])
+        self.assertEqual(self.waiting(), [])
+        with self.assertRaises(KeyError):
+            mcp_approvals.decide(row.approval_id, "once", session_id=SESSION)
+        self.assertIn("approval_resolved", [e["type"] for e in mcp_calls.events_after(call_id, 0, 0)["events"]])
+        self.assertEqual(self.calls, [])
 
 
 class CancelledCallTests(CallApprovalBase):
     def test_cancelling_a_waiting_call_withdraws_the_approval_and_never_runs_it(self):
         call_id = self.start_call("c")
-        approval_id = self.pending_rows()[0]["approval_id"]
+        approval_id = self.pending_rows()[0].approval_id
         self.assertTrue(mcp_calls.cancel(call_id, SESSION))
         result = self.finish("c")
         self.assertTrue(result["isError"])
         self.assertIn("cancelled", self.text(result))
-        self.assertEqual(self.pending(), [])
+        self.assertEqual(self.waiting(), [])
         self.assertEqual(self.calls, [])
-        with self.assertRaises(KeyError):  # the card is gone: a late answer finds nothing
-            mcp_approvals.decide(approval_id, "once")
+        with self.assertRaises(KeyError):  # withdrawn: a late answer in the client finds nothing
+            mcp_approvals.decide(approval_id, "once", session_id=SESSION)
         self.assertIn("approval_resolved", [e["type"] for e in mcp_calls.events_after(call_id, 0, 5)["events"]])
 
     def test_a_cancelled_waiter_leaves_the_approval_for_the_other_waiter(self):
@@ -400,8 +432,8 @@ class CancelledCallTests(CallApprovalBase):
         wait_for(lambda: mcp_approvals._approvals and next(iter(mcp_approvals._approvals.values())).waiters == 2)
         mcp_calls.cancel(first)
         self.assertIn("cancelled", self.text(self.finish("one")))
-        self.assertEqual(len(self.pending()), 1)  # still waiting for the second call
-        mcp_approvals.decide(self.pending()[0]["approval_id"], "once")
+        self.assertEqual(len(self.waiting()), 1)  # still waiting for the second call
+        mcp_approvals.decide(self.waiting()[0].approval_id, "once", session_id=SESSION)
         self.assertFalse(self.finish("two")["isError"])
         self.assertEqual(self.calls, ["same"])
         self.assertTrue(second)
@@ -416,7 +448,7 @@ class CancelledCallTests(CallApprovalBase):
             self.assertTrue(result["isError"], category)
             self.assertIn("cancelled", self.text(result))
         self.assertEqual(self.calls, [])
-        self.assertEqual(self.pending(), [])
+        self.assertEqual(self.waiting(), [])
 
     def test_a_policy_allow_call_cancelled_after_the_gate_does_not_apply(self):
         mcp_connector.set_connector(self.db, policies={"create": "allow"})
@@ -454,11 +486,11 @@ class CancelledCallTests(CallApprovalBase):
         self.assertTrue(self.finish("e")["isError"])
         self.assertTrue(mcp_calls.get(one).cancelled)
         two = self.start_call("f", call_id="call-endall01", name="f", session=OTHER)
-        wait_for(lambda: self.pending())
+        wait_for(lambda: self.waiting())
         mcp_connector.set_connector(self.db, enabled=False)
         self.assertTrue(self.finish("f")["isError"])
         self.assertTrue(mcp_calls.get(two).cancelled)
-        self.assertEqual(self.pending(), [])
+        self.assertEqual(self.waiting(), [])
 
 
 class HeldTaskWithElicitationTests(CallApprovalBase):
@@ -478,7 +510,7 @@ class HeldTaskWithElicitationTests(CallApprovalBase):
                 self.db, "probe_task", {}, "Codex", SESSION, call_id="call-held0001", elicitation_form=True
             )
         self.assertEqual(self.text(result), mcp_tasks.HELD_MESSAGE)
-        self.assertEqual(self.pending(), [])
+        self.assertEqual(self.waiting(), [])
         self.assertEqual([e["type"] for e in mcp_calls.events_after("call-held0001", 0, 0)["events"]], ["done"])
 
     def test_a_take_over_during_the_wait_wins_over_an_answer_in_the_client(self):
@@ -503,9 +535,9 @@ class HeldTaskWithElicitationTests(CallApprovalBase):
         with mock.patch.object(mcp_tasks, "is_held", side_effect=held):
             thread = threading.Thread(target=run)
             thread.start()
-            approval_id = self.pending_rows()[0]["approval_id"]
+            approval_id = self.pending_rows()[0].approval_id
             states.append(True)  # the scientist takes the task over while the call waits
-            mcp_approvals.decide(approval_id, "once", via="client", session_id=SESSION)
+            mcp_approvals.decide(approval_id, "once", session_id=SESSION)
             thread.join(10)
         self.assertEqual(self.text(results[0]), mcp_tasks.HELD_MESSAGE)
         self.assertEqual(self.calls, [])
@@ -583,47 +615,76 @@ class ProtocolRouteTests(RouteBase):
 
     def test_client_decision_route(self):
         self.start_call("r", call_id="call-clientr01")
-        approval_id = self.pending_rows()[0]["approval_id"]
+        approval_id = self.pending_rows()[0].approval_id
+        path = f"/api/mcp/approvals/{approval_id}/client-decision"
         body = {"decision": "once", "session_id": OTHER}
-        self.assertEqual(self.request("POST", f"/api/mcp/approvals/{approval_id}/client-decision", body)[0], 404)
-        mcp_connector.set_connector(self.db, approve_in_client_too=False)
+        self.assertEqual(self.request("POST", path, body)[0], 404)
         body["session_id"] = SESSION
-        self.assertEqual(self.request("POST", f"/api/mcp/approvals/{approval_id}/client-decision", body)[0], 403)
-        mcp_connector.set_connector(self.db, approve_in_client_too=True)
-        self.assertEqual(
-            self.request("POST", f"/api/mcp/approvals/{approval_id}/client-decision", {**body, "decision": "x"})[0], 422
-        )
-        for grant in ("session", "category", "all"):  # a client key cannot grant itself anything (R2-F1)
-            status = self.request("POST", f"/api/mcp/approvals/{approval_id}/client-decision", {**body, "decision": grant})[0]
-            self.assertEqual(status, 422, grant)
+        for bad in ("x", "all", "session"):  # never "everything" (Spec 126.20)
+            self.assertEqual(self.request("POST", path, {**body, "decision": bad})[0], 422, bad)
         self.assertEqual(mcp_sessions.get(SESSION).grants, set())
         self.assertFalse(mcp_sessions.get(SESSION).grant_all)
-        self.assertEqual(len(self.pending()), 1)  # still waiting
-        status, _, answer = self.request("POST", f"/api/mcp/approvals/{approval_id}/client-decision", body)
+        self.assertEqual(len(self.waiting()), 1)  # still waiting
+        # No setting gates the client's answer any more (Spec 126.20).
+        status, _, answer = self.request("POST", path, body)
         self.assertEqual((status, answer["decision"]), (200, "once"))
-        self.assertEqual(self.request("POST", f"/api/mcp/approvals/{approval_id}/client-decision", body)[0], 404)
         self.assertFalse(self.finish("r")["isError"])
+        self.assertEqual(self.request("POST", path, body)[0], 404)  # gone with its call
         event = self.db.query(ActivityEvent).filter_by(action="mcp_approval").one()
         self.assertEqual(event.details["via"], "ai_client")
         self.assertIn("in the AI client", event.message)
         self.assertNotIn(self.token, json.dumps([event.message, event.details]))
 
-    def test_the_app_still_answers_through_its_own_route_and_sees_the_flag(self):
-        self.start_call("a", call_id="call-approute1")
-        row = self.request("GET", "/api/mcp/approvals")[2]["pending"][0]
-        self.assertTrue(row["asked_in_client"])
+    def test_the_client_route_grants_the_session_and_dismisses(self):
+        self.start_call("g", call_id="call-clientg01", name="g")
+        approval_id = self.pending_rows()[0].approval_id
+        body = {"decision": "category", "session_id": SESSION}
+        status, _, answer = self.request("POST", f"/api/mcp/approvals/{approval_id}/client-decision", body)
+        self.assertEqual((status, answer["decision"]), (200, "category"))
+        self.assertFalse(self.finish("g")["isError"])
+        self.assertEqual(mcp_sessions.get(SESSION).grants, {"work"})
+        mcp_approvals.revoke_session(SESSION)
+        self.start_call("d", call_id="call-clientd01", name="d")
+        approval_id = self.pending_rows()[0].approval_id
+        dismiss = {"decision": "dismiss", "session_id": SESSION}
         self.assertEqual(
-            self.request("POST", f"/api/mcp/approvals/{row['approval_id']}/decision", {"decision": "once"}, token=None)[0],
-            200,
+            self.request("POST", f"/api/mcp/approvals/{approval_id}/client-decision", {**dismiss, "session_id": OTHER})[0],
+            404,
         )
-        self.assertFalse(self.finish("a")["isError"])
+        status, _, answer = self.request("POST", f"/api/mcp/approvals/{approval_id}/client-decision", dismiss)
+        self.assertEqual((status, answer["decision"]), (200, "dismiss"))
+        result = self.finish("d")
+        self.assertEqual(result["structuredContent"]["client_question"], "dismissed")
+        self.assertEqual(
+            self.request("POST", f"/api/mcp/approvals/{approval_id}/client-decision", {**body, "decision": "once"})[0], 404
+        )
+        self.assertEqual(self.calls, ["g"])
 
-    def test_settings_carry_the_new_switch(self):
-        mcp_connector.set_connector(self.db, approve_in_client_too=False)
-        self.assertFalse(self.request("GET", "/api/mcp/settings", token=None)[2]["approve_in_client"])
-        status, _, body = self.request("PUT", "/api/mcp/settings", {"approve_in_client": True}, token=None)
-        self.assertEqual((status, body["approve_in_client"]), (200, True))
-        self.assertEqual(self.request("PUT", "/api/mcp/settings", {"approve_in_client": "maybe"}, token=None)[0], 422)
+    def test_the_window_has_no_approval_list_or_decision_route_only_sessions(self):
+        # Spec 126.20: CellXplorer never asks; the window lists sessions, not pending approvals.
+        self.start_call("a", call_id="call-approute1")
+        approval_id = self.pending_rows()[0].approval_id
+        self.assertIn(self.request("GET", "/api/mcp/approvals", token=None)[0], (404, 405))
+        self.assertIn(
+            self.request("POST", f"/api/mcp/approvals/{approval_id}/decision", {"decision": "once"}, token=None)[0],
+            (404, 405),
+        )
+        status, _, body = self.request("GET", "/api/mcp/sessions", token=None)
+        self.assertEqual(status, 200)
+        self.assertEqual(list(body), ["sessions"])
+        self.assertEqual([row["session_id"] for row in body["sessions"]], [SESSION])
+        self.assertIn("sent", body["sessions"][0])
+        tasks = self.request("GET", "/api/mcp/tasks", token=None)[2]
+        self.assertNotIn("pending_approvals", tasks)
+        self.assertEqual(len(self.waiting()), 1)  # nothing the window did answered it
+        mcp_approvals.decide(approval_id, "deny", session_id=SESSION)
+        self.assertIn("declined", self.text(self.finish("a")))
+        self.assertEqual(self.calls, [])
+
+    def test_settings_have_no_approve_in_client_switch(self):
+        self.assertNotIn("approve_in_client", self.request("GET", "/api/mcp/settings", token=None)[2])
+        status, _, _ = self.request("PUT", "/api/mcp/settings", {"approve_in_client": True}, token=None)
+        self.assertEqual(status, 422)
 
     def test_prompt_and_template_routes(self):
         status, _, body = self.request("GET", "/api/mcp/prompts")

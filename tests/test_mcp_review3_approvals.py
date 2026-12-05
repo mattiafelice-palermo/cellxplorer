@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT))
 
 from app.services import mcp_approvals, mcp_calls, mcp_connector, mcp_sessions, mcp_tasks, mcp_tools
 from tests import test_mcp_tasks as tasks_base
+from tests.mcp_client_answer import client_call
 
 SA, SB = "session-aaaaaaaa", "session-bbbbbbbb"
 
@@ -36,20 +37,25 @@ class TimedOutWaitTests(unittest.TestCase):
     def types(self, call):
         return [e["type"] for e in mcp_calls.events_after(call.call_id, 0, 0)["events"]]
 
-    def test_a_wait_that_only_timed_out_does_not_announce_a_resolution(self):
+    def test_a_wait_that_timed_out_withdraws_its_question_and_the_retry_asks_again(self):
+        # Spec 126.20 (replacing Review 3 R3-F3's "the card stays, so do not close the prompt"): an
+        # approval lives only while its call waits, so a timed-out wait closes the client's prompt.
         call = mcp_calls.open_call("call-r3f30001", SA, "Codex", elicitation=True)
         outcome, approval = mcp_approvals.await_decision(
             self.session, "probe", "work", "Probe", "h1", "policy", wait_seconds=0.05, call=call
         )
-        self.assertEqual(outcome, mcp_approvals.PENDING)
-        self.assertEqual(self.types(call), ["approval_wait"])
-        # The retry joins the same approval and announces it again.
+        self.assertEqual(outcome, mcp_approvals.UNANSWERED)
+        self.assertEqual(approval.unanswered, "timeout")
+        self.assertEqual(self.types(call), ["approval_wait", "approval_resolved"])
+        self.assertEqual(mcp_approvals._approvals, {})
+        # The retry asks a new question and announces it again.
         retry = mcp_calls.open_call("call-r3f30002", SA, "Codex", elicitation=True)
         outcome2, approval2 = mcp_approvals.await_decision(
             self.session, "probe", "work", "Probe", "h1", "policy", wait_seconds=0.05, call=retry
         )
-        self.assertEqual(approval2.approval_id, approval.approval_id)
-        self.assertEqual(self.types(retry), ["approval_wait"])
+        self.assertEqual(outcome2, mcp_approvals.UNANSWERED)
+        self.assertNotEqual(approval2.approval_id, approval.approval_id)
+        self.assertEqual(self.types(retry), ["approval_wait", "approval_resolved"])
 
     def test_an_answered_wait_still_announces_the_resolution(self):
         call = mcp_calls.open_call("call-r3f30003", SA, "Codex", elicitation=True)
@@ -65,9 +71,10 @@ class TimedOutWaitTests(unittest.TestCase):
         thread = threading.Thread(target=wait)
         thread.start()
         deadline = __import__("time").monotonic() + 5
-        while not mcp_approvals.pending_list() and __import__("time").monotonic() < deadline:
+        while not mcp_approvals._approvals and __import__("time").monotonic() < deadline:
             __import__("time").sleep(0.01)
-        mcp_approvals.decide(mcp_approvals.pending_list()[0]["approval_id"], "once")
+        approval_id = next(iter(mcp_approvals._approvals))
+        mcp_approvals.decide(approval_id, "once", session_id=self.session.id)
         thread.join(5)
         self.assertEqual(result["r"][0], mcp_approvals.RUN)
         self.assertIn("approval_resolved", self.types(call))
@@ -90,39 +97,52 @@ class TaskRevisionApprovalTests(tasks_base.TasksBase):
             return mcp_approvals.RUN, None
 
         with mock.patch.object(mcp_approvals, "await_decision", answering):
-            result = mcp_tools.call_tool(
+            # From a client that shows CellXplorer's question (Spec 126.20); another one is refused before any wait.
+            result = client_call(
                 self.db, "save_as_new_analysis", {"task_id": task_id, "title": "T", "request_id": "request-0100"}, "Codex", SA
             )
         self.assertTrue(result["isError"])
         self.assertIn("changed while waiting for approval", text_of(result))
         self.assertEqual(mcp_tasks.get_task(task_id, touch=False)["revision"], 2)
 
-    def test_a_pending_approval_of_an_old_revision_is_withdrawn_when_the_task_changes(self):
+    def test_a_waiting_approval_of_an_old_revision_is_withdrawn_when_the_task_changes(self):
         task = self.start()
         task_id = task["task_id"]
-        session = mcp_sessions.touch(SA, "Codex", None, None)
+        session = mcp_sessions.touch(SA, "Codex", True, None)
+        call = mcp_calls.open_call("call-r3f60001", session.id, "Codex", elicitation=True)
         approval_ids = []
         import threading
 
         def ask():
             approval_ids.append(
                 mcp_approvals.await_decision(
-                    session, "save_as_new_analysis", "create", "Save", "hh", "policy", wait_seconds=0.2, task=(task_id, 1)
+                    session, "save_as_new_analysis", "create", "Save", "hh", "policy", wait_seconds=5, task=(task_id, 1),
+                    call=call,
                 )
             )
+
+        def waiting():
+            return [a for a in mcp_approvals._approvals.values() if a.state == "pending"]
 
         thread = threading.Thread(target=ask)
         thread.start()
         deadline = __import__("time").monotonic() + 5
-        while mcp_approvals.pending_count() == 0 and __import__("time").monotonic() < deadline:
+        while not waiting() and __import__("time").monotonic() < deadline:
             __import__("time").sleep(0.01)
-        self.assertEqual(mcp_approvals.pending_count(), 1)
+        self.assertEqual(len(waiting()), 1)
+        approval_id = waiting()[0].approval_id
         tasks_base.call(self.db, "update_task", task_id=task_id, expected_revision=1, settings={"cycle_end": 20})
-        self.assertEqual(mcp_approvals.pending_count(), 0)
+        # An "Allow once" for the old revision is refused, and the waiting call ends at once.
+        started = __import__("time").monotonic()
+        with self.assertRaises(ValueError):
+            mcp_approvals.decide(approval_id, "once", session_id=session.id)
         thread.join(5)
+        self.assertLess(__import__("time").monotonic() - started, 4)
+        self.assertEqual(waiting(), [])
         outcome, approval = approval_ids[0]
         self.assertEqual(outcome, mcp_approvals.CANCELLED)
         self.assertEqual(approval.cancel_reason, mcp_approvals.TASK_CHANGED)
+        self.assertEqual(mcp_approvals._approvals, {})
 
     def test_a_refused_call_after_the_claim_gives_its_bulk_slot_back(self):
         task = self.start()

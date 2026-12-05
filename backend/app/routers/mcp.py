@@ -4,12 +4,12 @@ Two kinds of route, never mixed:
 
 * **Connector routes** (``require_connector``): used by the stdio bridge with a client key. They are
   the tool, resource, prompt, call-event and session-end routes and one approval route, the
-  scientist answering inside the AI client's own prompt (``client-decision``, session-bound and
-  gated by "Approve in the AI client too"). ``api_guard.CONNECTOR_PATTERNS`` lists exactly these
-  paths, and a test checks the two agree.
+  scientist answering inside the AI client's own prompt (``client-decision``, session-bound). Every
+  approval is asked there and nowhere else (Spec 126.20). ``api_guard.CONNECTOR_PATTERNS`` lists
+  exactly these paths, and a test checks the two agree.
 * **App routes** (everything else): used by the CellXplorer window. When the desktop shell set a
   per-launch ``CELLXPLORER_API_TOKEN`` they need it (``api_guard``), so an AI client, which only has
-  a client key, cannot decide approvals, revoke sessions or change settings.
+  a client key, cannot revoke sessions or change settings.
 """
 
 from __future__ import annotations
@@ -53,7 +53,6 @@ logger = logging.getLogger(__name__)
 _DECISION_WORDS = {
     "once": "allowed once",
     "category": "allowed for the session (category)",
-    "all": "allowed for the session (everything)",
     "deny": "declined",
 }
 
@@ -104,15 +103,9 @@ class McpSettingsUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool | None = None
     policies: McpPoliciesUpdate | None = None
-    approve_in_client: bool | None = None
     scope: McpScopeUpdate | None = None
     hide_names: bool | None = None
     share: McpShareUpdate | None = None
-
-
-class ApprovalDecision(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    decision: Literal["once", "category", "all", "deny"]
 
 
 class ToolCallRequest(BaseModel):
@@ -180,7 +173,7 @@ def put_mcp_settings(req: McpSettingsUpdate, db: Session = Depends(get_db)):
         }
     try:
         state = mcp_connector.set_connector(
-            db, enabled=req.enabled, policies=policies, approve_in_client_too=req.approve_in_client, access=access
+            db, enabled=req.enabled, policies=policies, access=access
         )
     except ValueError as error:
         db.rollback()
@@ -261,8 +254,8 @@ def cancel_call(call_id: str, body: CallCancel, client: dict = Depends(require_c
 
 class ClientDecision(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    # "dismiss": the client's question was closed without an answer (Spec 126.19); the card stays.
-    decision: Literal["once", "category", "all", "deny", "dismiss"]
+    # "dismiss": the client's question was closed without an answer; the approval is withdrawn (Spec 126.20).
+    decision: Literal["once", "category", "deny", "dismiss"]
     session_id: str = Field(min_length=1, max_length=200)
 
 
@@ -270,16 +263,13 @@ class ClientDecision(BaseModel):
 def client_decision(
     approval_id: str, body: ClientDecision, client: dict = Depends(require_connector), db: Session = Depends(get_db)
 ):
-    """The scientist answered in the AI client's own prompt (MCP elicitation, Spec 126.13).
+    """The scientist answered in the AI client's own prompt (MCP elicitation, Specs 126.13/126.20).
 
-    THE ONE EXCEPTION (Spec 126.14): every other approval and session route belongs to the app window
-    and needs the window token; a client key is refused there. This route stays connector-
-    authenticated because the answer is typed into the client's own prompt. It is bound to the
-    session (and so the client key) the approval was offered to, is gated by "Approve in the AI
-    client too", and the first answer, here or in the app, wins.
+    THE ONE EXCEPTION (Spec 126.14): every session route belongs to the app window and needs the
+    window token; a client key is refused there. This route stays connector-authenticated because the
+    answer is typed into the client's own prompt, the only place CellXplorer asks. It is bound to the
+    session (and so the client key) the approval was asked in; the first answer wins.
     """
-    if not mcp_connector.approve_in_client(db):
-        raise HTTPException(403, "Approving in the AI client is off in Settings → AI connection.")
     if body.decision == "dismiss":
         if not mcp_sessions.owned_by(body.session_id, client["id"]):
             raise HTTPException(404, "This approval is no longer waiting.")
@@ -287,12 +277,11 @@ def client_decision(
             raise HTTPException(404, "This approval is no longer waiting.")
         return {"approval_id": approval_id, "decision": "dismiss"}
     if body.decision not in mcp_approvals.CLIENT_DECISIONS:
-        # Session and category grants come from the app window only (Review 2 R2-F1).
-        raise HTTPException(422, "The AI client can only answer Allow once or Deny.")
+        raise HTTPException(422, "The AI client can answer Allow once, Allow for this session or Deny.")
     if not mcp_sessions.owned_by(body.session_id, client["id"]):
         raise HTTPException(404, "This approval is no longer waiting.")
     try:
-        approval = mcp_approvals.decide(approval_id, body.decision, via="client", session_id=body.session_id)
+        approval = mcp_approvals.decide(approval_id, body.decision, session_id=body.session_id)
     except KeyError:
         raise HTTPException(404, "This approval is no longer waiting.") from None
     except ValueError as error:
@@ -382,7 +371,6 @@ def list_ai_tasks():
     return {
         "tasks": mcp_tasks.summaries(),
         "working": mcp_tasks.working_count(),
-        "pending_approvals": mcp_approvals.pending_count(),
         "latest_change_seq": mcp_changes.latest_seq(),
     }
 
@@ -575,25 +563,14 @@ def list_ai_changes(after: int = Query(0, ge=0)):
 # ---------------------------------------------------------- approvals (app)
 
 
-@router.get("/approvals")
-def list_approvals():
+@router.get("/sessions")
+def list_sessions():
+    """Connected sessions with their grants and sent record, for Activity Center (Spec 126.20: no pending list,
+    because CellXplorer never asks; every question is in the AI client)."""
     sessions = mcp_sessions.snapshot()
     for row in sessions:
         row["sent"] = mcp_sent_record.session_summary(row["session_id"])
-    return {"pending": mcp_approvals.pending_list(), "sessions": sessions}
-
-
-@router.post("/approvals/{approval_id}/decision")
-def decide_approval(approval_id: str, body: ApprovalDecision, db: Session = Depends(get_db)):
-    try:
-        approval = mcp_approvals.decide(approval_id, body.decision)
-    except KeyError:
-        raise HTTPException(404, "This approval is no longer waiting.") from None
-    except ValueError as error:
-        raise HTTPException(409, str(error)) from error
-    # The summary is the only detail kept; arguments never enter the activity log.
-    _log_approval(db, f"AI approval {_DECISION_WORDS[body.decision]}: {approval.summary}", approval, body.decision)
-    return {"approval_id": approval.approval_id, "decision": body.decision}
+    return {"sessions": sessions}
 
 
 @router.post("/sessions/{session_id}/revoke")

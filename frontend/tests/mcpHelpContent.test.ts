@@ -6,7 +6,7 @@ import { NEVER_SHARED, SHARE_FIELDS } from "../src/features/mcp/mcpAccessPolicy.
 import {
   APP_LABELS, HELP_FACTS, HELP_SECTIONS, HELP_SOURCE, SETTINGS_LABELS, resolveHelpText, tokensIn,
 } from "../src/features/mcp/mcpHelpContent.ts";
-import { POLICY_ROWS, approvalButtons } from "../src/features/mcp/mcpPolicy.ts";
+import { POLICY_ROWS } from "../src/features/mcp/mcpPolicy.ts";
 
 const source = (path: string) => readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
 const settingsSource = source("components/AiConnectionSettings.tsx");
@@ -63,11 +63,11 @@ test("names of buttons and tabs elsewhere in the app are the ones the help uses"
   for (const label of [APP_LABELS.takeOver, APP_LABELS.handBack, APP_LABELS.release, APP_LABELS.exportRecord, APP_LABELS.sentRecord]) {
     assert.ok(watch.includes(label), `AiTaskWatch does not show "${label}"`);
   }
-  const answers = approvalButtons("work").map((button) => button.label);
-  assert.equal(answers[0], APP_LABELS.allowOnce);
-  assert.equal(answers[2], APP_LABELS.allowEverything);
-  assert.equal(answers[3], APP_LABELS.deny);
-  assert.ok(answers[1].startsWith("Allow ") && answers[1].endsWith(" for this session"));
+  // The answers are offered by the bridge in the AI client's question (Spec 126.20), not by the app.
+  const bridge = readFileSync(new URL("../../backend/app/mcp_bridge.py", import.meta.url), "utf8");
+  for (const label of [APP_LABELS.allowOnce, APP_LABELS.allowChanges, APP_LABELS.deny]) {
+    assert.ok(bridge.includes(`"${label}"`), `the bridge does not offer "${label}"`);
+  }
 });
 
 test("what never leaves the computer matches the access settings", () => {
@@ -101,9 +101,10 @@ test("the Codex line is the one the settings page tells the scientist to add", (
 test("the help states that no model decides approvals and what may be deleted", () => {
   const text = resolveHelpText(everyText().join("\n")).toLowerCase();
   assert.match(text, /no language model inside cellxplorer decides/);
-  // Spec 126.18/126.19: only an analysis, each time allowed once (in CellXplorer or the client's question).
-  assert.match(text, /delete an analysis only after you allow that one deletion, in cellxplorer or/);
-  assert.match(text, /never when the connection was started by a script or a shell/);
+  // Specs 126.18-126.20: only an analysis, each time allowed once, in the client's question.
+  assert.match(text, /delete an analysis only after you allow that one deletion in the ai client's question/);
+  assert.match(text, /started by a script or a shell instead of by the client itself, is refused at once/);
+  assert.match(text, /never in its own window/);
   assert.match(text, /cells, files and source data are never deleted/);
   assert.match(text, /deleting an analysis always asks/);
 });

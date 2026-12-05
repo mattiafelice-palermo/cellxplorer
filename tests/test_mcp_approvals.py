@@ -1,4 +1,4 @@
-"""MCP permissions, approvals and session grants (Spec 126.5)."""
+"""MCP permissions, approvals and session grants (Spec 126.5), asked only in the AI client (Spec 126.20)."""
 
 import io
 import json
@@ -22,7 +22,8 @@ from app import config, mcp_bridge
 from app.db import get_db
 from app.models import ActivityEvent, AppSetting
 from app.routers import mcp as mcp_router
-from app.services import mcp_approvals, mcp_clients, mcp_connector, mcp_sessions, mcp_tasks, mcp_tools
+from app.services import mcp_approvals, mcp_calls, mcp_clients, mcp_connector, mcp_sessions, mcp_tasks, mcp_tools
+from tests.mcp_client_answer import ClientAnswers, call_id, client_call
 from tests.test_mcp_connector import ConnectorTestBase, FakeBackend, asgi_request
 
 SESSION = "session-aaaaaaaa"
@@ -57,15 +58,21 @@ class ApprovalBase(ConnectorTestBase):
         self.addCleanup(wait.stop)
         self.now = [1000.0]
         mcp_sessions.set_clock_for_tests(lambda: self.now[0])
+        self.asked = []
 
-    def call(self, category, name="x", session=SESSION, client="Codex"):
-        return mcp_tools.call_tool(self.db, f"probe_{category}", {"name": name}, client, session)
+    def call(self, category, name="x", session=SESSION, client="Codex", answer=None):
+        """A call from a client that shows CellXplorer's question; ``answer`` is the scientist's (Spec 126.20)."""
+        with ClientAnswers(answer) as answers:
+            result = client_call(self.db, f"probe_{category}", {"name": name}, client, session)
+        self.asked = answers.asked
+        self.answer_errors = answers.errors
+        return result
 
     def text(self, result):
         return result["content"][0]["text"]
 
-    def pending(self):
-        return mcp_approvals.pending_list()
+    def waiting(self):
+        return [a for a in mcp_approvals._approvals.values() if a.state == "pending"]
 
 
 class CategoryAndPolicyTests(ApprovalBase):
@@ -85,6 +92,7 @@ class CategoryAndPolicyTests(ApprovalBase):
         for name, category in expected.items():
             self.assertEqual(mcp_tools._TOOLS[name].category, category)
         self.assertIn("approve", mcp_tools._TOOLS["save_as_new_analysis"].description)
+        self.assertIn("never in CellXplorer", mcp_tools._TOOLS["save_as_new_analysis"].description)
 
     def test_defaults_and_validation(self):
         self.assertEqual(mcp_connector.get_policies(self.db), {"work": "allow", "create": "ask", "change": "ask"})
@@ -107,6 +115,14 @@ class CategoryAndPolicyTests(ApprovalBase):
         self.db.commit()
         self.assertEqual(mcp_connector.get_policies(self.db)["create"], "ask")
 
+    def test_stored_approve_in_client_value_is_ignored(self):
+        # Spec 126.20: the old "Approve in the AI client too" switch is gone; asking in the client is the only way.
+        self.db.add(AppSetting(key="mcp.approve_in_client", value="0"))
+        self.db.commit()
+        self.assertNotIn("approve_in_client", mcp_connector.connector_state(self.db))
+        self.assertFalse(self.call("create", "a", answer="once")["isError"])
+        self.assertEqual(self.calls, ["a"])
+
     def test_policy_change_is_logged_once(self):
         mcp_connector.set_connector(self.db, policies={"create": "off"})
         mcp_connector.set_connector(self.db, policies={"create": "off"})
@@ -124,13 +140,16 @@ class DecisionTests(ApprovalBase):
         mcp_connector.set_connector(self.db, policies={"create": "off", "change": "off"})
         self.assertFalse(self.call("read")["isError"])
         self.assertEqual(self.calls, ["x"])
+        self.assertEqual(self.asked, [])
 
-    def test_work_allow_runs_and_ask_waits(self):
+    def test_work_allow_runs_and_ask_asks_in_the_client(self):
         self.assertFalse(self.call("work")["isError"])
+        self.assertEqual(self.asked, [])
         mcp_connector.set_connector(self.db, policies={"work": "ask"})
         result = self.call("work", "y")
         self.assertTrue(result["isError"])
-        self.assertEqual(result["structuredContent"]["state"], "pending")
+        self.assertEqual(result["structuredContent"]["state"], "unanswered")
+        self.assertEqual([e["category"] for e in self.asked], ["work"])
         self.assertEqual(self.calls, ["x"])
 
     def test_off_refuses_with_where_to_change_it(self):
@@ -138,68 +157,90 @@ class DecisionTests(ApprovalBase):
         self.assertEqual(self.text(self.call("create")), "Creating new things is off in Settings → AI connection.")
         self.assertEqual(self.text(self.call("change")), "Changing existing things is off in Settings → AI connection.")
         self.assertEqual(self.calls, [])
-        self.assertEqual(self.pending(), [])
+        self.assertEqual(self.asked, [])
 
     def test_allow_policy_runs_without_asking(self):
         mcp_connector.set_connector(self.db, policies={"create": "allow"})
         self.assertFalse(self.call("create")["isError"])
-        self.assertEqual(self.pending(), [])
+        self.assertEqual(self.asked, [])
 
-    def test_ask_times_out_to_a_pending_result(self):
+    def test_the_question_names_the_call(self):
+        self.call("create", "one")
+        self.assertEqual(len(self.asked), 1)
+        event = self.asked[0]
+        self.assertEqual(
+            {k: event[k] for k in ("tool", "category", "summary", "once_only", "reason")},
+            {"tool": "probe_create", "category": "create", "summary": "Probe one", "once_only": False, "reason": "policy"},
+        )
+        self.assertNotIn("consequences", event)
+
+    def test_an_unanswered_question_is_withdrawn_and_nothing_runs(self):
         result = self.call("create", "one")
         self.assertTrue(result["isError"])
-        self.assertIn("Waiting for approval; nothing ran yet", self.text(result))
-        approval_id = result["structuredContent"]["approval_id"]
-        rows = self.pending()
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["approval_id"], approval_id)
-        self.assertEqual(rows[0]["summary"], "Probe one")
-        self.assertEqual(rows[0]["category"], "create")
-        self.assertEqual(rows[0]["client_name"], "Codex")
-        self.assertEqual(mcp_approvals.pending_count(), 1)
-        # A repeat of the same call joins the same approval instead of adding one.
-        again = self.call("create", "one")
-        self.assertEqual(again["structuredContent"]["approval_id"], approval_id)
-        self.assertEqual(len(self.pending()), 1)
+        structured = result["structuredContent"]
+        self.assertEqual(
+            {k: structured[k] for k in ("state", "client_question", "withdrawn")},
+            {"state": "unanswered", "client_question": "timeout", "withdrawn": True},
+        )
+        self.assertIn("(Probe one) was not answered in time, so nothing ran", self.text(result))
+        self.assertIn("repeat the same call once to ask again", self.text(result))
+        self.assertNotIn("CellXplorer window", self.text(result))
+        self.assertEqual(self.waiting(), [])
+        self.assertEqual(mcp_approvals._approvals, {})
+        # Nothing is left to answer late: the answer finds no question.
+        with self.assertRaises(KeyError):
+            mcp_approvals.decide(structured["approval_id"], "once")
+        # A repeat asks again, with a new question.
+        again = self.call("create", "one", answer="once")
+        self.assertFalse(again["isError"])
+        self.assertNotEqual(self.asked[0]["approval_id"], structured["approval_id"])
+        self.assertEqual(self.calls, ["one"])
 
-    def test_decision_while_waiting_allow_once(self):
-        outcome = {}
+    def test_a_dismissed_question_is_withdrawn_at_once(self):
         mcp_approvals.WAIT_SECONDS = 5
+        started = time.monotonic()
+        result = self.call("create", "d", answer="dismiss")
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(result["structuredContent"]["client_question"], "dismissed")
+        self.assertIn("was closed without an answer, so nothing ran", self.text(result))
+        self.assertEqual(mcp_approvals._approvals, {})
+        self.assertEqual(self.calls, [])
 
-        def run():
-            outcome["result"] = self.call("create", "w")
-
-        thread = threading.Thread(target=run)
-        thread.start()
-        for _ in range(100):
-            if self.pending():
-                break
-            time.sleep(0.02)
-        mcp_approvals.decide(self.pending()[0]["approval_id"], "once")
-        thread.join(5)
-        self.assertFalse(outcome["result"]["isError"], outcome)
+    def test_allow_once_runs_once(self):
+        self.assertFalse(self.call("create", "w", answer="once")["isError"])
         self.assertEqual(self.calls, ["w"])
         # Once means once: the next call asks again.
         self.assertTrue(self.call("create", "w")["isError"])
+        self.assertEqual(len(self.asked), 1)
+        self.assertEqual(self.calls, ["w"])
 
-    def test_late_once_applies_to_the_same_args_only_once(self):
-        first = self.call("create", "same")
-        mcp_approvals.decide(first["structuredContent"]["approval_id"], "once")
-        other = self.call("create", "different")
-        self.assertEqual(other["structuredContent"]["state"], "pending")
-        self.assertEqual(self.calls, [])
-        ran = self.call("create", "same")
-        self.assertFalse(ran["isError"])
-        self.assertEqual(self.calls, ["same"])
-        self.assertTrue(self.call("create", "same")["isError"])
-        self.assertEqual(self.calls, ["same"])
+    def test_answer_while_a_concurrent_call_waits(self):
+        mcp_approvals.WAIT_SECONDS = 5
+        outcome = {}
+
+        def run():
+            with mock.patch.object(mcp_calls, "emit", mcp_calls.emit):
+                outcome["result"] = client_call(self.db, "probe_create", {"name": "w"}, "Codex", SESSION)
+
+        thread = threading.Thread(target=run)
+        thread.start()
+        for _ in range(250):
+            if self.waiting():
+                break
+            time.sleep(0.02)
+        mcp_approvals.decide(self.waiting()[0].approval_id, "once", session_id=SESSION)
+        thread.join(5)
+        self.assertFalse(outcome["result"]["isError"], outcome)
+        self.assertEqual(self.calls, ["w"])
 
     def test_deny(self):
-        first = self.call("create", "d")
-        mcp_approvals.decide(first["structuredContent"]["approval_id"], "deny")
-        result = self.call("create", "d")
+        result = self.call("create", "d", answer="deny")
         self.assertTrue(result["isError"])
-        self.assertEqual(self.text(result), "The scientist declined: Probe d. Nothing ran; ask them what they want instead.")
+        self.assertEqual(
+            self.text(result),
+            "The scientist declined (answered in this AI client's question): Probe d. "
+            "Nothing ran; ask them what they want instead.",
+        )
         self.assertEqual(self.calls, [])
 
     def test_deny_is_noted_in_the_task_action_log(self):
@@ -213,138 +254,190 @@ class DecisionTests(ApprovalBase):
         mcp_tasks.reset_for_tests()
         self.addCleanup(mcp_tasks.reset_for_tests)
         with mock.patch.dict(mcp_tools._TOOLS, {"probe_task": tool}), \
-                mock.patch.object(mcp_tasks, "add_action") as add:
-            pending = mcp_tools.call_tool(self.db, "probe_task", {"task_id": "t_1"}, "Codex", SESSION)
-            mcp_approvals.decide(pending["structuredContent"]["approval_id"], "deny")
-            mcp_tools.call_tool(self.db, "probe_task", {"task_id": "t_1"}, "Codex", SESSION)
+                mock.patch.object(mcp_tasks, "add_action") as add, ClientAnswers("deny"):
+            client_call(self.db, "probe_task", {"task_id": "t_1"}, "Codex", SESSION)
         add.assert_called_once_with("t_1", "The scientist declined: Change the task", "failed")
 
-    def test_category_grant_covers_that_category_only(self):
-        first = self.call("create", "a")
-        mcp_approvals.decide(first["structuredContent"]["approval_id"], "category")
+    def test_category_grant_from_the_client_covers_that_category_only(self):
+        # Spec 126.20 (reversing Review 2 R2-F1 by owner decision): the client's question grants the session.
+        self.assertFalse(self.call("create", "a", answer="category")["isError"])
         self.assertFalse(self.call("create", "b")["isError"])
         self.assertFalse(self.call("create", "c")["isError"])
+        self.assertEqual(self.asked, [])
         self.assertTrue(self.call("change", "b")["isError"])
+        self.assertEqual(len(self.asked), 1)
         # Another session does not share it.
         self.assertTrue(self.call("create", "b", session=OTHER)["isError"])
-        self.assertEqual(self.calls, ["b", "c"])
+        self.assertEqual(self.calls, ["a", "b", "c"])
 
-    def test_all_grant_covers_every_configured_category(self):
-        first = self.call("create", "a")
-        mcp_approvals.decide(first["structuredContent"]["approval_id"], "all")
-        self.assertFalse(self.call("change", "b")["isError"])
-        self.assertFalse(self.call("create", "c")["isError"])
-        mcp_connector.set_connector(self.db, policies={"change": "ask"}, enabled=None)
-        self.assertFalse(self.call("change", "d")["isError"])
+    def test_everything_is_never_offered(self):
+        self.assertNotIn("all", mcp_approvals.DECISIONS)
+        result = self.call("create", "a", answer="all")
+        self.assertEqual(result["structuredContent"]["state"], "unanswered")
+        self.assertEqual(len(self.answer_errors), 1)
+        self.assertIsInstance(self.answer_errors[0], ValueError)
+        self.assertEqual(self.calls, [])
 
     def test_a_grant_never_covers_an_off_category(self):
-        first = self.call("change", "a")
-        mcp_approvals.decide(first["structuredContent"]["approval_id"], "all")
+        self.call("change", "a", answer="category")
         mcp_connector.set_connector(self.db, policies={"change": "off", "create": "off"})
         self.assertIn("off in Settings", self.text(self.call("change", "b")))
         self.assertIn("off in Settings", self.text(self.call("create", "b")))
 
     def test_work_ask_with_session_grant(self):
         mcp_connector.set_connector(self.db, policies={"work": "ask"})
-        first = self.call("work", "a")
-        mcp_approvals.decide(first["structuredContent"]["approval_id"], "category")
+        self.call("work", "a", answer="category")
         self.assertFalse(self.call("work", "b")["isError"])
+        self.assertEqual(self.asked, [])
 
     def test_revoke_removes_grants(self):
-        first = self.call("create", "a")
-        mcp_approvals.decide(first["structuredContent"]["approval_id"], "category")
+        self.call("create", "a", answer="category")
         self.assertFalse(self.call("create", "b")["isError"])
-        self.assertTrue(mcp_sessions.revoke(SESSION))
+        self.assertTrue(mcp_approvals.revoke_session(SESSION))
         self.assertTrue(self.call("create", "c")["isError"])
+        self.assertEqual(len(self.asked), 1)
         self.assertFalse(mcp_sessions.revoke("no-such-session"))
 
-    def test_revoke_also_drops_late_session_answers(self):
-        # Answered "for this session" after the call stopped waiting: the
-        # answer must not run the repeated call once the grant is revoked.
-        first = self.call("create", "a")
-        mcp_approvals.decide(first["structuredContent"]["approval_id"], "category")
-        self.assertTrue(mcp_approvals.revoke_session(SESSION))
-        repeat = self.call("create", "a")
-        self.assertTrue(repeat["isError"])
-        self.assertEqual(repeat["structuredContent"]["state"], "pending")
-
-    def test_revoke_keeps_late_allow_once(self):
-        first = self.call("create", "a")
-        mcp_approvals.decide(first["structuredContent"]["approval_id"], "once")
-        mcp_approvals.revoke_session(SESSION)
-        self.assertFalse(self.call("create", "a")["isError"])
-
-    def test_session_end_cancels_pending_and_drops_grants(self):
+    def test_session_end_cancels_the_waiting_question_and_drops_grants(self):
         mcp_approvals.WAIT_SECONDS = 5
         out = {}
-        thread = threading.Thread(target=lambda: out.update(r=self.call("create", "p")))
+        thread = threading.Thread(target=lambda: out.update(r=client_call(self.db, "probe_create", {"name": "p"}, "Codex", SESSION)))
         thread.start()
-        for _ in range(100):
-            if self.pending():
+        for _ in range(250):
+            if self.waiting():
                 break
             time.sleep(0.02)
         self.assertTrue(mcp_approvals.end_session(SESSION))
         thread.join(5)
         self.assertTrue(out["r"]["isError"])
         self.assertIn("cancelled", self.text(out["r"]))
-        self.assertEqual(self.pending(), [])
+        self.assertEqual(self.waiting(), [])
         self.assertFalse(mcp_approvals.end_session(SESSION))
 
     def test_ended_session_loses_grants(self):
-        first = self.call("create", "a")
-        mcp_approvals.decide(first["structuredContent"]["approval_id"], "category")
+        self.call("create", "a", answer="category")
         mcp_approvals.end_session(SESSION)
         self.assertTrue(self.call("create", "b")["isError"])
 
     def test_idle_session_expires_after_two_hours(self):
-        first = self.call("create", "a")
-        mcp_approvals.decide(first["structuredContent"]["approval_id"], "category")
+        self.call("create", "a", answer="category")
         self.now[0] += 2 * 3600 - 1
         self.assertFalse(self.call("create", "b")["isError"])  # a call refreshes the idle time
         self.now[0] += 2 * 3600 + 1
         self.assertTrue(self.call("create", "c")["isError"])
 
-    def test_pending_approval_expires_after_ten_minutes(self):
-        self.call("create", "a")
-        self.now[0] += 601
-        self.assertEqual(self.pending(), [])
-
     def test_decision_errors(self):
         with self.assertRaises(KeyError):
             mcp_approvals.decide("a_missing", "once")
-        first = self.call("create", "a")
-        mcp_approvals.decide(first["structuredContent"]["approval_id"], "once")
-        with self.assertRaises(ValueError):
-            mcp_approvals.decide(first["structuredContent"]["approval_id"], "once")
         with self.assertRaises(ValueError):
             mcp_approvals.decide("x", "maybe")
 
-    def test_pending_limits(self):
-        for index in range(mcp_approvals.MAX_PENDING_PER_SESSION):
-            self.assertEqual(self.call("create", f"n{index}")["structuredContent"]["state"], "pending")
-        over = self.call("create", "over")
-        self.assertIn("at most 5", self.text(over))
+        def twice(event):
+            mcp_approvals.decide(event["approval_id"], "once", session_id=SESSION)
+            return "once"
+
+        self.assertFalse(self.call("create", "a", answer=twice)["isError"])
+        self.assertEqual(len(self.answer_errors), 1)
+        self.assertIn("already answered", str(self.answer_errors[0]))
+        self.assertEqual(self.calls, ["a"])
+
+    def test_another_session_cannot_answer(self):
+        def foreign(event):
+            with self.assertRaises(KeyError):
+                mcp_approvals.decide(event["approval_id"], "once", session_id=OTHER)
+            return None
+
+        result = self.call("create", "a", answer=foreign)
+        self.assertEqual(result["structuredContent"]["state"], "unanswered")
+        self.assertEqual(self.calls, [])
+
+    def test_question_limits(self):
+        with mock.patch.object(mcp_approvals, "MAX_PENDING_PER_SESSION", 0):
+            over = self.call("create", "over")
+        self.assertIn("at most 0 per client session", self.text(over))
+        self.assertIn("Nothing ran", self.text(over))
+        self.assertNotIn("Activity Center", self.text(over))
         self.assertNotIn("structuredContent", over)
-        mcp_approvals.reset_for_tests()
-        mcp_sessions.set_clock_for_tests(lambda: self.now[0])
-        for index in range(mcp_approvals.MAX_PENDING_TOTAL):
-            session = f"session-{index:08d}"
-            self.assertEqual(self.call("create", "n", session=session)["structuredContent"]["state"], "pending")
-        self.assertIn("20 overall", self.text(self.call("create", "n", session="session-zzzzzzzz")))
+        self.assertEqual(self.asked, [])
+        with mock.patch.object(mcp_approvals, "MAX_PENDING_TOTAL", 0):
+            self.assertIn("0 overall", self.text(self.call("create", "n")))
 
     def test_calls_without_a_session_share_one_anonymous_session_per_client(self):
-        first = mcp_tools.call_tool(self.db, "probe_create", {"name": "a"}, "Codex")
-        mcp_approvals.decide(first["structuredContent"]["approval_id"], "category")
-        self.assertFalse(mcp_tools.call_tool(self.db, "probe_create", {"name": "b"}, "Codex")["isError"])
-        self.assertTrue(mcp_tools.call_tool(self.db, "probe_create", {"name": "b"}, "Claude")["isError"])
-        # A malformed ID is also anonymous.
-        self.assertFalse(mcp_tools.call_tool(self.db, "probe_create", {"name": "c"}, "Codex", "../x")["isError"])
+        with ClientAnswers("category"):
+            client_call(self.db, "probe_create", {"name": "a"}, "Codex")
+        with ClientAnswers(None):
+            self.assertFalse(client_call(self.db, "probe_create", {"name": "b"}, "Codex")["isError"])
+            self.assertTrue(client_call(self.db, "probe_create", {"name": "b"}, "Claude")["isError"])
+            # A malformed ID is also anonymous.
+            self.assertFalse(client_call(self.db, "probe_create", {"name": "c"}, "Codex", "../x")["isError"])
 
     def test_session_table_is_bounded_ended_first(self):
         for index in range(mcp_sessions.MAX_SESSIONS + 5):
             mcp_sessions.touch(f"session-{index:08d}", "c")
             self.now[0] += 1
         self.assertLessEqual(len(mcp_sessions._sessions), mcp_sessions.MAX_SESSIONS)
+
+
+class RefusalTests(ApprovalBase):
+    """Spec 126.20: CellXplorer never asks in its own window; a client that cannot ask is refused at once."""
+
+    def setUp(self):
+        super().setUp()
+        mcp_approvals.WAIT_SECONDS = 5
+
+    def assert_refused(self, result, reason):
+        self.assertTrue(result["isError"])
+        self.assertEqual(
+            result["structuredContent"], {"state": "refused", "reason": reason, "asked_in_client": False, "nothing_ran": True}
+        )
+        self.assertEqual(mcp_approvals._approvals, {})
+        self.assertEqual(self.calls, [])
+
+    def test_a_call_without_a_call_id_is_refused_at_once(self):
+        started = time.monotonic()
+        with ClientAnswers("once") as answers:
+            result = mcp_tools.call_tool(self.db, "probe_create", {"name": "x"}, "Codex", SESSION)
+        self.assertLess(time.monotonic() - started, 2)
+        self.assert_refused(result, "client_cannot_ask")
+        self.assertEqual(answers.asked, [])
+        text = self.text(result)
+        self.assertIn("Not run: Probe x.", text)
+        self.assertIn("did not offer to show CellXplorer's questions", text)
+        self.assertIn("the 'Create' setting turned to Allow", text)
+        self.assertIn("Nothing ran and nothing is waiting", text)
+        self.assertNotIn("Activity Center", text)
+
+    def test_a_client_without_form_elicitation_is_refused(self):
+        for category in ("work", "create", "change"):
+            mcp_connector.set_connector(self.db, policies={category: "ask"})
+            with ClientAnswers("once") as answers:
+                result = client_call(self.db, f"probe_{category}", {"name": "x"}, "Codex", SESSION, elicitation_form=False)
+            self.assert_refused(result, "client_cannot_ask")
+            self.assertEqual(answers.asked, [])
+
+    def test_a_script_bridge_is_refused_in_every_category(self):
+        for parent in ("python", "powershell", "cmd", "node"):
+            mcp_sessions.touch(SESSION, "Codex", True, bridge_parent=parent)
+            for category in ("work", "create", "change"):
+                mcp_connector.set_connector(self.db, policies={category: "ask"})
+                with ClientAnswers("once") as answers:
+                    result = client_call(self.db, f"probe_{category}", {"name": "x"}, "Codex", SESSION)
+                self.assert_refused(result, "started_by_script")
+                self.assertEqual(answers.asked, [])
+                self.assertIn("started by a script or shell", self.text(result))
+
+    def test_allow_still_runs_for_a_client_that_cannot_ask(self):
+        mcp_connector.set_connector(self.db, policies={"create": "allow"})
+        self.assertFalse(mcp_tools.call_tool(self.db, "probe_create", {"name": "x"}, "Codex", SESSION)["isError"])
+        self.assertEqual(self.calls, ["x"])
+
+    def test_a_tripped_bulk_guard_does_not_suggest_allow(self):
+        mcp_connector.set_connector(self.db, policies={"create": "allow"})
+        for index in range(mcp_sessions.BULK_LIMIT):
+            mcp_tools.call_tool(self.db, "probe_create", {"name": f"n{index}"}, "Codex", SESSION)
+        result = mcp_tools.call_tool(self.db, "probe_create", {"name": "over"}, "Codex", SESSION)
+        self.assertEqual(result["structuredContent"]["state"], "refused")
+        self.assertNotIn("turned to Allow", self.text(result))
 
 
 class BulkGuardTests(ApprovalBase):
@@ -360,9 +453,9 @@ class BulkGuardTests(ApprovalBase):
     def test_twenty_run_and_the_twenty_first_asks(self):
         self.run_calls(20)
         result = self.call("create", "21")
-        self.assertEqual(result["structuredContent"]["state"], "pending")
-        self.assertEqual(self.pending()[0]["reason"], "bulk")
-        self.assertIn("many changes in a short time", self.pending()[0]["summary"])
+        self.assertEqual(result["structuredContent"]["state"], "unanswered")
+        self.assertEqual(self.asked[0]["reason"], "bulk")
+        self.assertIn("many changes in a short time", self.asked[0]["summary"])
 
     def test_create_and_change_count_together(self):
         self.run_calls(10)
@@ -380,15 +473,13 @@ class BulkGuardTests(ApprovalBase):
 
     def test_grant_covered_calls_trip_it_and_a_session_grant_resets_it(self):
         mcp_connector.set_connector(self.db, policies={"create": "ask"})
-        first = self.call("create", "g")
-        mcp_approvals.decide(first["structuredContent"]["approval_id"], "category")
-        self.run_calls(20)
-        tripped = self.call("create", "t")
-        self.assertEqual(tripped["structuredContent"]["state"], "pending")
-        mcp_approvals.decide(tripped["structuredContent"]["approval_id"], "category")
-        self.assertFalse(self.call("create", "t")["isError"])  # consumes the answered request
+        self.call("create", "g", answer="category")  # runs, and counts as the first of twenty
         self.run_calls(19)
-        self.assertEqual(self.call("create", "u")["structuredContent"]["state"], "pending")
+        tripped = self.call("create", "t", answer="category")
+        self.assertFalse(tripped["isError"])
+        self.assertEqual(self.asked[0]["reason"], "bulk")
+        self.run_calls(19)
+        self.assertEqual(self.call("create", "u")["structuredContent"]["state"], "unanswered")
 
 
 class RouteTests(ApprovalBase):
@@ -411,9 +502,10 @@ class RouteTests(ApprovalBase):
             merged["Authorization"] = f"Bearer {token}"
         return asgi_request(self.app, method, path, headers=merged, body=body)
 
-    def tool(self, name, session=SESSION):
+    def tool(self, name, session=SESSION, **extra):
         return self.request(
-            "POST", "/api/mcp/tools/call", {"name": name, "arguments": {"name": "r"}, "client_name": "Codex", "session_id": session},
+            "POST", "/api/mcp/tools/call",
+            {"name": name, "arguments": {"name": "r"}, "client_name": "Codex", "session_id": session, **extra},
             token=self.token,
         )[2]
 
@@ -422,61 +514,95 @@ class RouteTests(ApprovalBase):
         self.assertEqual(status, 200)
         self.assertEqual(body["policies"], {"work": "ask", "create": "ask", "change": "off"})
         self.assertNotIn("allow_save", body)
+        self.assertNotIn("approve_in_client", body)
         self.assertEqual(self.request("PUT", "/api/mcp/settings", {"policies": {"work": "off"}})[0], 422)
         self.assertEqual(self.request("PUT", "/api/mcp/settings", {"allow_save": True})[0], 422)
+        self.assertEqual(self.request("PUT", "/api/mcp/settings", {"approve_in_client": True})[0], 422)
 
-    def test_tasks_list_carries_pending_approvals(self):
-        self.assertEqual(self.request("GET", "/api/mcp/tasks")[2]["pending_approvals"], 0)
-        self.tool("probe_create")
-        self.assertEqual(self.request("GET", "/api/mcp/tasks")[2]["pending_approvals"], 1)
+    def test_nothing_waits_for_an_answer_in_the_window(self):
+        # Spec 126.20: no pending list, no count and no decision route in the app.
+        self.assertNotIn("pending_approvals", self.request("GET", "/api/mcp/tasks")[2])
+        self.assertEqual(self.request("GET", "/api/mcp/approvals")[0], 404)
+        self.assertIn(self.request("POST", "/api/mcp/approvals/a_x/decision", {"decision": "once"})[0], (404, 405))
+        self.assertFalse(hasattr(mcp_approvals, "pending_list"))
+        self.assertFalse(hasattr(mcp_approvals, "pending_count"))
+        # A call from a client that cannot ask is refused, not left waiting.
+        refused = self.tool("probe_create")
+        self.assertEqual(refused["structuredContent"]["state"], "refused")
 
-    def test_approval_flow_through_routes(self):
-        pending = self.tool("probe_create")
-        approval_id = pending["structuredContent"]["approval_id"]
-        status, _, body = self.request("GET", "/api/mcp/approvals")
+    def answer_through_route(self, decision):
+        mcp_approvals.WAIT_SECONDS = 5
+        out = {}
+        thread = threading.Thread(
+            target=lambda: out.update(r=self.tool("probe_create", call_id=call_id(), elicitation_form=True))
+        )
+        thread.start()
+        for _ in range(250):
+            if self.waiting():
+                break
+            time.sleep(0.02)
+        approval_id = self.waiting()[0].approval_id
+        status, _, body = self.request(
+            "POST", f"/api/mcp/approvals/{approval_id}/client-decision",
+            {"decision": decision, "session_id": SESSION}, token=self.token,
+        )
+        thread.join(5)
+        return status, body, out["r"], approval_id
+
+    def test_session_grant_through_the_client_route_and_sessions_list(self):
+        status, body, result, approval_id = self.answer_through_route("category")
+        self.assertEqual((status, body), (200, {"approval_id": approval_id, "decision": "category"}))
+        self.assertFalse(result["isError"])
+        status, _, sessions = self.request("GET", "/api/mcp/sessions")
         self.assertEqual(status, 200)
-        self.assertEqual(body["pending"][0]["approval_id"], approval_id)
-        self.assertEqual(body["sessions"][0]["session_id"], SESSION)
-        self.assertEqual(body["sessions"][0]["grants"], [])
-        status, _, _ = self.request("POST", f"/api/mcp/approvals/{approval_id}/decision", {"decision": "category"})
-        self.assertEqual(status, 200)
-        self.assertEqual(self.request("POST", f"/api/mcp/approvals/{approval_id}/decision", {"decision": "once"})[0], 409)
-        self.assertEqual(self.request("POST", "/api/mcp/approvals/a_nope/decision", {"decision": "once"})[0], 404)
-        self.assertEqual(self.request("POST", f"/api/mcp/approvals/{approval_id}/decision", {"decision": "bogus"})[0], 422)
-        self.assertEqual(self.request("GET", "/api/mcp/approvals")[2]["sessions"][0]["grants"], ["create"])
-        self.assertFalse(self.tool("probe_create")["isError"])
+        self.assertEqual(sessions["sessions"][0]["session_id"], SESSION)
+        self.assertEqual(sessions["sessions"][0]["grants"], ["create"])
+        self.assertIn("sent", sessions["sessions"][0])
         event = self.db.query(ActivityEvent).filter_by(action="mcp_approval").one()
         self.assertEqual(
-            event.details, {"client": "Default", "tool": "probe_create", "category": "create", "decision": "category"}
+            event.details,
+            {"client": "Default", "tool": "probe_create", "category": "create", "decision": "category", "via": "ai_client"},
         )
         self.assertIn("Probe r", event.message)
-        status, _, _ = self.request("POST", f"/api/mcp/sessions/{SESSION}/revoke", {})
-        self.assertEqual(status, 200)
-        self.assertEqual(self.request("GET", "/api/mcp/approvals")[2]["sessions"][0]["grants"], [])
+        self.assertEqual(self.request("POST", f"/api/mcp/sessions/{SESSION}/revoke", {})[0], 200)
+        self.assertEqual(self.request("GET", "/api/mcp/sessions")[2]["sessions"][0]["grants"], [])
         self.assertEqual(self.request("POST", "/api/mcp/sessions/nope/revoke", {})[0], 404)
+
+    def test_client_route_refuses_everything_and_unknown_answers(self):
+        self.assertEqual(
+            self.request(
+                "POST", "/api/mcp/approvals/a_x/client-decision", {"decision": "all", "session_id": SESSION}, token=self.token
+            )[0],
+            422,
+        )
+        self.assertEqual(
+            self.request(
+                "POST", "/api/mcp/approvals/a_x/client-decision", {"decision": "once", "session_id": SESSION}, token=self.token
+            )[0],
+            404,
+        )
 
     def test_end_route_needs_the_client_key_and_ends_the_session(self):
         self.tool("probe_create")
         self.assertEqual(self.request("POST", f"/api/mcp/sessions/{SESSION}/end", {})[0], 401)
         status, _, body = self.request("POST", f"/api/mcp/sessions/{SESSION}/end", {}, token=self.token)
         self.assertEqual((status, body), (200, {"ended": True}))
-        self.assertEqual(self.request("GET", "/api/mcp/approvals")[2], {"pending": [], "sessions": []})
+        self.assertEqual(self.request("GET", "/api/mcp/sessions")[2], {"sessions": []})
 
-    def test_turning_the_connection_off_ends_sessions_and_pending(self):
+    def test_turning_the_connection_off_ends_sessions(self):
         self.tool("probe_create")
         self.request("PUT", "/api/mcp/settings", {"enabled": False})
-        self.assertEqual(self.request("GET", "/api/mcp/approvals")[2], {"pending": [], "sessions": []})
+        self.assertEqual(self.request("GET", "/api/mcp/sessions")[2], {"sessions": []})
 
 
 class OriginTests(unittest.TestCase):
-    def test_approval_routes_refuse_a_foreign_origin(self):
+    def test_session_routes_refuse_a_foreign_origin(self):
         from app.main import app
 
         mcp_approvals.reset_for_tests()
         self.addCleanup(mcp_approvals.reset_for_tests)
         for method, path in [
-            ("GET", "/api/mcp/approvals"),
-            ("POST", "/api/mcp/approvals/a_1/decision"),
+            ("GET", "/api/mcp/sessions"),
             ("POST", "/api/mcp/sessions/s_1/revoke"),
         ]:
             status = asgi_request(
@@ -484,7 +610,7 @@ class OriginTests(unittest.TestCase):
             )[0]
             self.assertEqual(status, 403, path)
         self.assertEqual(
-            asgi_request(app, "GET", "/api/mcp/approvals", headers={"Origin": "http://tauri.localhost"})[0], 200
+            asgi_request(app, "GET", "/api/mcp/sessions", headers={"Origin": "http://tauri.localhost"})[0], 200
         )
 
 

@@ -43,6 +43,7 @@ from app.services import (
     mcp_tools,
 )
 from app.services.filesystem_cleanup import remove_tree
+from tests.mcp_client_answer import ClientAnswers, client_call
 
 GOLDEN = ROOT / "tests" / "fixtures" / "golden_analysis" / "sources"
 COPIES = {
@@ -58,14 +59,25 @@ def call(db, tool, /, **arguments):
 
 
 def call_asking(db, tool, /, **arguments):
-    """A call that must ask (it carries accepted findings): ask, let the scientist agree once, repeat the call."""
-    with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-        first = mcp_tools.call_tool(db, tool, arguments)
-    pending = first.get("structuredContent") or {}
-    if first.get("isError") and pending.get("state") == "pending":
-        mcp_approvals.decide(pending["approval_id"], "once")
-        return mcp_tools.call_tool(db, tool, arguments)
-    return first
+    """A call that must ask (it carries accepted findings): the scientist allows it once in the client's question."""
+    with ClientAnswers("once"):
+        return client_call(db, tool, arguments)
+
+
+def ask(db, tool, answer=None, /, **arguments):
+    """The call from a client that asks; the scientist answers ``answer`` (None: leaves it open).
+
+    ``(result, asked, approvals)``: the client's questions and the approvals stored on the server for them.
+    """
+    approvals = []
+
+    def answering(event):
+        approvals.append(mcp_approvals._approvals[event["approval_id"]])
+        return answer(event) if callable(answer) else answer
+
+    with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01), ClientAnswers(answering) as answers:
+        result = client_call(db, tool, arguments)
+    return result, answers.asked, approvals
 
 
 def structured(result):
@@ -242,12 +254,13 @@ class ImportTests(EndToEndBase):
         cells = [{"name": "Single", "files": [env.path("cell one.ndax")]}]
         env.wait(call(self.db, "import_cells", cells=cells, request_id="e2e-repeat"))
         mcp_connector.set_connector(self.db, policies={"create": "ask"})
-        with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-            result = call(self.db, "import_cells", cells=cells, request_id="e2e-repeat")
-        self.assertIn("Waiting for approval", error_text(result))
-        details = " ".join(mcp_approvals.pending_list()[0]["details"])
-        self.assertIn("already started", details)
-        self.assertIn("only reports", details)
+        result, asked, approvals = ask(self.db, "import_cells", cells=cells, request_id="e2e-repeat")
+        self.assertEqual(result["structuredContent"]["state"], "unanswered")
+        self.assertEqual(len(asked), 1)  # it still asks in the client
+        for lines in (approvals[0].details, asked[0]["consequences"]):  # stored, and in the client's question
+            text = " ".join(lines)
+            self.assertIn("already started", text)
+            self.assertIn("only reports", text)
 
     def test_only_imports_started_by_an_ai_client_are_readable(self):
         job_id = background_jobs.create_job(
@@ -261,18 +274,18 @@ class ImportTests(EndToEndBase):
         copy = env.path("cell three copy.ndax")
         mcp_connector.set_connector(self.db, policies={"create": "ask"})
         call(self.db, "check_files", paths=[copy])  # reading it first lets the refusal come before the approval
-        with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-            text = error_text(call(self.db, "import_cells", cells=[{"name": "Fresh", "files": [copy]}]))
-        self.assertIn("already in the library, in cell 'Three'", text)
-        self.assertEqual(mcp_approvals.pending_count(), 0)
+        result, asked, _ = ask(self.db, "import_cells", cells=[{"name": "Fresh", "files": [copy]}])
+        self.assertIn("already in the library, in cell 'Three'", error_text(result))
+        self.assertEqual(asked, [])  # refused before the client was asked
         # Reach: with only another folder in scope the owner is neither named nor identifiable.
         folder = Folder(name="Mine")
         self.db.add(folder)
         self.db.commit()
         mcp_access.update_settings(self.db, scope_mode="folders", folder_ids=[folder.id])
         self.db.commit()
-        with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-            hidden = error_text(call(self.db, "import_cells", cells=[{"name": "Fresh", "files": [copy]}]))
+        hidden_result, asked, _ = ask(self.db, "import_cells", cells=[{"name": "Fresh", "files": [copy]}])
+        hidden = error_text(hidden_result)
+        self.assertEqual(asked, [])
         self.assertNotIn("Three", hidden)
         self.assertIn("cells the assistant cannot see", hidden)
         row = structured(call(self.db, "check_files", paths=[copy]))["files"][0]
@@ -322,26 +335,30 @@ class ContinuationTests(EndToEndBase):
         env.prepare("cell three.ndax")
         mcp_file_inspect.reset_for_tests()  # nothing was checked yet
         accept = ["nominal_capacity_mismatch"]
-        with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-            refused = error_text(call(self.db, "attach_continuation", cell_id=self.one, files=[three], accept_findings=accept))
-        self.assertIn("check_continuation or check_files first", refused)
-        self.assertEqual(mcp_approvals.pending_count(), 0)
+        refused, asked, _ = ask(self.db, "attach_continuation", "once", cell_id=self.one, files=[three], accept_findings=accept)
+        self.assertIn("check_continuation or check_files first", error_text(refused))
+        self.assertEqual(asked, [])  # refused before the client was asked
         structured(call(self.db, "check_continuation", cell_id=self.one, paths=[three]))
-        with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-            asked = call(self.db, "attach_continuation", cell_id=self.one, files=[three], accept_findings=accept)
-        self.assertEqual(asked["structuredContent"]["state"], "pending")
-        card = mcp_approvals.pending_list()[0]
-        self.assertTrue(any("differs by more than 5%" in line for line in card["accepted_findings"]))  # the real message
         real = files_router.inspect_cell_continuation_sources
 
         def reworded(*args, **kwargs):  # the same real chain, whose finding now says something else
             analysis = real(*args, **kwargs)
             return {**analysis, "findings": [dict(f, message=f["message"] + " Check the capacity again.") for f in analysis["findings"]]}
 
-        mcp_approvals.decide(asked["structuredContent"]["approval_id"], "once")
-        with mock.patch.object(files_router, "inspect_cell_continuation_sources", side_effect=reworded):
-            text = error_text(call(self.db, "attach_continuation", cell_id=self.one, files=[three], accept_findings=accept))
-        self.assertIn("findings changed", text)
+        rewording = mock.patch.object(files_router, "inspect_cell_continuation_sources", side_effect=reworded)
+        self.addCleanup(rewording.stop)
+
+        def allow_then_reword(event):  # the finding changes after the scientist saw it and before the handler runs
+            rewording.start()
+            return "once"
+
+        result, asked, _ = ask(self.db, "attach_continuation", allow_then_reword, cell_id=self.one, files=[three], accept_findings=accept)
+        rewording.stop()
+        self.assertEqual(len(asked), 1)
+        # The client's question lists the real message the scientist accepts.
+        self.assertTrue(any("differs by more than 5%" in line for line in asked[0]["consequences"]))
+        self.assertFalse(any(str(env.src) in line for line in asked[0]["consequences"]))  # no folder path
+        self.assertIn("findings changed", error_text(result))
         self.db.expire_all()
         self.assertEqual(env.source_names("One"), ["cell one.ndax"])
 
@@ -480,37 +497,33 @@ class ApprovalAndPrecheckTests(EndToEndBase):
 
         import_search_index.save_config(self.db, index_config("\\\\nas.example\\lab share"))  # a folder the scientist chose
         with mock.patch.object(files_router, "inspect_import_paths", side_effect=AssertionError("a file was read")), \
-                mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01), \
                 mock.patch.object(Path, "is_file", autospec=True, side_effect=lambda p: False if str(p).startswith("\\\\") and (_ for _ in ()).throw(AssertionError("network path touched")) else Path.exists(p)):
-            result = call(self.db, "import_cells", cells=[{"name": "Fresh", "files": [one, unc]}])
-        # The call waits for the scientist; nothing was hashed or parsed to get there.
-        self.assertIn("Waiting for approval", error_text(result))
-        pending = mcp_approvals.pending_list()
-        self.assertEqual(len(pending), 1)
-        details = "\n".join(pending[0]["details"])
-        self.assertIn(one, details)  # the real path, for the scientist only
+            result, asked, approvals = ask(self.db, "import_cells", cells=[{"name": "Fresh", "files": [one, unc]}])
+        # The client was asked; nothing was hashed or parsed to get there.
+        self.assertEqual(result["structuredContent"]["state"], "unanswered")
+        self.assertEqual(len(asked), 1)
+        details = "\n".join(approvals[0].details)
+        self.assertIn(one, details)  # the real path, kept on the server only
         self.assertIn(unc, details)
-        self.assertNotIn(env.src.name, json.dumps(result))
-        self.assertNotIn(env.src.name, pending[0]["summary"])
-        self.assertNotIn("my data", pending[0]["summary"])
+        sent = "\n".join([asked[0]["summary"], *asked[0].get("consequences", [])])
+        for folder in (str(env.src), "my data", "nas.example", "lab share"):
+            self.assertNotIn(folder, sent)  # never a folder path in the client's question
+            self.assertNotIn(folder, json.dumps(result))
+        self.assertNotIn(env.src.name, approvals[0].summary)
 
     def test_the_clients_own_prompt_never_gets_the_detail_lines(self):
         one = self.env.path("cell one.ndax")
-        mcp_connector.set_connector(self.db, policies={"create": "ask"}, approve_in_client_too=True)
+        mcp_connector.set_connector(self.db, policies={"create": "ask"})
         mcp_calls.reset_for_tests()
-        with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-            call_result = mcp_tools.call_tool(
-                self.db, "import_cells", {"cells": [{"name": "Fresh", "files": [one]}]}, "client", None, call_id="e2e-call-1",
-                elicitation_form=True,
-            )
-        events = [e for e in mcp_calls.get("e2e-call-1").events if e.get("type") == "approval_wait"]
+        call_result, events, approvals = ask(self.db, "import_cells", cells=[{"name": "Fresh", "files": [one]}])
         self.assertTrue(call_result["isError"])
         self.assertTrue(events)  # the client was asked, with what it may see
         for event in events:
-            text = json.dumps(event)
-            for forbidden in ("details", "findings", "my data", "cell one", ".ndax"):
+            text = "\n".join([json.dumps(event), event["summary"], *event.get("consequences", [])])
+            for forbidden in ("details", "findings", "my data", str(self.env.src), one):
                 self.assertNotIn(forbidden, text)
-        self.assertTrue(mcp_approvals.pending_list()[0]["details"])
+        self.assertTrue(approvals[0].details)  # the detail lines stay on the server
+        self.assertTrue(any(one in line for line in approvals[0].details))
 
     def test_a_new_index_folder_on_a_network_path_is_not_looked_at_before_approval(self):
         from app.services import mcp_index_tools

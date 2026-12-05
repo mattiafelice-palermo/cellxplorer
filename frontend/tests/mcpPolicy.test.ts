@@ -4,10 +4,7 @@ import test from "node:test";
 import {
   actionsOldestFirst,
   aiHeaderLabel,
-  approvalButtons,
-  approvalNotificationText,
   grantsLabel,
-  unannouncedApprovals,
   aiSavedNewAnalysis,
   copyTitle,
   exportStyleForRequest,
@@ -57,42 +54,10 @@ test("backoff doubles from one second to a 30 second cap", () => {
   assert.deepEqual([0, 1, 2, 3, 4, 5, 6, 9].map(pollBackoffMs), [0, 1000, 2000, 4000, 8000, 16000, 30000, 30000]);
 });
 
-test("header label shows while a task works or an approval waits", () => {
+test("header label shows only while a task works; nothing waits for an answer in CellXplorer (Spec 126.20)", () => {
   assert.equal(aiHeaderLabel(0), null);
   assert.equal(aiHeaderLabel(2), "AI · 2 working");
-  assert.equal(aiHeaderLabel(0, 1), "AI · approval needed");
-  assert.equal(aiHeaderLabel(3, 2), "AI · approval needed");
-});
-
-test("approval card buttons map to the four decisions", () => {
-  const buttons = approvalButtons("create");
-  assert.deepEqual(buttons.map((button) => button.decision), ["once", "category", "all", "deny"]);
-  assert.deepEqual(buttons.map((button) => button.label), [
-    "Allow once",
-    "Allow creating new things for this session",
-    "Allow everything for this session",
-    "Deny",
-  ]);
-  assert.equal(buttons[0].primary, true);
-  assert.equal(buttons[3].primary, false);
-  assert.match(approvalButtons("change")[1].label, /changing existing things/);
-});
-
-test("a request asked every time offers only Allow once and Deny (Spec 126.18)", () => {
-  assert.deepEqual(approvalButtons("change", true).map((button) => button.decision), ["once", "deny"]);
-  assert.deepEqual(approvalButtons("change", false).map((button) => button.decision), ["once", "category", "all", "deny"]);
-});
-
-test("approval notifications are bounded, single-line and announced once", () => {
-  assert.deepEqual(approvalNotificationText(null, "Save a new analysis 'A'"), {
-    client: "An AI client", summary: "save a new analysis 'A'",
-  });
-  const text = approvalNotificationText("Codex\n", `x\ny${"z".repeat(500)}`);
-  assert.equal(text.client, "Codex");
-  assert.equal(text.summary.includes("\n"), false);
-  assert.equal(text.summary.length <= 240, true);
-  const announced = new Set(["a_1"]);
-  assert.deepEqual(unannouncedApprovals([{ approval_id: "a_1" }, { approval_id: "a_2" }], announced), [{ approval_id: "a_2" }]);
+  assert.equal(aiHeaderLabel.length, 1);
 });
 
 test("session grants are described", () => {

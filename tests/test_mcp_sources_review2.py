@@ -30,6 +30,7 @@ from app.services import (
     mcp_approvals,
     mcp_connector,
     mcp_file_inspect,
+    mcp_sessions,
     mcp_tasks,
     mcp_tools,
 )
@@ -95,24 +96,28 @@ class NetworkPathTests(Review2Base):
             ("import_cells", dict(cells=[{"name": "Fresh", "files": [UNC]}])),
         )
         for tool, args in calls:
-            with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-                text = error_text(call(self.db, tool, **args))
+            result, asked = base.ask(self.db, tool, **args)
+            text = error_text(result)
             self.assertIn("add_index_folder", text, tool)
             self.assertNotIn("evil.example", text, tool)
-            self.assertEqual(mcp_approvals.pending_count(), 0, tool)
+            self.assertEqual(asked.asked, [], tool)  # refused before the client was asked
         self.assertEqual(self.inspect_calls, [])
 
     def test_a_network_path_inside_an_index_folder_is_asked_about_without_being_touched(self):
         import_search_index.save_config(self.db, base.index_config(NAS))
         inside = NAS + BS + "run one.ndax"
         mcp_connector.set_connector(self.db, policies={"create": "ask", "change": "ask"})
+        questions = []
         for tool, args in (
             ("import_cells", dict(cells=[{"name": "Fresh", "files": [inside]}])),
             ("attach_continuation", dict(cell_id=self.cell.id, files=[inside])),
         ):
-            with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-                self.assertIn("Waiting for approval", error_text(call(self.db, tool, **args)), tool)
-        self.assertEqual(mcp_approvals.pending_count(), 2)
+            result, asked = base.ask(self.db, tool, **args)
+            base.unanswered(result)
+            questions += asked.asked
+        self.assertEqual([q["tool"] for q in questions], ["import_cells", "attach_continuation"])
+        for question in questions:  # the client's question names the file, never its network folder
+            self.assertNotIn("nas.example", "\n".join([question["summary"], *question.get("consequences", [])]))
         self.assertEqual(self.inspect_calls, [])
 
     def test_the_folder_test_is_text_only_and_exact(self):
@@ -137,9 +142,9 @@ class NetworkPathTests(Review2Base):
 
         mcp_index_tools._precheck_add_folder(self.db, mcp_index_tools.AddIndexFolderInput(path=NAS))
         mcp_connector.set_connector(self.db, policies={"change": "ask"})
-        with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-            self.assertIn("Waiting for approval", error_text(call(self.db, "add_index_folder", path=NAS)))
-        self.assertIn(NAS, "\n".join(mcp_approvals.pending_list()[0]["details"]))
+        result, asked = base.ask(self.db, "add_index_folder", path=NAS)
+        base.unanswered(result)
+        self.assertIn(NAS, "\n".join(asked.approvals[0].details))
 
 
 # ----------------------------------------------------------------------------- 2, 13: no build before
@@ -168,21 +173,21 @@ class NothingPreparedBeforeApprovalTests(Review2Base):
         mcp_connector.set_connector(self.db, policies={"change": "ask"})
         scheduled = []
         with mock.patch.object(files_router, "_continuation_header", return_value={"raw": {}, "start_time": "2026-01-05 00:00:00"}), \
-                mock.patch.object(cache, "schedule_build", side_effect=lambda *a, **k: scheduled.append(a) or AssertionError("a build was scheduled")), \
-                mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-            text = error_text(call(self.db, "attach_continuation", cell_id=cell.id, files=[path]))
-        self.assertIn("Waiting for approval", text)  # a chain that is not prepared yet passes; the handler decides later
+                mock.patch.object(cache, "schedule_build", side_effect=lambda *a, **k: scheduled.append(a) or AssertionError("a build was scheduled")):
+            result, asked = base.ask(self.db, "attach_continuation", cell_id=cell.id, files=[path])
+        base.unanswered(result)  # a chain that is not prepared yet passes; the handler decides later
         self.assertEqual(scheduled, [])
-        self.assertEqual(mcp_approvals.pending_count(), 1)
+        self.assertEqual(len(asked.asked), 1)
 
     def test_the_merge_and_reorder_prechecks_never_schedule_a_cache_build(self):
         a = self.make_cell("A-cell", HASH_A, cycles=10)
         b = self.make_cell("B-cell", HASH_B, cycles=6)
         mcp_connector.set_connector(self.db, policies={"change": "ask"})
-        with mock.patch.object(cache, "schedule_build", side_effect=AssertionError("a build was scheduled")), \
-                mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-            text = error_text(call(self.db, "merge_continuation_cell", cell_id=a.id, from_cell_id=b.id))
+        with mock.patch.object(cache, "schedule_build", side_effect=AssertionError("a build was scheduled")):
+            result, asked = base.ask(self.db, "merge_continuation_cell", cell_id=a.id, from_cell_id=b.id)
+        text = error_text(result)
         self.assertNotIn("internal error", text)
+        self.assertEqual(len(asked.asked), 1)  # the precheck and the question were built without a build
 
 
 # ----------------------------------------------------------------------------- 3, 6, 8, 12: the index
@@ -457,39 +462,52 @@ class ApprovalCardTests(base.ContinuationBase):
         self.make_finding()
         mcp_connector.set_connector(self.db, policies={"change": "allow"})
         args = dict(cell_id=self.a.id, from_cell_id=self.b.id, accept_findings=["nominal_capacity_mismatch"])
-        with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-            pending = call(self.db, "merge_continuation_cell", **args)
-        self.assertIn("Waiting for approval", error_text(pending))
-        card = mcp_approvals.pending_list()[0]
-        accepted = chr(10).join(card["accepted_findings"])  # its own list, above the details and never cut
-        self.assertIn("accepts on your behalf", accepted)
+        result, asked = base.ask(self.db, "merge_continuation_cell", "deny", **args)
+        self.assertEqual(len(asked.asked), 1)  # asked in the client although the category allows
+        question = asked.asked[0]
+        self.assertTrue(question["once_only"])
+        lines = question["consequences"]
+        accepted = chr(10).join(lines[: len(asked.approvals[0].accepted)])  # its own list, first and never cut
+        self.assertEqual(lines[0], "Findings the assistant accepts on your behalf:")
         self.assertRegex(accepted, r"(?m)^  - .*apacity")  # the finding's own message, indented
-        self.assertNotIn("accepts on your behalf", chr(10).join(card["details"]))
+        self.assertNotIn("accepts on your behalf", chr(10).join(asked.approvals[0].details))
+        self.assertIn("The scientist declined (answered in this AI client's question)", error_text(result))
         self.assertIsNotNone(self.db.get(Cell, self.b.id))
-        mcp_approvals.decide(pending["structuredContent"]["approval_id"], "deny")
-        self.assertEqual(mcp_approvals.pending_count(), 0)
+        self.assertEqual(mcp_approvals._approvals, {})  # nothing is left waiting
 
     def test_a_call_without_accepted_findings_runs_at_once_when_the_category_allows(self):
         mcp_connector.set_connector(self.db, policies={"change": "allow"})
-        structured(call(self.db, "merge_continuation_cell", cell_id=self.a.id, from_cell_id=self.b.id))
-        self.assertEqual(mcp_approvals.pending_count(), 0)
+        result, asked = base.ask(self.db, "merge_continuation_cell", cell_id=self.a.id, from_cell_id=self.b.id)
+        structured(result)
+        self.assertEqual(asked.asked, [])
+        self.assertIsNone(self.db.get(Cell, self.b.id))
 
     def test_off_still_refuses_a_call_with_accepted_findings(self):
         self.make_finding()
         mcp_connector.set_connector(self.db, policies={"change": "off"})
-        text = error_text(call(self.db, "merge_continuation_cell", cell_id=self.a.id, from_cell_id=self.b.id,
-                               accept_findings=["nominal_capacity_mismatch"]))
-        self.assertIn("off", text.lower())
-        self.assertEqual(mcp_approvals.pending_count(), 0)
+        result, asked = base.ask(self.db, "merge_continuation_cell", "once", cell_id=self.a.id, from_cell_id=self.b.id,
+                                 accept_findings=["nominal_capacity_mismatch"])
+        self.assertIn("off", error_text(result).lower())
+        self.assertEqual(asked.asked, [])
+        self.assertIsNotNone(self.db.get(Cell, self.b.id))
 
     def test_the_agreement_for_a_session_does_not_cover_accepted_findings(self):
         self.make_finding()
         mcp_connector.set_connector(self.db, policies={"change": "ask"})
         args = dict(cell_id=self.a.id, from_cell_id=self.b.id, accept_findings=["nominal_capacity_mismatch"])
-        with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-            first = call(self.db, "merge_continuation_cell", **args)
-        mcp_approvals.decide(first["structuredContent"]["approval_id"], "category")  # allow this category for the session
-        done = structured(call(self.db, "merge_continuation_cell", **args))
+        # A question with accepted findings offers only once or deny: "this category for the session" is refused.
+        result, asked = base.ask(self.db, "merge_continuation_cell", "category", **args)
+        self.assertTrue(asked.asked[0]["once_only"])
+        self.assertEqual([type(e) for e in asked.errors], [ValueError])
+        base.unanswered(result)
+        self.assertIsNotNone(self.db.get(Cell, self.b.id))
+        # Even with the category granted to the session, a call that accepts findings asks again.
+        session = mcp_sessions.touch(None, "Codex")
+        mcp_sessions.grant(session.id, "change")
+        self.assertTrue(session.covers("change"))
+        result, asked = base.ask(self.db, "merge_continuation_cell", "once", **args)
+        self.assertEqual(len(asked.asked), 1)
+        done = structured(result)
         self.assertEqual(done["cell_id"], self.a.id)
 
     def test_the_reorder_card_lists_the_accepted_finding_text(self):

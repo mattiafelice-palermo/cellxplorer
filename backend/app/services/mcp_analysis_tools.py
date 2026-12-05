@@ -502,9 +502,9 @@ ANALYSIS_TOOLS: list[dict[str, Any]] = [
         "description": (
             "Delete one analysis: its spec, saved plots, tag and collection links and cached plot images. Cell data, "
             "source files, replicate groups and other analyses are never touched. title must be the analysis's "
-            "current title. The scientist is ALWAYS asked (even when changes are allowed): on a card in CellXplorer "
-            "and, if they allowed it, in this client's own question, which lists what goes. Only 'Allow once' "
-            "deletes. Call preview_analysis_deletion first. If the analysis changes before they answer, nothing "
+            "current title. The scientist is ALWAYS asked (even when changes are allowed), in this client's own "
+            "question, which lists what goes; a client that cannot show the question cannot delete. Only "
+            "'Allow once' deletes. Call preview_analysis_deletion first. If the analysis changes before they answer, nothing "
             "is deleted. Cannot be undone."
         ),
         "input_model": DeleteAnalysisInput,

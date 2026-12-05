@@ -1,12 +1,12 @@
 export const NOTIFICATION_PREFERENCES_CHANGED = "cellxplorer-notification-preferences-changed";
 const KEY = "cellxplorer-notification-preferences";
 type StorageLike = Pick<Storage, "getItem" | "setItem">;
-export interface NotificationPreferences { inAppEnabled: boolean; windowsDataUpdatesEnabled: boolean; aiApprovalsEnabled: boolean; aiChangesEnabled: boolean }
+export interface NotificationPreferences { inAppEnabled: boolean; windowsDataUpdatesEnabled: boolean; aiChangesEnabled: boolean }
 export function loadNotificationPreferences(storage: StorageLike): NotificationPreferences {
   try {
     const value = JSON.parse(storage.getItem(KEY) ?? "{}");
-    return { inAppEnabled: value?.inAppEnabled !== false, windowsDataUpdatesEnabled: value?.windowsDataUpdatesEnabled !== false, aiApprovalsEnabled: value?.aiApprovalsEnabled !== false, aiChangesEnabled: value?.aiChangesEnabled !== false };
-  } catch { return { inAppEnabled: true, windowsDataUpdatesEnabled: true, aiApprovalsEnabled: true, aiChangesEnabled: true }; }
+    return { inAppEnabled: value?.inAppEnabled !== false, windowsDataUpdatesEnabled: value?.windowsDataUpdatesEnabled !== false, aiChangesEnabled: value?.aiChangesEnabled !== false };
+  } catch { return { inAppEnabled: true, windowsDataUpdatesEnabled: true, aiChangesEnabled: true }; }
 }
 export function saveNotificationPreferences(storage: StorageLike, value: NotificationPreferences): void {
   storage.setItem(KEY, JSON.stringify(value));
@@ -34,12 +34,6 @@ export function isAnalysisNotificationActivation(value: unknown): value is Analy
   if (!value || typeof value !== "object") return false;
   const payload = value as Partial<AnalysisNotificationActivation>;
   return payload.kind === ANALYSIS_NOTIFICATION_KIND && typeof payload.databaseId === "string" && payload.databaseId.trim().length > 0;
-}
-
-export const AI_APPROVAL_NOTIFICATION_KIND = "cellxplorer-ai-approval";
-export interface AiApprovalNotificationActivation { kind: string }
-export function isAiApprovalNotificationActivation(value: unknown): value is AiApprovalNotificationActivation {
-  return !!value && typeof value === "object" && (value as Partial<AiApprovalNotificationActivation>).kind === AI_APPROVAL_NOTIFICATION_KIND;
 }
 
 // Spec 126.12: an AI client created or changed something.

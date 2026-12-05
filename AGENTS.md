@@ -243,7 +243,7 @@ Cellxplorer/
 │           ├── mcp_sent_record.py  Local record of what each AI result sent: sizes, names, counts, never values (Spec 126.12)
 │           ├── mcp_changes.py      Create/change events for desktop notifications (Spec 126.12)
 │           ├── mcp_sessions.py     In-memory bridge sessions, session grants and bulk guard (Spec 126.5)
-│           ├── mcp_approvals.py    Pending approvals, waiting calls and decisions (Spec 126.5)
+│           ├── mcp_approvals.py    Approvals asked in the AI client, waiting calls and decisions (Specs 126.5/126.20)
 │           ├── mcp_task_tools.py   Task, render_figure and save_as_new_analysis tools (Spec 126.3)
 │           ├── mcp_sources.py      MCP list_sources, check/attach/merge/reorder continuations (Spec 126.17)
 │           ├── mcp_file_inspect.py MCP opaque file_ref values and bounded file inspection (Spec 126.17)
@@ -342,7 +342,7 @@ Cellxplorer/
 │   │   ├── features/               Feature-owned frontend modules
 │   │   │   ├── mcp/                AI figure render host, queue loop, AI activity policy; Watch panel, watch figure,
 │   │   │   │                       task copy and visibility policy (Specs 126.3/126.12)
-│   │   │   │                       and AiApprovals.tsx approval cards/sessions (Spec 126.5); mcpAccessPolicy.ts (Spec 126.14); mcpConnectPolicy.ts (choice list and default connection name, Spec 126.16);
+│   │   │   │                       and AiSessions.tsx sessions, grants and Revoke (Specs 126.5/126.20); mcpAccessPolicy.ts (Spec 126.14); mcpConnectPolicy.ts (choice list and default connection name, Spec 126.16);
 │   │   │   │                       AiHelp.tsx and mcpHelpContent.ts, the "How it works" help of Settings → AI connection (Spec 126.15);
 │   │   │   │                       mcpAxisRange.ts, points a drawn figure leaves outside a manual axis range (Spec 126.18)
 │   │   │   └── analyses/
@@ -398,7 +398,6 @@ Cellxplorer/
 │   │   ├── importFolderHistory.ts  Successful-folder Back navigation for the import picker (Spec 088)
 │   │   ├── importProgress.ts         Truthful staged import progress policy (Spec 035.6)
 │   │   ├── notificationPreferences.ts  Independent notification preferences and native batch baseline
-│   │   ├── aiApprovalNotifications.ts  Native Windows AI-approval notification adapter (Spec 126.5)
 │   │   ├── aiChangeNotifications.ts    Native Windows AI-change notification adapter (Spec 126.12)
 │   │   ├── analysisUpdateNotifications.ts  Desktop data-update toast and activation bridge
 │   │   ├── analysisUpdateNoticePolicy.ts  Database-scoped update acknowledgement and counts
@@ -461,7 +460,8 @@ Cellxplorer/
 │   ├── test_mcp_sources_review6.py MCP attach pre-commit writes, late add_index_folder and app-attach callback regressions (Spec 126.17 review 6)
 │   ├── test_mcp_sources_notes.py   Merge keeps or appends notes instead of refusing; AI import fills notes from Remarks (Spec 126.17 Amendment 1)
 │   ├── test_mcp_saved_analysis.py  CE legend keys, update_saved_plot, analysis deletion, out-of-range reports (Spec 126.18)
-│   ├── test_mcp_client_approvals.py Working guide, deletion questions in the client, script bridges, state binding, dismiss (Spec 126.19)
+│   ├── mcp_client_answer.py        Test helper: tool calls from an asking client, answered as the scientist would (Spec 126.20)
+│   ├── test_mcp_client_approvals.py Working guide, questions only in the client, refusals, script bridges, state binding, dismiss (Specs 126.19/126.20)
 │   ├── test_mcp_bulk_raw.py        MCP batch plots/quantities/style, thresholds, step table, raw data file and its load rules (Spec 126.16)
 │   ├── test_mcp_family_golden_parity.py MCP family values against the routes on the golden corpus (Spec 126.8)
 │   ├── test_chargeability.py       Formula matching and raw-curve scientific tests
@@ -587,7 +587,7 @@ Cellxplorer/
 │       ├── beta_installer.rs       Channel-scoped install identity lookup (Specs 023/053.3)
 │       ├── backend_token.rs        Per-launch API token for the window and the sidecar (Spec 126.14)
 │       ├── relaunch.rs             Parent-process-aware desktop relaunch helper
-│       └── update_notifications.rs Windows app/data update, AI approval and AI change toasts and activation events (Specs 020/061/126.5/126.12)
+│       └── update_notifications.rs Windows app/data update and AI change toasts and activation events (Specs 020/061/126.12)
 ├── run.py                          Runs FastAPI with the built frontend
 ├── README.md                       Project overview and quick-start commands
 ├── spec.md                         Original domain specification

@@ -124,12 +124,13 @@ connection is on (off by default, `mcp.enabled` in `AppSetting`).
   the backend names the session's client from it, and a session belongs to one client. Disabling the
   connection deletes the file and every key; revoking a client ends its sessions. A bridge without a
   key stops with a message that says so; it never runs without one.
-- **Routes.** `/api/mcp/settings`, approvals, sessions, tasks and render-queue routes serve the app
-  window. The connector routes (`require_connector`) are exactly `api_guard.CONNECTOR_PATTERNS`
-  (a test compares them with the router): tools, call events/cancel, resources, prompts, session
-  end, and `approvals/{id}/client-decision`. That last one is the only approval route a client key
-  may use (the scientist answers in the client's own prompt); it is bound to the key's session and to
-  "Approve in the AI client too". Tool failures are MCP `isError` results, not HTTP errors.
+- **Routes.** `/api/mcp/settings`, sessions (`GET /api/mcp/sessions`, revoke, sent-record export),
+  tasks and render-queue routes serve the app window. The connector routes (`require_connector`) are
+  exactly `api_guard.CONNECTOR_PATTERNS` (a test compares them with the router): tools, call
+  events/cancel, resources, prompts, session end, and `approvals/{id}/client-decision`. That last one
+  is the only approval route there is (Spec 126.20: CellXplorer never asks in its own window, so there
+  is no app decision route or pending list); it is bound to the key's session. Tool failures are MCP
+  `isError` results, not HTTP errors.
 - **Tools live in the backend** (`services/mcp_tools.py`): a Pydantic input model per tool, with the
   schema generated from it. Tools never edit, delete or move data, and never return source paths,
   headers, notes or the activity log. Library names reach the model, so descriptions say they are data.
@@ -333,22 +334,28 @@ connection is on (off by default, `mcp.enabled` in `AppSetting`).
   register cancel hooks (`add_hook`), so a cancel wakes an approval wait, withdraws a queued figure and
   cancels a calculation. A cancel that arrives before its call is remembered (tombstone). The bridge
   long-polls `GET /api/mcp/calls/{id}/events` only when it has a progress token or can elicit.
-  *Approvals:* still owned by `mcp_approvals`; the client's answer arrives at `POST
-  /approvals/{id}/client-decision` (403 when `mcp.approve_in_client` is off; needs the same session; logged
-  with via `ai_client`), the app's answer closes the client's prompt, and the assistant cannot answer one.
-  Spec 126.19: whether the client is asked is `mcp_tools._client_block` (no form elicitation, setting off,
-  accepted findings, or an always-ask tool on a bridge whose parent program is in
-  `process_identity.SCRIPT_HOSTS`); the reason is returned in the pending result. A deletion's approval is
-  bound to `target_state` (hash of the analysis) as well as its arguments, re-read after Allow; a newer
-  state supersedes the waiting approval. While the client asks, the wait is `WAIT_SECONDS *
-  ELICITED_WAIT_FACTOR` (140 s). Client `cancel` posts `dismiss` (ends the wait, card stays), `decline`
-  is Deny. *Codex behaviour (desktop 26.1123, codex 0.173, verified through `codex app-server`):* Codex
+  *Approvals (Spec 126.20, owner decision: nothing is ever asked in CellXplorer's window):* owned by
+  `mcp_approvals`; the only question is the client's form elicitation, and its answer arrives at `POST
+  /approvals/{id}/client-decision` (once, category, deny or dismiss; needs the same session; logged with
+  via `ai_client`). The assistant cannot answer one. `mcp_tools._client_block` refuses a call that needs
+  approval at once when it cannot be asked: no call ID, no form elicitation, or a bridge whose parent
+  program is in `process_identity.SCRIPT_HOSTS` (every category); nothing waits and nothing is stored.
+  An approval lives only while a call waits on it (`WAIT_SECONDS`, 140 s, inside the 150 s call
+  deadline): unanswered, dismissed (client `cancel`, error or unusable answer) or cancelled, it is
+  withdrawn and the result says nothing ran. `decline` is Deny. "category" grants the session (the
+  client is the trust boundary). One-time approvals (`always_ask` deletions, and calls carrying accepted
+  findings) offer once/deny only. The question's lines are the accepted findings plus
+  `ToolSpec.client_details` (cell names and file base names, never folder paths; `details` with real
+  paths stay on the server for the audit). A deletion's approval is bound to `target_state` (hash of the
+  analysis) as well as its arguments, re-read after Allow; a newer state supersedes the waiting
+  approval. Tests answer through `tests/mcp_client_answer.py` (`client_call`, `ClientAnswers`), which
+  answers each `approval_wait` event as the scientist would. *Codex behaviour (desktop 26.1123, codex 0.173, verified through `codex app-server`):* Codex
   asks its own "Allow the … MCP server to run tool …?" (an elicitation with `_meta.codex_approval_kind:
   "mcp_tool_call"`) before non-read-only tools, then forwards CellXplorer's form question unchanged; a
   question left open 75 s did not time the call out. Codex declines MCP questions itself under approval
   policy `never`. Its model may improvise a script that starts the bridge when the connection drops
   (2026-12-05); the working guide (`app/mcp_guide.py`, `initialize.instructions`, `get_working_guide`,
-  `cellxplorer://guide`) forbids that, and the script-parent check keeps deletions off its questions.
+  `cellxplorer://guide`) forbids that, and the script-parent check refuses such a bridge every approval.
   A call cancelled while it waits withdraws the approval when it was the last waiter, and a change is
   never applied afterwards (`_dispatch` checks `call.cancelled` before the held check, after the gate
   and before the handler; a change already running completes). *Long calculations:*

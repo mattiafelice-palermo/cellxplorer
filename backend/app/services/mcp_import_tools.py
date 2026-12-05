@@ -615,6 +615,21 @@ def _detail_import(db: Session, args: ImportCellsInput) -> list[str]:
     return lines
 
 
+def _client_import(db: Session, args: ImportCellsInput) -> list[str]:
+    """The import for the client's question (Spec 126.20): cell names and file names, no folder paths."""
+    repeat = _detail_import(db, args)
+    if repeat and repeat[0].startswith("This call repeats"):
+        return repeat
+    lines: list[str] = []
+    for entry in args.cells:
+        lines.append(f"New cell: {entry.name.strip()}")
+        lines += [f"  from {mcp_sources.file_label(item)}" for item in entry.files]
+    if args.replicate_group is not None:
+        lines.append(f"Replicate group: {args.replicate_group.name.strip()} ({len(args.replicate_group.cells)} cells)")
+    lines.append("The source files stay where they are.")
+    return lines
+
+
 IMPORT_TOOLS: list[dict[str, Any]] = [
     {
         "name": "check_files",
@@ -638,6 +653,7 @@ IMPORT_TOOLS: list[dict[str, Any]] = [
         "read_only": False,
         "describe": _describe_import,
         "details": _detail_import,
+        "client_details": _client_import,
         "precheck": _precheck_import,
         "findings": _import_findings,
         "description": (

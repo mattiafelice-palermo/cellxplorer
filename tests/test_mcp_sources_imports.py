@@ -51,6 +51,7 @@ from app.services import (
 from app.services.filesystem_cleanup import remove_tree
 from app.services.import_search_catalog import Catalog
 from tests import test_mcp_tasks as tasks_base
+from tests.mcp_client_answer import ClientAnswers, client_call
 from tests.test_analysis_engine import analysis_protocol_header, synth_raw
 from tests.test_import_search import config as index_config
 from tests.test_import_search import fact as index_fact
@@ -70,14 +71,36 @@ def call(db, tool, /, **arguments):
 
 
 def call_asking(db, tool, /, **arguments):
-    """A call that must ask (it carries accepted findings): ask, let the scientist agree once, repeat the call."""
-    with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-        first = mcp_tools.call_tool(db, tool, arguments)
-    pending = first.get("structuredContent") or {}
-    if first.get("isError") and pending.get("state") == "pending":
-        mcp_approvals.decide(pending["approval_id"], "once")
-        return mcp_tools.call_tool(db, tool, arguments)
-    return first
+    """A call that must ask (it carries accepted findings): the scientist allows it once in the client's question."""
+    with ClientAnswers("once"):
+        return client_call(db, tool, arguments)
+
+
+class Asked(ClientAnswers):
+    """``ClientAnswers`` that also keeps each question's stored approval (its server-side ``details``)."""
+
+    def __init__(self, answer=None):
+        super().__init__(answer)
+        self.approvals = []
+
+    def _next(self, event):
+        self.approvals.append(mcp_approvals._approvals[event["approval_id"]])
+        return super()._next(event)
+
+
+def ask(db, tool, answer=None, /, **arguments):
+    """The call from a client that asks; the scientist answers ``answer`` (None: leaves it open). ``(result, asked)``."""
+    with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01), Asked(answer) as asked:
+        result = client_call(db, tool, arguments)
+    return result, asked
+
+
+def unanswered(result):
+    """The question was asked in the client and left open: withdrawn, nothing ran (Spec 126.20)."""
+    assert result["isError"], result
+    data = result["structuredContent"]
+    assert (data["state"], data["client_question"], data["withdrawn"]) == ("unanswered", "timeout", True), data
+    return data
 
 
 def error_text(result):
@@ -524,11 +547,12 @@ class IndexStatusAndSettingsTests(IndexBase):
         folder.mkdir()
         self.set_index([index_fact("C:\\cycling\\a.ndax")])
         mcp_connector.set_connector(self.db, policies={"change": "ask"})
-        with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-            result = call(self.db, "add_index_folder", path=str(folder))
-        self.assertIn("Waiting for approval", error_text(result))
+        result, asked = ask(self.db, "add_index_folder", path=str(folder))
+        unanswered(result)
+        self.assertEqual(len(asked.asked), 1)  # asked in the client's question
         self.assertEqual(len(import_search_index.load_config(self.db)["roots"]), 1)
-        self.assertIn("ask-root", json.dumps(mcp_approvals.pending_list()))
+        self.assertIn("ask-root", "\n".join(asked.approvals[0].details))  # the real path, kept on the server
+        self.assertIn("ask-root", "\n".join(asked.asked[0]["consequences"]))  # the folder the assistant itself gave
 
     def test_refresh_without_folders_is_refused(self):
         self.assertIn("add_index_folder", error_text(call(self.db, "refresh_index")))
@@ -718,12 +742,11 @@ class ImportCellsTests(FileCheckBase):
             "already in the library": dict(cells=[{"name": "Fresh", "files": [a]}]),
         }
         for expected, args in cases.items():
-            with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-                result = self.run_import(**args)
+            result, asked = ask(self.db, "import_cells", **args)
             text = error_text(result)
             self.assertIn(expected, text)
-            self.assertNotIn("Waiting for approval", text)
-            self.assertEqual(mcp_approvals.pending_count(), 0, expected)
+            self.assertNotIn("state", result.get("structuredContent") or {})
+            self.assertEqual(asked.asked, [], expected)  # refused before the client was asked
         self.assertEqual(self.accepted, [])
         self.assertIn(existing.name, error_text(self.run_import(cells=[{"name": "Fresh", "files": [a]}])))
         # An unreadable file is only found by reading it, which waits for the approval.
@@ -735,10 +758,9 @@ class ImportCellsTests(FileCheckBase):
         mcp_connector.set_connector(self.db, policies={"create": "ask"})
         call(self.db, "check_files", paths=[a, b])
         self.chains.append(chain(["mcp-0-0", "mcp-0-1"], findings=[finding("hash_already_linked", "blocking")]))
-        with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-            text = error_text(self.run_import(cells=[{"name": "Chain", "files": [a, b]}]))
-        self.assertIn("hash_already_linked text", text)
-        self.assertEqual(mcp_approvals.pending_count(), 0)
+        result, asked = ask(self.db, "import_cells", cells=[{"name": "Chain", "files": [a, b]}])
+        self.assertIn("hash_already_linked text", error_text(result))
+        self.assertEqual(asked.asked, [])
 
     def test_confirmation_findings_need_accept_findings(self):
         a, b = self.paths("a.ndax", "b.ndax")
@@ -747,9 +769,15 @@ class ImportCellsTests(FileCheckBase):
                             chain(["mcp-0-0", "mcp-0-1"], findings=[gap]), chain(["mcp-0-0", "mcp-0-1"], findings=[gap])])
         refused = self.run_import(cells=[{"name": "Chain", "files": [a, b]}])
         self.assertIn("accept_findings", error_text(refused))
-        # Accepted findings always ask, even with the category on Allow; the card shows each finding.
-        accepted = call_asking(self.db, "import_cells", cells=[{"name": "Chain", "files": [a, b]}], accept_findings=["nominal_capacity_mismatch"])
+        # Accepted findings always ask, even with the category on Allow; the client's question shows each finding.
+        accepted, asked = ask(self.db, "import_cells", "once", cells=[{"name": "Chain", "files": [a, b]}],
+                              accept_findings=["nominal_capacity_mismatch"])
         self.assertFalse(accepted["isError"], accepted)
+        lines = asked.asked[0]["consequences"]
+        self.assertEqual(lines[0], "Findings the assistant accepts on your behalf:")
+        self.assertIn("  - nominal_capacity_mismatch text", lines)
+        self.assertTrue(asked.asked[0]["once_only"])
+        self.assertFalse(any(str(Path(a).parent) in line for line in lines))  # no folder path in the question
 
     def test_bounds_and_folder_rules(self):
         files = self.paths(*[f"f{i}.ndax" for i in range(3)])
@@ -893,9 +921,9 @@ class AttachAndReorderTests(ContinuationBase):
         mcp_connector.set_connector(self.db, policies={"change": "ask"})
         self.analysis["findings"] = [finding("hash_already_linked", "blocking")]
         call(self.db, "check_continuation", cell_id=self.a.id, paths=[self.path])
-        with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-            self.assertIn("hash_already_linked text", error_text(call(self.db, "attach_continuation", cell_id=self.a.id, files=[self.path])))
-        self.assertEqual(mcp_approvals.pending_count(), 0)
+        result, asked = ask(self.db, "attach_continuation", cell_id=self.a.id, files=[self.path])
+        self.assertIn("hash_already_linked text", error_text(result))
+        self.assertEqual(asked.asked, [])
         mcp_connector.set_connector(self.db, policies={"change": "allow"})
         self.analysis["findings"] = [finding("nominal_capacity_mismatch", "confirmation")]
         text = error_text(call(self.db, "attach_continuation", cell_id=self.a.id, files=[self.path]))
@@ -998,11 +1026,10 @@ class MergeTests(ContinuationBase):
         self.db.add(CellMetadata(cell_id=self.b.id, key="lab_book", value="keep me"))
         self.db.commit()
         mcp_connector.set_connector(self.db, policies={"change": "ask"})
-        with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-            text = error_text(self.merge())
-        self.assertIn("user metadata", text)
-        self.assertNotIn("Waiting for approval", text)
-        self.assertEqual(mcp_approvals.pending_count(), 0)
+        result, asked = ask(self.db, "merge_continuation_cell", cell_id=self.a.id, from_cell_id=self.b.id)
+        self.assertIn("user metadata", error_text(result))
+        self.assertNotIn("state", result.get("structuredContent") or {})
+        self.assertEqual(asked.asked, [])
 
     def test_blocking_and_confirmation_findings(self):
         self.source_of(self.b)[0].nominal_capacity_mah = 3.5
@@ -1031,9 +1058,9 @@ class MergeTests(ContinuationBase):
 
     def test_merge_asks_first_and_shows_what_removal_means(self):
         mcp_connector.set_connector(self.db, policies={"change": "ask"})
-        with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
-            error_text(self.merge())
-        summary = mcp_approvals.pending_list()[0]["summary"]
+        result, asked = ask(self.db, "merge_continuation_cell", cell_id=self.a.id, from_cell_id=self.b.id)
+        unanswered(result)
+        summary = asked.asked[0]["summary"]  # what the client's question says
         self.assertIn("remove cell", summary)
         self.assertIn("empty", summary)
         self.db.expire_all()

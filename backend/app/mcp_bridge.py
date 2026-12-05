@@ -51,7 +51,15 @@ JOIN_SECONDS = 5.0
 DRAIN_SECONDS = 5.0
 ELICITATION_MIN_PROTOCOL = "2025-06-18"
 # The client's own prompt offers only these; grants for a session come from the app window (Review 2 R2-F1).
-DECISIONS = ("once", "deny")
+DECISIONS = ("once", "category", "deny")
+# A one-time approval (deletion, accepted findings) offers only these (Spec 126.18).
+ONCE_ONLY_DECISIONS = ("once", "deny")
+# What "Allow for this session" grants, per category (Spec 126.20).
+SESSION_LABELS = {
+    "create": "Allow creating new things for this session",
+    "change": "Allow changes for this session",
+    "work": "Allow task work for this session",
+}
 
 # The working guide the client gets at connect (Spec 126.19); the full text is get_working_guide.
 INSTRUCTIONS = mcp_guide.INSTRUCTIONS
@@ -63,7 +71,6 @@ MSG_NOT_RUNNING_OR_OFF = (
     "Settings → AI connection."
 )
 MSG_OFF = "The CellXplorer AI connection is off. Turn it on in Settings → AI connection."
-MSG_APPROVE_OFF = "Answering approvals in the AI client is off in Settings → AI connection; answer in the CellXplorer window."
 MSG_RECONNECT = (
     "CellXplorer refused this client's key. It may have been revoked or replaced: copy the setup "
     "command again from Settings → AI connection (New key)."
@@ -233,9 +240,6 @@ class Bridge:
         except http.client.HTTPException:  # e.g. IncompleteRead when the backend stops mid-reply
             raise BridgeError("CellXplorer stopped before it finished answering.") from None
         if status == 403:
-            detail = parsed.get("detail") if isinstance(parsed, dict) else None
-            if isinstance(detail, str) and "Approving in the AI client" in detail:
-                raise BridgeError(MSG_APPROVE_OFF)
             raise BridgeError(MSG_OFF)
         if status == 401:
             raise BridgeError(MSG_RECONNECT)
@@ -444,11 +448,14 @@ class Bridge:
                 self._outgoing.pop(outgoing.request_id, None)
                 return
             self._elicitations[approval_id] = outgoing
+        once_only = bool(event.get("once_only"))
         labels = {
             "once": "Allow once",
+            "category": SESSION_LABELS.get(str(event.get("category") or ""), "Allow this kind of action for this session"),
             "deny": "Deny",
         }
-        message = _question_text(summary, event.get("consequences"), bool(event.get("once_only")))
+        choices = ONCE_ONLY_DECISIONS if once_only else DECISIONS
+        message = _question_text(summary, event.get("consequences"), once_only)
         self._send(
             {
                 "jsonrpc": "2.0",
@@ -462,8 +469,8 @@ class Bridge:
                             "decision": {
                                 "type": "string",
                                 "title": "Your answer",
-                                "enum": list(DECISIONS),
-                                "enumNames": [labels[key] for key in DECISIONS],
+                                "enum": list(choices),
+                                "enumNames": [labels[key] for key in choices],
                             }
                         },
                         "required": ["decision"],
@@ -481,8 +488,8 @@ class Bridge:
             self._notify("notifications/cancelled", {"requestId": outgoing.request_id, "reason": "No longer needed"})
             return
         decision = _decision_of(outgoing.response)
-        if decision is None:
-            return  # unusable: the app can still answer
+        if decision is None or (once_only and decision not in ONCE_ONLY_DECISIONS):
+            decision = "dismiss"  # unusable: nothing runs, and the call is told the question was not answered
         try:
             self._request(
                 "POST",
@@ -785,17 +792,22 @@ MAX_QUESTION_LINES = 12
 
 
 def _question_text(summary: str, details: Any, once_only: bool) -> str:
-    """The client's question: the action, its consequences (Spec 126.19) and where else to answer."""
+    """The client's question: the action and its consequences (Spec 126.19). CellXplorer asks only here."""
     lines = [f"CellXplorer asks before this runs: {summary}"]
     if isinstance(details, list):
         shown = [str(line)[:300] for line in details if isinstance(line, str) and line.strip()][:MAX_QUESTION_LINES]
         if shown:
             lines.append("")
-            lines.extend(f"- {line}" for line in shown)
+            for line in shown:
+                text = line.strip()
+                # A heading ("Findings the assistant accepts on your behalf:") stays; items are bulleted once.
+                lines.append(text if text.endswith(":") else f"- {text.removeprefix('- ')}")
     lines.append("")
     if once_only:
         lines.append("CellXplorer asks every time for this; Allow once applies to this one call.")
-    lines.append("You can answer here or in the CellXplorer window; the first answer counts.")
+    else:
+        lines.append("Allow for this session covers this kind of action until this connection ends.")
+    lines.append("If you close this question, nothing runs.")
     return "\n".join(lines)
 
 
@@ -803,7 +815,7 @@ def _decision_of(response: dict) -> "str | None":
     """The scientist's choice from an elicitation answer; ``None`` for nonsense.
 
     ``decline`` is Deny. ``cancel`` (closed without an answer) and an error are ``dismiss``: the call
-    stops waiting and the CellXplorer card stays (Spec 126.19).
+    stops waiting and the approval is withdrawn (Spec 126.20).
     """
     if "error" in response:
         return "dismiss"

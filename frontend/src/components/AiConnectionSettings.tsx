@@ -145,7 +145,7 @@ function IssuedKeyPanel({
         )}
         {jsonFirst ? [jsonBlock, commandBlock] : [commandBlock, jsonBlock]}
         <Text size="sm" c="dimmed">
-          CellXplorer asks you itself where it matters, so a client may run its tools without its own prompt. To have Codex also ask before anything other than reading, add{" "}
+          CellXplorer asks its own question in the AI client where it matters, so a client may run its tools without its own prompt. To have Codex also ask before anything other than reading, add{" "}
           <Code>default_tools_approval_mode = "writes"</Code> under <Code>[mcp_servers.{issued.bridge.server_name}]</Code> in Codex's <Code>config.toml</Code>.
         </Text>
         {!issued.bridge.installed && (
@@ -343,20 +343,9 @@ export function AiConnectionSettings() {
                 />
               </Group>
             ))}
-            <Group justify="space-between" wrap="nowrap" align="flex-start">
-              <div>
-                <Text size="sm" fw={600}>{SETTINGS_LABELS.approveInClient}</Text>
-                <Text size="xs" c="dimmed">
-                  Off by default. Turning it on trusts the AI client program: a client that can run commands could answer for you. An answer given there allows one call only; Allow for this session, Allow everything and any approval that carries accepted findings are answered only in CellXplorer. Deletions are asked there too, never to a connection started by a script or shell.
-                </Text>
-              </div>
-              <Switch
-                checked={data?.approve_in_client ?? false}
-                disabled={!data?.enabled || update.isPending}
-                aria-label={SETTINGS_LABELS.approveInClient}
-                onChange={(event) => update.mutate({ approve_in_client: event.currentTarget.checked })}
-              />
-            </Group>
+            <Text size="xs" c="dimmed">
+              Ask means the AI client shows CellXplorer's question in your conversation: Allow once, allow this kind of action for this session, or Deny. CellXplorer never asks in its own window. A client that cannot show the question is refused; set a category to Allow if that client should go ahead without asking. Deleting an analysis is always asked, and only a client that can ask may do it.
+            </Text>
           </Stack>
         </Paper>
         <Paper withBorder p="md">

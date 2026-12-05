@@ -18,6 +18,7 @@ from app import config
 from app.services import (
     mcp_access,
     mcp_approvals,
+    mcp_calls,
     mcp_changes,
     mcp_client_config,
     mcp_connector,
@@ -27,6 +28,7 @@ from app.services import (
     mcp_tools,
 )
 from tests import test_mcp_tasks as tasks_base
+from tests.mcp_client_answer import call_id
 
 SA, SB = "session-aaaaaaaa", "session-bbbbbbbb"
 
@@ -112,14 +114,22 @@ class TaskBoundApprovalTests(tasks_base.TasksBase):
 
     def test_a_covered_call_over_the_bulk_limit_asks_instead_of_running(self):
         mcp_connector.set_connector(self.db, policies={"create": "allow"})
-        session = mcp_sessions.touch(SA, "Codex", None, None)
+        # A client that shows CellXplorer's question (Spec 126.20): only such a call is asked.
+        session = mcp_sessions.touch(SA, "Codex", True, None)
         for _ in range(mcp_sessions.BULK_LIMIT):
             mcp_sessions.record_run(session)
         spec = mcp_tools._TOOLS["save_as_new_analysis"]
         parsed = spec.input_model.model_validate({"task_id": "t_x", "title": "T", "request_id": "request-0002"})
-        with mock.patch.object(mcp_approvals, "await_decision", return_value=(mcp_approvals.DENIED, None)) as ask:
-            refusal, counted = mcp_tools._gate(self.db, spec, parsed, session)
+        call = mcp_calls.open_call(call_id(), session.id, session.client_name, elicitation=True)
+        token = mcp_calls.CURRENT.set(call)
+        try:
+            with mock.patch.object(mcp_approvals, "await_decision", return_value=(mcp_approvals.DENIED, None)) as ask:
+                refusal, counted = mcp_tools._gate(self.db, spec, parsed, session)
+        finally:
+            mcp_calls.CURRENT.reset(token)
+            mcp_calls.close_call(call)
         self.assertEqual(ask.call_args.args[5], "bulk")
+        self.assertIs(ask.call_args.kwargs["call"], call)
         self.assertIn("declined", text_of(refusal))
         self.assertFalse(counted)
 

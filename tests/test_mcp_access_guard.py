@@ -11,6 +11,7 @@ import sys
 import time
 import tempfile
 import textwrap
+import threading
 import tomllib
 import unittest
 from pathlib import Path
@@ -37,6 +38,7 @@ from app.services import (
     mcp_tools,
 )
 from tests import test_mcp_approvals as approvals_base
+from tests.mcp_client_answer import call_id as new_call_id
 
 SESSION = approvals_base.SESSION
 OTHER = approvals_base.OTHER
@@ -104,6 +106,40 @@ class GuardedAppBase(approvals_base.ApprovalBase):
             headers["Authorization"] = f"Bearer {key}"
         return asgi(self.app, method, path, headers=headers, body=body, host=host)
 
+    def start_waiting_call(self, name, client_id):
+        """A create call from an asking client, waiting for the scientist's answer in the client (Spec 126.20).
+
+        Returns the waiting approval's ID and a function that joins the call and returns its result.
+        """
+        patcher = mock.patch.object(mcp_approvals, "WAIT_SECONDS", 5.0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        out = {}
+
+        def run():
+            db = self.factory()
+            try:
+                out["result"] = mcp_tools.call_tool(
+                    db, "probe_create", {"name": name}, "A", SESSION, call_id=new_call_id(), elicitation_form=True,
+                    client_id=client_id,
+                )
+            finally:
+                db.close()
+
+        thread = threading.Thread(target=run)
+        thread.start()
+        self.addCleanup(thread.join, 10)
+        deadline = time.monotonic() + 5
+        while not self.waiting() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(len(self.waiting()), 1)
+
+        def finish():
+            thread.join(10)
+            return out["result"]
+
+        return self.waiting()[0].approval_id, finish
+
 
 class WindowTokenTests(GuardedAppBase):
     def test_without_the_variable_nothing_is_required(self):
@@ -128,7 +164,7 @@ class WindowTokenTests(GuardedAppBase):
     def test_the_token_is_required_and_accepted(self):
         with mock.patch.dict(os.environ, {api_guard.TOKEN_ENV: TOKEN}):
             self.assertEqual(self.request("GET", "/api/mcp/settings")[0], 403)
-            self.assertEqual(self.request("GET", "/api/mcp/approvals")[0], 403)
+            self.assertEqual(self.request("GET", "/api/mcp/sessions")[0], 403)
             self.assertEqual(self.request("GET", "/api/mcp/settings", window=True)[0], 200)
             wrong = asgi(self.app, "GET", "/api/mcp/settings", headers={api_guard.TOKEN_HEADER: TOKEN + "x"})
             self.assertEqual(wrong[0], 403)
@@ -144,13 +180,12 @@ class WindowTokenTests(GuardedAppBase):
             self.assertEqual(self.request("GET", "/api/mcp/tools")[0], 401)
             self.assertEqual(self.request("GET", "/api/mcp/tools", key=self.key)[0], 200)
 
-    def test_the_client_key_cannot_use_any_app_approval_or_session_route(self):
-        pending = self.request("POST", "/api/mcp/tools/call", {"name": "probe_create", "arguments": {"name": "r"}, "client_name": "C", "session_id": SESSION}, key=self.key)[1]
-        approval_id = pending["structuredContent"]["approval_id"]
+    def test_the_client_key_cannot_use_any_app_session_or_settings_route(self):
+        client = mcp_connector.verify_key(self.db, self.key)
+        approval_id, finish = self.start_waiting_call("r", client["id"])
         with mock.patch.dict(os.environ, {api_guard.TOKEN_ENV: TOKEN}):
             for method, path, body in (
-                ("GET", "/api/mcp/approvals", None),
-                ("POST", f"/api/mcp/approvals/{approval_id}/decision", {"decision": "once"}),
+                ("GET", "/api/mcp/sessions", None),
                 ("POST", f"/api/mcp/sessions/{SESSION}/revoke", {}),
                 ("PUT", "/api/mcp/settings", {"enabled": False}),
                 ("POST", "/api/mcp/clients", {"name": "Other"}),
@@ -158,9 +193,22 @@ class WindowTokenTests(GuardedAppBase):
             ):
                 status, _ = self.request(method, path, body, key=self.key)
                 self.assertEqual(status, 403, path)
-            self.assertEqual(len(mcp_approvals.pending_list()), 1)
-            # With the window token the same routes work (and need no key at all).
-            self.assertEqual(self.request("POST", f"/api/mcp/approvals/{approval_id}/decision", {"decision": "once"}, window=True)[0], 200)
+            self.assertEqual(len(self.waiting()), 1)
+            self.assertTrue(mcp_connector.connector_state(self.db)["enabled"])
+            # With the window token the app routes work (and need no key at all) ...
+            status, sessions = self.request("GET", "/api/mcp/sessions", window=True)
+            self.assertEqual((status, [row["session_id"] for row in sessions["sessions"]]), (200, [SESSION]))
+            # ... but none answers the question: Spec 126.20 removed the window's decision route.
+            self.assertIn(
+                self.request("POST", f"/api/mcp/approvals/{approval_id}/decision", {"decision": "once"}, window=True)[0],
+                (404, 405),
+            )
+            self.assertEqual(len(self.waiting()), 1)
+            # The scientist answers in the client: the client-decision route needs the key, not the window token.
+            path = f"/api/mcp/approvals/{approval_id}/client-decision"
+            self.assertEqual(self.request("POST", path, {"decision": "once", "session_id": SESSION}, key=self.key)[0], 200)
+        self.assertFalse(finish()["isError"])
+        self.assertEqual(self.calls, ["r"])
 
     def test_connector_paths_match_the_routes_that_check_a_client_key(self):
         def depends_on_connector(dependant):
@@ -175,7 +223,8 @@ class WindowTokenTests(GuardedAppBase):
                 api_guard.is_connector_path(concrete),
                 f"{route.path} must agree with api_guard.CONNECTOR_PATTERNS",
             )
-        # The one approval route a client key may reach, and nothing else about approvals or sessions.
+        # The one approval route a client key may reach, and nothing else about approvals or sessions
+        # (the window's own list is GET /api/mcp/sessions, Spec 126.20).
         reachable = {
             route.path
             for route in mcp_router.router.routes
@@ -252,39 +301,40 @@ class ClientKeyTests(GuardedAppBase):
         self.assertTrue(stolen["isError"])
         self.assertIn("belongs to another client", stolen["content"][0]["text"])
 
-    def test_a_client_key_cannot_grant_itself_a_session_or_category(self):
-        mcp_connector.set_connector(self.db, approve_in_client_too=True)
+    def test_a_client_key_grants_only_the_asked_category_to_its_own_session(self):
+        # Spec 126.20 (reversing R2-F1): the scientist's "Allow for this session" in the client grants the
+        # asked category to that session; never everything.
         first = mcp_connector.verify_key(self.db, self.key)
         mcp_tools.call_tool(self.db, "get_library_info", {}, "A", SESSION, client_id=first["id"])
-        pending = mcp_tools.call_tool(
-            self.db, "probe_create", {"name": "g"}, "A", SESSION, call_id="call-grant0001", elicitation_form=True,
-            client_id=first["id"],
-        )
-        approval_id = pending["structuredContent"]["approval_id"]
+        approval_id, finish = self.start_waiting_call("g", first["id"])
         path = f"/api/mcp/approvals/{approval_id}/client-decision"
-        for grant in ("all", "session", "category"):
+        for grant in ("all", "session"):
             status = self.request("POST", path, {"decision": grant, "session_id": SESSION}, key=self.key)[0]
             self.assertEqual(status, 422, grant)
         session = mcp_sessions.get(SESSION)
         self.assertEqual((session.grants, session.grant_all), (set(), False))
-        self.assertEqual(len(mcp_approvals.pending_list()), 1)
-        self.assertEqual(self.request("POST", path, {"decision": "deny", "session_id": SESSION}, key=self.key)[0], 200)
+        self.assertEqual(len(self.waiting()), 1)
+        self.assertEqual(self.request("POST", path, {"decision": "category", "session_id": SESSION}, key=self.key)[0], 200)
+        self.assertFalse(finish()["isError"])
+        session = mcp_sessions.get(SESSION)
+        self.assertEqual((session.grants, session.grant_all), ({"create"}, False))
+        self.assertEqual(mcp_sessions.get(OTHER), None)  # no other session gained anything
 
     def test_client_decision_is_bound_to_the_clients_own_session(self):
-        mcp_connector.set_connector(self.db, approve_in_client_too=True)
         second = self.request("POST", "/api/mcp/clients", {"name": "Second"})[1]
         first = mcp_connector.verify_key(self.db, self.key)
         mcp_tools.call_tool(self.db, "get_library_info", {}, "A", SESSION, client_id=first["id"])
-        pending = mcp_tools.call_tool(
-            self.db, "probe_create", {"name": "r"}, "A", SESSION, call_id="call-owned0001", elicitation_form=True,
-            client_id=first["id"],
-        )
-        approval_id = pending["structuredContent"]["approval_id"]
+        approval_id, finish = self.start_waiting_call("r", first["id"])
         path = f"/api/mcp/approvals/{approval_id}/client-decision"
         body = {"decision": "once", "session_id": SESSION}
         self.assertEqual(self.request("POST", path, body, key=second["key"])[0], 404)
+        self.assertEqual(self.request("POST", path, {**body, "decision": "dismiss"}, key=second["key"])[0], 404)
         self.assertEqual(self.request("POST", path, body)[0], 401)
-        self.assertEqual(len(mcp_approvals.pending_list()), 1)
+        self.assertEqual(len(self.waiting()), 1)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.request("POST", path, {**body, "decision": "deny"}, key=self.key)[0], 200)
+        self.assertIn("declined", finish()["content"][0]["text"])
+        self.assertEqual(self.calls, [])
 
     def test_turning_the_connection_off_removes_every_key(self):
         self.request("POST", "/api/mcp/clients", {"name": "Second"})
@@ -554,7 +604,7 @@ class RealServerTests(unittest.TestCase):
         self.assertEqual(self.get("/api/mcp/tools")[0], 401)
         self.assertEqual(self.get("/api/mcp/tools", headers=bearer)[0], 200)
         self.assertEqual(self.get("/api/mcp/settings", headers=bearer)[0], 403)
-        self.assertEqual(self.get("/api/mcp/approvals", headers=bearer)[0], 403)
+        self.assertEqual(self.get("/api/mcp/sessions", headers=bearer)[0], 403)
         connector = json.loads((self.data / "mcp" / "connector.json").read_text(encoding="utf-8"))
         self.assertNotIn(key, json.dumps(connector))
         backend_dir = str(ROOT / "backend")
