@@ -87,7 +87,7 @@ class QuestionFileTests(unittest.TestCase):
     def test_the_document_is_generated_from_the_file(self):
         current, expected = qs.doc_is_current()
         self.assertTrue(current, "docs/mcp-question-set.md is out of date: run scripts\\check_mcp_question_set.py --write-doc")
-        text = qs.QUESTION_SET_DOC.read_text(encoding="utf-8")
+        text = qs.read_doc()
         for q in self.questions:
             self.assertIn(q["question"], text)
         self.assertEqual(text, expected)

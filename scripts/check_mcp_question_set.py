@@ -38,6 +38,7 @@ CLIENT_NAME = "Question set checker"
 #: cells (the committed corpus has no replicate groups). They exercise group comparison only.
 SETUP_GROUPS = {"Replicates A": [101, 102], "Replicates B": [101, 103]}
 
+CRLF = chr(13) + chr(10)
 KINDS = {
     "answer": "The data answers it.",
     "caution": "The data answers it, but the default tool output alone is misleading.",
@@ -93,9 +94,16 @@ def render_document(spec: dict[str, Any], current: str | None = None) -> str:
     return f"# MCP question set\n\n{block}\n"
 
 
+def read_doc() -> str | None:
+    """The document with line endings normalised, so a CRLF checkout compares equal."""
+    if not QUESTION_SET_DOC.exists():
+        return None
+    return QUESTION_SET_DOC.read_text(encoding="utf-8").replace(CRLF, "\n")
+
+
 def doc_is_current() -> tuple[bool, str]:
     spec = load_questions()
-    current = QUESTION_SET_DOC.read_text(encoding="utf-8") if QUESTION_SET_DOC.exists() else None
+    current = read_doc()
     expected = render_document(spec, current)
     return current == expected, expected
 
@@ -303,7 +311,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.write_doc:
         spec = load_questions()
-        current = QUESTION_SET_DOC.read_text(encoding="utf-8") if QUESTION_SET_DOC.exists() else None
+        current = read_doc()
         QUESTION_SET_DOC.write_text(render_document(spec, current), encoding="utf-8", newline="\n")
         print(f"wrote {QUESTION_SET_DOC.relative_to(ROOT)}")
         return 0
