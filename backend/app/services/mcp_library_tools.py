@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from . import (
     download_files,
+    mcp_calls,
     mcp_exports,
     mcp_families,
     mcp_render_queue,
@@ -449,6 +450,9 @@ def _stem(*parts: str) -> str:
 
 def save_export(db: Session, filename: str, data: bytes) -> dict:
     """Write one export through the app's own download path; the result carries the name, never a path."""
+    call = mcp_calls.current()
+    if call is not None:
+        call.check()  # a cancelled call writes nothing (Spec 126.13)
     folder = download_folder(db)
     try:
         destination, _entry = download_files.write_file(folder, filename, data)

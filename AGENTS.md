@@ -244,6 +244,10 @@ Cellxplorer/
 │           ├── download_files.py   Never-overwriting write into the download folder plus Downloads history, shared by POST /downloads and MCP exports (Spec 126.11)
 │           ├── replicate_groups.py Replicate-group creation rules shared by the route and the MCP tool (Spec 126.11)
 │           ├── mcp_render_queue.py Figure render queue, long-poll claim and render files (Spec 126.3)
+│           ├── mcp_calls.py        In-flight tool calls: event channel, progress, cancel hooks (Spec 126.13)
+│           ├── mcp_calc_jobs.py    Long task calculations as background jobs with a bounded wait (Spec 126.13)
+│           ├── mcp_resources.py    cellxplorer:// resources served through the read tools (Spec 126.13)
+│           ├── mcp_prompts.py      Four ready-made MCP prompts (Spec 126.13)
 │           ├── cycles_compute.py   Cycles compute without an Analysis row, shared by route and MCP (Spec 126.2)
 │           ├── chargeability.py    Semantic chargeability matching and curve extraction
 │           ├── rate_capability.py  Rate-sweep recognition and CC capacity extraction
@@ -412,6 +416,8 @@ Cellxplorer/
 │   ├── test_mcp_figure_style.py    MCP figure style, presets, frontend parity, saved-plot redraw (Spec 126.10)
 │   ├── test_mcp_library_changes.py MCP library changes and exports, plus the PUT /analyses write guard (Spec 126.11)
 │   ├── test_mcp_visibility.py      MCP hold/hand back, notes, what was sent, change events, task persistence (Spec 126.12)
+│   ├── test_mcp_protocol.py        MCP call events, elicitation, cancellation, calc jobs, resources, prompts (Spec 126.13)
+│   ├── test_mcp_bridge_protocol.py Concurrent bridge, elicitation, progress, cancel, EOF shutdown and a source-run smoke (Spec 126.13)
 │   ├── test_mcp_family_tasks.py    MCP multi-plot tasks, family settings, parity, values, find_dcir_pulses (Spec 126.8)
 │   ├── test_mcp_time_capacity.py   MCP Time/Capacity settings, parity, downsampling, figure gate, provenance (Spec 126.9)
 │   ├── test_mcp_family_golden_parity.py MCP family values against the routes on the golden corpus (Spec 126.8)

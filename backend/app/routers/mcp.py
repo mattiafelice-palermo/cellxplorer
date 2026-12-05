@@ -13,10 +13,13 @@ from ..db import get_db
 from ..responses import fast_json
 from ..services import (
     mcp_approvals,
+    mcp_calls,
     mcp_changes,
     mcp_connector,
     mcp_families,
+    mcp_prompts,
     mcp_render_queue,
+    mcp_resources,
     mcp_sent_record,
     mcp_sessions,
     mcp_task_tools,
@@ -27,6 +30,13 @@ from ..services.activity_log import record_activity
 from ..services.mcp_cycles import ToolInputError
 
 router = APIRouter(prefix="/api/mcp", tags=["mcp"])
+
+_DECISION_WORDS = {
+    "once": "allowed once",
+    "category": "allowed for the session (category)",
+    "all": "allowed for the session (everything)",
+    "deny": "declined",
+}
 
 
 class McpPoliciesUpdate(BaseModel):
@@ -40,6 +50,7 @@ class McpSettingsUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool | None = None
     policies: McpPoliciesUpdate | None = None
+    approve_in_client: bool | None = None
 
 
 class ApprovalDecision(BaseModel):
@@ -53,6 +64,11 @@ class ToolCallRequest(BaseModel):
     client_name: str | None = Field(default=None, max_length=200)
     # One bridge process (Spec 126.5); absent for older bridges.
     session_id: str | None = Field(default=None, max_length=200)
+    # Spec 126.13: the bridge's ID for this call (events, cancellation), whether the client can show
+    # approvals itself (MCP elicitation) and whether it sent a progress token.
+    call_id: str | None = Field(default=None, max_length=100)
+    elicitation_form: bool | None = None
+    progress: bool = False
 
 
 def _settings_payload(db: Session) -> dict:
@@ -76,7 +92,9 @@ def get_mcp_settings(db: Session = Depends(get_db)):
 @router.put("/settings")
 def put_mcp_settings(req: McpSettingsUpdate, db: Session = Depends(get_db)):
     policies = req.policies.model_dump(exclude_none=True) if req.policies else None
-    state = mcp_connector.set_connector(db, enabled=req.enabled, policies=policies)
+    state = mcp_connector.set_connector(
+        db, enabled=req.enabled, policies=policies, approve_in_client_too=req.approve_in_client
+    )
     if not state["enabled"]:
         mcp_render_queue.cancel_all(mcp_connector.OFF_MESSAGE)
     return _settings_payload(db)
@@ -91,7 +109,122 @@ def list_mcp_tools():
 @router.post("/tools/call", dependencies=[Depends(require_connector)])
 def call_mcp_tool(req: ToolCallRequest, db: Session = Depends(get_db)):
     mcp_connector.record_contact(req.client_name)
-    return mcp_tools.call_tool(db, req.name, req.arguments, req.client_name, req.session_id)
+    return mcp_tools.call_tool(
+        db,
+        req.name,
+        req.arguments,
+        req.client_name,
+        req.session_id,
+        call_id=req.call_id,
+        elicitation_form=req.elicitation_form,
+        progress=req.progress,
+    )
+
+
+@router.get("/calls/{call_id}/events", dependencies=[Depends(require_connector)])
+def call_events(call_id: str, after: int = Query(0, ge=0), wait: float = Query(10, ge=0, le=15)):
+    """Progress and approval events of one running call, long-polled by the bridge (Spec 126.13)."""
+    return mcp_calls.events_after(call_id, after, wait)
+
+
+class CallCancel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: str | None = Field(default=None, max_length=200)
+
+
+@router.post("/calls/{call_id}/cancel", dependencies=[Depends(require_connector)])
+def cancel_call(call_id: str, body: CallCancel):
+    """The client cancelled a call: its approval, queued figure and background calculation are withdrawn."""
+    return {"cancelled": mcp_calls.cancel(call_id, body.session_id)}
+
+
+class ClientDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    decision: Literal["once", "category", "all", "deny"]
+    session_id: str = Field(min_length=1, max_length=200)
+
+
+@router.post("/approvals/{approval_id}/client-decision", dependencies=[Depends(require_connector)])
+def client_decision(approval_id: str, body: ClientDecision, db: Session = Depends(get_db)):
+    """The scientist answered in the AI client's own prompt (MCP elicitation, Spec 126.13).
+
+    Only the bridge, with the connector token, can post it, and only for an approval of its own
+    session that was offered to the client. The first answer, here or in the app, wins.
+    """
+    if not mcp_connector.approve_in_client(db):
+        raise HTTPException(403, "Approving in the AI client is off in Settings → AI connection.")
+    try:
+        approval = mcp_approvals.decide(approval_id, body.decision, via="client", session_id=body.session_id)
+    except KeyError:
+        raise HTTPException(404, "This approval is no longer waiting.") from None
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+    record_activity(
+        db,
+        category="settings",
+        action="mcp_approval",
+        message=f"AI approval {_DECISION_WORDS[body.decision]} in the AI client: {approval.summary}",
+        details={
+            "client": approval.client_name,
+            "tool": approval.tool,
+            "category": approval.category,
+            "decision": body.decision,
+            "via": "ai_client",
+        },
+    )
+    db.commit()
+    return {"approval_id": approval.approval_id, "decision": body.decision}
+
+
+class ResourceListRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    client_name: str | None = Field(default=None, max_length=200)
+    session_id: str | None = Field(default=None, max_length=200)
+
+
+class ResourceReadRequest(ResourceListRequest):
+    uri: str = Field(min_length=1, max_length=600)
+
+
+@router.get("/resources/templates", dependencies=[Depends(require_connector)])
+def resource_templates():
+    return mcp_resources.templates()
+
+
+@router.post("/resources/list", dependencies=[Depends(require_connector)])
+def list_mcp_resources(req: ResourceListRequest, db: Session = Depends(get_db)):
+    mcp_connector.record_contact(req.client_name)
+    return mcp_resources.list_resources(db, req.client_name, req.session_id)
+
+
+@router.post("/resources/read", dependencies=[Depends(require_connector)])
+def read_mcp_resource(req: ResourceReadRequest, db: Session = Depends(get_db)):
+    mcp_connector.record_contact(req.client_name)
+    try:
+        return mcp_resources.read_resource(db, req.uri, req.client_name, req.session_id)
+    except mcp_resources.ResourceInvalid as error:
+        raise HTTPException(422, str(error)) from error
+    except mcp_resources.ResourceNotFound as error:
+        raise HTTPException(404, str(error)) from error
+
+
+class PromptGetRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=100)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+@router.get("/prompts", dependencies=[Depends(require_connector)])
+def list_mcp_prompts():
+    return mcp_prompts.list_prompts()
+
+
+@router.post("/prompts/get", dependencies=[Depends(require_connector)])
+def get_mcp_prompt(req: PromptGetRequest):
+    try:
+        return mcp_prompts.get_prompt(req.name, req.arguments)
+    except mcp_prompts.PromptError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @router.post("/sessions/{session_id}/end", dependencies=[Depends(require_connector)])
@@ -292,14 +425,6 @@ def list_approvals():
     for row in sessions:
         row["sent"] = mcp_sent_record.session_summary(row["session_id"])
     return {"pending": mcp_approvals.pending_list(), "sessions": sessions}
-
-
-_DECISION_WORDS = {
-    "once": "allowed once",
-    "category": "allowed for the session (category)",
-    "all": "allowed for the session (everything)",
-    "deny": "declined",
-}
 
 
 @router.post("/approvals/{approval_id}/decision")

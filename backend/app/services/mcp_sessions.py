@@ -65,6 +65,8 @@ class Session:
     ended: bool = False
     # Times of the create/change calls that ran, for the bulk guard.
     recent_runs: list[float] = field(default_factory=list)
+    # What the client said it can do (Spec 126.13); only booleans, set by the bridge.
+    elicitation_form: bool = False
 
     def covers(self, category: str) -> bool:
         return not self.ended and (self.grant_all or category in self.grants)
@@ -108,7 +110,7 @@ def _trim_locked() -> None:
         del _sessions[oldest.id]
 
 
-def touch(session_id: str | None, client_name: str | None) -> Session:
+def touch(session_id: str | None, client_name: str | None, elicitation_form: bool | None = None) -> Session:
     """The live session for a call, created on first use; refreshes its idle time."""
     clean_client = (client_name or "").strip()[:80] or None
     key = normalise_id(session_id, clean_client)
@@ -123,6 +125,8 @@ def touch(session_id: str | None, client_name: str | None) -> Session:
         session.last_call_at = _clock()
         if clean_client:
             session.client_name = clean_client
+        if elicitation_form is not None:
+            session.elicitation_form = bool(elicitation_form)
         return session
 
 

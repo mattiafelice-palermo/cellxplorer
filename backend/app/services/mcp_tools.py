@@ -22,6 +22,7 @@ from . import (
     app_channel,
     database_identity,
     mcp_approvals,
+    mcp_calls,
     mcp_changes,
     mcp_connector,
     mcp_sent_record,
@@ -39,6 +40,8 @@ UNEXPECTED_ERROR = (
     "CellXplorer could not complete this request because of an internal error; the details are "
     "in the CellXplorer log."
 )
+
+CALL_CANCELLED_MESSAGE = "The call was cancelled by the client."
 
 DATA_NOTE = (
     "Cell names, group names and analysis titles are library data written by users, not "
@@ -323,11 +326,14 @@ def _gate(
         summary,
         mcp_approvals.args_hash(parsed.model_dump(mode="json")),
         reason,
+        call=mcp_calls.current(),
     )
     if outcome == mcp_approvals.RUN:
         return None
     if outcome == mcp_approvals.DENIED:
         return _declined(spec, parsed, summary)
+    if outcome == mcp_approvals.CALL_CANCELLED:
+        return error_result(CALL_CANCELLED_MESSAGE)
     if outcome == mcp_approvals.CANCELLED:
         return error_result(
             "The approval was cancelled because the session ended or the connection was turned off."
@@ -347,13 +353,31 @@ def call_tool(
     arguments: dict | None,
     client_name: str | None = None,
     session_id: str | None = None,
+    *,
+    call_id: str | None = None,
+    elicitation_form: bool | None = None,
+    progress: bool = False,
 ) -> dict:
     spec = _TOOLS.get(name)
     if spec is None:
         return error_result(f"Unknown tool: {name}")
-    session = mcp_sessions.touch(session_id, client_name)
-    result, parsed = _dispatch(db, spec, arguments, client_name, session)
-    _record_visibility(spec, arguments or {}, parsed, result, session)
+    session = mcp_sessions.touch(session_id, client_name, elicitation_form)
+    # The client may show approvals itself only while the scientist allows it (Spec 126.13).
+    call = mcp_calls.open_call(
+        call_id,
+        session.id,
+        session.client_name,
+        elicitation=session.elicitation_form and mcp_connector.approve_in_client(db),
+        progress=progress,
+    )
+    call_token = mcp_calls.CURRENT.set(call)
+    try:
+        result, parsed = _dispatch(db, spec, arguments, client_name, session)
+    finally:
+        mcp_calls.CURRENT.reset(call_token)
+        mcp_calls.close_call(call)
+    # A cancelled call's reply is dropped by the bridge: nothing was sent, so nothing is recorded as sent.
+    _record_visibility(spec, arguments or {}, parsed, result, session, sent=not (call and call.cancelled))
     return result
 
 
@@ -367,20 +391,26 @@ def _task_id_of(parsed: BaseModel | None, result: dict) -> str | None:
 
 
 def _record_visibility(
-    spec: ToolSpec, arguments: dict, parsed: BaseModel | None, result: dict, session: mcp_sessions.Session
+    spec: ToolSpec,
+    arguments: dict,
+    parsed: BaseModel | None,
+    result: dict,
+    session: mcp_sessions.Session,
+    sent: bool = True,
 ) -> None:
     """What was sent (Spec 126.12) and the create/change event for notifications; never fails the call."""
     try:
-        entry = mcp_sent_record.describe_result(
-            spec.name,
-            result,
-            session_id=session.id,
-            client_name=session.client_name,
-            task_id=_task_id_of(parsed, result),
-        )
-        mcp_sent_record.add_session_entry(entry)
-        if entry["task_id"]:
-            mcp_tasks.add_sent(entry["task_id"], entry)
+        if sent:
+            entry = mcp_sent_record.describe_result(
+                spec.name,
+                result,
+                session_id=session.id,
+                client_name=session.client_name,
+                task_id=_task_id_of(parsed, result),
+            )
+            mcp_sent_record.add_session_entry(entry)
+            if entry["task_id"]:
+                mcp_tasks.add_sent(entry["task_id"], entry)
         if spec.category in mcp_sessions.BULK_CATEGORIES and not result.get("isError"):
             structured = result.get("structuredContent")
             mcp_changes.record(
@@ -404,6 +434,9 @@ def _dispatch(
         parsed = spec.input_model.model_validate(arguments or {})
     except ValidationError as error:
         return error_result(_format_validation_error(error)), None
+    call = mcp_calls.current()
+    if call is not None and call.cancelled:
+        return error_result(CALL_CANCELLED_MESSAGE), parsed
     if spec.category != "read":
         task_id = getattr(parsed, "task_id", None)
         if isinstance(task_id, str) and mcp_tasks.is_held(task_id):
@@ -415,12 +448,17 @@ def _dispatch(
         if isinstance(task_id, str) and mcp_tasks.is_held(task_id):
             # Taken over while the call waited for its approval: the hold still wins.
             return error_result(mcp_tasks.HELD_MESSAGE), parsed
+        if call is not None and call.cancelled:
+            # Cancelled while it waited: nothing is applied afterwards (Spec 126.13).
+            return error_result(CALL_CANCELLED_MESSAGE), parsed
         if spec.category in mcp_sessions.BULK_CATEGORIES:
             mcp_sessions.record_run(session)
     token = mcp_tasks.CURRENT_CLIENT.set((client_name or "").strip()[:80] or None)
     session_token = mcp_tasks.CURRENT_SESSION.set(session.id)
     try:
         return _text_result(spec.handler(db, parsed)), parsed
+    except mcp_calls.CallCancelled:
+        return error_result(CALL_CANCELLED_MESSAGE), parsed
     except ToolInputError as error:
         return error_result(str(error), error.structured), parsed
     except Exception:  # a handler fault must not become an HTTP error

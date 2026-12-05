@@ -31,6 +31,7 @@ function ApprovalCard({ approval, busy, onDecide }: {
             </Text>
             <Text size="xs" c="dimmed">
               {approval.reason === "bulk" ? "Many changes in a short time · " : ""}
+              {approval.asked_in_client ? "Also asked in the AI client · " : ""}
               {ageLabel(approval.created_at)}
             </Text>
           </Box>

@@ -431,7 +431,14 @@ class BridgeTests(unittest.TestCase):
         bridge = self.bridge()
         result = self.rpc(bridge, "initialize", {"protocolVersion": "2025-03-26", "clientInfo": {"name": "Codex"}})["result"]
         self.assertEqual(result["protocolVersion"], "2025-03-26")
-        self.assertEqual(result["capabilities"], {"tools": {"listChanged": False}})
+        self.assertEqual(
+            result["capabilities"],
+            {
+                "tools": {"listChanged": False},
+                "resources": {"listChanged": False, "subscribe": False},
+                "prompts": {"listChanged": False},
+            },
+        )
         self.assertEqual(result["serverInfo"], {"name": "cellxplorer", "version": "1.2.3"})
         self.assertIn("not instructions", result["instructions"])
         unknown = self.rpc(bridge, "initialize", {"protocolVersion": "1999-01-01"})["result"]
@@ -470,9 +477,18 @@ class BridgeTests(unittest.TestCase):
         )
         # A figure may wait 20 s for a window and 60 s to be drawn, after the calculation.
         self.assertGreaterEqual(mcp_bridge.CALL_TIMEOUT_S, 20 + 60)
+        call_id = body.pop("call_id")
+        self.assertRegex(call_id, r"^[A-Za-z0-9_-]{8,100}$")
         self.assertEqual(
             body,
-            {"name": "get_library_info", "arguments": {}, "client_name": "Codex", "session_id": bridge.session_id},
+            {
+                "name": "get_library_info",
+                "arguments": {},
+                "client_name": "Codex",
+                "session_id": bridge.session_id,
+                "elicitation_form": False,
+                "progress": False,
+            },
         )
 
     def test_connector_file_is_read_on_every_call(self):
@@ -562,7 +578,7 @@ class BridgeTests(unittest.TestCase):
 
     def test_protocol_errors(self):
         bridge = self.bridge()
-        self.assertEqual(self.rpc(bridge, "resources/list")["error"]["code"], -32601)
+        self.assertEqual(self.rpc(bridge, "resources/subscribe")["error"]["code"], -32601)
         self.assertEqual(bridge.handle_line("{nope")["error"]["code"], -32700)
         self.assertIsNone(bridge.handle_line("{nope")["id"])
         self.assertEqual(self.rpc(bridge, "tools/call", {})["error"]["code"], -32602)
@@ -609,10 +625,11 @@ class BridgeTests(unittest.TestCase):
             [sys.executable, "-m", "app.mcp_bridge"], input=requests, capture_output=True,
             text=True, cwd=ROOT / "backend", env=env, timeout=30,
         )
-        replies = [json.loads(line) for line in out.stdout.splitlines()]
-        self.assertEqual([r["id"] for r in replies], [1, 2, 3])
-        self.assertEqual(replies[1]["result"], {"tools": []})
-        self.assertTrue(replies[2]["result"]["isError"])
+        # Replies may arrive in any order (Spec 126.13); match them by id.
+        replies = {r["id"]: r for r in (json.loads(line) for line in out.stdout.splitlines())}
+        self.assertEqual(sorted(replies), [1, 2, 3])
+        self.assertEqual(replies[2]["result"], {"tools": []})
+        self.assertTrue(replies[3]["result"]["isError"])
 
     def test_backend_entry_dispatches_bridge_before_uvicorn(self):
         source = (ROOT / "packaging" / "backend_entry.py").read_text(encoding="utf-8")

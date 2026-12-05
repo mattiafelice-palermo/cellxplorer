@@ -1,6 +1,6 @@
 # CellXplorer AI connection (MCP): feature map
 
-Status on 2026-12-04, branch `codex/spec-126-mcp-sessions` (Spec 126, not yet merged).
+Status on 2026-12-05, branch `codex/spec-126-mcp-sessions` (Spec 126, not yet merged).
 `[x]` is implemented and tested; `[ ]` is not built yet. Items marked *(risk)* change or export the
 scientist's data and need an explicit permission design before they are built.
 The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
@@ -136,11 +136,13 @@ The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
 - [x] stdio transport, JSON-RPC 2.0, `tools/list` and `tools/call`
 - [x] Structured results plus a text summary
 - [x] PNG as image content; SVG and PDF as resources
-- [ ] Progress notifications for long calculations
-- [ ] Cancellation of a running call
-- [ ] Resources: the library, analyses and plots as browsable resources
-- [ ] Prompts: ready-made requests ("compare retention of a group", "summarise a cell")
-- [ ] Resource links for large files instead of inline bytes
+- [x] Progress notifications for long calculations
+- [x] Cancellation of a running call (withdraws its approval, queued figure and background calculation)
+- [x] Several calls at once (up to 4), replies in any order
+- [x] Approvals also shown in the AI client by MCP elicitation (first answer counts; setting "Approve in the AI client too")
+- [x] Resources: cells, groups, analyses, saved-plot figures and task figures as `cellxplorer://` resources
+- [x] Prompts: compare retention, summarise a cell, rate capability, explain a quantity
+- [x] Resource links for task figures over 2 MB instead of inline bytes
 - [ ] Remote access (Streamable HTTP), work after the app is closed
 
 ## 10. Reliability
@@ -149,7 +151,7 @@ The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
 - [x] A window that closes mid-figure gives the figure back to the queue
 - [x] Clear messages when the app is closed or the connection is off
 - [ ] Update the app while a client keeps the bridge connected
-- [ ] Long cold calculations beyond the 180 s budget (progress or a background job)
+- [x] Long cold calculations beyond the 180 s budget (background job with progress; "Still calculating" after 150 s)
 
 ## 11. Qualification
 

@@ -310,6 +310,29 @@ connection is on (off by default, `mcp.enabled` in `AppSetting`).
   `GET /api/mcp/tasks/{id}/plots/{key}/figure` (spec, saved-plot view and computed result; Time/Capacity
   follows the figure gate), is keyed by revision, and is built by `mcpFamilySource.ts`, the same
   builders the render host uses. App reads use `touch=False`, so watching never keeps a task alive.
+- **Protocol features** (Spec 126.13). *Bridge:* `mcp_bridge.Bridge.serve` is the stdin reader; `initialize`
+  and `ping` run inline, `tools/call` goes to at most 4 worker threads (more wait in a queue), other
+  requests to light workers, so replies may come back in any order. Client responses (to the bridge's
+  `elicitation/create`) are routed by `cx-` id. `notifications/cancelled` cancels in-flight and queued
+  calls, which then get no reply. At end of input the bridge drains requests already read (5 s), marks
+  calls cancelled, ends the session and joins its threads. It stays standard-library only. *Calls:*
+  `tools/call` carries `call_id`, `elicitation_form` (form elicitation from protocol 2025-06-18) and
+  `progress`; `mcp_calls` registers the call, `mcp_calls.CURRENT` carries it into handlers and waits
+  register cancel hooks (`add_hook`), so a cancel wakes an approval wait, withdraws a queued figure and
+  cancels a calculation. A cancel that arrives before its call is remembered (tombstone). The bridge
+  long-polls `GET /api/mcp/calls/{id}/events` only when it has a progress token or can elicit.
+  *Approvals:* still owned by `mcp_approvals`; the client's answer arrives at `POST
+  /approvals/{id}/client-decision` (403 when `mcp.approve_in_client` is off; needs the same session; logged
+  with via `ai_client`), the app's answer closes the client's prompt, and the assistant cannot answer one.
+  A call cancelled while it waits withdraws the approval when it was the last waiter, and a change is
+  never applied afterwards (`_dispatch` checks `call.cancelled` before the held check, after the gate
+  and before the handler; a change already running completes). *Long calculations:*
+  `mcp_calc_jobs.calculate` runs a cold family compute as a `background_jobs` job (kind
+  `mcp_calculation`, at most 2, reused by spec hash, 30 s retention) and waits `min(150 s, budget left)`;
+  `StillCalculating` leaves the task `ready`. The 180 s bridge timeout is unchanged; `Call.budget_left`
+  is the reserve. *Resources:* `mcp_resources` reads go through `mcp_tools.call_tool`
+  (`inspect_sample`, `get_analysis`, `get_saved_plot`), so privacy and the sent record are the tools';
+  task figures over 2 MB are returned by `render_figure` as `resource_link`.
 - **Opening an analysis on a plot from outside the workspace.** The editor applies `?plot=<id>` /
   `?tab=<key>` once and strips them. A bare `navigate("/analyses/<id>?plot=…")` from the app shell
   to an analysis that has no workspace tab yet loses the link (the editor remounts without it and

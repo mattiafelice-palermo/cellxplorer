@@ -18,11 +18,13 @@ from pydantic import Field
 from sqlalchemy.orm import Session
 
 from .. import config
-from . import mcp_cycles, mcp_families, mcp_render_queue, mcp_tasks, mcp_time_capacity
+from . import mcp_calc_jobs, mcp_calls, mcp_cycles, mcp_families, mcp_render_queue, mcp_tasks, mcp_time_capacity
 from .mcp_cycles import CycleSettings, RetentionReference, SampleRef, ToolInputError, _Strict
 
 # Beyond this a figure is kept as a file but not sent inline to the client.
 MAX_INLINE_BYTES = 8 * 1024 * 1024
+# A task figure over this size is returned as a resource link the client reads on demand (Spec 126.13).
+LINK_OVER_BYTES = 2 * 1024 * 1024
 _save_lock = threading.Lock()
 
 
@@ -499,6 +501,30 @@ def _family_values(db: Session, view: dict, max_points: int | None = None) -> di
     }
 
 
+def _prepare_values(db: Session, view: dict, tool: str) -> None:
+    """Run the calculation a values call is about to need, as a background job when it will be long.
+
+    The result lands in the shared result cache, so the ordinary path below it is then instant
+    (Spec 126.13). An invalid selection is left to that path, which reports it.
+    """
+    family = view["family"]
+    if family == "cycles":
+        _effective, problems, _resolved = mcp_cycles.validate(db, view["samples"], view["settings"])
+        if problems:
+            return
+        spec = mcp_cycles.cycles_spec(view["samples"], view["settings"], "MCP cycle values", view["kept"])
+    else:
+        _effective, problems, _resolved = mcp_families.validate(db, family, view["samples"], view["settings"])
+        if problems:
+            return
+        spec = mcp_families.family_spec(
+            db, family, view["samples"], view["settings"], "MCP family values", view["kept"], view["plot_key"]
+        )
+    mcp_calc_jobs.calculate(
+        db, family, spec, view["samples"], still_calculating_label=tool, only_if_needed=True
+    )
+
+
 def _get_task_values(db: Session, args: TaskValuesInput) -> dict:
     from . import mcp_read_tools
 
@@ -507,6 +533,7 @@ def _get_task_values(db: Session, args: TaskValuesInput) -> dict:
     prefix = f"{view['name']}: " if view["multi"] else ""
     mcp_tasks.begin_work(args.task_id)
     try:
+        _prepare_values(db, view, "get_task_values")
         if view["family"] == "cycles":
             data = mcp_read_tools._get_cycle_values(
                 db,
@@ -517,6 +544,15 @@ def _get_task_values(db: Session, args: TaskValuesInput) -> dict:
         else:
             data = _family_values(db, view, args.max_points)
             label = mcp_families.FAMILY_LABEL[view["family"]]
+    except mcp_calc_jobs.StillCalculating as error:
+        # Not a failure: the job continues and a repeat call collects it.
+        mcp_tasks.end_work(args.task_id, True)
+        mcp_tasks.add_action(args.task_id, f"{prefix}{str(error).split(';')[0]}")
+        raise
+    except mcp_calls.CallCancelled:
+        mcp_tasks.end_work(args.task_id, True)
+        mcp_tasks.add_action(args.task_id, f"{prefix}Calculation cancelled")
+        raise
     except Exception as error:
         mcp_tasks.end_work(args.task_id, False)
         # Only a ToolInputError's text is meant for the model; anything else may
@@ -544,13 +580,36 @@ def _b64(data: bytes) -> str:
     return base64.b64encode(data).decode("ascii")
 
 
-def attach_figure(structured: dict[str, Any], fmt: str, files: dict[str, Any], uri_base: str) -> None:
-    """Add the drawn figure to a tool result: an image the model can see, or an embedded resource."""
+FIGURE_MIME = {"png": "image/png", "svg": "image/svg+xml", "pdf": "application/pdf"}
+
+
+def attach_figure(
+    structured: dict[str, Any], fmt: str, files: dict[str, Any], uri_base: str, *, linkable: bool = False
+) -> None:
+    """Add the drawn figure to a tool result: an image the model can see, or an embedded resource.
+
+    A ``linkable`` figure (a task's, readable through ``resources/read``) over 2 MB is returned
+    as a resource link instead of inline bytes (Spec 126.13).
+    """
     full = files["full"]
     shown = files["model"] if (fmt == "png" and files["model"]) else full
     if fmt == "png" and files["model"]:
         structured["note"] = "The image shown is a reduced copy; the full-size file is kept by CellXplorer."
-    if len(shown) > MAX_INLINE_BYTES:
+    if linkable and len(shown) > LINK_OVER_BYTES:
+        structured["note"] = (
+            "The figure is larger than 2 MB, so it is returned as a resource link; read the link's URI "
+            "with resources/read to get the full file."
+        )
+        structured["_extra_content"] = [
+            {
+                "type": "resource_link",
+                "uri": f"{uri_base}.{fmt}",
+                "name": f"figure.{fmt}",
+                "mimeType": FIGURE_MIME[fmt],
+                "size": len(full),
+            }
+        ]
+    elif len(shown) > MAX_INLINE_BYTES:
         structured["note"] = (
             "The figure is too large to return inline; open a copy of the task in CellXplorer "
             "or ask for a smaller size."
@@ -596,7 +655,19 @@ def _draw_figure(db: Session, args: RenderFigureInput) -> tuple[dict[str, Any], 
     if problems:
         raise ToolInputError("Cannot draw: " + " ".join(problems))
     spec, plot = _bundle(db, view, args.task_id, view["title"], revision)
-    result = mcp_families.compute_family(db, family, spec)
+    try:
+        # A long calculation runs as a background job; the rest of the call's budget is kept for drawing.
+        result = mcp_calc_jobs.calculate(
+            db,
+            family,
+            spec,
+            view["samples"],
+            reserve=mcp_render_queue.WAIT_FOR_WINDOW_SECONDS + mcp_render_queue.CLAIM_TIMEOUT_SECONDS,
+            still_calculating_label="render_figure",
+        )
+    except mcp_calc_jobs.StillCalculating as error:
+        mcp_tasks.add_action(args.task_id, f"{view['name'] + ': ' if view['multi'] else ''}{str(error).split(';')[0]}")
+        raise
     key = result.get("data_signature")
     mcp_tasks.set_last_result_key(args.task_id, revision, key)
     prefix = f"{view['name']}: " if view["multi"] else ""
@@ -618,6 +689,11 @@ def _draw_figure(db: Session, args: RenderFigureInput) -> tuple[dict[str, Any], 
     # The wait can last 80 s; do not hold a pooled database connection through it.
     db.close()
     finished = mcp_render_queue.wait(request)
+    if finished.cancelled:
+        # The client cancelled: the request was withdrawn, so the task is simply ready again.
+        mcp_tasks.end_work(args.task_id, True)
+        mcp_tasks.add_action(args.task_id, f"{prefix}Figure request cancelled")
+        raise mcp_calls.CallCancelled()
     if finished.state != "done":
         mcp_tasks.end_work(args.task_id, False)
         message = finished.message or "The figure could not be drawn."
@@ -647,7 +723,11 @@ def _draw_figure(db: Session, args: RenderFigureInput) -> tuple[dict[str, Any], 
 def _render_figure(db: Session, args: RenderFigureInput) -> dict:
     structured, files, _finished = _draw_figure(db, args)
     attach_figure(
-        structured, args.format, files, f"cellxplorer://task/{args.task_id}/figure-r{structured['revision']}"
+        structured,
+        args.format,
+        files,
+        f"cellxplorer://task/{args.task_id}/figure-r{structured['revision']}",
+        linkable=True,
     )
     return structured
 

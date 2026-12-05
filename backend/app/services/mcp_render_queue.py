@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .. import config
-from . import mcp_tasks
+from . import mcp_calls, mcp_tasks
 from .mcp_cycles import ToolInputError
 
 WAIT_FOR_WINDOW_SECONDS = 20.0
@@ -42,6 +42,7 @@ NO_WINDOW_MESSAGE = (
     "Open CellXplorer to draw figures. The values are available with get_task_values."
 )
 BUSY_MESSAGE = "CellXplorer is busy drawing other figures; try again shortly."
+CANCELLED_MESSAGE = "The figure request was cancelled by the client."
 
 FORMATS = {"png": "image/png", "svg": "image/svg+xml", "pdf": "application/pdf", "html": "text/html"}
 
@@ -92,6 +93,8 @@ class RenderRequest:
     pixel_width: int | None = None
     pixel_height: int | None = None
     extra: dict = field(default_factory=dict)
+    # The client cancelled the call that asked for it (Spec 126.13).
+    cancelled: bool = False
 
     def app_payload(self) -> dict:
         return {
@@ -332,30 +335,68 @@ async def claim_next(wait_seconds: float) -> RenderRequest | None:
 # ------------------------------------------------------------------- waiting
 
 
-def wait(request: RenderRequest) -> RenderRequest:
-    """Block until the request is finished, failed or withdrawn (tool thread)."""
+def _status_locked(request: RenderRequest) -> tuple[str, str]:
+    if request.state == "queued":
+        position = 1 + sum(
+            1 for other in _requests.values() if other.state == "queued" and other.created < request.created
+        )
+        return "queued", f"Waiting for the CellXplorer window to draw the figure (queue position {position})."
+    return "claimed", "CellXplorer is drawing the figure."
+
+
+def withdraw_for_cancel(request_id: str) -> bool:
+    """The call that asked for a figure was cancelled: it must not be drawn or kept (Spec 126.13)."""
     with _cond:
-        while request.state not in TERMINAL:
-            now = _monotonic()
-            if request.state == "queued":
-                limit = request.created + WAIT_FOR_WINDOW_SECONDS
-                if now >= limit and _window_seen_locked(now):
-                    # A window is serving but busy with an earlier figure.
-                    limit = request.created + WAIT_FOR_WINDOW_SECONDS + CLAIM_TIMEOUT_SECONDS
-            else:
-                limit = (request.claimed_at or now) + CLAIM_TIMEOUT_SECONDS
-            if now >= limit:
+        request = _requests.get(request_id)
+        if request is None or request.state not in ("queued", "claimed"):
+            return False
+        request.state = "withdrawn"
+        request.cancelled = True
+        request.message = CANCELLED_MESSAGE
+        _cond.notify_all()
+        _wake_waiters_locked()
+        return True
+
+
+def wait(request: RenderRequest) -> RenderRequest:
+    """Block until the request is finished, failed or withdrawn (tool thread).
+
+    A cancelled call (``mcp_calls``) withdraws its request at once; progress events say where it is.
+    """
+    call = mcp_calls.current()
+    hook_id = call.add_hook(lambda: withdraw_for_cancel(request.id)) if call is not None else None
+    last_status: tuple[str, str] | None = None
+    try:
+        with _cond:
+            while request.state not in TERMINAL:
+                now = _monotonic()
+                if call is not None:
+                    status = _status_locked(request)
+                    if status != last_status:
+                        last_status = status
+                        mcp_calls.progress(call, status[1])
                 if request.state == "queued":
-                    request.state = "withdrawn"
-                    request.message = BUSY_MESSAGE if _window_seen_locked(now) else NO_WINDOW_MESSAGE
+                    limit = request.created + WAIT_FOR_WINDOW_SECONDS
+                    if now >= limit and _window_seen_locked(now):
+                        # A window is serving but busy with an earlier figure.
+                        limit = request.created + WAIT_FOR_WINDOW_SECONDS + CLAIM_TIMEOUT_SECONDS
                 else:
-                    request.state = "failed"
-                    request.message = (
-                        f"CellXplorer did not return the figure within {CLAIM_TIMEOUT_SECONDS:g} s."
-                    )
-                break
-            _cond.wait(min(limit - now, 0.5))
-        return request
+                    limit = (request.claimed_at or now) + CLAIM_TIMEOUT_SECONDS
+                if now >= limit:
+                    if request.state == "queued":
+                        request.state = "withdrawn"
+                        request.message = BUSY_MESSAGE if _window_seen_locked(now) else NO_WINDOW_MESSAGE
+                    else:
+                        request.state = "failed"
+                        request.message = (
+                            f"CellXplorer did not return the figure within {CLAIM_TIMEOUT_SECONDS:g} s."
+                        )
+                    break
+                _cond.wait(min(limit - now, 0.5))
+            return request
+    finally:
+        if hook_id is not None and call is not None:
+            call.remove_hook(hook_id)
 
 
 def cancel_all(reason: str) -> None:
@@ -500,6 +541,22 @@ def cleanup_on_startup() -> None:
                 path.unlink()
         except OSError:
             pass
+
+
+def find_task_figure(task_id: str, revision: int, fmt: str) -> RenderRequest | None:
+    """The newest drawn figure of a task's revision, for ``resources/read`` (Spec 126.13)."""
+    with _cond:
+        found = [
+            r
+            for r in _requests.values()
+            if r.kind == "task"
+            and r.task_id == task_id
+            and r.revision == revision
+            and r.format == fmt
+            and r.state == "done"
+            and r.full_path is not None
+        ]
+        return max(found, key=lambda r: r.created) if found else None
 
 
 def read_files(request: RenderRequest) -> dict[str, Any]:

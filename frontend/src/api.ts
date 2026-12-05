@@ -481,6 +481,8 @@ export interface McpPolicies {
 export interface McpSettings {
   enabled: boolean;
   policies: McpPolicies;
+  /** Also offer approvals in the AI client itself (Spec 126.13); the first answer counts. */
+  approve_in_client?: boolean;
   connector_file: string;
   last_contact_at: string | null;
   last_client_name: string | null;
@@ -538,6 +540,8 @@ export interface McpPendingApproval {
   /** "policy" when the category asks, "bulk" when the bulk guard tripped. */
   reason: "policy" | "bulk";
   created_at: string;
+  /** True when the AI client was also asked to show this approval (Spec 126.13). */
+  asked_in_client?: boolean;
 }
 
 export interface McpSessionRow {
@@ -654,7 +658,7 @@ export async function uploadMcpRenderImage(
 
 export const failMcpRender = (requestId: string, message: string) =>
   post<{ accepted: boolean }>(`/api/mcp/render-queue/${encodeURIComponent(requestId)}/failed`, { message });
-export const putMcpSettings = (body: { enabled?: boolean; policies?: Partial<McpPolicies> }) =>
+export const putMcpSettings = (body: { enabled?: boolean; policies?: Partial<McpPolicies>; approve_in_client?: boolean }) =>
   put<McpSettings>("/api/mcp/settings", body);
 export const getMcpApprovals = () => get<McpApprovals>("/api/mcp/approvals");
 export const decideMcpApproval = (approvalId: string, decision: McpApprovalDecision) =>

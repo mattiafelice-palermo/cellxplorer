@@ -1,9 +1,17 @@
-"""Stdio MCP bridge for CellXplorer (Spec 126.1).
+"""Stdio MCP bridge for CellXplorer (Spec 126.1, 126.13).
 
 Standard library only. Speaks MCP (JSON-RPC 2.0, one message per line) on
-stdin/stdout and forwards ``tools/list`` and ``tools/call`` to the running
-backend over loopback HTTP with the connector token. It never opens the database
-and never starts a backend. Logs go to stderr only.
+stdin/stdout and forwards tools, resources and prompts to the running backend
+over loopback HTTP with the connector token. It never opens the database and
+never starts a backend. Logs go to stderr only.
+
+Since Spec 126.13 the bridge serves several requests at once: the thread that
+reads stdin never blocks on the backend. ``tools/call`` runs on up to four worker
+threads (more wait in a queue), other backend requests on four more. A call that
+carries a progress token, or whose client can show approvals itself (MCP
+elicitation), also long-polls the backend's per-call event channel. Client
+cancellations are forwarded; a cancelled call gets no reply. At end of input the
+bridge cancels what is running, ends its session and joins its threads.
 
 Run in development as ``python -m app.mcp_bridge`` from ``backend/``.
 """
@@ -13,8 +21,11 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import queue
 import secrets
 import sys
+import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -26,6 +37,17 @@ LIST_TIMEOUT_S = 10
 END_TIMEOUT_S = 3
 # Figures may wait 20 s for the app and 60 s to draw, after the calculation.
 CALL_TIMEOUT_S = 180
+
+RESOURCE_TIMEOUT_S = 30
+EVENT_WAIT_S = 10
+EVENT_TIMEOUT_S = EVENT_WAIT_S + 10
+MAX_CALL_WORKERS = 4
+MAX_LIGHT_WORKERS = 4
+JOIN_SECONDS = 5.0
+# At end of input, requests already read get this long to be answered before they are cancelled.
+DRAIN_SECONDS = 5.0
+ELICITATION_MIN_PROTOCOL = "2025-06-18"
+DECISIONS = ("once", "category", "all", "deny")
 
 INSTRUCTIONS = (
     "CellXplorer is a local application for battery scientists to organise and analyse cycling "
@@ -51,6 +73,39 @@ Transport = Callable[[str, str, dict, "bytes | None", float], "tuple[int, Any]"]
 
 class BridgeError(Exception):
     """A failure to reach the backend, carrying the user-facing message."""
+
+
+class BridgeHttpError(BridgeError):
+    """The backend answered with an error status that is not a connection problem."""
+
+    def __init__(self, status: int, detail: str, message: str):
+        super().__init__(message)
+        self.status = status
+        self.detail = detail
+
+
+class _Inflight:
+    """One ``tools/call`` the client is waiting for."""
+
+    def __init__(self, request_id: Any, params: dict):
+        self.request_id = request_id
+        self.call_id = secrets.token_urlsafe(12)
+        meta = params.get("_meta")
+        token = meta.get("progressToken") if isinstance(meta, dict) else None
+        self.progress_token = token if isinstance(token, (str, int)) and not isinstance(token, bool) else None
+        self.cancelled = False
+        self.finished = threading.Event()
+
+
+class _Outgoing:
+    """A request this bridge sent to the client (elicitation) and its answer."""
+
+    def __init__(self, request_id: str, inflight: "_Inflight | None" = None):
+        self.request_id = request_id
+        self.inflight = inflight
+        self.done = threading.Event()
+        self.response: "dict | None" = None
+        self.abandoned = False
 
 
 def log(message: str) -> None:
@@ -97,6 +152,24 @@ class Bridge:
         # approvals (Spec 126.5) end with it.
         self.session_id = secrets.token_urlsafe(16)
         self.app_version = "unknown"
+        # What the client said it can do (Spec 126.13).
+        self.protocol_version = DEFAULT_PROTOCOL
+        self.client_capabilities: dict = {}
+        self.elicitation_form = False
+        self._out_lock = threading.Lock()
+        self._stdout: "TextIO | None" = None
+        self._write_failed = False
+        self._state = threading.Lock()
+        self._inflight: "dict[Any, _Inflight]" = {}
+        self._outgoing: "dict[str, _Outgoing]" = {}
+        self._elicitations: "dict[str, _Outgoing]" = {}
+        self._outgoing_seq = 0
+        self._closing = threading.Event()
+        self._idle = threading.Condition()
+        self._pending_jobs = 0
+        self._call_queue: "queue.Queue" = queue.Queue()
+        self._light_queue: "queue.Queue" = queue.Queue()
+        self._threads: "list[threading.Thread]" = []
 
     # ---- backend access
 
@@ -145,7 +218,10 @@ class Bridge:
             raise BridgeError(MSG_RECONNECT)
         if status != 200 or not isinstance(parsed, dict):
             detail = parsed.get("detail") if isinstance(parsed, dict) else None
-            raise BridgeError(f"CellXplorer returned an unexpected response ({status}). {detail or ''}".strip())
+            detail_text = detail if isinstance(detail, str) else ""
+            raise BridgeHttpError(
+                status, detail_text, f"CellXplorer returned an unexpected response ({status}). {detail or ''}".strip()
+            )
         return parsed
 
     # ---- MCP methods
@@ -155,13 +231,21 @@ class Bridge:
         if isinstance(info, dict) and isinstance(info.get("name"), str):
             self.client_name = info["name"][:200]
         requested = params.get("protocolVersion") if isinstance(params, dict) else None
+        self.protocol_version = requested if requested in SUPPORTED_PROTOCOLS else DEFAULT_PROTOCOL
+        capabilities = params.get("capabilities") if isinstance(params, dict) else None
+        self.client_capabilities = capabilities if isinstance(capabilities, dict) else {}
+        self.elicitation_form = _supports_form_elicitation(self.protocol_version, self.client_capabilities)
         try:
             self._read_connector()
         except BridgeError:
             pass
         return {
-            "protocolVersion": requested if requested in SUPPORTED_PROTOCOLS else DEFAULT_PROTOCOL,
-            "capabilities": {"tools": {"listChanged": False}},
+            "protocolVersion": self.protocol_version,
+            "capabilities": {
+                "tools": {"listChanged": False},
+                "resources": {"listChanged": False, "subscribe": False},
+                "prompts": {"listChanged": False},
+            },
             "serverInfo": {"name": "cellxplorer", "version": self.app_version},
             "instructions": INSTRUCTIONS,
         }
@@ -173,23 +257,248 @@ class Bridge:
             log(f"tools/list unavailable: {error}")
             return {"tools": []}
 
-    def tools_call(self, params: dict) -> dict:
+    def tools_call(self, params: dict, inflight: "_Inflight | None" = None) -> dict:
+        call_id = inflight.call_id if inflight is not None else secrets.token_urlsafe(12)
+        wants_progress = inflight is not None and inflight.progress_token is not None
         body = {
             "name": params["name"],
             "arguments": params.get("arguments") or {},
             "client_name": self.client_name,
             "session_id": self.session_id,
+            "call_id": call_id,
+            "elicitation_form": self.elicitation_form,
+            "progress": wants_progress,
         }
+        if inflight is not None and (wants_progress or self.elicitation_form):
+            self._spawn(self._watch_events, (inflight,), "mcp-bridge-events")
         try:
             return self._request("POST", "/api/mcp/tools/call", body, CALL_TIMEOUT_S)
         except BridgeError as error:
             return {"content": [{"type": "text", "text": str(error)}], "isError": True}
+        finally:
+            if inflight is not None:
+                inflight.finished.set()
+                self._abandon_elicitations(inflight)
+
+    def resources_list(self) -> dict:
+        try:
+            return self._request("POST", "/api/mcp/resources/list", self._identity(), RESOURCE_TIMEOUT_S)
+        except BridgeError as error:
+            log(f"resources/list unavailable: {error}")
+            return {"resources": []}
+
+    def resource_templates(self) -> dict:
+        try:
+            return self._request("GET", "/api/mcp/resources/templates", None, LIST_TIMEOUT_S)
+        except BridgeError as error:
+            log(f"resources/templates/list unavailable: {error}")
+            return {"resourceTemplates": []}
+
+    def prompts_list(self) -> dict:
+        try:
+            return self._request("GET", "/api/mcp/prompts", None, LIST_TIMEOUT_S)
+        except BridgeError as error:
+            log(f"prompts/list unavailable: {error}")
+            return {"prompts": []}
+
+    def _identity(self) -> dict:
+        return {"client_name": self.client_name, "session_id": self.session_id}
+
+    def _forward(self, request_id: Any, path: str, body: dict, timeout: float, not_found: int = -32602) -> dict:
+        """A request whose failure is a JSON-RPC error: 404/422 map to MCP's codes, the rest to -32603."""
+        try:
+            return _result(request_id, self._request("POST", path, body, timeout))
+        except BridgeHttpError as error:
+            if error.status == 404:
+                return _error(request_id, -32002, error.detail or "Not found")
+            if error.status == 422:
+                return _error(request_id, -32602, error.detail or "Invalid params")
+            return _error(request_id, -32603, str(error))
+        except BridgeError as error:
+            return _error(request_id, -32603, str(error))
+
+    def _spawn(self, target: Any, args: tuple, name: str) -> None:
+        thread = threading.Thread(target=target, args=args, name=name, daemon=True)
+        with self._state:
+            # Keep the list to live threads; a long session starts many short ones.
+            self._threads[:] = [t for t in self._threads if t.is_alive()]
+            self._threads.append(thread)
+        thread.start()
+
+    # ---- events, progress and elicitation (Spec 126.13)
+
+    def _watch_events(self, inflight: "_Inflight") -> None:
+        after = 0
+        unknown_polls = 0
+        while not inflight.finished.is_set() and not self._closing.is_set() and not inflight.cancelled:
+            try:
+                reply = self._request(
+                    "GET",
+                    f"/api/mcp/calls/{inflight.call_id}/events?after={after}&wait={EVENT_WAIT_S}",
+                    None,
+                    EVENT_TIMEOUT_S,
+                )
+            except BridgeError:
+                if inflight.finished.wait(0.5):
+                    return
+                continue
+            if reply.get("state") == "unknown":
+                # The call has not reached the backend yet (or is already gone).
+                unknown_polls += 1
+                if unknown_polls > 100 or inflight.finished.wait(0.1):
+                    return
+                continue
+            for event in reply.get("events") or []:
+                if isinstance(event, dict):
+                    after = max(after, int(event.get("seq") or 0))
+                    self._on_event(inflight, event)
+            if reply.get("done"):
+                return
+
+    def _on_event(self, inflight: "_Inflight", event: dict) -> None:
+        kind = event.get("type")
+        if kind == "progress" and inflight.progress_token is not None and not inflight.cancelled:
+            params: dict = {
+                "progressToken": inflight.progress_token,
+                "progress": event.get("progress", 0),
+            }
+            if isinstance(event.get("total"), (int, float)):
+                params["total"] = event["total"]
+            if isinstance(event.get("message"), str):
+                params["message"] = event["message"]
+            self._notify("notifications/progress", params)
+        elif kind == "approval_wait" and self.elicitation_form and not inflight.cancelled:
+            self._spawn(self._elicit, (inflight, event), "mcp-bridge-elicit")
+        elif kind == "approval_resolved":
+            self._abandon_elicitation(str(event.get("approval_id")))
+
+    def _new_outgoing(self, inflight: "_Inflight | None" = None) -> "_Outgoing":
+        with self._state:
+            self._outgoing_seq += 1
+            outgoing = _Outgoing(f"cx-{self._outgoing_seq}", inflight)
+            self._outgoing[outgoing.request_id] = outgoing
+            return outgoing
+
+    def _elicit(self, inflight: "_Inflight", event: dict) -> None:
+        """Ask the client to show an approval; post its answer to the backend (first answer wins)."""
+        approval_id = str(event.get("approval_id") or "")
+        category = str(event.get("category") or "")
+        summary = str(event.get("summary") or "A CellXplorer action")
+        outgoing = self._new_outgoing(inflight)
+        with self._state:
+            if inflight.finished.is_set() or self._closing.is_set():
+                self._outgoing.pop(outgoing.request_id, None)
+                return
+            self._elicitations[approval_id] = outgoing
+        labels = {
+            "once": "Allow once",
+            "category": f"Allow {category} actions for this session" if category else "Allow this kind for this session",
+            "all": "Allow everything for this session",
+            "deny": "Deny",
+        }
+        message = (
+            f"CellXplorer asks before this runs: {summary}\n\nYou can answer here or in the CellXplorer "
+            "window; the first answer counts."
+        )
+        self._send(
+            {
+                "jsonrpc": "2.0",
+                "id": outgoing.request_id,
+                "method": "elicitation/create",
+                "params": {
+                    "message": message,
+                    "requestedSchema": {
+                        "type": "object",
+                        "properties": {
+                            "decision": {
+                                "type": "string",
+                                "title": "Your answer",
+                                "enum": list(DECISIONS),
+                                "enumNames": [labels[key] for key in DECISIONS],
+                            }
+                        },
+                        "required": ["decision"],
+                    },
+                },
+            }
+        )
+        outgoing.done.wait()
+        with self._state:
+            self._outgoing.pop(outgoing.request_id, None)
+            if self._elicitations.get(approval_id) is outgoing:
+                del self._elicitations[approval_id]
+        if outgoing.abandoned or outgoing.response is None:
+            # The approval was answered elsewhere, or the call ended: close the client's prompt.
+            self._notify("notifications/cancelled", {"requestId": outgoing.request_id, "reason": "No longer needed"})
+            return
+        decision = _decision_of(outgoing.response)
+        if decision is None:
+            return  # cancelled or unusable: the app can still answer
+        try:
+            self._request(
+                "POST",
+                f"/api/mcp/approvals/{approval_id}/client-decision",
+                {"decision": decision, "session_id": self.session_id},
+                LIST_TIMEOUT_S,
+            )
+        except BridgeHttpError:
+            pass  # the first answer was somewhere else; ignored
+        except BridgeError as error:
+            log(f"approval answer not delivered: {error}")
+
+    def _abandon_elicitation(self, approval_id: str) -> None:
+        with self._state:
+            outgoing = self._elicitations.pop(approval_id, None)
+        if outgoing is not None:
+            outgoing.abandoned = True
+            outgoing.done.set()
+
+    def _abandon_elicitations(self, inflight: "_Inflight | None" = None) -> None:
+        """Close the prompts of one call (it ended) or, without one, every prompt (the session ended)."""
+        with self._state:
+            keys = [
+                key
+                for key, outgoing in self._elicitations.items()
+                if inflight is None or outgoing.inflight is inflight
+            ]
+            pending = [self._elicitations.pop(key) for key in keys]
+        for outgoing in pending:
+            outgoing.abandoned = True
+            outgoing.done.set()
+
+    # ---- cancellation (Spec 126.13)
+
+    def _on_cancelled(self, params: Any) -> None:
+        request_id = params.get("requestId") if isinstance(params, dict) else None
+        with self._state:
+            inflight = self._inflight.get(request_id)
+            if inflight is None or inflight.cancelled:
+                return
+            inflight.cancelled = True
+        self._spawn(self._cancel_at_backend, (inflight,), "mcp-bridge-cancel")
+
+    def _cancel_at_backend(self, inflight: "_Inflight") -> None:
+        try:
+            self._request("POST", f"/api/mcp/calls/{inflight.call_id}/cancel", {"session_id": self.session_id}, END_TIMEOUT_S)
+        except BridgeError as error:
+            log(f"cancel not delivered: {error}")
+        except Exception as error:
+            log(f"cancel failed: {error!r}")
+        finally:
+            # Whatever the backend answers, the client no longer waits for this call.
+            inflight.finished.set()
+            self._abandon_elicitations(inflight)
 
     # ---- JSON-RPC
 
     def handle(self, message: Any) -> "dict | None":
-        if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or not isinstance(message.get("method"), str):
+        if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
             return _error(message.get("id") if isinstance(message, dict) else None, -32600, "Invalid request")
+        if not isinstance(message.get("method"), str):
+            if "id" in message and ("result" in message or "error" in message):
+                self._route_response(message)  # the client's answer to a request of ours
+                return None
+            return _error(message.get("id"), -32600, "Invalid request")
         method = message["method"]
         is_notification = "id" not in message
         request_id = message.get("id")
@@ -197,6 +506,8 @@ class Bridge:
         if params is None:
             params = {}
         if is_notification:
+            if method == "notifications/cancelled":
+                self._on_cancelled(params)
             return None
         if not isinstance(params, dict):
             return _error(request_id, -32602, "Invalid params")
@@ -207,11 +518,30 @@ class Bridge:
         if method == "tools/list":
             return _result(request_id, self.tools_list())
         if method == "tools/call":
+            invalid = _invalid_call(request_id, params)
+            if invalid is not None:
+                return invalid
+            inflight = _Inflight(request_id, params)
+            return _result(request_id, self.tools_call(params, inflight if self._stdout is not None else None))
+        if method == "resources/list":
+            return _result(request_id, self.resources_list())
+        if method == "resources/templates/list":
+            return _result(request_id, self.resource_templates())
+        if method == "resources/read":
+            if not isinstance(params.get("uri"), str) or not params["uri"]:
+                return _error(request_id, -32602, "resources/read requires a uri")
+            return self._forward(request_id, "/api/mcp/resources/read", {**self._identity(), "uri": params["uri"]}, RESOURCE_TIMEOUT_S)
+        if method == "prompts/list":
+            return _result(request_id, self.prompts_list())
+        if method == "prompts/get":
             if not isinstance(params.get("name"), str) or not params["name"]:
-                return _error(request_id, -32602, "tools/call requires a tool name")
-            if not isinstance(params.get("arguments", {}), (dict, type(None))):
+                return _error(request_id, -32602, "prompts/get requires a prompt name")
+            arguments = params.get("arguments")
+            if arguments is not None and not isinstance(arguments, dict):
                 return _error(request_id, -32602, "arguments must be an object")
-            return _result(request_id, self.tools_call(params))
+            return self._forward(
+                request_id, "/api/mcp/prompts/get", {"name": params["name"], "arguments": arguments or {}}, LIST_TIMEOUT_S
+            )
         return _error(request_id, -32601, f"Method not found: {method}")
 
     def handle_line(self, line: str) -> "dict | None":
@@ -226,6 +556,13 @@ class Bridge:
             request_id = message.get("id") if isinstance(message, dict) else None
             return _error(request_id, -32603, "Internal error")
 
+    def _route_response(self, message: dict) -> None:
+        with self._state:
+            outgoing = self._outgoing.get(message.get("id"))
+        if outgoing is not None:
+            outgoing.response = message
+            outgoing.done.set()
+
     def end_session(self) -> None:
         """Tell the backend this session is over (best effort, short timeout)."""
         try:
@@ -235,17 +572,176 @@ class Bridge:
         except Exception as error:  # never let the goodbye raise
             log(f"session end failed: {error!r}")
 
+    # ---- the serve loop
+
+    def _send(self, message: dict) -> None:
+        line = json.dumps(message, ensure_ascii=True) + "\n"
+        with self._out_lock:
+            if self._stdout is None or self._write_failed:
+                return
+            try:
+                self._stdout.write(line)
+                self._stdout.flush()
+            except (OSError, ValueError):
+                self._write_failed = True  # the client went away; the reader sees end of input soon
+
+    def _notify(self, method: str, params: dict) -> None:
+        self._send({"jsonrpc": "2.0", "method": method, "params": params})
+
+    def _enqueue(self, jobs: "queue.Queue", job: Any) -> None:
+        with self._idle:
+            self._pending_jobs += 1
+        jobs.put(job)
+
+    def _worker(self, jobs: "queue.Queue") -> None:
+        while True:
+            job = jobs.get()
+            if job is None:
+                return
+            try:
+                job()
+            except Exception as error:  # one failed job must not kill the worker
+                log(f"worker error: {error!r}")
+            finally:
+                with self._idle:
+                    self._pending_jobs -= 1
+                    self._idle.notify_all()
+
+    def _start_workers(self) -> None:
+        for number in range(MAX_CALL_WORKERS):
+            self._threads.append(
+                threading.Thread(target=self._worker, args=(self._call_queue,), name=f"mcp-bridge-call-{number}", daemon=True)
+            )
+        for number in range(MAX_LIGHT_WORKERS):
+            self._threads.append(
+                threading.Thread(target=self._worker, args=(self._light_queue,), name=f"mcp-bridge-light-{number}", daemon=True)
+            )
+        for thread in self._threads:
+            thread.start()
+
+    def _run_light(self, message: Any) -> None:
+        try:
+            response = self.handle(message)
+        except Exception as error:
+            log(f"internal error: {error!r}")
+            response = _error(message.get("id") if isinstance(message, dict) else None, -32603, "Internal error")
+        if response is not None:
+            self._send(response)
+
+    def _run_call(self, message: dict, inflight: "_Inflight") -> None:
+        try:
+            if inflight.cancelled:
+                return  # cancelled while it waited for a worker: never sent to the backend
+            result = self.tools_call(message["params"], inflight)
+            if not inflight.cancelled:  # a cancelled call gets no reply (MCP)
+                self._send(_result(message["id"], result))
+        finally:
+            with self._state:
+                self._inflight.pop(message["id"], None)
+            inflight.finished.set()
+
+    def _dispatch_line(self, line: str) -> None:
+        try:
+            message = json.loads(line)
+        except ValueError:
+            self._send(_error(None, -32700, "Parse error"))
+            return
+        if not isinstance(message, dict) or not isinstance(message.get("method"), str) or "id" not in message:
+            # Responses, notifications and malformed messages are handled at once.
+            response = self.handle_line(line)
+            if response is not None:
+                self._send(response)
+            return
+        method = message["method"]
+        if method in ("initialize", "ping"):
+            self._send(self.handle_line(line))
+            return
+        if method == "tools/call":
+            params = message.get("params")
+            params = {} if params is None else params
+            if message.get("jsonrpc") != "2.0" or not isinstance(params, dict):
+                self._send(self.handle_line(line))
+                return
+            invalid = _invalid_call(message["id"], params)
+            if invalid is not None:
+                self._send(invalid)
+                return
+            message["params"] = params
+            inflight = _Inflight(message["id"], params)
+            with self._state:
+                self._inflight[message["id"]] = inflight
+            self._enqueue(self._call_queue, lambda: self._run_call(message, inflight))
+            return
+        self._enqueue(self._light_queue, lambda: self._run_light(message))
+
     def serve(self, stdin: TextIO, stdout: TextIO) -> None:
+        self._stdout = stdout
+        self._start_workers()
         try:
             for line in stdin:
                 if not line.strip():
                     continue
-                response = self.handle_line(line)
-                if response is not None:
-                    stdout.write(json.dumps(response, ensure_ascii=True) + "\n")
-                    stdout.flush()
+                self._dispatch_line(line)
         finally:
-            self.end_session()
+            self._shutdown()
+
+    def _shutdown(self) -> None:
+        """End of input: stop what runs, say goodbye, and join every thread this bridge started."""
+        # Requests the client already sent are answered first, within a short grace period.
+        with self._idle:
+            self._idle.wait_for(lambda: self._pending_jobs == 0, DRAIN_SECONDS)
+        self._closing.set()
+        with self._state:
+            running = list(self._inflight.values())
+        for inflight in running:
+            inflight.cancelled = True  # no reply to a client that has gone
+        # One request ends the session at the backend, which also cancels its calls and approvals.
+        self.end_session()
+        for inflight in running:
+            inflight.finished.set()
+        self._abandon_elicitations()
+        for _ in range(MAX_CALL_WORKERS):
+            self._call_queue.put(None)
+        for _ in range(MAX_LIGHT_WORKERS):
+            self._light_queue.put(None)
+        deadline = time.monotonic() + JOIN_SECONDS
+        for thread in list(self._threads):
+            thread.join(max(0.0, deadline - time.monotonic()))
+        with self._out_lock:
+            self._stdout = None
+
+
+def _supports_form_elicitation(protocol_version: str, capabilities: dict) -> bool:
+    if protocol_version < ELICITATION_MIN_PROTOCOL:
+        return False
+    elicitation = capabilities.get("elicitation")
+    if not isinstance(elicitation, dict):
+        return False
+    # ``{}`` means form mode only; newer clients list the modes they support.
+    return not elicitation or "form" in elicitation
+
+
+def _invalid_call(request_id: Any, params: dict) -> "dict | None":
+    if not isinstance(params.get("name"), str) or not params["name"]:
+        return _error(request_id, -32602, "tools/call requires a tool name")
+    if not isinstance(params.get("arguments", {}), (dict, type(None))):
+        return _error(request_id, -32602, "arguments must be an object")
+    return None
+
+
+def _decision_of(response: dict) -> "str | None":
+    """The scientist's choice from an elicitation answer; ``None`` for cancel, an error or nonsense."""
+    result = response.get("result")
+    if not isinstance(result, dict):
+        return None
+    action = result.get("action")
+    if action == "decline":
+        return "deny"
+    if action != "accept":
+        return None
+    content = result.get("content")
+    choice = content.get("decision") if isinstance(content, dict) else None
+    return choice if choice in DECISIONS else None
 
 
 def _result(request_id: Any, result: dict) -> dict:

@@ -22,7 +22,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from . import mcp_sessions
+from . import mcp_calls, mcp_sessions
 
 WAIT_SECONDS = 60.0
 PENDING_TTL_SECONDS = 10 * 60
@@ -37,6 +37,8 @@ DENIED = "denied"
 PENDING = "pending"
 CANCELLED = "cancelled"
 LIMIT = "limit"
+# The client cancelled the call while it waited (Spec 126.13); the approval was withdrawn.
+CALL_CANCELLED = "call_cancelled"
 
 _cond = threading.Condition(threading.RLock())
 _approvals: dict[str, "Approval"] = {}
@@ -56,6 +58,11 @@ class Approval:
     state: str = "pending"  # pending | approved | denied | cancelled
     decision: str | None = None
     consumed: bool = False
+    # Calls currently waiting on this approval; a cancelled call withdraws it only when it was the last.
+    waiters: int = 0
+    # The AI client was asked to show it too (Spec 126.13); only then may the client answer it.
+    elicited: bool = False
+    answered_via: str | None = None  # "app" | "client"
 
 
 def reset_for_tests() -> None:
@@ -97,6 +104,11 @@ def limit_message() -> str:
     )
 
 
+def _wake() -> None:
+    with _cond:
+        _cond.notify_all()
+
+
 def await_decision(
     session: mcp_sessions.Session,
     tool: str,
@@ -105,72 +117,128 @@ def await_decision(
     arguments_hash: str,
     reason: str,
     wait_seconds: float | None = None,
+    call: "mcp_calls.Call | None" = None,
 ) -> tuple[str, Approval | None]:
     """Wait for the scientist's answer to a call; ``(outcome, approval)``.
 
     ``run`` consumes a one-time approval. A repeat call with the same tool and
     arguments joins the approval that is already waiting (or already answered)
-    instead of creating another one.
+    instead of creating another one. A cancelled ``call`` (Spec 126.13) stops
+    waiting at once and withdraws the approval when it was the last to wait.
     """
     deadline = time.monotonic() + (WAIT_SECONDS if wait_seconds is None else wait_seconds)
-    with _cond:
-        while True:
-            _purge_locked()
-            approval = next(
-                (
-                    a
-                    for a in _approvals.values()
-                    if a.session_id == session.id
-                    and a.tool == tool
-                    and a.args_hash == arguments_hash
-                    and not a.consumed
-                    and a.state != "cancelled"
-                ),
-                None,
-            )
-            if approval is None:
-                pending = _pending_locked()
-                if (
-                    len(pending) >= MAX_PENDING_TOTAL
-                    or sum(1 for a in pending if a.session_id == session.id) >= MAX_PENDING_PER_SESSION
-                ):
-                    return LIMIT, None
-                approval = Approval(
-                    approval_id="a_" + secrets.token_urlsafe(10),
-                    session_id=session.id,
-                    client_name=session.client_name,
-                    tool=tool,
-                    category=category,
-                    summary=summary,
-                    args_hash=arguments_hash,
-                    reason=reason,
-                    created=mcp_sessions.now(),
-                )
-                _approvals[approval.approval_id] = approval
-            while approval.state == "pending":
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    return PENDING, approval
-                _cond.wait(remaining)
+    hook_id = call.add_hook(_wake) if call is not None else None
+    announced: Approval | None = None
+    try:
+        with _cond:
+            while True:
                 _purge_locked()
-            if approval.consumed:
-                continue  # another waiting call took it; look again
-            if approval.state == "cancelled":
+                if call is not None and call.cancelled:
+                    return CALL_CANCELLED, None
+                approval = next(
+                    (
+                        a
+                        for a in _approvals.values()
+                        if a.session_id == session.id
+                        and a.tool == tool
+                        and a.args_hash == arguments_hash
+                        and not a.consumed
+                        and a.state != "cancelled"
+                    ),
+                    None,
+                )
+                if approval is None:
+                    pending = _pending_locked()
+                    if (
+                        len(pending) >= MAX_PENDING_TOTAL
+                        or sum(1 for a in pending if a.session_id == session.id) >= MAX_PENDING_PER_SESSION
+                    ):
+                        return LIMIT, None
+                    approval = Approval(
+                        approval_id="a_" + secrets.token_urlsafe(10),
+                        session_id=session.id,
+                        client_name=session.client_name,
+                        tool=tool,
+                        category=category,
+                        summary=summary,
+                        args_hash=arguments_hash,
+                        reason=reason,
+                        created=mcp_sessions.now(),
+                    )
+                    _approvals[approval.approval_id] = approval
+                approval.waiters += 1
+                try:
+                    if call is not None and call.elicitation and approval.state == "pending" and announced is not approval:
+                        # The client may show it too; whichever answer arrives first wins.
+                        approval.elicited = True
+                        announced = approval
+                        mcp_calls.emit(
+                            call,
+                            {
+                                "type": "approval_wait",
+                                "approval_id": approval.approval_id,
+                                "tool": approval.tool,
+                                "category": approval.category,
+                                "summary": approval.summary,
+                                "reason": approval.reason,
+                            },
+                        )
+                    while approval.state == "pending":
+                        if call is not None and call.cancelled:
+                            return CALL_CANCELLED, approval
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            return PENDING, approval
+                        _cond.wait(remaining)
+                        _purge_locked()
+                finally:
+                    approval.waiters -= 1
+                    if (
+                        call is not None
+                        and call.cancelled
+                        and approval.waiters <= 0
+                        and approval.state == "pending"
+                    ):
+                        # Nobody is left to run it: the card must not stay in the scientist's list.
+                        approval.state = "cancelled"
+                        _approvals.pop(approval.approval_id, None)
+                        _cond.notify_all()
+                if call is not None and call.cancelled:
+                    # Answered just as the call was cancelled: the answer must not apply to a later call.
+                    if approval.state != "pending":
+                        _approvals.pop(approval.approval_id, None)
+                    return CALL_CANCELLED, approval
+                if approval.consumed:
+                    continue  # another waiting call took it; look again
+                if approval.state == "cancelled":
+                    _approvals.pop(approval.approval_id, None)
+                    return CANCELLED, approval
+                approval.consumed = True
                 _approvals.pop(approval.approval_id, None)
-                return CANCELLED, approval
-            approval.consumed = True
-            _approvals.pop(approval.approval_id, None)
-            return (RUN if approval.state == "approved" else DENIED), approval
+                return (RUN if approval.state == "approved" else DENIED), approval
+    finally:
+        if hook_id is not None and call is not None:
+            call.remove_hook(hook_id)
+        if announced is not None and call is not None:
+            # Answered, expired or withdrawn: the client's own prompt, if still open, can go.
+            mcp_calls.emit(call, {"type": "approval_resolved", "approval_id": announced.approval_id})
 
 
-def decide(approval_id: str, decision: str) -> Approval:
-    """Record the scientist's answer. Raises ``KeyError`` (unknown) or ``ValueError``."""
+def decide(approval_id: str, decision: str, *, via: str = "app", session_id: str | None = None) -> Approval:
+    """Record the scientist's answer. Raises ``KeyError`` (unknown) or ``ValueError``.
+
+    ``via="client"`` is the answer typed into the AI client's own prompt (Spec 126.13): it counts
+    only for an approval that was offered there, of the same session. The first answer wins; a
+    later one finds the approval already answered.
+    """
     if decision not in DECISIONS:
         raise ValueError("Unknown decision.")
     with _cond:
         _purge_locked()
         approval = _approvals.get(approval_id)
         if approval is None:
+            raise KeyError(approval_id)
+        if via == "client" and (not approval.elicited or approval.session_id != session_id):
             raise KeyError(approval_id)
         if approval.state != "pending":
             raise ValueError("This approval was already answered or is no longer waiting.")
@@ -185,6 +253,7 @@ def decide(approval_id: str, decision: str) -> Approval:
                 mcp_sessions.grant_everything(approval.session_id)
                 mcp_sessions.reset_bulk(approval.session_id)
         approval.decision = decision
+        approval.answered_via = via
         _cond.notify_all()
         return approval
 
@@ -209,6 +278,7 @@ def pending_list() -> list[dict]:
                     "category": approval.category,
                     "summary": approval.summary,
                     "reason": approval.reason,
+                    "asked_in_client": approval.elicited,
                     "created_at": mcp_sessions.iso(approval.created),
                 }
             )
@@ -254,12 +324,15 @@ def end_session(session_id: str) -> bool:
     """End a session: its grants go and its pending approvals are cancelled."""
     ended = mcp_sessions.end(session_id)
     cancel_session(session_id)
+    # Calls still running for it (waiting for a figure or a calculation) are stopped too.
+    mcp_calls.cancel_session(session_id)
     return ended
 
 
 def end_all_sessions() -> None:
     """The connection was turned off."""
     mcp_sessions.end_all()
+    mcp_calls.cancel_all()
     with _cond:
         for approval in list(_approvals.values()):
             if approval.state == "pending":

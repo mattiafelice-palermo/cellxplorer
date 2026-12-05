@@ -1244,20 +1244,24 @@ def values_summary(family: str, shaped: dict, n_samples: int) -> str:
     return f"{label}: {count} {noun}{'' if count == 1 else 's'} for {n_samples} sample(s)."
 
 
-def compute_family(db: Session, family: str, spec: dict) -> dict:
-    """The family's result through the shared cache; errors become ``ToolInputError``."""
+def compute_family(db: Session, family: str, spec: dict, progress: Any = None) -> dict:
+    """The family's result through the shared cache; errors become ``ToolInputError``.
+
+    ``progress`` is the engine's ``(completed, total, label, detail)`` callback (Spec 126.13); it
+    may raise to stop the calculation.
+    """
     from . import analysis_engine as engine
     from . import family_compute
     from .cycles_compute import compute_cycles_result
 
     try:
         if family == "cycles":
-            return compute_cycles_result(db, spec, None, background=True)
+            return compute_cycles_result(db, spec, None, background=True, progress=progress)
         if family == "time_capacity":
             from . import time_capacity_compute
 
-            return time_capacity_compute.compute_overview_result(db, spec, None, background=True)
-        return family_compute.compute_family_result(db, family, spec, None, background=True)
+            return time_capacity_compute.compute_overview_result(db, spec, None, background=True, progress=progress)
+        return family_compute.compute_family_result(db, family, spec, None, background=True, progress=progress)
     except engine.CanonicalCyclingUnavailable as error:
         raise ToolInputError(str(error)) from error
     except family_compute.ProtocolGuardRefused as error:

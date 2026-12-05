@@ -99,6 +99,20 @@ export function AiConnectionSettings() {
                 />
               </Group>
             ))}
+            <Group justify="space-between" wrap="nowrap" align="flex-start">
+              <div>
+                <Text size="sm" fw={600}>Approve in the AI client too</Text>
+                <Text size="xs" c="dimmed">
+                  Clients that support it also show the question themselves. Whichever answer comes first counts, and you can still answer in Activity Center.
+                </Text>
+              </div>
+              <Switch
+                checked={data?.approve_in_client ?? true}
+                disabled={!data?.enabled || update.isPending}
+                aria-label="Approve in the AI client too"
+                onChange={(event) => update.mutate({ approve_in_client: event.currentTarget.checked })}
+              />
+            </Group>
           </Stack>
         </Paper>
         {data?.enabled && (

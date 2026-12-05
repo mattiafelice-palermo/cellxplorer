@@ -45,6 +45,9 @@ POLICY_VALUES = {
 POLICY_DEFAULTS = {"work": "allow", "create": "ask", "change": "ask"}
 POLICY_LABELS = {"work": "Work", "create": "Create", "change": "Change"}
 TOKEN_HASH_KEY = "mcp.token_sha256"
+# "Approve in the AI client too" (Spec 126.13): CellXplorer may also ask the client to show an
+# approval (MCP elicitation). On unless the scientist turned it off.
+APPROVE_IN_CLIENT_KEY = "mcp.approve_in_client"
 
 CONNECTOR_FILE_VERSION = 1
 DEFAULT_PORT = 8642
@@ -115,6 +118,10 @@ def get_policies(db: Session) -> dict[str, str]:
         else:
             policies[category] = POLICY_DEFAULTS[category]
     return policies
+
+
+def approve_in_client(db: Session) -> bool:
+    return _get(db, APPROVE_IN_CLIENT_KEY) != "0"
 
 
 def policy_for(db: Session, category: str) -> str:
@@ -234,6 +241,7 @@ def connector_state(db: Session) -> dict:
     return {
         "enabled": enabled,
         "policies": get_policies(db),
+        "approve_in_client": approve_in_client(db),
         "connector_file": str(connector_file_path()),
         "last_contact_at": contact.isoformat() if contact else None,
         "last_client_name": client,
@@ -242,7 +250,10 @@ def connector_state(db: Session) -> dict:
 
 
 def set_connector(
-    db: Session, enabled: bool | None = None, policies: dict[str, str | None] | None = None
+    db: Session,
+    enabled: bool | None = None,
+    policies: dict[str, str | None] | None = None,
+    approve_in_client_too: bool | None = None,
 ) -> dict:
     was_enabled = is_enabled(db)
     events: list[tuple[str, str]] = []
@@ -275,6 +286,16 @@ def set_connector(
                     f"AI connection: {POLICY_LABELS[category]} actions set to {value}.",
                 )
             )
+    if approve_in_client_too is not None and approve_in_client_too != approve_in_client(db):
+        _set(db, APPROVE_IN_CLIENT_KEY, "1" if approve_in_client_too else "0")
+        events.append(
+            (
+                "mcp_approve_in_client_changed",
+                "AI connection: approvals are also asked in the AI client."
+                if approve_in_client_too
+                else "AI connection: approvals are asked in CellXplorer only.",
+            )
+        )
     for action, message in events:
         record_activity(db, category="settings", action=action, message=message)
     db.commit()
