@@ -77,13 +77,14 @@ export function failureMessage(error: unknown): string {
 
 // ----------------------------------------------------------------- AI activity
 
-export type McpTaskStateName = "ready" | "working" | "failed" | "finished";
+export type McpTaskStateName = "ready" | "working" | "failed" | "finished" | "held";
 
 const STATE_LABELS: Record<McpTaskStateName, { label: string; color: string }> = {
   ready: { label: "Ready", color: "teal" },
   working: { label: "Working", color: "blue" },
   failed: { label: "Last action failed", color: "orange" },
   finished: { label: "Finished", color: "gray" },
+  held: { label: "You took over", color: "yellow" },
 };
 
 export function taskStatePresentation(state: McpTaskStateName): { label: string; color: string } {

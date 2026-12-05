@@ -262,6 +262,13 @@ def _settings_from_plot(plot: dict) -> CycleSettings:
         ) from None
 
 
+def settings_from_saved_plot(family: str, plot: dict, spec: dict, samples: list[SampleRef]) -> Any:
+    """Task settings equal to a saved plot's own (any task family); raises ``ToolInputError`` when inexpressible."""
+    if family == "cycles":
+        return _settings_from_plot(plot)
+    return mcp_families.settings_from_plot(family, plot, spec, samples)
+
+
 def _start_task_from_analysis(db: Session, args: StartFromAnalysisInput) -> dict:
     from ..models import Analysis
     from .mcp_discovery import plot_family
@@ -294,10 +301,7 @@ def _start_task_from_analysis(db: Session, args: StartFromAnalysisInput) -> dict
         raise ToolInputError(
             f"This analysis has {len(samples)} samples; a task takes at most {mcp_cycles.MAX_SAMPLES}."
         )
-    if family == "cycles":
-        settings = _settings_from_plot(plot)
-    else:
-        settings = mcp_families.settings_from_plot(family, plot, spec, samples)
+    settings = settings_from_saved_plot(family, plot, spec, samples)
     kept, names = mcp_cycles.kept_from_plot(plot, family)
     title = (args.title or f"{analysis.title} - {plot.get('name') or 'Saved plot'}").strip()[:120] or "AI task"
     snapshot = mcp_tasks.create_task(
@@ -403,6 +407,62 @@ class TaskIdInput(_Strict):
 
 def _finish_task(db: Session, args: TaskIdInput) -> dict:
     return mcp_tasks.finish_task(args.task_id)
+
+
+class AddTaskNoteInput(_Strict):
+    task_id: str
+    text: str = Field(
+        min_length=1,
+        max_length=mcp_tasks.MAX_NOTE_CHARS,
+        description="A short note for the scientist, shown in the task in CellXplorer: what you found or concluded.",
+    )
+
+
+def _add_task_note(db: Session, args: AddTaskNoteInput) -> dict:
+    note = mcp_tasks.add_note(args.task_id, args.text)
+    return {
+        "summary": f"Added note {note['id']} ({note['n_notes']} of {mcp_tasks.MAX_NOTES} notes and comments).",
+        "task_id": args.task_id,
+        "note_id": note["id"],
+    }
+
+
+def hand_back_task(db: Session, task_id: str) -> dict:
+    """Copy the scientist's plot settings from their copy into the held task as a new revision (Spec 126.12).
+
+    Plots match by order and family; a task plot with no matching plot in the copy keeps its settings.
+    The task's samples and every setting a task cannot express stay as they were.
+    """
+    from ..models import Analysis
+    from .mcp_discovery import plot_family
+
+    info = mcp_tasks.hold_info(task_id)
+    analysis = db.get(Analysis, info["copy_id"])
+    if analysis is None:
+        raise mcp_tasks.TaskRefused("Your copy has been deleted. Use Release to give the task back unchanged.")
+    spec = analysis.spec or {}
+    copy_plots = spec.get("saved_plots") or []
+    new_settings: dict[str, Any] = {}
+    for index, entry in enumerate(info["plots"]):
+        if index >= len(copy_plots):
+            continue
+        plot = copy_plots[index]
+        if plot_family(plot) != entry["family"]:
+            continue
+        try:
+            settings = settings_from_saved_plot(entry["family"], plot, spec, info["samples"])
+            _effective, problems, _resolved = mcp_families.validate(db, entry["family"], info["samples"], settings)
+        except ToolInputError as error:
+            raise mcp_tasks.TaskRefused(f"Plot '{entry['name']}': {error}") from None
+        if problems:
+            raise mcp_tasks.TaskRefused(f"Plot '{entry['name']}': " + " ".join(problems))
+        new_settings[entry["plot_key"]] = settings
+    if not new_settings:
+        raise mcp_tasks.TaskRefused(
+            "No plot of your copy matches a plot of the task (plots match by order and family). "
+            "Use Release to give the task back unchanged."
+        )
+    return mcp_tasks.apply_hand_back(task_id, info["revision"], new_settings)
 
 
 class TaskValuesInput(_Strict):
@@ -779,6 +839,10 @@ def _describe_render(args: RenderFigureInput) -> str:
     return f"Draw a {args.format.upper()} figure of the assistant's task"
 
 
+def _describe_note(args: AddTaskNoteInput) -> str:
+    return "Add a note to the assistant's task"
+
+
 def _describe_finish(args: TaskIdInput) -> str:
     return "Mark the assistant's task as finished"
 
@@ -861,7 +925,11 @@ TASK_TOOLS: list[dict[str, Any]] = [
         "name": "get_task",
         "category": "read",
         "read_only": True,
-        "description": "Return one task: samples, settings, state and its last 20 actions (use after_seq for more).",
+        "description": (
+            "Return one task: samples, settings, state and its last 20 actions (use after_seq for more), your "
+            "notes and the scientist's comments (their words, labelled). State 'held' means the scientist took "
+            "the task over: work and change calls on it are refused until they hand it back or release it."
+        ),
         "input_model": GetTaskInput,
         "handler": _get_task,
     },
@@ -872,6 +940,19 @@ TASK_TOOLS: list[dict[str, Any]] = [
         "description": "List the tasks kept by CellXplorer (at most 20; idle ones expire after 24 hours).",
         "input_model": ListTasksInput,
         "handler": _list_tasks,
+    },
+    {
+        "name": "add_task_note",
+        "category": "work",
+        "describe": _describe_note,
+        "read_only": False,
+        "description": (
+            f"Add a short note (at most {mcp_tasks.MAX_NOTE_CHARS:,} characters) that the scientist reads in the "
+            f"task in CellXplorer, for example a finding or a question. A task keeps at most {mcp_tasks.MAX_NOTES} "
+            "notes and scientist comments together. get_task returns the notes and the scientist's comments."
+        ),
+        "input_model": AddTaskNoteInput,
+        "handler": _add_task_note,
     },
     {
         "name": "get_task_values",

@@ -276,12 +276,40 @@ connection is on (off by default, `mcp.enabled` in `AppSetting`).
   `savedPlotStyle`, the editor's `currentPlotStyle` and a new plot's default all resolve to the same
   `DEFAULT_PLOT_STYLE`. The request's width sets `export_width`; a height switches the aspect to
   `custom`; the styling reference is a 1000 x 500 card (`CARD_VIEW_SIZE`).
-- **Tasks and saving.** Tasks (`services/mcp_tasks.py`) live in memory only (20 tasks, 200 actions,
-  24 h idle expiry, injectable clock). `save_as_new_analysis` is repeat-safe through
+- **Tasks and saving.** Tasks (`services/mcp_tasks.py`) live in memory and, since Spec 126.12, in
+  `<data root>/mcp/tasks.json` (20 tasks, 200 actions, 24 h idle expiry, injectable clock). `save_as_new_analysis` is repeat-safe through
   `provenance.mcp_save_request.request_id` and never edits an existing analysis. The app-side
   routes (`GET /api/mcp/tasks[/{id}]`, render-queue routes) take no token like the rest of the UI
   API; the render-queue routes also answer 403 while the connection is off. Activity Center ->
   AI activity lists tasks; Open a copy creates an ordinary analysis through `POST /api/analyses`.
+- **Scientist visibility** (Spec 126.12). All of it is local and none of it needs a schema change.
+  *Persistence:* `mcp_tasks.load_from_disk()` (called from the lifespan, after the connector token)
+  loads `mcp/tasks.json` and only then turns writing on (`_persist`), so tests that never load never
+  write; every task change rewrites the whole file atomically (`os.replace`); a task that was
+  `working` loads as `failed` ("Interrupted by a restart") without refreshing its idle time; an
+  unreadable file is renamed `tasks.corrupt-<time>.json` and logged, one unreadable task is skipped.
+  Settings are stored as `model_dump(mode="json")` and re-validated with `mcp_families.parse_settings`,
+  so a changed settings model needs a tolerant default. Sessions, grants and approvals are never
+  written. *Hold:* `Task.held` (+ `held_copy_id`, the scientist's copy) makes `state` `held`;
+  `mcp_tools._dispatch` refuses every non-read call that names a held `task_id` with
+  `HELD_MESSAGE` before any approval is asked. The app routes `take-over` (needs the copy's analysis
+  and the revision it copied), `release` and `hand-back` live in `routers/mcp.py`; hand back reads the
+  copy's saved plots through `mcp_task_tools.settings_from_saved_plot` (matched by plot order and
+  family) and validates them before one new revision. *Notes:* assistant notes and scientist comments
+  share `Task.notes` (50, 2,000 characters); the action log never carries their text; `get_task` and
+  the app's task detail return them (counts only elsewhere). *What was sent:*
+  `services/mcp_sent_record.py` describes every result returned by `call_tool` (tool, size of the
+  serialized result, names under `name`/`title`/`sample_names`, how many numbers, figures by format);
+  never values or text. Task records ride in `tasks.json` (200 per task); session records are in memory
+  for 24 h. Exports go through `mcp_library_tools.save_export` (D13) and return only a file name.
+  *Notifications:* `services/mcp_changes.py` keeps 50 events in memory; the 3 s task poll carries
+  `latest_change_seq`, the app fetches `GET /api/mcp/changes?after=` and calls the Tauri command
+  `show_ai_change_notification` (kind `cellxplorer-ai-change`, target validated in Rust and in
+  `changeTarget`). The first observation only records the number, so a restart never replays changes.
+  *Watch:* `AiTaskWatch.tsx` polls `GET /api/mcp/tasks/{id}` every 2 s; the live figure comes from
+  `GET /api/mcp/tasks/{id}/plots/{key}/figure` (spec, saved-plot view and computed result; Time/Capacity
+  follows the figure gate), is keyed by revision, and is built by `mcpFamilySource.ts`, the same
+  builders the render host uses. App reads use `touch=False`, so watching never keeps a task alive.
 - **Opening an analysis on a plot from outside the workspace.** The editor applies `?plot=<id>` /
   `?tab=<key>` once and strips them. A bare `navigate("/analyses/<id>?plot=…")` from the app shell
   to an analysis that has no workspace tab yet loses the link (the editor remounts without it and

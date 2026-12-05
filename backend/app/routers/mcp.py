@@ -13,9 +13,11 @@ from ..db import get_db
 from ..responses import fast_json
 from ..services import (
     mcp_approvals,
+    mcp_changes,
     mcp_connector,
     mcp_families,
     mcp_render_queue,
+    mcp_sent_record,
     mcp_sessions,
     mcp_task_tools,
     mcp_tasks,
@@ -108,7 +110,13 @@ def list_ai_tasks():
         "tasks": mcp_tasks.summaries(),
         "working": mcp_tasks.working_count(),
         "pending_approvals": mcp_approvals.pending_count(),
+        "latest_change_seq": mcp_changes.latest_seq(),
     }
+
+
+def _task_error(error: ToolInputError) -> HTTPException:
+    status = error.status if isinstance(error, mcp_tasks.TaskRefused) else 404
+    return HTTPException(status, str(error))
 
 
 @router.get("/tasks/{task_id}")
@@ -122,12 +130,168 @@ def get_ai_task(task_id: str, db: Session = Depends(get_db)):
     return {**snapshot, "spec": spec, "plot": plots[0]}
 
 
+@router.get("/tasks/{task_id}/plots/{plot_key}/figure")
+def get_ai_task_figure(task_id: str, plot_key: str, db: Session = Depends(get_db)):
+    """The inputs of the live figure in the Watch panel (Spec 126.12): one plot's spec, saved-plot view and result.
+
+    Viewing never changes the task or keeps it alive. Time/Capacity follows the figure gate (Spec 126 D9).
+    """
+    from .. import config
+
+    try:
+        spec, plots, task, specs = mcp_task_tools.task_specs_and_plots(db, task_id)
+        index = next((i for i, entry in enumerate(task["plots"]) if entry["plot_key"] == plot_key), None)
+        if index is None:
+            raise ToolInputError(f"This task has no plot '{plot_key}'.")
+        entry = task["plots"][index]
+        base = {"family": entry["family"], "plot_key": plot_key, "name": entry["name"], "revision": task["revision"]}
+        if entry["family"] == "time_capacity" and not config.MCP_TIME_CAPACITY_FIGURES:
+            return {**base, "figure_available": False, "reason": "Figures for Time/Capacity are not available yet."}
+        _effective, problems, _resolved = mcp_families.validate(db, entry["family"], task["samples"], entry["settings"])
+        if problems:
+            raise mcp_tasks.TaskRefused("Cannot draw: " + " ".join(problems))
+        result = mcp_families.compute_family(db, entry["family"], specs[index])
+    except ToolInputError as error:
+        raise _task_error(error) from error
+    finally:
+        db.close()
+    return fast_json({**base, "figure_available": True, "spec": specs[index], "plot": plots[index], "result": result})
+
+
+class TakeOver(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    analysis_id: int = Field(ge=1)
+    expected_revision: int = Field(ge=1)
+
+
+class TaskComment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(min_length=1, max_length=mcp_tasks.MAX_NOTE_CHARS)
+
+
+def _log_task_event(db: Session, action: str, message: str, task_id: str, **details: Any) -> None:
+    # Task IDs and counts only: never comments, notes or values.
+    record_activity(
+        db, category="settings", action=action, message=message, details={"task": task_id, **details}
+    )
+    db.commit()
+
+
+@router.post("/tasks/{task_id}/take-over")
+def take_over_ai_task(task_id: str, body: TakeOver, db: Session = Depends(get_db)):
+    from ..models import Analysis
+
+    if db.get(Analysis, body.analysis_id) is None:
+        raise HTTPException(404, "The copy to work in no longer exists.")
+    try:
+        snapshot = mcp_tasks.take_over(task_id, body.expected_revision, body.analysis_id)
+    except ToolInputError as error:
+        raise _task_error(error) from error
+    _log_task_event(db, "mcp_task_take_over", "The scientist took over an AI task.", task_id, copy=body.analysis_id)
+    return snapshot
+
+
+@router.post("/tasks/{task_id}/release")
+def release_ai_task(task_id: str, db: Session = Depends(get_db)):
+    try:
+        snapshot = mcp_tasks.release(task_id)
+    except ToolInputError as error:
+        raise _task_error(error) from error
+    _log_task_event(db, "mcp_task_release", "The scientist released an AI task.", task_id)
+    return snapshot
+
+
+@router.post("/tasks/{task_id}/hand-back")
+def hand_back_ai_task(task_id: str, db: Session = Depends(get_db)):
+    try:
+        snapshot = mcp_task_tools.hand_back_task(db, task_id)
+    except ToolInputError as error:
+        raise _task_error(error) from error
+    _log_task_event(
+        db, "mcp_task_hand_back", "The scientist handed an AI task back.", task_id, revision=snapshot["revision"]
+    )
+    return snapshot
+
+
+@router.post("/tasks/{task_id}/comments")
+def comment_on_ai_task(task_id: str, body: TaskComment):
+    try:
+        return mcp_tasks.add_comment(task_id, body.text)
+    except ToolInputError as error:
+        raise _task_error(error) from error
+
+
+# -------------------------------------------- what was sent (app, Spec 126.12)
+
+
+def _export_record(db: Session, scope: str, record: dict, stem: str, title: str | None) -> dict:
+    from ..services import mcp_library_tools
+
+    data = mcp_sent_record.export_document(scope, record, task_title=title)
+    try:
+        saved = mcp_library_tools.save_export(db, mcp_library_tools._stem("AI sent record", stem) + ".json", data)
+    except ToolInputError as error:
+        raise HTTPException(409, str(error)) from error
+    record_activity(
+        db,
+        category="settings",
+        action="mcp_sent_record_export",
+        message="The record of what an AI client was sent was exported.",
+        details={"scope": scope, "entries": len(record["entries"]), "file": saved["file_name"]},
+    )
+    db.commit()
+    # The file name only, never a path (D13).
+    return {"file_name": saved["file_name"], "entries": len(record["entries"])}
+
+
+@router.get("/tasks/{task_id}/sent-record")
+def get_task_sent_record(task_id: str):
+    try:
+        return mcp_tasks.sent_record(task_id)
+    except ToolInputError as error:
+        raise _task_error(error) from error
+
+
+@router.post("/tasks/{task_id}/sent-record/export")
+def export_task_sent_record(task_id: str, db: Session = Depends(get_db)):
+    try:
+        record = mcp_tasks.sent_record(task_id)
+    except ToolInputError as error:
+        raise _task_error(error) from error
+    return _export_record(db, "task", record, record["title"], record["title"])
+
+
+@router.get("/sessions/{session_id}/sent-record")
+def get_session_sent_record(session_id: str):
+    record = mcp_sent_record.session_record(session_id)
+    if record is None:
+        raise HTTPException(404, "No record is kept for this session (records last 24 hours).")
+    return record
+
+
+@router.post("/sessions/{session_id}/sent-record/export")
+def export_session_sent_record(session_id: str, db: Session = Depends(get_db)):
+    record = mcp_sent_record.session_record(session_id)
+    if record is None:
+        raise HTTPException(404, "No record is kept for this session (records last 24 hours).")
+    return _export_record(db, "session", record, record.get("client_name") or "session", None)
+
+
+@router.get("/changes")
+def list_ai_changes(after: int = Query(0, ge=0)):
+    """Create/change events for desktop notifications; the app asks for those after the last it announced."""
+    return {"events": mcp_changes.since(after), "latest": mcp_changes.latest_seq()}
+
+
 # ---------------------------------------------------------- approvals (app)
 
 
 @router.get("/approvals")
 def list_approvals():
-    return {"pending": mcp_approvals.pending_list(), "sessions": mcp_sessions.snapshot()}
+    sessions = mcp_sessions.snapshot()
+    for row in sessions:
+        row["sent"] = mcp_sent_record.session_summary(row["session_id"])
+    return {"pending": mcp_approvals.pending_list(), "sessions": sessions}
 
 
 _DECISION_WORDS = {

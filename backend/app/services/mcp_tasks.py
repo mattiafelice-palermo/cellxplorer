@@ -12,26 +12,45 @@ from __future__ import annotations
 
 import contextvars
 import copy
+import json
+import logging
+import os
 import secrets
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable
 
 from sqlalchemy.orm import Session
 
+from .. import config
 from . import mcp_cycles, mcp_families
 from .mcp_cycles import CycleSettings, SampleRef, ToolInputError
+
+logger = logging.getLogger(__name__)
 
 MAX_TASKS = 20
 MAX_ACTIONS = 200
 IDLE_EXPIRY_SECONDS = 24 * 3600
 SNAPSHOT_ACTIONS = 20
+# Notes (the assistant's) and comments (the scientist's) share one limit per task (Spec 126.12).
+MAX_NOTES = 50
+MAX_NOTE_CHARS = 2000
+# What-was-sent entries kept per task; older ones are dropped with a count.
+MAX_SENT = 200
+TASKS_FILE_VERSION = 1
+HELD_MESSAGE = "The scientist has taken over this task."
+COMMENT_LABEL = "Written by the scientist in CellXplorer."
 
 _lock = threading.RLock()
 _tasks: dict[str, "Task"] = {}
 _clock: Callable[[], float] = time.time
+# Tasks are written to ``<data root>/mcp/tasks.json`` only once the app has loaded them at startup
+# (``load_from_disk``); tests that never load them never write the file.
+_persist = False
 
 # The AI client behind the current tool call; set by ``mcp_tools.call_tool``.
 CURRENT_CLIENT: contextvars.ContextVar[str | None] = contextvars.ContextVar(
@@ -50,8 +69,10 @@ def set_clock_for_tests(clock: Callable[[], float] | None) -> None:
 
 
 def reset_for_tests() -> None:
+    global _persist
     with _lock:
         _tasks.clear()
+        _persist = False
     set_clock_for_tests(None)
 
 
@@ -61,6 +82,14 @@ def _iso(seconds: float) -> str:
 
 class TaskConflict(ToolInputError):
     """``expected_revision`` was stale; ``structured`` is the current snapshot."""
+
+
+class TaskRefused(ToolInputError):
+    """An app-side action the task's state does not allow; ``status`` is the HTTP answer."""
+
+    def __init__(self, message: str, status: int = 409):
+        super().__init__(message)
+        self.status = status
 
 
 @dataclass
@@ -103,6 +132,16 @@ class Task:
     saved_analysis_id: int | None = None
     last_result_key: str | None = None
     source_analysis_id: int | None = None
+    # The scientist has taken the task over (Spec 126.12): the assistant's work and change calls
+    # are refused while this is set. ``held_copy_id`` is the analysis the scientist works in.
+    held: bool = False
+    held_copy_id: int | None = None
+    # Assistant notes and scientist comments: {id, author, text, at}.
+    notes: list[dict] = field(default_factory=list)
+    next_note: int = 1
+    # What was sent to the AI provider through the connector (``mcp_sent_record``): never values.
+    sent: list[dict] = field(default_factory=list)
+    sent_dropped: int = 0
 
     @property
     def settings(self):
@@ -122,6 +161,8 @@ class Task:
     def state(self) -> str:
         if self.finished:
             return "finished"
+        if self.held:
+            return "held"
         if self.busy > 0:
             return "working"
         return "failed" if self.failed else "ready"
@@ -132,8 +173,11 @@ class Task:
 
 def _purge_locked() -> None:
     now = _clock()
-    for task_id in [t.id for t in _tasks.values() if now - t.touched > IDLE_EXPIRY_SECONDS]:
+    expired = [t.id for t in _tasks.values() if now - t.touched > IDLE_EXPIRY_SECONDS]
+    for task_id in expired:
         del _tasks[task_id]
+    if expired:
+        _persist_locked()
 
 
 def _require_locked(task_id: str, touch: bool = True) -> Task:
@@ -217,6 +261,7 @@ def _append_locked(task: Task, text: str, outcome: str = "ok") -> dict:
         del task.actions[:overflow]
         task.dropped += overflow
     task.touched = task.changed = _clock()
+    _persist_locked()
     return action
 
 
@@ -229,7 +274,14 @@ def _conflict(task: "Task", expected_revision: int) -> TaskConflict:
     )
 
 
-def _snapshot_locked(task: Task, after_seq: int | None = None) -> dict:
+def _note_view(note: dict) -> dict:
+    view = {"id": note["id"], "at": note["at"], "text": note["text"]}
+    if note["author"] == "scientist":
+        view["label"] = COMMENT_LABEL
+    return view
+
+
+def _snapshot_locked(task: Task, after_seq: int | None = None, with_notes: bool = False) -> dict:
     if after_seq is None:
         shown = task.actions[-SNAPSHOT_ACTIONS:]
     else:
@@ -265,6 +317,17 @@ def _snapshot_locked(task: Task, after_seq: int | None = None) -> dict:
         "n_actions": task.next_seq - 1,
         "earlier_actions_dropped": task.dropped,
         "actions": [dict(a) for a in shown],
+        "held": task.held,
+        "n_notes": sum(1 for n in task.notes if n["author"] == "assistant"),
+        "n_comments": sum(1 for n in task.notes if n["author"] == "scientist"),
+        **(
+            {
+                "notes": [_note_view(n) for n in task.notes if n["author"] == "assistant"],
+                "comments": [_note_view(n) for n in task.notes if n["author"] == "scientist"],
+            }
+            if with_notes
+            else {}
+        ),
     }
 
 
@@ -495,9 +558,9 @@ def set_plot_style(
 
 
 def get_task(task_id: str, after_seq: int | None = None, touch: bool = True) -> dict:
-    """A snapshot. The app reads with ``touch=False`` so viewing never keeps a task alive."""
+    """A snapshot with the notes and comments. The app reads with ``touch=False`` so viewing never keeps a task alive."""
     with _lock:
-        return _snapshot_locked(_require_locked(task_id, touch), after_seq)
+        return _snapshot_locked(_require_locked(task_id, touch), after_seq, with_notes=True)
 
 
 def list_tasks() -> list[dict]:
@@ -523,6 +586,8 @@ def summaries() -> list[dict]:
                     "updated_at": _iso(task.changed),
                     "last_action": dict(last) if last else None,
                     "saved_analysis_id": task.saved_analysis_id,
+                    "held": task.held,
+                    "sent_count": len(task.sent) + task.sent_dropped,
                 }
             )
         return rows
@@ -628,6 +693,7 @@ def begin_work(task_id: str) -> None:
         task = _tasks.get(task_id)
         if task:
             task.busy += 1
+            _persist_locked()
 
 
 def end_work(task_id: str, ok: bool) -> None:
@@ -636,6 +702,7 @@ def end_work(task_id: str, ok: bool) -> None:
         if task:
             task.busy = max(0, task.busy - 1)
             task.failed = not ok
+            _persist_locked()
 
 
 def set_last_result_key(task_id: str, revision: int, key: str | None) -> None:
@@ -650,6 +717,7 @@ def set_saved(task_id: str, analysis_id: int) -> None:
         task = _tasks.get(task_id)
         if task:
             task.saved_analysis_id = analysis_id
+            _persist_locked()
 
 
 def full_task(task_id: str) -> dict[str, Any] | None:
@@ -666,6 +734,7 @@ def full_task(task_id: str) -> dict[str, Any] | None:
             "title": task.title,
             "client_name": task.client_name,
             "last_result_key": task.last_result_key,
+            "held_copy_id": task.held_copy_id,
             "kept": task.kept,
             "plots": [
                 {
@@ -679,3 +748,323 @@ def full_task(task_id: str) -> dict[str, Any] | None:
                 for p in task.plots
             ],
         }
+
+
+# ------------------------------------------------- visibility (Spec 126.12)
+
+
+def is_held(task_id: str) -> bool:
+    """True while the scientist has taken the task over; an unknown task is not held. Never touches the task."""
+    with _lock:
+        _purge_locked()
+        task = _tasks.get(task_id)
+        return bool(task and task.held)
+
+
+def _live_locked(task_id: str) -> Task:
+    _purge_locked()
+    task = _tasks.get(task_id)
+    if task is None:
+        raise ToolInputError(
+            f"Unknown task '{task_id}'. It may have expired after 24 hours without use."
+        )
+    return task
+
+
+def take_over(task_id: str, expected_revision: int, copy_analysis_id: int) -> dict:
+    """Hold the task for the scientist, who works in ``copy_analysis_id`` (their copy of revision ``expected_revision``)."""
+    with _lock:
+        task = _live_locked(task_id)
+        if task.finished:
+            raise TaskRefused("This task is finished; open a copy instead of taking it over.")
+        if task.held:
+            raise TaskRefused("You have already taken over this task.")
+        if task.revision != expected_revision:
+            raise TaskRefused(
+                "The assistant changed the task while the copy was made. Try again to copy the latest revision."
+            )
+        task.held = True
+        task.held_copy_id = copy_analysis_id
+        _append_locked(task, "The scientist took over this task")
+        return _snapshot_locked(task, with_notes=True)
+
+
+def release(task_id: str) -> dict:
+    """Return a held task to the assistant unchanged."""
+    with _lock:
+        task = _live_locked(task_id)
+        if not task.held:
+            raise TaskRefused("This task has not been taken over.")
+        task.held = False
+        task.held_copy_id = None
+        _append_locked(task, "The scientist released this task")
+        return _snapshot_locked(task, with_notes=True)
+
+
+def hold_info(task_id: str) -> dict[str, Any]:
+    """What a hand back needs: the copy's analysis ID, the revision and each plot's key and family (no touch)."""
+    with _lock:
+        task = _live_locked(task_id)
+        if not task.held or task.held_copy_id is None:
+            raise TaskRefused("This task has not been taken over.")
+        return {
+            "copy_id": task.held_copy_id,
+            "revision": task.revision,
+            "samples": list(task.samples),
+            "plots": [{"plot_key": p.key, "family": p.family, "name": p.name} for p in task.plots],
+        }
+
+
+def apply_hand_back(task_id: str, expected_revision: int, settings_by_plot: dict[str, Any]) -> dict:
+    """Store the scientist's settings (validated by the caller) as a new revision and give the task back."""
+    with _lock:
+        task = _live_locked(task_id)
+        if not task.held:
+            raise TaskRefused("This task has not been taken over.")
+        if task.revision != expected_revision:
+            raise TaskRefused("The task changed while the settings were read. Try again.")
+        for plot in task.plots:
+            if plot.key in settings_by_plot:
+                plot.settings = settings_by_plot[plot.key]
+        task.held = False
+        task.held_copy_id = None
+        task.revision += 1
+        task.failed = False
+        task.last_result_key = None
+        _append_locked(task, "Scientist handed back their settings")
+        return _snapshot_locked(task, with_notes=True)
+
+
+def _add_note_locked(task: Task, author: str, text: str) -> dict:
+    clean = (text or "").strip()
+    if not clean:
+        raise TaskRefused("The text must contain something.", 422)
+    if len(clean) > MAX_NOTE_CHARS:
+        raise TaskRefused(f"A note is at most {MAX_NOTE_CHARS:,} characters.", 422)
+    if len(task.notes) >= MAX_NOTES:
+        raise TaskRefused(f"A task keeps at most {MAX_NOTES} notes and comments.")
+    note = {"id": task.next_note, "author": author, "text": clean, "at": _iso(_clock())}
+    task.next_note += 1
+    task.notes.append(note)
+    # The text itself stays out of the action log.
+    _append_locked(task, "Added a note" if author == "assistant" else "The scientist added a comment")
+    return note
+
+
+def add_note(task_id: str, text: str) -> dict:
+    """The assistant's note (``add_task_note``)."""
+    with _lock:
+        task = _require_locked(task_id)
+        try:
+            note = _add_note_locked(task, "assistant", text)
+        except TaskRefused as error:
+            raise ToolInputError(str(error)) from None
+        return {**_note_view(note), "n_notes": len(task.notes)}
+
+
+def add_comment(task_id: str, text: str) -> dict:
+    """The scientist's comment (app route)."""
+    with _lock:
+        task = _live_locked(task_id)
+        return _note_view(_add_note_locked(task, "scientist", text))
+
+
+def add_sent(task_id: str, entry: dict) -> None:
+    """One what-was-sent entry (see ``mcp_sent_record``); the oldest are dropped past ``MAX_SENT``."""
+    with _lock:
+        task = _tasks.get(task_id)
+        if task is None:
+            return
+        task.sent.append(entry)
+        overflow = len(task.sent) - MAX_SENT
+        if overflow > 0:
+            del task.sent[:overflow]
+            task.sent_dropped += overflow
+        _persist_locked()
+
+
+def sent_record(task_id: str) -> dict:
+    """The task's what-was-sent record for the app; never touches the task."""
+    with _lock:
+        task = _live_locked(task_id)
+        return {
+            "task_id": task.id,
+            "title": task.title,
+            "client_name": task.client_name,
+            "entries": [dict(e) for e in task.sent],
+            "dropped": task.sent_dropped,
+        }
+
+
+# ------------------------------------------------------------- persistence
+
+
+def tasks_file_path() -> Path:
+    return Path(config.APP_DATA_DIR) / "mcp" / "tasks.json"
+
+
+def _task_to_dict(task: Task) -> dict:
+    return {
+        "id": task.id,
+        "title": task.title,
+        "client_name": task.client_name,
+        "samples": [s.model_dump(mode="json") for s in task.samples],
+        "sample_names": list(task.sample_names),
+        "plots": [
+            {
+                "key": p.key,
+                "family": p.family,
+                "name": p.name,
+                "settings": p.settings.model_dump(mode="json"),
+                "kept": p.kept,
+                "kept_names": list(p.kept_names),
+                "style": p.style,
+            }
+            for p in task.plots
+        ],
+        "created": task.created,
+        "touched": task.touched,
+        "changed": task.changed,
+        "revision": task.revision,
+        # Only whether it was working matters on the next start.
+        "was_working": task.busy > 0,
+        "failed": task.failed,
+        "finished": task.finished,
+        "actions": task.actions,
+        "dropped": task.dropped,
+        "next_seq": task.next_seq,
+        "next_plot": task.next_plot,
+        "saved_analysis_id": task.saved_analysis_id,
+        "last_result_key": task.last_result_key,
+        "source_analysis_id": task.source_analysis_id,
+        "held": task.held,
+        "held_copy_id": task.held_copy_id,
+        "notes": task.notes,
+        "next_note": task.next_note,
+        "sent": task.sent,
+        "sent_dropped": task.sent_dropped,
+    }
+
+
+def _task_from_dict(data: dict) -> Task:
+    plots = [
+        TaskPlot(
+            key=str(p["key"]),
+            family=p["family"],
+            name=str(p["name"]),
+            settings=mcp_families.parse_settings(p["family"], p["settings"]),
+            kept=p.get("kept"),
+            kept_names=list(p.get("kept_names") or []),
+            style=p.get("style"),
+        )
+        for p in data["plots"]
+    ]
+    if not plots:
+        raise ValueError("a task has at least one plot")
+    task = Task(
+        id=str(data["id"]),
+        title=str(data["title"]),
+        client_name=data.get("client_name"),
+        samples=[SampleRef.model_validate(s) for s in data["samples"]],
+        sample_names=[str(n) for n in data["sample_names"]],
+        plots=plots,
+        created=float(data["created"]),
+        touched=float(data["touched"]),
+        changed=float(data.get("changed", data["touched"])),
+        revision=int(data["revision"]),
+        failed=bool(data.get("failed")),
+        finished=bool(data.get("finished")),
+        actions=list(data.get("actions") or []),
+        dropped=int(data.get("dropped", 0)),
+        next_seq=int(data["next_seq"]),
+        next_plot=int(data.get("next_plot", len(plots) + 1)),
+        saved_analysis_id=data.get("saved_analysis_id"),
+        last_result_key=data.get("last_result_key"),
+        source_analysis_id=data.get("source_analysis_id"),
+        held=bool(data.get("held")),
+        held_copy_id=data.get("held_copy_id"),
+        notes=list(data.get("notes") or []),
+        next_note=int(data.get("next_note", 1)),
+        sent=list(data.get("sent") or []),
+        sent_dropped=int(data.get("sent_dropped", 0)),
+    )
+    if task.held and task.held_copy_id is None:
+        task.held = False
+    if data.get("was_working"):
+        task.failed = True
+        # The restart must not extend the task's life: expiry still counts from its last real use.
+        touched = task.touched
+        _append_locked(task, "Interrupted by a restart", "failed")
+        task.touched = touched
+    return task
+
+
+def _persist_locked() -> None:
+    """Write every task atomically; a failure is logged and never reaches the caller."""
+    if not _persist:
+        return
+    path = tasks_file_path()
+    temporary = path.with_name(f"{path.name}.tmp-{uuid.uuid4().hex}")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"version": TASKS_FILE_VERSION, "tasks": [_task_to_dict(t) for t in _tasks.values()]}
+        temporary.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        os.replace(temporary, path)
+    except Exception:
+        logger.exception("The AI task file could not be written")
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _set_aside(path: Path) -> None:
+    aside = path.with_name(f"tasks.corrupt-{int(time.time())}.json")
+    try:
+        os.replace(path, aside)
+    except OSError:
+        logger.exception("The unreadable AI task file could not be set aside")
+
+
+def stop_persistence() -> None:
+    """Stop writing the task file (shutdown); the file keeps the last saved state."""
+    global _persist
+    with _lock:
+        _persist = False
+
+
+def load_from_disk() -> int:
+    """Load the saved tasks at startup, then keep them saved; returns how many tasks were loaded.
+
+    A task that was working loads as failed ("Interrupted by a restart"); expiry applies as usual.
+    An unreadable file is renamed aside and logged, never fatal.
+    """
+    global _persist
+    path = tasks_file_path()
+    loaded: list[Task] = []
+    if path.is_file():
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(payload, dict) or payload.get("version") != TASKS_FILE_VERSION:
+                raise ValueError("unsupported AI task file")
+            rows = payload["tasks"]
+            if not isinstance(rows, list):
+                raise ValueError("tasks must be a list")
+        except Exception:
+            logger.warning("The AI task file is unreadable and was set aside", exc_info=True)
+            _set_aside(path)
+            rows = []
+        for row in rows:
+            try:
+                with _lock:
+                    loaded.append(_task_from_dict(row))
+            except Exception:
+                logger.warning("An AI task in the task file was skipped", exc_info=True)
+    with _lock:
+        loaded.sort(key=lambda t: t.created)
+        for task in loaded[-MAX_TASKS:]:
+            _tasks[task.id] = task
+        _persist = True
+        _purge_locked()
+        _persist_locked()
+        return len(_tasks)

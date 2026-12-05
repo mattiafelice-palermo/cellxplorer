@@ -18,7 +18,16 @@ from sqlalchemy.orm import Session
 
 from .. import config
 from ..models import Analysis, Cell, ReplicateGroup
-from . import app_channel, database_identity, mcp_approvals, mcp_connector, mcp_sessions, mcp_tasks
+from . import (
+    app_channel,
+    database_identity,
+    mcp_approvals,
+    mcp_changes,
+    mcp_connector,
+    mcp_sent_record,
+    mcp_sessions,
+    mcp_tasks,
+)
 from .mcp_cycles import ToolInputError
 
 logger = logging.getLogger(__name__)
@@ -343,26 +352,78 @@ def call_tool(
     if spec is None:
         return error_result(f"Unknown tool: {name}")
     session = mcp_sessions.touch(session_id, client_name)
+    result, parsed = _dispatch(db, spec, arguments, client_name, session)
+    _record_visibility(spec, arguments or {}, parsed, result, session)
+    return result
+
+
+def _task_id_of(parsed: BaseModel | None, result: dict) -> str | None:
+    task_id = getattr(parsed, "task_id", None)
+    if isinstance(task_id, str):
+        return task_id
+    structured = result.get("structuredContent")
+    found = structured.get("task_id") if isinstance(structured, dict) else None
+    return found if isinstance(found, str) else None
+
+
+def _record_visibility(
+    spec: ToolSpec, arguments: dict, parsed: BaseModel | None, result: dict, session: mcp_sessions.Session
+) -> None:
+    """What was sent (Spec 126.12) and the create/change event for notifications; never fails the call."""
+    try:
+        entry = mcp_sent_record.describe_result(
+            spec.name,
+            result,
+            session_id=session.id,
+            client_name=session.client_name,
+            task_id=_task_id_of(parsed, result),
+        )
+        mcp_sent_record.add_session_entry(entry)
+        if entry["task_id"]:
+            mcp_tasks.add_sent(entry["task_id"], entry)
+        if spec.category in mcp_sessions.BULK_CATEGORIES and not result.get("isError"):
+            structured = result.get("structuredContent")
+            mcp_changes.record(
+                spec.name,
+                arguments,
+                structured if isinstance(structured, dict) else {},
+                session.client_name,
+            )
+    except Exception:
+        logger.exception("MCP visibility record failed for %s", spec.name)
+
+
+def _dispatch(
+    db: Session,
+    spec: ToolSpec,
+    arguments: dict | None,
+    client_name: str | None,
+    session: mcp_sessions.Session,
+) -> tuple[dict, BaseModel | None]:
     try:
         parsed = spec.input_model.model_validate(arguments or {})
     except ValidationError as error:
-        return error_result(_format_validation_error(error))
+        return error_result(_format_validation_error(error)), None
     if spec.category != "read":
+        task_id = getattr(parsed, "task_id", None)
+        if isinstance(task_id, str) and mcp_tasks.is_held(task_id):
+            # Before any approval: nothing may be asked for a task the scientist holds (Spec 126.12).
+            return error_result(mcp_tasks.HELD_MESSAGE), parsed
         refusal = _gate(db, spec, parsed, session)
         if refusal is not None:
-            return refusal
+            return refusal, parsed
         if spec.category in mcp_sessions.BULK_CATEGORIES:
             mcp_sessions.record_run(session)
     token = mcp_tasks.CURRENT_CLIENT.set((client_name or "").strip()[:80] or None)
     session_token = mcp_tasks.CURRENT_SESSION.set(session.id)
     try:
-        return _text_result(spec.handler(db, parsed))
+        return _text_result(spec.handler(db, parsed)), parsed
     except ToolInputError as error:
-        return error_result(str(error), error.structured)
-    except Exception as error:  # a handler fault must not become an HTTP error
-        logger.exception("MCP tool %s failed", name)
+        return error_result(str(error), error.structured), parsed
+    except Exception:  # a handler fault must not become an HTTP error
+        logger.exception("MCP tool %s failed", spec.name)
         db.rollback()
-        return error_result(UNEXPECTED_ERROR)
+        return error_result(UNEXPECTED_ERROR), parsed
     finally:
         mcp_tasks.CURRENT_SESSION.reset(session_token)
         mcp_tasks.CURRENT_CLIENT.reset(token)

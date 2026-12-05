@@ -403,6 +403,77 @@ pub fn show_ai_approval_notification(app: AppHandle, client: String, summary: St
     }
 }
 
+pub const AI_CHANGE_NOTIFICATION_EVENT: &str = "ai-change-notification-activated";
+pub const AI_CHANGE_NOTIFICATION_KIND: &str = "cellxplorer-ai-change";
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiChangeActivatedPayload {
+    pub kind: String,
+    pub target_kind: String,
+    pub target_id: String,
+}
+
+/// "<client> <what it did>": both come from an AI client and the library, so they are data.
+pub fn ai_change_body(client: &str, text: &str) -> Option<String> {
+    let text = bounded_text(text, 240);
+    if text.is_empty() {
+        return None;
+    }
+    let client = bounded_text(client, 80);
+    let client = if client.is_empty() { "An AI client".to_string() } else { client };
+    Some(format!("{client} {text}"))
+}
+
+/// The click target: a task or an analysis by ID, or nothing. Anything else is rejected.
+pub fn ai_change_activation_payload(target_kind: &str, target_id: &str) -> Option<AiChangeActivatedPayload> {
+    let id = target_id.trim();
+    let valid_id = !id.is_empty()
+        && id.len() <= 64
+        && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_');
+    let (kind, id) = match target_kind {
+        "task" | "analysis" if valid_id => (target_kind, id),
+        "" if id.is_empty() => ("", ""),
+        _ => return None,
+    };
+    Some(AiChangeActivatedPayload {
+        kind: AI_CHANGE_NOTIFICATION_KIND.to_string(),
+        target_kind: kind.to_string(),
+        target_id: id.to_string(),
+    })
+}
+
+/// An AI client created or changed something. Clicking opens its task or the analysis it made.
+#[tauri::command]
+pub fn show_ai_change_notification(
+    app: AppHandle,
+    client: String,
+    text: String,
+    target_kind: String,
+    target_id: String,
+) -> Result<(), String> {
+    let body = ai_change_body(&client, &text).ok_or("Invalid change notice.")?;
+    let payload = ai_change_activation_payload(&target_kind, &target_id).ok_or("Invalid notification target.")?;
+    #[cfg(not(windows))]
+    { let _ = (app, body, payload); Err("Windows notifications are only supported on Windows.".to_string()) }
+    #[cfg(windows)]
+    {
+        let channel = AppChannel::from_identifier(app.config().identifier.as_str())?;
+        let mut notification = notify_rust::Notification::new();
+        notification.summary(&format!("{}: AI change", channel.product_name())).body(&body);
+        if let Some(app_id) = toast_app_id(&app.config().identifier) { notification.app_id(&app_id); }
+        let handle = notification.show().map_err(|error| format!("Could not show AI change notification: {error}"))?;
+        thread::spawn(move || {
+            let _ = handle.wait_for_response(|response: &notify_rust::NotificationResponse| {
+                if !matches!(response, notify_rust::NotificationResponse::Default) { return; }
+                show_main_window(&app);
+                let _ = app.emit(AI_CHANGE_NOTIFICATION_EVENT, payload.clone());
+            });
+        });
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -425,6 +496,31 @@ mod tests {
         let long = ai_approval_body("c", &format!("a{}b{}", "\n", "z".repeat(500))).expect("body");
         assert!(!long.contains('\n'));
         assert!(long.chars().count() <= 80 + 12 + 240);
+    }
+
+    #[test]
+    fn ai_change_body_is_single_line_and_bounded() {
+        assert_eq!(ai_change_body("Codex", "saved analysis 'X'").as_deref(), Some("Codex saved analysis 'X'"));
+        assert_eq!(ai_change_body("", "renamed cell").as_deref(), Some("An AI client renamed cell"));
+        assert!(ai_change_body("Codex", "   ").is_none());
+        let long = ai_change_body("c", &format!("a{}b{}", "\n", "z".repeat(500))).expect("body");
+        assert!(!long.contains('\n'));
+        assert!(long.chars().count() <= 80 + 1 + 240);
+    }
+
+    #[test]
+    fn ai_change_target_is_validated() {
+        let task = ai_change_activation_payload("task", " t_AbC-12 ").expect("task");
+        assert_eq!((task.kind.as_str(), task.target_kind.as_str(), task.target_id.as_str()),
+            (AI_CHANGE_NOTIFICATION_KIND, "task", "t_AbC-12"));
+        assert_eq!(ai_change_activation_payload("analysis", "42").expect("analysis").target_id, "42");
+        let none = ai_change_activation_payload("", "").expect("no target");
+        assert_eq!((none.target_kind.as_str(), none.target_id.as_str()), ("", ""));
+        assert!(ai_change_activation_payload("analysis", "").is_none());
+        assert!(ai_change_activation_payload("analysis", "../x").is_none());
+        assert!(ai_change_activation_payload("file", "1").is_none());
+        assert!(ai_change_activation_payload("", "7").is_none());
+        assert!(ai_change_activation_payload("task", &"a".repeat(65)).is_none());
     }
 
     #[test]

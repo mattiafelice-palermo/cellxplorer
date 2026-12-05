@@ -666,6 +666,7 @@ fn main() {
             update_notifications::show_update_notification,
             update_notifications::show_analysis_update_notification,
             update_notifications::show_ai_approval_notification,
+            update_notifications::show_ai_change_notification,
             update_notifications::show_beta_install_notification
         ])
         .setup(move |app| {

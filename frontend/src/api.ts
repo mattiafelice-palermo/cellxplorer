@@ -491,7 +491,7 @@ export interface McpSettings {
 export const getMcpSettings = () => get<McpSettings>("/api/mcp/settings");
 
 // Spec 126.3: AI activity and the figure render queue.
-export type McpTaskState = "ready" | "working" | "failed" | "finished";
+export type McpTaskState = "ready" | "working" | "failed" | "finished" | "held";
 
 export interface McpTaskAction {
   seq: number;
@@ -510,12 +510,18 @@ export interface McpTaskSummary {
   updated_at: string;
   last_action: McpTaskAction | null;
   saved_analysis_id: number | null;
+  /** The scientist has taken the task over (Spec 126.12). */
+  held?: boolean;
+  /** Results returned to the AI client for this task, including dropped ones. */
+  sent_count?: number;
 }
 
 export interface McpTaskList {
   tasks: McpTaskSummary[];
   working: number;
   pending_approvals: number;
+  /** Number of the newest create/change event, for desktop notifications (Spec 126.12). */
+  latest_change_seq?: number;
 }
 
 // Spec 126.5: approvals and sessions.
@@ -540,6 +546,8 @@ export interface McpSessionRow {
   started_at: string;
   last_call_at: string;
   grants: "all" | McpApprovalCategory[];
+  /** What this session was sent (Spec 126.12): results returned and their bytes. */
+  sent?: { count: number; bytes: number };
 }
 
 export interface McpApprovals {
@@ -562,6 +570,19 @@ export interface McpTaskDetail {
   /** The first plot of the task. */
   plot: SavedAnalysisPlot;
   plots?: Array<{ plot_key: string; family: McpTaskFamily; name: string }>;
+  held?: boolean;
+  n_notes?: number;
+  n_comments?: number;
+  /** The assistant's notes and the scientist's comments (Spec 126.12). */
+  notes?: McpNote[];
+  comments?: McpNote[];
+}
+
+export interface McpNote {
+  id: number;
+  at: string;
+  text: string;
+  label?: string;
 }
 
 export const getMcpTasks = () => get<McpTaskList>("/api/mcp/tasks");
@@ -641,6 +662,63 @@ export const decideMcpApproval = (approvalId: string, decision: McpApprovalDecis
     `/api/mcp/approvals/${encodeURIComponent(approvalId)}/decision`, { decision });
 export const revokeMcpSession = (sessionId: string) =>
   post<{ revoked: boolean }>(`/api/mcp/sessions/${encodeURIComponent(sessionId)}/revoke`, {});
+
+// Spec 126.12: watch, take over, comments, what was sent, change notifications.
+export interface McpTaskFigure {
+  family: McpTaskFamily;
+  plot_key: string;
+  name: string;
+  revision: number;
+  figure_available: boolean;
+  reason?: string;
+  spec?: AnalysisSpec;
+  plot?: SavedAnalysisPlot;
+  result?: unknown;
+}
+
+export interface McpSentEntry {
+  at: string;
+  tool: string;
+  session_id: string;
+  client_name: string | null;
+  task_id: string | null;
+  bytes: number;
+  names: string[];
+  value_count: number;
+  figures: number;
+  figure_format: string | null;
+  error: boolean;
+}
+
+export interface McpSentRecord {
+  entries: McpSentEntry[];
+  dropped: number;
+  client_name: string | null;
+}
+
+export interface McpChangeEvent {
+  seq: number;
+  at: string;
+  client_name: string | null;
+  text: string;
+  target_kind: "task" | "analysis" | "";
+  target_id: string;
+}
+
+const taskUrl = (taskId: string) => `/api/mcp/tasks/${encodeURIComponent(taskId)}`;
+export const getMcpTaskFigure = (taskId: string, plotKey: string) =>
+  get<McpTaskFigure>(`${taskUrl(taskId)}/plots/${encodeURIComponent(plotKey)}/figure`);
+export const takeOverMcpTask = (taskId: string, body: { analysis_id: number; expected_revision: number }) =>
+  post<McpTaskDetail>(`${taskUrl(taskId)}/take-over`, body);
+export const releaseMcpTask = (taskId: string) => post<McpTaskDetail>(`${taskUrl(taskId)}/release`, {});
+export const handBackMcpTask = (taskId: string) => post<McpTaskDetail>(`${taskUrl(taskId)}/hand-back`, {});
+export const commentOnMcpTask = (taskId: string, text: string) => post<McpNote>(`${taskUrl(taskId)}/comments`, { text });
+export const getMcpTaskSentRecord = (taskId: string) => get<McpSentRecord>(`${taskUrl(taskId)}/sent-record`);
+export const exportMcpTaskSentRecord = (taskId: string) =>
+  post<{ file_name: string; entries: number }>(`${taskUrl(taskId)}/sent-record/export`, {});
+export const exportMcpSessionSentRecord = (sessionId: string) =>
+  post<{ file_name: string; entries: number }>(`/api/mcp/sessions/${encodeURIComponent(sessionId)}/sent-record/export`, {});
+export const getMcpChanges = (after: number) => get<{ events: McpChangeEvent[]; latest: number }>(`/api/mcp/changes?after=${after}`);
 
 export interface AutomationPauseState {
   paused: boolean;

@@ -16,7 +16,7 @@ from .db import SessionLocal, initialize_database
 from . import models  # noqa: F401 — register tables
 from .routers import activity, analyses, automation, beta_bootstrap, cache_management, diagnostics, files, import_search, library, mcp, replicates, settings, tree
 from .services.activity_log import record_activity
-from .services import cache_maintenance, database_identity, import_search_index, mcp_connector, mcp_render_queue, sessions, source_monitor
+from .services import cache_maintenance, database_identity, import_search_index, mcp_connector, mcp_render_queue, mcp_tasks, sessions, source_monitor
 
 logging.basicConfig(level=logging.INFO)
 
@@ -52,6 +52,14 @@ def _rotate_mcp_connector_token() -> None:
         db.close()
 
 
+def _load_mcp_tasks() -> None:
+    """Bring back the AI tasks of the last run (Spec 126.12); a problem never stops the app."""
+    try:
+        mcp_tasks.load_from_disk()
+    except Exception:
+        logging.getLogger(__name__).exception("Could not load the saved AI tasks")
+
+
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     """Start and stop the background services around the serving window.
@@ -79,6 +87,7 @@ async def _lifespan(_app: FastAPI):
         import_search_index.start_search_index()
         mcp_render_queue.cleanup_on_startup()
         _rotate_mcp_connector_token()
+        _load_mcp_tasks()
     try:
         yield
     finally:
@@ -94,6 +103,7 @@ async def _lifespan(_app: FastAPI):
             import_search_index.stop_search_index()
             sessions.finish_runtime_session("backend_shutdown")
         mcp_connector.release_on_shutdown()
+        mcp_tasks.stop_persistence()
 
 
 ALLOWED_ORIGIN_REGEX = (

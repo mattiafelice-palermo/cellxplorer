@@ -231,7 +231,9 @@ Cellxplorer/
 │           ├── mcp_time_capacity.py MCP Time/Capacity values: columnar curves, downsampling, duration/range facts (Spec 126.9)
 │           ├── time_capacity_compute.py Shared Time/Capacity miss compute, overview and figure rows for routes and MCP (Spec 126.9)
 │           ├── family_compute.py   Shared Steps/DCIR/Chargeability/Rate capability compute path for routes and MCP (Spec 126.8)
-│           ├── mcp_tasks.py        In-memory AI tasks, revisions, action log and limits (Spec 126.3)
+│           ├── mcp_tasks.py        AI tasks, revisions, action log, hold, notes, limits and tasks.json persistence (Spec 126.3/126.12)
+│           ├── mcp_sent_record.py  Local record of what each AI result sent: sizes, names, counts, never values (Spec 126.12)
+│           ├── mcp_changes.py      Create/change events for desktop notifications (Spec 126.12)
 │           ├── mcp_sessions.py     In-memory bridge sessions, session grants and bulk guard (Spec 126.5)
 │           ├── mcp_approvals.py    Pending approvals, waiting calls and decisions (Spec 126.5)
 │           ├── mcp_task_tools.py   Task, render_figure and save_as_new_analysis tools (Spec 126.3)
@@ -318,7 +320,8 @@ Cellxplorer/
 │   │   │   ├── FolderTrackingSettingsModal.tsx  Continued-Cell folder tracking settings (Spec 047.4)
 │   │   │   └── ImportProgressPanel.tsx  Staged import scan, inspection, and registration progress (Spec 035.6)
 │   │   ├── features/               Feature-owned frontend modules
-│   │   │   ├── mcp/                AI figure render host, queue loop, AI activity policy (Spec 126.3)
+│   │   │   ├── mcp/                AI figure render host, queue loop, AI activity policy; Watch panel, watch figure,
+│   │   │   │                       task copy and visibility policy (Specs 126.3/126.12)
 │   │   │   │                       and AiApprovals.tsx approval cards/sessions (Spec 126.5)
 │   │   │   └── analyses/
 │   │   │       ├── database/       Analysis Database collection and preview workflow
@@ -374,6 +377,7 @@ Cellxplorer/
 │   │   ├── importProgress.ts         Truthful staged import progress policy (Spec 035.6)
 │   │   ├── notificationPreferences.ts  Independent notification preferences and native batch baseline
 │   │   ├── aiApprovalNotifications.ts  Native Windows AI-approval notification adapter (Spec 126.5)
+│   │   ├── aiChangeNotifications.ts    Native Windows AI-change notification adapter (Spec 126.12)
 │   │   ├── analysisUpdateNotifications.ts  Desktop data-update toast and activation bridge
 │   │   ├── analysisUpdateNoticePolicy.ts  Database-scoped update acknowledgement and counts
 │   │   ├── useImportJobProgress.ts   Tokenized staged import progress polling (Spec 035.6)
@@ -407,6 +411,7 @@ Cellxplorer/
 │   ├── test_mcp_cycles_completion.py MCP Cycles settings, diagnostics, metrics, comparison, explainers (Spec 126.7)
 │   ├── test_mcp_figure_style.py    MCP figure style, presets, frontend parity, saved-plot redraw (Spec 126.10)
 │   ├── test_mcp_library_changes.py MCP library changes and exports, plus the PUT /analyses write guard (Spec 126.11)
+│   ├── test_mcp_visibility.py      MCP hold/hand back, notes, what was sent, change events, task persistence (Spec 126.12)
 │   ├── test_mcp_family_tasks.py    MCP multi-plot tasks, family settings, parity, values, find_dcir_pulses (Spec 126.8)
 │   ├── test_mcp_time_capacity.py   MCP Time/Capacity settings, parity, downsampling, figure gate, provenance (Spec 126.9)
 │   ├── test_mcp_family_golden_parity.py MCP family values against the routes on the golden corpus (Spec 126.8)
@@ -529,7 +534,7 @@ Cellxplorer/
 │       ├── local_installer.rs      Signed local payload identity verification for the shared updater (Spec 080)
 │       ├── beta_installer.rs       Channel-scoped install identity lookup (Specs 023/053.3)
 │       ├── relaunch.rs             Parent-process-aware desktop relaunch helper
-│       └── update_notifications.rs Windows app/data update toast display and activation events (Specs 020/061)
+│       └── update_notifications.rs Windows app/data update, AI approval and AI change toasts and activation events (Specs 020/061/126.5/126.12)
 ├── run.py                          Runs FastAPI with the built frontend
 ├── README.md                       Project overview and quick-start commands
 ├── spec.md                         Original domain specification

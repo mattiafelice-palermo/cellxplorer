@@ -4,10 +4,11 @@ import { notifications } from "@mantine/notifications";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import {
-  decideMcpApproval, revokeMcpSession,
+  decideMcpApproval, exportMcpSessionSentRecord, revokeMcpSession,
   type McpApprovalDecision, type McpApprovals, type McpPendingApproval,
 } from "../../api";
 import { approvalButtons, approvalNotificationText, grantsLabel } from "./mcpPolicy";
+import { sessionSentLabel } from "./mcpVisibilityPolicy";
 
 export const MCP_APPROVALS_QUERY_KEY = ["mcp-approvals"];
 
@@ -75,6 +76,11 @@ export function AiApprovals({ approvals }: { approvals: McpApprovals | undefined
       refresh();
     },
   });
+  const exportRecord = useMutation({
+    mutationFn: exportMcpSessionSentRecord,
+    onSuccess: (saved) => notifications.show({ message: `Saved ${saved.file_name} in your Downloads.`, color: "teal" }),
+    onError: (error: Error) => notifications.show({ message: error.message || "Could not save the record.", color: "red" }),
+  });
   const pending = approvals?.pending ?? [];
   const sessions = approvals?.sessions ?? [];
   return (
@@ -100,15 +106,26 @@ export function AiApprovals({ approvals }: { approvals: McpApprovals | undefined
               <Box style={{ minWidth: 0 }}>
                 <Text size="sm" truncate>{session.client_name ?? "AI client"}</Text>
                 <Text size="xs" c="dimmed">{grantsLabel(session.grants)} · last call {ageLabel(session.last_call_at)}</Text>
+                <Text size="xs" c="dimmed">{sessionSentLabel(session.sent)}</Text>
               </Box>
-              <Button
-                size="xs"
-                variant="default"
-                disabled={revoke.isPending || (session.grants !== "all" && session.grants.length === 0)}
-                onClick={() => revoke.mutate(session.session_id)}
-              >
-                Revoke
-              </Button>
+              <Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>
+                <Button
+                  size="xs"
+                  variant="default"
+                  disabled={exportRecord.isPending || !session.sent?.count}
+                  onClick={() => exportRecord.mutate(session.session_id)}
+                >
+                  Export record
+                </Button>
+                <Button
+                  size="xs"
+                  variant="default"
+                  disabled={revoke.isPending || (session.grants !== "all" && session.grants.length === 0)}
+                  onClick={() => revoke.mutate(session.session_id)}
+                >
+                  Revoke
+                </Button>
+              </Group>
             </Group>
           ))}
         </Stack>

@@ -38,7 +38,7 @@ The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
 - [ ] Permission per capability (for example values yes, figures no)
 - [ ] Pseudonymised names: send "Cell A", "Group 1" instead of real names
 - [ ] Opt-in sharing of selected metadata fields or cell notes
-- [ ] Per-task record of what was sent to the AI provider, exportable
+- [x] Per-task and per-session record of what was sent to the AI provider (tool, size, names, counts, figures; never values), exportable as JSON into Downloads
 
 ## 3. Finding and reading the library
 
@@ -88,10 +88,10 @@ The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
 - [x] `start_task`, `update_task` with revision check, `get_task`, `list_tasks`, `get_task_values`, `finish_task`
 - [x] Action log per task, readable by the scientist
 - [x] Tasks expire and are limited, with plain-language errors
-- [ ] Tasks survive an app restart
+- [x] Tasks survive an app restart (`mcp/tasks.json` in the data folder; a task that was working loads as failed, expiry still applies)
 - [x] Several plots or families in one task (up to 8; `add_task_plot`, `remove_task_plot`, `plot_key`; saved into one analysis)
-- [ ] A note from the assistant shown to the scientist (its reasoning or conclusion)
-- [ ] Scientist comments that the assistant can read back
+- [x] A note from the assistant shown to the scientist (`add_task_note`, work)
+- [x] Scientist comments that the assistant can read back (`get_task` labels them; 50 notes and comments per task)
 
 ## 6. Figures
 
@@ -127,9 +127,9 @@ The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
 
 - [x] Activity Center → AI activity: tasks, state, last action, history
 - [x] Badge in the header while tasks exist
-- [ ] Watch live: a read-only view that follows a task
-- [ ] Take over a task exclusively
-- [ ] Desktop notification when the assistant saves something
+- [x] Watch live: the task's figure drawn with Plotly from its latest result, plots as tabs, the action log, updated every 2 s while open (never changes the task)
+- [x] Take over a task (state `held`: the assistant's work and change calls are refused), hand back the scientist's plot settings as a new revision, or release it
+- [x] Windows notification when the assistant creates or changes something (`ai_change`, own preference, click opens the task or analysis)
 
 ## 9. MCP protocol features
 

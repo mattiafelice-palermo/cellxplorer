@@ -9,12 +9,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
 import {
-  ApiError, get, getMcpApprovals, getMcpSettings, getMcpTask, getMcpTasks, post,
+  ApiError, get, getMcpApprovals, getMcpSettings, getMcpTask, getMcpTasks,
   type AnalysisFull, type AnalysisUpdateNotice, type BackgroundJob, type McpTaskSummary,
 } from "../api";
-import { clearAnalysisQueryCache } from "../features/analyses/workspace/analysisQueryCache";
 import { AiApprovals, MCP_APPROVALS_QUERY_KEY } from "../features/mcp/AiApprovals";
-import { actionsOldestFirst, copyTitle, showAiActivity, taskStatePresentation } from "../features/mcp/mcpPolicy";
+import { AiTaskWatch } from "../features/mcp/AiTaskWatch";
+import { actionsOldestFirst, showAiActivity, taskStatePresentation } from "../features/mcp/mcpPolicy";
+import { afterTaskCopy, copyOpenView, createTaskCopy } from "../features/mcp/mcpTaskCopy";
 import { importProgressCount, importProgressPercent } from "../importProgress";
 import { MCP_SETTINGS_QUERY_KEY } from "./AiConnectionSettings";
 
@@ -107,36 +108,17 @@ export type OpenAnalysis = (id: number, view?: { tab?: string; plot?: string; ti
 
 const timeOf = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
-function AiTaskPanel({ task, onOpenAnalysis }: { task: McpTaskSummary; onOpenAnalysis: OpenAnalysis }) {
+function AiTaskPanel({ task, onOpenAnalysis, onWatch }: { task: McpTaskSummary; onOpenAnalysis: OpenAnalysis; onWatch: () => void }) {
   const queryClient = useQueryClient();
   const detail = useQuery({
     queryKey: ["mcp-task", task.task_id, task.revision, task.last_action?.seq ?? 0],
     queryFn: () => getMcpTask(task.task_id),
   });
   const openCopy = useMutation({
-    mutationFn: async () => {
-      const current = await getMcpTask(task.task_id);
-      // The copy is the scientist's own analysis, made through the ordinary create route.
-      for (let attempt = 1; attempt <= 25; attempt += 1) {
-        try {
-          return await post<AnalysisFull>("/api/analyses", {
-            title: copyTitle(current.title, attempt),
-            folder_id: null,
-            spec: current.spec,
-          });
-        } catch (error) {
-          if (!(error instanceof ApiError && error.status === 409)) throw error;
-        }
-      }
-      throw new Error("Could not find a free name for the copy.");
-    },
+    mutationFn: async () => createTaskCopy(await getMcpTask(task.task_id)),
     onSuccess: async (analysis) => {
-      await clearAnalysisQueryCache(queryClient, analysis.id);
-      void queryClient.invalidateQueries({ queryKey: ["analyses"] });
-      void queryClient.invalidateQueries({ queryKey: ["tree"] });
-      // Open the copy on its first plot, not on the editor's first tab.
-      const plotId = analysis.spec.saved_plots?.[0]?.id;
-      onOpenAnalysis(analysis.id, { ...(plotId ? { plot: plotId } : { tab: "cycles" }), title: analysis.title });
+      await afterTaskCopy(queryClient, analysis);
+      onOpenAnalysis(analysis.id, copyOpenView(analysis));
     },
     onError: (error: Error) => notifications.show({ message: error.message, color: "red" }),
   });
@@ -173,6 +155,9 @@ function AiTaskPanel({ task, onOpenAnalysis }: { task: McpTaskSummary; onOpenAna
               Open saved analysis
             </Button>
           ) : null}
+          <Button variant="light" size="compact-xs" leftSection={<IconChartLine size={13} />} onClick={onWatch}>
+            Watch
+          </Button>
           <Button variant="light" size="compact-xs" leftSection={<IconCopy size={13} />}
             loading={openCopy.isPending} disabled={detail.isError} onClick={() => openCopy.mutate()}>
             Open a copy
@@ -183,12 +168,14 @@ function AiTaskPanel({ task, onOpenAnalysis }: { task: McpTaskSummary; onOpenAna
   );
 }
 
-function AiActivity({ tasks, onOpenAnalysis }: { tasks: McpTaskSummary[]; onOpenAnalysis: OpenAnalysis }) {
+function AiActivity({ tasks, onOpenAnalysis, onWatch, focusTaskId }: {
+  tasks: McpTaskSummary[]; onOpenAnalysis: OpenAnalysis; onWatch: (taskId: string) => void; focusTaskId?: string | null;
+}) {
   if (tasks.length === 0) {
     return <Text size="sm" c="dimmed" py="md">No AI tasks yet. Work an AI client does in this library appears here.</Text>;
   }
   return (
-    <Accordion variant="separated" chevronPosition="right">
+    <Accordion variant="separated" chevronPosition="right" defaultValue={focusTaskId && tasks.some((task) => task.task_id === focusTaskId) ? focusTaskId : undefined}>
       {tasks.map((task) => {
         const state = taskStatePresentation(task.state);
         return (
@@ -205,7 +192,7 @@ function AiActivity({ tasks, onOpenAnalysis }: { tasks: McpTaskSummary[]; onOpen
                 <Badge variant="light" color={state.color} size="sm" style={{ flexShrink: 0 }}>{state.label}</Badge>
               </Group>
             </Accordion.Control>
-            <Accordion.Panel><AiTaskPanel task={task} onOpenAnalysis={onOpenAnalysis} /></Accordion.Panel>
+            <Accordion.Panel><AiTaskPanel task={task} onOpenAnalysis={onOpenAnalysis} onWatch={() => onWatch(task.task_id)} /></Accordion.Panel>
           </Accordion.Item>
         );
       })}
@@ -213,13 +200,14 @@ function AiActivity({ tasks, onOpenAnalysis }: { tasks: McpTaskSummary[]; onOpen
   );
 }
 
-export function ActivityCenter({ opened, onClose, jobs, loading, failed, onOpenAnalysis, onProcessingViewed, databaseId, onUpdatesViewed, onSettings, initialTab = "updates" }: {
+export function ActivityCenter({ opened, onClose, jobs, loading, failed, onOpenAnalysis, onProcessingViewed, databaseId, onUpdatesViewed, onSettings, initialTab = "updates", focusTaskId = null }: {
   opened: boolean; onClose: () => void; jobs: BackgroundJob[]; loading: boolean; failed: boolean;
   onOpenAnalysis: OpenAnalysis; onProcessingViewed: () => void;
   databaseId: string | null; onUpdatesViewed: (notices: AnalysisUpdateNotice[]) => void;
-  onSettings: () => void; initialTab?: string;
+  onSettings: () => void; initialTab?: string; focusTaskId?: string | null;
 }) {
   const [tab, setTab] = useState<string | null>(initialTab);
+  const [watchTaskId, setWatchTaskId] = useState<string | null>(null);
   const mcpSettings = useQuery({ queryKey: MCP_SETTINGS_QUERY_KEY, queryFn: getMcpSettings, enabled: opened });
   const aiTasks = useQuery({
     queryKey: ["mcp-tasks"],
@@ -249,7 +237,7 @@ export function ActivityCenter({ opened, onClose, jobs, loading, failed, onOpenA
   // Reset while closed, before a future open render. Resetting on open lets
   // another effect observe the previous Processing tab and acknowledge failures
   // even though the user is being shown the default Updates tab.
-  useEffect(() => { if (!opened) setTab(initialTab); }, [opened, initialTab]);
+  useEffect(() => { if (!opened) { setTab(initialTab); setWatchTaskId(null); } }, [opened, initialTab]);
   useEffect(() => { if (opened && tab === "processing") onProcessingViewed(); }, [opened, tab, onProcessingViewed]);
   // The AI tab disappears when the connection is turned off with no tasks left.
   const aiKnown = mcpSettings.data !== undefined && aiTasks.data !== undefined;
@@ -289,13 +277,14 @@ export function ActivityCenter({ opened, onClose, jobs, loading, failed, onOpenA
         </Tabs.Panel>
         {aiVisible ? (
           <Tabs.Panel value="ai">
-            <Text size="xs" c="dimmed" mb="sm">Tasks AI clients have started. Open a copy to continue one yourself.</Text>
+            <Text size="xs" c="dimmed" mb="sm">Tasks AI clients have started. Watch one live, take it over, or open a copy to continue it yourself.</Text>
             <ScrollArea.Autosize mah="65vh" type="auto" offsetScrollbars>
-              {aiTasks.isError ? <Alert color="red" title="Could not load AI activity">
+              {watchTaskId ? <AiTaskWatch taskId={watchTaskId} onBack={() => setWatchTaskId(null)} onOpenAnalysis={onOpenAnalysis} /> :
+              aiTasks.isError ? <Alert color="red" title="Could not load AI activity">
                 <Button variant="subtle" size="compact-sm" onClick={() => void aiTasks.refetch()}>Try again</Button>
               </Alert> : <>
                 <AiApprovals approvals={aiApprovals.data} />
-                <AiActivity tasks={aiTasks.data?.tasks ?? []} onOpenAnalysis={onOpenAnalysis} />
+                <AiActivity tasks={aiTasks.data?.tasks ?? []} onOpenAnalysis={onOpenAnalysis} onWatch={setWatchTaskId} focusTaskId={focusTaskId} />
               </>}
             </ScrollArea.Autosize>
           </Tabs.Panel>

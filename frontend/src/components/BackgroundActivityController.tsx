@@ -15,7 +15,7 @@ import {
   readSeenUpdates,
   unreadUpdates,
 } from "../analysisUpdateNoticePolicy";
-import { get, getMcpApprovals, getMcpSettings, getMcpTasks, type BackgroundJob, type SourceCheckJob } from "../api";
+import { get, getMcpApprovals, getMcpChanges, getMcpSettings, getMcpTasks, type BackgroundJob, type SourceCheckJob } from "../api";
 import { APP_BRANDING } from "../appChannel";
 import { isTauriApp } from "../downloads";
 import {
@@ -35,6 +35,8 @@ import {
 import { aiHeaderLabel, aiSavedNewAnalysis, approvalNotificationText, savedAnalysisSignature, unannouncedApprovals } from "../features/mcp/mcpPolicy";
 import { MCP_APPROVALS_QUERY_KEY } from "../features/mcp/AiApprovals";
 import { listenForAiApprovalNotification, showAiApprovalNotification } from "../aiApprovalNotifications";
+import { listenForAiChangeNotification, showAiChangeNotification } from "../aiChangeNotifications";
+import { changeNotificationText, changeTarget, changesToAnnounce } from "../features/mcp/mcpVisibilityPolicy";
 import { loadNotificationPreferences, NOTIFICATION_PREFERENCES_CHANGED } from "../notificationPreferences";
 import { MCP_SETTINGS_QUERY_KEY } from "./AiConnectionSettings";
 import { ActivityCenter } from "./ActivityCenter";
@@ -57,6 +59,7 @@ export function BackgroundActivityController({
   const queryClient = useQueryClient();
   const [activityOpen, setActivityOpen] = useState(false);
   const [activityTab, setActivityTab] = useState("updates");
+  const [focusTaskId, setFocusTaskId] = useState<string | null>(null);
   const mcpSettings = useQuery({
     queryKey: MCP_SETTINGS_QUERY_KEY,
     queryFn: getMcpSettings,
@@ -77,6 +80,7 @@ export function BackgroundActivityController({
       working: data.working,
       pending: data.pending_approvals ?? 0,
       saved: savedAnalysisSignature(data.tasks),
+      changeSeq: data.latest_change_seq,
     }),
   });
   const aiPending = aiWorking.data?.pending ?? 0;
@@ -113,6 +117,38 @@ export function BackgroundActivityController({
     let unlisten = () => undefined as void;
     void listenForAiApprovalNotification(() => { setActivityTab("ai"); setActivityOpen(true); })
       .then((stop) => { if (disposed) stop(); else unlisten = stop; });
+    return () => { disposed = true; unlisten(); };
+  }, []);
+  // A Windows notification for what an AI client created or changed (Spec 126.12). The first poll only
+  // records the newest event number, so opening the window never replays old changes.
+  const seenChange = useRef<number | null>(null);
+  const aiChangeSeq = aiWorking.data?.changeSeq;
+  useEffect(() => {
+    if (aiChangeSeq === undefined) return;
+    const seen = seenChange.current;
+    if (seen === null || aiChangeSeq < seen) { seenChange.current = aiChangeSeq; return; }
+    if (aiChangeSeq === seen) return;
+    seenChange.current = aiChangeSeq;
+    if (!isTauriApp() || !notificationPreferences.aiChangesEnabled) return;
+    void getMcpChanges(seen).then(({ events }) => {
+      changesToAnnounce(seen, aiChangeSeq, events).announce.forEach((event) => {
+        const text = changeNotificationText(event);
+        void showAiChangeNotification(text.client, text.text, event.target_kind, event.target_id);
+      });
+    }).catch(() => undefined);
+  }, [aiChangeSeq, notificationPreferences.aiChangesEnabled]);
+  const navigateRef = useRef(onNavigate);
+  navigateRef.current = onNavigate;
+  useEffect(() => {
+    let disposed = false;
+    let unlisten = () => undefined as void;
+    void listenForAiChangeNotification((activation) => {
+      const target = changeTarget(activation);
+      if (target?.kind === "analysis") { navigateRef.current(`/analyses/${target.id}`); return; }
+      setFocusTaskId(target?.kind === "task" ? target.id : null);
+      setActivityTab("ai");
+      setActivityOpen(true);
+    }).then((stop) => { if (disposed) stop(); else unlisten = stop; });
     return () => { disposed = true; unlisten(); };
   }, []);
   // An analysis an AI client saves must appear in open lists without navigation.
@@ -328,11 +364,12 @@ export function BackgroundActivityController({
         <ActivityCenter
           opened={activityOpen}
           initialTab={activityTab}
+          focusTaskId={focusTaskId}
           onSettings={() => {
             setActivityOpen(false);
             onNavigate("/settings/notifications");
           }}
-          onClose={() => setActivityOpen(false)}
+          onClose={() => { setActivityOpen(false); setFocusTaskId(null); }}
           jobs={backgroundJobs.data ?? []}
           databaseId={databaseId}
           onUpdatesViewed={(notices) => {

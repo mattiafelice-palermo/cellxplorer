@@ -10,22 +10,13 @@ import {
   nextMcpRenderRequest,
   postBlob,
   uploadMcpRenderImage,
-  type AnalysisSpec,
-  type AnalysisTabKey,
-  type ComputeResult,
   type McpRenderRequest,
-  type McpTaskFamily,
   type TimeCapacityResult,
 } from "../../api";
 import { MCP_SETTINGS_QUERY_KEY } from "../../components/AiConnectionSettings";
 import {
-  chargeabilityExportSource,
-  cyclesExportSource,
-  dcirExportSource,
   buildSavedPlotExportSource,
-  rateCapabilityExportSource,
   savedPlotEmptyReason,
-  stepsExportSource,
   timeCapacityFigureBase,
   timeCapacityFigureRowBudget,
   timeCapacityFigureSource,
@@ -44,6 +35,7 @@ import {
   modelCopySize,
   pngDimensions,
 } from "./mcpPolicy";
+import { FAMILY_TAB, sourceFor } from "./mcpFamilySource";
 import { serveRenderQueue } from "./mcpRenderQueue";
 
 const POLL_SECONDS = 25;
@@ -78,34 +70,6 @@ async function downscalePng(blob: Blob, size: { width: number; height: number })
     );
   } finally {
     bitmap.close();
-  }
-}
-
-/** The saved-plot tab each family is drawn and styled under. */
-const FAMILY_TAB: Record<McpTaskFamily, AnalysisTabKey> = {
-  cycles: "cycles",
-  steps: "steps",
-  dcir: "dcir",
-  chargeability: "chargeability",
-  rate_capability: "crate",
-  time_capacity: "time_capacity",
-};
-
-/** The family's figure, from the same builders as its saved-plot export (Spec 126.8). */
-function sourceFor(family: McpTaskFamily, result: unknown, spec: AnalysisSpec): SavedPlotExportSource {
-  switch (family) {
-    case "steps":
-      return stepsExportSource(result as Parameters<typeof stepsExportSource>[0], spec);
-    case "dcir":
-      return dcirExportSource(result as Parameters<typeof dcirExportSource>[0], spec);
-    case "chargeability":
-      return chargeabilityExportSource(result as Parameters<typeof chargeabilityExportSource>[0], spec);
-    case "rate_capability":
-      return rateCapabilityExportSource(result as Parameters<typeof rateCapabilityExportSource>[0], spec);
-    case "time_capacity":
-      throw new Error("Time/Capacity is drawn from its overview and full-detail rows.");
-    default:
-      return cyclesExportSource(result as ComputeResult, spec);
   }
 }
 
