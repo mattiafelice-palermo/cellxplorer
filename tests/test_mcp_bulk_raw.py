@@ -1336,18 +1336,191 @@ class RawReviewTests(BulkBase):
         self.assertTrue(sidecar.exists())
         self.assertTrue(structured(self.raw())["reused"])
 
-    def test_a_cancel_between_the_write_and_the_rename_leaves_nothing(self):
+    def test_a_job_cancelled_between_the_write_and_the_rename_leaves_nothing(self):
         real = mcp_raw_data.write_raw_file
 
-        def then_off(refs, out_path, meta, rows, progress=None):
+        def then_cancel(refs, out_path, meta, rows, progress=None):
             facts = real(refs, out_path, meta, rows, progress)
-            mcp_connector.set_connector(Session(bind=self.db.get_bind()), enabled=False)
+            # only the job is cancelled (Activity Center): the connection stays on
+            background_jobs.cancel_job_by_token(mcp_raw_data._builds[self.multi.id].token)
             return facts
 
-        with mock.patch.object(mcp_raw_data, "write_raw_file", then_off):
+        with mock.patch.object(mcp_raw_data, "write_raw_file", then_cancel):
             result = self.raw()
         self.assertTrue(result["isError"])
+        self.assertIn("cancelled", text_of(result))
         directory = mcp_raw_data.data_dir()
+        left = lambda: [p.name for p in directory.glob("*") if p.name != mcp_raw_data.LEDGER_NAME]  # noqa: E731
+        deadline = time.time() + 5
+        while left() and time.time() < deadline:
+            time.sleep(0.05)  # the supervisor removes its temporary file just after answering
+        self.assertEqual(left(), [])
+        self.assertEqual(mcp_raw_data._failures, {})  # a cancellation is not a failure
+
+    def test_a_purge_around_the_rename_answers_like_a_cancelled_build_and_leaves_no_folder(self):
+        with mock.patch.object(mcp_raw_data, "remove_other_versions", side_effect=lambda *a: mcp_raw_data.purge_all()):
+            result = self.raw()
+        self.assertTrue(result["isError"])
+        self.assertIn("cancelled", text_of(result))
+        self.assertFalse(mcp_raw_data.data_dir().exists())
+
+    def test_a_deterministic_failure_is_answered_for_a_minute_without_a_new_build(self):
+        calls = []
+        now = [1000.0]
+
+        def failing(refs, out_path, meta, rows, progress=None):
+            calls.append(1)
+            raise mcp_raw_data.BuildError("This cell cannot be written.")
+
+        with mock.patch.object(mcp_raw_data, "write_raw_file", failing), \
+                mock.patch.object(mcp_raw_data, "_clock", lambda: now[0]):
+            first = self.raw()
+            second = self.raw()
+            self.assertEqual(len(calls), 1)
+            self.assertIn("cannot be written", text_of(first))
+            self.assertEqual(text_of(first), text_of(second))
+            now[0] += 61
+            self.raw()
+        self.assertEqual(len(calls), 2)
+
+    def test_a_build_finished_by_another_call_is_used_not_repeated(self):
+        structured(self.raw())
+        mcp_raw_data._builds.clear()  # the finished record is gone, the file and its facts are not
+        refs = self.refs_of(self.multi)
+        signature = mcp_raw_data.signature_of(self.multi.id, refs)
+        path = mcp_raw_data.file_path(self.multi.id, signature)
+        pairs = [(r.file_hash, r.parser_version) for r in refs]
+        with mock.patch.object(mcp_raw_data, "_start_build", side_effect=AssertionError("built twice")):
+            build = mcp_raw_data._obtain_build(self.multi.id, signature, path, pairs, {})
+        self.assertEqual((build.state, build.facts["rows"]), ("done", 20))
+
+    def refs_of(self, cell):
+        return engine.current_source_refs([link.file for link in engine.ordered_cell_source_links(cell)])
+
+    def test_the_ledger_keeps_only_files_that_exist(self):
+        first = Path(structured(self.raw())["path"])
+        ledger = first.parent / mcp_raw_data.LEDGER_NAME
+        ledger.write_text(json.dumps({first.name: 9.0, "cell-7-gone.parquet": 5.0}))
+        mcp_raw_data.reset_for_tests()
+        mcp_raw_data._load_ledger(first.parent)
+        self.assertEqual(set(mcp_raw_data._returned), {first.name})
+        # a deleted file's entry leaves the saved ledger at the next save
+        mcp_raw_data._delete(first)
+        other = first.parent / "cell-8-aaaaaaaaaaaa.parquet"
+        other.write_bytes(b"x")
+        mcp_raw_data.mark_returned(other)
+        self.assertEqual(set(json.loads(ledger.read_text())), {other.name})
+
+    def test_every_timestamp_is_converted_to_naive_utc_and_int_columns_null_what_is_not_whole(self):
+        import numpy as np
+
+        mixed = pd.Series([
+            pd.Timestamp("2026-01-01 10:00:00.5"),
+            pd.Timestamp("2026-01-01 10:00:00.5+02:00"),
+            pd.Timestamp("2026-01-01 10:00:00.5-05:00"),
+        ], dtype=object)
+        got = mcp_raw_data.to_arrow(mixed, "timestamp").to_pylist()
+        self.assertEqual([g.hour for g in got], [10, 8, 15])  # naive as written; the others in UTC
+        ints = mcp_raw_data.to_arrow(np.array([1.0, 2.5, np.inf, np.nan, 3e19, -4.0]), "int64").to_pylist()
+        self.assertEqual(ints, [1, None, None, None, None, -4])
+
+    def test_the_result_is_never_scrubbed_even_with_cells_named_like_its_columns(self):
+        for name in ("cycle", "kind", "mode", "path", "data", "mcp", "voltage_v", "read_example"):
+            self.db.add(Cell(name=name))
+        self.db.commit()
+        mcp_access.update_settings(self.db, hide_names=True)
+        self.db.commit()
+        answer = structured(self.raw())
+        frame = pd.read_parquet(answer["path"])
+        self.assertEqual([c["name"] for c in answer["columns"]], list(frame.columns))
+        self.assertTrue(Path(answer["path"]).exists())
+        self.assertIn(answer["path"], answer["read_example"])
+        self.assertIn('"cycle"', answer["read_example"])
+        self.assertNotIn("cell-multi", json.dumps(answer))
+
+    @unittest.skipUnless(os.name == "nt", "an open file blocks deletion on Windows only")
+    def test_a_file_held_open_through_off_and_on_is_refused_clearly_then_rebuilt_and_kept(self):
+        path = Path(structured(self.raw())["path"])
+        name = path.name
+        reader = open(path, "rb")
+        try:
+            with self.assertLogs("app.services.mcp_raw_data", level="WARNING"):
+                mcp_connector.set_connector(self.db, enabled=False)
+            with self.assertLogs("app.services.mcp_raw_data", level="WARNING"):
+                mcp_connector.set_connector(self.db, enabled=True)  # still open: still pending
+            self.assertIn(name, mcp_raw_data._pending(path.parent))
+            with mock.patch.object(mcp_raw_data, "_start_build", side_effect=AssertionError("spawned a build")):
+                refused = self.raw()
+            self.assertTrue(refused["isError"])
+            self.assertIn("still open in another program", text_of(refused))
+        finally:
+            reader.close()
+        again = structured(self.raw())  # the reader let go: the name is cleared and the file rebuilt
+        self.assertFalse(again["reused"])
+        self.assertEqual(mcp_raw_data._pending(path.parent), [])
+        structured(self.raw(self.nonom))  # a later build
+        mcp_connector.set_connector(self.db, policies={"work": "allow"})
+        mcp_raw_data.retry_pending_purge()
+        self.assertTrue(path.exists())
+        self.assertTrue(structured(self.raw())["reused"])
+
+    @unittest.skipUnless(os.name == "nt", "an open file blocks deletion on Windows only")
+    def test_a_name_still_listed_after_a_successful_rename_is_taken_off_the_list(self):
+        path = Path(structured(self.raw())["path"])
+        mcp_raw_data._write_pending(path.parent, [path.name])
+        path.unlink()
+        mcp_raw_data.sidecar_path(path).unlink()
+        mcp_raw_data._known.clear()
+        mcp_raw_data._builds.clear()
+        with mock.patch.object(mcp_raw_data, "_pending", return_value=[]):  # skip the early clean-up
+            structured(self.raw())
+        self.assertEqual(mcp_raw_data._pending(path.parent), [])
+        structured(self.raw(self.nonom))
+        mcp_raw_data.retry_pending_purge()
+        self.assertTrue(path.exists())
+
+    def test_a_rename_refused_because_the_old_file_is_open_says_so(self):
+        real = os.replace
+
+        def refuse(source, target, *a, **k):
+            if str(target).endswith(".parquet"):
+                raise PermissionError("in use")
+            return real(source, target, *a, **k)
+
+        with mock.patch.object(mcp_raw_data.os, "replace", refuse):
+            result = self.raw()
+        self.assertTrue(result["isError"])
+        self.assertIn("still open in another program", text_of(result))
+        self.assertNotIn("internal error", text_of(result))
+        self.assertEqual(mcp_raw_data._failures, {})  # transient: asking again may work
+
+    @unittest.skipUnless(os.name == "nt", "an open file blocks deletion on Windows only")
+    def test_connection_off_during_a_build_leaves_no_pending_entry_for_the_temp_file(self):
+        started, release = threading.Event(), threading.Event()
+        held = []
+
+        def slow(refs, out_path, meta, rows, progress=None):
+            held.append(open(out_path, "wb"))  # the worker's open temporary file
+            started.set()
+            release.wait(10)
+            held.pop().close()
+            raise mcp_raw_data._Cancelled()
+
+        results = []
+        with mock.patch.object(mcp_raw_data, "write_raw_file", slow):
+            worker = threading.Thread(target=lambda: results.append(
+                call(Session(bind=self.db.get_bind()), "get_raw_data_file", cell_id=self.multi.id)))
+            worker.start()
+            self.assertTrue(started.wait(10))
+            with self.assertLogs("app.services.mcp_raw_data", level="WARNING"):
+                mcp_connector.set_connector(self.db, enabled=False)
+            self.assertTrue(any(".tmp-" in n for n in mcp_raw_data._pending(mcp_raw_data.data_dir())))
+            release.set()
+            worker.join(20)
+        directory = mcp_raw_data.data_dir()
+        deadline = time.time() + 5
+        while directory.exists() and list(directory.glob("*")) and time.time() < deadline:
+            time.sleep(0.05)
         self.assertEqual(list(directory.glob("*")) if directory.exists() else [], [])
         mcp_connector.set_connector(self.db, enabled=True)
 
@@ -1358,6 +1531,7 @@ class RawReviewTests(BulkBase):
         self.assertIn(first.name, json.loads(ledger.read_text()))
         stamp = json.loads(ledger.read_text())[first.name]
         # a restart: the memory is empty, the ledger holds an older entry too
+        (directory / "cell-7-aaaaaaaaaaaa.parquet").write_bytes(b"x")
         ledger.write_text(json.dumps({first.name: stamp, "cell-7-aaaaaaaaaaaa.parquet": 5.0}))
         mcp_raw_data.reset_for_tests()
         structured(self.raw())  # a reuse: must merge, not overwrite

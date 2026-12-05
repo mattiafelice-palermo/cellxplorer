@@ -102,7 +102,17 @@ _COPY = {
 
 
 class BuildError(Exception):
-    """A build failed in a way the model may be told."""
+    """A build failed in a way the model may be told. ``transient`` failures may succeed when repeated."""
+
+    def __init__(self, message: str, transient: bool = False):
+        super().__init__(message)
+        self.transient = transient
+
+
+OPEN_ELSEWHERE = (
+    "The previous raw data file for this cell is still open in another program; close it and ask again."
+)
+FAILURE_MEMORY_SECONDS = 60.0
 
 
 class StillPreparing(ToolInputError):
@@ -162,6 +172,7 @@ def column_docs(names: list[str] | None = None) -> list[dict]:
 
 def to_arrow(values: Any, kind: str) -> Any:
     """One column slice as an Arrow array of the file's type (missing values become nulls)."""
+    import numpy as np
     import pandas as pd
     import pyarrow as pa
     import pyarrow.compute as pc
@@ -173,13 +184,19 @@ def to_arrow(values: Any, kind: str) -> Any:
         except (pa.ArrowInvalid, pa.ArrowTypeError, TypeError):
             return pa.array(pd.Series(values).astype("string"), type=pa.string(), from_pandas=True)
     if kind == "timestamp":
-        stamps = pd.to_datetime(pd.Series(values), errors="coerce", utc=False)
-        if getattr(stamps.dt, "tz", None) is not None:
-            stamps = stamps.dt.tz_convert("UTC").dt.tz_localize(None)  # explicit: naive UTC
+        # Every value is converted explicitly to naive UTC (a value without a zone is taken as written),
+        # so a column mixing zone-aware, naive or differently zoned values keeps all of them.
+        stamps = pd.to_datetime(pd.Series(values), errors="coerce", utc=True).dt.tz_localize(None)
         stamps = stamps.dt.floor("us")  # finer digits are dropped, never an error
         return pa.array(stamps.to_numpy(dtype="datetime64[us]"), type=pa.timestamp("us"), from_pandas=True)
-    array = pa.array(pd.to_numeric(pd.Series(values), errors="coerce").to_numpy(dtype="float64"), from_pandas=True)
-    return pc.cast(array, pa.int64()) if kind == "int64" else array
+    numbers = pd.to_numeric(pd.Series(values), errors="coerce").to_numpy(dtype="float64")
+    if kind == "int64":
+        # A fractional, infinite or out-of-range value is not a whole number: it becomes a null.
+        with np.errstate(invalid="ignore"):
+            bad = ~np.isfinite(numbers) | (numbers != np.trunc(numbers)) | (np.abs(numbers) >= 2.0**63)
+        numbers = np.where(bad, np.nan, numbers)
+        return pc.cast(pa.array(numbers, from_pandas=True), pa.int64())
+    return pa.array(numbers, from_pandas=True)
 
 
 
@@ -355,6 +372,8 @@ _returned: dict[str, float] = {}
 LEDGER_NAME = "returned.json"
 LEDGER_SAVE_SECONDS = 3600.0
 _ledger_loaded = False
+# (cell, signature) -> (when, message) of a deterministic build failure, answered again without rebuilding.
+_failures: dict[tuple[int, str], tuple[float, str]] = {}
 PENDING_NAME = "purge-pending.json"
 LOGGED_LIMIT = 2000
 _logged: dict[tuple[str, int], None] = {}
@@ -369,6 +388,7 @@ def reset_for_tests() -> None:
         for build in _builds.values():
             build.cancel.set()
         _builds.clear()
+        _failures.clear()
         _known.clear()
         _returned.clear()
         _logged.clear()
@@ -400,8 +420,9 @@ def _write_atomic(path: Path, text: str) -> None:
 
 
 def _save_ledger(directory: Path) -> None:
+    if not directory.exists():
+        return  # the folder was purged: a save must not bring it back
     try:
-        directory.mkdir(parents=True, exist_ok=True)
         with _cond:
             text = json.dumps(_returned)
         _write_atomic(directory / LEDGER_NAME, text)
@@ -417,6 +438,9 @@ def _load_ledger(directory: Path) -> None:
     if isinstance(stored, dict):
         with _cond:
             for name, stamp in stored.items():
+                # Only files that still exist: a deleted file's entry must not come back from disk.
+                if not isinstance(name, str) or not (directory / name).exists():
+                    continue
                 if isinstance(stamp, (int, float)) and stamp > _returned.get(name, 0.0):
                     _returned[name] = float(stamp)
 
@@ -514,6 +538,21 @@ def _write_pending(directory: Path, names: list[str]) -> None:
         logger.warning("Could not record the raw data files still to delete", exc_info=True)
 
 
+def _pending(directory: Path) -> list[str]:
+    try:
+        names = json.loads((directory / PENDING_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
+
+
+def _unpend(directory: Path, names: list[str]) -> None:
+    """Take ``names`` off the purge-pending list (a file now in place is new and must stay)."""
+    current = _pending(directory)
+    if any(name in current for name in names):
+        _write_pending(directory, [n for n in current if n not in names])
+
+
 def _remove_files(directory: Path, names: list[str]) -> list[str]:
     """Delete ``names`` one by one; returns the names that could not be deleted (logged)."""
     left = []
@@ -572,6 +611,7 @@ def purge_all() -> None:
         _known.clear()
         _returned.clear()
         _logged.clear()
+        _failures.clear()
         _ledger_loaded = False
     directory = data_dir()
     try:
@@ -644,7 +684,7 @@ def _run_process(build: Build, refs: list[tuple[str, str]], meta: dict) -> dict:
     if error is not None:
         raise BuildError(error)
     if result is None:
-        raise BuildError("The file could not be prepared (the build process stopped unexpectedly).")
+        raise BuildError("The file could not be prepared (the build process stopped unexpectedly).", transient=True)
     return result
 
 
@@ -679,6 +719,14 @@ def _finish(build: Build, state: str, *, facts: dict | None = None, error: str |
     background_jobs.update_job(build.job_id, **values)
 
 
+def _remember_failure(build: Build, message: str) -> None:
+    with _cond:
+        now = _clock()
+        for key in [k for k, (when, _m) in _failures.items() if now - when > FAILURE_MEMORY_SECONDS]:
+            del _failures[key]
+        _failures[(build.cell_id, build.signature)] = (now, message)
+
+
 def _check_not_cancelled(build: Build) -> None:
     if build.cancel.is_set() or background_jobs.is_cancelled(job_id=build.job_id):
         raise _Cancelled()
@@ -705,10 +753,17 @@ def _supervise(build: Build, refs: list[tuple[str, str]], meta: dict) -> None:
         try:
             _check_not_cancelled(build)  # the connection may have been turned off while the file was written
             os.replace(build.tmp, build.path)
+        except PermissionError:
+            sidecar.unlink(missing_ok=True)
+            raise BuildError(OPEN_ELSEWHERE, transient=True) from None
         except BaseException:
             sidecar.unlink(missing_ok=True)
             raise
+        # A file now in place is new: an earlier purge's pending entry for its name must not delete it.
+        _unpend(directory, [build.path.name, sidecar.name])
         remove_other_versions(directory, build.cell_id, build.path)
+        if not build.path.exists() or build.cancel.is_set():
+            raise _Cancelled()  # the folder was purged around the rename: answer like a cancelled build
         mark_returned(build.path)
         enforce_budget(directory, build.path)
         with _cond:
@@ -717,6 +772,8 @@ def _supervise(build: Build, refs: list[tuple[str, str]], meta: dict) -> None:
     except _Cancelled:
         _finish(build, "cancelled")
     except BuildError as error:
+        if not error.transient:
+            _remember_failure(build, str(error))
         _finish(build, "failed", error=str(error))
     except Exception:
         logger.exception("MCP raw data build failed")
@@ -724,6 +781,8 @@ def _supervise(build: Build, refs: list[tuple[str, str]], meta: dict) -> None:
     finally:
         try:
             build.tmp.unlink(missing_ok=True)
+            # A purge that met the worker's open temp file listed it; it is gone now.
+            _unpend(build.path.parent, [build.tmp.name])
         except OSError:
             pass
 
@@ -860,6 +919,21 @@ def _get_raw_data_file(db: Session, args: RawDataFileInput) -> dict:
         _local.note = f"raw data file for cell {cell_id}" if first else "skip"
         return _answer(cell_id, existing, facts, True)
 
+    with _cond:
+        failed = _failures.get((cell_id, signature))
+        if failed is not None and _clock() - failed[0] <= FAILURE_MEMORY_SECONDS:
+            raise ToolInputError(failed[1])  # the same data failed a moment ago: no new build
+    pending = _pending(file_path(cell_id, signature).parent)
+    target = file_path(cell_id, signature)
+    if target.name in pending:
+        # An earlier turn-off could not delete this name (it was open). Clear it now or say so.
+        for victim in (target, sidecar_path(target)):
+            try:
+                victim.unlink(missing_ok=True)
+            except OSError:
+                raise ToolInputError(OPEN_ELSEWHERE) from None
+        _unpend(target.parent, [target.name, sidecar_path(target).name])
+
     # Only a build looks at the caches (their size gives the early refusal).
     from . import cache
 
@@ -921,11 +995,12 @@ def _obtain_build(cell_id: int, signature: str, path: Path, pairs: list, meta: d
                 if existing is not None and existing.state == "running":
                     others.append(existing)  # the cell changed under a running build: wait it out
                 if not others:
-                    if existing is not None and existing.state != "running" and existing.signature == signature:
-                        if existing.state == "done" and path.exists():
-                            return existing
-                        if existing.state == "failed" and _clock() - (existing.finished_at or 0) <= 1.0:
-                            return existing  # reported once to the call that waited
+                    if existing is not None and existing.state == "done" and existing.signature == signature and path.exists():
+                        return existing
+                    # Another call may have finished this very file since we looked: use it, do not build twice.
+                    ready = _known.get(str(path)) if reuse_path(cell_id, signature) is not None else None
+                    if ready is not None:
+                        return Build(cell_id, signature, path, path, 0, "", state="done", facts=ready)
                     build = _start_build(cell_id, signature, path, pairs, meta)
                     break
                 if call is not None and call.cancelled:

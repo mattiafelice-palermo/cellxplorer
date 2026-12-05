@@ -467,16 +467,13 @@ def call_tool(
 
 def _scrub_result(access: mcp_access.Access, result: dict, tool: str = "") -> dict:
     """Replace real names by labels in everything text a result returns (Spec 126.14); figures are untouched."""
-    if not access.hide_names:
+    if not access.hide_names or tool == "get_raw_data_file":
+        # get_raw_data_file holds only IDs, counts and text the app made (its column names and path):
+        # no library text, so there is nothing to hide and nothing may be rewritten.
         return result
     out = dict(result)
     structured = result.get("structuredContent")
     scrubbed = access.scrub(structured) if isinstance(structured, (dict, list)) else structured
-    if tool == "get_raw_data_file" and isinstance(structured, dict) and isinstance(scrubbed, dict):
-        # The path and the read example are the app's own text: a library name such as "data" must not rewrite them.
-        for key in ("path", "read_example"):
-            if key in structured:
-                scrubbed[key] = structured[key]
     if structured is not None:
         out["structuredContent"] = scrubbed
     content = []
