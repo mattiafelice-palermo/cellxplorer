@@ -22,7 +22,7 @@ from app import config, mcp_bridge
 from app.db import get_db
 from app.models import ActivityEvent, AppSetting
 from app.routers import mcp as mcp_router
-from app.services import mcp_approvals, mcp_connector, mcp_sessions, mcp_tasks, mcp_tools
+from app.services import mcp_approvals, mcp_clients, mcp_connector, mcp_sessions, mcp_tasks, mcp_tools
 from tests.test_mcp_connector import ConnectorTestBase, FakeBackend, asgi_request
 
 SESSION = "session-aaaaaaaa"
@@ -401,7 +401,9 @@ class RouteTests(ApprovalBase):
             yield self.db
 
         self.app.dependency_overrides[get_db] = override
-        self.token = mcp_connector.set_connector(self.db, enabled=True)["issued_key"]["key"]
+        mcp_connector.set_connector(self.db, enabled=True)
+        self.token = mcp_clients.create_client(self.db, "Default")[1]
+        self.db.commit()
 
     def request(self, method, path, body=None, token=None, headers=None):
         merged = dict(headers or {})

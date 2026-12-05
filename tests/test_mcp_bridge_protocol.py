@@ -37,6 +37,7 @@ from app.routers import mcp as mcp_router
 from app.services import (
     mcp_approvals,
     mcp_calls,
+    mcp_clients,
     mcp_connector,
     mcp_render_queue,
     mcp_sent_record,
@@ -945,12 +946,14 @@ class RealBackendCase(BridgeCase):
         self.app.dependency_overrides[get_db] = override
         self.db = self.factory()
         self.addCleanup(self.db.close)
-        self.client_key = mcp_connector.set_connector(
+        mcp_connector.set_connector(
             self.db,
             enabled=True,
             policies={"work": "ask", "create": "ask", "change": "ask"},
             approve_in_client_too=True,
-        )["issued_key"]["key"]
+        )
+        self.client_key = mcp_clients.create_client(self.db, "Default")[1]
+        self.db.commit()
         self.file = mcp_connector.connector_file_path()
         self.ran = []
         self.progress_gate = threading.Event()
@@ -1273,10 +1276,11 @@ class SourceRunTests(unittest.TestCase):
         state = {**state, **http_json("PUT", f"{self.base}/api/mcp/settings", {"approve_in_client": True})}
         self.assertTrue(state["approve_in_client"])
         self.assertTrue((self.data / "mcp" / "connector.json").is_file())
+        client_key = http_json("POST", f"{self.base}/api/mcp/clients", {"name": "Codex"})["key"]
         bridge = subprocess.Popen(
             [sys.executable, "-m", "app.mcp_bridge", "--data", str(self.data)],
             cwd=ROOT / "backend",
-            env={**self.env, "CELLXPLORER_CLIENT_KEY": state["issued_key"]["key"]},
+            env={**self.env, "CELLXPLORER_CLIENT_KEY": client_key},
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

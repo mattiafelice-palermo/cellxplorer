@@ -271,7 +271,7 @@ export const HELP_SOURCE: HelpSection[] = [
       },
       {
         items: [
-          "The file holds measurements only: no cell names, notes, folders or file paths. Its location is inside CellXplorer's own data folder, under mcp\data.",
+          "The file holds measurements only: no cell names, notes, folders or file paths. Its location is inside CellXplorer's own data folder, under mcp\\data.",
           "The assistant's program runs on this computer, so the file does not leave it unless that program or the assistant sends it somewhere. What you allow under Work covers this file too.",
           "Only one file is prepared at a time, in the background at low priority. You see it under Processing in the [[activityCenter]] and can cancel it there.",
           "A file is reused while the cell is unchanged. Files not returned for 14 days are deleted, the folder is kept under 4 GB, and turning off [[enable]] deletes the folder.",

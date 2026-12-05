@@ -77,6 +77,8 @@ function IssuedKeyPanel({
   issued, onDone, initialTarget = null, jsonFirst = false,
 }: { issued: McpIssuedKey; onDone: () => void; initialTarget?: McpConfigTarget | null; jsonFirst?: boolean }) {
   const [preview, setPreview] = useState<McpConfigPreview | null>(null);
+  const [opening, setOpening] = useState<McpConfigTarget | null>(null);
+  const queryClient = useQueryClient();
   const detected = useQuery({ queryKey: ["mcp-client-config-detect"], queryFn: detectMcpClientConfig });
   const previewMutation = useMutation({
     mutationFn: (target: McpConfigTarget) => previewMcpClientConfig({ target, client_id: issued.client.id, key: issued.key }),
@@ -87,6 +89,8 @@ function IssuedKeyPanel({
     mutationFn: (target: McpConfigTarget) => applyMcpClientConfig({ target, client_id: issued.client.id, key: issued.key }),
     onSuccess: (done) => {
       setPreview(null);
+      // The file now exists, so the client is found.
+      void queryClient.invalidateQueries({ queryKey: ["mcp-client-config-detect"] });
       notifications.show({
         message: `${connectedMessage(done.client)}${done.backup ? " The previous file was kept as a backup." : ""}`,
         color: "teal",
@@ -96,12 +100,17 @@ function IssuedKeyPanel({
   });
 
   // A guided connect opens its preview at once. Cancelling it leaves this panel, so the one-time key is never lost.
+  // A plain call, not the mutation: a mutation started from a mount effect can keep its button
+  // loading after React's development double mount.
   const opened = useRef(false);
   useEffect(() => {
-    if (initialTarget && !opened.current) {
-      opened.current = true;
-      previewMutation.mutate(initialTarget);
-    }
+    if (!initialTarget || opened.current) return;
+    opened.current = true;
+    setOpening(initialTarget);
+    previewMcpClientConfig({ target: initialTarget, client_id: issued.client.id, key: issued.key })
+      .then(setPreview)
+      .catch((error) => notifications.show({ message: errorText(error, "Could not prepare the change."), color: "red" }))
+      .finally(() => setOpening(null));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -116,7 +125,7 @@ function IssuedKeyPanel({
             <Text fw={600}>Connect {issued.client.name}</Text>
             <Text size="sm" c="dimmed">{KEY_NOTICE}</Text>
           </div>
-          <Button size="xs" variant="default" onClick={onDone}>Done</Button>
+          <Button size="xs" variant="default" style={{ flexShrink: 0 }} onClick={onDone}>Done</Button>
         </Group>
         <Group gap="xs">
           {CONFIG_TARGETS.map(({ target, label }) => (
@@ -124,7 +133,7 @@ function IssuedKeyPanel({
               key={target}
               size="xs"
               variant="default"
-              loading={previewMutation.isPending && previewMutation.variables === target}
+              loading={opening === target || (previewMutation.isPending && previewMutation.variables === target)}
               onClick={() => previewMutation.mutate(target)}
             >
               {label === "Codex" ? SETTINGS_LABELS.addToCodex : SETTINGS_LABELS.addToClaudeDesktop}{detected.data && !detected.data[target] ? " (not found)" : ""}
@@ -325,6 +334,7 @@ export function AiConnectionSettings() {
                 </div>
                 <SegmentedControl
                   size="xs"
+                  style={{ flexShrink: 0 }}
                   aria-label={`${row.label} actions`}
                   data={row.values}
                   value={data?.policies[row.category] ?? row.values[0].value}
@@ -364,6 +374,7 @@ export function AiConnectionSettings() {
               </div>
               <SegmentedControl
                 size="xs"
+                style={{ flexShrink: 0 }}
                 aria-label="What assistants can reach"
                 data={[{ label: "Whole library", value: "library" }, { label: "Chosen folders", value: "folders" }]}
                 value={scopeMode}

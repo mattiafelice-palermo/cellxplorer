@@ -277,10 +277,7 @@ def set_connector(
             _set(db, ENABLED_KEY, "1")
             _drop_legacy_token(db)
             _write_connector_file(db)
-            if mcp_clients.count(db) == 0:
-                client, key = mcp_clients.create_client(db, mcp_clients.DEFAULT_NAME)
-                issued = {"client": client, "key": key}
-                events.append(("mcp_client_created", f"AI client '{client['name']}' was created."))
+            # No client is made here: the user connects one by choosing it (Spec 126.16 Revision 2).
             events.append(("mcp_connection_enabled", "AI connection turned on."))
             # Raw data files an earlier turn-off could not delete (one still open) go now (Spec 126.16).
             from . import mcp_raw_data

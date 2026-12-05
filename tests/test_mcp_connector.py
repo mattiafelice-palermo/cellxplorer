@@ -82,8 +82,11 @@ class ConnectorTestBase(unittest.TestCase):
         return json.loads(mcp_connector.connector_file_path().read_text(encoding="utf-8"))
 
     def enable_key(self):
-        """Turn the connection on; the new "Default" client's key (shown once, Spec 126.14)."""
-        return mcp_connector.set_connector(self.db, enabled=True)["issued_key"]["key"]
+        """Turn the connection on and connect a client "Default"; its key (shown once, Spec 126.14)."""
+        mcp_connector.set_connector(self.db, enabled=True)
+        key = mcp_clients.create_client(self.db, "Default")[1]
+        self.db.commit()
+        return key
 
 
 class ConnectorStateTests(ConnectorTestBase):
@@ -95,7 +98,7 @@ class ConnectorStateTests(ConnectorTestBase):
         self.assertIsNone(state["last_client_name"])
         self.assertFalse(mcp_connector.connector_file_path().exists())
 
-    def test_enable_writes_a_secret_free_file_and_a_default_client(self):
+    def test_enable_writes_a_secret_free_file_and_connects_no_client(self):
         with mock.patch.dict(os.environ, {"CELLXPLORER_PORT": "9123"}):
             state = mcp_connector.set_connector(self.db, enabled=True)
             data = self.read_file()
@@ -107,11 +110,14 @@ class ConnectorStateTests(ConnectorTestBase):
         # Spec 126.14: no secret in the file; the key lives in the AI client's configuration.
         self.assertNotIn("token", data)
         self.assertFalse(any(str(v).startswith("cxk_") for v in data.values()))
-        key = state["issued_key"]["key"]
+        # The user connects a client by choosing it; turning on makes none (Spec 126.16 Revision 2).
+        self.assertNotIn("issued_key", state)
+        self.assertEqual(state["clients"], [])
+        client, key = mcp_clients.create_client(self.db, "Default")
+        self.db.commit()
         self.assertTrue(key.startswith("cxk_") and len(key) >= 40)
-        self.assertEqual(state["issued_key"]["client"]["name"], "Default")
-        self.assertEqual([c["name"] for c in state["clients"]], ["Default"])
-        self.assertNotIn(key, json.dumps({k: v for k, v in state.items() if k != "issued_key"}))
+        self.assertEqual(client["name"], "Default")
+        self.assertNotIn(key, json.dumps(mcp_connector.connector_state(self.db)))
         self.assertEqual(mcp_connector.verify_key(self.db, key)["name"], "Default")
         self.assertIsNone(mcp_connector.verify_key(self.db, key + "x"))
         self.assertIsNone(mcp_connector.verify_key(self.db, None))
@@ -192,13 +198,15 @@ class ConnectorStateTests(ConnectorTestBase):
         self.assertEqual(mcp_connector.connector_state(self.db)["policies"]["create"], "allow")
 
     def test_activity_entries_contain_no_key(self):
-        token = mcp_connector.set_connector(self.db, enabled=True, policies={"create": "allow"})["issued_key"]["key"]
+        mcp_connector.set_connector(self.db, enabled=True, policies={"create": "allow"})
+        token = mcp_clients.create_client(self.db, "Default")[1]
+        self.db.commit()
         mcp_connector.set_connector(self.db, policies={"create": "ask"})
         mcp_connector.set_connector(self.db, enabled=False)
         events = list(self.db.scalars(select(ActivityEvent)))
         self.assertEqual(
             [e.action for e in events],
-            ["mcp_client_created", "mcp_connection_enabled", "mcp_policy_changed", "mcp_policy_changed", "mcp_connection_disabled"],
+            ["mcp_connection_enabled", "mcp_policy_changed", "mcp_policy_changed", "mcp_connection_disabled"],
         )
         for event in events:
             self.assertNotIn(token, json.dumps([event.message, event.details]))
@@ -265,8 +273,10 @@ class EndpointTests(ConnectorTestBase):
         status, _, body = self.call("PUT", "/api/mcp/settings", body={"enabled": True, "policies": {"create": "allow"}})
         self.assertEqual((status, body["enabled"], body["policies"]["create"]), (200, True, "allow"))
         self.assertTrue(mcp_connector.connector_file_path().exists())
-        # The new key is shown once, with commands that carry it; the settings view never shows it.
-        issued = body["issued_key"]
+        self.assertNotIn("issued_key", body)  # turning on connects no client (Spec 126.16 Revision 2)
+        # A new client's key is shown once, with commands that carry it; the settings view never shows it.
+        status, _, issued = self.call("POST", "/api/mcp/clients", body={"name": "Codex"})
+        self.assertEqual(status, 200)
         self.assertEqual(issued["bridge"]["env"]["CELLXPLORER_CLIENT_KEY"], issued["key"])
         self.assertIn("CELLXPLORER_CLIENT_KEY", issued["bridge"]["codex_command"])
         status, _, again = self.call("GET", "/api/mcp/settings")
@@ -737,7 +747,9 @@ class LifespanTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, mock.patch.object(config, "APP_DATA_DIR", Path(temp)):
             db = SessionLocal()
             try:
-                key = mcp_connector.set_connector(db, enabled=True)["issued_key"]["key"]
+                mcp_connector.set_connector(db, enabled=True)
+                key = mcp_clients.create_client(db, "Default")[1]
+                db.commit()
                 path = mcp_connector.connector_file_path()
                 path.write_text(json.dumps({"version": 2, "port": 1, "pid": 0}), encoding="utf-8")
                 seen = {}

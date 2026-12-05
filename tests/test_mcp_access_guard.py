@@ -92,7 +92,9 @@ class GuardedAppBase(approvals_base.ApprovalBase):
             yield self.db
 
         self.app.dependency_overrides[get_db] = override
-        self.key = mcp_connector.set_connector(self.db, enabled=True)["issued_key"]["key"]
+        mcp_connector.set_connector(self.db, enabled=True)
+        self.key = mcp_clients.create_client(self.db, "Default")[1]
+        self.db.commit()
 
     def request(self, method, path, body=None, *, window=False, key=None, host="127.0.0.1:8642"):
         headers = {}
@@ -544,7 +546,10 @@ class RealServerTests(unittest.TestCase):
         window = {api_guard.TOKEN_HEADER: TOKEN}
         status, state = self.get("/api/mcp/settings", headers=window, method="PUT", body={"enabled": True})
         self.assertEqual(status, 200)
-        key = state["issued_key"]["key"]
+        self.assertNotIn("issued_key", state)  # turning on connects no client (Spec 126.16 Revision 2)
+        status, created = self.get("/api/mcp/clients", headers=window, method="POST", body={"name": "Codex"})
+        self.assertEqual(status, 200)
+        key = created["key"]
         bearer = {"Authorization": f"Bearer {key}"}
         self.assertEqual(self.get("/api/mcp/tools")[0], 401)
         self.assertEqual(self.get("/api/mcp/tools", headers=bearer)[0], 200)

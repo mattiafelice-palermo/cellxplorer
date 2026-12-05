@@ -32,6 +32,7 @@ from app.services import (
     mcp_approvals,
     mcp_calc_jobs,
     mcp_calls,
+    mcp_clients,
     mcp_connector,
     mcp_families,
     mcp_prompts,
@@ -218,12 +219,14 @@ class CallApprovalBase(approvals_base.ApprovalBase):
         mcp_sent_record.reset_for_tests()
         self.addCleanup(mcp_calls.reset_for_tests)
         self.addCleanup(mcp_sent_record.reset_for_tests)
-        self.client_key = mcp_connector.set_connector(
+        mcp_connector.set_connector(
             self.db,
             enabled=True,
             policies={"work": "ask", "create": "ask", "change": "ask"},
             approve_in_client_too=True,
-        )["issued_key"]["key"]
+        )
+        self.client_key = mcp_clients.create_client(self.db, "Default")[1]
+        self.db.commit()
         long_wait = mock.patch.object(mcp_approvals, "WAIT_SECONDS", 20.0)
         long_wait.start()
         self.addCleanup(long_wait.stop)
