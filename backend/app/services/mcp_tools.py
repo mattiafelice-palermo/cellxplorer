@@ -305,11 +305,51 @@ def list_tools() -> list[dict]:
     ]
 
 
-def _format_validation_error(error: ValidationError) -> str:
+def _model_at(model: Any, path: tuple) -> Any:
+    """The Pydantic model that holds the last key of ``path`` (list indexes skipped), or None."""
+    import typing
+
+    def unwrap(annotation: Any) -> Any:
+        if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+            return annotation
+        for arg in typing.get_args(annotation):
+            found = unwrap(arg)
+            if found is not None:
+                return found
+        return None
+
+    current = model
+    for key in path:
+        if isinstance(key, int):
+            continue
+        if not (isinstance(current, type) and issubclass(current, BaseModel)) or key not in current.model_fields:
+            return None
+        current = unwrap(current.model_fields[key].annotation)
+    return current if isinstance(current, type) and issubclass(current, BaseModel) else None
+
+
+def _did_you_mean(model: Any, loc: tuple) -> str:
+    """For an unknown key, the nearest real field names of the model it was given to."""
+    import difflib
+
+    if not loc or not isinstance(loc[-1], str):
+        return ""
+    holder = _model_at(model, tuple(loc[:-1]))
+    if holder is None:
+        return ""
+    names = list(holder.model_fields)
+    unknown = loc[-1]
+    close = [n for n in names if unknown in n or n in unknown]
+    close += [n for n in difflib.get_close_matches(unknown, names, n=3, cutoff=0.6) if n not in close]
+    return f" (did you mean {', '.join(close[:4])}?)" if close else ""
+
+
+def _format_validation_error(error: ValidationError, model: Any = None) -> str:
     parts = []
     for item in error.errors():
         path = ".".join(str(p) for p in item["loc"]) or "(arguments)"
-        parts.append(f"{path}: {item['msg']}")
+        hint = _did_you_mean(model, tuple(item["loc"])) if item.get("type") == "extra_forbidden" else ""
+        parts.append(f"{path}: {item['msg']}{hint}")
     return "Invalid arguments. " + "; ".join(parts)
 
 
@@ -575,7 +615,7 @@ def _dispatch_inner(
     try:
         parsed = spec.input_model.model_validate(arguments or {})
     except ValidationError as error:
-        return error_result(_format_validation_error(error)), None
+        return error_result(_format_validation_error(error, spec.input_model)), None
     own_task_id = getattr(parsed, "task_id", None)
     if isinstance(own_task_id, str) and not mcp_tasks.visible_to(own_task_id, session.client_id):
         # Another client's task looks exactly like a missing one: nothing is asked, nothing is revealed.

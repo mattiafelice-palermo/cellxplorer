@@ -734,6 +734,7 @@ def _check_not_cancelled(build: Build) -> None:
 
 def _supervise(build: Build, refs: list[tuple[str, str]], meta: dict) -> None:
     directory = build.path.parent
+    outcome: tuple = ("failed", {"error": "The file could not be prepared because of an internal error; the details are in the CellXplorer log."})
     try:
         directory.mkdir(parents=True, exist_ok=True)
         cleanup_before_build(directory)
@@ -768,23 +769,24 @@ def _supervise(build: Build, refs: list[tuple[str, str]], meta: dict) -> None:
         enforce_budget(directory, build.path)
         with _cond:
             _known[str(build.path)] = facts
-        _finish(build, "done", facts=facts)
+        outcome = ("done", {"facts": facts})
     except _Cancelled:
-        _finish(build, "cancelled")
+        outcome = ("cancelled", {})
     except BuildError as error:
         if not error.transient:
             _remember_failure(build, str(error))
-        _finish(build, "failed", error=str(error))
+        outcome = ("failed", {"error": str(error)})
     except Exception:
         logger.exception("MCP raw data build failed")
-        _finish(build, "failed", error="The file could not be prepared because of an internal error; the details are in the CellXplorer log.")
     finally:
+        # The temporary file goes before the waiting calls are answered, so an answer never leaves it behind.
         try:
             build.tmp.unlink(missing_ok=True)
             # A purge that met the worker's open temp file listed it; it is gone now.
             _unpend(build.path.parent, [build.tmp.name])
         except OSError:
             pass
+        _finish(build, outcome[0], **outcome[1])
 
 
 def _cancel_for_call(build: Build) -> None:

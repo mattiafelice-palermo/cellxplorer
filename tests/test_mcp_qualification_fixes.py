@@ -257,3 +257,32 @@ class RefusedFigureActivityTests(TimeCapacityBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UnknownFieldHintTests(unittest.TestCase):
+    """Qualification (alpha.67): Codex sent style.font_size; the refusal names the real fields."""
+
+    def test_an_unknown_nested_field_names_the_nearest_real_ones(self):
+        from pydantic import ValidationError
+
+        from app.services import mcp_style_tools, mcp_tools
+
+        with self.assertRaises(ValidationError) as caught:
+            mcp_style_tools.SetFigureStyleInput.model_validate(
+                {"task_id": "t", "expected_revision": 1, "style": {"font_size": 14, "grid": False}}
+            )
+        text = mcp_tools._format_validation_error(caught.exception, mcp_style_tools.SetFigureStyleInput)
+        self.assertIn("style.font_size: Extra inputs are not permitted (did you mean tick_font_size", text)
+        self.assertIn("style.grid: Extra inputs are not permitted (did you mean show_grid?)", text)
+
+    def test_no_hint_without_a_close_name_or_a_model(self):
+        from pydantic import ValidationError
+
+        from app.services import mcp_style_tools, mcp_tools
+
+        with self.assertRaises(ValidationError) as caught:
+            mcp_style_tools.SetFigureStyleInput.model_validate(
+                {"task_id": "t", "expected_revision": 1, "style": {"zzqq": 1}}
+            )
+        self.assertNotIn("did you mean", mcp_tools._format_validation_error(caught.exception, mcp_style_tools.SetFigureStyleInput))
+        self.assertNotIn("did you mean", mcp_tools._format_validation_error(caught.exception))
