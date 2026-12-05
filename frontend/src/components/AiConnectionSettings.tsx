@@ -5,7 +5,7 @@ import {
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconCheck, IconCopy, IconPlayerPlay, IconPlus, IconRefresh, IconTrash } from "@tabler/icons-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   applyMcpClientConfig, createMcpClient, detectMcpClientConfig, get, getMcpSettings, newMcpClientKey, previewMcpClientConfig,
@@ -17,6 +17,9 @@ import {
   CONFIG_TARGETS, KEY_NOTICE, NEVER_SHARED, SHARE_FIELDS, folderChoices, lastCallText, scopeSummary, scopeUpdate,
 } from "../features/mcp/mcpAccessPolicy";
 import { AiHelp } from "../features/mcp/AiHelp";
+import {
+  NAME_HINT, connectButtonLabel, connectChoices, connectedMessage, defaultConnectionName, type ConnectChoiceId,
+} from "../features/mcp/mcpConnectPolicy";
 import { SETTINGS_LABELS } from "../features/mcp/mcpHelpContent";
 import { POLICY_ROWS } from "../features/mcp/mcpPolicy";
 
@@ -70,7 +73,9 @@ function TestSteps({ result }: { result: McpTestResult }) {
 }
 
 /** The one-time view of a key: the commands that carry it and the two guided setups. */
-function IssuedKeyPanel({ issued, onDone }: { issued: McpIssuedKey; onDone: () => void }) {
+function IssuedKeyPanel({
+  issued, onDone, initialTarget = null, jsonFirst = false,
+}: { issued: McpIssuedKey; onDone: () => void; initialTarget?: McpConfigTarget | null; jsonFirst?: boolean }) {
   const [preview, setPreview] = useState<McpConfigPreview | null>(null);
   const detected = useQuery({ queryKey: ["mcp-client-config-detect"], queryFn: detectMcpClientConfig });
   const previewMutation = useMutation({
@@ -83,12 +88,25 @@ function IssuedKeyPanel({ issued, onDone }: { issued: McpIssuedKey; onDone: () =
     onSuccess: (done) => {
       setPreview(null);
       notifications.show({
-        message: `Added CellXplorer to ${done.client}. Restart it to use the connection.${done.backup ? " The previous file was kept as a backup." : ""}`,
+        message: `${connectedMessage(done.client)}${done.backup ? " The previous file was kept as a backup." : ""}`,
         color: "teal",
       });
     },
     onError: (error) => notifications.show({ message: errorText(error, "Could not write the configuration."), color: "red" }),
   });
+
+  // A guided connect opens its preview at once. Cancelling it leaves this panel, so the one-time key is never lost.
+  const opened = useRef(false);
+  useEffect(() => {
+    if (initialTarget && !opened.current) {
+      opened.current = true;
+      previewMutation.mutate(initialTarget);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const commandBlock = <CopyBlock key="command" label="Add to Codex (command)" value={issued.bridge.codex_command} />;
+  const jsonBlock = <CopyBlock key="json" label="Other clients (mcpServers JSON)" value={issued.bridge.mcp_servers_json} />;
 
   return (
     <Paper withBorder p="md">
@@ -113,8 +131,10 @@ function IssuedKeyPanel({ issued, onDone }: { issued: McpIssuedKey; onDone: () =
             </Button>
           ))}
         </Group>
-        <CopyBlock label="Add to Codex (command)" value={issued.bridge.codex_command} />
-        <CopyBlock label="Other clients (mcpServers JSON)" value={issued.bridge.mcp_servers_json} />
+        {jsonFirst && (
+          <Text size="sm" c="dimmed">Paste this into the MCP server settings of your client.</Text>
+        )}
+        {jsonFirst ? [jsonBlock, commandBlock] : [commandBlock, jsonBlock]}
         <Text size="sm" c="dimmed">
           CellXplorer asks you itself where it matters, so a client may run its tools without its own prompt. To have Codex also ask before anything other than reading, add{" "}
           <Code>default_tools_approval_mode = "writes"</Code> under <Code>[mcp_servers.{issued.bridge.server_name}]</Code> in Codex's <Code>config.toml</Code>.
@@ -194,7 +214,10 @@ export function AiConnectionSettings() {
     refetchInterval: 10_000,
   });
   const [issued, setIssued] = useState<McpIssuedKey | null>(null);
+  const [chosen, setChosen] = useState<ConnectChoiceId | null>(null);
   const [newName, setNewName] = useState("");
+  const [issuedKind, setIssuedKind] = useState<{ target: McpConfigTarget | null; other: boolean }>({ target: null, other: false });
+  const detected = useQuery({ queryKey: ["mcp-client-config-detect"], queryFn: detectMcpClientConfig, enabled: settings.data?.enabled === true });
   const [revoking, setRevoking] = useState<McpClient | null>(null);
   const [renewing, setRenewing] = useState<McpClient | null>(null);
   const tree = useQuery({ queryKey: ["tree"], queryFn: () => get<Tree>("/api/tree"), enabled: settings.data?.enabled === true });
@@ -203,16 +226,20 @@ export function AiConnectionSettings() {
     mutationFn: putMcpSettings,
     onSuccess: (next) => {
       queryClient.setQueryData(MCP_SETTINGS_QUERY_KEY, { ...next, issued_key: undefined });
-      if (next.issued_key) setIssued(next.issued_key);
+      if (next.issued_key) {
+        setIssuedKind({ target: null, other: false });
+        setIssued(next.issued_key);
+      }
       if (!next.enabled) setIssued(null);
     },
     onError: (error) => notifications.show({ message: errorText(error, "Could not change the AI connection."), color: "red" }),
     onSettled: refresh,
   });
   const addClient = useMutation({
-    mutationFn: () => createMcpClient(newName),
+    mutationFn: (name: string) => createMcpClient(name),
     onSuccess: (created) => {
       setIssued(created);
+      setChosen(null);
       setNewName("");
     },
     onError: (error) => notifications.show({ message: errorText(error, "Could not add the client."), color: "red" }),
@@ -220,7 +247,10 @@ export function AiConnectionSettings() {
   });
   const newKey = useMutation({
     mutationFn: newMcpClientKey,
-    onSuccess: setIssued,
+    onSuccess: (created) => {
+      setIssuedKind({ target: null, other: false });
+      setIssued(created);
+    },
     onError: (error) => notifications.show({ message: errorText(error, "Could not make a new key."), color: "red" }),
     onSettled: refresh,
   });
@@ -236,6 +266,20 @@ export function AiConnectionSettings() {
   });
   const data = settings.data;
   const access = data?.access;
+  const existingNames = (data?.clients ?? []).map((client) => client.name);
+  const connectOptions = connectChoices(detected.data);
+  const activeChoice = connectOptions.find((option) => option.id === chosen) ?? null;
+  const choose = (id: ConnectChoiceId) => {
+    const option = connectOptions.find((candidate) => candidate.id === id);
+    if (!option) return;
+    setChosen(id);
+    setNewName(defaultConnectionName(option.defaultName, existingNames));
+  };
+  const connect = () => {
+    if (!activeChoice || !newName.trim()) return;
+    setIssuedKind({ target: activeChoice.target, other: activeChoice.target === null });
+    addClient.mutate(newName.trim());
+  };
   const choices = folderChoices(tree.data?.folders ?? []);
   const scopeMode = access?.scope.mode ?? "library";
   const chosenIds = (access?.scope.folder_ids ?? []).map(String);
@@ -378,7 +422,57 @@ export function AiConnectionSettings() {
         </Paper>
         {data?.enabled && (
           <Stack gap="md">
-            {issued && <IssuedKeyPanel issued={issued} onDone={() => setIssued(null)} />}
+            {issued && (
+              <IssuedKeyPanel
+                key={issued.client.id + issued.key}
+                issued={issued}
+                onDone={() => { setIssued(null); setIssuedKind({ target: null, other: false }); }}
+                initialTarget={issuedKind.target}
+                jsonFirst={issuedKind.other}
+              />
+            )}
+            <Paper withBorder p="md">
+              <Stack gap="sm">
+                <div>
+                  <Text fw={600}>{SETTINGS_LABELS.connectAssistant}</Text>
+                  <Text size="sm" c="dimmed">Choose the assistant you want to use with this library.</Text>
+                </div>
+                <Group gap="md" align="flex-start" role="group" aria-label={SETTINGS_LABELS.connectAssistant}>
+                  {connectOptions.map((option) => (
+                    <Stack key={option.id} gap={2} align="flex-start">
+                      <Button
+                        size="xs"
+                        variant={chosen === option.id ? "light" : "default"}
+                        aria-pressed={chosen === option.id}
+                        onClick={() => choose(option.id)}
+                      >
+                        {option.label}
+                      </Button>
+                      {option.status && <Text size="xs" c="dimmed">{option.status}</Text>}
+                    </Stack>
+                  ))}
+                </Group>
+                {activeChoice && (
+                  <Group gap="xs" align="flex-end" wrap="nowrap">
+                    <TextInput
+                      size="xs"
+                      style={{ flex: 1 }}
+                      label="Name"
+                      description={NAME_HINT}
+                      maxLength={60}
+                      value={newName}
+                      onChange={(event) => setNewName(event.currentTarget.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") connect();
+                      }}
+                    />
+                    <Button size="xs" leftSection={activeChoice.target ? undefined : <IconPlus size={14} />} disabled={!newName.trim()} loading={addClient.isPending} onClick={connect}>
+                      {connectButtonLabel(activeChoice)}
+                    </Button>
+                  </Group>
+                )}
+              </Stack>
+            </Paper>
             <Paper withBorder p="md">
               <Stack gap="sm">
                 <div>
@@ -396,23 +490,6 @@ export function AiConnectionSettings() {
                     onRevoke={() => setRevoking(client)}
                   />
                 ))}
-                <Group gap="xs" align="flex-end" wrap="nowrap">
-                  <TextInput
-                    size="xs"
-                    style={{ flex: 1 }}
-                    label={SETTINGS_LABELS.addClient}
-                    placeholder="For example Claude Desktop"
-                    maxLength={60}
-                    value={newName}
-                    onChange={(event) => setNewName(event.currentTarget.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" && newName.trim()) addClient.mutate();
-                    }}
-                  />
-                  <Button size="xs" variant="default" leftSection={<IconPlus size={14} />} disabled={!newName.trim()} loading={addClient.isPending} onClick={() => addClient.mutate()}>
-                    Add client
-                  </Button>
-                </Group>
               </Stack>
             </Paper>
             <Text size="sm" c="dimmed">{describeLastContact(data)}</Text>
@@ -440,7 +517,7 @@ export function AiConnectionSettings() {
       <Modal opened={revoking !== null} onClose={() => setRevoking(null)} title="Revoke this client?" size="sm">
         <Stack gap="sm">
           <Text size="sm">
-            {revoking ? `${revoking.name} stops working at once and its open sessions end. Add it again to give it a new key.` : ""}
+            {revoking ? `${revoking.name} stops working at once and its open sessions end. Connect it again to give it a new key.` : ""}
           </Text>
           <Group justify="flex-end" gap="xs">
             <Button variant="default" onClick={() => setRevoking(null)}>Cancel</Button>

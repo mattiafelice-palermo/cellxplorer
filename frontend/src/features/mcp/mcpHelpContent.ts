@@ -16,8 +16,8 @@ export const SETTINGS_LABELS = {
   reach: "Reach",
   hideNames: "Hide real names from the AI provider",
   extraDetails: "Extra details the assistant may read",
-  clients: "Connected AI clients",
-  addClient: "Add a client",
+  connectAssistant: "Connect an assistant",
+  clients: "Connected assistants",
   test: "Test",
   newKey: "New key",
   revoke: "Revoke",
@@ -201,9 +201,9 @@ export const HELP_SOURCE: HelpSection[] = [
       {
         items: [
           "Turn on [[enable]].",
-          "Under [[clients]], type a name such as Codex in [[addClient]] and add it. The key is shown once.",
-          "Choose [[addToCodex]] to have CellXplorer write Codex's settings (it shows the change first and keeps a backup), or copy the command shown and run it in a terminal.",
-          "Restart Codex, then press [[test]] next to the client to check the connection.",
+          "Under [[connectAssistant]], choose Codex. The name is only a label, so you can tell connections apart; you can keep it.",
+          "Press Connect Codex. CellXplorer shows the change it will make to Codex's settings (your other entries stay and a backup is kept) and writes it when you confirm. The key is shown once; if you cancel, the key and the command stay on screen so you can copy the command and run it in a terminal instead.",
+          "Restart Codex, then press [[test]] next to it under [[clients]] to check the connection.",
         ],
       },
       {
@@ -223,13 +223,13 @@ export const HELP_SOURCE: HelpSection[] = [
     blocks: [
       {
         items: [
-          "Turn on [[enable]], then add a client named for example Claude Desktop under [[clients]].",
-          "Choose [[addToClaudeDesktop]]. CellXplorer shows the entry it will add to Claude Desktop's configuration file, keeps your other entries and a backup, and writes it after you confirm. You can instead copy the mcpServers JSON shown and paste it into that file yourself.",
+          "Turn on [[enable]], then under [[connectAssistant]] choose Claude Desktop.",
+          "Press Connect Claude Desktop. CellXplorer shows the entry it will add to Claude Desktop's configuration file, keeps your other entries and a backup, and writes it after you confirm. If you cancel, the mcpServers JSON stays on screen and you can paste it into that file yourself.",
           "Quit Claude Desktop completely and open it again, then press [[test]] to check the connection.",
         ],
       },
       {
-        text: "Other clients that accept an mcpServers entry can use the same JSON. Codex is the client CellXplorer is tested with first; Claude Desktop and other clients use the same connection, but try a harmless question first.",
+        text: "Any other client that accepts an mcpServers entry: choose Other MCP client under [[connectAssistant]], give it a name, and paste the JSON shown into that client's MCP server settings. Codex is the client CellXplorer is tested with first; Claude Desktop and other clients use the same connection, but try a harmless question first.",
       },
     ],
   },

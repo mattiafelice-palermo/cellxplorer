@@ -334,7 +334,7 @@ Cellxplorer/
 │   │   ├── features/               Feature-owned frontend modules
 │   │   │   ├── mcp/                AI figure render host, queue loop, AI activity policy; Watch panel, watch figure,
 │   │   │   │                       task copy and visibility policy (Specs 126.3/126.12)
-│   │   │   │                       and AiApprovals.tsx approval cards/sessions (Spec 126.5); mcpAccessPolicy.ts (Spec 126.14);
+│   │   │   │                       and AiApprovals.tsx approval cards/sessions (Spec 126.5); mcpAccessPolicy.ts (Spec 126.14); mcpConnectPolicy.ts (choice list and default connection name, Spec 126.16);
 │   │   │   │                       AiHelp.tsx and mcpHelpContent.ts, the "How it works" help of Settings → AI connection (Spec 126.15)
 │   │   │   └── analyses/
 │   │   │       ├── database/       Analysis Database collection and preview workflow
