@@ -532,11 +532,15 @@ def _gate(
     summary = _summary(spec, parsed)
     detail_lines = _details(db, spec, parsed)
     shown_ids: list[str] | None = None
+    accepted_card: list[str] = []
     if accepts_findings:
+        from . import mcp_sources
+
         shown = _shown_findings(db, spec, parsed)
         if shown is None:
             return error_result(NO_FINDINGS_TO_SHOW), False
-        shown_ids = [f["id"] for f in shown]
+        shown_ids = [mcp_sources.finding_token(f) for f in shown]
+        accepted_card = mcp_sources.accepted_lines(shown, list(parsed.accept_findings))
     task_id = getattr(parsed, "task_id", None)
     task = (task_id, mcp_tasks.revision_of(task_id)) if isinstance(task_id, str) else None
     reason = "bulk" if covered else "policy"
@@ -555,6 +559,7 @@ def _gate(
         task=task,
         details=detail_lines,
         shown_findings=shown_ids,
+        accepted=accepted_card,
     )
     if outcome == mcp_approvals.RUN:
         from . import mcp_sources

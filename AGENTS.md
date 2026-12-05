@@ -453,6 +453,7 @@ Cellxplorer/
 │   ├── test_mcp_sources_e2e.py     MCP imports, attach, reorder, merge, privacy and prechecks with real golden files (Spec 126.17)
 │   ├── test_mcp_sources_review2.py MCP network-path, precheck, index-search privacy, import-token and merge regressions (Spec 126.17 review 2)
 │   ├── test_mcp_sources_review3.py MCP restart job-ID reuse, mixed-slash network paths, unseen findings and preparation-wait regressions (Spec 126.17 review 3)
+│   ├── test_mcp_sources_review4.py MCP memo-only prechecks, post-wait refresh, call deadline, card findings and folder-reference regressions (Spec 126.17 review 4)
 │   ├── test_mcp_bulk_raw.py        MCP batch plots/quantities/style, thresholds, step table, raw data file and its load rules (Spec 126.16)
 │   ├── test_mcp_family_golden_parity.py MCP family values against the routes on the golden corpus (Spec 126.8)
 │   ├── test_chargeability.py       Formula matching and raw-curve scientific tests

@@ -303,7 +303,8 @@ export const HELP_SOURCE: HelpSection[] = [
       {
         text:
           "Merging moves every source file of the second cell to the end of the first cell's chain; parsed data is kept and nothing is read again. " +
-          "The second cell is then removed because it is empty. This is the only removal an assistant can cause, and it is refused if that cell is in an analysis, a replicate group or a folder, or has notes, tags or your own metadata. " +
+          "The second cell is then removed because it is empty. This is the only removal an assistant can cause, and it is refused if that cell is in an analysis or a replicate group, tracks a folder, is used by an open AI task, or has notes, tags or your own metadata. " +
+          "A plain reference to it in a folder does not stop the merge: it is removed together with the cell, and the approval card, the check and the result say from which folders. " +
           "The refusal lists what uses it so you can decide; things outside your chosen folders are only counted. You can also merge two cells yourself in Cell details.",
       },
       {

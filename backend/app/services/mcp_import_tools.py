@@ -102,7 +102,7 @@ class ImportCellsInput(_Strict):
     accept_findings: list[str] = Field(
         default_factory=list,
         max_length=50,
-        description="Codes of confirmation findings of a multi-file cell the scientist accepted.",
+        description="Codes of confirmation findings of a multi-file cell the scientist accepted; at most 50, split larger calls.",
     )
     request_id: str | None = Field(None, min_length=4, max_length=60, description="Repeating a call with the same request_id and arguments never imports twice.")
 
@@ -366,7 +366,7 @@ def _order_chain(db: Session, draft, accepted: list[str], *, before_approval: bo
         draft, analysis = _analyse_draft(db, draft)
     else:
         draft, analysis = mcp_sources.await_ready(
-            lambda: _analyse_draft(db, draft), lambda result: bool(result[1].get("inspection_complete"))
+            lambda: _analyse_draft(db, draft), lambda result: bool(result[1].get("inspection_complete")), db=db
         )
         mcp_sources.ensure_findings_were_shown(list(analysis.get("findings") or []))
     if collect is not None:
@@ -427,6 +427,8 @@ def _precheck_import(db: Session, args: ImportCellsInput) -> None:
 
 def _import_findings(db: Session, args: ImportCellsInput) -> list[dict] | None:
     """The chain findings of the multi-file cells as the card shows them; ``None`` before the files were read."""
+    if args.request_id and _repeat_of(db, args) is not None:
+        return []  # a known request_id only reports its job: there is nothing to show
     found: list[dict] = []
     try:
         request, _previews = _plan(db, args, before_approval=True, collect=found)
@@ -452,6 +454,7 @@ def _import_cells(db: Session, args: ImportCellsInput) -> dict:
             "already_started": True,
         }
     request, _previews = _plan(db, args)
+    mcp_sources.ensure_still_wanted(db)
     try:
         accepted = files._accept_imported_cells(request, db=db)
     except HTTPException as error:
@@ -538,9 +541,14 @@ def _get_import_job(db: Session, args: GetImportJobInput) -> dict:
             "note": "CellXplorer was restarted since the import ran; its live progress is no longer available.",
         }
     created = list(job.get("created_cell_ids") or [])
+    hide = mcp_access.current().hide_names
     failures = [
-        {"item": item.get("label"), "reason": mcp_sources.clean_text(str(item.get("error")))}
-        for item in job.get("items") or []
+        {
+            # Under Hide real names a failed cell is named by its place in the import, not by name or file.
+            "item": f"cell {number} of this import" if hide else item.get("label"),
+            "reason": mcp_sources.clean_text(str(item.get("error"))),
+        }
+        for number, item in enumerate(job.get("items") or [], start=1)
         if item.get("status") == "failed"
     ]
     if job.get("status") == "failed" and job.get("error"):
@@ -581,8 +589,6 @@ def _detail_import(db: Session, args: ImportCellsInput) -> list[str]:
         lines += [f"  from {mcp_sources._real_path(item)}" for item in entry.files]
     if args.replicate_group is not None:
         lines.append(f"Replicate group: {args.replicate_group.name.strip()} ({len(args.replicate_group.cells)} cells)")
-    if args.accept_findings:
-        lines += mcp_sources.accepted_lines(_import_findings(db, args), args.accept_findings)
     return lines
 
 

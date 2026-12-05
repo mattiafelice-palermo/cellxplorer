@@ -9,6 +9,7 @@ import uuid
 import json
 import hashlib
 import time
+from types import SimpleNamespace
 from collections import OrderedDict
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, ThreadPoolExecutor, as_completed, wait
 from datetime import date, datetime, timezone
@@ -25,7 +26,7 @@ from ..services.source_extensions import MACCOR_CHANNEL_FORMAT, extension_key, s
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import func
+from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
@@ -3081,8 +3082,11 @@ def _continuation_staged_source(
         source["inspection_status"] = "error"
         return source
 
+    # Before an approval (Spec 126.17) a file that carries its inspection receipt is described from that
+    # receipt and the cached header alone: the path is not resolved, statted or opened.
+    memo_only = continuations.cache_scheduling_is_off() and bool(draft.source_path and draft.inspection)
     try:
-        source_path = _continuation_read_path(draft)
+        source_path = Path(draft.source_path) if memo_only else _continuation_read_path(draft)
     except ValueError as exc:
         source["inspection_status"] = "error"
         source["inspection_error"] = str(exc)
@@ -3096,7 +3100,11 @@ def _continuation_staged_source(
     # commit performs the one full fingerprint pass. Direct callers without a
     # receipt retain the original full identity read.
     inspection_values = _inspection_identity_values(draft.inspection)
-    if inspection_values:
+    if memo_only and inspection_values:
+        source_stat = SimpleNamespace(st_size=int(inspection_values["size"]), st_mtime_ns=int(inspection_values["mtime_ns"]))
+        integrity = {"missing": False, "unreadable": False, "changing": False, "message": None,
+                     "hash": inspection_values["hash"]}
+    elif inspection_values:
         try:
             source_stat = _import_file_stat(source_path)
         except OSError as exc:
@@ -3147,6 +3155,11 @@ def _continuation_staged_source(
     # Keep the established content identity on terminal semantic failures too;
     # the preview binds rejection notifications to this hash before pruning.
     source["hash"] = file_hash
+    if memo_only and import_inspection.cached_header_metadata(
+        fingerprint.hash, fingerprint.size, fingerprint.mtime_ns,
+        **({"read_mode": draft.read_mode} if draft.read_mode != "safe" else {}),
+    ) is None:
+        return source  # the header was not kept: reading it is for after the approval
     try:
         meta = _continuation_header(source_path, fingerprint, draft.read_mode)
     except ValueError as exc:
@@ -6636,7 +6649,10 @@ def attach_continuations(
         _raise_continuation_validation(exc)
     _validate_staged_source_snapshots(req.sources, inspected_hashes_by_staged_name)
 
-    base_position = max((link.position for link in test.file_links), default=-1) + 1
+    # Take the write lock first, then read the next position by query, so no other writer can append in between.
+    db.execute(text("UPDATE tests SET id = id WHERE id = :id"), {"id": test.id})
+    last_position = db.query(func.max(TestFile.position)).filter(TestFile.test_id == test.id).scalar()
+    base_position = (last_position if last_position is not None else -1) + 1
     attached_ids: list[int] = []
     recent_import_folders: list[Path] = []
     cache_jobs: list[dict] = []

@@ -301,7 +301,9 @@ def inspect(
                     _memo[key] = (time.monotonic(), dict(preview))
                     _path_memo[(path.casefold(), read_mode)] = key
                     while len(_memo) > MEMO_LIMIT:
-                        _memo.popitem(last=False)
+                        evicted, _ = _memo.popitem(last=False)
+                        for name in [n for n, value in _path_memo.items() if value == evicted]:
+                            del _path_memo[name]  # the path index is pruned with the memo it points into
         for failure in result["failures"]:
             failures[failure["path"]] = failure
     return previews, failures

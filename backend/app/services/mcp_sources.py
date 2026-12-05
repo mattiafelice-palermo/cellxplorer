@@ -10,6 +10,7 @@ reorders a cell's sources. Every action goes through the app's own route functio
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import re
 import time
 from datetime import datetime, timezone
@@ -323,33 +324,58 @@ def _refusal_for_findings(
     return None
 
 
+def finding_token(finding: dict) -> str:
+    """A finding as the card shows it: its ID together with a hash of its message."""
+    digest = hashlib.sha256(str(finding.get("message") or "").encode("utf-8", "replace")).hexdigest()[:16]
+    return f"{finding['id']}:{digest}"
+
+
 def ensure_findings_were_shown(findings: list[dict]) -> None:
     """Refuse when a confirmation finding was not on the card the scientist answered (it appeared or changed since)."""
     shown = SHOWN_FINDING_IDS.get()
     if shown is None:
         return
-    if any(f.get("severity") == "confirmation" and f["id"] not in shown for f in findings):
+    if any(f.get("severity") == "confirmation" and finding_token(f) not in shown for f in findings):
         raise ToolInputError(
             "The findings changed after the scientist saw them; check again with check_continuation and repeat the call."
         )
 
 
-def await_ready(compute, is_ready, what: str = "the source files"):
+def await_ready(compute, is_ready, what: str = "the source files", db: Session | None = None):
     """``compute()`` until ``is_ready(result)``, up to ``PREPARE_WAIT_S``; for a handler, after the approval.
 
-    Cancelled with its call; reports progress when the client sent a progress token. A result that is
-    still not ready is returned, and the caller refuses with "still being prepared".
+    Bounded too by the call's one deadline, which the approval wait shares. Cancelled with its call;
+    reports progress when the client sent a progress token. The session is refreshed before every poll
+    and at the end, so what the handler then decides on is not state read before the wait. A result that
+    is still not ready is returned, and the caller refuses with "still being prepared".
     """
     call = mcp_calls.current()
-    deadline = time.monotonic() + PREPARE_WAIT_S
+    limit = PREPARE_WAIT_S if call is None else min(PREPARE_WAIT_S, call.deadline_left())
+    deadline = time.monotonic() + limit
     while True:
+        if db is not None:
+            db.expire_all()
         result = compute()
         if is_ready(result) or time.monotonic() >= deadline:
+            if db is not None:
+                db.expire_all()
             return result
         if call is not None and call.cancelled:
             raise mcp_calls.CallCancelled()
         mcp_calls.progress(call, f"Preparing {what}")
         time.sleep(min(PREPARE_POLL_S, max(0.0, deadline - time.monotonic())))
+
+
+def ensure_still_wanted(db: Session) -> None:
+    """Immediately before a change: a cancelled or late call changes nothing, and the session is refreshed."""
+    call = mcp_calls.current()
+    if call is not None:
+        call.check()
+        if call.deadline_left() <= 0:
+            raise ToolInputError(
+                "This call ran past its time limit while it waited; nothing was changed. Check again and repeat the call."
+            )
+    db.expire_all()
 
 
 # --------------------------------------------------- staged files in a chain
@@ -478,6 +504,7 @@ def _check_continuation(db: Session, args: CheckContinuationInput) -> dict:
             can_merge=checked["can_merge"],
             merge_blockers=_merge_blockers(checked, shown, hidden),
         )
+        view.update(folder_removal(checked["removed_from_folders"], access))
         if checked.get("status_change"):
             view["status_change"] = checked["status_change"]
         if checked.get("entries_not_kept"):
@@ -508,7 +535,7 @@ class AttachContinuationInput(_Strict):
     files: list[str] = Field(min_length=1, max_length=MAX_ATTACH_FILES, description="file_ref values or absolute paths.")
     read_mode: Literal["safe", "permissive"] = "safe"
     accept_findings: list[str] = Field(
-        default_factory=list, max_length=50, description="Codes (or ids) of confirmation findings the scientist accepted."
+        default_factory=list, max_length=50, description="Codes (or ids) of confirmation findings the scientist accepted; at most 50, split larger calls."
     )
 
 
@@ -557,11 +584,13 @@ def _attach_continuation(db: Session, args: AttachContinuationInput) -> dict:
     analysis, requests = await_ready(
         lambda: analyse_files_in_suggested_order(db, args.cell_id, args.files, args.read_mode),
         lambda result: bool(result[0].get("inspection_complete")),
+        db=db,
     )
     ensure_findings_were_shown(list(analysis.get("findings") or []))
     reason = _refusal_for_findings(chain_view(analysis, mcp_access.current(), staged_paths(requests)), args.accept_findings)
     if reason:
         raise ToolInputError(reason)
+    ensure_still_wanted(db)
     name = cell.name
     try:
         result = files.attach_cell_continuations(args.cell_id, files.AttachContinuationsRequest(sources=requests), db)
@@ -638,6 +667,16 @@ def visible_uses(uses: list[dict], access: "mcp_access.Access") -> tuple[list[di
     return shown, hidden
 
 
+def folder_removal(folders: list[dict], access: "mcp_access.Access") -> dict:
+    """The folders the merged-in cell would be removed from: those in reach by name, the others only counted."""
+    named = [clean_text(f["name"]) for f in folders if access.folder_ok(f["id"])]
+    hidden = len(folders) - len(named)
+    if not named and not hidden:
+        return {}
+    text = ", ".join(named) + (f"{' and ' if named else ''}{hidden} folder{'s' if hidden != 1 else ''} the assistant cannot see" if hidden else "")
+    return {"removed_from_folders": named, "other_folders_not_visible": hidden, "folders_note": f"The merged-in cell is removed from folders: {text}."}
+
+
 def _uses_sentence(shown: list[dict], hidden: int) -> str:
     parts = [u["text"] for u in shown]
     if hidden:
@@ -665,6 +704,7 @@ def _merge_refusal(db: Session, args: MergeContinuationInput, *, before_approval
             checked = await_ready(
                 lambda: cell_merge.preview(db, args.cell_id, args.from_cell_id),
                 lambda result: bool(result["inspection_complete"]),
+                db=db,
             )
     except cell_merge.MergeError as error:
         raise ToolInputError(clean_text(error.message)) from None
@@ -703,6 +743,7 @@ def _merge_continuation_cell(db: Session, args: MergeContinuationInput) -> dict:
 
     checked = _merge_refusal(db, args)
     ensure_findings_were_shown(list(checked["confirmation_findings"]))
+    ensure_still_wanted(db)
     try:
         result = cell_merge.merge(
             db,
@@ -727,6 +768,7 @@ def _merge_continuation_cell(db: Session, args: MergeContinuationInput) -> dict:
         "removed_cell": result["removed_cell"],
         "moved_source_ids": result["moved_source_ids"],
         "entries_not_kept": result.get("entries_not_kept", 0),
+        **folder_removal(result.get("removed_from_folders") or [], access),
         **({"note": result["note"]} if result.get("note") else {}),
         "sources": [
             {"position": i, "source_id": s["file_id"], "filename": access.source_name(i, s.get("filename"), None)}
@@ -771,6 +813,7 @@ def _reorder_check(db: Session, args: ReorderSourcesInput, *, before_approval: b
         analysis = await_ready(
             lambda: files._inspect_existing_order(db, test, list(args.source_ids)),
             lambda result: bool(result.get("inspection_complete")),
+            db=db,
         )
     reason = _refusal_for_findings(chain_view(analysis, mcp_access.current()), args.accept_findings, before_approval=before_approval)
     if reason:
@@ -801,6 +844,7 @@ def _reorder_sources(db: Session, args: ReorderSourcesInput) -> dict:
     from ..routers import files
 
     ensure_findings_were_shown(_reorder_check(db, args))
+    ensure_still_wanted(db)
     cell, test = _load(db, args.cell_id)
     name = cell.name
     try:
@@ -877,8 +921,7 @@ def _detail_attach(db: Session, args: AttachContinuationInput) -> list[str]:
     cell = db.get(Cell, args.cell_id)
     lines = [f"Cell: {cell.name if cell else '?'} (ID {args.cell_id})"]
     lines += [f"Attach: {_real_path(item)}" for item in args.files]
-    findings = _attach_findings(db, args) if args.accept_findings else None
-    return lines + accepted_lines(findings, args.accept_findings)
+    return lines
 
 
 def _describe_check(args: CheckContinuationInput) -> str:
@@ -903,12 +946,9 @@ def _detail_merge(db: Session, args: MergeContinuationInput) -> list[str]:
         if test is not None:
             for link in sorted(test.file_links, key=lambda link: link.position):
                 lines.append(f"Moves: {link.file.path}")
-    if args.accept_findings:
-        try:
-            findings = list(cell_merge.preview(db, args.cell_id, args.from_cell_id)["confirmation_findings"])
-        except cell_merge.MergeError:
-            findings = None
-        lines += accepted_lines(findings, args.accept_findings)
+        folders = cell_merge.folders_of(db, other)
+        if folders:
+            lines.append("Removed from folders: " + ", ".join(f["name"] for f in folders))
     return lines
 
 
@@ -922,15 +962,6 @@ def _detail_reorder(db: Session, args: ReorderSourcesInput) -> list[str]:
     for number, source_id in enumerate(args.source_ids, start=1):
         source = db.get(SourceFile, source_id)
         lines.append(f"{number}. {source.path if source else f'source {source_id}'}")
-    if args.accept_findings:
-        from ..routers import files
-
-        try:
-            _cell, test = _load(db, args.cell_id)
-            findings = list(files._inspect_existing_order(db, test, list(args.source_ids)).get("findings") or [])
-        except Exception:
-            findings = None
-        lines += accepted_lines(findings, args.accept_findings)
     return lines
 
 

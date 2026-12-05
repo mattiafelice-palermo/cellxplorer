@@ -297,6 +297,9 @@ class Bridge:
         try:
             return self._request("POST", "/api/mcp/tools/call", body, CALL_TIMEOUT_S)
         except BridgeError as error:
+            if inflight is not None and not inflight.cancelled:
+                # The bridge gives up on this call: tell the backend, so a late call changes nothing.
+                self._cancel_at_backend(inflight)
             return {"content": [{"type": "text", "text": str(error)}], "isError": True}
         finally:
             if inflight is not None:

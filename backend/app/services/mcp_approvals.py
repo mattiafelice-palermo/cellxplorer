@@ -74,7 +74,9 @@ class Approval:
     cancel_reason: str | None = None
     # Real names and paths for the card in CellXplorer; never sent to the assistant or the client (Spec 126.17).
     details: list[str] = field(default_factory=list)
-    # IDs of the confirmation findings the card showed (server side only): the handler runs only with these.
+    # What the assistant accepts on the scientist's behalf, one line each; the card shows it in full, above the details.
+    accepted: list[str] = field(default_factory=list)
+    # IDs (with a hash of the message) of the confirmation findings the card showed (server side only): the handler runs only with these.
     shown_findings: list[str] | None = None
 
 
@@ -144,6 +146,7 @@ def await_decision(
     task: "tuple[str, int | None] | None" = None,
     details: list[str] | None = None,
     shown_findings: list[str] | None = None,
+    accepted: list[str] | None = None,
 ) -> tuple[str, Approval | None]:
     """Wait for the scientist's answer to a call; ``(outcome, approval)``.
 
@@ -152,7 +155,10 @@ def await_decision(
     instead of creating another one. A cancelled ``call`` (Spec 126.13) stops
     waiting at once and withdraws the approval when it was the last to wait.
     """
-    deadline = time.monotonic() + (WAIT_SECONDS if wait_seconds is None else wait_seconds)
+    wait = WAIT_SECONDS if wait_seconds is None else wait_seconds
+    if call is not None:
+        wait = min(wait, call.deadline_left())  # the call's one deadline is shared with the preparation waits
+    deadline = time.monotonic() + wait
     hook_id = call.add_hook(_wake) if call is not None else None
     announced: Approval | None = None
     timed_out = False
@@ -195,6 +201,7 @@ def await_decision(
                         task_revision=task[1] if task else None,
                         details=list(details or []),
                         shown_findings=list(shown_findings) if shown_findings is not None else None,
+                        accepted=list(accepted or []),
                     )
                     _approvals[approval.approval_id] = approval
                 approval.waiters += 1
@@ -314,6 +321,7 @@ def pending_list() -> list[dict]:
                     "category": approval.category,
                     "summary": approval.summary,
                     "details": list(approval.details),
+                    "accepted_findings": list(approval.accepted),
                     "reason": approval.reason,
                     "asked_in_client": approval.elicited,
                     "created_at": mcp_sessions.iso(approval.created),

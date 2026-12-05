@@ -213,9 +213,8 @@ class AcceptedFindingsTests(base.ContinuationBase):
             first = self.attach(["nominal_capacity_mismatch"])
         pending = first["structuredContent"]
         self.assertNotIn("shown", " ".join(pending))
-        approval = next(iter(mcp_approvals._approvals.values())) if hasattr(mcp_approvals, "_approvals") else None
-        if approval is not None:
-            self.assertIn("nominal_capacity_mismatch-id", approval.shown_findings)
+        approval = next(iter(mcp_approvals._approvals.values()))
+        self.assertTrue(any(token.startswith("nominal_capacity_mismatch-id:") for token in approval.shown_findings))
 
 
 # ------------------------------------------------------------------ 4: the wait, and a chain checked without a cell
@@ -294,7 +293,7 @@ class AwaitReadyTests(unittest.TestCase):
             self.assertEqual(mcp_sources.await_ready(lambda: "never", lambda value: False), "never")
 
     def test_a_cancelled_call_stops_the_wait(self):
-        cancelled = SimpleNamespace(cancelled=True)
+        cancelled = SimpleNamespace(cancelled=True, deadline_left=lambda: 100.0)
         with mock.patch.object(mcp_calls, "current", return_value=cancelled), mock.patch.object(mcp_calls, "progress"):
             with self.assertRaises(mcp_calls.CallCancelled):
                 mcp_sources.await_ready(lambda: None, lambda value: False)

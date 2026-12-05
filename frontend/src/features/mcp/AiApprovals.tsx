@@ -34,6 +34,13 @@ function ApprovalCard({ approval, busy, onDecide }: {
               {approval.asked_in_client ? "Also asked in the AI client · " : ""}
               {ageLabel(approval.created_at)}
             </Text>
+            {approval.accepted_findings && approval.accepted_findings.length > 0 ? (
+              <Stack gap={0} mt={4} role="group" aria-label="Findings the assistant accepts on your behalf">
+                {approval.accepted_findings.map((line, index) => (
+                  <Text key={index} size="xs" fw={index === 0 ? 600 : undefined} c={index === 0 ? undefined : "orange.8"} style={{ wordBreak: "break-word", whiteSpace: "pre-wrap" }}>{line}</Text>
+                ))}
+              </Stack>
+            ) : null}
             {approval.details && approval.details.length > 0 ? (
               <Stack gap={0} mt={4} style={{ maxHeight: 140, overflowY: "auto" }} role="group" tabIndex={0} aria-label="Details of this request">
                 {approval.details.map((line, index) => (

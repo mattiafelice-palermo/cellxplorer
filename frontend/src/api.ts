@@ -618,6 +618,7 @@ export interface McpPendingApproval {
   summary: string;
   /** Real names and paths for this card only; never sent to the assistant. */
   details?: string[];
+  accepted_findings?: string[];
   /** "policy" when the category asks, "bulk" when the bulk guard tripped. */
   reason: "policy" | "bulk";
   created_at: string;
@@ -3201,6 +3202,8 @@ export interface CellMergePreview {
   /** Summary entries of the other cell that differ from this cell's and are not kept (information only). */
   entries_not_kept?: { key: string; value: string; kept_value: string | null }[];
   uses: CellMergeUse[];
+  /** Folders holding a plain reference to the other cell; removed with it and not a blocker. */
+  removed_from_folders?: { id: number; name: string }[];
   reasons: string[];
   can_merge: boolean;
 }
@@ -3209,6 +3212,7 @@ export interface CellMergeResult {
   cell: { id: number; name: string };
   removed_cell: { id: number; name: string };
   moved_source_ids: number[];
+  removed_from_folders?: { id: number; name: string }[];
   sources: { file_id: number; filename: string }[];
   /** Set when the merge was committed but refreshing the dependent analyses did not finish. */
   note?: string;

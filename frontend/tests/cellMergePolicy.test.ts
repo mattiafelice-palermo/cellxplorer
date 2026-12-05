@@ -3,7 +3,7 @@ import test from "node:test";
 
 import {
   acceptedFindingCodes, confirmationKey, confirmedFindingIds, earlierGroupOpen, entryLabel, formatGap, mergeConfirmState, mergeFindingColor, mergeFindingText,
-  mergeFindingTitle, mergeGapText, mergeSuccessMessage, mergeUseText, otherCellChoices, splitMergeFindings,
+  mergeFindingTitle, mergeFoldersText, mergeGapText, mergeSuccessMessage, mergeUseText, otherCellChoices, splitMergeFindings,
 } from "../src/cellMergePolicy.ts";
 
 const finding = (severity: "blocking" | "confirmation" | "info", code = "gap") => ({
@@ -72,10 +72,10 @@ test("use text and success message", () => {
 test("a blocking finding is listed once: as a finding, not again among the reasons", () => {
   const blocking = finding("blocking", "timestamp_overlap");
   const state = mergeConfirmState(
-    preview({ blocking_findings: [blocking], findings: [blocking], reasons: [blocking.message, "Cell 'B' is still used by: folder 'F'."], can_merge: false }),
+    preview({ blocking_findings: [blocking], findings: [blocking], reasons: [blocking.message, "Cell 'B' is still used by: replicate group 'G'."], can_merge: false }),
     true,
   );
-  assert.deepEqual(state.blockers, ["Cell 'B' is still used by: folder 'F'."]);
+  assert.deepEqual(state.blockers, ["Cell 'B' is still used by: replicate group 'G'."]);
   assert.equal(state.canConfirm, false);
 });
 
@@ -125,4 +125,12 @@ test("entries that are not kept are named in words, not by internal key", () => 
   assert.equal(entryLabel("part_number"), "Part number");
   assert.equal(entryLabel("protection_voltage_lower_v"), "Lower protection voltage");
   assert.equal(entryLabel("some_new_entry_mah"), "Some new entry");
+});
+
+test("folder references are listed as a removal and never as a blocker", () => {
+  const withFolders = preview({ removed_from_folders: [{ id: 1, name: "Cathodes" }, { id: 2, name: "Run 4" }] });
+  assert.equal(mergeFoldersText(withFolders), "B is removed from folders: Cathodes, Run 4.");
+  assert.equal(mergeFoldersText(preview()), null);
+  assert.deepEqual(mergeConfirmState(withFolders, true).blockers, []);
+  assert.equal(mergeConfirmState(withFolders, true).canConfirm, true);
 });

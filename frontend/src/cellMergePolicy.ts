@@ -37,6 +37,13 @@ export function mergeUseText(use: CellMergeUse): string {
   }
 }
 
+/** The folders the other cell is removed from with the merge (information; a folder reference never blocks). */
+export function mergeFoldersText(preview: Pick<CellMergePreview, "other" | "removed_from_folders">): string | null {
+  const folders = preview.removed_from_folders ?? [];
+  if (folders.length === 0) return null;
+  return `${preview.other.name} is removed from folders: ${folders.map((folder) => folder.name).join(", ")}.`;
+}
+
 export function formatGap(seconds: number): string {
   const abs = Math.abs(seconds);
   const text =

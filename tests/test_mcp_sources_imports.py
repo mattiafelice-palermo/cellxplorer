@@ -981,10 +981,11 @@ class MergeTests(ContinuationBase):
         self.db.add(CellMetadata(cell_id=self.b.id, key="lab_book", value="mine"))
         self.db.commit()
         text = error_text(self.merge())
-        for expected in ("analysis 'Study'", "replicate group 'Pair'", "folder 'Shelf'", "notes", "user metadata"):
+        for expected in ("analysis 'Study'", "replicate group 'Pair'", "notes", "user metadata"):
             self.assertIn(expected, text)
+        self.assertNotIn("folder", text)  # a plain folder reference never blocks a merge
         used_by = self.merge()["structuredContent"]["used_by"]
-        self.assertGreaterEqual(len(used_by), 5)
+        self.assertGreaterEqual(len(used_by), 4)
         self.db.expire_all()
         self.assertIsNotNone(self.db.get(Cell, self.b.id))
         self.assertEqual([s.hash for s in self.source_of(self.b)], [HASH_B])  # nothing moved

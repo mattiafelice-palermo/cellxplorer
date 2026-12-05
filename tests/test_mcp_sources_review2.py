@@ -364,18 +364,26 @@ class MergeReview2Tests(base.ContinuationBase):
         )
         self.assertNotIn("Mixed task", dump(used))
 
-    def test_a_folder_use_keeps_its_name_when_names_are_hidden(self):
-        shelf = Folder(name="Shelf")
-        self.db.add(shelf)
+    def test_a_folder_reference_does_not_block_and_is_reported_by_name_or_counted(self):
+        shelf, other = Folder(name="Shelf"), Folder(name="Elsewhere")
+        self.db.add_all([shelf, other])
         self.db.flush()
-        self.db.add(FolderCell(folder_id=shelf.id, cell_id=self.b.id))
+        self.db.add_all([FolderCell(folder_id=shelf.id, cell_id=self.b.id), FolderCell(folder_id=other.id, cell_id=self.b.id),
+                         FolderCell(folder_id=shelf.id, cell_id=self.a.id)])
+        self.db.commit()
+        mcp_access.update_settings(self.db, scope_mode="folders", folder_ids=[shelf.id])
         self.db.commit()
         self.share(hide_names=True)
         view = structured(call(self.db, "check_continuation", cell_id=self.a.id, from_cell_id=self.b.id))
-        folder_use = next(u for u in view["used_by"] if u["kind"] == "folder")
-        self.assertEqual(folder_use["name"], "Shelf")
-        self.assertNotIn("Analysis", json.dumps(view["used_by"]))
-        self.assertIn("folder 'Shelf'", folder_use["text"])
+        self.assertEqual(view["used_by"], [])
+        self.assertTrue(view["can_merge"])
+        self.assertEqual(view["removed_from_folders"], ["Shelf"])
+        self.assertEqual(view["other_folders_not_visible"], 1)
+        self.assertNotIn("Elsewhere", dump(view))
+        merged = structured(call(self.db, "merge_continuation_cell", cell_id=self.a.id, from_cell_id=self.b.id))
+        self.assertEqual(merged["removed_from_folders"], ["Shelf"])
+        self.assertEqual(self.db.query(FolderCell).filter(FolderCell.cell_id == self.b.id).count(), 0)
+        self.assertIsNone(self.db.get(Cell, self.b.id))
 
     def test_entries_that_are_not_kept_are_information_only(self):
         for cell, value in ((self.a, "4.3"), (self.b, "4.2")):
@@ -453,9 +461,10 @@ class ApprovalCardTests(base.ContinuationBase):
             pending = call(self.db, "merge_continuation_cell", **args)
         self.assertIn("Waiting for approval", error_text(pending))
         card = mcp_approvals.pending_list()[0]
-        details = "\n".join(card["details"])
-        self.assertIn("accepts on your behalf", details)
-        self.assertRegex(details, r"(?m)^  - .*apacity")  # the finding's own message, indented
+        accepted = chr(10).join(card["accepted_findings"])  # its own list, above the details and never cut
+        self.assertIn("accepts on your behalf", accepted)
+        self.assertRegex(accepted, r"(?m)^  - .*apacity")  # the finding's own message, indented
+        self.assertNotIn("accepts on your behalf", chr(10).join(card["details"]))
         self.assertIsNotNone(self.db.get(Cell, self.b.id))
         mcp_approvals.decide(pending["structuredContent"]["approval_id"], "deny")
         self.assertEqual(mcp_approvals.pending_count(), 0)

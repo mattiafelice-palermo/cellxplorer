@@ -17,6 +17,7 @@ import {
   confirmedFindingIds,
   earlierGroupOpen,
   entryLabel,
+  mergeFoldersText,
   mergeConfirmState,
   mergeFindingColor,
   mergeFindingText,
@@ -156,6 +157,7 @@ export function MergeCellModal({
             {gap && <Text size="xs" c="dimmed">Time between the last point of this cell and the first point of {shown.other.name}: {gap}.</Text>}
             {state.preparing && <Alert color="gray">Preparing the sources for the check… this updates by itself.</Alert>}
             {shown.status_change && <Alert color="orange">{shown.status_change}</Alert>}
+            {mergeFoldersText(shown) && <Alert color="gray">{mergeFoldersText(shown)}</Alert>}
             {groups.involvingMoved.map((finding) => (
               <Alert key={finding.id} color={mergeFindingColor(finding.severity)} title={mergeFindingTitle(finding.severity)}>
                 {mergeFindingText(finding)}

@@ -313,6 +313,38 @@ class ContinuationTests(EndToEndBase):
         self.db.expire_all()
         self.assertEqual(env.source_names("One"), ["cell three.ndax", "cell one.ndax"])
 
+    def test_real_findings_must_be_checked_first_and_cannot_change_between_card_and_handler(self):
+        env = self.env
+        source = self.db.query(SourceFile).filter(SourceFile.filename == "cell one.ndax").one()
+        source.nominal_capacity_mah = 25.0
+        self.db.commit()
+        three = env.path("cell three.ndax")
+        env.prepare("cell three.ndax")
+        mcp_file_inspect.reset_for_tests()  # nothing was checked yet
+        accept = ["nominal_capacity_mismatch"]
+        with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
+            refused = error_text(call(self.db, "attach_continuation", cell_id=self.one, files=[three], accept_findings=accept))
+        self.assertIn("check_continuation or check_files first", refused)
+        self.assertEqual(mcp_approvals.pending_count(), 0)
+        structured(call(self.db, "check_continuation", cell_id=self.one, paths=[three]))
+        with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
+            asked = call(self.db, "attach_continuation", cell_id=self.one, files=[three], accept_findings=accept)
+        self.assertEqual(asked["structuredContent"]["state"], "pending")
+        card = mcp_approvals.pending_list()[0]
+        self.assertTrue(any("differs by more than 5%" in line for line in card["accepted_findings"]))  # the real message
+        real = files_router.inspect_cell_continuation_sources
+
+        def reworded(*args, **kwargs):  # the same real chain, whose finding now says something else
+            analysis = real(*args, **kwargs)
+            return {**analysis, "findings": [dict(f, message=f["message"] + " Check the capacity again.") for f in analysis["findings"]]}
+
+        mcp_approvals.decide(asked["structuredContent"]["approval_id"], "once")
+        with mock.patch.object(files_router, "inspect_cell_continuation_sources", side_effect=reworded):
+            text = error_text(call(self.db, "attach_continuation", cell_id=self.one, files=[three], accept_findings=accept))
+        self.assertIn("findings changed", text)
+        self.db.expire_all()
+        self.assertEqual(env.source_names("One"), ["cell one.ndax"])
+
     def test_hidden_names_replace_file_names_in_finding_text(self):
         three = self.env.path("cell three.ndax")
         self.env.prepare("cell three.ndax")
@@ -464,20 +496,20 @@ class ApprovalAndPrecheckTests(EndToEndBase):
 
     def test_the_clients_own_prompt_never_gets_the_detail_lines(self):
         one = self.env.path("cell one.ndax")
-        mcp_connector.set_connector(self.db, policies={"create": "ask"})
-        mcp_calls.reset_for_tests() if hasattr(mcp_calls, "reset_for_tests") else None
-        opened = mcp_calls.open_call("e2e-call-1", "session-x", "client", elicitation=True)
-        self.assertIsNotNone(opened)
+        mcp_connector.set_connector(self.db, policies={"create": "ask"}, approve_in_client_too=True)
+        mcp_calls.reset_for_tests()
         with mock.patch("app.services.mcp_approvals.WAIT_SECONDS", 0.01):
             call_result = mcp_tools.call_tool(
                 self.db, "import_cells", {"cells": [{"name": "Fresh", "files": [one]}]}, "client", None, call_id="e2e-call-1",
                 elicitation_form=True,
             )
-        events = [e for e in opened.events if e.get("type") == "approval_wait"]
+        events = [e for e in mcp_calls.get("e2e-call-1").events if e.get("type") == "approval_wait"]
         self.assertTrue(call_result["isError"])
+        self.assertTrue(events)  # the client was asked, with what it may see
         for event in events:
-            self.assertNotIn("details", event)
-            self.assertNotIn("my data", json.dumps(event))
+            text = json.dumps(event)
+            for forbidden in ("details", "findings", "my data", "cell one", ".ndax"):
+                self.assertNotIn(forbidden, text)
         self.assertTrue(mcp_approvals.pending_list()[0]["details"])
 
     def test_a_new_index_folder_on_a_network_path_is_not_looked_at_before_approval(self):

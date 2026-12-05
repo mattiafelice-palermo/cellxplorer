@@ -118,8 +118,20 @@ def entries_not_kept(cell: Cell, other: Cell) -> list[dict]:
     return rows
 
 
+def folders_of(db: Session, cell: Cell) -> list[dict]:
+    """The folders that hold a plain reference to ``cell``. A reference is removed with the cell; it blocks nothing."""
+    return [
+        {"id": fid, "name": name}
+        for fid, name in db.query(Folder.id, Folder.name)
+        .join(FolderCell, FolderCell.folder_id == Folder.id)
+        .filter(FolderCell.cell_id == cell.id)
+        .order_by(Folder.name)
+        .all()
+    ]
+
+
 def uses_of(db: Session, cell: Cell) -> list[dict]:
-    """Everything that would be lost, or left dangling, if ``cell`` were removed."""
+    """Everything that would be lost, or left dangling, if ``cell`` were removed (folder references are not: see ``folders_of``)."""
     from .cache_maintenance import _analysis_references_cell
 
     uses: list[dict] = []
@@ -138,14 +150,6 @@ def uses_of(db: Session, cell: Cell) -> list[dict]:
         elif group_ids and _analysis_references_cell(analysis, cell.id, group_ids):
             uses.append({"kind": "analysis", "id": analysis.id, "name": analysis.title, "via": "replicate group"})
     uses += [{"kind": "replicate_group", "id": gid, "name": name} for gid, name in group_rows]
-    uses += [
-        {"kind": "folder", "id": fid, "name": name}
-        for fid, name in db.query(Folder.id, Folder.name)
-        .join(FolderCell, FolderCell.folder_id == Folder.id)
-        .filter(FolderCell.cell_id == cell.id)
-        .order_by(Folder.name)
-        .all()
-    ]
     if (cell.description or "").strip():
         uses.append({"kind": "notes", "detail": "the cell has notes"})
     keys = _user_metadata_keys(db, cell)
@@ -215,6 +219,7 @@ def preview(db: Session, cell_id: int, other_id: int) -> dict:
     ]
     analysis = continuations.analyze_existing_order_chain(ordered)
     uses = uses_of(db, other)
+    removed_from_folders = folders_of(db, other)
     blocking = [f for f in analysis["findings"] if f["severity"] == "blocking"]
     confirmation = [f for f in analysis["findings"] if f["severity"] == "confirmation"]
     reasons += [f["message"] for f in blocking]
@@ -253,6 +258,7 @@ def preview(db: Session, cell_id: int, other_id: int) -> dict:
         "status_change": status_change,
         "entries_not_kept": entries_not_kept(cell, other),
         "uses": uses,
+        "removed_from_folders": removed_from_folders,
         "reasons": reasons,
         "can_merge": bool(analysis["inspection_complete"]) and not reasons,
     }
@@ -341,6 +347,7 @@ def merge(
         if other_test.file_links:  # defensive: nothing may be removed together with the cell
             raise MergeError(500, "The sources could not be moved; nothing was changed.")
         # Nothing else references B (checked above); remove its shell.
+        db.query(FolderCell).filter(FolderCell.cell_id == other.id).delete(synchronize_session=False)
         db.query(ProjectCell).filter(ProjectCell.cell_id == other.id).delete(synchronize_session=False)
         db.query(GroupCell).filter(GroupCell.cell_id == other.id).delete(synchronize_session=False)
         db.delete(other_test)
@@ -357,6 +364,7 @@ def merge(
                 "merged_cell_id": other_id_value,
                 "merged_cell_name": other_name,
                 "moved_source_ids": moved_ids,
+                "removed_from_folder_ids": [f["id"] for f in checked["removed_from_folders"]],
                 "moved_hash_prefixes": [
                     continuations.hash_prefix(link.file.hash) for link in moving
                 ],
@@ -393,6 +401,7 @@ def merge(
         "cell": {"id": cell.id, "name": cell.name},
         "removed_cell": {"id": other_id_value, "name": other_name},
         "moved_source_ids": moved_ids,
+        "removed_from_folders": checked["removed_from_folders"],
         "sources": files._test_sources_payload(test),
         "invalidated_analysis_ids": invalidated.get("analysis_ids", []),
         "findings_accepted": [f["code"] for f in checked["confirmation_findings"]],

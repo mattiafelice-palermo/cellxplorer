@@ -25,6 +25,9 @@ MAX_TOMBSTONES = 200
 KEEP_DONE_SECONDS = 60.0
 # One call may run about this long before a bridge gives up (the bridge's call timeout is 180 s).
 CALL_BUDGET_SECONDS = 175.0
+# The one deadline of a call that changes something: the approval wait and every preparation wait share it,
+# so the action is never started after the bridge (180 s) has given up on the call (Spec 126.17).
+CALL_DEADLINE_SECONDS = 150.0
 
 _cond = threading.Condition()
 _calls: "dict[str, Call]" = {}
@@ -78,6 +81,10 @@ class Call:
     def budget_left(self, reserve: float = 0.0) -> float:
         """Seconds of the bridge's 180 s call budget still unused, less ``reserve``."""
         return max(0.0, CALL_BUDGET_SECONDS - self.elapsed() - reserve)
+
+    def deadline_left(self) -> float:
+        """Seconds until the call's one deadline (``CALL_DEADLINE_SECONDS`` after it started)."""
+        return max(0.0, CALL_DEADLINE_SECONDS - self.elapsed())
 
     # -------------------------------------------------------------- hooks
 
