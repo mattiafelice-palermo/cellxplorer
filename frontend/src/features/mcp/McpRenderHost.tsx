@@ -8,6 +8,7 @@ import {
   getMcpRenderResult,
   getMcpSettings,
   nextMcpRenderRequest,
+  postBlob,
   uploadMcpRenderImage,
   type AnalysisSpec,
   type AnalysisTabKey,
@@ -109,12 +110,39 @@ function sourceFor(family: McpTaskFamily, result: unknown, spec: AnalysisSpec): 
 }
 
 /**
+ * Build an analysis's portable report as the editor's export does (Spec 126.11): snapshot every saved
+ * plot, post them to the portable-export route without any source files, and upload the HTML.
+ */
+async function buildPortableReport(request: McpRenderRequest): Promise<void> {
+  try {
+    if (typeof request.analysis_id !== "number") throw new Error("The report request names no analysis.");
+    // Fetching the result tells the backend the window is working on the claim.
+    await getMcpRenderResult<unknown>(request.id);
+    const plotIds = (request.spec.saved_plots ?? []).map((plot) => plot.id);
+    if (plotIds.length === 0) throw new Error("The analysis has no saved plots.");
+    // Loaded on demand: the snapshot code is large and only a report request needs it.
+    const { buildPortablePlotSnapshots } = await import("../analyses/editor/artifacts/SavedPlotPreviews");
+    const views = await buildPortablePlotSnapshots(request.analysis_id, request.spec, request.spec.title ?? "", plotIds);
+    const html = await postBlob(`/api/analyses/${request.analysis_id}/portable-export`, {
+      include_original_files: false,
+      views,
+    });
+    await uploadMcpRenderImage(request.id, html, { variant: "full", contentType: "text/html; charset=utf-8" });
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 409 || error.status === 404) && /no longer/.test(error.message)) return;
+    const reason = error instanceof Error ? error.message.trim() : "";
+    await failMcpRender(request.id, `CellXplorer could not build the report. ${reason}`.trim()).catch(() => undefined);
+  }
+}
+
+/**
  * Draw one request exactly as exporting its saved plot from the Cycles card
  * does (same builders, plan, figure and image renderer), then upload it.
  * A "saved_plot" request (Spec 126.10) redraws an existing analysis's plot as
  * the app's batch export does: the plot's own style at the requested size.
  */
 async function drawRequest(request: McpRenderRequest): Promise<void> {
+  if (request.kind === "portable_report") return buildPortableReport(request);
   try {
     const savedPlot = request.kind === "saved_plot";
     const family = request.family ?? "cycles";

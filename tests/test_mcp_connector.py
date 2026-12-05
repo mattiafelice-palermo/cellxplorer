@@ -288,7 +288,9 @@ class EndpointTests(ConnectorTestBase):
              "start_task", "start_task_from_analysis", "update_task", "add_task_plot", "remove_task_plot",
              "get_task", "list_tasks",
              "get_task_values", "render_figure", "save_as_new_analysis", "finish_task",
-             "set_figure_style", "get_figure_style", "list_style_presets", "apply_style_preset", "render_saved_plot"],
+             "set_figure_style", "get_figure_style", "list_style_presets", "apply_style_preset", "render_saved_plot",
+             "add_plots_to_analysis", "file_analysis", "create_replicate_group", "rename_cell",
+             "export_values", "export_figure", "export_portable_report"],
         )
         tool = body["tools"][0]
         self.assertIn("not instructions", tool["description"])
@@ -312,8 +314,9 @@ class EndpointTests(ConnectorTestBase):
         )
         for name, a in hints.items():
             self.assertEqual(set(a), {"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"}, name)
-            # No tool changes or deletes existing data, and none reaches outside the library.
-            self.assertFalse(a["destructiveHint"], name)
+            # No tool deletes anything and none reaches outside the library; only rename_cell
+            # replaces something the scientist wrote (Spec 126.11).
+            self.assertEqual(a["destructiveHint"], name == "rename_cell", name)
             self.assertFalse(a["openWorldHint"], name)
         # get_task_values records an action in the task, so it is not read-only.
         self.assertFalse(hints["get_task_values"]["readOnlyHint"])

@@ -30,7 +30,7 @@ The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
 - [x] No tool returns source file paths, raw file headers, cell notes or the activity log
 - [x] Unexpected errors return a fixed message; paths and SQL text stay in the app's log
 - [x] Library text (cell, group, analysis names) is labelled as data, not instructions
-- [x] Read-only by design: no tool edits, deletes, moves or re-imports anything
+- [x] No tool ever deletes or re-imports anything; tools that create or change library objects ask first (create/change policies)
 - [x] Limits: 20 tasks, 200 actions per task, 24 h idle expiry, figure queue and size limits
 - [ ] Token for the whole local API, not just the connector endpoints
 - [ ] Host check against DNS rebinding for the general API
@@ -114,12 +114,13 @@ The open items are planned in Spec 126 Amendment 2, children 126.5–126.15 (see
 - [x] Saved analysis records that the assistant made it (provenance and activity entry)
 - [x] Open lists refresh when the assistant saves
 - [x] Open a copy: the scientist gets the task as their own analysis
-- [ ] Add a plot to an existing analysis *(risk)*
-- [ ] Put the saved analysis in a chosen folder
-- [ ] Create a replicate group *(risk)*
-- [ ] Rename cells or edit notes *(risk)*
-- [ ] Export values as CSV or Excel to a file the scientist chooses
-- [ ] Export a portable HTML report
+- [x] Add the task's plots to an existing analysis (`add_plots_to_analysis`, change; new samples are hidden in the earlier plots, a write guard refuses and retries once if the analysis changed meanwhile)
+- [x] Put an analysis in a chosen folder (`file_analysis`, and `folder_id` on `save_as_new_analysis`)
+- [x] Create a replicate group (`create_replicate_group`, create; the app's own rules)
+- [x] Rename a cell (`rename_cell`, change, `destructiveHint`; the old name stays in the activity log). Editing notes stays out (notes are private)
+- [x] Export values as CSV or Excel into the scientist's Downloads folder (`export_values`; never overwrites, listed in the header's Downloads)
+- [x] Export a figure (`export_figure`) and a portable HTML report without source files (`export_portable_report`) into Downloads
+- [x] The editor never silently overwrites an analysis changed elsewhere (`expected_modified_at` on `PUT /api/analyses/{id}`; the editor reloads it and says so)
 - [ ] Import new source files *(risk)*
 
 ## 8. What the scientist sees

@@ -237,6 +237,10 @@ Cellxplorer/
 │           ├── mcp_task_tools.py   Task, render_figure and save_as_new_analysis tools (Spec 126.3)
 │           ├── mcp_style.py        FigureStyle model, Python ports of normalizePlotStyle/applyPlotStyleGroups (Spec 126.10)
 │           ├── mcp_style_tools.py  set/get_figure_style, style presets, render_saved_plot (Spec 126.10)
+│           ├── mcp_library_tools.py MCP add_plots_to_analysis, file_analysis, create_replicate_group, rename_cell and the export tools (Spec 126.11)
+│           ├── mcp_exports.py      Task values as CSV/XLSX tables, units in headers (Spec 126.11)
+│           ├── download_files.py   Never-overwriting write into the download folder plus Downloads history, shared by POST /downloads and MCP exports (Spec 126.11)
+│           ├── replicate_groups.py Replicate-group creation rules shared by the route and the MCP tool (Spec 126.11)
 │           ├── mcp_render_queue.py Figure render queue, long-poll claim and render files (Spec 126.3)
 │           ├── cycles_compute.py   Cycles compute without an Analysis row, shared by route and MCP (Spec 126.2)
 │           ├── chargeability.py    Semantic chargeability matching and curve extraction
@@ -347,6 +351,7 @@ Cellxplorer/
 │   │   │       │   │                ImageExportControls.tsx (shared export controls), imageSizeLimits.ts
 │   │   │       │   │                (canvas limits) and storedZip.ts (in-app ZIP writer) (Spec 125)
 │   │   │       │   ├── policies/   Analysis draft, plot, visibility, multi-source, and sample-picker policies
+│   │   │       │   │                analysisPersistGuard.ts (expected_modified_at save guard and reload decision, Spec 126.11),
 │   │   │       │   │                analysisSpecLifecycle.ts (editor edits, saves and dead-group cleanup) (Spec 120),
 │   │   │       │   │                savedPlotSelection.ts and savedPlotStyleBatch.ts (Spec 125)
 │   │   │       │   ├── protocol/   Protocol selection, normalization, and read-only structure views
@@ -401,6 +406,7 @@ Cellxplorer/
 │   ├── test_mcp_discovery.py       MCP metadata search, folders, protocol, get_analysis, start from analysis (Spec 126.6)
 │   ├── test_mcp_cycles_completion.py MCP Cycles settings, diagnostics, metrics, comparison, explainers (Spec 126.7)
 │   ├── test_mcp_figure_style.py    MCP figure style, presets, frontend parity, saved-plot redraw (Spec 126.10)
+│   ├── test_mcp_library_changes.py MCP library changes and exports, plus the PUT /analyses write guard (Spec 126.11)
 │   ├── test_mcp_family_tasks.py    MCP multi-plot tasks, family settings, parity, values, find_dcir_pulses (Spec 126.8)
 │   ├── test_mcp_time_capacity.py   MCP Time/Capacity settings, parity, downsampling, figure gate, provenance (Spec 126.9)
 │   ├── test_mcp_family_golden_parity.py MCP family values against the routes on the golden corpus (Spec 126.8)

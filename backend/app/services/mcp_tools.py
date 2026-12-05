@@ -57,6 +57,8 @@ class ToolSpec:
     describe: Callable[[Any], str] | None = None
     # Adjusts the generated JSON schema (Spec 126.8: a ``settings`` object that names every family's fields).
     schema_hook: Callable[[dict], None] | None = None
+    # True for a tool that replaces something the scientist wrote (Spec 126.11: rename_cell).
+    destructive: bool = False
 
     def input_schema(self) -> dict:
         schema = self.input_model.model_json_schema()
@@ -67,14 +69,13 @@ class ToolSpec:
     def annotations(self) -> dict:
         """MCP tool annotations (hints clients use to decide on approval).
 
-        No tool changes or deletes existing data (a save only adds a new analysis)
-        and none reaches outside the local library, so ``destructiveHint`` and
-        ``openWorldHint`` are false for all. A future tool that changes existing
-        data must say ``destructiveHint: true``.
+        No tool deletes anything and none reaches outside the local library, so
+        ``openWorldHint`` is false for all. A tool that replaces something the
+        scientist wrote (a cell's name) says ``destructiveHint: true``.
         """
         return {
             "readOnlyHint": self.read_only,
-            "destructiveHint": False,
+            "destructiveHint": self.destructive,
             "idempotentHint": self.read_only or self.idempotent,
             "openWorldHint": False,
         }
@@ -224,6 +225,28 @@ def _register_style_tools() -> None:
 _register_style_tools()
 
 
+def _register_library_tools() -> None:
+    from . import mcp_library_tools
+
+    for tool in mcp_library_tools.LIBRARY_TOOLS:
+        register(
+            ToolSpec(
+                name=tool["name"],
+                description=f"{tool['description']} {APPROVAL_NOTE} {DATA_NOTE}",
+                input_model=tool["input_model"],
+                handler=tool["handler"],
+                read_only=False,
+                category=tool["category"],
+                idempotent=tool.get("idempotent", False),
+                describe=tool.get("describe"),
+                destructive=tool.get("destructive", False),
+            )
+        )
+
+
+_register_library_tools()
+
+
 # ------------------------------------------------------------------ dispatch
 
 
@@ -331,6 +354,7 @@ def call_tool(
         if spec.category in mcp_sessions.BULK_CATEGORIES:
             mcp_sessions.record_run(session)
     token = mcp_tasks.CURRENT_CLIENT.set((client_name or "").strip()[:80] or None)
+    session_token = mcp_tasks.CURRENT_SESSION.set(session.id)
     try:
         return _text_result(spec.handler(db, parsed))
     except ToolInputError as error:
@@ -340,4 +364,5 @@ def call_tool(
         db.rollback()
         return error_result(UNEXPECTED_ERROR)
     finally:
+        mcp_tasks.CURRENT_SESSION.reset(session_token)
         mcp_tasks.CURRENT_CLIENT.reset(token)

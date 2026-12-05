@@ -36,7 +36,6 @@ import {
   SavedAnalysisPlot,
   post,
   postBlob,
-  put,
 } from "../../../../api";
 import { saveDownload, shareDownload } from "../../../../downloads";
 import { sanitizeExportFilename } from "../../../../exportFilenames";
@@ -48,6 +47,7 @@ import {
   CachedSavedPlotPreview,
   buildPortablePlotSnapshots,
 } from "../artifacts/SavedPlotPreviews";
+import { AnalysisReloadedError } from "../policies/analysisPersistGuard";
 import { specForSavedPlotView } from "../policies/analysisPlotPolicy";
 import {
   hasMetadataOnlySources,
@@ -65,6 +65,8 @@ export interface PortableReportFlowProps {
   sourceCompatibilityPending: boolean;
   normalizeSpec: (input: AnalysisSpec) => AnalysisSpec;
   persistSpec: () => AnalysisSpec | null;
+  /** Saves the analysis through the editor's guarded save (Spec 126.11). */
+  persistAnalysis: (spec: AnalysisSpec, title: string) => Promise<unknown>;
 }
 
 function formatPortableBytes(value: number): string {
@@ -108,6 +110,7 @@ export function PortableReportFlow({
   sourceCompatibilityPending,
   normalizeSpec,
   persistSpec,
+  persistAnalysis,
 }: PortableReportFlowProps) {
   const qc = useQueryClient();
   const [portableExportOpen, setPortableExportOpen] = useState(false);
@@ -413,10 +416,7 @@ export function PortableReportFlow({
     try {
       const stableSpec = persistSpec();
       if (!stableSpec) return;
-      await put<AnalysisFull>(`/api/analyses/${analysisId}`, {
-        title,
-        spec: stableSpec,
-      });
+      await persistAnalysis(stableSpec, title);
       if (!includePortableOriginals) {
         setPortableSourceDecision(null);
         setPendingPortableExport(null);
@@ -433,6 +433,8 @@ export function PortableReportFlow({
       setPendingPortableExport(null);
       portableExport.mutate({ action, includeOriginalFiles: true });
     } catch (error) {
+      // The editor has reloaded the analysis and said so; the export waits for the user to ask again.
+      if (error instanceof AnalysisReloadedError) return;
       notifications.show({
         message: error instanceof Error ? error.message : "Could not prepare the export.",
         color: "red",

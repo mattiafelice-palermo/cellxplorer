@@ -325,7 +325,7 @@ class SaveTests(TasksBase):
         )
         events = self.db.query(ActivityEvent).filter_by(action="analysis_created_by_ai").all()
         self.assertEqual(len(events), 3)
-        self.assertEqual(set(events[0].details), {"title", "client"})
+        self.assertEqual(set(events[0].details), {"title", "client", "session", "folder_id"})
 
     def test_saved_analysis_computes_with_existing_routes(self):
         mcp_connector.set_connector(self.db, policies={"create": "allow"})

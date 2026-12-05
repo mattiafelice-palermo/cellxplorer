@@ -18,6 +18,7 @@ from ..models import (
     ReplicateGroup,
     ReplicateGroupCell,
 )
+from ..services import replicate_groups
 from ..services.lazy_module import LazyModule
 from .library import cell_capacity_totals
 
@@ -161,35 +162,17 @@ def group_dict(group: ReplicateGroup) -> dict:
 
 
 def add_group_to_folders(db: Session, group_id: int, folder_ids: list[int]) -> None:
-    existing = {
-        row[0]
-        for row in db.query(FolderReplicateGroup.folder_id)
-        .filter(FolderReplicateGroup.group_id == group_id)
-        .all()
-    }
-    for folder_id in folder_ids:
-        if folder_id in existing:
-            continue
-        if db.get(Folder, folder_id) is None:
-            raise HTTPException(404, "No such folder")
-        position = max(
-            (
-                row[0]
-                for row in db.query(FolderReplicateGroup.position)
-                .filter(FolderReplicateGroup.folder_id == folder_id)
-                .all()
-            ),
-            default=-1,
-        )
-        db.add(FolderReplicateGroup(folder_id=folder_id, group_id=group_id, position=position + 1))
+    try:
+        replicate_groups.add_group_to_folders(db, group_id, folder_ids)
+    except replicate_groups.GroupRuleError as error:
+        raise HTTPException(error.status, error.detail) from None
 
 
 def replace_group_cells(db: Session, group_id: int, cell_ids: list[int]) -> None:
-    db.query(ReplicateGroupCell).filter(ReplicateGroupCell.group_id == group_id).delete()
-    for position, cell_id in enumerate(dict.fromkeys(cell_ids)):
-        if db.get(Cell, cell_id) is None:
-            raise HTTPException(404, "No such cell")
-        db.add(ReplicateGroupCell(group_id=group_id, cell_id=cell_id, position=position))
+    try:
+        replicate_groups.replace_group_cells(db, group_id, cell_ids)
+    except replicate_groups.GroupRuleError as error:
+        raise HTTPException(error.status, error.detail) from None
 
 
 def replace_group_folders(db: Session, group_id: int, folder_ids: list[int]) -> None:
@@ -219,38 +202,17 @@ def list_replicate_groups(search: str | None = None, db: Session = Depends(get_d
 
 @router.post("/replicate-groups")
 def create_replicate_group(req: ReplicateGroupCreate, db: Session = Depends(get_db)):
-    name = req.name.strip()
-    cell_ids = list(dict.fromkeys(req.cell_ids))
-    folder_ids = list(dict.fromkeys(req.folder_ids))
-    if not name:
-        raise HTTPException(400, "Replicate group needs a name")
-    if len(cell_ids) < 2:
-        raise HTTPException(400, "A replicate group needs at least two cells")
-    if db.query(ReplicateGroup).filter(ReplicateGroup.name == name).first() is not None:
-        raise HTTPException(409, "Replicate group already exists")
-    if any(db.get(Cell, cell_id) is None for cell_id in cell_ids):
-        raise HTTPException(404, "No such cell")
-    if any(db.get(Folder, folder_id) is None for folder_id in folder_ids):
-        raise HTTPException(404, "No such folder")
-    selected_cells = set(cell_ids)
-    for ref in req.remove_folder_cells:
-        if ref.cell_id not in selected_cells:
-            raise HTTPException(400, "Folder cell removal must belong to the new replicate group")
-        if db.get(Folder, ref.folder_id) is None:
-            raise HTTPException(404, "No such folder")
-
-    group = ReplicateGroup(name=name, description=(req.description or "").strip() or None)
-    db.add(group)
-    db.flush()
-    replace_group_cells(db, group.id, cell_ids)
-    add_group_to_folders(db, group.id, folder_ids)
-    for ref in req.remove_folder_cells:
-        db.query(FolderCell).filter(
-            FolderCell.folder_id == ref.folder_id,
-            FolderCell.cell_id == ref.cell_id,
-        ).delete(synchronize_session=False)
-    db.commit()
-    db.refresh(group)
+    try:
+        group = replicate_groups.create_group(
+            db,
+            name=req.name,
+            description=req.description,
+            cell_ids=req.cell_ids,
+            folder_ids=req.folder_ids,
+            remove_folder_cells=[(ref.folder_id, ref.cell_id) for ref in req.remove_folder_cells],
+        )
+    except replicate_groups.GroupRuleError as error:
+        raise HTTPException(error.status, error.detail) from None
     return group_dict(group)
 
 

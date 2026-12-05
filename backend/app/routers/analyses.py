@@ -13,6 +13,7 @@ import math
 from pathlib import Path
 import re
 import tempfile
+import threading
 from time import perf_counter
 from typing import Literal
 from urllib.parse import unquote, urlparse
@@ -382,13 +383,59 @@ class AnalysisUpdate(BaseModel):
     spec: dict | None = None
     folder_id: int | None = None
     unfile: bool = False
+    # Spec 126.11 (D12): a compare-and-swap precondition. When given, the write is refused with
+    # 409 ``analysis_changed`` unless it equals the analysis's current ``modified_at``. Requests
+    # without it behave exactly as before.
+    expected_modified_at: str | None = Field(default=None, max_length=100)
+
+
+def _utc_naive(value: datetime) -> datetime:
+    return value.astimezone(timezone.utc).replace(tzinfo=None) if value.tzinfo else value
+
+
+def _same_modified_at(expected: str, current: datetime | None) -> bool:
+    """Whether ``expected`` names ``current``'s instant, whichever way either was written.
+
+    A save returns the timestamp it just set, with a UTC offset; the same row read back from
+    SQLite has none. Both mean the same instant, so a client may send either form.
+    """
+    if current is None:
+        return False
+    try:
+        return _utc_naive(datetime.fromisoformat(expected.strip())) == _utc_naive(current)
+    except ValueError:
+        return False
+
+
+# Held only by guarded writes, so the check and the commit cannot interleave with another guarded
+# write in this process; unguarded writes take no lock and behave as they always did.
+_GUARDED_UPDATE_LOCK = threading.Lock()
 
 
 @router.put("/analyses/{analysis_id}")
 def update_analysis(analysis_id: int, req: AnalysisUpdate, db: Session = Depends(get_db)):
+    if req.expected_modified_at is None:
+        return _update_analysis(analysis_id, req, db)
+    with _GUARDED_UPDATE_LOCK:
+        return _update_analysis(analysis_id, req, db)
+
+
+def _update_analysis(analysis_id: int, req: AnalysisUpdate, db: Session):
     a = db.get(Analysis, analysis_id)
     if a is None:
         raise HTTPException(404, "No such analysis")
+    if req.expected_modified_at is not None:
+        db.refresh(a)
+        current = a.modified_at.isoformat() if a.modified_at else None
+        if not _same_modified_at(req.expected_modified_at, a.modified_at):
+            raise HTTPException(
+                409,
+                detail={
+                    "code": "analysis_changed",
+                    "message": "This analysis was changed elsewhere.",
+                    "modified_at": current,
+                },
+            )
     next_title = (req.title.strip() or a.title) if req.title is not None else a.title
     next_folder_id = None if req.unfile else req.folder_id if req.folder_id is not None else a.folder_id
     if next_folder_id is not None and db.get(Folder, next_folder_id) is None:

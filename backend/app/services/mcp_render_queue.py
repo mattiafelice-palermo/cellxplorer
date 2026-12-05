@@ -43,7 +43,7 @@ NO_WINDOW_MESSAGE = (
 )
 BUSY_MESSAGE = "CellXplorer is busy drawing other figures; try again shortly."
 
-FORMATS = {"png": "image/png", "svg": "image/svg+xml", "pdf": "application/pdf"}
+FORMATS = {"png": "image/png", "svg": "image/svg+xml", "pdf": "application/pdf", "html": "text/html"}
 
 _monotonic: Callable[[], float] = time.monotonic
 _cond = threading.Condition()
@@ -77,7 +77,8 @@ class RenderRequest:
     # The analysis family of the plot (Spec 126.8); the app draws it with that family's builders.
     family: str = "cycles"
     # "task" draws a task's plot; "saved_plot" redraws an existing analysis's plot (Spec 126.10),
-    # identified by IDs and drawn with the app's own saved-plot export path.
+    # identified by IDs and drawn with the app's own saved-plot export path. "portable_report"
+    # (Spec 126.11) asks the window to build an analysis's portable HTML report and upload it.
     kind: str = "task"
     analysis_id: int | None = None
     plot_id: str | None = None
@@ -197,6 +198,11 @@ def submit(
             if any(r.kind == "saved_plot" and (r.analysis_id, r.plot_id) == (analysis_id, plot_id) for r in active):
                 raise ToolInputError(
                     "This saved plot already has a figure being drawn; wait for it to finish."
+                )
+        elif kind == "portable_report":
+            if any(r.kind == "portable_report" and r.analysis_id == analysis_id for r in active):
+                raise ToolInputError(
+                    "A report of this analysis is already being built; wait for it to finish."
                 )
         elif any(r.kind == "task" and r.task_id == task_id for r in active):
             raise ToolInputError(

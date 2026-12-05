@@ -520,7 +520,11 @@ def attach_figure(structured: dict[str, Any], fmt: str, files: dict[str, Any], u
 TIME_CAPACITY_FIGURES_OFF = "Figures for Time/Capacity are not available yet; the values are."
 
 
-def _render_figure(db: Session, args: RenderFigureInput) -> dict:
+def _draw_figure(db: Session, args: RenderFigureInput) -> tuple[dict[str, Any], dict[str, Any], Any]:
+    """Draw one plot through the app window: ``(structured result, stored files, request)``.
+
+    Shared by ``render_figure`` (returns the image) and ``export_figure`` (writes it to Downloads).
+    """
     view = mcp_tasks.current_plot(args.task_id, args.plot_key)
     family, revision = view["family"], view["revision"]
     if family == "time_capacity" and not config.MCP_TIME_CAPACITY_FIGURES:
@@ -576,8 +580,15 @@ def _render_figure(db: Session, args: RenderFigureInput) -> dict:
         "height_px": height,
         "bytes": len(full),
     }
-    attach_figure(structured, args.format, files, f"cellxplorer://task/{args.task_id}/figure-r{revision}")
     structured["summary"] = f"Drew {fmt} {width} × {height or '?'} px for revision {revision}."
+    return structured, files, finished
+
+
+def _render_figure(db: Session, args: RenderFigureInput) -> dict:
+    structured, files, _finished = _draw_figure(db, args)
+    attach_figure(
+        structured, args.format, files, f"cellxplorer://task/{args.task_id}/figure-r{structured['revision']}"
+    )
     return structured
 
 
@@ -587,6 +598,9 @@ class SaveAnalysisInput(_Strict):
     plot_name: str | None = Field(None, max_length=200, description="Name of its saved plot; default the task title.")
     request_id: str = Field(
         min_length=8, max_length=100, description="Client-generated ID; repeating it returns the same analysis."
+    )
+    folder_id: int | None = Field(
+        None, ge=1, description="File the new analysis in this folder (IDs from browse_folders); omit to leave it unfiled."
     )
 
 
@@ -616,6 +630,7 @@ def _save_payload(analysis) -> dict:
         "analysis_id": analysis.id,
         "plot_id": plots[0]["id"] if plots else None,
         "title": analysis.title,
+        "folder_id": analysis.folder_id,
     }
     if len(plots) > 1:
         payload["plots"] = [{"plot_id": p["id"], "name": p["name"]} for p in plots]
@@ -655,12 +670,14 @@ def _save_as_new_analysis(db: Session, args: SaveAnalysisInput) -> dict:
     from . import analysis_engine as engine
     from .activity_log import record_activity
     from .entity_ids import next_analysis_id
-    from ..models import Analysis
+    from ..models import Analysis, Folder
     from ..routers.analyses import analysis_name_exists
 
     title = args.title.strip()
     if not title:
         raise ToolInputError("The title must contain text.")
+    if args.folder_id is not None and db.get(Folder, args.folder_id) is None:
+        raise ToolInputError(f"No folder with ID {args.folder_id}.")
     with _save_lock:
         existing = _existing_save(db, args.task_id, args.request_id)
         if existing is not None:
@@ -684,7 +701,7 @@ def _save_as_new_analysis(db: Session, args: SaveAnalysisInput) -> dict:
                 prefix = f"{entry['name']}: " if len(plots) > 1 else ""
                 raise ToolInputError(prefix + str(error)) from None
         candidate, number = title, 1
-        while analysis_name_exists(db, candidate, None):
+        while analysis_name_exists(db, candidate, args.folder_id):
             number += 1
             candidate = f"{title} ({number})"
         spec["title"] = candidate
@@ -698,7 +715,9 @@ def _save_as_new_analysis(db: Session, args: SaveAnalysisInput) -> dict:
             "client_name": _client(),
             "saved_at": _now_iso(),
         }
-        analysis = Analysis(id=next_analysis_id(db), title=candidate, spec=spec, provenance=provenance)
+        analysis = Analysis(
+            id=next_analysis_id(db), title=candidate, spec=spec, provenance=provenance, folder_id=args.folder_id
+        )
         db.add(analysis)
         record_activity(
             db,
@@ -707,7 +726,12 @@ def _save_as_new_analysis(db: Session, args: SaveAnalysisInput) -> dict:
             message=f"Analysis '{candidate}' was created by an AI client.",
             entity_type="analysis",
             entity_id=analysis.id,
-            details={"title": candidate, "client": _client()},
+            details={
+                "title": candidate,
+                "folder_id": args.folder_id,
+                "client": _client(),
+                "session": mcp_tasks.CURRENT_SESSION.get(),
+            },
         )
         db.commit()
         payload = _save_payload(analysis)
@@ -761,7 +785,8 @@ def _describe_finish(args: TaskIdInput) -> str:
 
 def _describe_save(args: SaveAnalysisInput) -> str:
     count = mcp_tasks.plot_count(args.task_id) or 1
-    return f"Save a new analysis {_quoted(args.title)} with {count} plot{'' if count == 1 else 's'}"
+    where = f" in folder {args.folder_id}" if args.folder_id else ""
+    return f"Save a new analysis {_quoted(args.title)} with {count} plot{'' if count == 1 else 's'}{where}"
 
 
 TASK_TOOLS: list[dict[str, Any]] = [

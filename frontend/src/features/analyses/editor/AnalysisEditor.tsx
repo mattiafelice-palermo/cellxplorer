@@ -198,6 +198,11 @@ import {
   DebouncedTextInput,
 } from "../../../components/DebouncedInputs";
 import { deadGroupCleanup, editedSpec, persistableSpec } from "./policies/analysisSpecLifecycle";
+import {
+  ANALYSIS_CHANGED_NOTICE,
+  AnalysisReloadedError,
+  persistGuardFor,
+} from "./policies/analysisPersistGuard";
 import { PlotStylePanel } from "./plotting/PlotStylePanel";
 import {
   copyRememberedPlotStyleSections,
@@ -4033,6 +4038,7 @@ function AnalysisEditorView({
     staleTime: 5 * 60_000,
     refetchOnMount: false,
   });
+  const persistGuard = persistGuardFor(aid);
   const groupsQuery = useQuery({
     queryKey: ["replicate-groups"],
     queryFn: () => get<ReplicateGroupSummary[]>("/api/replicate-groups"),
@@ -4233,6 +4239,7 @@ function AnalysisEditorView({
 
   useEffect(() => {
     if (analysis.data && spec === null) {
+      persistGuard.adopt(analysis.data);
       const loadedSpec = normalizeSpec(analysis.data.spec);
       const opened = resolveColdOpenWorkspace({
         spec: loadedSpec,
@@ -4256,7 +4263,7 @@ function AnalysisEditorView({
         normalWorkspaceRef.current = captureNormalWorkspace(nextSpec, activeTab);
       }
     }
-  }, [activeTab, analysis.data, spec]);
+  }, [activeTab, analysis.data, persistGuard, spec]);
 
   // Explode/ungroup deletes the group and strips it server-side; keep-mounted
   // editors still hold the old selection until we drop those dead entries.
@@ -4411,17 +4418,46 @@ function AnalysisEditorView({
     spec,
   ]);
 
+  // Spec 126.11 (D12): the analysis changed elsewhere (for example an AI assistant added plots).
+  // Show the server's version, say so, and drop this save; the user's edit is not applied.
+  const reloadAfterConflict = (current: AnalysisFull) => {
+    qc.setQueryData(["analysis", aid], current);
+    void qc.invalidateQueries({ queryKey: ["analyses"] });
+    void invalidateAnalysisQueries(qc, aid);
+    clearAnalysisWorkspaceEditorState(aid);
+    normalWorkspaceRef.current = null;
+    setSpec(null);
+    setRendered(null);
+    setActiveSavedPlotId(null);
+    setActivePlotBaselineSignature(null);
+    setPlotWorkspaceTouched(false);
+    setDirty(false);
+    setSaveStatus("saved");
+    notifications.show({ ...ANALYSIS_CHANGED_NOTICE, color: "yellow", autoClose: false });
+  };
+
   const persistAnalysisSpec = (
     persistSpec: AnalysisSpec,
     persistTitle = title,
     options?: { invalidateScientific?: boolean },
   ) => {
     setSaveStatus("saving");
-    return put<AnalysisFull>(`/api/analyses/${aid}`, {
-      title: persistTitle,
-      spec: persistableSpec(persistSpec),
-    })
-      .then((saved) => {
+    return persistGuard
+      .run({
+        send: (expectedModifiedAt) =>
+          put<AnalysisFull>(`/api/analyses/${aid}`, {
+            title: persistTitle,
+            spec: persistableSpec(persistSpec),
+            ...(expectedModifiedAt ? { expected_modified_at: expectedModifiedAt } : {}),
+          }),
+        fetchCurrent: () => get<AnalysisFull>(`/api/analyses/${aid}`),
+      })
+      .then((outcome) => {
+        if (outcome.kind !== "saved") {
+          if (outcome.kind === "reloaded") reloadAfterConflict(outcome.current);
+          throw new AnalysisReloadedError();
+        }
+        const saved = outcome.saved;
         setSaveStatus("saved");
         void refreshPersistedAnalysisQueries(qc, aid, saved);
         if (options?.invalidateScientific) {
@@ -4430,6 +4466,7 @@ function AnalysisEditorView({
         return saved;
       })
       .catch((error: Error) => {
+        if (error instanceof AnalysisReloadedError) throw error;
         setSaveStatus("error");
         notifications.show({ message: error.message, color: "red" });
         throw error;
@@ -5941,6 +5978,7 @@ function AnalysisEditorView({
             sourceCompatibilityPending={activeProtocolPolicy.pending}
             normalizeSpec={normalizeSpec}
             persistSpec={buildPersistPayload}
+            persistAnalysis={(stableSpec, specTitle) => persistAnalysisSpec(stableSpec, specTitle)}
           />
           <ActionIcon
             variant="subtle"

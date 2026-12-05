@@ -571,8 +571,9 @@ export type McpTaskFamily = "cycles" | "steps" | "dcir" | "chargeability" | "rat
 
 export interface McpRenderRequest {
   id: string;
-  /** "saved_plot" redraws an existing analysis's plot (Spec 126.10); the default is a task's plot. */
-  kind?: "task" | "saved_plot";
+  /** "saved_plot" redraws an existing analysis's plot (Spec 126.10); "portable_report" builds an
+   * analysis's portable HTML report (Spec 126.11); the default is a task's plot. */
+  kind?: "task" | "saved_plot" | "portable_report";
   analysis_id?: number | null;
   plot_id?: string | null;
   family?: McpTaskFamily;
@@ -581,6 +582,7 @@ export interface McpRenderRequest {
   spec: AnalysisSpec;
   plot: SavedAnalysisPlot;
   result_key: string | null;
+  /** A report request carries "html", which only the report builder reads. */
   format: "png" | "svg" | "pdf";
   width: number;
   height: number | null;

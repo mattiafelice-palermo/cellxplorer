@@ -37,6 +37,11 @@ _clock: Callable[[], float] = time.time
 CURRENT_CLIENT: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "mcp_current_client", default=None
 )
+# The bridge session of the call being handled (Spec 126.11): named in the activity entries of
+# the tools that change the library.
+CURRENT_SESSION: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "mcp_current_session", default=None
+)
 
 
 def set_clock_for_tests(clock: Callable[[], float] | None) -> None:

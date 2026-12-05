@@ -173,6 +173,31 @@ connection is on (off by default, `mcp.enabled` in `AppSetting`).
 - **Export size is exact** (Spec 126.10). `resolveExportPlan` takes the scale from the rounded layout width
   (`exactExportScale`, nudged up 1e-12 because Plotly truncates `side x scale`) and, for a custom height,
   searches the nearest integer layouts for one whose height is exact too (`fitCustomCanvas`).
+- **Analyses are written with a compare-and-swap, and the editor decides what a refusal means** (Spec 126.11,
+  D12). `PUT /api/analyses/{id}` takes an optional `expected_modified_at`; a different instant is a 409 with
+  `detail.code == "analysis_changed"` (instants compare as UTC whether or not they carry an offset: the
+  response of a save has one, the stored row does not). Without the field nothing changed, including the
+  absence of a lock. Two writers must use it: the editor's `persistAnalysisSpec` (through
+  `policies/analysisPersistGuard.ts`, one guard per analysis, saves serialized so each carries the time
+  returned by the one before) and the MCP `add_plots_to_analysis` tool (re-reads, re-merges and retries once).
+  On a refusal the guard fetches the analysis: the same spec as this editor last loaded or saved means only
+  bookkeeping moved (filing, a provenance refresh), so the save is repeated once; a different spec means a
+  real change elsewhere, so the save is dropped, the editor reloads the server's analysis (`setSpec(null)`
+  re-runs the load effect) and shows the notice. A new code path that writes an analysis spec from the
+  editor must go through `persistAnalysisSpec`, or the guard's baseline goes stale and the next save is
+  refused. Title-only and filing PUTs stay unguarded; they change `modified_at`, which the guard absorbs.
+- **Adding plots to an existing analysis keeps its views** (Spec 126.11). Samples belong to the analysis
+  (`selection.entries`); each plot's `selection` holds only what it hides. `mcp_library_tools.merge_plots_into_spec`
+  appends the task's new samples and hides them in every earlier plot *and* in the analysis-level view (which
+  mirrors one plot, so the editor opens it with no edit), and hides the analysis's other samples in the new
+  plots. Plot IDs come from task, plot key and revision, so a repeated call adds nothing. With no earlier plot
+  the first new plot defines the analysis-level view (the 126.10 rule).
+- **Exports go through one download path** (Spec 126.11, D13). `services/download_files.py` writes under a free
+  name and records the file in the Downloads history; `POST /api/downloads` and the MCP export tools both use
+  it. The tool resolves the configured download folder, else the Windows Downloads known folder, and returns
+  the file name only. A portable report is the third `render_queue` kind (`portable_report`): the window runs
+  `buildPortablePlotSnapshots`, posts them to `portable-export` with no source files, and uploads the HTML.
+  Replicate-group creation rules live in `services/replicate_groups.py` for the route and the tool.
 - **A new Cycles setting touches five places** (Spec 126.7). Add the field to `mcp_cycles.CycleSettings`,
   write it in `cycles_spec()` only when the card writes it (absent-by-default keys stay absent so an
   untouched plot equals a new analysis's spec), add its keys to `mcp_cycles._EXPRESSED` (otherwise a task
