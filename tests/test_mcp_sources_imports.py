@@ -588,6 +588,15 @@ class ImportCellsTests(FileCheckBase):
     def run_import(self, **args):
         return call(self.db, "import_cells", **args)
 
+    def test_an_off_category_is_refused_before_any_file_is_read(self):
+        a, = self.paths("a.ndax")
+        mcp_connector.set_connector(self.db, policies={"create": "off"})
+        with mock.patch.object(files_router, "inspect_import_paths", side_effect=AssertionError("no file read")):
+            result = self.run_import(cells=[{"name": "Single", "files": [a]}])
+        self.assertTrue(result["isError"])
+        self.assertIn("off", error_text(result).lower())
+        self.assertEqual(self.accepted, [])
+
     def test_single_and_multi_file_cells_become_the_apps_own_request(self):
         a, b, c, d = self.paths("a.ndax", "b.ndax", "c.ndax", "d.ndax")
         self.suggest_last_first = True
@@ -859,9 +868,11 @@ class MergeTests(ContinuationBase):
         merged = self.db.get(Cell, self.a.id)
         links = engine.ordered_cell_source_links(merged)
         self.assertEqual([link.file.hash for link in links], [HASH_A, HASH_B])
-        stitched = engine.cell_cycle_frame(self.db, merged) if hasattr(engine, "cell_cycle_frame") else None
-        if stitched is not None:  # dense stitching renumbers the later file after the earlier one (Spec 034.1)
-            self.assertEqual(list(stitched["cycle"]), list(range(1, 17)))
+        # The app's own per-cycle values: dense stitching numbers B's 6 cycles after A's 10 (Spec 034.1).
+        values = structured(call(self.db, "get_cycle_values", samples=[{"kind": "cell", "id": self.a.id}],
+                                 settings={"quantity": "discharge_capacity"}))
+        cycles = [point["cycle"] for point in values["samples"][0]["points"]]
+        self.assertEqual(cycles, list(range(1, 17)))
 
     def test_refused_when_b_is_used_anywhere_and_lists_what_uses_it(self):
         folder = Folder(name="Shelf")

@@ -676,8 +676,9 @@ def _dispatch_inner(
         if isinstance(task_id, str) and mcp_tasks.is_held(task_id):
             # Before any approval: nothing may be asked for a task the scientist holds (Spec 126.12).
             return error_result(mcp_tasks.HELD_MESSAGE), parsed
-        if spec.precheck is not None:
-            # Anything that can never work is refused here, before the scientist is asked.
+        if spec.precheck is not None and mcp_connector.policy_for(db, spec.category) != "off":
+            # Anything that can never work is refused here, before the scientist is asked. A category
+            # that is Off is refused by the gate below without reading or hashing any file first.
             try:
                 spec.precheck(db, parsed)
             except ToolInputError as error:
