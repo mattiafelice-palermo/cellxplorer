@@ -87,6 +87,17 @@ exception remains bounded as specified above. Any future repeating or general
 multi-cycle support must have its own paired-data validation gate before it is
 claimed scientifically.
 
+## User-approved amendment - derived CV current (Spec 126.22 D1)
+
+On 2026-12-06 the owner approved Spec 126.22 decision D1, which narrowly reverses this spec's rule
+that potentiostatic GCPL rows never reconstruct current from `dq/time`. Under 126.22 Stage 1 a
+derived interval-average current (`3600·dq/Δt`) may be filled only between two records of the same
+verified potentiostatic run (same `Ns`, mode 2 at both ends, no error flag, `Δt > 0`, finite `dq`
+with the run's charge sign). It is labelled `current_origin = derived_dq_dt` everywhere it appears.
+It feeds display, MCP time series and CV taper/cutoff evidence only. It never feeds DCIR, rate
+capability, C-rate or capacity. The statements below about potentiostatic rows describe the
+pre-126.22 contract; [Spec 126.22](126.22-import-first-cv-investigation.md) owns the replacement.
+
 The intended flow is:
 
 ```text
