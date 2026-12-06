@@ -217,6 +217,16 @@ pre-Spec-127 code; regenerate it only on purpose with `scripts/capture_import_se
 `scripts/benchmark_header_pass.py` measures headers/s, reader starts, peak WAL and transactions
 on a disposable local corpus with a simulated refresh.
 
+Spec 127.1 lets each reader process hold up to `header_threads` sources at once (default
+`DEFAULT_HEADER_THREADS`, at most `MAX_HEADER_THREADS` = 6 because the input spool backpressures at
+eight frames). Threads only overlap SMB round trips; process count stays at four so a blocked
+native or network call can still be killed. Blame stays per file: a single-flight process follows
+the Spec 097 rules above, while a multi-flight process that times out, answers late or exits is
+killed after draining its final frames, and every unfinished source it held is retried alone in a
+single-flight process with a fresh deadline (an isolation queue that takes the first free slot).
+Only a source that fails alone becomes unavailable, so a hung source costs at most two deadlines.
+Lanes carry an `inflight` dict, not one `fact`; a paused lane is one with nothing in flight.
+
 Header-only MPR reads use `header_io.py` on Windows: a buffered raw descriptor
 avoids FileIO's implicit full-stat query, and FileBasicInfo/FileStandardInfo supply
 the size/mtime fingerprint. All three MPR checkpoints remain; full scientific record

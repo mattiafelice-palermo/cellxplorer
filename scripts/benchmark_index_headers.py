@@ -18,7 +18,7 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def run_one(root, destination, readers, limit):
+def run_one(root, destination, readers, limit, threads=None, allow_incomplete=False, rescan_check=True):
     from backend.app.services.import_search_catalog import Catalog, FORMATS
     from backend.app.services.import_search_index import SearchIndexer
 
@@ -27,6 +27,8 @@ def run_one(root, destination, readers, limit):
     settings = dict(roots=[dict(id="benchmark", path=str(root), enabled=True)],
         formats=list(FORMATS), metadata_enabled=True, refresh_hours=0, paused=False)
     indexer = SearchIndexer(catalog, monitoring=False, header_readers=readers)
+    if threads is not None:
+        indexer.header_threads = threads  # Spec 127.1: headers in flight per reader process
     indexer.start(settings)
 
     def scan(refresh=False):
@@ -41,7 +43,8 @@ def run_one(root, destination, readers, limit):
             if not samples or {k: v for k, v in samples[-1].items() if k != "seconds"} != {k: v for k, v in sample.items() if k != "seconds"}:
                 samples.append(sample)
             if state["status"] not in ("queued", "scanning"):
-                if state.get("scan_phase") != "complete":
+                if state.get("scan_phase") != "complete" and not (
+                        allow_incomplete and state.get("headers_completed") == state.get("headers_total")):
                     raise AssertionError(f"Incomplete scan: {state}")
                 break
             time.sleep(0.02)
@@ -67,21 +70,31 @@ def run_one(root, destination, readers, limit):
         initial = scan()
         entries = content()
         retry_count = sum(e["recognition"] != "unsupported" and e["metadata_state"] == "unavailable" for e in entries)
-        rescan = scan(refresh=True)
-        assert rescan["state"]["headers_total"] == retry_count, (rescan, retry_count)
-        assert content() == entries, "Rescan changed metadata or source identities"
-        generation = rescan["state"]["generation"]
-        revision = indexer.revision
-        time.sleep(2)
-        assert indexer.root_snapshots()[0]["generation"] == generation
-        assert indexer.revision == revision, "Unexpected background rescan"
+        rescan = None
+        if rescan_check:
+            rescan = scan(refresh=True)
+            assert rescan["state"]["headers_total"] == retry_count, (rescan, retry_count)
+            assert content() == entries, "Rescan changed metadata or source identities"
+            generation = rescan["state"]["generation"]
+            revision = indexer.revision
+            time.sleep(2)
+            assert indexer.root_snapshots()[0]["generation"] == generation
+            assert indexer.revision == revision, "Unexpected background rescan"
+        header_seconds = _header_seconds(initial["samples"])
         (destination / "entries.json").write_text(json.dumps(entries, ensure_ascii=False, indent=2), encoding="utf-8")
         result = dict(readers=readers or 1, implementation="legacy" if readers == 0 else "parallel",
-            initial=initial, rescan=rescan, entries_digest=digest(entries), entries=len(entries))
+            threads=indexer.header_threads, initial=initial, rescan=rescan, header_seconds=header_seconds,
+            entries_digest=digest(entries), entries=len(entries))
         (destination / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
         return result, entries
     finally:
         indexer.stop()
+
+
+def _header_seconds(samples):
+    """Seconds from the first metadata-phase sample to the end of the scan."""
+    started = next((s["seconds"] for s in samples if s["scan_phase"] == "metadata"), None)
+    return None if started is None else round(samples[-1]["seconds"] - started, 2)
 
 
 def main():
@@ -91,6 +104,10 @@ def main():
     parser.add_argument("--order", default="0,2,4,4,2,0", help="0 uses unchanged legacy serial path")
     parser.add_argument("--limit", type=float, default=1800)
     parser.add_argument("--resume", action="store_true", help="Reuse completed runs from this exact benchmark directory")
+    parser.add_argument("--threads", type=int, help="Headers in flight per reader process (Spec 127.1); default: the app's")
+    parser.add_argument("--allow-incomplete", action="store_true",
+                        help="Accept a partially traversed root when every discovered header was checked")
+    parser.add_argument("--no-rescan", action="store_true", help="Skip the unchanged-rescan check")
     args = parser.parse_args()
     order = [int(n) for n in args.order.split(",")]
     if any(n not in (0, 1, 2, 3, 4) for n in order):
@@ -112,12 +129,15 @@ def main():
             assert result["readers"] == (readers or 1)
             assert result["implementation"] == ("legacy" if readers == 0 else "parallel")
         else:
-            result, entries = run_one(args.root, destination, readers, args.limit)
+            result, entries = run_one(args.root, destination, readers, args.limit, args.threads,
+                                      args.allow_incomplete, not args.no_rescan)
         if baseline is None:
             baseline = entries
         assert entries == baseline, "Metadata, classification or source identity differs between runs"
         results.append(result)
-        print(f"Completed: {result['initial']['seconds']:.2f}s; rescan {result['rescan']['seconds']:.2f}s; {result['entries']} identical entries", flush=True)
+        rescan_text = f"rescan {result['rescan']['seconds']:.2f}s" if result.get("rescan") else "no rescan"
+        print(f"Completed: {result['initial']['seconds']:.2f}s (headers {result.get('header_seconds')}s, "
+              f"{result.get('threads')} per reader); {rescan_text}; {result['entries']} identical entries", flush=True)
         summary = dict(order=order, results=results, exact_parity=True,
             median_seconds={str(n): statistics.median(r["initial"]["seconds"] for r in results if r["implementation"] == ("legacy" if n == 0 else "parallel") and r["readers"] == (n or 1)) for n in set(order[:len(results)])},
             caveat="Fresh application catalogs; OS/NAS caches are not flushed. Alternating order reduces but cannot remove cache/network variation.")
