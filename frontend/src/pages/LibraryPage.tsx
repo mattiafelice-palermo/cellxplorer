@@ -1,6 +1,9 @@
 import { CellMassInput } from "../components/CellMassInput";
 import cellTableClasses from "./LibraryPage.module.css";
 import { useImportedCellHighlight } from "./useImportedCellHighlight";
+import { importRevealNoticeText } from "../importedCellHighlight";
+import { NewAnalysisFromCellsModal } from "../components/NewAnalysisFromCellsModal";
+import { analysisEntriesForCells, defaultAnalysisNameForCells } from "../cellAnalysisCreate";
 import { StickyTableScrollArea } from "../components/StickyTableScrollArea";
 import { ColumnResizeHandle, useColumnWidths } from "../components/ColumnResizeHandle";
 import {
@@ -37,6 +40,7 @@ import {
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  IconChartLine,
   IconChevronDown,
   IconChevronRight,
   IconCircleCheck,
@@ -1102,6 +1106,7 @@ export function LibraryPage() {
   const [lastSelectedCellId, setLastSelectedCellId] = useState<number | null>(null);
   const [groupDialogOpen, setGroupDialogOpen] = useState(false);
   const [placeCellsOpen, setPlaceCellsOpen] = useState(false);
+  const [newAnalysisOpen, setNewAnalysisOpen] = useState(false);
   const [placeCellOpen, setPlaceCellOpen] = useState(false);
   const [addToGroupDialogOpen, setAddToGroupDialogOpen] = useState(false);
   const [targetGroupId, setTargetGroupId] = useState<string | null>(null);
@@ -1860,7 +1865,11 @@ export function LibraryPage() {
   );
   const cellPageCount = Math.max(1, Math.ceil(filteredSortedRows.length / cellPageSize));
   const safeCellPage = Math.min(cellPage, cellPageCount);
-  const cellTableBody = useImportedCellHighlight(filteredSortedRows, safeCellPage, cellPageSize, setCellPage);
+  const importReveal = useImportedCellHighlight(
+    filteredSortedRows, safeCellPage, cellPageSize, setCellPage,
+    { updatedAt: cells.dataUpdatedAt, fetching: cells.isFetching },
+  );
+  const cellTableBody = importReveal.body;
   const pageStart = (safeCellPage - 1) * cellPageSize;
   const pageRows = filteredSortedRows.slice(pageStart, pageStart + cellPageSize);
   const pageCells = pageRows.map((row) => row.cell);
@@ -2163,6 +2172,15 @@ export function LibraryPage() {
           <Button
             variant="default"
             size="sm"
+            leftSection={<IconChartLine size={15} />}
+            disabled={selectedCellIds.size === 0}
+            onClick={() => setNewAnalysisOpen(true)}
+          >
+            New analysis
+          </Button>
+          <Button
+            variant="default"
+            size="sm"
             leftSection={<IconFolder size={15} />}
             disabled={selectedCellIds.size === 0}
             onClick={() => setPlaceCellsOpen(true)}
@@ -2254,6 +2272,28 @@ export function LibraryPage() {
         </Paper>
       ) : (
         <>
+        {importReveal.elsewhere && (
+          <Alert
+            color="teal"
+            variant="light"
+            radius="md"
+            p="xs"
+            icon={<IconInfoCircle size={16} />}
+            role="status"
+          >
+            <Group justify="space-between" gap="sm" wrap="wrap">
+              <Text size="sm">{importRevealNoticeText(importReveal.elsewhere)}</Text>
+              <Group gap="xs" wrap="nowrap">
+                <Button size="compact-sm" variant="light" color="teal" onClick={importReveal.showImported}>
+                  Show imported Cells
+                </Button>
+                <Button size="compact-sm" variant="subtle" color="gray" onClick={importReveal.dismiss}>
+                  Dismiss
+                </Button>
+              </Group>
+            </Group>
+          </Alert>
+        )}
         {/* Above the table, directly under the pagination controls: at the foot of a
             full page of rows this prompt sits below the fold and is never seen. */}
         {selectionScope.showSelectAllMatchingPrompt && (
@@ -2422,6 +2462,15 @@ export function LibraryPage() {
         />
       ) : null}
 
+      {newAnalysisOpen ? (
+        <NewAnalysisFromCellsModal
+          opened={newAnalysisOpen}
+          onClose={() => setNewAnalysisOpen(false)}
+          defaultName={defaultAnalysisNameForCells(selectedCells, selectedCellIds.size)}
+          entries={analysisEntriesForCells(filteredSortedRows.map((row) => row.cell.id), selectedCellIds)}
+          excludedGroupCount={selectedGroupIds.size}
+        />
+      ) : null}
       {placeCellsOpen ? (
         <PlaceInFoldersModal
           opened={placeCellsOpen}

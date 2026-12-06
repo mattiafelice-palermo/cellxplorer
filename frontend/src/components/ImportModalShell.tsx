@@ -32,6 +32,7 @@ export function ImportModalShell({
   progress,
   actions,
   closeDisabled = false,
+  closeDisabledReason,
   escapeDisabled = false,
   fill = false,
   children,
@@ -51,6 +52,8 @@ export function ImportModalShell({
   /** Footer buttons. Wrap trailing controls in `ImportModalPrimaryActions`. */
   actions?: ReactNode;
   closeDisabled?: boolean;
+  /** Says why the close button does nothing while `closeDisabled` holds. */
+  closeDisabledReason?: string;
   /** A nested popup owns Escape while leaving the loader's close button usable. */
   escapeDisabled?: boolean;
   /**
@@ -67,6 +70,12 @@ export function ImportModalShell({
       opened={opened}
       onClose={closeDisabled ? () => undefined : onClose}
       closeOnEscape={!closeDisabled && !escapeDisabled}
+      closeButtonProps={closeDisabled ? {
+        "aria-disabled": true,
+        "aria-label": closeDisabledReason ?? "Close is unavailable right now",
+        title: closeDisabledReason,
+        style: { opacity: 0.4, cursor: "not-allowed" },
+      } : undefined}
       // A plain string keeps the accessible name to the step itself. Step 2
       // previously nested its buttons here, so screen readers announced
       // "Choose files to importBackContinue with 12 files".

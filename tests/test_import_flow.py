@@ -1105,6 +1105,46 @@ class ImportFlowTests(unittest.TestCase):
         self.assertEqual(conflict["cell_name"], "Already there")
         self.assertEqual(conflict["filenames"], ["candidate.ndax"])
         self.assertEqual(conflict["staged_names"], ["candidate.ndax"])
+        # Spec 129 J: the message names the staged file and the existing Cell.
+        existing = db.query(Cell).filter(Cell.name == "Already there").one()
+        self.assertEqual(conflict["cell_id"], existing.id)
+        message = raised.exception.detail["message"]
+        self.assertIn("candidate.ndax", message)
+        self.assertIn('"Already there"', message)
+
+    def test_existing_name_conflict_message_names_every_file_and_cell(self):
+        db = self.make_session()
+        for index in range(5):
+            db.add(Cell(name=f"Cell {index}"))
+        db.commit()
+        request = files.ImportCellsRequest(
+            cells=[
+                files.ImportCellDraft(
+                    cell_name=f"Cell {index}", staged_name=f"f{index}.ndax", filename=f"f{index}.ndax"
+                )
+                for index in range(5)
+            ]
+            + [files.ImportCellDraft(cell_name="Fresh", staged_name="fresh.ndax", filename="fresh.ndax")]
+        )
+        with self.assertRaises(files.HTTPException) as raised:
+            files._validate_import_cell_names(request, db)
+        detail = raised.exception.detail
+        self.assertEqual([item["cell_name"] for item in detail["conflicts"]], [f"Cell {i}" for i in range(5)])
+        self.assertIn('f0.ndax would become "Cell 0"', detail["message"])
+        self.assertIn("and 2 more", detail["message"])
+        self.assertNotIn("fresh.ndax", detail["message"])
+
+    def test_duplicate_submitted_names_message_names_the_files(self):
+        db = self.make_session()
+        request = files.ImportCellsRequest(
+            cells=[
+                files.ImportCellDraft(cell_name="A", staged_name="a.ndax", filename="a.ndax"),
+                files.ImportCellDraft(cell_name=" A ", staged_name="b.ndax", filename="b.ndax"),
+            ],
+        )
+        with self.assertRaises(files.HTTPException) as raised:
+            files._validate_import_cell_names(request, db)
+        self.assertIn('a.ndax, b.ndax would all become "A"', raised.exception.detail["message"])
 
     def test_endpoint_rejects_duplicate_names_before_queueing_registration(self):
         db = self.make_session()

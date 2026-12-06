@@ -4,6 +4,7 @@ import { CellMassInput } from "../components/CellMassInput";
 import { inspectPathsWithReadModes, mprReadModeForPath, type MprReadModes } from "../mprReadMode";
 import {
   Alert,
+  Anchor,
   Badge,
   Box,
   Button,
@@ -63,6 +64,18 @@ import {
 } from "react";
 import { useSearchParams } from "react-router-dom";
 import { importedCellHighlightKey, queueImportedCells, type ImportedCellHighlight } from "../importedCellHighlight";
+import {
+  batchDuplicateOf,
+  draftConflictLabel,
+  duplicateRemovalPlan,
+  duplicateRemovalTooltip,
+  existingCellNameIndex,
+  includedReviewDrafts,
+  removedDraftSnapshot,
+  restoreRemovedDrafts,
+  reviewNameConflicts,
+  serverNameConflicts,
+} from "../importReviewConflicts";
 
 import {
   ActiveMaterialPresetSettings,
@@ -76,6 +89,7 @@ import {
   ImportPreviewResult,
   ImportRawDataResult,
   BackgroundJob,
+  ApiError,
   get,
   post,
   Tree,
@@ -107,10 +121,7 @@ import {
 import { estimateImportTiming, readImportTimingHistory } from "../importTiming";
 import {
   cleanupStagedReplicateGroups,
-  exactDuplicateCount,
-  includedSeparateCellDrafts,
   isRegisteredExactDuplicate,
-  removeAllRegisteredDuplicates,
   removeStagedDraft,
 } from "../importDraftPolicy";
 import {
@@ -121,7 +132,7 @@ import {
   type ImportProgressStage,
 } from "../importProgress";
 import { recordImportTimingSample } from "../importTiming";
-import { defaultImportCellName, importNameConflicts } from "../importNamePolicy";
+import { defaultImportCellName } from "../importNamePolicy";
 import { useImportJobProgress } from "../useImportJobProgress";
 import {
   importPreviewQueryKey,
@@ -1012,7 +1023,9 @@ function continuedCellDraftFrom(draft: ImportDraft | undefined): ContinuedCellDr
 }
 
 function appendUniqueDrafts(current: ImportDraft[], files: ImportPreview[]): ImportDraft[] {
-  const hashes = new Set(current.map((draft) => draft.hash.toLowerCase()).filter(Boolean));
+  // The same path selected twice is one file. A copy with the same contents at
+  // another path stays visible as "Duplicate of …" (Spec 129 E) and is skipped
+  // by includedReviewDrafts.
   const paths = new Set(
     current
       .map((draft) => draft.source_path?.trim().toLowerCase())
@@ -1020,17 +1033,17 @@ function appendUniqueDrafts(current: ImportDraft[], files: ImportPreview[]): Imp
   );
   const added: ImportDraft[] = [];
   for (const file of files) {
-    const hash = file.hash.toLowerCase();
     const path = file.source_path?.trim().toLowerCase() ?? null;
-    if ((hash && hashes.has(hash)) || (path && paths.has(path))) continue;
+    if (path && paths.has(path)) continue;
     added.push(importDraft(file));
-    if (hash) hashes.add(hash);
     if (path) paths.add(path);
   }
   return added;
 }
 
 const RAW_PAGE_SIZE = 100;
+const IMPORT_REGISTERING_CLOSE_REASON =
+  "Registration keeps running in the background after the dialog closes. The new Cells appear in the Cell Database when it finishes.";
 
 function combinedMetadata(draft: ImportDraft) {
   return {
@@ -1066,6 +1079,7 @@ function ImportModal({
   onAddMoreSources,
   onRemoveSource,
   onRemoveSources,
+  onRestoreSources,
   onPreviewRequested,
   addingMore,
   onSaved,
@@ -1082,6 +1096,7 @@ function ImportModal({
   onAddMoreSources: () => void;
   onRemoveSource: (stagedName: string) => void;
   onRemoveSources: (stagedNames: string[]) => void;
+  onRestoreSources: (removed: { draft: ImportDraft; index: number }[]) => void;
   onPreviewRequested: (draft: ImportPreviewDraftState, retry?: boolean) => void;
   addingMore: boolean;
   onSaved: () => void | Promise<void>;
@@ -1333,21 +1348,77 @@ function ImportModal({
     return map;
   }, [replicateGroups]);
 
-  const includedDrafts = useMemo(() => includedSeparateCellDrafts(drafts), [drafts]);
-  const cellNameConflicts = useMemo(
-    () => importNameConflicts(includedDrafts),
-    [includedDrafts],
+  const includedDrafts = useMemo(() => includedReviewDrafts(drafts), [drafts]);
+  const batchDuplicates = useMemo(() => batchDuplicateOf(drafts), [drafts]);
+  // Spec 129 J: Cell names already in the library, from the shared startup
+  // list, so a conflict shows on its card before Import is pressed.
+  const libraryCellNames = useQuery({
+    queryKey: ["cells", ""],
+    queryFn: () => get<{ id: number; name: string }[]>("/api/cells"),
+    enabled: opened,
+    staleTime: 10_000,
+  });
+  const existingCellNames = useMemo(() => existingCellNameIndex(libraryCellNames.data), [libraryCellNames.data]);
+  const [serverConflicts, setServerConflicts] = useState<{ cell_name: string; cell_id: number | null }[]>([]);
+  useEffect(() => {
+    if (!opened) setServerConflicts([]);
+  }, [opened]);
+  const nameConflicts = useMemo(
+    () => reviewNameConflicts(includedDrafts, existingCellNames, serverConflicts),
+    [existingCellNames, includedDrafts, serverConflicts],
   );
-  const conflictingCellNames = useMemo(
-    () => new Set(cellNameConflicts.map((conflict) => conflict.name)),
-    [cellNameConflicts],
-  );
-  const hasCellNameConflicts = cellNameConflicts.length > 0;
-  const duplicateCount = exactDuplicateCount(drafts);
+  const hasCellNameConflicts = nameConflicts.groups.length > 0;
+  const duplicatePlan = useMemo(() => duplicateRemovalPlan(drafts), [drafts]);
+  const duplicateCount = duplicatePlan.alreadyImported.length;
+  const removableDuplicateCount = duplicatePlan.all.length;
+  const bulkRemove = (names: string[], message: string) => {
+    if (!names.length) return;
+    const removed = removedDraftSnapshot(drafts, names);
+    const groupsBefore = replicateGroups;
+    const wanted = new Set(names);
+    setReplicateGroups(cleanupStagedReplicateGroups(
+      replicateGroups,
+      new Set(drafts.filter((item) => !wanted.has(item.staged_name)).map((item) => item.staged_name)),
+    ));
+    setSelectedStagedNames((current) => new Set([...current].filter((name) => !wanted.has(name))));
+    onRemoveSources(names);
+    const id = `import-bulk-remove-${Date.now()}`;
+    notifications.show({
+      id,
+      color: "teal",
+      position: "bottom-left",
+      autoClose: 10_000,
+      message: (
+        <Group gap="sm" wrap="nowrap" justify="space-between">
+          <Text size="sm">{message}</Text>
+          <Button
+            size="compact-sm"
+            variant="subtle"
+            onClick={() => {
+              onRestoreSources(removed);
+              setReplicateGroups(groupsBefore);
+              notifications.hide(id);
+            }}
+          >
+            Undo
+          </Button>
+        </Group>
+      ),
+    });
+  };
   const removeAllDuplicates = () => {
-    const next = removeAllRegisteredDuplicates(drafts, replicateGroups, active);
-    setReplicateGroups(next.groups);
-    onRemoveSources(drafts.filter(isRegisteredExactDuplicate).map((item) => item.staged_name));
+    const count = duplicatePlan.all.length;
+    bulkRemove(duplicatePlan.all, `Removed ${count} duplicate${count === 1 ? "" : "s"} from this import.`);
+  };
+  const removeConflictingFiles = () => {
+    const count = nameConflicts.removable.length;
+    bulkRemove(nameConflicts.removable, `Removed ${count} conflicting file${count === 1 ? "" : "s"} from this import.`);
+  };
+  const revealDraft = (stagedName: string) => {
+    const index = drafts.findIndex((item) => item.staged_name === stagedName);
+    if (index < 0) return;
+    activateDraft(index);
+    setSelectedStagedNames(new Set([stagedName]));
   };
 
   const createGroup = () => {
@@ -1524,6 +1595,10 @@ function ImportModal({
       qc.invalidateQueries({ queryKey: ["activity"] });
     },
     onError: (e: Error, variables) => {
+      if (e instanceof ApiError) {
+        const reported = serverNameConflicts(e.detail);
+        if (reported.length) setServerConflicts(reported);
+      }
       if (variables?.mode === "continued") {
         continuedSubmissionLocked.current = false;
         void qc.invalidateQueries({ queryKey: ["continued-import-inspection"] });
@@ -1566,6 +1641,9 @@ function ImportModal({
   const effectiveRegistrationUi = committedRegistrationFailure
     ? { ...registrationUi, editingLocked: true }
     : registrationUi;
+  // Spec 129 A: from the moment Import is pressed until registration has
+  // committed or failed, the review cannot be resubmitted or left with Back.
+  const registering = registrationUi.closeLocked;
 
   const continueInBackground = useCallback(() => {
     if (handoffStarted.current || handoffPending) return;
@@ -1694,20 +1772,26 @@ function ImportModal({
         opened={opened}
         onClose={registrationAccepted && registrationCommitted ? continueInBackground : handleClose}
         closeDisabled={effectiveRegistrationUi.closeLocked}
+        closeDisabledReason={registering ? IMPORT_REGISTERING_CLOSE_REASON : undefined}
         title="Import cells"
         step={3}
         fill
         notice={
-          duplicateCount > 0 || hasCellNameConflicts || committedRegistrationFailure ? (
+          duplicateCount > 0 || batchDuplicates.size > 0 || hasCellNameConflicts || committedRegistrationFailure ? (
             <Stack gap="xs">
               {committedRegistrationFailure && (
                 <Alert color="orange" icon={<IconAlertTriangle size={16} />} p="xs">
                   Cell registration committed, but its background handoff reported a failure. Return to the program to inspect the import job; do not resubmit these sources.
                 </Alert>
               )}
-              {duplicateCount > 0 && (
+              {(duplicateCount > 0 || batchDuplicates.size > 0) && (
                 <Alert color="orange" icon={<IconAlertTriangle size={16} />} p="xs">
-                  {duplicateCount} already imported — will be skipped. They remain visible until removed.
+                  {[
+                    duplicateCount > 0 ? `${duplicateCount} already imported` : null,
+                    batchDuplicates.size > 0
+                      ? `${batchDuplicates.size} duplicate${batchDuplicates.size === 1 ? "" : "s"} of another staged file`
+                      : null,
+                  ].filter(Boolean).join(" and ")} — will be skipped. They remain visible until removed.
                   {includedDrafts.length === 0 && (
                     <Text size="sm" fw={600} mt={4}>
                       All selected files are already in the Cell Database.
@@ -1717,17 +1801,56 @@ function ImportModal({
               )}
               {hasCellNameConflicts && (
                 <Alert color="red" icon={<IconAlertTriangle size={16} />} p="xs">
-                  <Text size="sm" fw={600}>
-                    Rename the conflicting Cell names before importing.
-                  </Text>
-                  <Text size="sm" mt={4}>
-                    {cellNameConflicts.map((conflict) => (
-                      <span key={conflict.name}>
-                        {conflict.name}: {conflict.drafts.map((item) => item.filename).join(", ")}
-                        <br />
-                      </span>
+                  <Group justify="space-between" align="flex-start" wrap="nowrap" gap="sm">
+                    <Text size="sm" fw={600}>
+                      Rename the conflicting Cell names before importing.
+                    </Text>
+                    <Tooltip
+                      label="Takes out every file whose name is already a Cell, and all but the first file of names used twice in this batch. You can undo it."
+                      multiline
+                      w={320}
+                      withArrow
+                    >
+                      <Button
+                        size="compact-sm"
+                        variant="light"
+                        color="red"
+                        disabled={registering || nameConflicts.removable.length === 0}
+                        onClick={removeConflictingFiles}
+                      >
+                        Remove conflicting files ({nameConflicts.removable.length})
+                      </Button>
+                    </Tooltip>
+                  </Group>
+                  <Stack gap={2} mt={4}>
+                    {nameConflicts.groups.slice(0, 6).map((conflict) => (
+                      <Text key={`${conflict.kind}:${conflict.name}`} size="sm">
+                        {conflict.files.map((file, index) => (
+                          <span key={file.staged_name}>
+                            {index > 0 && ", "}
+                            <Anchor
+                              component="button"
+                              type="button"
+                              size="sm"
+                              c="red.8"
+                              underline="always"
+                              onClick={() => revealDraft(file.staged_name)}
+                            >
+                              {file.filename}
+                            </Anchor>
+                          </span>
+                        ))}
+                        {conflict.kind === "existing"
+                          ? <> would become “{conflict.name}”, which is already a Cell in the library.</>
+                          : <> would all become “{conflict.name}”.</>}
+                      </Text>
                     ))}
-                  </Text>
+                    {nameConflicts.groups.length > 6 && (
+                      <Text size="xs" c="dimmed">
+                        And {nameConflicts.groups.length - 6} more names. Each conflicting file is marked in Loaded files.
+                      </Text>
+                    )}
+                  </Stack>
                 </Alert>
               )}
             </Stack>
@@ -1775,7 +1898,7 @@ function ImportModal({
                 <Button
                   variant="default"
                   leftSection={<IconArrowLeft size={15} />}
-                  disabled={save.isPending}
+                  disabled={registering}
                   onClick={onBack}
                 >
                   Back
@@ -1799,14 +1922,24 @@ function ImportModal({
                 </Button>
               ) : (
                 <>
-                  <Button variant="default" disabled={save.isPending} onClick={handleClose}>
-                    Cancel
-                  </Button>
+                  {registering && !save.isPending ? (
+                    // Closing does not stop the registration job; say so
+                    // instead of offering a "Cancel" that cancels nothing.
+                    <Tooltip label={IMPORT_REGISTERING_CLOSE_REASON} multiline w={300} withArrow>
+                      <Button variant="default" onClick={handleClose}>
+                        Close
+                      </Button>
+                    </Tooltip>
+                  ) : (
+                    <Button variant="default" disabled={save.isPending} onClick={handleClose}>
+                      Cancel
+                    </Button>
+                  )}
                   {continuedMode ? (
                     <Button
                       leftSection={<IconDeviceFloppy size={16} />}
-                      disabled={!continuedSubmissionState.canSubmit || continuedSubmissionLocked.current || registrationAccepted || save.isPending}
-                      loading={save.isPending}
+                      disabled={!continuedSubmissionState.canSubmit || continuedSubmissionLocked.current || registrationAccepted || registering}
+                      loading={registering}
                       onClick={submitContinuedImport}
                     >
                       {registrationAccepted ? "Import accepted" : "Import one continued cell"}
@@ -1814,9 +1947,10 @@ function ImportModal({
                   ) : (
                     <Button
                       leftSection={<IconDeviceFloppy size={16} />}
-                      disabled={!canSave}
-                      loading={save.isPending}
+                      disabled={!canSave || registering}
+                      loading={registering}
                       onClick={() => {
+                        if (registering) return;
                         const jobToken = newImportJobToken();
                         registerStartedAt.current = Date.now();
                         setRegistrationAccepted(false);
@@ -1911,14 +2045,16 @@ function ImportModal({
               wrap="wrap"
               style={{ minWidth: 0, flex: "none" }}
             >
-              <Button
-                variant="subtle"
-                color="red"
-                disabled={duplicateCount === 0 || save.isPending}
-                onClick={removeAllDuplicates}
-              >
-                Remove all already imported
-              </Button>
+              <Tooltip label={duplicateRemovalTooltip(duplicatePlan)} multiline w={300} withArrow>
+                <Button
+                  variant="subtle"
+                  color="red"
+                  disabled={removableDuplicateCount === 0 || registering}
+                  onClick={removeAllDuplicates}
+                >
+                  Remove duplicates ({removableDuplicateCount})
+                </Button>
+              </Tooltip>
               <Button
                 variant="default"
                 leftSection={<IconPlus size={16} />}
@@ -2104,15 +2240,22 @@ function ImportModal({
                            const groups = stagedNameToGroups.get(item.staged_name) ?? [];
                            const checked = selectedStagedNames.has(item.staged_name);
                            const duplicate = isRegisteredExactDuplicate(item);
+                           const copyOf = batchDuplicates.get(item.staged_name);
+                           const nameConflict = nameConflicts.byStagedName.get(item.staged_name);
+                           const flagged = duplicate || Boolean(copyOf) || Boolean(nameConflict);
                            const previewError = item.preview_state.status === "error"
                              ? item.preview_state.message
                              : null;
-                           const stateLabel = item.metadata_only
+                           const stateLabel = duplicate
+                             ? "Already imported"
+                             : copyOf
+                               ? `Duplicate of ${copyOf.filename}`
+                             : nameConflict
+                               ? draftConflictLabel(nameConflict)
+                             : item.metadata_only
                              ? "Metadata only"
                              : previewError
                               ? "Capacity preview unavailable"
-                             : duplicate
-                               ? "Already imported"
                                : item.import_match?.kind === "possible_update"
                                   ? "Similar library file"
                                  : item.preview_state.status === "loading"
@@ -2130,12 +2273,12 @@ function ImportModal({
                                  style={{
                                    cursor: "pointer",
                                    borderColor: index === active ? "var(--mantine-primary-color-5)" : undefined,
-                                   background: conflictingCellNames.has(item.cell_name.trim())
+                                   background: nameConflict
                                      ? "light-dark(var(--mantine-color-red-0), var(--mantine-color-dark-8))"
                                      : checked
                                        ? "light-dark(var(--mantine-primary-color-0), var(--mantine-primary-color-9))"
                                        : undefined,
-                                   boxShadow: conflictingCellNames.has(item.cell_name.trim())
+                                   boxShadow: nameConflict
                                      ? "inset 3px 0 0 var(--mantine-color-red-6)"
                                      : undefined,
                                  }}
@@ -2173,11 +2316,16 @@ function ImportModal({
                                        <Text size="xs" c="dimmed" style={{ flex: "none" }} aria-hidden="true">
                                          ·
                                        </Text>
-                                        {item.metadata_only || duplicate ? (
-                                         <IconAlertTriangle size={13} color="var(--mantine-color-orange-7)" aria-hidden="true" style={{ flex: "none" }} />
+                                        {item.metadata_only || flagged ? (
+                                         <IconAlertTriangle size={13} color={nameConflict ? "var(--mantine-color-red-7)" : "var(--mantine-color-orange-7)"} aria-hidden="true" style={{ flex: "none" }} />
                                        ) : null}
-                                        <Tooltip label={previewError ? `The capacity preview could not be prepared: ${previewError}. Review the source before importing; import may also fail.` : item.import_match?.kind === "possible_update" ? "A library file has a similar name or path. Its checksum differs; importing this file will not replace the existing cell." : stateLabel} multiline w={360} withArrow>
-                                          <Text size="xs" truncate c={duplicate ? "red" : item.metadata_only ? "orange" : "dimmed"}>
+                                        <Tooltip label={
+                                          duplicate ? "This exact file is already in the Cell Database. It will be skipped."
+                                          : copyOf ? `This file has the same contents as ${copyOf.filename}, which stays in the import. This copy will be skipped.`
+                                          : nameConflict?.kind === "existing" ? `This file would create a Cell named “${nameConflict.cellName}”, but that Cell already exists. Rename it before importing.`
+                                          : nameConflict ? `${stateLabel}. Give each file its own Cell name before importing.`
+                                          : previewError ? `The capacity preview could not be prepared: ${previewError}. Review the source before importing; import may also fail.` : item.import_match?.kind === "possible_update" ? "A library file has a similar name or path. Its checksum differs; importing this file will not replace the existing cell." : stateLabel} multiline w={360} withArrow>
+                                          <Text size="xs" truncate c={duplicate || nameConflict ? "red" : copyOf || item.metadata_only ? "orange" : "dimmed"}>
                                             {stateLabel}
                                           </Text>
                                         </Tooltip>
@@ -2281,9 +2429,21 @@ function ImportModal({
                 </Alert>
               )}
 
+              {batchDuplicates.get(draft.staged_name) && (
+                <Alert color="orange" icon={<IconAlertTriangle size={16} />} p="xs">
+                  Duplicate of {batchDuplicates.get(draft.staged_name)?.filename}. This copy has the same contents and will be skipped.
+                </Alert>
+              )}
               <TextInput
                 label="Cell name"
                 value={draft.cell_name}
+                error={(() => {
+                  const conflict = nameConflicts.byStagedName.get(draft.staged_name);
+                  if (!conflict) return undefined;
+                  return conflict.kind === "existing"
+                    ? `A Cell named “${conflict.cellName}” already exists. Choose another name.`
+                    : `${draftConflictLabel(conflict)}. Give each file its own name.`;
+                })()}
                 onChange={(e) =>
                   onChange(active, { ...draft, cell_name: e.currentTarget.value })
                 }
@@ -3115,6 +3275,9 @@ export function ImportCellsLauncher({
           setDrafts(next.drafts);
           setActive(next.activeIndex ?? 0);
         }}
+        onRestoreSources={(removed) => {
+          setDrafts((current) => restoreRemovedDrafts(current, removed));
+        }}
         onRemoveSources={(stagedNames) => {
           const names = new Set(stagedNames);
           setDrafts((current) => {
@@ -3475,6 +3638,9 @@ export function InboxPage() {
           const next = removeStagedDraft(drafts, [], active, stagedName);
           setDrafts(next.drafts);
           setActive(next.activeIndex ?? 0);
+        }}
+        onRestoreSources={(removed) => {
+          setDrafts((current) => restoreRemovedDrafts(current, removed));
         }}
         onRemoveSources={(stagedNames) => {
           const names = new Set(stagedNames);

@@ -1665,7 +1665,13 @@ def _validate_import_cell_names(req: ImportCellsRequest, db: Session) -> None:
             409,
             _import_name_conflict_detail(
                 "duplicate_submitted_cell_names",
-                "Multiple submitted files use the same Cell name. Rename the conflicting Cells before importing.",
+                "Several staged files would get the same Cell name: "
+                + "; ".join(
+                    f'{_conflict_files(conflict)} would all become "{conflict["cell_name"]}"'
+                    for conflict in duplicate_conflicts[:3]
+                )
+                + (f"; and {len(duplicate_conflicts) - 3} more" if len(duplicate_conflicts) > 3 else "")
+                + ". Rename them before importing.",
                 duplicate_conflicts,
             ),
         )
@@ -1674,29 +1680,47 @@ def _validate_import_cell_names(req: ImportCellsRequest, db: Session) -> None:
     # cheaper than one lookup per draft, this makes the validation boundary
     # obvious: no parsing, hashing, or continuation checks precede it.
     submitted_names = list(grouped)
-    existing_names = {
-        name
-        for (name,) in db.query(Cell.name).filter(Cell.name.in_(submitted_names)).all()
+    existing_ids = {
+        name: cell_id
+        for (name, cell_id) in db.query(Cell.name, Cell.id).filter(Cell.name.in_(submitted_names)).all()
     }
     existing_conflicts = [
         {
             "name": name,
             "cell_name": name,
+            "cell_id": existing_ids[name],
             "filenames": grouped[name][0]["filenames"],
             "staged_names": grouped[name][0]["staged_names"],
         }
         for name in submitted_names
-        if name in existing_names
+        if name in existing_ids
     ]
     if existing_conflicts:
         raise HTTPException(
             409,
             _import_name_conflict_detail(
                 "cell_name_already_exists",
-                "A Cell with this name already exists. Rename the conflicting Cell before importing.",
+                _existing_cell_name_conflict_message(existing_conflicts),
                 existing_conflicts,
             ),
         )
+
+
+def _conflict_files(conflict: dict) -> str:
+    return ", ".join(conflict["filenames"]) or "A staged file"
+
+
+def _existing_cell_name_conflict_message(conflicts: list[dict]) -> str:
+    """Name each staged file and the existing Cell it collides with (Spec 129 J)."""
+    shown = [
+        f'{_conflict_files(conflict)} would become "{conflict["cell_name"]}", '
+        f"which is already a Cell in the library"
+        for conflict in conflicts[:3]
+    ]
+    more = len(conflicts) - len(shown)
+    tail = f"; and {more} more" if more > 0 else ""
+    noun = "it" if len(conflicts) == 1 else "them"
+    return f"{'; '.join(shown)}{tail}. Rename {noun} before importing."
 
 
 def _translate_import_integrity_error(

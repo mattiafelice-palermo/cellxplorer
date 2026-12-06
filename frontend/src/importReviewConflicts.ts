@@ -1,0 +1,201 @@
+/**
+ * Spec 129 E and J: duplicates and Cell-name conflicts in the import review.
+ *
+ * Pure policy so the review, its banners and its bulk actions agree on which
+ * staged file is a duplicate of which, and which file collides with which Cell.
+ */
+import { isRegisteredExactDuplicate, type ImportDraftLike } from "./importDraftPolicy.ts";
+
+export type ReviewDraftLike = ImportDraftLike & {
+  filename: string;
+  cell_name: string;
+  hash?: string | null;
+};
+
+export interface StagedFileRef {
+  staged_name: string;
+  filename: string;
+}
+
+/**
+ * Exact copies inside the staged batch. The first copy in staging order is
+ * kept; every later copy maps to it. Files that are already in the library
+ * are reported as already imported instead, so they never count here.
+ */
+export function batchDuplicateOf<T extends ReviewDraftLike>(drafts: readonly T[]): Map<string, StagedFileRef> {
+  const firstByHash = new Map<string, StagedFileRef>();
+  const duplicates = new Map<string, StagedFileRef>();
+  for (const draft of drafts) {
+    const hash = draft.hash?.trim().toLowerCase();
+    if (!hash || isRegisteredExactDuplicate(draft)) continue;
+    const first = firstByHash.get(hash);
+    if (first) duplicates.set(draft.staged_name, first);
+    else firstByHash.set(hash, { staged_name: draft.staged_name, filename: draft.filename });
+  }
+  return duplicates;
+}
+
+/** Drafts that become Cells: not already imported and not an extra in-batch copy. */
+export function includedReviewDrafts<T extends ReviewDraftLike>(drafts: readonly T[]): T[] {
+  const duplicates = batchDuplicateOf(drafts);
+  return drafts.filter((draft) => !isRegisteredExactDuplicate(draft) && !duplicates.has(draft.staged_name));
+}
+
+export interface DuplicateRemovalPlan {
+  alreadyImported: string[];
+  batchCopies: string[];
+  /** Both lists, in staging order. */
+  all: string[];
+}
+
+export function duplicateRemovalPlan<T extends ReviewDraftLike>(drafts: readonly T[]): DuplicateRemovalPlan {
+  const duplicates = batchDuplicateOf(drafts);
+  const alreadyImported: string[] = [];
+  const batchCopies: string[] = [];
+  const all: string[] = [];
+  for (const draft of drafts) {
+    if (isRegisteredExactDuplicate(draft)) alreadyImported.push(draft.staged_name);
+    else if (duplicates.has(draft.staged_name)) batchCopies.push(draft.staged_name);
+    else continue;
+    all.push(draft.staged_name);
+  }
+  return { alreadyImported, batchCopies, all };
+}
+
+export function duplicateRemovalTooltip(plan: DuplicateRemovalPlan): string {
+  const parts = [
+    `${plan.alreadyImported.length} already imported`,
+    `${plan.batchCopies.length} extra ${plan.batchCopies.length === 1 ? "copy" : "copies"} in this batch`,
+  ];
+  return `Removes ${parts.join(" and ")}. The first copy of each file stays.`;
+}
+
+export interface ExistingCellRef {
+  id: number | null;
+  name: string;
+}
+
+export type DraftNameConflict =
+  | { kind: "existing"; cellName: string; cellId: number | null }
+  | { kind: "batch"; cellName: string; others: StagedFileRef[] };
+
+export interface NameConflictGroup {
+  name: string;
+  kind: "existing" | "batch";
+  cellId: number | null;
+  files: StagedFileRef[];
+}
+
+export interface ReviewNameConflicts {
+  byStagedName: Map<string, DraftNameConflict>;
+  groups: NameConflictGroup[];
+  /** Files removed by "Remove conflicting files": every file that collides
+   *  with an existing Cell, and every in-batch collision but the first. */
+  removable: string[];
+}
+
+/**
+ * Cell-name conflicts among the drafts that will be imported. `existing` maps a
+ * trimmed Cell name to the library Cell that owns it; `serverConflicts` adds
+ * names the backend reported in a 409 that the cached library list missed.
+ */
+export function reviewNameConflicts<T extends ReviewDraftLike>(
+  included: readonly T[],
+  existing: ReadonlyMap<string, ExistingCellRef>,
+  serverConflicts: readonly { cell_name: string; cell_id?: number | null }[] = [],
+): ReviewNameConflicts {
+  const known = new Map(existing);
+  for (const conflict of serverConflicts) {
+    const name = conflict.cell_name.trim();
+    if (name && !known.has(name)) known.set(name, { id: conflict.cell_id ?? null, name });
+  }
+  const grouped = new Map<string, T[]>();
+  for (const draft of included) {
+    const name = draft.cell_name.trim();
+    if (!name) continue;
+    grouped.set(name, [...(grouped.get(name) ?? []), draft]);
+  }
+  const byStagedName = new Map<string, DraftNameConflict>();
+  const groups: NameConflictGroup[] = [];
+  const removable: string[] = [];
+  for (const [name, members] of grouped) {
+    const files = members.map((draft) => ({ staged_name: draft.staged_name, filename: draft.filename }));
+    const owner = known.get(name);
+    if (owner) {
+      groups.push({ name, kind: "existing", cellId: owner.id, files });
+      for (const file of files) {
+        byStagedName.set(file.staged_name, { kind: "existing", cellName: owner.name, cellId: owner.id });
+        removable.push(file.staged_name);
+      }
+    } else if (members.length > 1) {
+      groups.push({ name, kind: "batch", cellId: null, files });
+      files.forEach((file, index) => {
+        byStagedName.set(file.staged_name, {
+          kind: "batch",
+          cellName: name,
+          others: files.filter((other) => other.staged_name !== file.staged_name),
+        });
+        if (index > 0) removable.push(file.staged_name);
+      });
+    }
+  }
+  return { byStagedName, groups, removable };
+}
+
+export function draftConflictLabel(conflict: DraftNameConflict): string {
+  return conflict.kind === "existing"
+    ? `Name taken by Cell “${conflict.cellName}”`
+    : `Same name as ${conflict.others.map((file) => file.filename).join(", ")}`;
+}
+
+export function existingCellNameIndex(cells: readonly { id: number; name: string }[] | undefined): Map<string, ExistingCellRef> {
+  const index = new Map<string, ExistingCellRef>();
+  for (const cell of cells ?? []) {
+    const name = cell.name.trim();
+    if (name && !index.has(name)) index.set(name, { id: cell.id, name: cell.name });
+  }
+  return index;
+}
+
+/** Undo for a bulk removal: put the removed drafts back at their old positions. */
+export function restoreRemovedDrafts<T extends { staged_name: string }>(
+  current: readonly T[],
+  removed: readonly { draft: T; index: number }[],
+): T[] {
+  const present = new Set(current.map((draft) => draft.staged_name));
+  const next = [...current];
+  for (const item of [...removed].sort((a, b) => a.index - b.index)) {
+    if (present.has(item.draft.staged_name)) continue;
+    next.splice(Math.min(item.index, next.length), 0, item.draft);
+    present.add(item.draft.staged_name);
+  }
+  return next;
+}
+
+/** Snapshot of the drafts a bulk removal will take out, for its Undo. */
+export function removedDraftSnapshot<T extends { staged_name: string }>(
+  drafts: readonly T[],
+  names: readonly string[],
+): { draft: T; index: number }[] {
+  const wanted = new Set(names);
+  return drafts.flatMap((draft, index) => (wanted.has(draft.staged_name) ? [{ draft, index }] : []));
+}
+
+/** Server 409 bodies for name conflicts, read defensively. */
+export function serverNameConflicts(detail: unknown): { cell_name: string; cell_id: number | null; staged_names: string[] }[] {
+  if (!detail || typeof detail !== "object") return [];
+  const record = detail as { code?: unknown; conflicts?: unknown };
+  if (record.code !== "cell_name_already_exists" || !Array.isArray(record.conflicts)) return [];
+  return record.conflicts.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const conflict = item as { cell_name?: unknown; cell_id?: unknown; staged_names?: unknown };
+    if (typeof conflict.cell_name !== "string") return [];
+    return [{
+      cell_name: conflict.cell_name,
+      cell_id: typeof conflict.cell_id === "number" ? conflict.cell_id : null,
+      staged_names: Array.isArray(conflict.staged_names)
+        ? conflict.staged_names.filter((name): name is string => typeof name === "string")
+        : [],
+    }];
+  });
+}
