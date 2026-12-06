@@ -31,5 +31,5 @@ test("folder and size formatting", () => {
   assert.equal(attentionFileFolder(["", "", "nas", "share", "run", "a.ndax"].join(sep)), ["", "", "nas", "share", "run"].join(sep));
   assert.equal(attentionFileFolder("C:/data/b.mpr"), "C:/data");
   assert.equal(formatAttentionSize(512), "512 B");
-  assert.equal(formatAttentionSize(3 * 1024 * 1024), "3.0 MB");
+  assert.equal(formatAttentionSize(3 * 1024 * 1024), "3 MB");
 });

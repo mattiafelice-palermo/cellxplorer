@@ -18,7 +18,7 @@ test("the download total adds only online-only files", () => {
     { path: "c", kind: "file", size: 1024 * 1024 },
   ], (path) => (path === "c" ? { online_only: true } : undefined));
   assert.deepEqual(download, { count: 2, bytes: 4 * 1024 * 1024 });
-  assert.equal(onlineOnlyImportText(download), "2 selected files are stored online only. Importing downloads them to this computer: 4.0 MB in total.");
-  assert.match(onlineOnlyImportText({ count: 1, bytes: 2048 }), /^1 selected file is stored online only\. Importing downloads it .*2 kB/);
-  assert.equal(formatDownloadSize(3 * 1024 * 1024 * 1024), "3.00 GB");
+  assert.equal(onlineOnlyImportText(download), "2 selected files are stored online only. Importing downloads them to this computer: 4 MB in total.");
+  assert.match(onlineOnlyImportText({ count: 1, bytes: 2048 }), /^1 selected file is stored online only\. Importing downloads it .*2 KB/);
+  assert.equal(formatDownloadSize(3 * 1024 * 1024 * 1024), "3 GB");
 });

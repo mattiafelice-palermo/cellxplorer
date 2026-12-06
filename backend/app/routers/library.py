@@ -43,6 +43,7 @@ from ..services import background_jobs
 from ..services import database_maintenance, network_paths
 from ..services.activity_log import record_activity
 from ..services import maccor_metadata
+from ..services.cloud_files import stat_cloud_only
 from ..services.source_extensions import MACCOR_CHANNEL_FORMAT, extension_key
 from ..services.lazy_module import LazyModule
 from ..services.process_priority import (
@@ -1803,6 +1804,26 @@ def _source_check_worker(job: dict) -> dict:
     path = Path(job["path"])
     if not path.exists():
         return {"id": job["id"], "location_status": "offline", "hash": None}
+    try:
+        stat = path.stat()
+    except OSError:
+        return {"id": job["id"], "location_status": "offline", "hash": None}
+    if (
+        stat_cloud_only(stat)
+        and job.get("hash")
+        and job.get("observed_size") == stat.st_size
+        and job.get("observed_mtime_ns") == stat.st_mtime_ns
+    ):
+        # Spec 129 I: hashing a cloud-only placeholder downloads the whole file.
+        # OneDrive changes the size and modified time when the cloud copy
+        # changes, so an unchanged placeholder is reported online unread.
+        return {
+            "id": job["id"],
+            "location_status": "online",
+            "hash": job["hash"],
+            "size": stat.st_size,
+            "mtime_ns": stat.st_mtime_ns,
+        }
     try:
         current_hash = parsing.compute_hash(path)
         stat = path.stat()

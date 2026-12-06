@@ -122,6 +122,28 @@ class CloudFileSourceMonitoringTests(unittest.TestCase):
                 library._run_metadata_source_checks(1, None, [job], batch_size=8, worker_count=1, stability_seconds=0)
         self.assertEqual([result["location_status"] for result in recorded], ["online"])
 
+    def test_checksum_check_leaves_an_unchanged_placeholder_unread(self):
+        """An explicit Check sources run must not download a whole OneDrive library."""
+        from backend.app.routers import library
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "run.ndax"
+            path.write_bytes(b"cell data")
+            stat = path.stat()
+            job = {"id": 3, "path": str(path), "hash": "abc", "observed_size": stat.st_size,
+                   "observed_mtime_ns": stat.st_mtime_ns}
+            with patch.object(library, "stat_cloud_only", return_value=True),                  patch.object(library.parsing, "compute_hash", side_effect=AssertionError("content read")):
+                result = library._source_check_worker(job)
+            self.assertEqual(result["location_status"], "online")
+            self.assertEqual(result["hash"], "abc")
+            self.assertNotIn("hashed", result)
+            # A placeholder whose size or time moved is read as before, and a
+            # local file is always hashed.
+            for changed, cloud in (({"observed_size": stat.st_size + 1}, True), ({}, False)):
+                with patch.object(library, "stat_cloud_only", return_value=cloud),                      patch.object(library.parsing, "compute_hash", return_value="new") as hashed:
+                    result = library._source_check_worker({**job, **changed})
+                hashed.assert_called_once()
+                self.assertEqual(result["location_status"], "changed")
+
 
 if __name__ == "__main__":
     unittest.main()

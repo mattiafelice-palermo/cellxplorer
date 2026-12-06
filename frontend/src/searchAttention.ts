@@ -3,6 +3,8 @@
  * and whether the user can do anything about it.
  */
 
+import { formatImportBytes } from "./importSelectionSummary.ts";
+
 export type SearchAttentionReason = "unreadable" | "metadata_unavailable" | "excluded" | "pending" | "online_only";
 
 export interface SearchAttentionFile {
@@ -100,8 +102,5 @@ export function attentionFileFolder(path: string): string {
 }
 
 export function formatAttentionSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} kB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  return formatImportBytes(bytes);
 }

@@ -4,6 +4,8 @@
  * on its own and asks before an import or preview downloads them.
  */
 
+import { formatImportBytes } from "./importSelectionSummary.ts";
+
 export interface OnlineOnlyCandidate {
   path: string;
   kind?: "file" | "folder";
@@ -34,10 +36,9 @@ export function onlineOnlyDownload(
   return { count, bytes };
 }
 
+/** The same KB/MB/GB wording as the rest of the import dialog. */
 export function formatDownloadSize(bytes: number): string {
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} kB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  return formatImportBytes(bytes);
 }
 
 export function onlineOnlyImportText(download: { count: number; bytes: number }): string {
