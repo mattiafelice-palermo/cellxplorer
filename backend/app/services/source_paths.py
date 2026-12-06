@@ -60,14 +60,7 @@ def _path_spelling_pairs(old: str | Path, new: str | Path) -> list[tuple[str, st
     return sorted(unique.items(), key=lambda pair: len(pair[0]), reverse=True)
 
 
-def rename_paths_in_exception(error: BaseException, replacements: list[tuple[str | Path, str | Path]]) -> None:
-    """Rewrite path text in an exception's message, in place.
-
-    Spec 128 parses a local staging copy of a network source. An error from
-    that parse must still name the original file, never the staging folder.
-    ``replacements`` pairs each staging path with the path to show instead;
-    list a file before its folder.
-    """
+def _path_rewriter(replacements: list[tuple[str | Path, str | Path]]):
     pairs = [pair for old, new in replacements for pair in _path_spelling_pairs(old, new)]
 
     def rewrite(value):
@@ -78,6 +71,36 @@ def rename_paths_in_exception(error: BaseException, replacements: list[tuple[str
                 value = value.replace(old, new)
         return value
 
+    return rewrite
+
+
+def rename_paths_in_value(value, replacements: list[tuple[str | Path, str | Path]]):
+    """A copy of a JSON-like value with staging path text renamed (Spec 128)."""
+    rewrite = _path_rewriter(replacements)
+
+    def walk(item):
+        if isinstance(item, str):
+            return rewrite(item)
+        if isinstance(item, dict):
+            return {walk(key): walk(child) for key, child in item.items()}
+        if isinstance(item, list):
+            return [walk(child) for child in item]
+        if isinstance(item, tuple):
+            return tuple(walk(child) for child in item)
+        return item
+
+    return walk(value)
+
+
+def rename_paths_in_exception(error: BaseException, replacements: list[tuple[str | Path, str | Path]]) -> None:
+    """Rewrite path text in an exception's message, in place.
+
+    Spec 128 parses a local staging copy of a network source. An error from
+    that parse must still name the original file, never the staging folder.
+    ``replacements`` pairs each staging path with the path to show instead;
+    list a file before its folder.
+    """
+    rewrite = _path_rewriter(replacements)
     try:
         error.args = tuple(rewrite(argument) for argument in error.args)
         if isinstance(error, OSError):

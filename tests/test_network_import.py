@@ -783,6 +783,98 @@ class NetworkCacheJobFlagTests(_RegistrationCase):
                 self.assertEqual([job.get("network_source", False) for job in jobs], [network, network])
 
 
+class InspectionTests(_StagedBuildCase):
+    """Spec 128 P3: header reuse for every format and the single-read header."""
+
+    def setUp(self):
+        super().setUp()
+        import_inspection._header_cache.clear()
+        profiler = _profiler_module()
+        self.excel = self.root / "share" / "excel" / "export.xlsx"
+        self.excel.parent.mkdir(parents=True)
+        profiler._write_xlsx(self.excel)
+
+    def tearDown(self):
+        import_inspection._header_cache.clear()
+        super().tearDown()
+
+    def test_second_inspection_of_unchanged_ndax_and_xlsx_reads_no_header(self):
+        ndax, _ = self.source()
+        for path in (ndax, self.excel):
+            with self.subTest(source=path.suffix):
+                first = import_inspection.inspect_file(str(path))
+                with patch.object(parsing, "read_header_metadata", wraps=parsing.read_header_metadata) as header, \
+                        _SourceIO(path) as io_count:
+                    second = import_inspection.inspect_file(str(path))
+                self.assertEqual(header.call_count, 0)
+                self.assertEqual(second.metadata, first.metadata)
+                # One digest between two stats; no header read, so no guard.
+                self.assertEqual((io_count.opens, io_count.stats), (1, 2))
+
+    def test_a_cached_header_for_another_path_is_not_reused(self):
+        ndax, _ = self.source()
+        twin = ndax.with_name("twin.ndax")
+        shutil.copy2(ndax, twin)
+        import_inspection.inspect_file(str(ndax))
+        with patch.object(parsing, "read_header_metadata", wraps=parsing.read_header_metadata) as header:
+            import_inspection.inspect_file(str(twin))
+        self.assertEqual(header.call_count, 1)
+
+    def test_network_single_read_header_matches_the_direct_header(self):
+        sources = sorted((ROOT / "tests" / "fixtures" / "golden_analysis" / "sources").glob("*.ndax")) + [self.excel]
+        share = self.root / "share" / "parity"
+        share.mkdir(parents=True)
+        for source in sources:
+            with self.subTest(source=source.name):
+                path = share / source.name
+                shutil.copyfile(source, path)
+                import_inspection._header_cache.clear()
+                direct = import_inspection.inspect_file(str(path))
+                import_inspection._header_cache.clear()
+                with network_paths.treat_as_network(share), \
+                        patch.object(parsing, "read_header_metadata", wraps=parsing.read_header_metadata) as header, \
+                        _SourceIO(path) as io_count:
+                    staged = import_inspection.inspect_file(str(path))
+                self.assertEqual(staged.metadata, direct.metadata)
+                self.assertEqual((staged.hash, staged.size, staged.mtime_ns), (direct.hash, direct.size, direct.mtime_ns))
+                self.assertEqual(header.call_count, 1)
+                self.assertNotEqual(Path(header.call_args.args[0]), path)
+                self.assertEqual((io_count.opens, io_count.stats), (1, 2))
+                self.assertNotIn(str(cache.staging_root()), json.dumps(staged.metadata, default=str))
+                self.assertEqual(self.staging_entries(), [])
+
+    def test_network_header_over_the_cap_reads_the_source_directly(self):
+        ndax, _ = self.source()
+        with network_paths.treat_as_network(ndax.parent), \
+                patch.object(import_inspection, "SINGLE_READ_HEADER_MAX_BYTES", 10), \
+                patch.object(parsing, "read_header_metadata", wraps=parsing.read_header_metadata) as header:
+            import_inspection.inspect_file(str(ndax))
+        self.assertEqual(Path(header.call_args.args[0]), ndax)
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_network_change_during_the_copy_is_rejected(self):
+        ndax, _ = self.source()
+        real_io_path = cache.source_io_path
+
+        def append_then_open(value):
+            with open(ndax, "ab") as handle:
+                handle.write(b"appended")
+            return real_io_path(value)
+
+        with network_paths.treat_as_network(ndax.parent), \
+                patch.object(cache, "source_io_path", side_effect=append_then_open):
+            with self.assertRaisesRegex(import_inspection.SourceInspectionRejection, "changed during inspection"):
+                import_inspection.inspect_file(str(ndax))
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_network_cancellation_during_the_copy_cleans_up(self):
+        ndax, _ = self.source()
+        with network_paths.treat_as_network(ndax.parent):
+            with self.assertRaises(import_inspection.ImportInspectionCancelled):
+                import_inspection.inspect_file(str(ndax), is_cancelled=iter([False, True, True, True]).__next__)
+        self.assertEqual(self.staging_entries(), [])
+
+
 class _nothing:
     def __enter__(self):
         return None

@@ -2801,7 +2801,7 @@ _staging_lock = threading.Lock()
 _staging_counts: dict[str, int] = {}
 
 
-class _StagingWriteError(OSError):
+class StagingWriteError(OSError):
     """The local staging copy could not be written; the build reads directly."""
 
 
@@ -2880,19 +2880,34 @@ def _staging_fallback_reason(
     return None
 
 
-def _copy_source_to_staging(
+def new_staging_dir() -> Path:
+    """Create one short, private staging folder; StagingWriteError if it cannot."""
+    staging_dir = staging_root() / uuid.uuid4().hex[:8]
+    try:
+        staging_dir.mkdir(parents=True, exist_ok=False)
+    except OSError as exc:
+        raise StagingWriteError(str(exc)) from exc
+    return staging_dir
+
+
+def copy_source_to_staging(
     source_path: str | Path,
     staging_file: Path,
-    file_hash: str,
-    expected: parsing.SourceFingerprint,
-) -> parsing.SourceFingerprint:
+    *,
+    expected: parsing.SourceFingerprint | None = None,
+    file_hash: str | None = None,
+    cancel_check=None,
+    max_bytes: int | None = None,
+) -> parsing.SourceFingerprint | None:
     """Read the source once, sequentially, into ``staging_file`` while hashing.
 
     The stat before and after bracket the read the way
-    ``parsing.capture_source_fingerprint`` does, so the bytes the build parses
-    are the bytes it hashed, and both match the expected fingerprint.
+    ``parsing.capture_source_fingerprint`` does, so the bytes a caller parses
+    are the bytes it hashed. With ``expected`` they must also match that
+    fingerprint. A source larger than ``max_bytes`` is not copied: the result
+    is None after one stat.
     """
-    if expected.hash.casefold() != file_hash.casefold():
+    if expected is not None and file_hash is not None and expected.hash.casefold() != file_hash.casefold():
         raise SourceChangedDuringBuild("Cache source identity does not match the supplied content hash.")
     source = Path(source_path)
     try:
@@ -2901,15 +2916,17 @@ def _copy_source_to_staging(
         raise SourceChangedDuringBuild(f"Source is missing or unreadable: {source}") from exc
     if not S_ISREG(initial.st_mode):
         raise SourceChangedDuringBuild(f"Source is not a regular file: {source}")
-    if (initial.st_size, initial.st_mtime_ns) != (expected.size, expected.mtime_ns):
+    if expected is not None and (initial.st_size, initial.st_mtime_ns) != (expected.size, expected.mtime_ns):
         raise SourceChangedDuringBuild("Cache source identity changed before the build started.")
+    if max_bytes is not None and initial.st_size > max_bytes:
+        return None
     digest = hashlib.sha256()
     buffer = bytearray(_STAGING_COPY_CHUNK_BYTES)
     view = memoryview(buffer)
     try:
         writer = open(staging_file, "xb")
     except OSError as exc:
-        raise _StagingWriteError(str(exc)) from exc
+        raise StagingWriteError(str(exc)) from exc
     with writer:
         try:
             reader = open(source_io_path(source), "rb", buffering=0)
@@ -2917,6 +2934,8 @@ def _copy_source_to_staging(
             raise SourceChangedDuringBuild(f"Source became unavailable while being read: {source}") from exc
         with reader:
             while True:
+                if cancel_check is not None and cancel_check():
+                    raise parsing.SourceReadCancelled("Source read cancelled")
                 try:
                     count = reader.readinto(buffer)
                 except OSError as exc:
@@ -2929,7 +2948,7 @@ def _copy_source_to_staging(
                 try:
                     writer.write(view[:count])
                 except OSError as exc:
-                    raise _StagingWriteError(str(exc)) from exc
+                    raise StagingWriteError(str(exc)) from exc
     try:
         final = source.stat()
     except OSError as exc:
@@ -2937,10 +2956,11 @@ def _copy_source_to_staging(
     if (initial.st_size, initial.st_mtime_ns) != (final.st_size, final.st_mtime_ns):
         raise SourceChangedDuringBuild("Source changed during identity read")
     current = parsing.SourceFingerprint(digest.hexdigest(), final.st_size, final.st_mtime_ns)
-    if current.hash.casefold() != expected.hash.casefold():
-        raise SourceChangedDuringBuild("Source bytes do not match the inspected content hash")
-    if current != expected:
-        raise SourceChangedDuringBuild("Cache source identity changed before the build started.")
+    if expected is not None:
+        if current.hash.casefold() != expected.hash.casefold():
+            raise SourceChangedDuringBuild("Source bytes do not match the inspected content hash")
+        if current != expected:
+            raise SourceChangedDuringBuild("Cache source identity changed before the build started.")
     return current
 
 
@@ -2953,15 +2973,13 @@ def _build_staged(
     expected_fingerprint: parsing.SourceFingerprint,
     prepare_time_capacity: bool,
 ) -> dict:
-    staging_dir = staging_root() / uuid.uuid4().hex[:8]
+    staging_dir = new_staging_dir()
     staging_file = staging_dir / Path(source_path).name
     original = Path(source_path)
     try:
-        staging_dir.mkdir(parents=True, exist_ok=False)
-    except OSError as exc:
-        raise _StagingWriteError(str(exc)) from exc
-    try:
-        fingerprint = _copy_source_to_staging(source_path, staging_file, file_hash, expected_fingerprint)
+        fingerprint = copy_source_to_staging(
+            source_path, staging_file, expected=expected_fingerprint, file_hash=file_hash,
+        )
         _record_staging("staged")
         # The copy is verified, so the identity read needs no source guards.
         parser_identity = parsing.parser_identity(staging_file, read_mode=read_mode)
@@ -2975,7 +2993,7 @@ def _build_staged(
             # Another caller built it; check this path after its publication.
             _require_source_fingerprint(source_path, fingerprint)
         return info if owner else {**info, "cached": True}
-    except _StagingWriteError:
+    except StagingWriteError:
         raise
     except BaseException as exc:
         rename_paths_in_exception(exc, [(staging_file, original), (staging_dir, original.parent)])
@@ -3025,7 +3043,7 @@ def build(
                     expected_fingerprint=expected_fingerprint,
                     prepare_time_capacity=prepare_time_capacity,
                 )
-            except _StagingWriteError:
+            except StagingWriteError:
                 reason = "staging_write_failed"
         _record_staging(f"direct_{reason}")
     fingerprint, parser_identity = _verified_cache_identity(file_hash, source_path, read_mode, expected_fingerprint)
