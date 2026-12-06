@@ -810,6 +810,8 @@ def run(args) -> dict:
                 "_validate_prepared_source_fingerprints": "final_fingerprint",
                 "_stat_guard_prepared_sources": "commit_guard",
                 "_prepare_import_source_filesystem": "stage_a",
+                "_validate_prepared_source_fingerprint": "final_fingerprint",
+                "_stat_guard_prepared_source": "commit_guard",
             }
             originals = {}
             for name, label in spans.items():

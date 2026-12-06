@@ -25,7 +25,7 @@ from typing import Any
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from . import import_inspection, mcp_access
+from . import import_inspection, mcp_access, network_paths
 from .import_search_catalog import path_key
 from .mcp_cycles import ToolInputError
 
@@ -145,10 +145,10 @@ def resolve_ref(ref: str) -> str:
 def is_network_path(path: str) -> bool:
     """Whether a path names a network location, in any slash spelling (backslashes, slashes or a mix).
 
-    Decided by text on the normalised path; nothing is opened.
+    Decided by text on the normalised path; nothing is opened. Deliberately the text-only UNC check
+    of the shared ``network_paths`` helper: a mapped drive is not refused here, as before.
     """
-    text = str(path).strip().replace("/", chr(92))
-    return text.startswith(chr(92) * 2) or ntpath.normpath(text).startswith(chr(92) * 2)
+    return network_paths.is_unc_path(path)
 
 
 _is_unc = is_network_path
