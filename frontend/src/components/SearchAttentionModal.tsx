@@ -18,12 +18,14 @@ const PAGE_SIZE = 50;
  * grouped by reason, with Retry where the user can act.
  */
 export function SearchAttentionModal({
-  rootId, rootPath, scanning, onClose,
+  rootId, rootPath, scanning, paused = false, onClose,
 }: {
   rootId: string | null;
   rootPath: string;
   /** The location is queued or being scanned. */
   scanning: boolean;
+  /** Indexing is paused: a Retry waits until it resumes. */
+  paused?: boolean;
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -157,6 +159,7 @@ export function SearchAttentionModal({
               <Text size="xs" c="dimmed" role="status">
                 {scanning
                   ? "Checking this location again. The list updates as files are read."
+                  : paused ? "Indexing is paused. Retry runs when it resumes."
                   : awaitingScan ? "Retry queued." : "Checked again."}
               </Text>
             )}

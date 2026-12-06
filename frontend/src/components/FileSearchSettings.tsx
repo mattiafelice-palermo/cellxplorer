@@ -14,6 +14,10 @@ import { searchRootHasAttentionFiles } from "../searchAttention";
 
 const FolderPicker = lazy(() => import("./ImportFilesystemPickerModal").then((module) => ({ default: module.ImportFilesystemPickerModal })));
 
+// The backend's generic hint for unread headers (import_search_index.py); the
+// attention list replaces it, so the card shows View files instead.
+const HEADER_RETRY_HINT = "Some source headers could not be read.";
+
 function SearchHelp({ label, text }: { label: string; text: string }) {
   return <Tooltip label={text} multiline w={320} withArrow events={{ hover: true, focus: true, touch: true }}>
     <ActionIcon size="sm" variant="subtle" color="gray" aria-label={`About ${label}`}><IconInfoCircle size={15} /></ActionIcon>
@@ -64,7 +68,7 @@ export function FileSearchSettings({ initialPath, onDialogChange, compact = fals
           {state?.status === "scanning" && <SearchIndexProgress phase={state.scan_phase} discovered={state.discovered} completed={state.headers_completed} total={state.headers_total} />}
           {state?.scan_phase === "complete" && ["ready", "needs_attention"].includes(state.status) && <Text size="xs" c="dimmed" role="status">{searchIndexProgressLabel("complete", state.discovered ?? 0, state.headers_completed ?? 0, state.headers_total ?? 0)}</Text>}
           {state?.monitor_message && <Text size="xs" c={state.monitor_state === "refresh_only" ? "orange" : "dimmed"}>{state.monitor_message}{state.monitor_state === "refresh_only" ? hours ? ` Refreshes every ${hours} hours while the app runs.` : " Use Rescan to update results." : ""}</Text>}
-          {state?.message && !(state.status === "needs_attention" && searchRootHasAttentionFiles(state)) && <Text size="xs" c="dimmed">{state.message}</Text>}
+          {state?.message && !(state.message.startsWith(HEADER_RETRY_HINT) && searchRootHasAttentionFiles(state)) && <Text size="xs" c="dimmed">{state.message}</Text>}
           <Button size="compact-xs" variant="subtle" style={{ alignSelf: "flex-start" }} rightSection={<IconChevronDown size={14} style={{ transform: refreshRoot === root.id ? "rotate(180deg)" : undefined }} />} aria-expanded={refreshRoot === root.id} onClick={() => setRefreshRoot(refreshRoot === root.id ? null : root.id)}>Refresh settings</Button>
           <Collapse in={refreshRoot === root.id}><Stack gap="xs">
             <Select label="Fallback refresh interval" aria-label={`Fallback refresh interval for ${root.path}`} size="sm" value={String(hours)} disabled={busy} data={[{ value: "0", label: "Manual only" }, ...[1, 4, 12, 24, 72, 168].map((value) => ({ value: String(value), label: value === 1 ? "Every hour" : value === 24 ? "Every day (recommended)" : value === 72 ? "Every 3 days" : value === 168 ? "Every week" : `Every ${value} hours`, disabled: value < 24 && !acknowledged }))]} onChange={(value) => value && saveRoot({ refresh_hours: Number(value) })} />
@@ -89,7 +93,7 @@ export function FileSearchSettings({ initialPath, onDialogChange, compact = fals
       <Modal opened={rebuilding} onClose={() => setRebuilding(false)} title="Rebuild search catalog"><Stack><Text size="sm">Recreate indexed file information from enabled search locations? Search results will return as scanning progresses.</Text><Group justify="flex-end"><Button variant="default" onClick={() => setRebuilding(false)}>Cancel</Button><Button loading={operation.isPending} onClick={() => operation.mutate({ url: "/api/import-search/rebuild" })}>Rebuild</Button></Group></Stack></Modal>
       {(() => {
         const attentionState = query.data?.roots.find((item) => item.id === attentionRoot);
-        return <SearchAttentionModal rootId={attentionRoot} rootPath={attentionState?.path ?? config.roots.find((r) => r.id === attentionRoot)?.path ?? ""} scanning={["queued", "scanning"].includes(attentionState?.status ?? "")} onClose={() => setAttentionRoot(null)} />;
+        return <SearchAttentionModal rootId={attentionRoot} rootPath={attentionState?.path ?? config.roots.find((r) => r.id === attentionRoot)?.path ?? ""} scanning={["queued", "scanning"].includes(attentionState?.status ?? "")} paused={config.paused || attentionState?.status === "paused"} onClose={() => setAttentionRoot(null)} />;
       })()}
       {browse && <Suspense fallback={<Text size="sm">Opening folder chooser…</Text>}><FolderPicker opened loading={mutation.isPending} mode="folder" folderPurpose="search" initialPath={path || initialPath} onClose={() => setBrowse(false)} onFolderConfirm={(folder) => save({ roots: [...config.roots, { id: crypto.randomUUID(), path: folder, enabled: true }] })} /></Suspense>}
     </>}

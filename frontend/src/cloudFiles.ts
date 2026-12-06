@@ -69,3 +69,18 @@ export const ONLINE_ONLY_EXPLANATION =
 
 /** Light blue for the online-only cloud icon (owner choice); blue-5 keeps 3:1 on white. */
 export const ONLINE_ONLY_ICON_COLOR = "light-dark(var(--mantine-color-blue-5), var(--mantine-color-blue-3))";
+
+/**
+ * Spec 129 I: whether a preview must first check the file freshly. A listing
+ * entry carries a fresh stat; a hint from the header-hints request is fresh;
+ * an indexed result and a hint built from the catalog can be stale (freed up
+ * after indexing), so they are checked before a preview may read the file.
+ */
+export function previewNeedsFreshCloudCheck(
+  entry: { kind?: "file" | "folder"; online_only?: boolean } | null | undefined,
+  hint: { from_index?: boolean } | null | undefined,
+): boolean {
+  if (!entry || entry.kind !== "file") return false;
+  if (typeof entry.online_only === "boolean") return false;
+  return !hint || hint.from_index === true;
+}

@@ -1935,8 +1935,10 @@ function ImportModal({
                       </Button>
                     </Tooltip>
                   </Group>
-                  <Text size="sm" mt={4} lineClamp={2}>
-                    {conflictFiles.slice(0, 8).map((file, index) => (
+                  {/* A few names fit on one or two lines; no clamp, so every
+                      link that can take focus is visible. */}
+                  <Text size="sm" mt={4}>
+                    {conflictFiles.slice(0, 4).map((file, index) => (
                       <span key={file.staged_name}>
                         {index > 0 && ", "}
                         <Anchor
@@ -1952,7 +1954,7 @@ function ImportModal({
                         </Anchor>
                       </span>
                     ))}
-                    {conflictFiles.length > 8 && ` and ${conflictFiles.length - 8} more`}
+                    {conflictFiles.length > 4 && ` and ${conflictFiles.length - 4} more`}
                   </Text>
                 </Alert>
               )}

@@ -2215,9 +2215,9 @@ export function LibraryPage() {
             </Group>
           )}
         </Group>
-        {/* Selection actions appear in their own row with a selection, so the
-            toolbar above stays one short row (Spec 129 C). */}
-        {selectedCellIds.size > 0 && (
+        {/* Selection actions have their own row, so the toolbar above stays
+            one short row (Spec 129 C). The row is always there, so selecting a
+            Cell never moves the table under the pointer. */}
           <Group gap="xs" wrap="wrap">
           <Menu withinPortal position="bottom-end">
             <Menu.Target>
@@ -2255,6 +2255,7 @@ export function LibraryPage() {
             variant="default"
             size="xs"
             leftSection={<IconChartLine size={14} />}
+            disabled={selectedCellIds.size === 0}
             onClick={() => setNewAnalysisOpen(true)}
           >
             New analysis
@@ -2292,7 +2293,6 @@ export function LibraryPage() {
             </ActionIcon>
           </Tooltip>
           </Group>
-        )}
       </Stack>
 
       <Stack gap="xs">

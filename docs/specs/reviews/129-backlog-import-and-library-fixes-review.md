@@ -183,3 +183,22 @@ finding. Not clean: 4 medium, 8 low, 5 nits.
   existing state-label colours, used across the import review; changing them belongs to a style-guide
   change.
 
+## Round 3
+
+The UI/UX step now also treats alignment and consistent colour meaning as first-class, at the
+owner's request.
+
+### Step 1: code review
+
+Reviewed at `81ec911e`. Not clean: 1 medium, 4 low, 2 nits.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | Medium | Including an indexed result built a header hint from the catalog, which then counted as fresh, so previewing a result freed up after indexing could download it without asking. | Fixed: catalog-built hints are marked `from_index` and never satisfy the fresh check (`previewNeedsFreshCloudCheck` in `cloudFiles.ts`, with a policy test). |
+| 2 | Low | The refresh loader's 280 ms minimum made it flash over a newly opened folder. | Fixed: it has its own delayed flag that a navigation never starts. |
+| 3 | Low | Settings hid every location message once the attention list had files, including "Indexing stopped". | Fixed: only the generic "Some source headers could not be read" hint is hidden. |
+| 4 | Low | With indexing paused, the attention list said "Checked again." although nothing ran. | Fixed: it says "Indexing is paused. Retry runs when it resumes." |
+| 5 | Low | The selection-actions row appeared with the first selection and moved the table under the pointer. | Fixed: the row is always there, its actions disabled without a selection. |
+| 6 | Nit | The clamped conflict banner hid focusable links and its "and N more". | Fixed: at most four names, no clamp. |
+| 7 | Nit | A failed probe-thread start would have held a probe slot. | Fixed: the probe is registered only after its thread starts. |
+

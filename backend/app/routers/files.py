@@ -2125,15 +2125,20 @@ def _start_remembered_folder_probe(path: str) -> Future | None:
         if len(_remembered_folder_probes) >= _REMEMBERED_FOLDER_PROBES_MAX:
             return None
         future: Future = Future()
-        _remembered_folder_probes[key] = future
 
-    def run() -> None:
+        def run() -> None:
+            try:
+                future.set_result(_remembered_folder_state(path))
+            except BaseException as exc:  # pragma: no cover - reported as unreachable
+                future.set_exception(exc)
+
         try:
-            future.set_result(_remembered_folder_state(path))
-        except BaseException as exc:  # pragma: no cover - reported as unreachable
-            future.set_exception(exc)
-
-    threading.Thread(target=run, name="import-folder-probe", daemon=True).start()
+            threading.Thread(target=run, name="import-folder-probe", daemon=True).start()
+        except RuntimeError:
+            return None
+        # Registered only once its thread runs, so a failed start never holds
+        # a probe slot.
+        _remembered_folder_probes[key] = future
     return future
 
 

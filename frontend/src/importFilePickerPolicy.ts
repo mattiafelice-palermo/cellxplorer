@@ -14,6 +14,8 @@ export type ImportHeaderHint = {
   source_error_kind?: "unsupported" | "invalid" | null;
   /** Spec 129 I: not read, because reading would download the file. */
   online_only?: boolean;
+  /** Built from the search catalog, not from a fresh look at the file. */
+  from_index?: boolean;
 };
 
 export function importHeaderError(hint: ImportHeaderHint | undefined, mode: MprReadMode): string | undefined {
