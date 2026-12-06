@@ -504,6 +504,12 @@ Possible improvement: when a new candidate is online only, show it as waiting in
 tracking panel with its size and an **Append** action, or add a per-watch setting to allow
 downloads.
 
+The AI connection has the same gap (found in the Spec 129 review): `check_files` and
+`import_cells` (Spec 126.17) inspect the paths they are given, so an AI client that checks
+online-only search results downloads each of them. The approval for `import_cells` names the
+files but not the download. A shared server-side guard, where inspection refuses an online-only
+path unless the request allows the download, would cover both paths.
+
 ### Read the headers of online-only files on request — 2026-12-06 (W49)
 
 Since Spec 129 (part I), search indexing never reads an online-only file's header, so such

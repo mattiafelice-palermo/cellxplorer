@@ -2336,9 +2336,12 @@ class ImportFlowTests(unittest.TestCase):
             self.assertIsNone(files._remembered_folder_state(str(folder)))
             self.assertEqual(files._remembered_folder_state(str(folder / "gone")), "missing")
             self.assertEqual(files._remembered_folder_state(str(folder / "a.ndax")), "not_a_folder")
-            refused = OSError(53, "The network path was not found")
-            with patch.object(files.os, "stat", side_effect=refused):
-                self.assertEqual(files._remembered_folder_state(r"\\nas\share\runs"), "unreachable")
+            # Windows raises these network errors as FileNotFoundError.
+            for winerror in (53, 67):
+                refused = OSError(0, "The network path was not found", None, winerror)
+                self.assertIsInstance(refused, FileNotFoundError)
+                with patch.object(files.os, "stat", side_effect=refused):
+                    self.assertEqual(files._remembered_folder_state(r"\\nas\share\runs"), "unreachable")
             with patch.object(files.os, "stat", side_effect=PermissionError(13, "Access is denied")):
                 self.assertEqual(files._remembered_folder_state(str(folder)), "unreachable")
 

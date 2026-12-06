@@ -2101,6 +2101,9 @@ def import_browse_roots() -> list[dict[str, str]]:
 
 
 REMEMBERED_FOLDER_PROBE_SECONDS = 3.0
+# Windows network errors that Python raises as FileNotFoundError (ENOENT):
+# bad network path/name, network unavailable or unreachable, server gone.
+_UNREACHABLE_NETWORK_WINERRORS = frozenset({51, 53, 59, 64, 67, 1219, 1222, 1231, 1232})
 # A stat on an unreachable UNC path can block for about 40 s. The probe runs on
 # its own two threads so a stuck probe never holds a request thread, and a
 # probe that has not started when its bound runs out is cancelled.
@@ -2115,7 +2118,9 @@ def _remembered_folder_state(path: str) -> str | None:
     # refuses quickly (network name not found, access denied) is unreachable.
     try:
         info = os.stat(target)
-    except (FileNotFoundError, NotADirectoryError):
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        if getattr(exc, "winerror", None) in _UNREACHABLE_NETWORK_WINERRORS:
+            return "unreachable"
         return "missing"
     except (OSError, ValueError):
         return "unreachable"

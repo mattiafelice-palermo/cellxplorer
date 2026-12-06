@@ -486,8 +486,31 @@ export function ImportFilesystemPickerModal({
     : undefined;
   const selectedHeaderHint = selectedPreviewEntry ? headerHints.get(selectedPreviewEntry.path) : undefined;
   const selectedPreviewHeaderError = importHeaderError(selectedHeaderHint, selectedReadMode);
+  // Spec 129 I: an indexed result's online-only state can be stale (freed up
+  // after indexing) or never known (metadata indexing off). Without a fresh
+  // stat from the listing or a header hint, check the file once before a
+  // preview may read it.
+  const previewNeedsCloudCheck = Boolean(selectedPreviewEntry?.kind === "file"
+    && typeof selectedPreviewEntry.online_only !== "boolean"
+    && !selectedHeaderHint
+    && !onlineOnlyAutoDownload
+    && !previewDownloadAllowed.has(selectedPreviewEntry.path));
+  const previewCloudCheck = useQuery({
+    queryKey: ["import-preview-cloud-check", selectedPreviewEntry?.path ?? null],
+    queryFn: ({ signal }) => post<{ files: ImportHeaderHint[] }>(
+      "/api/imports/header-hints", { paths: [selectedPreviewEntry!.path] }, { signal },
+    ),
+    enabled: opened && mode === "files" && !previewCollapsed && previewNeedsCloudCheck,
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+  });
+  const freshCloudHint = previewNeedsCloudCheck && selectedPreviewEntry
+    ? previewCloudCheck.data?.files.find((hint) => importPathsEqual(hint.path, selectedPreviewEntry.path))
+    : undefined;
+  const previewAwaitingCloudCheck = previewNeedsCloudCheck && !freshCloudHint && !previewCloudCheck.isError;
   const selectedPreviewOnlineOnly = Boolean(selectedPreviewEntry
-    && isOnlineOnlyEntry(selectedPreviewEntry, selectedHeaderHint)
+    && (isOnlineOnlyEntry(selectedPreviewEntry, selectedHeaderHint) || freshCloudHint?.online_only === true)
     && !onlineOnlyAutoDownload
     && !previewDownloadAllowed.has(selectedPreviewEntry.path));
   const selectedRecoverableMpr = Boolean(selectedPreviewEntry
@@ -564,6 +587,7 @@ export function ImportFilesystemPickerModal({
     },
     enabled: opened && mode === "files" && !previewCollapsed && selectedPreviewEntry?.kind === "file"
       && !selectedPreviewHeaderError && !selectedSourceRejection && !selectedPreviewOnlineOnly
+      && !previewAwaitingCloudCheck
       && (selectedHeaderHint?.source_format === "Maccor Excel" || !/\.(ndax|xlsx)$/i.test(selectedPreviewEntry.path) || quickPreviewGateReleased)
       // Excel's quick preview is display-only; defer the full inspection until
       // the user includes the file. An explicitly previewed workbook whose
@@ -971,7 +995,10 @@ export function ImportFilesystemPickerModal({
     setPathEditError(null);
     setPathEditing(false);
     const currentPath = browseData?.current_path ?? lastValidPathRef.current;
-    setRequestedPath(currentPath);
+    // Only a request that differs from the folder on screen is reset. When the
+    // default folder stands in for an unreachable remembered one, keeping the
+    // request keeps its notice and Retry.
+    if (browseQuery.isError || listingStale || !browseData) setRequestedPath(currentPath);
     setPathInput(currentPath ?? "");
   };
 
@@ -1405,7 +1432,7 @@ export function ImportFilesystemPickerModal({
       fill={mode === "files"}
       actions={
         <>
-          {mode === "folder" && <Text size="sm" c="dimmed">{browseData?.current_path ?? (pathInput || "Choose a folder")}</Text>}
+          {mode === "folder" && <Text size="sm" c="dimmed">{(listingStale ? requestedPath : browseData?.current_path) ?? (pathInput || "Choose a folder")}</Text>}
           <ImportModalPrimaryActions>
             <Button
               variant="default"
@@ -1423,7 +1450,8 @@ export function ImportFilesystemPickerModal({
             {mode === "folder" ? (
               <Button
                 loading={loading}
-                disabled={!browseData?.current_path}
+                // Spec 129 H: never confirm the previous folder while the next opens.
+                disabled={!browseData?.current_path || listingStale}
                 onClick={() => {
                   const path = browseData?.current_path ?? pathInput.trim();
                   if (path) onFolderConfirm?.(path);
@@ -1876,6 +1904,8 @@ export function ImportFilesystemPickerModal({
                             {selectedRecoverableMpr && <><Text size="sm">Try Permissive to inspect recorded voltage. Uncertain cycle capacity and CE may be unavailable.</Text><Button size="compact-sm" color="orange" variant="light" onClick={() => tryPermissive(selectedPreviewEntry)}>Try Permissive</Button></>}
                             </Stack>
                           </Alert>
+                        ) : previewAwaitingCloudCheck ? (
+                          <Center py="md"><Loader size="sm" aria-label="Checking the file" /></Center>
                         ) : previewMatchesSelection || /\.(ndax|xlsx)$/i.test(selectedPreviewEntry.path) ? (
                           <ImportSourcePreview
                             key={`${selectedPreviewEntry.path}\u0000${readabilityRefreshEpoch}\u0000${selectedReadMode}`}

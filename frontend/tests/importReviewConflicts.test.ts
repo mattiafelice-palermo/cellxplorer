@@ -68,8 +68,10 @@ test("a 409 adds conflicts the cached library list missed", () => {
     message: "…",
     conflicts: [{ cell_name: "Raced", cell_id: 3, staged_names: ["r"], filenames: ["r.ndax"] }],
   };
-  const reported = serverNameConflicts(detail);
+  // ApiError.detail holds the whole response body.
+  const reported = serverNameConflicts({ detail });
   assert.deepEqual(reported, [{ cell_name: "Raced", cell_id: 3, staged_names: ["r"] }]);
+  assert.deepEqual(serverNameConflicts(detail), reported);
   assert.deepEqual(serverNameConflicts({ code: "other", conflicts: [] }), []);
   assert.deepEqual(serverNameConflicts("text"), []);
   const conflicts = reviewNameConflicts([draft("r", "1", { cell_name: "Raced" })], new Map(), reported);

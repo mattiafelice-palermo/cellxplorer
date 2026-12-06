@@ -1450,6 +1450,7 @@ function ImportModal({
     message: string;
     removed: { draft: ImportDraft; index: number }[];
     groupsBefore: ImportReplicateDraft[];
+    groupsAfter: ImportReplicateDraft[];
   } | null>(null);
   useEffect(() => {
     if (!opened) setLastRemoval(null);
@@ -1457,7 +1458,9 @@ function ImportModal({
   const undoLastRemoval = () => {
     if (!lastRemoval) return;
     onRestoreSources(lastRemoval.removed);
-    setReplicateGroups(lastRemoval.groupsBefore);
+    // Groups edited since the removal stay as the user left them; the
+    // restored files then come back ungrouped.
+    setReplicateGroups((current) => (current === lastRemoval.groupsAfter ? lastRemoval.groupsBefore : current));
     setLastRemoval(null);
   };
   const bulkRemove = (names: string[], message: string) => {
@@ -1465,13 +1468,14 @@ function ImportModal({
     const removed = removedDraftSnapshot(drafts, names);
     const groupsBefore = replicateGroups;
     const wanted = new Set(names);
-    setReplicateGroups(cleanupStagedReplicateGroups(
+    const groupsAfter = cleanupStagedReplicateGroups(
       replicateGroups,
       new Set(drafts.filter((item) => !wanted.has(item.staged_name)).map((item) => item.staged_name)),
-    ));
+    );
+    setReplicateGroups(groupsAfter);
     setSelectedStagedNames((current) => new Set([...current].filter((name) => !wanted.has(name))));
     onRemoveSources(names);
-    setLastRemoval({ message, removed, groupsBefore });
+    setLastRemoval({ message, removed, groupsBefore, groupsAfter });
   };
   const removeAllDuplicates = () => {
     const count = duplicatePlan.all.length;
@@ -2519,7 +2523,7 @@ function ImportModal({
 
               {batchDuplicates.get(draft.staged_name) && (
                 <Alert color="orange" icon={<IconAlertTriangle size={16} />} p="xs">
-                  Duplicate of {batchDuplicates.get(draft.staged_name)?.filename}. This copy has the same contents and will be skipped.
+                  Duplicate of {stagedFileDisplayName(batchDuplicates.get(draft.staged_name)!, draft.filename)}. This copy has the same contents and will be skipped.
                 </Alert>
               )}
               <TextInput

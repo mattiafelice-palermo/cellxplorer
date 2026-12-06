@@ -195,9 +195,14 @@ export function removedDraftSnapshot<T extends { staged_name: string }>(
   return drafts.flatMap((draft, index) => (wanted.has(draft.staged_name) ? [{ draft, index }] : []));
 }
 
-/** Server 409 bodies for name conflicts, read defensively. */
+/**
+ * Server 409 bodies for name conflicts, read defensively. Accepts the whole
+ * response body (`{detail: {...}}`, as `ApiError.detail` holds it) or its detail.
+ */
 export function serverNameConflicts(detail: unknown): { cell_name: string; cell_id: number | null; staged_names: string[] }[] {
   if (!detail || typeof detail !== "object") return [];
+  const wrapped = (detail as { detail?: unknown }).detail;
+  if (wrapped && typeof wrapped === "object" && !("code" in detail)) return serverNameConflicts(wrapped);
   const record = detail as { code?: unknown; conflicts?: unknown };
   if (record.code !== "cell_name_already_exists" || !Array.isArray(record.conflicts)) return [];
   return record.conflicts.flatMap((item) => {
