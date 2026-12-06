@@ -236,6 +236,7 @@ final cumulative review runs after round 4.
 | 8 | [126.19 — Working guide and approvals in the AI client](126.19-mcp-guide-and-client-approvals.md) | Working guide at connect, deletion questions in the client with consequences, state-bound approvals, explained pending results (Amendment 6). |
 | 9 | [126.20 — Questions only in the AI client](126.20-mcp-questions-only-in-the-client.md) | No approval cards, badge or notification in CellXplorer; every approval is the client's question; clients that cannot ask are refused (Amendment 7). |
 | 10 | [126.21 — Stress-test fixes](126.21-mcp-stress-test-fixes.md) | After the merge: fixes for the owner's live stress test (permissive imports, manual axis ranges, mass conflicts, measurement-only Cells, MB gaps, overlapping groups and reply-contract errors), on its own branch from `main`. |
+| 11 | [126.22 — Import-first CV investigation](126.22-import-first-cv-investigation.md) | After 126.21, same branch: instrument control mode and derived CV current for BioLogic, full-record step queries, bulk source-aware protocol and readiness, honest reasons for rejected sources, and candidate chains instead of disposable Cells. |
 
 ## Later extensions
 

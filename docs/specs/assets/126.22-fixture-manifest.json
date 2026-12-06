@@ -1,0 +1,398 @@
+{
+  "inventory_scope": "Original BioLogic .mpr recordings, .mps settings and .mpl logs under 7_Trials, plus the separate OCV and GCPL restart validation sources. Duplicate MPR paths retained. Library IDs apply to the historical import-test library only.",
+  "historical_indexed_path_count": 17,
+  "files": [
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD.mps",
+      "bytes": 7979,
+      "sha256": "1c73ad13bc65a7c2a116940fe5d7c92d362f0a578d8b2a9688bc1fcebc4f4f53",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD_01_PEIS_C02.mpr",
+      "bytes": 21029,
+      "sha256": "164c72efffbda68f3efc92dbed1c207ad5e9edf9b69415afd5f5f246f07abd62",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD_02_OCV_C02.mpr",
+      "bytes": 16438,
+      "sha256": "a04e7c1faf93455f494d0241fe658bae534165fd61304b9ca7ac356ba949d2aa",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD_03_PEIS_C02.mpr",
+      "bytes": 21029,
+      "sha256": "4e1bc2e9dab39e251bbc06a52bec9562f369be67c213b7ba9a531ed5d1fe20df",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD_04_GCPL6_C02.mpr",
+      "bytes": 20840,
+      "sha256": "54e3154718941a979b4b56bfc9c1d4352ab4d457f8e3784a686d4f5a781e3cff",
+      "previously_indexed_in_7_Trials": true,
+      "historical_library_cell_id": 228
+    },
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD_06_PEIS_C02.mpr",
+      "bytes": 21029,
+      "sha256": "3c66b5aedb3eac481572cadefd68469d26ba08c7b222ccf05269dfc1ec918733",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD_restart.mps",
+      "bytes": 7987,
+      "sha256": "4140f004ae31add31c8de17e5962b179c065332e633869c59f8e56f71f0e8c29",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD_restart_01_PEIS_C02.mpr",
+      "bytes": 17221,
+      "sha256": "548b3c3dfcd6c0ec74ed7ed6a930ea835d47dc93963443be6935bcc93098641c",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD_restart_02_OCV_C02.mpr",
+      "bytes": 16438,
+      "sha256": "6f5e26c588c3f59be72d74d7b0147b88dbae6ef36f60cbcfdc4623497ba28f2b",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD_restart_03_PEIS_C02.mpr",
+      "bytes": 21029,
+      "sha256": "f2aa94e7e58c25e096ddd8e7733314c89821a31b99e9a739d7b64d36639129ce",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD_restart_04_GCPL6_C02.mpr",
+      "bytes": 156406,
+      "sha256": "556e0420b1bc9be19e81b687edc6e7dfefbc50fd0e8dc221ce70fdc4b9a22298",
+      "previously_indexed_in_7_Trials": true,
+      "historical_library_cell_id": 231
+    },
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD_restart_06_PEIS_C02.mpr",
+      "bytes": 16104,
+      "sha256": "923de800bd77d4884db77dc44b7a30cbef6e49a70eeaf629a603497b3bf7b6fd",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/files/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD_limits_03_GCPL6_C02.mpr",
+      "bytes": 89497,
+      "sha256": "35770940d19e3ce634ae955b00422f74d55d88c7fccdad59c808d0f740d698de",
+      "previously_indexed_in_7_Trials": true,
+      "historical_library_cell_id": 229
+    },
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/files/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD_limits_05_GCPL6_C02.mpr",
+      "bytes": 89709,
+      "sha256": "a98fca56a3d16f6cc55143aff5c26677fb638bbcb4cada39af688ef3191928f1",
+      "previously_indexed_in_7_Trials": true,
+      "historical_library_cell_id": 230
+    },
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/files/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD_restart_04_GCPL6_C02.mpr",
+      "bytes": 156406,
+      "sha256": "556e0420b1bc9be19e81b687edc6e7dfefbc50fd0e8dc221ce70fdc4b9a22298",
+      "previously_indexed_in_7_Trials": true,
+      "historical_library_cell_id": 231
+    },
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/restartLimitsIncrease/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD_limits.mps",
+      "bytes": 10864,
+      "sha256": "13bd4300462b1608b38862217bdaa711697ee6bb57f8901fb96406059f5e1c8b",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/restartLimitsIncrease/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD_limits_01_PEIS_C02.mpl",
+      "bytes": 2425,
+      "sha256": "f1a5f18c57d970f50732ef8ba50a3b2113a3a7b56837be3736d3f9e7985bc6fc",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/restartLimitsIncrease/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD_limits_01_PEIS_C02.mpr",
+      "bytes": 12528,
+      "sha256": "60deaa40d219d5895afac45fe0be8f988612f8bb569dffae8f17a9f06c095e9b",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/restartLimitsIncrease/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD_limits_02_OCV_C02.mpl",
+      "bytes": 1557,
+      "sha256": "732895ba9f352abe2bce838efb9b96d121ba2ebcf106403bcdad37b5da17f309",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/restartLimitsIncrease/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD_limits_02_OCV_C02.mpr",
+      "bytes": 8030,
+      "sha256": "c6fcbfeb9e51e0a230b9e62a6c5e54bad4d20b15f42753b0e7d4582e5ca9780f",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/restartLimitsIncrease/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD_limits_03_GCPL6_C02.mpl",
+      "bytes": 4082,
+      "sha256": "129d6f21f22ecfe16647422285cde0aca7c7dfdaf89675629e795c4b3a2b11fd",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/restartLimitsIncrease/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD_limits_03_GCPL6_C02.mpr",
+      "bytes": 89497,
+      "sha256": "35770940d19e3ce634ae955b00422f74d55d88c7fccdad59c808d0f740d698de",
+      "previously_indexed_in_7_Trials": true,
+      "historical_library_cell_id": 229
+    },
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/restartLimitsIncrease/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD_limits_04_PEIS_C02.mpl",
+      "bytes": 2425,
+      "sha256": "0da2763b06b38a101a56e59165920d6fcfb327dc48b8bafed58ec18a2618ad65",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/restartLimitsIncrease/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD_limits_04_PEIS_C02.mpr",
+      "bytes": 12528,
+      "sha256": "5e06fbae01fcd1476b241d537bcb5cb8dedba24d99126a206c928b2ea0278527",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/restartLimitsIncrease/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD_limits_05_GCPL6_C02.mpl",
+      "bytes": 4082,
+      "sha256": "3d30da30be2287cb164154816ac12c5c6a8c7ab451cc5a8916b1ba8c8a702ac7",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/restartLimitsIncrease/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD_limits_05_GCPL6_C02.mpr",
+      "bytes": 89709,
+      "sha256": "a98fca56a3d16f6cc55143aff5c26677fb638bbcb4cada39af688ef3191928f1",
+      "previously_indexed_in_7_Trials": true,
+      "historical_library_cell_id": 230
+    },
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/restartLimitsIncrease/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD_limits_07_PEIS_C02.mpl",
+      "bytes": 2425,
+      "sha256": "03721eda36420feea79494307ec7004f56a44b5a87666826b39da4e7c81999b7",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/19_2_JulianCellDesign/restartLimitsIncrease/3pieceCell_ZnFoil_MnO2Gasketel_Ptref_20%DoD_limits_07_PEIS_C02.mpr",
+      "bytes": 7936,
+      "sha256": "899faced4f10388c16ef6834970e73a21c7f64c208292ed6129f59e0b63d475d",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/CCCVprptocol/OD14_NiGasketel_ZnSigma_ZnOGPE_CCCV_Ic500.mps",
+      "bytes": 5486,
+      "sha256": "9225cf767be3b5b4365127d7ac9ac62b67bce201f4624e19ae6a39e0228b85ae",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/NiGasketel/20_ODZnSigmaFoil_NiGasketel_CCCVtrial/ODNiGasketelZnsigma_CCCVtest.mps",
+      "bytes": 4256,
+      "sha256": "98bdb61c2744dac5a84ccccd186bba7b01b7d8d27e246049c57c0d9ba84226c7",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/NiGasketel/20_ODZnSigmaFoil_NiGasketel_CCCVtrial/ODNiGasketelZnsigma_CCCVtest_01_OCV_C03.mpr",
+      "bytes": 16020,
+      "sha256": "94af3c2eecd6fc173a30b595341fed0fc47fe30b6c937ed1f9382637d20e2644",
+      "previously_indexed_in_7_Trials": true,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/NiGasketel/20_ODZnSigmaFoil_NiGasketel_CCCVtrial/ODNiGasketelZnsigma_CCCVtest_02_GCPL_C03.mpr",
+      "bytes": 5251273,
+      "sha256": "06ed0087c7758567418d0855bdf0e23968aa6c287b7bf31b70a5bae52cce1976",
+      "previously_indexed_in_7_Trials": true,
+      "historical_library_cell_id": 235
+    },
+    {
+      "path": "fixtures/7_Trials/NiGasketel/21_OD14_NiGasketel_ZnOGPE_sigmaFoil/OD14_NiGasketel_ZnSigma_ZnOGPE_CCCV_Ic500.mps",
+      "bytes": 5486,
+      "sha256": "9225cf767be3b5b4365127d7ac9ac62b67bce201f4624e19ae6a39e0228b85ae",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/NiGasketel/21_OD14_NiGasketel_ZnOGPE_sigmaFoil/OD14_NiGasketel_ZnSigma_ZnOGPE_CCCV_Ic500_01_PEIS_C02.mpl",
+      "bytes": 2412,
+      "sha256": "e203b7adf72d7fbf4bb629c73c81cb4d8a07cec0293898952a4f83fbe2b51b88",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/NiGasketel/21_OD14_NiGasketel_ZnOGPE_sigmaFoil/OD14_NiGasketel_ZnSigma_ZnOGPE_CCCV_Ic500_01_PEIS_C02.mpr",
+      "bytes": 12528,
+      "sha256": "b1e9c1f5aea2c883ed1003c251b31d76d8e4eee7b6cd042db0983a83c1224f53",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/NiGasketel/21_OD14_NiGasketel_ZnOGPE_sigmaFoil/OD14_NiGasketel_ZnSigma_ZnOGPE_CCCV_Ic500_02_OCV_C02.mpl",
+      "bytes": 1544,
+      "sha256": "a9b40c8a70f831a7cfce527ef4f8d39ccfde86f144a29b4dce92cb51a77c4788",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/NiGasketel/21_OD14_NiGasketel_ZnOGPE_sigmaFoil/OD14_NiGasketel_ZnSigma_ZnOGPE_CCCV_Ic500_02_OCV_C02.mpr",
+      "bytes": 8064,
+      "sha256": "d405bdea289a71b762b30a0f0c026f02605aad55c06dee571b0fbbd9b6896a4a",
+      "previously_indexed_in_7_Trials": true,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/NiGasketel/21_OD14_NiGasketel_ZnOGPE_sigmaFoil/OD14_NiGasketel_ZnSigma_ZnOGPE_CCCV_Ic500_03_GCPL_C02.mpl",
+      "bytes": 4066,
+      "sha256": "47381a06de6ae737d5b1f7056b454974320864bc4807377f12338432272f9fea",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/NiGasketel/21_OD14_NiGasketel_ZnOGPE_sigmaFoil/OD14_NiGasketel_ZnSigma_ZnOGPE_CCCV_Ic500_03_GCPL_C02.mpr",
+      "bytes": 1589026,
+      "sha256": "f90b3f3e9e966d7dbf72a07a09aebc77f89bd273c362b058b1966ce6a3fe193e",
+      "previously_indexed_in_7_Trials": true,
+      "historical_library_cell_id": 234
+    },
+    {
+      "path": "fixtures/7_Trials/NiGasketel/22_OD13_NiGasketel_TMAHGPE_sigmaFoil/OD13_NiGasketel_Znsigma_TMAHGPE_CCCVIc500.mps",
+      "bytes": 5468,
+      "sha256": "a4f6500c7ef962e277e797886a0adcb474e66c80ebc9528a4f7091996f606d8b",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/NiGasketel/22_OD13_NiGasketel_TMAHGPE_sigmaFoil/OD13_NiGasketel_Znsigma_TMAHGPE_CCCVIc500_01_PEIS_C03.mpr",
+      "bytes": 20696,
+      "sha256": "4d35b9a51f326b03ea205ec776dfa8da62914b2029e90de6e3f22bcbdeb725d2",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/NiGasketel/22_OD13_NiGasketel_TMAHGPE_sigmaFoil/OD13_NiGasketel_Znsigma_TMAHGPE_CCCVIc500_02_OCV_C03.mpr",
+      "bytes": 16139,
+      "sha256": "089c759117bd820494c9527f402c7d66cf904cfa21f81fba7f4768834d3460be",
+      "previously_indexed_in_7_Trials": true,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/NiGasketel/22_OD13_NiGasketel_TMAHGPE_sigmaFoil/OD13_NiGasketel_Znsigma_TMAHGPE_CCCVIc500_03_GCPL_C03.mpr",
+      "bytes": 962628,
+      "sha256": "495a9ce20ff3f82fde15ac1ec1be1e42e9c25a29de937d8358cacf8533c4e9bf",
+      "previously_indexed_in_7_Trials": true,
+      "historical_library_cell_id": 232
+    },
+    {
+      "path": "fixtures/7_Trials/NiGasketel/22_OD13_NiGasketel_TMAHGPE_sigmaFoil/OD13_NiGasketel_Znsigma_TMAHGPE_CCCVIc500_restart.mps",
+      "bytes": 5476,
+      "sha256": "3c9d2d961a79cb5d6f9a17179e585bbb6acfa784eeee1444e1a8eae7d705eb62",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/NiGasketel/22_OD13_NiGasketel_TMAHGPE_sigmaFoil/OD13_NiGasketel_Znsigma_TMAHGPE_CCCVIc500_restart_01_PEIS_C03.mpl",
+      "bytes": 2402,
+      "sha256": "04620223d21355a9d4d86ee18f34975836e29826e4caa0ba93f4958c27c2e619",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/NiGasketel/22_OD13_NiGasketel_TMAHGPE_sigmaFoil/OD13_NiGasketel_Znsigma_TMAHGPE_CCCVIc500_restart_01_PEIS_C03.mpr",
+      "bytes": 12528,
+      "sha256": "2ca8b70229341db15d13d5af9ef0600ef009ef6bd38a296ab6e9f2ef33586b35",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/NiGasketel/22_OD13_NiGasketel_TMAHGPE_sigmaFoil/OD13_NiGasketel_Znsigma_TMAHGPE_CCCVIc500_restart_02_OCV_C03.mpl",
+      "bytes": 1534,
+      "sha256": "f650a45072dee7b820802b14b4035958a462d28a17d51702a868cc7a45b05511",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/NiGasketel/22_OD13_NiGasketel_TMAHGPE_sigmaFoil/OD13_NiGasketel_Znsigma_TMAHGPE_CCCVIc500_restart_02_OCV_C03.mpr",
+      "bytes": 8064,
+      "sha256": "cf5ebfd11adbe73a11a789f1429e20bba5074d73c603f540e576eb008dec6070",
+      "previously_indexed_in_7_Trials": true,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/NiGasketel/22_OD13_NiGasketel_TMAHGPE_sigmaFoil/OD13_NiGasketel_Znsigma_TMAHGPE_CCCVIc500_restart_03_GCPL_C03.mpl",
+      "bytes": 4056,
+      "sha256": "fc913e771bd32ec4b71228f70f1af542f7aad5dfdabd067171be927c25ad64a1",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/NiGasketel/22_OD13_NiGasketel_TMAHGPE_sigmaFoil/OD13_NiGasketel_Znsigma_TMAHGPE_CCCVIc500_restart_03_GCPL_C03.mpr",
+      "bytes": 645732,
+      "sha256": "0f64797a6cdc169b778b2cc53755311bb8e2b1d6c4276f8dbaaab311becdaf3b",
+      "previously_indexed_in_7_Trials": true,
+      "historical_library_cell_id": 233
+    },
+    {
+      "path": "fixtures/7_Trials/NiGasketel/23_cccv_tmha_SOAKED/BB_eNargiZinc_NiGasketel_ZnSigma_TMHA_soaked.mps",
+      "bytes": 5508,
+      "sha256": "e7bd7290f07f9a92d0add2eb8d84523b82b87d6cb5d6e16ac74f285a5b5e3f49",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/NiGasketel/23_cccv_tmha_SOAKED/BB_eNargiZinc_NiGasketel_ZnSigma_TMHA_soaked_01_PEIS_C16.mpr",
+      "bytes": 20696,
+      "sha256": "006cc0b1032b395ccbb120ed8f12901dd28ee8f8565e00ad1957549024224389",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": null
+    },
+    {
+      "path": "fixtures/7_Trials/NiGasketel/23_cccv_tmha_SOAKED/BB_eNargiZinc_NiGasketel_ZnSigma_TMHA_soaked_02_OCV_C16.mpr",
+      "bytes": 16139,
+      "sha256": "3fe6c89fb5f75903d755e46a8a3f343274464f38dfc9d3daf75fc2ec6613c8b2",
+      "previously_indexed_in_7_Trials": true,
+      "historical_library_cell_id": 216
+    },
+    {
+      "path": "fixtures/7_Trials/NiGasketel/23_cccv_tmha_SOAKED/BB_eNargiZinc_NiGasketel_ZnSigma_TMHA_soaked_03_GCPL_C16.mpr",
+      "bytes": 28229,
+      "sha256": "5614707cdfb59a801cae3941fe8374b3e461cda015a1cfc0871e63b42e9a989d",
+      "previously_indexed_in_7_Trials": true,
+      "historical_library_cell_id": 217
+    },
+    {
+      "path": "fixtures/validation-219/BB_eNargiZinc_NiGasketel_ZnSigma_TMHA_soaked_restart_02_OCV_C16.mpr",
+      "bytes": 8064,
+      "sha256": "e852feebbb71833c4b397c7ffd456fd85f2ddd3e39f973f00d6e13a6aaf10b9a",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": 218
+    },
+    {
+      "path": "fixtures/validation-219/BB_eNargiZinc_NiGasketel_ZnSigma_TMHA_soaked_restart_03_GCPL_C16.mpr",
+      "bytes": 1463999,
+      "sha256": "72b8d887e1e2b9e007261778c0fcc67b5dd07753ffced0808cf499d2348949fd",
+      "previously_indexed_in_7_Trials": false,
+      "historical_library_cell_id": 219
+    }
+  ]
+}
