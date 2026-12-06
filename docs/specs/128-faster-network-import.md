@@ -247,4 +247,47 @@ never open `%USERPROFILE%\.cellxplorer*`.
 
 ## Measurements
 
-_To be filled in by P0 (baseline) and P5 (after)._
+Command: `python scripts\profile_network_import.py --files N [--latency]`. It uses a disposable
+`CELLXPLORER_DATA` and refuses a real data root. The corpus has 92 % `.ndax` copies of the golden
+fixtures (0.5–1.9 MB), 4 % small Neware `.xlsx` and 4 % synthetic GCPL `.mpr`, every file with its
+own hash. The parity check passed: for each base fixture, the varied copy gives an identical parsed
+frame (`assert_frame_equal`), header and parser identity. The cache build runs in-process on
+threads with the production worker count, so every source read is counted. Production uses
+processes, so parse CPU overlaps better there than in these wall times.
+
+The I/O counts are deterministic and the same per source at any N, so `--files 50` is enough. The
+SMB model (stat 167 ms, open 30 ms, seek 15 ms, 5 MB/s) reproduces the owner's per-file figures:
+Stage A 0.67 s modelled vs 0.50 s measured, final hash 0.58 s vs 0.52 s, cache build 0.56 s vs
+0.49 s of wall clock per file. The profiler also reports the serial SMB seconds implied by the
+counts (`smb_s`), without sleeping.
+
+### Baseline (P0, `main` at `05d04065`)
+
+I/O per network source, by phase (mean; `.ndax`, 276 of 300 sources):
+
+| Phase | stat | resolve | open | full hash | bytes read | seeks | SMB-model s |
+|---|---|---|---|---|---|---|---|
+| Inspection | 3 | 0 | 2 | 1 | 1.17 × file | 6 | 0.92 |
+| Stage A | 3 | 1 | 0 | 0 | 0 | 0 | 0.67 |
+| Final fingerprint pass (inside the write transaction) | 2 | 0 | 1 | 1 | 1.0 × file | 0 | 0.59 |
+| Cache build | 10 | 1 | 2 | 1 | 2.05 × file | 6 | 2.46 |
+| `apply_import_cache_results` | 1 | 0 | 0 | 0 | 0 | 0 | 0.17 |
+
+`.mpr` sources do 9 stats in inspection and 13 in cache build; `.xlsx` do 11 stats, 4 opens and 15
+seeks in cache build. A repeated inspection of an unchanged `.ndax`/`.xlsx` reads the header again.
+
+Wall time per phase:
+
+| Phase | 300 files, local disk | 50 files, SMB latency model | Model scaled to 283 files |
+|---|---|---|---|
+| Inspection (8 threads) | 8.9 s | 8.2 s | ~46 s |
+| Stage A (serial) | 0.07 s | 33.4 s | ~189 s |
+| Final fingerprint pass (serial, after `flush`) | 0.32 s | 28.9 s | ~164 s |
+| Relational write and commit | 1.1 s | 0.4 s | — |
+| Cache build (4 workers) | 57.8 s | 28.2 s | ~160 s |
+| `apply_import_cache_results` | 2.6 s | 9.0 s | ~51 s |
+
+`GET /api/cells`, 300 Cells, `header_meta` averaging 172 KB per source (51.6 MB in total), page
+cache 2 MiB, `page_count` 48,266, `freelist_count` 35,344 (73 %), `auto_vacuum` 0: 44–79 ms and
+**50.9 MB read per call**, cold or warm. The read volume equals the `header_meta` total. Every call
+walks every source's overflow chain, and the freelist does not change it.
