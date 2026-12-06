@@ -1,6 +1,6 @@
 # 129 — Import and library fixes from the backlog top ten
 
-**Status:** Implemented (A–G, I, J), in review; H on hold (2026-12-06).
+**Status:** Implemented (A–J), in review. Part H was replaced by owner decision on 2026-12-06.
 **Branch:** `feature/backlog-import-library-fixes`, from `main` after the `0.29.0-alpha.69` release
 commit.
 **Source:** the owner picked the ten highest-scoring ideas in the priority ranking of
@@ -19,7 +19,7 @@ commit.
 | E | Remove all duplicate or conflicting files in one click | Feature |
 | F | Make "Some files need attention" actionable | Feature |
 | G | "Load cells" failing to open the import dialog on the first click | Bug |
-| H | Verify foreground responsiveness with three indexed NAS locations | Check |
+| H | Stop another folder flashing when opening a network folder (replaces the NAS responsiveness check) | Bug |
 | I | Check how OneDrive and SharePoint on-demand files are handled | Check, then fix |
 | J | Name which staged file conflicts with which existing Cell | Fix |
 
@@ -109,18 +109,22 @@ relink (backlog steps 2–3), and automatic renaming of conflicting Cells.
   data arrives. The click must never be lost.
 - Part D's bounded probe likely covers the first cause; verify both causes together.
 
-### H. NAS responsiveness check
+### H. Stop another folder flashing when opening a folder
 
-- This is a measurement, not a code change. Ask the owner which three network locations to use.
-  Never read them from the owner's database or settings.
-- Use the branch build with a disposable data root. Add the three locations, then record
-  foreground response times while indexing is queued and while it runs:
-  - opening the library;
-  - interacting with an analysis;
-  - browsing folders in Load cells.
-- Also check pausing indexing and resuming it when idle.
-- Record the results in this spec. Report a stall with diagnostics, and fix it here only if the fix
-  is small and clearly safe; otherwise add it to the backlog.
+The owner's report: "when entering folders, sometimes it flashes for a second some other folder,
+but then proceed entering the correct one". This part replaces the original H, "Verify foreground
+responsiveness with three indexed NAS locations". The owner dropped that check on 2026-12-06 as
+outdated: Specs 100, 127 and 127.1 already changed how indexing and header reading share the
+machine.
+
+- Reproduce it first, with a slow isolated folder or a simulated listing delay.
+- Only the listing of the latest requested folder is ever drawn. While a folder loads, the list
+  shows a loading state, never the rows of the previous folder.
+- Selection actions (Select shown, Ctrl+A, range selection) act only on the rows that are drawn,
+  so they cannot reach the previous folder's files while the next one loads.
+- Keep the existing error recovery: a folder that fails to open still leaves the last usable
+  listing for the path editor's Esc.
+- Add a regression test and before/after evidence.
 
 ### I. OneDrive and SharePoint on-demand files
 
@@ -188,19 +192,19 @@ Implement all parts, then run an independent review cycle with **Opus 5.5 at ext
 
 ## Deliverables
 
-1. **Code:** the code and tests for parts A–G, I and J. Part H is a measurement.
+1. **Code:** the code and tests for parts A–J.
 2. **Before/after page:** one self-contained HTML file with images embedded as data URIs. For
    every visible part, it shows a "before" screenshot taken from `main` at the branch base and an
    "after" screenshot from the branch, with one or two sentences on what changed.
    - Take both with the same disposable library and the same window size.
-   - Where a change cannot be photographed (H, the non-visible parts of I), give a short text
+   - Where a change cannot be photographed (the non-visible parts of I), give a short text
      summary instead.
    - Write it to `C:\Users\matti\Documents\Cellxplorer\tmp\spec-129-before-after\index.html`
      (untracked; never commit it).
 3. **Test installer:** a side-by-side test installer built from the branch so the owner can try
    the changes before merging. Use a separate app identity and data folder, like the earlier
    `local/import-test-build` (local-only identity commit, never pushed or merged).
-4. **Measurements:** results for H, and findings for I, in this spec.
+4. **Findings:** the findings for H and I, in this spec.
 
 ## Workflow
 
@@ -214,11 +218,40 @@ Implement all parts, then run an independent review cycle with **Opus 5.5 at ext
 
 ## Measurements and findings
 
-### H. NAS responsiveness check
+### H. Another folder flashing when opening a folder
 
-On hold (2026-12-06). When asked for the three network locations, the owner asked what the
-check covers and whether it is still relevant after Specs 127 and 128. No network location
-was read or measured. The backlog entry stays until the owner decides.
+**NAS check dropped.** The owner first put the original H on hold, then dropped it on
+2026-12-06 as outdated by Specs 100, 127 and 127.1. No network location was read or measured.
+
+**Cause.** The Load cells listing query keeps the previous result while the next one loads
+(React Query `placeholderData`), and the picker drew that result as if it were the requested
+folder. Opening a folder also scrolls the list back to the top. On a slow folder the user
+therefore saw the top of the previous folder, at full opacity and still selectable, until the new
+listing arrived.
+
+**Reproduced** in an isolated folder of 60 subfolders, with every listing request held for
+1.2 s in the browser. Before (base `main`): after a double-click on `Run_24` while scrolled down,
+the top rows of the parent folder (`Run_01`, `Run_02`, `Run_03`) were drawn for 2.1 s, then
+`Inner_24` replaced them. After: the list empties at once, "Opening Run_51…" with a small spinner
+appears after 150 ms at the top-left of the list, and the folder's own rows replace it when they
+arrive. No frame drew the previous folder's rows.
+
+**Fix.** `importListingPolicy.ts` decides when the listing on hand belongs to an earlier folder
+(placeholder data, or no data of its own while an earlier listing exists). The picker then uses no
+entries, so Select shown, Ctrl+A and range selection see nothing; it shows the loading state in
+both file and folder modes, and skips its usual loading dim because there is nothing old to dim.
+A failed request still keeps the last usable listing for the path editor. Test:
+`frontend/tests/importListingPolicy.test.ts`.
+
+**Found while reproducing (part D).** Under heavy machine load the 3-second probe of the
+remembered folder timed out on a local folder, as designed. Typing that same folder into the path
+field then did nothing: the request kept its probe flag and the same cache key, so it was not
+sent again, and the path editor waited for it. A typed path now clears the probe, like every
+other navigation, so it opens at normal patience.
+
+**Seen, not changed.** A `.txt` row in a newly opened folder can disappear about 150 ms after the
+listing arrives. This is existing behaviour: a `.txt` file may be a Maccor export, so it stays
+listed until its header check says it is not.
 
 ### I. OneDrive and SharePoint on-demand files
 

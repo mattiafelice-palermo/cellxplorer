@@ -22,7 +22,6 @@ Newest first. "by" means the idea already existed on that date; its exact propos
 | 2026-12-06 (W49) | Ask before continued-Cell folder tracking downloads online-only files | Import, parsing, and data management |
 | 2026-12-06 (W49) | Read the headers of online-only files on request | Import, parsing, and data management |
 | 2026-12-06 (W49) | Show BioLogic charge-CV current reconstructed from ΔQ/Δt, checked against EC-Lab | Analysis and scientific capabilities |
-| 2026-12-06 (W49) | Stop another folder flashing when opening a network folder | Import, parsing, and data management |
 | 2026-12-06 (W49) | Fix slow character deletion in the Load cells address bar | Import, parsing, and data management |
 | 2026-12-06 (W49) | Profile the folder walk during the daily index check on network locations | Performance and reliability |
 | 2026-12-05 (W49) | Lock the import footer while Cells are being registered | Import, parsing, and data management |
@@ -50,7 +49,6 @@ Newest first. "by" means the idea already existed on that date; its exact propos
 | by 2026-11-22 (W47) | Select plot data points and inspect raw data | User interface and experience |
 | by 2026-11-22 (W47) | Prevent false plot changes after PNG download | User interface and experience |
 | by 2026-11-22 (W47) | Repair non-consecutive specific-cycle plots | User interface and experience |
-| by 2026-11-22 (W47) | Verify foreground responsiveness with three indexed NAS locations | Performance and reliability |
 | by 2026-11-22 (W47) | Prevent unnecessary cross-plot cache invalidation | Performance and reliability |
 | by 2026-11-22 (W47) | Isolate updater process shutdown by release channel | Packaging, deployment, and maintenance |
 | by 2026-11-22 (W47) | Make automatic updates non-interactive | Packaging, deployment, and maintenance |
@@ -72,42 +70,40 @@ entries and a quick look at the code; rescore an idea when you learn more.
 
 | # | Idea | I | E | R | Score |
 |---|---|---|---|---|---|
-| 1 | Verify foreground responsiveness with three indexed NAS locations | 3 | 2 | 1 | 2.00 |
-| 2 | Fix slow character deletion in the Load cells address bar | 2 | 1 | 1 | 2.00 |
-| 3 | Prevent false plot changes after PNG download | 2 | 1 | 1 | 2.00 |
-| 4 | Improve Cell-loading path navigation | 2 | 1 | 1 | 2.00 |
-| 5 | Tell damaged files apart from unreadable ones in "Files not fully indexed" | 2 | 1 | 1 | 2.00 |
-| 6 | Ask before continued-Cell folder tracking downloads online-only files | 2 | 1 | 1 | 2.00 |
-| 7 | Repair non-consecutive specific-cycle plots | 5 | 3 | 3 | 1.67 |
-| 8 | Bulk data exporter | 3 | 3 | 1 | 1.50 |
-| 9 | Evaluate charge-side capacity retention | 3 | 2 | 2 | 1.50 |
-| 10 | Show BioLogic charge-CV current reconstructed from ΔQ/Δt, checked against EC-Lab | 5 | 4 | 3 | 1.43 |
-| 11 | Stop another folder flashing when opening a network folder | 2 | 2 | 1 | 1.33 |
-| 12 | Show time remaining and priority on search-location indexing progress | 2 | 2 | 1 | 1.33 |
-| 13 | Rewrite overlong and technical tooltips | 2 | 2 | 1 | 1.33 |
-| 14 | Staged cell additions in analysis | 2 | 2 | 1 | 1.33 |
-| 15 | Percentage-based plot reference lines | 2 | 2 | 1 | 1.33 |
-| 16 | Read the headers of online-only files on request | 2 | 2 | 1 | 1.33 |
-| 17 | Investigate and speed up network-folder navigation compared to Windows File Explorer | 3 | 3 | 2 | 1.20 |
-| 18 | Richer columns and ordering in the Cell adder | 3 | 3 | 2 | 1.20 |
-| 19 | Correct plot hover coordinates and pointer alignment | 3 | 3 | 2 | 1.20 |
-| 20 | Improve the Add Cells to analysis picker | 3 | 3 | 2 | 1.20 |
-| 21 | Graceful abort when a network drive disconnects during scanning or reading | 4 | 4 | 3 | 1.14 |
-| 22 | Automatically detect and tag DCIR and FC protocol segments | 5 | 5 | 4 | 1.11 |
-| 23 | Analysis landing page with categorized plot overview | 3 | 4 | 2 | 1.00 |
-| 24 | Select plot data points and inspect raw data | 3 | 4 | 2 | 1.00 |
-| 25 | Report bugs and improvements with screenshots | 3 | 4 | 2 | 1.00 |
-| 26 | Investigate repeated "Reconnecting" after indexing finishes | 3 | 3 | 3 | 1.00 |
-| 27 | Streamline the plot toolbar and navigation | 3 | 3 | 3 | 1.00 |
-| 28 | Prevent unnecessary cross-plot cache invalidation | 3 | 3 | 3 | 1.00 |
-| 29 | Lock the import footer: Cancel import that interrupts registration | 3 | 3 | 3 | 1.00 |
-| 30 | Configurable folder-browser columns and sorting | 2 | 3 | 1 | 1.00 |
-| 31 | Highlight curve points on hover | 2 | 2 | 2 | 1.00 |
-| 32 | Profile the folder walk during the daily index check on network locations | 2 | 2 | 2 | 1.00 |
-| 33 | Isolate updater process shutdown by release channel | 3 | 3 | 4 | 0.86 |
-| 34 | Click a plot element to edit its settings | 3 | 5 | 3 | 0.75 |
-| 35 | Recognize an original source that supersedes a portable-report copy: steps 2–3, detect and relink | 3 | 5 | 4 | 0.67 |
-| 36 | Make automatic updates non-interactive | 3 | 4 | 5 | 0.67 |
+| 1 | Fix slow character deletion in the Load cells address bar | 2 | 1 | 1 | 2.00 |
+| 2 | Prevent false plot changes after PNG download | 2 | 1 | 1 | 2.00 |
+| 3 | Improve Cell-loading path navigation | 2 | 1 | 1 | 2.00 |
+| 4 | Tell damaged files apart from unreadable ones in "Files not fully indexed" | 2 | 1 | 1 | 2.00 |
+| 5 | Ask before continued-Cell folder tracking downloads online-only files | 2 | 1 | 1 | 2.00 |
+| 6 | Repair non-consecutive specific-cycle plots | 5 | 3 | 3 | 1.67 |
+| 7 | Bulk data exporter | 3 | 3 | 1 | 1.50 |
+| 8 | Evaluate charge-side capacity retention | 3 | 2 | 2 | 1.50 |
+| 9 | Show BioLogic charge-CV current reconstructed from ΔQ/Δt, checked against EC-Lab | 5 | 4 | 3 | 1.43 |
+| 10 | Show time remaining and priority on search-location indexing progress | 2 | 2 | 1 | 1.33 |
+| 11 | Rewrite overlong and technical tooltips | 2 | 2 | 1 | 1.33 |
+| 12 | Staged cell additions in analysis | 2 | 2 | 1 | 1.33 |
+| 13 | Percentage-based plot reference lines | 2 | 2 | 1 | 1.33 |
+| 14 | Read the headers of online-only files on request | 2 | 2 | 1 | 1.33 |
+| 15 | Investigate and speed up network-folder navigation compared to Windows File Explorer | 3 | 3 | 2 | 1.20 |
+| 16 | Richer columns and ordering in the Cell adder | 3 | 3 | 2 | 1.20 |
+| 17 | Correct plot hover coordinates and pointer alignment | 3 | 3 | 2 | 1.20 |
+| 18 | Improve the Add Cells to analysis picker | 3 | 3 | 2 | 1.20 |
+| 19 | Graceful abort when a network drive disconnects during scanning or reading | 4 | 4 | 3 | 1.14 |
+| 20 | Automatically detect and tag DCIR and FC protocol segments | 5 | 5 | 4 | 1.11 |
+| 21 | Analysis landing page with categorized plot overview | 3 | 4 | 2 | 1.00 |
+| 22 | Select plot data points and inspect raw data | 3 | 4 | 2 | 1.00 |
+| 23 | Report bugs and improvements with screenshots | 3 | 4 | 2 | 1.00 |
+| 24 | Investigate repeated "Reconnecting" after indexing finishes | 3 | 3 | 3 | 1.00 |
+| 25 | Streamline the plot toolbar and navigation | 3 | 3 | 3 | 1.00 |
+| 26 | Prevent unnecessary cross-plot cache invalidation | 3 | 3 | 3 | 1.00 |
+| 27 | Lock the import footer: Cancel import that interrupts registration | 3 | 3 | 3 | 1.00 |
+| 28 | Configurable folder-browser columns and sorting | 2 | 3 | 1 | 1.00 |
+| 29 | Highlight curve points on hover | 2 | 2 | 2 | 1.00 |
+| 30 | Profile the folder walk during the daily index check on network locations | 2 | 2 | 2 | 1.00 |
+| 31 | Isolate updater process shutdown by release channel | 3 | 3 | 4 | 0.86 |
+| 32 | Click a plot element to edit its settings | 3 | 5 | 3 | 0.75 |
+| 33 | Recognize an original source that supersedes a portable-report copy: steps 2–3, detect and relink | 3 | 5 | 4 | 0.67 |
+| 34 | Make automatic updates non-interactive | 3 | 4 | 5 | 0.67 |
 
 Notes on the ranking:
 
@@ -477,23 +473,6 @@ To check when this is picked up:
   address bar.
 - A React profile of one key press, to find what re-renders.
 
-### Stop another folder flashing when opening a network folder — 2026-12-06 (W49)
-
-Bug. In the **Load cells** browser on a network drive, double-clicking a folder sometimes
-briefly shows the contents of a different folder before the right one appears. The cause
-is not known.
-
-A likely candidate, not confirmed: two folder listings are in flight at once (for example
-the first click of the double-click, or an earlier slow listing), and an older response
-arrives and is drawn after the newer request was made. A fix would draw a listing only if
-it still belongs to the latest requested path, and show a loading state, not the old
-folder, until it arrives.
-
-To check when this is picked up:
-
-- Which folder flashes: the parent, a sibling, or a previously visited one.
-- Whether it happens only on slow network folders or on local ones too.
-- Whether a single click (select) followed by Enter shows the same flash.
 
 ### Tell damaged files apart from unreadable ones in "Files not fully indexed" — 2026-12-06 (W49)
 
@@ -721,18 +700,6 @@ Acceptance details to clarify later:
 
 ## Performance and reliability
 
-### Verify foreground responsiveness with three indexed NAS locations — by 2026-11-22 (W47)
-
-Repeat the reported workflow on the affected host with Alpha.27 or later and
-the original three tracked locations, including the NAS. Check that library setup,
-analysis interaction, and import-folder browsing remain responsive while indexing
-is queued or running. Spec 100's automated checks do not replace this acceptance.
-
-Record foreground response times and indexing progress through startup, setup
-acknowledgement, active use, and idle resumption. Verify pause/cancellation and
-network disconnect/recovery without resetting header deadlines or modifying the
-user's scientific data. If stalls persist, capture diagnostics before selecting
-another fix.
 
 ### Prevent unnecessary cross-plot cache invalidation — by 2026-11-22 (W47)
 
@@ -829,4 +796,9 @@ and removed from this file: create an analysis from the Cell database, Cell data
 only 2 Cells, unreachable remembered path, remove duplicates in one click, "Some files need
 attention", Load cells first click, and OneDrive on-demand files. The import-footer and
 portable-copy entries stay for their remaining parts (**Cancel import**; detect and relink).
-The NAS responsiveness check stays until the owner decides how to run it.
+
+The NAS responsiveness check ("Verify foreground responsiveness with three indexed NAS
+locations") was dropped as outdated by owner decision on 2026-12-06: Specs 100, 127 and 127.1
+already changed how indexing and header reading share the machine. In its place, Spec 129
+part H fixed "Stop another folder flashing when opening a network folder" (the old folder's
+listing was drawn while the next one loaded), so both entries are removed from this file.

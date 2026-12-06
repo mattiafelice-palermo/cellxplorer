@@ -40,6 +40,7 @@ summarizes their accumulated changes since published Alpha.3.
 - After an import, the Cell Database no longer jumps to a page showing only the last few Cells; it says which page the imported Cells are on, with **Show imported Cells**.
 - Load cells opens at once when the last folder used is on an unreachable drive or share: after at most 3 seconds it shows the default folder, names the unreachable path, and offers **Retry**.
 - The first click on **Load cells** opens the dialog at once with a loading indicator instead of appearing to do nothing.
+- Opening a folder in Load cells no longer briefly shows the previous folder's files; a slow folder shows "Opening …" until its own files arrive.
 - A name conflict during import says which staged file collides with which existing Cell.
 
 ## 0.29.0-alpha.69 - 2026-12-06

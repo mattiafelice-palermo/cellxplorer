@@ -27,6 +27,7 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useDelayedFlag } from "../useDelayedFlag";
+import { listingIsStale, openingFolderText } from "../importListingPolicy";
 import {
   importSourceVersion, importSourcePathKey, importSourceRejection,
   recordImportSourceRejection, pruneRejectedImportSelection, ImportSourceRejectedError,
@@ -172,6 +173,7 @@ function moveRangeHandleOnTrack(
     : [value[0], Math.max(point, value[0])]);
 }
 
+const NO_ENTRIES: readonly ImportBrowseEntry[] = [];
 const IMPORT_BROWSER_HEADER_HEIGHT = 38;
 const IMPORT_BROWSER_ENTRY_ROW_HEIGHT = 38;
 const IMPORT_BROWSER_SCROLLBAR_SIZE = 12;
@@ -443,6 +445,14 @@ export function ImportFilesystemPickerModal({
   const browseData = browseQuery.isError
     ? lastSuccessfulBrowseRef.current ?? browseQuery.data
     : browseQuery.data ?? lastSuccessfulBrowseRef.current;
+  // Spec 129 H: never draw an earlier folder's rows while the requested one loads.
+  const listingStale = !indexedScope && listingIsStale({
+    isPlaceholderData: browseQuery.isPlaceholderData,
+    hasOwnData: Boolean(browseQuery.data) && !browseQuery.isPlaceholderData,
+    isError: browseQuery.isError,
+    hasEarlierListing: Boolean(lastSuccessfulBrowseRef.current),
+  });
+  const showOpeningFolder = useDelayedFlag(listingStale, 150, 0);
   const unreachableNotice = browseQuery.data?.unreachable_path
     && browseQuery.data.unreachable_path !== dismissedUnreachable
     && probeRemembered
@@ -603,7 +613,7 @@ export function ImportFilesystemPickerModal({
   });
   const headerHintsPending = headerHintMutation.isPending;
   const submitHeaderHints = headerHintMutation.mutate;
-  const directoryEntries = browseData?.entries ?? [];
+  const directoryEntries = listingStale ? NO_ENTRIES : browseData?.entries ?? NO_ENTRIES;
   // Browsed identities override older staged/indexed observations of this path.
   for (const entry of [...selected.values(), ...directoryEntries, ...(indexedScope && indexedPreviewEntry ? [indexedPreviewEntry] : [])]) {
     knownSourceEntries.current.set(importSourcePathKey(entry.path), entry);
@@ -967,6 +977,9 @@ export function ImportFilesystemPickerModal({
       setPathEditError(null);
       setPendingPathEditTarget(targetPath);
       setRequestedPath(targetPath);
+      // A typed path is opened by the user, so it is never probed; this also
+      // retries the remembered folder at full patience when it is typed again.
+      setRememberedProbePath(null);
     }
   };
 
@@ -1665,12 +1678,12 @@ export function ImportFilesystemPickerModal({
                 setHeaderHints((current) => { const hints = new Map(current); for (const file of files) if (!hints.has(file.path) && next.has(file.path) && file.recognition === "recognized" && !/\.mpr$/i.test(file.path)) hints.set(file.path, { path: file.path, supplier: file.supplier, technique: file.metadata.technique ?? null, source_format: file.extension, cycle_count: null, registered: file.registered, cells: file.cells, compatible: file.recognition === "recognized", error: null }); return hints; });
                 setSelected(next);
               }} /></Box>}
-              {!indexedScope && (browseQuery.isPending && !browseData ? <Center style={{ height: mode === "files" ? "100%" : IMPORT_BROWSER_VIEWPORT_HEIGHT }}>{probeRemembered && requestedPath ? <Stack gap="xs" align="center" maw={520} px="lg"><Loader /><Text size="sm" c="dimmed" ta="center">Checking the last folder you used</Text><Text size="xs" c="dimmed" ta="center" style={{ wordBreak: "break-all" }}>{requestedPath}</Text></Stack> : <Loader />}</Center> : browseQuery.isError && !browseData ? <Center style={{ height: mode === "files" ? "100%" : IMPORT_BROWSER_VIEWPORT_HEIGHT }} px="lg"><Alert color="red" w="100%" maw={520} icon={<IconAlertTriangle size={16} />} title="This folder couldn't be opened"><Stack gap="xs"><Text size="sm">{browseQuery.error instanceof Error ? browseQuery.error.message : "This folder could not be opened."}</Text>{requestedPath && <Text size="xs" c="dimmed" truncate title={requestedPath}>{requestedPath}</Text>}<Group gap="xs"><Button size="compact-sm" variant="default" leftSection={<IconHome size={14} />} onClick={() => navigate(navigationQuery.data?.default_path ?? null)}>Open default folder</Button><Button size="compact-sm" variant="subtle" leftSection={<IconRefresh size={14} />} onClick={() => void browseQuery.refetch()}>Retry</Button></Group></Stack></Alert></Center> : mode === "folder" ? <ScrollArea h={IMPORT_BROWSER_VIEWPORT_HEIGHT} offsetScrollbars style={{ opacity: showFolderLoading ? 0.55 : 1, transition: "opacity 150ms ease" }}><Stack gap={2} p="xs">{displayedEntries.filter((entry) => entry.kind === "folder").map((entry) => <Button key={entry.path} variant="subtle" justify="flex-start" leftSection={<IconFolder size={16} />} onClick={() => navigate(entry.path)}><Text size="sm" truncate title={entry.path}>{entry.name}</Text></Button>)}{!displayedEntries.some((entry) => entry.kind === "folder") && <Text size="sm" c="dimmed" p="sm">{folderPurpose === "search" ? "No subfolders here. You can index the current folder." : "No subfolders here. You can use the current folder."}</Text>}</Stack></ScrollArea> : <ScrollArea viewportRef={entryViewportRef} viewportProps={{ style: { boxSizing: "border-box" } }} h={mode === "files" ? "100%" : IMPORT_BROWSER_VIEWPORT_HEIGHT} style={mode === "files" ? { height: "100%", opacity: showFolderLoading ? 0.55 : 1, transition: "opacity 150ms ease" } : { opacity: showFolderLoading ? 0.55 : 1, transition: "opacity 150ms ease" }} scrollbarSize={IMPORT_BROWSER_SCROLLBAR_SIZE} type="auto" offsetScrollbars onScrollPositionChange={({ y }) => setEntryScrollTop(y)}><Box ref={tableRootRef} style={{ minWidth: "calc(40px + 64px + var(--import-name-width) + var(--import-extension-width) + var(--import-supplier-width) + var(--import-protocol-width) + var(--import-size-width) + var(--import-modified-width))", boxSizing: "border-box", paddingBottom: IMPORT_BROWSER_SCROLLBAR_SIZE + 8, ...browserGridStyle }}><Stack gap={0}>
+              {!indexedScope && (browseQuery.isPending && !browseData ? <Center style={{ height: mode === "files" ? "100%" : IMPORT_BROWSER_VIEWPORT_HEIGHT }}>{probeRemembered && requestedPath ? <Stack gap="xs" align="center" maw={520} px="lg"><Loader /><Text size="sm" c="dimmed" ta="center">Checking the last folder you used</Text><Text size="xs" c="dimmed" ta="center" style={{ wordBreak: "break-all" }}>{requestedPath}</Text></Stack> : <Loader />}</Center> : browseQuery.isError && !browseData ? <Center style={{ height: mode === "files" ? "100%" : IMPORT_BROWSER_VIEWPORT_HEIGHT }} px="lg"><Alert color="red" w="100%" maw={520} icon={<IconAlertTriangle size={16} />} title="This folder couldn't be opened"><Stack gap="xs"><Text size="sm">{browseQuery.error instanceof Error ? browseQuery.error.message : "This folder could not be opened."}</Text>{requestedPath && <Text size="xs" c="dimmed" truncate title={requestedPath}>{requestedPath}</Text>}<Group gap="xs"><Button size="compact-sm" variant="default" leftSection={<IconHome size={14} />} onClick={() => navigate(navigationQuery.data?.default_path ?? null)}>Open default folder</Button><Button size="compact-sm" variant="subtle" leftSection={<IconRefresh size={14} />} onClick={() => void browseQuery.refetch()}>Retry</Button></Group></Stack></Alert></Center> : mode === "folder" ? <ScrollArea h={IMPORT_BROWSER_VIEWPORT_HEIGHT} offsetScrollbars style={{ opacity: showFolderLoading && !listingStale ? 0.55 : 1, transition: "opacity 150ms ease" }}><Stack gap={2} p="xs">{listingStale ? <Box h={160} data-import-listing-loading>{showOpeningFolder && <Group gap="xs" px="xs" py="xs" wrap="nowrap"><Loader size="xs" /><Text size="sm" c="dimmed">{openingFolderText(requestedPath)}</Text></Group>}</Box> : <>{displayedEntries.filter((entry) => entry.kind === "folder").map((entry) => <Button key={entry.path} variant="subtle" justify="flex-start" leftSection={<IconFolder size={16} />} onClick={() => navigate(entry.path)}><Text size="sm" truncate title={entry.path}>{entry.name}</Text></Button>)}{!displayedEntries.some((entry) => entry.kind === "folder") && <Text size="sm" c="dimmed" p="sm">{folderPurpose === "search" ? "No subfolders here. You can index the current folder." : "No subfolders here. You can use the current folder."}</Text>}</>}</Stack></ScrollArea> : <ScrollArea viewportRef={entryViewportRef} viewportProps={{ style: { boxSizing: "border-box" } }} h={mode === "files" ? "100%" : IMPORT_BROWSER_VIEWPORT_HEIGHT} style={mode === "files" ? { height: "100%", opacity: showFolderLoading && !listingStale ? 0.55 : 1, transition: "opacity 150ms ease" } : { opacity: showFolderLoading && !listingStale ? 0.55 : 1, transition: "opacity 150ms ease" }} scrollbarSize={IMPORT_BROWSER_SCROLLBAR_SIZE} type="auto" offsetScrollbars onScrollPositionChange={({ y }) => setEntryScrollTop(y)}><Box ref={tableRootRef} style={{ minWidth: "calc(40px + 64px + var(--import-name-width) + var(--import-extension-width) + var(--import-supplier-width) + var(--import-protocol-width) + var(--import-size-width) + var(--import-modified-width))", boxSizing: "border-box", paddingBottom: IMPORT_BROWSER_SCROLLBAR_SIZE + 8, ...browserGridStyle }}><Stack gap={0}>
                 <Box px="sm" py={8} bg="light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6))" style={{ minHeight: IMPORT_BROWSER_HEADER_HEIGHT, boxSizing: "border-box", borderBottom: "1px solid var(--mantine-color-default-border)", display: "grid", alignItems: "center", gap: 8, gridTemplateColumns, position: "sticky", top: 0, zIndex: 3 }}>
                   <Checkbox aria-label="Select all visible importable files" checked={allVisibleSelected} indeterminate={someVisibleSelected && !allVisibleSelected} disabled={shownSelection.disabled} onChange={toggleShownSelection} style={{ position: "sticky", left: "var(--mantine-spacing-sm)", zIndex: 5, background: "light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6))" }} />
                   {(["name", "extension", "supplier", "protocol", "size", "modified"] as const).map(renderHeaderCell)}
                 </Box>
-                {displayedEntries.length === 0 ? <Center h={300}><Text size="sm" c="dimmed">No folders or supported cycler files here.</Text></Center> : <>
+                {listingStale ? <Box h={300} data-import-listing-loading>{showOpeningFolder && <Group gap="xs" px="md" py="sm" wrap="nowrap" style={{ position: "sticky", left: 0, width: "fit-content" }}><Loader size="xs" /><Text size="sm" c="dimmed">{openingFolderText(requestedPath)}</Text></Group>}</Box> : displayedEntries.length === 0 ? <Center h={300}><Text size="sm" c="dimmed">No folders or supported cycler files here.</Text></Center> : <>
                   <Box h={leadingSpacerHeight} aria-hidden="true" />
                   {renderedEntries.map((entry, renderedIndex) => {
                   const isFolder = entry.kind === "folder";

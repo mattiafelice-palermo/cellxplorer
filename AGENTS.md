@@ -406,6 +406,7 @@ Cellxplorer/
 │   │   ├── importPathBreadcrumbs.ts  Windows path parsing and edit-mode policy (Spec 035.2)
 │   │   ├── importFolderHistory.ts  Successful-folder Back navigation for the import picker (Spec 088)
 │   │   ├── importRememberedFolder.ts  Unreachable remembered-folder notice wording (Spec 129)
+│   │   ├── importListingPolicy.ts    Draws only the requested folder's listing while the next loads (Spec 129)
 │   │   ├── importReviewConflicts.ts  Import-review duplicate/conflict labels and one-click removal (Spec 129)
 │   │   ├── cloudFiles.ts           Online-only file labels and download-size confirmation (Spec 129)
 │   │   ├── searchAttention.ts      Attention reasons, explanations and Retry policy for search locations (Spec 129)
