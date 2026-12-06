@@ -4841,7 +4841,10 @@ class RegistrationCopies:
         try:
             adopted = cache.move_into_new_staging_dir(copy)
         except (OSError, cache.StagingWriteError):
-            self.release(size)
+            # Only the reservation: an adopted copy was never counted as
+            # being written, so the process-wide count stays as it is.
+            with self._lock:
+                self._reserved = max(0, self._reserved - size)
             return None
         cache.discard_registration_copy(copy)  # the emptied inspection folder
         with self._lock:

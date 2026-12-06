@@ -59,8 +59,11 @@ def _lexical_source(value: str | Path) -> Path:
 
 
 def _folder_key(lexical: Path) -> str | None:
+    # The exact spelling, not normcase: on a case-sensitive share ``Run`` and
+    # ``run`` are two folders, so one listing must never stand for both. A
+    # folder typed in two spellings is only listed twice.
     if lexical.is_absolute() and lexical.name and lexical.parent != lexical:
-        return os.path.normcase(str(lexical.parent))
+        return str(lexical.parent)
     return None
 
 
@@ -76,7 +79,8 @@ class ParentFolderResolver:
     with the name's on-disk spelling, which is what resolving the file gives
     for a regular file. The name is the listing's exact name, or else its only
     case-insensitive match; a folder that holds names differing only in case
-    (a case-sensitive folder, a Samba share) never maps one to another. A leaf
+    (a case-sensitive folder, a Samba share) never maps one to another, and
+    folders are told apart by their exact spelling for the same reason. A leaf
     that is a link or reparse point, a name the listing does not hold
     (missing, an 8.3 short name), an ambiguous name, or any error falls back
     to ``resolved_source_io_path`` with no stat, so errors are unchanged.

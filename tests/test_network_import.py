@@ -1015,7 +1015,10 @@ class InspectionTests(_StagedBuildCase):
 
     def test_network_header_with_a_long_staging_path_reads_the_source_directly(self):
         ndax, _ = self.source()
-        with network_paths.treat_as_network(ndax.parent),                 patch.object(cache, "_STAGING_MAX_PATH_UNITS", 10),                 patch.object(import_inspection, "_reserve_staging_room") as reserve,                 patch.object(parsing, "read_header_metadata", wraps=parsing.read_header_metadata) as header:
+        with network_paths.treat_as_network(ndax.parent), \
+                patch.object(cache, "_STAGING_MAX_PATH_UNITS", 10), \
+                patch.object(import_inspection, "_reserve_staging_room") as reserve, \
+                patch.object(parsing, "read_header_metadata", wraps=parsing.read_header_metadata) as header:
             import_inspection.inspect_file(str(ndax))
         self.assertEqual(Path(header.call_args.args[0]), ndax)
         reserve.assert_not_called()
@@ -1693,7 +1696,9 @@ class ParentFolderResolverTests(unittest.TestCase):
 
         names = ["Cell.ndax", "cell.ndax", "Other.ndax"]
         regular = os.stat(self.paths[0])
-        with patch.object(source_paths.os, "scandir", lambda _path: Listing(Entry(name) for name in names)),                 patch.object(source_paths.os, "lstat", return_value=regular),                 patch.object(source_paths, "resolved_source_io_path", side_effect=lambda value, **_: Path(str(value))):
+        with patch.object(source_paths.os, "scandir", lambda _path: Listing(Entry(name) for name in names)), \
+                patch.object(source_paths.os, "lstat", return_value=regular), \
+                patch.object(source_paths, "resolved_source_io_path", side_effect=lambda value, **_: Path(str(value))):
             resolver = source_paths.ParentFolderResolver()
             for value, expected in (("Cell.ndax", "Cell.ndax"), ("cell.ndax", "cell.ndax"), ("other.ndax", "Other.ndax")):
                 with self.subTest(value=value):
@@ -1735,6 +1740,42 @@ class ParentFolderResolverTests(unittest.TestCase):
         finally:
             for path in folder.iterdir():
                 path.unlink()
+
+    @unittest.skipUnless(os.name == "nt", "per-folder case sensitivity")
+    def test_folders_differing_only_in_case_are_never_mapped_to_each_other(self):
+        import subprocess
+
+        root = self.root / "case sensitive folders"
+        root.mkdir()
+        done = subprocess.run(
+            ["fsutil.exe", "file", "setCaseSensitiveInfo", str(root), "enable"],
+            capture_output=True,
+        )
+        if done.returncode != 0:
+            self.skipTest("this volume cannot enable per-folder case sensitivity")
+        upper, lower = root / "Run", root / "run"
+        try:
+            upper.mkdir()
+            lower.mkdir()
+            for index in range(3):
+                (upper / f"cell_{index:02d}.ndax").write_bytes(b"upper" * (index + 1))
+            (lower / "cell_00.ndax").write_bytes(b"lower bytes")
+            values = [str(upper / f"cell_{index:02d}.ndax") for index in range(3)] + [str(lower / "cell_00.ndax")]
+            for order in (values, list(reversed(values))):
+                resolver = source_paths.ParentFolderResolver(values, min_shared=1)
+                results = {value: resolver.resolve(value) for value in order}
+                for value, (path, source_stat) in results.items():
+                    with self.subTest(value=value, first=order[0]):
+                        # str(): Path equality ignores case on Windows.
+                        self.assertEqual(str(path), str(source_paths.resolved_source_io_path(value)))
+                        self.assertEqual(str(path.parent), str(Path(value).parent))
+                        self.assertEqual(source_stat.st_size, os.stat(value).st_size)
+        finally:
+            for folder in (upper, lower):
+                if folder.exists():
+                    for path in folder.iterdir():
+                        path.unlink()
+                    folder.rmdir()
 
     def test_a_folder_with_few_of_the_sources_is_not_listed(self):
         other = _make_sources(self.root / "share" / "Single", 1)
@@ -1891,7 +1932,8 @@ class InspectionCopyRegistrationTests(_RegistrationCase):
             checked.append(path)
             return real_capture(path, *args, **kwargs)
 
-        with patch.object(cache, "REGISTRATION_COPY_BUDGET_BYTES", 1),                 patch.object(parsing, "capture_source_fingerprint", counting_capture):
+        with patch.object(cache, "REGISTRATION_COPY_BUDGET_BYTES", 1), \
+                patch.object(parsing, "capture_source_fingerprint", counting_capture):
             _, _hashed, copied = self.register_counting(request)
         self.assertEqual(copied, [])  # nothing fits the budget
         self.assertEqual(len(checked), 4)  # so every source is re-hashed in full
@@ -1953,6 +1995,70 @@ class InspectionCopyRegistrationTests(_RegistrationCase):
         for job in self.jobs():
             self.assertFalse(Path(job["registration_copy"]).parent.name.startswith(import_inspection.INSPECTION_COPY_PREFIX))
         self.assertEqual(len(self.staging_entries()), 4)  # the inspection copies are gone
+
+    def test_a_source_modified_within_five_minutes_of_its_inspection_is_rehashed(self):
+        # The owner's window: clock skew up to Kerberos's 5 minutes.
+        self.assertEqual(files.INSPECTION_COPY_SETTLED_NS, 300 * 1_000_000_000)
+        paths = _make_sources(self.sources_root, 3)
+        _age(paths, seconds=60)
+        request = _network_request(self, paths)
+        _, _hashed, copied = self.register_counting(request)
+        self.assertEqual(len(copied), 3)
+        self.assertEqual(self.registered_cells(), 3)
+
+    def test_a_copy_that_cannot_be_adopted_is_rehashed_and_leaves_nothing(self):
+        for error in (FileNotFoundError, PermissionError):
+            with self.subTest(error=error.__name__):
+                import_inspection.inspection_copies.discard_all()
+                paths = _make_sources(self.sources_root / error.__name__, 3)
+                _age(paths)
+                request = _network_request(self, paths, error.__name__)
+                # Another registration's copies being written: a failed
+                # adoption must leave that process-wide count alone.
+                before = 64 * 1024**2
+                inflight = patch.object(files, "_registration_copy_inflight_bytes", before)
+                inflight.start()
+                self.addCleanup(inflight.stop)
+                made = []
+                real_new = cache.new_staging_dir
+
+                def tracking_new(*args, **kwargs):
+                    folder = real_new(*args, **kwargs)
+                    made.append(folder)
+                    return folder
+
+                def failing_move(source, destination):
+                    raise error("held by another program")
+
+                adopted = []
+                real_adopt = files.RegistrationCopies.adopt
+
+                def tracking_adopt(copies, copy, size):
+                    result = real_adopt(copies, copy, size)
+                    adopted.append((result, copies))
+                    return result
+
+                with patch.object(cache, "_move_when_released", failing_move), \
+                        patch.object(cache, "new_staging_dir", tracking_new), \
+                        patch.object(files.RegistrationCopies, "adopt", tracking_adopt):
+                    _, _hashed, copied = self.register_counting(request)
+                self.assertEqual([result for result, _ in adopted], [None] * 3)
+                # The failed adoptions' reservations were undone: only the 3
+                # re-hashed registration copies are reserved.
+                self.assertEqual(adopted[0][1]._reserved, sum(path.stat().st_size for path in paths))
+                self.assertEqual(files._registration_copy_inflight_bytes, before)
+                inflight.stop()
+                self.assertEqual(len(copied), 3)  # re-hashed into fresh registration copies
+                self.assertEqual(self.registered_cells(), 3 * (1 + (error is PermissionError)))
+                # The failed moves' folders are gone; only the 3 new registration copies remain.
+                self.assertEqual(len(self.staging_entries()), 3)
+                for job in self.jobs():
+                    self.assertTrue(Path(job["registration_copy"]).exists())
+                kept = {Path(job["registration_copy"]).parent for job in self.jobs()}
+                self.assertEqual({folder for folder in made if folder.exists()}, kept)
+                self.assertEqual(len(made), 6)  # 3 failed moves, 3 registration copies
+                for job in self.jobs():
+                    cache.discard_registration_copy(job["registration_copy"])
 
     def test_an_evicted_or_expired_copy_is_rehashed(self):
         for case in ("evicted", "expired", "missing", "local"):
@@ -2052,6 +2158,21 @@ class InspectionCopyPoolTests(unittest.TestCase):
         self.assertTrue(all(path.exists() for path in kept[1:]))
         too_big, fingerprint = self.copy("big.ndax", 101)
         self.assertFalse(self.pool.add("//srv/share/big.ndax", fingerprint, too_big, 0))
+
+    def test_only_the_expired_copies_go_when_live_ones_follow(self):
+        old, old_fingerprint = self.copy("old.ndax", 10)
+        self.pool.add("//srv/share/old.ndax", old_fingerprint, old, 0)
+        self.now += 30
+        live, live_fingerprint = self.copy("live.ndax", 10)
+        self.pool.add("//srv/share/live.ndax", live_fingerprint, live, 0)
+        self.now += 31  # the first is 61 s old, the second 31 s
+        self.assertEqual(self.pool.expire(), 1)
+        self.assertFalse(old.exists())
+        self.assertTrue(live.exists())
+        self.assertEqual(len(self.pool), 1)
+        self.now += 30
+        self.assertEqual(self.pool.expire(), 1)
+        self.assertEqual(len(self.pool), 0)
 
     def test_copies_expire_after_the_ttl(self):
         path, fingerprint = self.copy("a.ndax", 10)

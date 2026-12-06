@@ -787,7 +787,9 @@ Local imports keep the serial, direct-read paths.
   check that the leaf is a plain file and Stage A's stat. Only folders holding at least 3 of the
   registration's sources are listed. Names match exactly first, then case-insensitively only when
   unique: a case-sensitive folder or a Samba share can hold `Cell.ndax` and `cell.ndax`, and a
-  first-listed-wins lookup stored the wrong file (review 1). Links, reparse points, names the
+  first-listed-wins lookup stored the wrong file (review 1). Folders are cached by their exact
+  spelling for the same reason (review 2). On Windows `Path ==` ignores case, so tests of case
+  handling must compare `str()` paths. Links, reparse points, names the
   listing lacks (8.3 aliases), ambiguous names and errors fall back to `resolved_source_io_path`.
 - **Cache results are published one transaction each, deliberately.** Batching them (Spec 128.2 P3)
   breaks locked `test_import_flow` tests: each finished source must be visible as soon as its result

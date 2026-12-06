@@ -401,8 +401,9 @@ class InspectionCopyPool:
         except OSError:
             return False
         key = inspection_copy_key(source_path)
-        entry = InspectionCopy(copy, key, fingerprint, copied_at_ns, self._clock())
         with self._lock:
+            # Read under the lock, so entries are always in ``added`` order.
+            entry = InspectionCopy(copy, key, fingerprint, copied_at_ns, self._clock())
             dropped = self._expired_locked()
             replaced = self._remove_locked(key)
             if replaced is not None:
