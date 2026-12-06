@@ -92,3 +92,21 @@ Verdicts: B fits well; C, D, F, G, I and J have minor issues; A and E need work.
 ### Follow-ups
 
 - Count "metadata unavailable" in Settings and in the attention list from one predicate.
+
+## Round 2
+
+### Step 1: code review
+
+Reviewed at `cd5487a0`. Not clean: 2 medium, 4 low, 2 nits. Fixes landed in `4ac34f25`.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | Medium | Previewing an indexed search result trusted the catalog's online-only state, which goes stale when OneDrive frees up a file after indexing and is never set with metadata indexing off. Arrowing through results could download a placeholder. | Fixed: a result without a fresh stat gets one header-hint check (which never reads a placeholder) before the preview may read it; the preview shows a small loader meanwhile. |
+| 2 | Medium | `ApiError.detail` holds the whole response body, so the 409 name-conflict fallback never found its `code` and missed conflicts (an archived Cell, a Cell created after the list was cached) were not marked. The test used the unwrapped shape. | Fixed: both shapes are read; the test uses the real body. |
+| 3 | Low | Windows raises "network path/name not found" as `FileNotFoundError`, so an offline share was reported as a folder that no longer exists. The test faked `errno`, not `winerror`. | Fixed: those Windows network errors map to unreachable; the test fakes `winerror` 53 and 67. |
+| 4 | Low | While a folder was opening, **Use this folder** / **Index this folder** confirmed the previous folder. | Fixed: disabled while the folder opens; the footer shows the folder being opened. |
+| 5 | Low | Undo replaced replicate groups edited after the removal. | Fixed: groups are restored only if unchanged since the removal. |
+| 6 | Low | AI `check_files` and `import_cells` read online-only files without asking. | Outside Spec 129's scope; recorded in `docs/future-improvements.md` under the folder-tracking online-only idea, with a server-side guard as the shared fix. |
+| 7 | Nit | The duplicate detail alert used the bare file name. | Fixed: same display name as the card label. |
+| 8 | Nit | Esc in the path editor dropped the unreachable-folder notice. | Fixed: the request is reset only when it differs from the folder on screen. |
+
