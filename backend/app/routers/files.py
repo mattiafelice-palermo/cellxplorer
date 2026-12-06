@@ -2906,6 +2906,8 @@ def inspect_import_paths(req: ImportPathInspectRequest, db: Session = Depends(ge
             "on_phase": report_phase,
             "is_cancelled": cancel_check,
             "network_io": network_io,
+            # Spec 128.2 P4: a registration follows this inspection.
+            "keep_copies": True,
         }
         if req.read_mode != "safe":
             inspect_kwargs["read_mode"] = req.read_mode
@@ -6259,8 +6261,9 @@ def _register_imported_cells(
     # from the validation phase is carried into the write transaction.
     db.rollback()
 
-    # Safety invariant 1 (Spec 128): every source is re-hashed in full before
-    # commit. The pass runs here, before the first relational write, so SQLite
+    # Safety invariant 1 (Spec 128, relaxed by Spec 128.2 P4): every source is
+    # re-hashed in full before commit, except a settled, unchanged network
+    # source with a live inspection copy. The pass runs here, before the first relational write, so SQLite
     # holds no write lock while a network share streams every byte; a
     # write-locked hash pass outlasted other writers' 5 s busy timeout. The
     # stat guard immediately before commit covers the relational write.

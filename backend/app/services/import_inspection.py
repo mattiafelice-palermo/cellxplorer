@@ -508,6 +508,7 @@ def inspect_file(
     *,
     read_mode: str = "safe",
     is_cancelled: Callable[[], bool] | None = None,
+    keep_copy: bool = False,
 ) -> FileInspection:
     """Inspect one file using filesystem/parser work only; no DB/session.
 
@@ -550,10 +551,12 @@ def inspect_file(
             inspection = _inspect_file(
                 path, path_string, filename, read_mode, is_cancelled, staging_dir, copy_state,
             )
-        # Spec 128.2 P4: keep the copy for registration. Only this process's
+        # Spec 128.2 P4: keep the copy for registration, when the caller is
+        # the import inspection a registration follows. Only this process's
         # registrations can use it, so a worker process never keeps one.
         if (
-            copy_state
+            keep_copy
+            and copy_state
             and multiprocessing.parent_process() is None
             and copy_state["fingerprint"].hash == inspection.hash
         ):
@@ -675,6 +678,7 @@ def _inspect_file_outcome(
     path_string: str,
     read_mode: str = "safe",
     is_cancelled: Callable[[], bool] | None = None,
+    keep_copy: bool = False,
 ) -> FileInspectionOutcome:
     """Convert source-level inspection errors into a picklable batch outcome."""
 
@@ -684,6 +688,8 @@ def _inspect_file_outcome(
             kwargs["read_mode"] = read_mode
         if is_cancelled is not None:
             kwargs["is_cancelled"] = is_cancelled
+        if keep_copy:
+            kwargs["keep_copy"] = True
         inspection = inspect_file(path_string, **kwargs)
         return FileInspectionOutcome(
             path=path_string,
@@ -723,6 +729,7 @@ def inspect_files(
     executor_cls: type | None = None,
     is_cancelled: Callable[[], bool] | None = None,
     network_io: bool = False,
+    keep_copies: bool = False,
 ) -> list[FileInspectionOutcome]:
     """Inspect paths with an adaptive strategy, restoring input order before returning.
 
@@ -773,7 +780,7 @@ def inspect_files(
         progress_percent=0.0,
     )
     sample_started = perf_counter()
-    sampled = _inspect_file_outcome(paths[0], read_mode, is_cancelled)
+    sampled = _inspect_file_outcome(paths[0], read_mode, is_cancelled, keep_copies)
     sample_seconds = perf_counter() - sample_started
     results[0] = sampled
     if on_outcome is not None:
@@ -894,7 +901,7 @@ def inspect_files(
     if strategy == "serial" and executor_cls is None:
         for index, path in enumerate(remaining, start=1):
             check_cancelled()
-            store_result(index, _inspect_file_outcome(path, read_mode, is_cancelled))
+            store_result(index, _inspect_file_outcome(path, read_mode, is_cancelled, keep_copies))
     else:
         if use_network_threads:
             executor = ThreadPoolExecutor(max_workers=worker_count)
@@ -906,7 +913,7 @@ def inspect_files(
             executor = executor_cls(max_workers=worker_count)
             pass_cancel = is_cancelled if not isinstance(executor, ProcessPoolExecutor) else None
         futures: dict[Future[FileInspectionOutcome], int] = {
-            executor.submit(_inspect_file_outcome, path, read_mode, pass_cancel): index
+            executor.submit(_inspect_file_outcome, path, read_mode, pass_cancel, keep_copies): index
             for index, path in enumerate(remaining, start=1)
         }
         shut_down = False

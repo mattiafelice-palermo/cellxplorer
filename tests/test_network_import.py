@@ -66,10 +66,10 @@ def _file_session(root: Path):
     return engine, sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
-def _request(paths: list[Path], prefix: str = "Network cell") -> files.ImportCellsRequest:
+def _request(paths: list[Path], prefix: str = "Network cell", *, keep_copy: bool = False) -> files.ImportCellsRequest:
     cells = []
     for index, path in enumerate(paths):
-        inspected = import_inspection.inspect_file(str(path))
+        inspected = import_inspection.inspect_file(str(path), keep_copy=keep_copy)
         cells.append(
             files.ImportCellDraft(
                 staged_name=f"{index:02d}-{path.name}",
@@ -521,7 +521,11 @@ class NetworkContinuationAttachTests(unittest.TestCase):
 
                 classification = network_paths.treat_as_network(root) if network else contextlib.nullcontext()
                 try:
-                    with classification,                             patch.object(files, "_inspect_test_chain", return_value=analysis),                             patch.object(files.parsing, "read_header_metadata", return_value={}),                             patch.object(files, "_register_or_refresh_source_file", side_effect=mutate_then_register),                             patch.object(files, "start_import_cache_jobs") as start_cache:
+                    with classification, \
+                            patch.object(files, "_inspect_test_chain", return_value=analysis), \
+                            patch.object(files.parsing, "read_header_metadata", return_value={}), \
+                            patch.object(files, "_register_or_refresh_source_file", side_effect=mutate_then_register), \
+                            patch.object(files, "start_import_cache_jobs") as start_cache:
                         with self.assertRaises(files.HTTPException) as raised:
                             files.attach_continuations(test.id, request, db)
                     self.assertEqual(raised.exception.status_code, 409)
@@ -614,6 +618,23 @@ class _StagedBuildCase(unittest.TestCase):
         self.cache_patch.stop()
         cache.clear_raw_layout_index_cache()
         self._tmp.cleanup()
+
+    def test_only_the_import_inspection_keeps_its_copy(self):
+        # Folder-watch and continuation inspections never reach a registration
+        # that takes the copy, so they must not fill the pool (review 3).
+        ndax, _ = self.source()
+        with network_paths.treat_as_network(ndax.parent):
+            import_inspection.inspect_file(str(ndax))
+        self.assertEqual(self.staging_entries(), [])
+        self.assertEqual(len(import_inspection.inspection_copies), 0)
+        for keep in (False, True):
+            with self.subTest(keep_copies=keep), network_paths.treat_as_network(ndax.parent):
+                import_inspection.inspection_copies.discard_all()
+                outcomes = import_inspection.inspect_files([str(ndax)], network_io=True, keep_copies=keep)
+                self.assertIsNotNone(outcomes[0].inspection)
+                self.assertEqual(len(import_inspection.inspection_copies), int(keep))
+        import_inspection.inspection_copies.discard_all()
+        self.assertEqual(self.staging_entries(), [])
 
     def assert_only_the_inspection_copy(self, path: Path, inspection) -> None:
         """Spec 128.2 P4: a network inspection leaves its copy, and only that, in the pool."""
@@ -995,7 +1016,7 @@ class InspectionTests(_StagedBuildCase):
                 with network_paths.treat_as_network(share), \
                         patch.object(parsing, "read_header_metadata", wraps=parsing.read_header_metadata) as header, \
                         _SourceIO(path) as io_count:
-                    staged = import_inspection.inspect_file(str(path))
+                    staged = import_inspection.inspect_file(str(path), keep_copy=True)
                 self.assertEqual(staged.metadata, direct.metadata)
                 self.assertEqual((staged.hash, staged.size, staged.mtime_ns), (direct.hash, direct.size, direct.mtime_ns))
                 self.assertEqual(header.call_count, 1)
@@ -1073,7 +1094,7 @@ class InspectionTests(_StagedBuildCase):
                 import_inspection._header_cache.clear()
                 calls, counting = self.mpr_opens(path)
                 with network_paths.treat_as_network(path.parent), counting, _SourceIO(path) as io_count:
-                    staged = import_inspection.inspect_file(str(path), read_mode=read_mode)
+                    staged = import_inspection.inspect_file(str(path), read_mode=read_mode, keep_copy=True)
                 self.assertEqual(staged.metadata, direct.metadata)
                 self.assertEqual(staged.measurement_times, direct.measurement_times)
                 self.assertEqual((staged.hash, staged.size, staged.mtime_ns), (direct.hash, direct.size, direct.mtime_ns))
@@ -1638,13 +1659,17 @@ class ParentFolderResolverTests(unittest.TestCase):
         for path in self.paths:
             self.assert_same_as_full_resolution(str(path), stat_expected=True)
 
-    def test_a_name_in_another_case_takes_the_on_disk_spelling(self):
+    def test_a_name_in_another_case_falls_back_to_full_resolution(self):
+        # Only a name the listing holds exactly takes the fast path: in a
+        # case-sensitive folder another case may be another file, or none.
         if os.name != "nt":
             self.skipTest("case-insensitive names")
         value = str(self.folder).upper() + os.sep + self.paths[0].name.upper()
+        self.assert_same_as_full_resolution(value, stat_expected=False)
+        self.assertEqual(source_paths.ParentFolderResolver().resolve(value)[0].name, self.paths[0].name)
+        # The folder may be typed in another case; the name is exact.
+        value = str(self.folder).upper() + os.sep + self.paths[0].name
         self.assert_same_as_full_resolution(value, stat_expected=True)
-        path, _ = source_paths.ParentFolderResolver().resolve(value)
-        self.assertEqual(path.name, self.paths[0].name)
 
     def test_a_missing_file_falls_back_with_no_stat(self):
         self.assert_same_as_full_resolution(str(self.folder / "missing.ndax"), stat_expected=False)
@@ -1700,14 +1725,16 @@ class ParentFolderResolverTests(unittest.TestCase):
                 patch.object(source_paths.os, "lstat", return_value=regular), \
                 patch.object(source_paths, "resolved_source_io_path", side_effect=lambda value, **_: Path(str(value))):
             resolver = source_paths.ParentFolderResolver()
-            for value, expected in (("Cell.ndax", "Cell.ndax"), ("cell.ndax", "cell.ndax"), ("other.ndax", "Other.ndax")):
+            for value in ("Cell.ndax", "cell.ndax", "Other.ndax"):
                 with self.subTest(value=value):
                     path, source_stat = resolver.resolve(str(self.folder / value))
-                    self.assertEqual(path.name, expected)
+                    self.assertEqual(path.name, value)
                     self.assertIsNotNone(source_stat)
-            # Another spelling of the two: never guess one of them.
-            path, source_stat = resolver.resolve(str(self.folder / "CELL.ndax"))
-            self.assertEqual((path.name, source_stat), ("CELL.ndax", None))
+            # Any other spelling, ambiguous or not, is never matched to a listed name.
+            for value in ("CELL.ndax", "other.ndax"):
+                with self.subTest(value=value):
+                    path, source_stat = resolver.resolve(str(self.folder / value))
+                    self.assertEqual((path.name, source_stat), (value, None))
 
     @unittest.skipUnless(os.name == "nt", "per-folder case sensitivity")
     def test_a_case_sensitive_folder_resolves_each_exact_name(self):
@@ -1733,10 +1760,14 @@ class ParentFolderResolverTests(unittest.TestCase):
                     self.assertEqual(resolved.name, path.name)
                     self.assertEqual(resolved, source_paths.resolved_source_io_path(path))
                     self.assertEqual(source_stat.st_size, path.stat().st_size)
-            # Another spelling of an ambiguous name falls back to full resolution.
-            self.assertIsNone(resolver.resolve(str(folder / "CELL.ndax"))[1])
-            # A unique name still takes its on-disk spelling.
-            self.assertEqual(resolver.resolve(str(folder / "other.ndax"))[0].name, "Other.ndax")
+            # Another spelling falls back to full resolution, which gives 404
+            # here: no such file exists in this case-sensitive folder.
+            for value in ("CELL.ndax", "other.ndax"):
+                with self.subTest(name=value):
+                    path, source_stat = resolver.resolve(str(folder / value))
+                    self.assertIsNone(source_stat)
+                    self.assertEqual(str(path), str(source_paths.resolved_source_io_path(folder / value)))
+                    self.assertFalse(os.path.exists(path))
         finally:
             for path in folder.iterdir():
                 path.unlink()
@@ -1875,8 +1906,9 @@ def _age(paths: list[Path], seconds: float = 3600) -> None:
 
 
 def _network_request(case, paths: list[Path], prefix: str = "Network cell") -> files.ImportCellsRequest:
+    # As the import inspection does: it keeps its copies for registration.
     with network_paths.treat_as_network(case.sources_root):
-        return _request(paths, prefix)
+        return _request(paths, prefix, keep_copy=True)
 
 
 class InspectionCopyRegistrationTests(_RegistrationCase):

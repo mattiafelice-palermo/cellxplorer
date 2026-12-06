@@ -51,7 +51,7 @@ class _ResolvedFolder:
 
     def __init__(self) -> None:
         self.ready = threading.Event()
-        self.value: tuple[Path, frozenset[str], dict[str, str | None]] | None = None
+        self.value: tuple[Path, frozenset[str]] | None = None
 
 
 def _lexical_source(value: str | Path) -> Path:
@@ -76,14 +76,14 @@ class ParentFolderResolver:
     inside the resolved folder; that stat is returned for the caller to reuse.
 
     The result equals ``resolved_source_io_path``: the resolved folder joined
-    with the name's on-disk spelling, which is what resolving the file gives
-    for a regular file. The name is the listing's exact name, or else its only
-    case-insensitive match; a folder that holds names differing only in case
-    (a case-sensitive folder, a Samba share) never maps one to another, and
-    folders are told apart by their exact spelling for the same reason. A leaf
-    that is a link or reparse point, a name the listing does not hold
-    (missing, an 8.3 short name), an ambiguous name, or any error falls back
-    to ``resolved_source_io_path`` with no stat, so errors are unchanged.
+    with the name, used only when the listing holds that exact name, which is
+    then its on-disk spelling and what resolving the file gives for a regular
+    file. A name in another case is never matched to a listed one: in a
+    case-sensitive folder (NTFS, WSL, a Samba share) it may be another file or
+    none. Folders are told apart by their exact spelling for the same reason.
+    A leaf that is a link or reparse point, a name the listing does not hold
+    exactly (missing, another case, an 8.3 short name), or any error falls
+    back to ``resolved_source_io_path`` with no stat, so errors are unchanged.
 
     With ``sources``, only folders holding at least ``min_shared`` of them are
     listed: listing a large folder for one file would cost more than resolving
@@ -107,7 +107,7 @@ class ParentFolderResolver:
                     counts[key] = counts.get(key, 0) + 1
             self._shared = {key for key, count in counts.items() if count >= min_shared}
 
-    def _folder(self, key: str, parent: Path) -> tuple[Path, frozenset[str], dict[str, str | None]] | None:
+    def _folder(self, key: str, parent: Path) -> tuple[Path, frozenset[str]] | None:
         with self._lock:
             entry = self._folders.get(key)
             owner = entry is None
@@ -118,15 +118,9 @@ class ParentFolderResolver:
             return entry.value
         try:
             resolved = resolved_source_io_path(parent)
-            exact: set[str] = set()
-            folded: dict[str, str | None] = {}
             with os.scandir(resolved) as entries:
-                for item in entries:
-                    exact.add(item.name)
-                    key_name = os.path.normcase(item.name)
-                    # None marks names that differ only in case: never guess.
-                    folded[key_name] = item.name if key_name not in folded else None
-            entry.value = (resolved, frozenset(exact), folded)
+                names = frozenset(item.name for item in entries)
+            entry.value = (resolved, names)
         except (OSError, ValueError):
             entry.value = None
         finally:
@@ -139,11 +133,8 @@ class ParentFolderResolver:
         key = _folder_key(lexical)
         if key is not None and (self._shared is None or key in self._shared):
             folder = self._folder(key, lexical.parent)
-            name = None
-            if folder is not None:
-                name = lexical.name if lexical.name in folder[1] else folder[2].get(os.path.normcase(lexical.name))
-            if name is not None:
-                candidate = source_io_path(folder[0] / name)
+            if folder is not None and lexical.name in folder[1]:
+                candidate = source_io_path(folder[0] / lexical.name)
                 try:
                     source_stat = os.lstat(candidate)
                 except (OSError, ValueError):
