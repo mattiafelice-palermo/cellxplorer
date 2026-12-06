@@ -12,7 +12,6 @@ import {
   Checkbox,
   Group,
   Loader,
-  Modal,
   NumberInput,
   Paper,
   Popover,
@@ -45,13 +44,13 @@ import {
   IconChevronRight,
   IconClock,
   IconDeviceDesktop,
+  IconCloud,
   IconFile,
   IconFilter,
   IconFolder,
   IconHome,
   IconPin,
   IconPinnedOff,
-  IconInfoCircle,
   IconRefresh,
   IconSearch,
   IconX,
@@ -119,7 +118,8 @@ import {
 } from "../importPathBreadcrumbs";
 import { previousImportFolder, recordImportFolderVisit } from "../importFolderHistory";
 import { importUnreachableFolderText } from "../importRememberedFolder";
-import { isOnlineOnlyEntry, ONLINE_ONLY_EXPLANATION, ONLINE_ONLY_LABEL, onlineOnlyDownload, onlineOnlyImportText, formatDownloadSize } from "../cloudFiles";
+import { isOnlineOnlyEntry, ONLINE_ONLY_EXPLANATION, ONLINE_ONLY_LABEL, onlineOnlyDownload, formatDownloadSize } from "../cloudFiles";
+import { OnlineOnlyDownloadModal, OnlineOnlyFileIcon, useOnlineOnlyAutoDownload } from "./OnlineOnlyDownload";
 import {
   EMPTY_IMPORT_BROWSER_FILTERS,
   filterAndSortImportEntries,
@@ -256,6 +256,7 @@ export function ImportFilesystemPickerModal({
   // and the pending confirmation before an import downloads them.
   const [previewDownloadAllowed, setPreviewDownloadAllowed] = useState<ReadonlySet<string>>(new Set());
   const [onlineOnlyConfirm, setOnlineOnlyConfirm] = useState<{ count: number; bytes: number; proceed: () => void } | null>(null);
+  const [onlineOnlyAutoDownload] = useOnlineOnlyAutoDownload();
   const [pathInput, setPathInput] = useState("");
   const [pathEditing, setPathEditing] = useState(false);
   const [pendingPathEditTarget, setPendingPathEditTarget] = useState<string | null>(null);
@@ -467,6 +468,7 @@ export function ImportFilesystemPickerModal({
   const selectedPreviewHeaderError = importHeaderError(selectedHeaderHint, selectedReadMode);
   const selectedPreviewOnlineOnly = Boolean(selectedPreviewEntry
     && isOnlineOnlyEntry(selectedPreviewEntry, selectedHeaderHint)
+    && !onlineOnlyAutoDownload
     && !previewDownloadAllowed.has(selectedPreviewEntry.path));
   const selectedRecoverableMpr = Boolean(selectedPreviewEntry
     && !headerHints.get(selectedPreviewEntry.path)?.registered
@@ -1417,7 +1419,7 @@ export function ImportFilesystemPickerModal({
                   });
                   // Spec 129 I: importing reads every file; ask before downloading.
                   const download = onlineOnlyDownload(current, (path) => headerHints.get(path));
-                  if (download.count > 0) setOnlineOnlyConfirm({ ...download, proceed });
+                  if (download.count > 0 && !onlineOnlyAutoDownload) setOnlineOnlyConfirm({ ...download, proceed });
                   else proceed();
                 }}
               >
@@ -1763,7 +1765,11 @@ export function ImportFilesystemPickerModal({
                       }}
                     />
                     <Group gap="xs" wrap="nowrap" style={{ position: "sticky", left: "calc(var(--mantine-spacing-sm) + 48px)", zIndex: 2, width: "var(--import-name-width)", minWidth: 0, boxSizing: "border-box", overflow: "hidden", background: rowBackground }}>
-                      {isFolder ? <IconFolder size={17} color={rowSelected ? selectedForeground : "var(--mantine-primary-color-6)"} /> : <IconFile size={17} color={rowSelected ? "light-dark(var(--mantine-color-gray-7), var(--mantine-color-gray-1))" : "var(--mantine-color-gray-6)"} />}
+                      {isFolder
+                        ? <IconFolder size={17} color={rowSelected ? selectedForeground : "var(--mantine-primary-color-6)"} />
+                        : isOnlineOnlyEntry(entry, hint)
+                          ? <OnlineOnlyFileIcon size={17} color={rowSelected ? selectedForeground : undefined} />
+                          : <IconFile size={17} color={rowSelected ? "light-dark(var(--mantine-color-gray-7), var(--mantine-color-gray-1))" : "var(--mantine-color-gray-6)"} />}
                       <Box w={22} style={{ display: "grid", placeItems: "center", flexShrink: 0 }}>
                         {registeredFile && <RegisteredFileInfo filename={entry.name} cells={hint?.cells} />}
                         {!isFolder && !registeredFile && (sourceRejection || headerError) && <Tooltip label={disabledReason ?? "The protocol is not supported by CellXplorer."} withArrow><IconAlertTriangle size={16} color="var(--mantine-color-red-6)" aria-label={disabledReason ?? "Unsupported file"} style={{ opacity: 0.8 }} /></Tooltip>}
@@ -1827,7 +1833,7 @@ export function ImportFilesystemPickerModal({
                             </Group>
                           </Group>}
                         {selectedPreviewOnlineOnly ? (
-                          <Alert color="gray" variant="light" icon={<IconInfoCircle size={16} />} title={ONLINE_ONLY_LABEL}>
+                          <Alert color="gray" variant="light" icon={<IconCloud size={16} />} title={ONLINE_ONLY_LABEL}>
                             <Stack gap="xs" align="flex-start">
                               <Text size="sm">
                                 {`This file is stored online only. A preview downloads it to this computer${selectedPreviewEntry.size !== null && selectedPreviewEntry.size !== undefined ? ` (${formatDownloadSize(selectedPreviewEntry.size)})` : ""}.`}
@@ -1905,33 +1911,15 @@ export function ImportFilesystemPickerModal({
           setSearchPanelTab("preview");
           closeReview();
         }} />}
-      <Modal
-        opened={onlineOnlyConfirm !== null}
-        onClose={() => setOnlineOnlyConfirm(null)}
-        title="Download online-only files?"
-        size="md"
-        zIndex={400}
-      >
-        {onlineOnlyConfirm && (
-          <Stack gap="sm">
-            <Text size="sm">{onlineOnlyImportText(onlineOnlyConfirm)}</Text>
-            <Text size="sm" c="dimmed">The files stay where they are; OneDrive keeps the downloaded copy on this computer.</Text>
-            <Group justify="flex-end" gap="sm">
-              <Button variant="default" onClick={() => setOnlineOnlyConfirm(null)}>Cancel</Button>
-              <Button
-                data-autofocus
-                onClick={() => {
-                  const proceed = onlineOnlyConfirm.proceed;
-                  setOnlineOnlyConfirm(null);
-                  proceed();
-                }}
-              >
-                Download and continue
-              </Button>
-            </Group>
-          </Stack>
-        )}
-      </Modal>
+      <OnlineOnlyDownloadModal
+        download={onlineOnlyConfirm}
+        onCancel={() => setOnlineOnlyConfirm(null)}
+        onConfirm={() => {
+          const proceed = onlineOnlyConfirm?.proceed;
+          setOnlineOnlyConfirm(null);
+          proceed?.();
+        }}
+      />
     </ImportModalShell>
   );
 }

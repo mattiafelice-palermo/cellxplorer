@@ -895,7 +895,8 @@ its space changes only these attributes and the pinned/unpinned bits, never size
 
 - Never read a cloud-only file without the user asking: search indexing stores it as
   `metadata_state = "online_only"`, header hints return `online_only` without reading, and the
-  Load cells preview and Continue ask before downloading.
+  Load cells preview and Continue ask before downloading. The user's **Download without asking**
+  setting (`cloudFiles.ts`, local storage) lifts only those two prompts, never indexing or hints.
 - Anything that hashes or parses an existing source must stat first. Checksum source checks
   report an online-only source with unchanged size and mtime as online without hashing it
   (`_source_check_worker`); metadata checks already hash only on a size or mtime change.

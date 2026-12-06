@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { formatDownloadSize, isOnlineOnlyEntry, onlineOnlyDownload, onlineOnlyImportText } from "../src/cloudFiles.ts";
+import {
+  formatDownloadSize, isOnlineOnlyEntry, loadOnlineOnlyAutoDownload, onlineOnlyDownload, onlineOnlyImportText,
+  saveOnlineOnlyAutoDownload,
+} from "../src/cloudFiles.ts";
 
 test("a file is online only from its listing, its hint or its index state", () => {
   assert.equal(isOnlineOnlyEntry({ path: "a.ndax", kind: "file", online_only: true }), true);
@@ -21,4 +24,17 @@ test("the download total adds only online-only files", () => {
   assert.equal(onlineOnlyImportText(download), "2 selected files are stored online only. Importing downloads them to this computer: 4 MB in total.");
   assert.match(onlineOnlyImportText({ count: 1, bytes: 2048 }), /^1 selected file is stored online only\. Importing downloads it .*2 KB/);
   assert.equal(formatDownloadSize(3 * 1024 * 1024 * 1024), "3 GB");
+});
+
+test("downloading without asking is off until the user turns it on", () => {
+  const values = new Map<string, string>();
+  const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => void values.set(key, value) };
+  assert.equal(loadOnlineOnlyAutoDownload(storage), false);
+  assert.equal(loadOnlineOnlyAutoDownload(null), false);
+  saveOnlineOnlyAutoDownload(storage, true);
+  assert.equal(loadOnlineOnlyAutoDownload(storage), true);
+  saveOnlineOnlyAutoDownload(storage, false);
+  assert.equal(loadOnlineOnlyAutoDownload(storage), false);
+  const broken = { getItem: () => { throw new Error("blocked"); }, setItem: () => undefined };
+  assert.equal(loadOnlineOnlyAutoDownload(broken), false);
 });

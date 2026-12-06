@@ -345,6 +345,7 @@ Cellxplorer/
 │   │   │   ├── MergeCellModal.tsx   Merge another Cell into this one: preview, findings, uses (Spec 126.17)
 │   │   │   ├── NewAnalysisFromCellsModal.tsx  Cell Database New analysis: name, create and open (Spec 129)
 │   │   │   ├── SearchAttentionModal.tsx  Files a search location has not fully indexed, by reason (Spec 129)
+│   │   │   ├── OnlineOnlyDownload.tsx  Online-only cloud icon, download confirmation and its Settings switch (Spec 129)
 │   │   │   ├── FolderTrackingSettingsModal.tsx  Continued-Cell folder tracking settings (Spec 047.4)
 │   │   │   └── ImportProgressPanel.tsx  Staged import scan, inspection, and registration progress (Spec 035.6)
 │   │   ├── features/               Feature-owned frontend modules

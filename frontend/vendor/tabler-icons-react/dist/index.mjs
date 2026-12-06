@@ -25,6 +25,7 @@ export { default as IconChevronsRight } from './icons/IconChevronsRight.mjs';
 export { default as IconCircleCheck } from './icons/IconCircleCheck.mjs';
 export { default as IconClipboard } from './icons/IconClipboard.mjs';
 export { default as IconClock } from './icons/IconClock.mjs';
+export { default as IconCloud } from './icons/IconCloud.mjs';
 export { default as IconColumns3 } from './icons/IconColumns3.mjs';
 export { default as IconCopy } from './icons/IconCopy.mjs';
 export { default as IconCpu } from './icons/IconCpu.mjs';

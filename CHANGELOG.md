@@ -32,7 +32,7 @@ summarizes their accumulated changes since published Alpha.3.
 - Cell Database: **New analysis** creates an analysis from the selected Cells and opens it. The name is prefilled, and the dialog says when selected replicate groups are left out.
 - Import review: **Remove duplicates** and **Remove conflicting files** remove every such file in one click, with Undo. A copy of another staged file is labelled "Duplicate of …".
 - Settings → File search: "Some files need attention" opens a list of the files that are not fully indexed, grouped by reason, with **Retry** where it can help.
-- OneDrive and SharePoint files stored online only are labelled "Online only". Browsing, file search indexing, previews and source checks no longer download them; importing or previewing one asks first and shows the size to download.
+- OneDrive and SharePoint files stored online only are marked with a cloud and labelled "Online only". Browsing, file search indexing, previews and source checks no longer download them; importing or previewing one asks first and shows the size to download, unless **Download without asking** is turned on in Settings → File search.
 
 ### Bug fixes
 

@@ -33,6 +33,7 @@ import { loadNotificationPreferences, saveNotificationPreferences, NOTIFICATION_
 
 import { AiConnectionSettings } from "../components/AiConnectionSettings";
 import { FileSearchSettings } from "../components/FileSearchSettings";
+import { OnlineOnlyFilesSettings } from "../components/OnlineOnlyDownload";
 import { LocalInstallerSettings } from "../components/LocalInstallerSettings";
 
 import { APP_BRANDING } from "../appChannel";
@@ -884,7 +885,7 @@ export function SettingsPage() {
           <Tabs.Tab value="activity" leftSection={<IconHistory size={15} />}>Activity log</Tabs.Tab>
         </Tabs.List>
 
-        <Tabs.Panel value="file-search" pt="lg">{activeTab === "file-search" && <FileSearchSettings />}</Tabs.Panel>
+        <Tabs.Panel value="file-search" pt="lg">{activeTab === "file-search" && <Stack gap="xl"><FileSearchSettings /><OnlineOnlyFilesSettings /></Stack>}</Tabs.Panel>
 
         <Tabs.Panel value="ai-connection" pt="lg">{activeTab === "ai-connection" && <AiConnectionSettings />}</Tabs.Panel>
 

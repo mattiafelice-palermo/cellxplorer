@@ -46,6 +46,23 @@ export function onlineOnlyImportText(download: { count: number; bytes: number })
   return `${files} stored online only. Importing downloads ${download.count === 1 ? "it" : "them"} to this computer: ${formatDownloadSize(download.bytes)} in total.`;
 }
 
+/** Settings → File search: download online-only files in Load cells without asking. */
+export const ONLINE_ONLY_AUTO_DOWNLOAD_KEY = "cellxplorer-online-only-auto-download";
+export const ONLINE_ONLY_PREFERENCE_CHANGED = "cellxplorer-online-only-preference-changed";
+type StorageLike = Pick<Storage, "getItem" | "setItem">;
+
+export function loadOnlineOnlyAutoDownload(storage: StorageLike | null | undefined): boolean {
+  try {
+    return storage?.getItem(ONLINE_ONLY_AUTO_DOWNLOAD_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function saveOnlineOnlyAutoDownload(storage: StorageLike, value: boolean): void {
+  storage.setItem(ONLINE_ONLY_AUTO_DOWNLOAD_KEY, value ? "1" : "0");
+}
+
 export const ONLINE_ONLY_LABEL = "Online only";
 export const ONLINE_ONLY_EXPLANATION =
   "Stored online only (OneDrive or SharePoint). CellXplorer does not read it until you preview or import it, because reading downloads the whole file.";

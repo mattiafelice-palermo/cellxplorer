@@ -144,6 +144,14 @@ relink (backlog steps 2–3), and automatic renaming of conflicting Cells.
     unchanged.
 - Cover the logic with unit tests that fake the attributes. Record the investigation's findings
   in this spec.
+- Owner addition (2026-12-06):
+  - Online-only files carry a cloud icon in Load cells (the file list, the folder-import list
+    and the indexed-search status badge), so they are recognisable at a glance.
+  - Settings → File search gets **Download without asking** (off by default), also reachable
+    as "Don't ask again" in the confirmation. When on, the Load cells preview and import download
+    online-only files without asking. Search indexing and the header hints shown while browsing
+    still never download them: they touch every file in a folder, not only the ones the user
+    picked.
 
 ### J. Name the conflict
 

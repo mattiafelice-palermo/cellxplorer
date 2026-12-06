@@ -40,6 +40,7 @@ import {
   IconChevronRight,
   IconDeviceFloppy,
   IconFileImport,
+  IconCloud,
   IconFile,
   IconFolder,
   IconEye,
@@ -76,7 +77,8 @@ import {
   reviewNameConflicts,
   serverNameConflicts,
 } from "../importReviewConflicts";
-import { formatDownloadSize, ONLINE_ONLY_LABEL, onlineOnlyDownload, onlineOnlyImportText } from "../cloudFiles";
+import { formatDownloadSize, ONLINE_ONLY_LABEL, onlineOnlyDownload } from "../cloudFiles";
+import { OnlineOnlyDownloadModal, OnlineOnlyFileIcon, useOnlineOnlyAutoDownload } from "../components/OnlineOnlyDownload";
 
 import {
   ActiveMaterialPresetSettings,
@@ -345,6 +347,7 @@ function FolderImportSelectionModal({
   // Spec 129 I: online-only files are read (downloaded) only after the user agrees.
   const [previewDownloadAllowed, setPreviewDownloadAllowed] = useState<ReadonlySet<string>>(new Set());
   const [onlineOnlyConfirm, setOnlineOnlyConfirm] = useState<{ count: number; bytes: number; files: FolderImportCandidate[] } | null>(null);
+  const [onlineOnlyAutoDownload] = useOnlineOnlyAutoDownload();
   const selectionSession = useRef<{
     opened: boolean;
     candidates: FolderImportCandidate[] | null;
@@ -409,10 +412,10 @@ function FolderImportSelectionModal({
     ? mprReadModeForPath(focusedCandidate.path)
     : "safe";
   const focusedOnlineOnly = Boolean(focusedCandidate?.online_only && focusedCandidate.path
-    && !previewDownloadAllowed.has(focusedCandidate.path));
+    && !onlineOnlyAutoDownload && !previewDownloadAllowed.has(focusedCandidate.path));
   const confirmSelection = (files: FolderImportCandidate[]) => {
     const download = onlineOnlyDownload(files.map((file) => ({ path: file.path ?? file.relative_path, kind: "file" as const, size: file.size, online_only: file.online_only })));
-    if (download.count > 0) setOnlineOnlyConfirm({ ...download, files });
+    if (download.count > 0 && !onlineOnlyAutoDownload) setOnlineOnlyConfirm({ ...download, files });
     else onConfirm(files);
   };
   const previewQuery = useQuery({
@@ -863,7 +866,9 @@ function FolderImportSelectionModal({
                           if (!failed) toggleFile(candidate, event.shiftKey, event.ctrlKey || event.metaKey);
                         }}
                       />
-                      <IconFile size={16} color="var(--mantine-color-dimmed)" />
+                      {candidate.online_only
+                        ? <OnlineOnlyFileIcon size={16} />
+                        : <IconFile size={16} color="var(--mantine-color-dimmed)" />}
                       <Text
                         size="sm"
                         truncate
@@ -925,7 +930,7 @@ function FolderImportSelectionModal({
                   </Text>
                 </div>
                 {focusedOnlineOnly ? (
-                  <Alert color="gray" variant="light" icon={<IconInfoCircle size={16} />} title={ONLINE_ONLY_LABEL}>
+                  <Alert color="gray" variant="light" icon={<IconCloud size={16} />} title={ONLINE_ONLY_LABEL}>
                     <Stack gap="xs" align="flex-start">
                       <Text size="sm">{`This file is stored online only. A preview downloads it to this computer (${formatDownloadSize(focusedCandidate.size)}).`}</Text>
                       <Button size="compact-sm" variant="default" onClick={() => setPreviewDownloadAllowed((current) => new Set([...current, focusedCandidate.path ?? ""]))}>
@@ -958,33 +963,15 @@ function FolderImportSelectionModal({
           </Paper>
         </Group>
       </Stack>
-      <Modal
-        opened={onlineOnlyConfirm !== null}
-        onClose={() => setOnlineOnlyConfirm(null)}
-        title="Download online-only files?"
-        size="md"
-        zIndex={400}
-      >
-        {onlineOnlyConfirm && (
-          <Stack gap="sm">
-            <Text size="sm">{onlineOnlyImportText(onlineOnlyConfirm)}</Text>
-            <Text size="sm" c="dimmed">The files stay where they are; OneDrive keeps the downloaded copy on this computer.</Text>
-            <Group justify="flex-end" gap="sm">
-              <Button variant="default" onClick={() => setOnlineOnlyConfirm(null)}>Cancel</Button>
-              <Button
-                data-autofocus
-                onClick={() => {
-                  const files = onlineOnlyConfirm.files;
-                  setOnlineOnlyConfirm(null);
-                  onConfirm(files);
-                }}
-              >
-                Download and continue
-              </Button>
-            </Group>
-          </Stack>
-        )}
-      </Modal>
+      <OnlineOnlyDownloadModal
+        download={onlineOnlyConfirm}
+        onCancel={() => setOnlineOnlyConfirm(null)}
+        onConfirm={() => {
+          const files = onlineOnlyConfirm?.files;
+          setOnlineOnlyConfirm(null);
+          if (files) onConfirm(files);
+        }}
+      />
     </ImportModalShell>
   );
 }
