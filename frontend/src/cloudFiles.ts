@@ -1,0 +1,50 @@
+/**
+ * Spec 129 I: OneDrive and SharePoint files that are stored online only.
+ * Reading one downloads the whole file, so the import picker never reads them
+ * on its own and asks before an import or preview downloads them.
+ */
+
+export interface OnlineOnlyCandidate {
+  path: string;
+  kind?: "file" | "folder";
+  size?: number | null;
+  online_only?: boolean;
+  metadata_state?: string;
+}
+
+export function isOnlineOnlyEntry(
+  entry: OnlineOnlyCandidate,
+  hint?: { online_only?: boolean } | null,
+): boolean {
+  if (entry.kind === "folder") return false;
+  return entry.online_only === true || hint?.online_only === true || entry.metadata_state === "online_only";
+}
+
+export function onlineOnlyDownload(
+  entries: readonly OnlineOnlyCandidate[],
+  hintFor: (path: string) => { online_only?: boolean } | undefined = () => undefined,
+): { count: number; bytes: number } {
+  let count = 0;
+  let bytes = 0;
+  for (const entry of entries) {
+    if (!isOnlineOnlyEntry(entry, hintFor(entry.path))) continue;
+    count += 1;
+    bytes += Math.max(0, entry.size ?? 0);
+  }
+  return { count, bytes };
+}
+
+export function formatDownloadSize(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} kB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export function onlineOnlyImportText(download: { count: number; bytes: number }): string {
+  const files = download.count === 1 ? "1 selected file is" : `${download.count} selected files are`;
+  return `${files} stored online only. Importing downloads ${download.count === 1 ? "it" : "them"} to this computer: ${formatDownloadSize(download.bytes)} in total.`;
+}
+
+export const ONLINE_ONLY_LABEL = "Online only";
+export const ONLINE_ONLY_EXPLANATION =
+  "Stored online only (OneDrive or SharePoint). CellXplorer does not read it until you preview or import it, because reading downloads the whole file.";

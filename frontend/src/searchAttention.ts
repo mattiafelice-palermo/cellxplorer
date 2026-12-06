@@ -3,7 +3,7 @@
  * and whether the user can do anything about it.
  */
 
-export type SearchAttentionReason = "unreadable" | "metadata_unavailable" | "excluded" | "pending";
+export type SearchAttentionReason = "unreadable" | "metadata_unavailable" | "excluded" | "pending" | "online_only";
 
 export interface SearchAttentionFile {
   path: string;
@@ -34,6 +34,7 @@ export const SEARCH_ATTENTION_REASONS: readonly SearchAttentionReason[] = [
   "metadata_unavailable",
   "excluded",
   "pending",
+  "online_only",
 ];
 
 export const SEARCH_ATTENTION_INFO: Record<SearchAttentionReason, SearchAttentionReasonInfo> = {
@@ -60,6 +61,12 @@ export const SEARCH_ATTENTION_INFO: Record<SearchAttentionReason, SearchAttentio
     explanation: "These files are still waiting for their header check. They update on their own. No action needed.",
     actionable: false,
   },
+  online_only: {
+    label: "Online only",
+    explanation:
+      "These files are stored online only (OneDrive or SharePoint). They are searchable by name; their headers are not read, because reading downloads the whole file. Once a file is on this computer, the next refresh reads it. No action needed.",
+    actionable: false,
+  },
 };
 
 /** Files the user can act on; only these make the location's badge orange. */
@@ -81,8 +88,10 @@ export function searchRootHasAttentionFiles(state: {
   pending?: number;
   excluded?: number;
   metadata_unavailable?: number;
+  online_only?: number;
 } | undefined): boolean {
-  return Boolean(state && ((state.pending ?? 0) > 0 || (state.excluded ?? 0) > 0 || (state.metadata_unavailable ?? 0) > 0));
+  return Boolean(state && ((state.pending ?? 0) > 0 || (state.excluded ?? 0) > 0
+    || (state.metadata_unavailable ?? 0) > 0 || (state.online_only ?? 0) > 0));
 }
 
 export function attentionFileFolder(path: string): string {

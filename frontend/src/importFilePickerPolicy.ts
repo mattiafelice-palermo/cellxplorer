@@ -12,6 +12,8 @@ export type ImportHeaderHint = {
   cells?: { id: number; name: string }[];
   error: string | null;
   source_error_kind?: "unsupported" | "invalid" | null;
+  /** Spec 129 I: not read, because reading would download the file. */
+  online_only?: boolean;
 };
 
 export function importHeaderError(hint: ImportHeaderHint | undefined, mode: MprReadMode): string | undefined {

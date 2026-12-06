@@ -14,6 +14,7 @@ from .source_extensions import MACCOR_CHANNEL_FORMAT, extension_key, source_suff
 from .import_search_transport import BatchSpool
 from .import_search_diagnostics import trace
 from .import_search_catalog import METADATA_FIELDS, METADATA_VERSION, path_key
+from .cloud_files import path_cloud_only
 
 
 def _initial_recognition(extension: str) -> str:
@@ -50,6 +51,12 @@ def inspect_fact(fact: dict, metadata_enabled: bool) -> dict:
     fact = dict(fact)
     fact["metadata"] = {}
     fact["metadata_version"] = 0
+    if path_cloud_only(fact["path"]):
+        # Spec 129 I: reading a cloud-only placeholder downloads the whole file.
+        # Keep it searchable by name; the next scan reads it once it is local.
+        fact.update(recognition=_initial_recognition(fact["extension"]), metadata_state="online_only")
+        trace("header_end", path=fact["path"], elapsed=time.monotonic()-started, state="online_only", metadata_fields=[])
+        return fact
     try:
         header = None
         if fact["extension"] in {".txt", ".csv", MACCOR_CHANNEL_FORMAT}:

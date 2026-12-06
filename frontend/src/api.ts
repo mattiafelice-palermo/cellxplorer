@@ -2703,6 +2703,8 @@ export interface ImportFolderFile {
   relative_path: string;
   filename: string;
   size: number;
+  /** Spec 129 I: a cloud-only placeholder; reading it downloads the file. */
+  online_only?: boolean;
   selection_root: {
     kind: "folder" | "file";
     path: string;
@@ -2737,6 +2739,8 @@ export interface ImportBrowseEntry extends MprReadPresentation {
   kind: "folder" | "file";
   size: number | null;
   modified_at: string | null;
+  /** Spec 129 I: a OneDrive/SharePoint placeholder whose bytes are not on this computer. */
+  online_only?: boolean;
 }
 
 export interface ImportBrowseResult {

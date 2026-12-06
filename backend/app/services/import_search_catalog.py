@@ -203,14 +203,16 @@ class Catalog:
             return [dict(row) for row in db.execute("""SELECT r.*,
                 coalesce(s.count,0) AS count, coalesce(s.pending,0) AS pending,
                 coalesce(s.excluded,0) AS excluded, coalesce(s.metadata_ready,0) AS metadata_ready,
-                coalesce(s.metadata_unavailable,0) AS metadata_unavailable
+                coalesce(s.metadata_unavailable,0) AS metadata_unavailable,
+                coalesce(s.online_only,0) AS online_only
                 FROM roots r LEFT JOIN (
                   SELECT m.root_id,
                     sum(e.recognition!='unsupported') AS count,
-                    sum(e.recognition!='unsupported' AND e.metadata_state!='unavailable' AND (e.recognition='pending' OR e.metadata_state='pending')) AS pending,
+                    sum(e.recognition!='unsupported' AND e.metadata_state NOT IN ('unavailable','online_only') AND (e.recognition='pending' OR e.metadata_state='pending')) AS pending,
                     sum(e.recognition='unsupported') AS excluded,
                     sum(e.recognition!='unsupported' AND e.metadata_state='ready') AS metadata_ready,
-                    sum(e.recognition!='unsupported' AND e.metadata_state='unavailable') AS metadata_unavailable
+                    sum(e.recognition!='unsupported' AND e.metadata_state='unavailable') AS metadata_unavailable,
+                    sum(e.recognition!='unsupported' AND e.metadata_state='online_only') AS online_only
                   FROM memberships m JOIN entries e INDEXED BY entry_search_state ON e.canonical=m.canonical
                   GROUP BY m.root_id
                 ) s ON s.root_id=r.id ORDER BY r.path""")]
@@ -221,8 +223,10 @@ class Catalog:
         "unreadable": "e.recognition='pending' AND e.metadata_state='unavailable'",
         "metadata_unavailable": "e.recognition='recognized' AND e.metadata_state='unavailable'",
         "excluded": "e.recognition='unsupported'",
-        "pending": "e.recognition!='unsupported' AND e.metadata_state!='unavailable' "
+        "pending": "e.recognition!='unsupported' AND e.metadata_state NOT IN ('unavailable','online_only') "
                    "AND (e.recognition='pending' OR e.metadata_state='pending')",
+        # Spec 129 I: cloud-only placeholders are not read until they are local.
+        "online_only": "e.recognition!='unsupported' AND e.metadata_state='online_only'",
     }
 
     def attention(self, root_id: str, reason: str | None = None, *, offset: int = 0, limit: int = 50) -> dict:

@@ -76,6 +76,7 @@ import {
   reviewNameConflicts,
   serverNameConflicts,
 } from "../importReviewConflicts";
+import { formatDownloadSize, ONLINE_ONLY_LABEL, onlineOnlyDownload, onlineOnlyImportText } from "../cloudFiles";
 
 import {
   ActiveMaterialPresetSettings,
@@ -341,6 +342,9 @@ function FolderImportSelectionModal({
   const [rootsExpanded, setRootsExpanded] = useState(false);
   const [skippedExpanded, setSkippedExpanded] = useState(false);
   const [treeScrollTop, setTreeScrollTop] = useState(0);
+  // Spec 129 I: online-only files are read (downloaded) only after the user agrees.
+  const [previewDownloadAllowed, setPreviewDownloadAllowed] = useState<ReadonlySet<string>>(new Set());
+  const [onlineOnlyConfirm, setOnlineOnlyConfirm] = useState<{ count: number; bytes: number; files: FolderImportCandidate[] } | null>(null);
   const selectionSession = useRef<{
     opened: boolean;
     candidates: FolderImportCandidate[] | null;
@@ -404,6 +408,13 @@ function FolderImportSelectionModal({
   const focusedReadMode = focusedCandidate?.path
     ? mprReadModeForPath(focusedCandidate.path)
     : "safe";
+  const focusedOnlineOnly = Boolean(focusedCandidate?.online_only && focusedCandidate.path
+    && !previewDownloadAllowed.has(focusedCandidate.path));
+  const confirmSelection = (files: FolderImportCandidate[]) => {
+    const download = onlineOnlyDownload(files.map((file) => ({ path: file.path ?? file.relative_path, kind: "file" as const, size: file.size, online_only: file.online_only })));
+    if (download.count > 0) setOnlineOnlyConfirm({ ...download, files });
+    else onConfirm(files);
+  };
   const previewQuery = useQuery({
     queryKey: ["folder-import-preview", focusedCandidate?.path, focusedReadMode],
     queryFn: async ({ signal }) => {
@@ -414,7 +425,7 @@ function FolderImportSelectionModal({
       if (result.files[0]) return result.files[0];
       throw new Error(result.failures[0]?.error ?? "This file could not be inspected for preview.");
     },
-    enabled: opened && Boolean(focusedCandidate?.path),
+    enabled: opened && Boolean(focusedCandidate?.path) && !focusedOnlineOnly,
     staleTime: Infinity,
     placeholderData: (previous) => previous,
   });
@@ -585,6 +596,7 @@ function FolderImportSelectionModal({
         }
       }}
       closeDisabled={loading && !onCancelLoading}
+      escapeDisabled={onlineOnlyConfirm !== null}
       title="Choose files to import"
       step={2}
       titleInfo="Selected folders are expanded for import selection. Use checkboxes to choose files and Preview to inspect them."
@@ -624,7 +636,7 @@ function FolderImportSelectionModal({
             <Button
               loading={loading}
               disabled={selectedCandidates.length === 0}
-              onClick={() => onConfirm(selectedCandidates)}
+              onClick={() => confirmSelection(selectedCandidates)}
             >
               Continue with {selectedCandidates.length} file
               {selectedCandidates.length === 1 ? "" : "s"}
@@ -912,7 +924,16 @@ function FolderImportSelectionModal({
                     {formatBytes(focusedCandidate.size)}
                   </Text>
                 </div>
-                {previewQuery.isPending && !previewQuery.data ? (
+                {focusedOnlineOnly ? (
+                  <Alert color="gray" variant="light" icon={<IconInfoCircle size={16} />} title={ONLINE_ONLY_LABEL}>
+                    <Stack gap="xs" align="flex-start">
+                      <Text size="sm">{`This file is stored online only. A preview downloads it to this computer (${formatDownloadSize(focusedCandidate.size)}).`}</Text>
+                      <Button size="compact-sm" variant="default" onClick={() => setPreviewDownloadAllowed((current) => new Set([...current, focusedCandidate.path ?? ""]))}>
+                        Download and preview
+                      </Button>
+                    </Stack>
+                  </Alert>
+                ) : previewQuery.isPending && !previewQuery.data ? (
                   <Center h={390}>
                     <Stack align="center" gap="xs">
                       <Loader size="sm" />
@@ -937,6 +958,33 @@ function FolderImportSelectionModal({
           </Paper>
         </Group>
       </Stack>
+      <Modal
+        opened={onlineOnlyConfirm !== null}
+        onClose={() => setOnlineOnlyConfirm(null)}
+        title="Download online-only files?"
+        size="md"
+        zIndex={400}
+      >
+        {onlineOnlyConfirm && (
+          <Stack gap="sm">
+            <Text size="sm">{onlineOnlyImportText(onlineOnlyConfirm)}</Text>
+            <Text size="sm" c="dimmed">The files stay where they are; OneDrive keeps the downloaded copy on this computer.</Text>
+            <Group justify="flex-end" gap="sm">
+              <Button variant="default" onClick={() => setOnlineOnlyConfirm(null)}>Cancel</Button>
+              <Button
+                data-autofocus
+                onClick={() => {
+                  const files = onlineOnlyConfirm.files;
+                  setOnlineOnlyConfirm(null);
+                  onConfirm(files);
+                }}
+              >
+                Download and continue
+              </Button>
+            </Group>
+          </Stack>
+        )}
+      </Modal>
     </ImportModalShell>
   );
 }

@@ -104,6 +104,21 @@ def inspect_header_hint(
     try:
         from . import source_readability
 
+        from .cloud_files import path_cloud_only
+
+        if path_cloud_only(path):
+            # Spec 129 I: a header read would download the whole file.
+            ext = extension_key(source_suffix(path))
+            result.update(
+                online_only=True,
+                supplier=(
+                    "Maccor" if ext in {".txt", ".csv", MACCOR_CHANNEL_FORMAT}
+                    else "BioLogic" if ext == ".mpr"
+                    else "Neware" if ext in {".nda", ".ndax"}
+                    else None
+                ),
+            )
+            return result
         rejection = source_readability.known_rejection(path)
         if rejection is not None:
             result.update(compatible=False, error=rejection.error,

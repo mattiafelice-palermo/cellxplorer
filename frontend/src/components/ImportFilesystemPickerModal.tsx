@@ -12,6 +12,7 @@ import {
   Checkbox,
   Group,
   Loader,
+  Modal,
   NumberInput,
   Paper,
   Popover,
@@ -50,6 +51,7 @@ import {
   IconHome,
   IconPin,
   IconPinnedOff,
+  IconInfoCircle,
   IconRefresh,
   IconSearch,
   IconX,
@@ -117,6 +119,7 @@ import {
 } from "../importPathBreadcrumbs";
 import { previousImportFolder, recordImportFolderVisit } from "../importFolderHistory";
 import { importUnreachableFolderText } from "../importRememberedFolder";
+import { isOnlineOnlyEntry, ONLINE_ONLY_EXPLANATION, ONLINE_ONLY_LABEL, onlineOnlyDownload, onlineOnlyImportText, formatDownloadSize } from "../cloudFiles";
 import {
   EMPTY_IMPORT_BROWSER_FILTERS,
   filterAndSortImportEntries,
@@ -249,6 +252,10 @@ export function ImportFilesystemPickerModal({
   // the user opens is never probed.
   const [rememberedProbePath, setRememberedProbePath] = useState<string | null>(null);
   const [dismissedUnreachable, setDismissedUnreachable] = useState<string | null>(null);
+  // Spec 129 I: online-only files the user agreed to download for a preview,
+  // and the pending confirmation before an import downloads them.
+  const [previewDownloadAllowed, setPreviewDownloadAllowed] = useState<ReadonlySet<string>>(new Set());
+  const [onlineOnlyConfirm, setOnlineOnlyConfirm] = useState<{ count: number; bytes: number; proceed: () => void } | null>(null);
   const [pathInput, setPathInput] = useState("");
   const [pathEditing, setPathEditing] = useState(false);
   const [pendingPathEditTarget, setPendingPathEditTarget] = useState<string | null>(null);
@@ -458,6 +465,9 @@ export function ImportFilesystemPickerModal({
     : undefined;
   const selectedHeaderHint = selectedPreviewEntry ? headerHints.get(selectedPreviewEntry.path) : undefined;
   const selectedPreviewHeaderError = importHeaderError(selectedHeaderHint, selectedReadMode);
+  const selectedPreviewOnlineOnly = Boolean(selectedPreviewEntry
+    && isOnlineOnlyEntry(selectedPreviewEntry, selectedHeaderHint)
+    && !previewDownloadAllowed.has(selectedPreviewEntry.path));
   const selectedRecoverableMpr = Boolean(selectedPreviewEntry
     && !headerHints.get(selectedPreviewEntry.path)?.registered
     && !(indexedPreviewEntry?.path === selectedPreviewEntry.path
@@ -487,6 +497,7 @@ export function ImportFilesystemPickerModal({
       || !/\.xlsx$/i.test(entry.path)
       || headerHints.get(entry.path)?.source_format === "Maccor Excel"
       || headerHints.get(entry.path)?.compatible === false
+      || isOnlineOnlyEntry(entry, headerHints.get(entry.path))
       || selectedPreviewPath === entry.path
       || previewCollapsed
     ) return;
@@ -530,7 +541,7 @@ export function ImportFilesystemPickerModal({
       return preview;
     },
     enabled: opened && mode === "files" && !previewCollapsed && selectedPreviewEntry?.kind === "file"
-      && !selectedPreviewHeaderError && !selectedSourceRejection
+      && !selectedPreviewHeaderError && !selectedSourceRejection && !selectedPreviewOnlineOnly
       && (selectedHeaderHint?.source_format === "Maccor Excel" || !/\.(ndax|xlsx)$/i.test(selectedPreviewEntry.path) || quickPreviewGateReleased)
       // Excel's quick preview is display-only; defer the full inspection until
       // the user includes the file. An explicitly previewed workbook whose
@@ -706,6 +717,8 @@ export function ImportFilesystemPickerModal({
     setRequestedPath(startingPath);
     setRememberedProbePath(mode === "files" && !initialPath && lastFolder ? lastFolder : null);
     setDismissedUnreachable(null);
+    setPreviewDownloadAllowed(new Set());
+    setOnlineOnlyConfirm(null);
     setPathInput("");
     setPathEditing(false);
     setPendingPathEditTarget(null);
@@ -1352,7 +1365,7 @@ export function ImportFilesystemPickerModal({
         }
       }}
       closeDisabled={(loading && !onCancelLoading) || searchDialogOpen}
-      escapeDisabled={searchPopupOpen || reviewOpen || helpOpen || previewWarningsOpen}
+      escapeDisabled={searchPopupOpen || reviewOpen || helpOpen || previewWarningsOpen || onlineOnlyConfirm !== null}
       title={mode === "folder" ? folderPurpose === "search" ? "Add search location" : "Choose a folder" : "Load cell files"}
       step={mode === "files" ? 1 : undefined}
       titleInfo={mode === "folder"
@@ -1396,12 +1409,16 @@ export function ImportFilesystemPickerModal({
                 onClick={() => {
                   const current = selectedEntries.filter((entry) => !importSourceRejection(withMprReadMode(entry, readModesRef.current), sourceRejectionsRef.current));
                   if (!current.length || selectedFileResolutionPending) return;
-                  onConfirm?.({
+                  const proceed = () => onConfirm?.({
                     readModes,
                     reviewedFiles: current.flatMap(entry => reviewOrigins.get(importSourcePathKey(entry.path)) ?? []),
                     filePaths: current.filter((entry) => entry.kind === "file").map((entry) => entry.path),
                     folderPaths: current.filter((entry) => entry.kind === "folder").map((entry) => entry.path),
                   });
+                  // Spec 129 I: importing reads every file; ask before downloading.
+                  const download = onlineOnlyDownload(current, (path) => headerHints.get(path));
+                  if (download.count > 0) setOnlineOnlyConfirm({ ...download, proceed });
+                  else proceed();
                 }}
               >
                 Continue
@@ -1756,7 +1773,9 @@ export function ImportFilesystemPickerModal({
                     </Group>
                     <Text size="sm" c={metadataColor} truncate title={isFolder ? undefined : importEntryExtension(entry)} style={cellStyle}>{isFolder ? "" : importEntryExtension(entry)}</Text>
                     <Text size="sm" c={metadataColor} truncate title={isFolder ? undefined : importEntrySupplier(entry, hint)} style={cellStyle}>{isFolder ? "" : importEntrySupplier(entry, hint)}</Text>
-                    <Text size="sm" c={metadataColor} truncate title={hint?.error ?? hint?.technique ?? undefined} style={cellStyle}>{isFolder ? "" : hint?.technique ?? (headerHintsPending ? "…" : "—")}</Text>
+                    {!isFolder && isOnlineOnlyEntry(entry, hint)
+                      ? <Text size="sm" c={metadataColor} truncate title={ONLINE_ONLY_EXPLANATION} style={cellStyle}>{ONLINE_ONLY_LABEL}</Text>
+                      : <Text size="sm" c={metadataColor} truncate title={hint?.error ?? hint?.technique ?? undefined} style={cellStyle}>{isFolder ? "" : hint?.technique ?? (headerHintsPending ? "…" : "—")}</Text>}
                     <Text size="sm" c={metadataColor} ta="right" style={cellStyle}>{entry.size === null ? "" : formatMegabytes(entry.size)}</Text>
                     <Text size="sm" c={metadataColor} truncate title={entry.modified_at ?? undefined} style={cellStyle}>{entry.modified_at ? new Date(entry.modified_at).toLocaleString() : ""}</Text>
                   </Box>;
@@ -1807,7 +1826,18 @@ export function ImportFilesystemPickerModal({
                               <MprReadingHelp />
                             </Group>
                           </Group>}
-                        {selectedSourceRejection || selectedPreviewHeaderError ? (
+                        {selectedPreviewOnlineOnly ? (
+                          <Alert color="gray" variant="light" icon={<IconInfoCircle size={16} />} title={ONLINE_ONLY_LABEL}>
+                            <Stack gap="xs" align="flex-start">
+                              <Text size="sm">
+                                {`This file is stored online only. A preview downloads it to this computer${selectedPreviewEntry.size !== null && selectedPreviewEntry.size !== undefined ? ` (${formatDownloadSize(selectedPreviewEntry.size)})` : ""}.`}
+                              </Text>
+                              <Button size="compact-sm" variant="default" onClick={() => setPreviewDownloadAllowed((current) => new Set([...current, selectedPreviewEntry.path]))}>
+                                Download and preview
+                              </Button>
+                            </Stack>
+                          </Alert>
+                        ) : selectedSourceRejection || selectedPreviewHeaderError ? (
                           <Alert color="red" title={selectedRecoverableMpr ? "Safe reading could not interpret this recording" : "This file cannot be imported"}>
                             <Stack gap="xs"><Text size="sm">{selectedSourceRejection?.error ?? selectedPreviewHeaderError}</Text>
                             {selectedRecoverableMpr && <><Text size="sm">Try Permissive to inspect recorded voltage. Uncertain cycle capacity and CE may be unavailable.</Text><Button size="compact-sm" color="orange" variant="light" onClick={() => tryPermissive(selectedPreviewEntry)}>Try Permissive</Button></>}
@@ -1875,6 +1905,33 @@ export function ImportFilesystemPickerModal({
           setSearchPanelTab("preview");
           closeReview();
         }} />}
+      <Modal
+        opened={onlineOnlyConfirm !== null}
+        onClose={() => setOnlineOnlyConfirm(null)}
+        title="Download online-only files?"
+        size="md"
+        zIndex={400}
+      >
+        {onlineOnlyConfirm && (
+          <Stack gap="sm">
+            <Text size="sm">{onlineOnlyImportText(onlineOnlyConfirm)}</Text>
+            <Text size="sm" c="dimmed">The files stay where they are; OneDrive keeps the downloaded copy on this computer.</Text>
+            <Group justify="flex-end" gap="sm">
+              <Button variant="default" onClick={() => setOnlineOnlyConfirm(null)}>Cancel</Button>
+              <Button
+                data-autofocus
+                onClick={() => {
+                  const proceed = onlineOnlyConfirm.proceed;
+                  setOnlineOnlyConfirm(null);
+                  proceed();
+                }}
+              >
+                Download and continue
+              </Button>
+            </Group>
+          </Stack>
+        )}
+      </Modal>
     </ImportModalShell>
   );
 }

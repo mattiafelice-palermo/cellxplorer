@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Callable, Literal
 
 from ..services.process_priority import apply_background_thread_priority, process_pool_executor
+from ..services.cloud_files import path_cloud_only, stat_cloud_only
 from ..services.source_registration import cell_owned_sources
 from ..services import import_inspection
 from ..services import import_file_hints
@@ -2160,6 +2161,8 @@ def browse_import_directory(path: str | None = None, db: Session | None = None) 
                         "path": display_source_path(entry.path),
                         "name": entry.name,
                         "kind": kind,
+                        # Spec 129 I: from the listing's own attributes; no extra I/O.
+                        "online_only": kind == "file" and stat_cloud_only(stat),
                         "size": stat.st_size if kind == "file" else None,
                         "modified_at": datetime.fromtimestamp(
                             stat.st_mtime,
@@ -2266,6 +2269,7 @@ def list_import_folder_files(
                     "relative_path": (relative_directory / entry.name).as_posix(),
                     "filename": entry.name,
                     "size": stat.st_size,
+                    "online_only": stat_cloud_only(stat),
                     "selection_root": {
                         "kind": "folder",
                         "path": root_path,
@@ -2689,6 +2693,7 @@ def list_import_sources(
                 "relative_path": path.name,
                 "filename": path.name,
                 "size": size,
+                "online_only": path_cloud_only(io_path),
                 "selection_root": {
                     "kind": "file",
                     "path": str(path),

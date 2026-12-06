@@ -8,7 +8,7 @@ export interface FileSearchConfig {
 export interface SearchRootState {
   id: string; path: string; status: string; count: number; pending: number;
   last_success: string | null; message: string | null;
-  discovered?: number; excluded?: number; metadata_ready?: number; metadata_unavailable?: number;
+  discovered?: number; excluded?: number; metadata_ready?: number; metadata_unavailable?: number; online_only?: number;
   scan_phase?: string; headers_completed?: number; headers_total?: number;
   monitor_state?: string; monitor_message?: string | null; next_refresh?: string | null;
 }
@@ -32,12 +32,13 @@ export interface FileSearchResults {
   relationships?: { analyses: { id: number; name: string }[]; replicates: { id: number; name: string }[] };
 }
 export function indexedFileAvailable(file: IndexedFile) {
-  return file.recognition === "recognized" && !file.registered && file.root_status !== "offline" && !file.readability_error;
+  return (file.recognition === "recognized" || file.metadata_state === "online_only") && !file.registered && file.root_status !== "offline" && !file.readability_error;
 }
 export function indexedFileStatus(file: IndexedFile) {
   if (file.root_status === "offline") return "Location unavailable";
   if (file.readability_error) return "Cannot import";
   if (file.registered) return "Already in Cell Database";
+  if (file.metadata_state === "online_only") return "Online only";
   if (file.recognition === "pending") return file.metadata_state === "unavailable" ? "Refresh to check format" : "Checking format";
   if (file.metadata_state === "pending") return "Indexing metadata";
   if (file.metadata_state === "unavailable") return "Metadata unavailable";
