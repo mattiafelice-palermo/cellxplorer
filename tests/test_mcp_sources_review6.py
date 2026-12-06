@@ -24,6 +24,12 @@ from tests import test_mcp_sources_imports as base
 from tests.test_mcp_sources_imports import error_text, structured
 
 
+def same_path(path):
+    """Compare folders by their final long form: a temp folder may be spelled with an
+    8.3 short name (``RUNNER~1`` on CI) while the import records the resolved path."""
+    return os.path.normcase(os.path.realpath(path))
+
+
 class AttachWritesTests(e2e.EndToEndBase):
     def setUp(self):
         super().setUp()
@@ -45,7 +51,7 @@ class AttachWritesTests(e2e.EndToEndBase):
 
     def test_an_mcp_attach_still_records_the_recent_folder_and_the_size_backfill(self):
         structured(mcp_tools.call_tool(self.db, "attach_continuation", {"cell_id": self.one, "files": [self.three]}, call_id="r6-attach-1"))
-        self.assertIn(os.path.dirname(self.three), [str(Path(p)) for p in self.recent()])
+        self.assertIn(same_path(os.path.dirname(self.three)), [same_path(p) for p in self.recent()])
         self.db.expire_all()
         attached = self.db.query(SourceFile).filter(SourceFile.filename == "cell three.ndax").one()
         self.assertIsNotNone(attached.observed_size)
@@ -67,7 +73,7 @@ class AttachWritesTests(e2e.EndToEndBase):
         self.assertEqual(seen, [None])
         self.db.expire_all()
         self.assertEqual(self.env.source_names("One"), ["cell one.ndax", "cell three.ndax"])
-        self.assertIn(os.path.dirname(self.three), [str(Path(p)) for p in self.recent()])
+        self.assertIn(same_path(os.path.dirname(self.three)), [same_path(p) for p in self.recent()])
 
 
 class AddFolderLateTests(base.IndexBase):
