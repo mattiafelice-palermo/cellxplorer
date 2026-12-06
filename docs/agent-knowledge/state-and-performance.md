@@ -716,8 +716,8 @@ Local imports keep the serial, direct-read paths.
 
 I/O budget per network source (CI-asserted in `tests/test_network_import.py`): registration does 1
 stat in Stage A on a header-cache hit, 1 full hash and 1 commit-guard stat; a staged cache build
-opens the original once, reads it sequentially with no seeks, and stats it 4 times (3 on a warm
-hit); a repeated inspection reads no header. `scripts/profile_network_import.py` measures these
+opens the original once, reads it sequentially with no seeks, and stats it 4 times (a warm hit
+included); a repeated inspection reads no header. `scripts/profile_network_import.py` measures these
 counts per phase and converts them into an SMB wall-time estimate (stat 167 ms, open 30 ms, seek
 15 ms, 5 MB/s, matching the owner's per-file figures); use `--files 50 --latency` for a ~2 minute
 run and the instant analytic estimate for larger corpora.

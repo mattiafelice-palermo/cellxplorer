@@ -2875,9 +2875,14 @@ def _staging_fallback_reason(
         return "staging_unavailable"
     if free < expected.size + STAGING_FREE_SPACE_MARGIN_BYTES:
         return "free_space"
-    if _path_units(root / ("0" * 8) / Path(source_path).name) >= _STAGING_MAX_PATH_UNITS:
+    if staging_path_too_long(Path(source_path).name):
         return "path_length"
     return None
+
+
+def staging_path_too_long(filename: str) -> bool:
+    """Whether a staging copy named ``filename`` would reach Windows MAX_PATH."""
+    return _path_units(staging_root() / ("0" * 8) / filename) >= _STAGING_MAX_PATH_UNITS
 
 
 def new_staging_dir() -> Path:

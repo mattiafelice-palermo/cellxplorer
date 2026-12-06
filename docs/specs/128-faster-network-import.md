@@ -361,8 +361,9 @@ Startup maintenance on the bloated database: `VACUUM` in 0.44 s, 48,315 → 12,9
   name the original path (`source_paths.rename_paths_in_exception`), and
   `parse_timeseries(staged_from=...)` records or clears the format rejection against the original
   path and fingerprint, never the copy.
-- **`apply_import_cache_results`** drops its stat only when the same job's staged build verified
-  the original fingerprint after its write (`source_verified_after_write`). Direct builds keep it.
+- **`apply_import_cache_results`** drops its stat for network jobs (`source_verified_after_write`):
+  `cache.build` ends with a check of the original after its last write in every mode, staged or
+  direct fallback. Local jobs keep the stat.
 - **Single-read header (P3 optional): implemented, not dropped.** For network `.ndax`/`.xlsx` up to
   64 MB, inspection copies the file once to a staging file while hashing and reads the header from
   the copy; paths in the metadata and errors are rewritten to the original. It needed no change to
@@ -423,3 +424,18 @@ Startup maintenance on the bloated database: `VACUUM` in 0.44 s, 48,315 → 12,9
   leak checks also look for JSON-escaped spellings; a WAL database test covers the incremental
   switch. The one-hour staging sweep is kept: a parse running an hour after its copy is not
   reachable within the 512 MB cap.
+
+## Review 2 (independent, xhigh)
+
+No real bugs. Nits fixed: the warm-build stat count in the knowledge doc, the
+`apply_import_cache_results` note above, and inspection staging copies now take the same path-length
+fallback as the cache build. Known limits, kept deliberately:
+
+- Cache-build staging checks free space per build (size + 256 MB), with no reservation shared
+  across the 4 worker processes. A staging write that fails on a full disk falls back to the direct
+  read; only several near-512 MB files on a nearly full disk could also starve other writes.
+- A warm staged build still copies the file to verify its hash (performance only; the direct path
+  would read it once too).
+- A caller joining another caller's pending staged build could, in a narrow race, see the owner's
+  exception before the owner renames its staging path. Builds run one per worker process and
+  registration rejects duplicate hashes, so this is not reachable in production.

@@ -939,6 +939,14 @@ class InspectionTests(_StagedBuildCase):
         self.assertEqual(Path(header.call_args.args[0]), ndax)
         self.assertEqual(self.staging_entries(), [])
 
+    def test_network_header_with_a_long_staging_path_reads_the_source_directly(self):
+        ndax, _ = self.source()
+        with network_paths.treat_as_network(ndax.parent),                 patch.object(cache, "_STAGING_MAX_PATH_UNITS", 10),                 patch.object(import_inspection, "_reserve_staging_room") as reserve,                 patch.object(parsing, "read_header_metadata", wraps=parsing.read_header_metadata) as header:
+            import_inspection.inspect_file(str(ndax))
+        self.assertEqual(Path(header.call_args.args[0]), ndax)
+        reserve.assert_not_called()
+        self.assertEqual(self.staging_entries(), [])
+
     def test_network_change_during_the_copy_is_rejected(self):
         ndax, _ = self.source()
         real_io_path = cache.source_io_path

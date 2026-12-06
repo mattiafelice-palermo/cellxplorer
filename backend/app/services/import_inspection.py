@@ -373,6 +373,7 @@ def inspect_file(
     reserved = (
         source_suffix(path).casefold() in SINGLE_READ_HEADER_SUFFIXES
         and network_paths.is_network_path(path_string)
+        and not _load_cache().staging_path_too_long(filename)
         and _reserve_staging_room()
     )
     try:
