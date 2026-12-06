@@ -39,13 +39,16 @@ export function useOnlineOnlyAutoDownload(): [boolean, (value: boolean) => void]
   return [value, update];
 }
 
+/** Light blue, an owner decision (Spec 129 I), so online-only files stand out from local ones. */
+export const ONLINE_ONLY_ICON_COLOR = "light-dark(var(--mantine-color-blue-4), var(--mantine-color-blue-3))";
+
 /** File-row icon for an online-only file: the cloud replaces the plain file icon. */
-export function OnlineOnlyFileIcon({ size = 17, color }: { size?: number; color?: string }) {
+export function OnlineOnlyFileIcon({ size = 17 }: { size?: number }) {
   return (
     <Tooltip label={ONLINE_ONLY_EXPLANATION} multiline w={320} withArrow>
       <IconCloud
         size={size}
-        color={color ?? "var(--mantine-primary-color-6)"}
+        color={ONLINE_ONLY_ICON_COLOR}
         aria-label={ONLINE_ONLY_LABEL}
         role="img"
         style={{ flexShrink: 0 }}

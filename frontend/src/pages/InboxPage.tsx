@@ -78,7 +78,7 @@ import {
   serverNameConflicts,
 } from "../importReviewConflicts";
 import { formatDownloadSize, ONLINE_ONLY_LABEL, onlineOnlyDownload } from "../cloudFiles";
-import { OnlineOnlyDownloadModal, OnlineOnlyFileIcon, useOnlineOnlyAutoDownload } from "../components/OnlineOnlyDownload";
+import { ONLINE_ONLY_ICON_COLOR, OnlineOnlyDownloadModal, OnlineOnlyFileIcon, useOnlineOnlyAutoDownload } from "../components/OnlineOnlyDownload";
 
 import {
   ActiveMaterialPresetSettings,
@@ -930,7 +930,7 @@ function FolderImportSelectionModal({
                   </Text>
                 </div>
                 {focusedOnlineOnly ? (
-                  <Alert color="gray" variant="light" icon={<IconCloud size={16} />} title={ONLINE_ONLY_LABEL}>
+                  <Alert color="gray" variant="light" icon={<IconCloud size={16} color={ONLINE_ONLY_ICON_COLOR} />} title={ONLINE_ONLY_LABEL}>
                     <Stack gap="xs" align="flex-start">
                       <Text size="sm">{`This file is stored online only. A preview downloads it to this computer (${formatDownloadSize(focusedCandidate.size)}).`}</Text>
                       <Button size="compact-sm" variant="default" onClick={() => setPreviewDownloadAllowed((current) => new Set([...current, focusedCandidate.path ?? ""]))}>

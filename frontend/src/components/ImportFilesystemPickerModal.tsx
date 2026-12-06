@@ -119,7 +119,7 @@ import {
 import { previousImportFolder, recordImportFolderVisit } from "../importFolderHistory";
 import { importUnreachableFolderText } from "../importRememberedFolder";
 import { isOnlineOnlyEntry, ONLINE_ONLY_EXPLANATION, ONLINE_ONLY_LABEL, onlineOnlyDownload, formatDownloadSize } from "../cloudFiles";
-import { OnlineOnlyDownloadModal, OnlineOnlyFileIcon, useOnlineOnlyAutoDownload } from "./OnlineOnlyDownload";
+import { ONLINE_ONLY_ICON_COLOR, OnlineOnlyDownloadModal, OnlineOnlyFileIcon, useOnlineOnlyAutoDownload } from "./OnlineOnlyDownload";
 import {
   EMPTY_IMPORT_BROWSER_FILTERS,
   filterAndSortImportEntries,
@@ -1768,7 +1768,7 @@ export function ImportFilesystemPickerModal({
                       {isFolder
                         ? <IconFolder size={17} color={rowSelected ? selectedForeground : "var(--mantine-primary-color-6)"} />
                         : isOnlineOnlyEntry(entry, hint)
-                          ? <OnlineOnlyFileIcon size={17} color={rowSelected ? selectedForeground : undefined} />
+                          ? <OnlineOnlyFileIcon size={17} />
                           : <IconFile size={17} color={rowSelected ? "light-dark(var(--mantine-color-gray-7), var(--mantine-color-gray-1))" : "var(--mantine-color-gray-6)"} />}
                       <Box w={22} style={{ display: "grid", placeItems: "center", flexShrink: 0 }}>
                         {registeredFile && <RegisteredFileInfo filename={entry.name} cells={hint?.cells} />}
@@ -1833,7 +1833,7 @@ export function ImportFilesystemPickerModal({
                             </Group>
                           </Group>}
                         {selectedPreviewOnlineOnly ? (
-                          <Alert color="gray" variant="light" icon={<IconCloud size={16} />} title={ONLINE_ONLY_LABEL}>
+                          <Alert color="gray" variant="light" icon={<IconCloud size={16} color={ONLINE_ONLY_ICON_COLOR} />} title={ONLINE_ONLY_LABEL}>
                             <Stack gap="xs" align="flex-start">
                               <Text size="sm">
                                 {`This file is stored online only. A preview downloads it to this computer${selectedPreviewEntry.size !== null && selectedPreviewEntry.size !== undefined ? ` (${formatDownloadSize(selectedPreviewEntry.size)})` : ""}.`}

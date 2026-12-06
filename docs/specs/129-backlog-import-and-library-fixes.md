@@ -145,8 +145,10 @@ relink (backlog steps 2–3), and automatic renaming of conflicting Cells.
 - Cover the logic with unit tests that fake the attributes. Record the investigation's findings
   in this spec.
 - Owner addition (2026-12-06):
-  - Online-only files carry a cloud icon in Load cells (the file list, the folder-import list
-    and the indexed-search status badge), so they are recognisable at a glance.
+  - Online-only files carry a light-blue cloud icon in Load cells (the file list, the
+    folder-import list and the indexed-search status badge), so they are recognisable at a glance.
+    Light blue is the owner's choice and overrides the style guide's rule against new hues; the
+    icon is always paired with the "Online only" label or tooltip.
   - Settings → File search gets **Download without asking** (off by default), also reachable
     as "Don't ask again" in the confirmation. When on, the Load cells preview and import download
     online-only files without asking. Search indexing and the header hints shown while browsing
