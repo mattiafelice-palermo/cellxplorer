@@ -3,6 +3,7 @@ import cellTableClasses from "./LibraryPage.module.css";
 import { useImportedCellHighlight } from "./useImportedCellHighlight";
 import { importRevealNoticeText } from "../importedCellHighlight";
 import { NewAnalysisFromCellsModal } from "../components/NewAnalysisFromCellsModal";
+import { ImportModalShell } from "../components/ImportModalShell";
 import { analysisEntriesForCells, defaultAnalysisNameForCells } from "../cellAnalysisCreate";
 import { StickyTableScrollArea } from "../components/StickyTableScrollArea";
 import { ColumnResizeHandle, useColumnWidths } from "../components/ColumnResizeHandle";
@@ -59,7 +60,7 @@ import {
   IconUpload,
   IconX,
 } from "@tabler/icons-react";
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
 import {
@@ -110,9 +111,27 @@ const ReplicatePreviewPanel = lazy(() =>
     default: module.ReplicatePreviewPanel,
   })),
 );
+const loadImportCellsLauncher = () => import("./InboxPage");
 const LazyImportCellsLauncherImpl = lazy(() =>
-  import("./InboxPage").then((module) => ({ default: module.ImportCellsLauncher })),
+  loadImportCellsLauncher().then((module) => ({ default: module.ImportCellsLauncher })),
 );
+
+/**
+ * Spec 129 G: the dialog frame the first Load cells click shows while the
+ * import code is still arriving, so the click visibly opens the dialog at once.
+ */
+function ImportLauncherLoadingDialog({ opened, onClose }: { opened: boolean; onClose: () => void }) {
+  return (
+    <ImportModalShell opened={opened} onClose={onClose} title="Load cell files" step={1} fill>
+      <Center h="100%">
+        <Stack gap="xs" align="center">
+          <Loader />
+          <Text size="sm" c="dimmed">Opening Load cells</Text>
+        </Stack>
+      </Center>
+    </ImportModalShell>
+  );
+}
 
 function ImportCellsLauncherButton({
   open,
@@ -140,7 +159,9 @@ function ImportCellsLauncherButton({
     openIndexedSearchRef.current = () => openIndexedRef.current();
   }, [open, openIndexedSearch, openCellImportRef, openIndexedSearchRef]);
 
-  useEffect(() => {
+  // A layout effect opens the dialog before the browser paints, so the loading
+  // frame hands over to the real dialog without a frame with no dialog at all.
+  useLayoutEffect(() => {
     if (pendingAction === null) return;
     onConsumePendingAction();
     // Run after Suspense commits so speculative renders cannot lose the initial click.
@@ -179,6 +200,19 @@ function LazyImportCellsLauncher({
       openIndexedSearchRef.current = () => trigger("indexed");
     }
   }, [launcherState.mounted, openCellImportRef, openIndexedSearchRef, trigger]);
+  // Fetch the import code once the Library is idle, so a first click rarely waits.
+  useEffect(() => {
+    let idleId: number | null = null;
+    const timerId = window.setTimeout(() => {
+      const load = () => void loadImportCellsLauncher().catch(() => undefined);
+      if ("requestIdleCallback" in window) idleId = window.requestIdleCallback(load, { timeout: 4000 });
+      else load();
+    }, 1500);
+    return () => {
+      window.clearTimeout(timerId);
+      if (idleId !== null && "cancelIdleCallback" in window) window.cancelIdleCallback(idleId);
+    };
+  }, []);
   if (!launcherState.mounted) {
     return (
       <Button size="sm" leftSection={<IconUpload size={15} />} onClick={() => trigger("open")}>
@@ -189,9 +223,15 @@ function LazyImportCellsLauncher({
   return (
     <Suspense
       fallback={
-        <Button size="sm" leftSection={<IconUpload size={15} />} loading>
-          Load cells
-        </Button>
+        <>
+          <Button size="sm" leftSection={<IconUpload size={15} />} loading>
+            Load cells
+          </Button>
+          <ImportLauncherLoadingDialog
+            opened={launcherState.pendingAction !== null}
+            onClose={consumePendingAction}
+          />
+        </>
       }
     >
       <LazyImportCellsLauncherImpl targetFolderId={targetFolderId} onSaved={onSaved}>

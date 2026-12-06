@@ -5,6 +5,8 @@ import unittest
 import os
 import shutil
 import json
+import threading
+import time
 from concurrent.futures import Future
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -2272,6 +2274,59 @@ class ImportFlowTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as file_exc:
                 files.browse_import_directory(str(regular_file))
             self.assertEqual(file_exc.exception.status_code, 400)
+
+    def test_remembered_folder_that_hangs_opens_the_default_folder_within_the_bound(self):
+        # Spec 129 D: a stat on an unreachable UNC path blocks for about 40 s.
+        db = self.make_session()
+        release = threading.Event()
+        self.addCleanup(release.set)
+        unreachable = r"\\10.255.255.1\cycler-data\exports"
+
+        def hanging_state(_path):
+            release.wait(30)
+            return None
+
+        with TemporaryDirectory() as tmp, \
+             patch.object(files, "_remembered_folder_state", hanging_state), \
+             patch.object(files, "REMEMBERED_FOLDER_PROBE_SECONDS", 0.2), \
+             patch.object(files, "_default_import_directory", return_value=Path(tmp)):
+            started = time.monotonic()
+            result = files.browse_import_source_paths(
+                files.ImportBrowseRequest(path=unreachable, remembered=True), db
+            )
+            elapsed = time.monotonic() - started
+            current = Path(result["current_path"])
+            self.assertEqual(current, Path(tmp).resolve())
+        self.assertLess(elapsed, 5)
+        self.assertEqual(result["unreachable_path"], unreachable)
+        self.assertEqual(result["unreachable_reason"], "timeout")
+        self.assertIn("quick_access", result)
+
+    def test_remembered_folder_probe_reports_missing_and_passes_reachable_folders(self):
+        db = self.make_session()
+        with TemporaryDirectory() as tmp, \
+             patch.object(files, "_default_import_directory", return_value=Path(tmp)):
+            folder = Path(tmp) / "runs"
+            folder.mkdir()
+            (folder / "a.ndax").write_bytes(b"cell")
+            reached = files.browse_import_source_paths(
+                files.ImportBrowseRequest(path=str(folder), remembered=True), db
+            )
+            self.assertNotIn("unreachable_path", reached)
+            self.assertEqual([entry["name"] for entry in reached["entries"]], ["a.ndax"])
+
+            gone = files.browse_import_source_paths(
+                files.ImportBrowseRequest(path=str(Path(tmp) / "gone"), remembered=True), db
+            )
+            self.assertEqual(gone["unreachable_reason"], "missing")
+            self.assertEqual(Path(gone["current_path"]), Path(tmp).resolve())
+
+            # A folder the user asks for explicitly is never swapped for the default.
+            with self.assertRaises(HTTPException) as missing:
+                files.browse_import_source_paths(
+                    files.ImportBrowseRequest(path=str(Path(tmp) / "gone")), db
+                )
+            self.assertEqual(missing.exception.status_code, 404)
 
     def test_quick_access_skips_network_probes_and_exposes_roots_and_default_path(self):
         unc_path = Path(r"\\offline-nas\cycler-share\data")

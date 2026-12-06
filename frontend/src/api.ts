@@ -2745,6 +2745,9 @@ export interface ImportBrowseResult {
   roots: { path: string; name: string }[];
   quick_access: ImportQuickAccessItem[];
   entries: ImportBrowseEntry[];
+  /** Spec 129 D: the remembered folder did not answer; the default opened instead. */
+  unreachable_path?: string;
+  unreachable_reason?: "timeout" | "missing" | "not_a_folder" | "unreachable" | null;
 }
 
 export interface ImportQuickAccessItem {

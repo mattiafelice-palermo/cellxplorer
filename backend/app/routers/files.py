@@ -15,6 +15,7 @@ import time
 from types import SimpleNamespace
 from collections import OrderedDict
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, ThreadPoolExecutor, as_completed, wait
+from concurrent.futures import TimeoutError as FuturesTimeoutError
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Callable, Literal
@@ -1882,6 +1883,10 @@ class ImportSourceListRequest(BaseModel):
 
 class ImportBrowseRequest(BaseModel):
     path: str | None = None
+    # Spec 129 D: the folder the picker remembered from an earlier visit. It is
+    # probed with a short bound first; when it does not answer, the default
+    # local folder opens instead and the response names the unreachable path.
+    remembered: bool = False
 
 
 class ImportPinnedFoldersRequest(BaseModel):
@@ -2091,6 +2096,42 @@ def import_browse_roots() -> list[dict[str, str]]:
     else:
         add_root(Path("/"), "/")
     return roots
+
+
+REMEMBERED_FOLDER_PROBE_SECONDS = 3.0
+# A stat on an unreachable UNC path can block for about 40 s. The probe runs on
+# its own two threads so a stuck probe never holds a request thread, and a
+# probe that has not started when its bound runs out is cancelled.
+_remembered_folder_probe_pool = ThreadPoolExecutor(
+    max_workers=2, thread_name_prefix="import-folder-probe"
+)
+
+
+def _remembered_folder_state(path: str) -> str | None:
+    target = source_io_path(Path(path).expanduser())
+    try:
+        if os.path.isdir(target):
+            return None
+        return "missing" if not os.path.exists(target) else "not_a_folder"
+    except OSError:
+        return "unreachable"
+
+
+def probe_remembered_import_folder(
+    path: str, timeout: float | None = None
+) -> str | None:
+    """Spec 129 D. ``None`` when the remembered folder answers as a folder
+    within the bound; otherwise ``timeout``, ``missing``, ``not_a_folder`` or
+    ``unreachable``."""
+    bound = REMEMBERED_FOLDER_PROBE_SECONDS if timeout is None else timeout
+    future = _remembered_folder_probe_pool.submit(_remembered_folder_state, path)
+    try:
+        return future.result(timeout=bound)
+    except FuturesTimeoutError:
+        future.cancel()
+        return "timeout"
+    except Exception:
+        return "unreachable"
 
 
 def browse_import_directory(path: str | None = None, db: Session | None = None) -> dict:
@@ -5847,6 +5888,13 @@ def list_import_source_paths(req: ImportSourceListRequest, db: Session = Depends
 
 @router.post("/imports/browse")
 def browse_import_source_paths(req: ImportBrowseRequest, db: Session = Depends(get_db)):
+    if req.remembered and req.path:
+        reason = probe_remembered_import_folder(req.path)
+        if reason is not None:
+            result = browse_import_directory(None, db)
+            result["unreachable_path"] = req.path
+            result["unreachable_reason"] = reason
+            return result
     return browse_import_directory(req.path, db)
 
 
