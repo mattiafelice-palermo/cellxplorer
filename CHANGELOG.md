@@ -4,6 +4,9 @@ This changelog is based on the git history after the initial CellXplorer baselin
 (`81b79a1`). Technical-only changes and test updates are summarized in terms of their
 user-facing impact.
 
+For 0.29.0, Alpha.62–68 are unpublished development checkpoints. Alpha.69
+summarizes their accumulated changes since published Alpha.61.
+
 For 0.29.0, Alpha.56–60 are unpublished development checkpoints. Alpha.61
 summarizes their accumulated changes since published Alpha.55.
 
@@ -21,6 +24,24 @@ summarizes their accumulated changes since published Alpha.16.
 
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
+
+## 0.29.0-alpha.69 - 2026-12-06
+
+### New features
+
+- Connect an AI client (such as Codex) through the Model Context Protocol in Settings → AI connection (off by default). It can find and inspect Cells, read saved analyses, calculate every analysis family's values exactly as the app shows them, and draw figures with the app's own plot builders. With your permission it can save and change analyses, file them in folders, create replicate groups, rename Cells, export to Downloads and import sources; every permission is asked in the AI client, and deleting an analysis is always asked.
+- Activity Center → AI activity lists the assistant's tasks and connected sessions: watch a task live, comment, take it over and hand it back, open a copy as your own analysis, or revoke a session.
+- Saved plots: the list scrolls and can be filtered; select several plots to delete them, export them as PNG, SVG or PDF in one ZIP, or copy a style to them with Undo. Style presets can apply only part of a style.
+
+### Bug fixes
+
+- Importing from a network share is much faster: files are checked in parallel and read over the network once, the copy made while checking is reused when confirming and when preparing caches, and cache preparation uses more cores. On a real share, a 283-file import took about 3 minutes instead of almost 9.
+- Checking source headers in the file search index is much faster, especially on network locations, and the search list's refresh no longer holds indexing back. Indexed results are unchanged.
+- The Cell Database and the analysis sample picker open faster on large libraries, and unused space in the library file is reclaimed at startup when it is large.
+- Settings → Cache warns when the data folder path is too long for cache files under the Windows path limit.
+- Very large PNG exports say when the size is too large instead of saving an empty file; large Time/Capacity PNGs stay sharp; a 1000-pixel export is exactly 1000 pixels wide.
+- The analysis editor no longer silently overwrites an analysis changed elsewhere; it reloads it and says so.
+- The local CellXplorer API accepts browser requests only from the app itself, not from other websites.
 
 ## 0.29.0-alpha.68 - 2026-12-06
 
