@@ -1,6 +1,6 @@
 # 128 — Faster imports from network locations
 
-**Status:** Implemented, awaiting owner review (not merged to `main`).
+**Status:** Implemented and merged to `main` (2026-12-06, with 128.1).
 **Branch:** `feature/faster-network-import`, from `main` at the commit that adds this spec.
 **Depends on:** 035.7 (bounded import inspection), 040.3 (per-source parser identity), 050.2 (raw
 cache layout), 098 (header I/O), 127 (network header indexing). Read
