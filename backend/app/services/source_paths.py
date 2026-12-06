@@ -132,17 +132,18 @@ class ParentFolderResolver:
         """The resolved source path, and its ``lstat`` when one was taken."""
         lexical = _lexical_source(value)
         key = _folder_key(lexical)
-        if key is not None and (self._shared is None or key in self._shared):
+        # Win32 strips a trailing dot or space from the last component of an
+        # unprefixed path, so such a name, or such a folder resolved on its
+        # own, may be another file or folder: never on this path, and checked
+        # before the folder is listed.
+        if (
+            key is not None
+            and (self._shared is None or key in self._shared)
+            and lexical.name == lexical.name.rstrip(". ")
+            and lexical.parent.name == lexical.parent.name.rstrip(". ")
+        ):
             folder = self._folder(key, lexical.parent)
-            # Win32 strips a trailing dot or space from the last component of
-            # an unprefixed path, so such a name, or such a folder resolved on
-            # its own, may be another file or folder: never on this path.
-            if (
-                folder is not None
-                and lexical.name in folder[1]
-                and lexical.name == lexical.name.rstrip(". ")
-                and lexical.parent.name == lexical.parent.name.rstrip(". ")
-            ):
+            if folder is not None and lexical.name in folder[1]:
                 candidate = source_io_path(folder[0] / lexical.name)
                 try:
                     source_stat = os.lstat(candidate)

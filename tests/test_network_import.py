@@ -1727,6 +1727,8 @@ class ParentFolderResolverTests(unittest.TestCase):
         for suffix in (".", " "):
             with self.subTest(suffix=repr(suffix)):
                 odd = Path("\\\\?\\" + str(plain) + suffix)
+                # An unprefixed cleanup would remove the plain name instead.
+                self.addCleanup(lambda odd=odd: odd.unlink(missing_ok=True))
                 odd.write_bytes(b"another file" * 3)
                 try:
                     value = str(plain) + suffix
@@ -1744,6 +1746,9 @@ class ParentFolderResolverTests(unittest.TestCase):
                 (plain_folder / "c0.ndax").write_bytes(b"plain folder")
                 odd_folder = "\\\\?\\" + str(self.root / "run") + suffix
                 os.mkdir(odd_folder)
+                # Registered before anything else can fail: TemporaryDirectory
+                # cleans up with unprefixed paths, which cannot reach it.
+                self.addCleanup(shutil.rmtree, odd_folder, ignore_errors=True)
                 odd_file = odd_folder + "\\c0.ndax"
                 with open(odd_file, "wb") as handle:
                     handle.write(b"the folder with a trailing dot or space")
