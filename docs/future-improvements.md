@@ -9,7 +9,8 @@ specification. Ideas can be captured here in rough form and promoted to a formal
 when their scope and acceptance criteria are clear.
 
 Each idea title ends with its proposal date and ISO week number, for example
-`### Idea title — 2026-12-05 (W49)`. Add new ideas to the index table below as well.
+`### Idea title — 2026-12-05 (W49)`. Add new ideas to the index table below as well, and
+score them in the priority ranking.
 
 ## Index
 
@@ -17,6 +18,7 @@ Newest first. "by" means the idea already existed on that date; its exact propos
 
 | Proposed (ISO week) | Idea | Section |
 |---|---|---|
+| 2026-12-06 (W49) | Check how OneDrive and SharePoint on-demand files are handled | Import, parsing, and data management |
 | 2026-12-06 (W49) | Show BioLogic charge-CV current reconstructed from ΔQ/Δt, checked against EC-Lab | Analysis and scientific capabilities |
 | 2026-12-06 (W49) | Remove all duplicate or conflicting files in one click | Import, parsing, and data management |
 | 2026-12-06 (W49) | Cell database shows only 2 Cells after a large import | Import, parsing, and data management |
@@ -24,14 +26,12 @@ Newest first. "by" means the idea already existed on that date; its exact propos
 | 2026-12-06 (W49) | Fix slow character deletion in the Load cells address bar | Import, parsing, and data management |
 | 2026-12-06 (W49) | Profile the folder walk during the daily index check on network locations | Performance and reliability |
 | 2026-12-05 (W49) | Lock the import footer while Cells are being registered | Import, parsing, and data management |
-| 2026-12-05 (W49) | Profile slow Cell registration on large imports | Performance and reliability |
 | 2026-12-05 (W49) | Investigate repeated "Reconnecting" after indexing finishes | Import, parsing, and data management |
 | 2026-12-05 (W49) | Make "Some files need attention" actionable | Import, parsing, and data management |
 | 2026-12-05 (W49) | Recognize an original source that supersedes a portable-report copy | Import, parsing, and data management |
 | 2026-12-05 (W49) | Click a plot element to edit its settings | User interface and experience |
 | 2026-12-05 (W49) | Streamline the plot toolbar and navigation | User interface and experience |
 | 2026-12-05 (W49) | Rewrite overlong and technical tooltips | User interface and experience |
-| 2026-12-05 (W49) | Speed up header indexing on network locations | Performance and reliability |
 | 2026-12-04 (W49) | Show time remaining and priority on search-location indexing progress | Import, parsing, and data management |
 | 2026-11-22 (W47) | Graceful abort when a network drive disconnects during scanning or reading | Import, parsing, and data management |
 | 2026-11-22 (W47) | Investigate "Load cells" failing to open the import dialog on first click | Import, parsing, and data management |
@@ -41,36 +41,101 @@ Newest first. "by" means the idea already existed on that date; its exact propos
 | by 2026-11-22 (W47) | Staged cell additions in analysis | Product and workflow |
 | by 2026-11-22 (W47) | Create an analysis from the Cell database | Product and workflow |
 | by 2026-11-22 (W47) | Improve the Add Cells to analysis picker | Product and workflow |
-| by 2026-11-22 (W47) | Bulk plot and data exporter | Product and workflow |
+| by 2026-11-22 (W47) | Bulk data exporter | Product and workflow |
 | by 2026-11-22 (W47) | Report bugs and improvements with screenshots | Product and workflow |
 | by 2026-11-22 (W47) | Analysis landing page with categorized plot overview | Analysis and scientific capabilities |
-| by 2026-11-22 (W47) | Configurable reference cycle for capacity retention (SoH) | Analysis and scientific capabilities |
 | by 2026-11-22 (W47) | Evaluate charge-side capacity retention | Analysis and scientific capabilities |
 | by 2026-11-22 (W47) | Automatically detect and tag DCIR and FC protocol segments | Analysis and scientific capabilities |
 | by 2026-11-22 (W47) | Richer columns and ordering in the Cell adder | User interface and experience |
 | by 2026-11-22 (W47) | Improve Cell-loading path navigation | User interface and experience |
 | by 2026-11-22 (W47) | Configurable folder-browser columns and sorting | User interface and experience |
-| by 2026-11-22 (W47) | Plot reference lines and percentage markers | User interface and experience |
+| by 2026-11-22 (W47) | Percentage-based plot reference lines | User interface and experience |
 | by 2026-11-22 (W47) | Correct plot hover coordinates and pointer alignment | User interface and experience |
 | by 2026-11-22 (W47) | Highlight curve points on hover | User interface and experience |
 | by 2026-11-22 (W47) | Select plot data points and inspect raw data | User interface and experience |
 | by 2026-11-22 (W47) | Prevent false plot changes after PNG download | User interface and experience |
-| by 2026-11-22 (W47) | Rename saved plots | User interface and experience |
-| by 2026-11-22 (W47) | Show only a selected plot series | User interface and experience |
 | by 2026-11-22 (W47) | Repair non-consecutive specific-cycle plots | User interface and experience |
 | by 2026-11-22 (W47) | Verify foreground responsiveness with three indexed NAS locations | Performance and reliability |
 | by 2026-11-22 (W47) | Prevent unnecessary cross-plot cache invalidation | Performance and reliability |
 | by 2026-11-22 (W47) | Isolate updater process shutdown by release channel | Packaging, deployment, and maintenance |
 | by 2026-11-22 (W47) | Make automatic updates non-interactive | Packaging, deployment, and maintenance |
 
+## Priority ranking
+
+Scored 2026-12-06 (W49). Each idea gets three scores from 1 to 5:
+
+- **Impact (I):** benefit to users. Ideas that fix or add scientific results are scored
+  higher (owner decision, 2026-12-06).
+- **Effort (E):** 1 = hours, 5 = weeks.
+- **Risk (R):** chance of breaking something; 1 = isolated UI, 5 = scientific data, the
+  database or the updater.
+
+**Score = 2 × I ÷ (E + R).** Above 1 the benefit outweighs the cost. Ties go to the higher
+impact, then to the lower risk. Start from the top. Where one part of an idea is much
+cheaper than the rest, the parts are scored separately. The scores are estimates from the
+entries and a quick look at the code; rescore an idea when you learn more.
+
+| # | Idea | I | E | R | Score |
+|---|---|---|---|---|---|
+| 1 | Lock the import footer: disable Import and Back while registering | 3 | 1 | 1 | 3.00 |
+| 2 | Cell database shows only 2 Cells after a large import | 4 | 2 | 1 | 2.67 |
+| 3 | Create an analysis from the Cell database | 4 | 2 | 1 | 2.67 |
+| 4 | Keep local folders and drives visible when the remembered startup path is unreachable | 4 | 2 | 2 | 2.00 |
+| 5 | Remove all duplicate or conflicting files in one click | 3 | 2 | 1 | 2.00 |
+| 6 | Make "Some files need attention" actionable | 3 | 2 | 1 | 2.00 |
+| 7 | Notify when selected Cells have data outside the visible cycle-aligned window | 3 | 2 | 1 | 2.00 |
+| 8 | Investigate "Load cells" failing to open the import dialog on first click | 3 | 2 | 1 | 2.00 |
+| 9 | Verify foreground responsiveness with three indexed NAS locations | 3 | 2 | 1 | 2.00 |
+| 10 | Check how OneDrive and SharePoint on-demand files are handled | 3 | 2 | 1 | 2.00 |
+| 11 | Recognize an original source that supersedes a portable-report copy: step 1, name the conflict | 2 | 1 | 1 | 2.00 |
+| 12 | Fix slow character deletion in the Load cells address bar | 2 | 1 | 1 | 2.00 |
+| 13 | Prevent false plot changes after PNG download | 2 | 1 | 1 | 2.00 |
+| 14 | Improve Cell-loading path navigation | 2 | 1 | 1 | 2.00 |
+| 15 | Repair non-consecutive specific-cycle plots | 5 | 3 | 3 | 1.67 |
+| 16 | Bulk data exporter | 3 | 3 | 1 | 1.50 |
+| 17 | Evaluate charge-side capacity retention | 3 | 2 | 2 | 1.50 |
+| 18 | Show BioLogic charge-CV current reconstructed from ΔQ/Δt, checked against EC-Lab | 5 | 4 | 3 | 1.43 |
+| 19 | Stop another folder flashing when opening a network folder | 2 | 2 | 1 | 1.33 |
+| 20 | Show time remaining and priority on search-location indexing progress | 2 | 2 | 1 | 1.33 |
+| 21 | Rewrite overlong and technical tooltips | 2 | 2 | 1 | 1.33 |
+| 22 | Staged cell additions in analysis | 2 | 2 | 1 | 1.33 |
+| 23 | Percentage-based plot reference lines | 2 | 2 | 1 | 1.33 |
+| 24 | Investigate and speed up network-folder navigation compared to Windows File Explorer | 3 | 3 | 2 | 1.20 |
+| 25 | Richer columns and ordering in the Cell adder | 3 | 3 | 2 | 1.20 |
+| 26 | Correct plot hover coordinates and pointer alignment | 3 | 3 | 2 | 1.20 |
+| 27 | Improve the Add Cells to analysis picker | 3 | 3 | 2 | 1.20 |
+| 28 | Graceful abort when a network drive disconnects during scanning or reading | 4 | 4 | 3 | 1.14 |
+| 29 | Automatically detect and tag DCIR and FC protocol segments | 5 | 5 | 4 | 1.11 |
+| 30 | Analysis landing page with categorized plot overview | 3 | 4 | 2 | 1.00 |
+| 31 | Select plot data points and inspect raw data | 3 | 4 | 2 | 1.00 |
+| 32 | Report bugs and improvements with screenshots | 3 | 4 | 2 | 1.00 |
+| 33 | Investigate repeated "Reconnecting" after indexing finishes | 3 | 3 | 3 | 1.00 |
+| 34 | Streamline the plot toolbar and navigation | 3 | 3 | 3 | 1.00 |
+| 35 | Prevent unnecessary cross-plot cache invalidation | 3 | 3 | 3 | 1.00 |
+| 36 | Lock the import footer: Cancel import that interrupts registration | 3 | 3 | 3 | 1.00 |
+| 37 | Configurable folder-browser columns and sorting | 2 | 3 | 1 | 1.00 |
+| 38 | Highlight curve points on hover | 2 | 2 | 2 | 1.00 |
+| 39 | Profile the folder walk during the daily index check on network locations | 2 | 2 | 2 | 1.00 |
+| 40 | Isolate updater process shutdown by release channel | 3 | 3 | 4 | 0.86 |
+| 41 | Click a plot element to edit its settings | 3 | 5 | 3 | 0.75 |
+| 42 | Make automatic updates non-interactive | 3 | 4 | 5 | 0.67 |
+| 43 | Recognize an original source that supersedes a portable-report copy: steps 2–3, detect and relink | 3 | 5 | 4 | 0.67 |
+
+Notes on the ranking:
+
+- Items 4, 5, 8, 11, 12, 14 and 19 all touch the **Load cells** dialog; doing them as one
+  branch lowers the effort of each.
+- Items 9 and 33 may have changed after Specs 127 and 128; recheck before planning them.
+
 ## Product and workflow
 
 ### Staged cell additions in analysis — by 2026-11-22 (W47)
 
 When adding Cells to an analysis, place newly selected Cells into a staged list so
-the user can review and remove them before confirming. Provide an **Add and close**
-action that confirms the staged additions and closes the dialog, taking the user
-directly to the plot view.
+the user can review and remove them before confirming.
+
+Partly done: the picker already has an **Add and close** action. What remains is the
+staged review list.
 
 Acceptance details to clarify later:
 
@@ -104,16 +169,18 @@ Acceptance details to clarify later:
 - Whether the default-to-Cells choice persists per user or is always the application
   default.
 
-### Bulk plot and data exporter — by 2026-11-22 (W47)
+### Bulk data exporter — by 2026-11-22 (W47)
 
-Add an exporter that can download all plots belonging to an analysis, or all plots
-within a selected analysis tab, in one operation. The exporter should also support
-bulk export of the corresponding data, for example as CSV or Excel, so the user can
-package a complete analysis or tab without downloading each plot or dataset manually.
+Export the data behind all plots of an analysis, or of one analysis tab, in one
+operation, for example as CSV or Excel, so the user can package a complete analysis
+without downloading each dataset by hand.
+
+Partly done: batch image export of saved plots exists (Spec 125,
+`BatchImageExportModal.tsx`). What remains is the bulk data export.
 
 Acceptance details to clarify later:
 
-- Which plot image and vector formats are supported and how files are named.
+- How data files are named and how they match the exported images.
 - Whether the export is a folder, ZIP archive, workbook, or a combination of these.
 - Whether exports include only visible/configured plots or all available plot types.
 - How shared data, duplicate plots, and plot-specific visibility settings are handled.
@@ -151,13 +218,6 @@ Acceptance details to clarify later:
 - Which plot categories to use, such as overview, capacity, voltage, rate, and diagnostics.
 - Whether each plot entry shows availability, configuration status, or a preview.
 - Whether saved plots and not-yet-configured plot types appear together or separately.
-
-### Configurable reference cycle for capacity retention (SoH) — by 2026-11-22 (W47)
-
-Allow the user to specify which cycle is used as the reference when calculating
-capacity retention / State of Health. While the reference cycle is changed, highlight
-the corresponding cycle point on the plot so the selected baseline is immediately
-visible and understandable.
 
 ### Evaluate charge-side capacity retention — by 2026-11-22 (W47)
 
@@ -370,8 +430,8 @@ Acceptance details to clarify later:
 
 - Whether the repeated reconciliation comes from the change subscription failing to
   attach on the share, from reconciliation timing out on a large tree, or from
-  something else, and whether it is related to the header-indexing performance issues
-  below.
+  something else. Recheck after Specs 127 and 127.1, which changed how header readers
+  run; the loop may look different now.
 - Which folders could not be scanned, and whether this is a real access failure or a
   transient one that retrying fixes.
 - Whether repeatedly failing files are retried on every reconciliation, and whether they
@@ -575,6 +635,37 @@ Acceptance details to clarify later:
   fixes don't need scrolling either.
 - One undo for the whole bulk removal.
 
+### Check how OneDrive and SharePoint on-demand files are handled — 2026-12-06 (W49)
+
+Researchers often keep cycling data in OneDrive or in SharePoint libraries synced through
+OneDrive. With Files On-Demand, a file can be a cloud-only placeholder: it lists with its
+full size, but its contents download only when something reads it. Nothing in the
+backend checks for this today (no handling of the `RECALL_ON_DATA_ACCESS`,
+`RECALL_ON_OPEN` or `OFFLINE` file attributes was found).
+
+Check what each part of the app does with placeholders:
+
+- **Folder browsing and import hints:** whether listing a folder or reading header
+  hints triggers downloads.
+- **Search-location indexing:** whether the header pass downloads every file in an
+  indexed OneDrive folder, which could pull gigabytes and fill the disk.
+- **Import:** full hashing and parsing read the whole file. Check how slow this is, how
+  failures look when offline, and whether downloaded files stay on the device afterwards.
+- **Source monitoring and change detection:** whether OneDrive's sync activity
+  (placeholder to downloaded, "Free up space") changes size, modification time or the
+  checksum, and whether the app then reports a changed or missing source wrongly.
+- **Live folder watching:** whether OneDrive events trigger spurious rescans.
+
+Acceptance details to clarify later:
+
+- Test on a real OneDrive folder with a mix of cloud-only, locally available and "Always
+  keep on this device" files, online and offline.
+- Whether indexing should skip cloud-only files' headers, or read them only with the
+  user's consent, and how the file list labels them.
+- Whether import should warn before downloading large cloud-only files, and show
+  download progress.
+- That a freed-up (dehydrated) source is not reported as changed or deleted.
+
 ## User interface and experience
 
 ### Notify when selected Cells have data outside the visible cycle-aligned window — 2026-11-22 (W47)
@@ -616,15 +707,16 @@ Acceptance details to clarify later:
 Improve the Cell-loading browser so the visible path preserves the end of the path,
 truncating the beginning with `...` when space is limited. When the path is edited
 manually, move the cursor to the end automatically so the user can continue editing
-the most relevant portion. Add an Up button for moving to the parent folder and a
-Forward button to complement the existing Back navigation.
+the most relevant portion. Add a Forward button to complement Back.
+
+Partly done: the browser already has Back (Spec 088) and a "Go to parent folder" (Up)
+button. What remains is end-of-path truncation, the cursor at the end, and Forward.
 
 Acceptance details to clarify later:
 
 - Whether the path field should use middle truncation when both the start and end are
   important.
 - How Back and Forward history behaves after manually editing the path or using Up.
-- Whether Up is disabled at the filesystem root and how invalid paths are reported.
 
 ### Configurable folder-browser columns and sorting — by 2026-11-22 (W47)
 
@@ -639,18 +731,20 @@ Acceptance details to clarify later:
 - Whether sorting is ascending/descending with a third state for the default order.
 - Whether column visibility and sort preferences persist across sessions.
 
-### Plot reference lines and percentage markers — by 2026-11-22 (W47)
+### Percentage-based plot reference lines — by 2026-11-22 (W47)
 
-Allow users to add vertical and horizontal reference lines to plots to mark specific
-values or thresholds. The feature should support percentage-based values, so users
-can annotate targets such as a percentage of nominal capacity or a relative limit.
+Let plot reference lines take percentage-based values, so users can mark targets such as
+a percentage of nominal capacity or a relative limit.
+
+Partly done: vertical and horizontal reference lines with labels already exist
+(`plotReferenceLines.ts`, `PlotReferenceLine` in `api.ts`). No percentage-based value was
+found; check before starting.
 
 Acceptance details to clarify later:
 
 - Whether percentages are relative to the plotted axis range, nominal capacity, a
   selected reference cycle, or another explicit baseline.
-- Whether lines support labels, colors, line styles, and visibility toggles.
-- Whether annotations are saved with the plot configuration and included in exports.
+- How a percentage line updates when its baseline changes.
 
 ### Correct plot hover coordinates and pointer alignment — by 2026-11-22 (W47)
 
@@ -685,35 +779,6 @@ Acceptance details to clarify later:
 Fix the plot-page state tracking so downloading a PNG does not appear to modify the
 plot. After an export-only action, the page should remain clean and the Update button
 should stay disabled unless the user actually changed the plot configuration.
-
-### Rename saved plots — by 2026-11-22 (W47)
-
-Allow users to rename saved plots so customized views can be identified more clearly
-in the analysis and in exported results.
-
-Acceptance details to clarify later:
-
-- Whether renaming is inline, available from a context menu, or handled in plot settings.
-- Whether plot names must be unique within an analysis or tab.
-- Whether renamed titles are used in plot cards, navigation, and exported filenames.
-
-### Show only a selected plot series — by 2026-11-22 (W47)
-
-In addition to hiding individual legend lines, provide a direct way to show only one
-selected series. This is especially useful for analyses with many Cells—for example,
-showing one Cell out of eight without manually disabling the other seven. Provide a
-clear way to restore all series afterward.
-
-Also disable Plotly's double-click legend behavior that automatically isolates or
-restores series, since it can conflict with the application's own visibility controls
-and confuse users.
-
-Acceptance details to clarify later:
-
-- Whether “show only” is a legend action, context-menu action, or separate control.
-- How the action interacts with currently hidden series and saved plot visibility.
-- Whether double-click should be fully disabled or repurposed for the application’s
-  explicit show-only behavior.
 
 ### Repair non-consecutive specific-cycle plots — by 2026-11-22 (W47)
 
@@ -824,48 +889,6 @@ construction, shared query state, plot persistence, or an overly broad invalidat
 policy. Configuration changes should invalidate only the affected results, while
 unrelated plot families retain reusable cached data.
 
-### Speed up header indexing on network locations — 2026-12-05 (W49)
-
-Header checking on a large network location runs far slower than the network allows.
-A profiling pass on Alpha `0.29.0-alpha.61`, indexing a UNC folder with about 1,300
-`.ndax` and 58 `.xlsx` files, measured about 1.1 headers/s. Direct header reads of the
-same files took 250–330 ms each, so four persistent readers should reach roughly
-12–14 headers/s. SMB traffic was only about 17 KB/s, while the backend read about
-107 MB/s locally in 4 KB pages. These findings come from a separate investigation and
-need to be confirmed against current code before a fix is chosen.
-
-Suspected causes, in order of reported impact:
-
-1. **Header readers are killed and respawned on UI polls.** While the search UI is
-   open, `IndexedSourceSearch.tsx` polls `POST /api/import-search/query` every 2 s.
-   `index_admission.py` exempts the settings and presets routes from foreground
-   admission but not `query`, so each poll makes `admitted()` false for about a second.
-   `import_search_headers.py` then stops the reader lane, and new frozen-backend reader
-   processes cold-start, read about one file and are stopped again. Fix by pausing
-   dispatch while not admitted instead of terminating warm readers, and/or exempting the
-   query route.
-2. **Local SQLite I/O amplification.** `_enrich_headers` in `import_search_index.py`
-   reportedly holds a read transaction open for the whole header pass, so the WAL
-   cannot checkpoint (an 82 MB WAL beside a 79 MB catalog was observed). Each header
-   result is written with its own `apply_batch` call on a fresh connection, firing the
-   FTS5 trigram update trigger once per file. Fix by paging candidates without a
-   long-lived snapshot and batching catalog writes (for example every 16–32 headers or
-   0.5–1 s).
-3. **`.xlsx` files are opened twice.** `inspect_fact` in `import_search_worker.py`
-   calls `workbook_format()` and then `read_header_metadata(..., fast_excel_hint=True)`,
-   about 310–690 ms per workbook over SMB. Decide the workbook format in a single open.
-
-Acceptance details to clarify later:
-
-- Throughput target on a representative network folder, with the search UI open and
-  closed.
-- That foreground responsiveness (Spec 100 behavior and the NAS responsiveness check
-  above) is preserved when readers are no longer stopped.
-- WAL size and checkpoint behavior during and after a long header pass.
-- Whether the remaining per-file latency (about 8–10 sequential SMB round-trips per
-  `.ndax`) is worth reducing further.
-- Ties to the time-remaining and priority display idea in the import section.
-
 ### Profile the folder walk during the daily index check on network locations — 2026-12-06 (W49)
 
 The scheduled refresh of a search location, a manual **Rescan** and the recovery scan after
@@ -885,25 +908,6 @@ Acceptance details to clarify later:
 - Whether files that keep failing their header read should back off instead of being re-read on
   every check (see the "Reconnecting" idea in the import section).
 - How a faster walk interacts with live monitoring and reconciliation, so no change is missed.
-
-### Profile slow Cell registration on large imports — 2026-12-05 (W49)
-
-Importing 190 Cells stayed for a long time in the **Committing Cell registration**
-stage, with both "Validating drafts" and "Committing Cell registration" already showing
-190 of 190 Cells and the current item stuck on one Cell name. Profile the import to find
-where the time goes; it was experienced as slow data reading, but the visible stall is
-in the registration commit, before **Preparing cycling data** starts.
-
-Acceptance details to clarify later:
-
-- A breakdown of the time per stage (validation, source reads, checksums, header
-  metadata, database writes, the final commit) on a representative large import,
-  including network-share sources.
-- Whether the commit stage reads or re-reads source files (checksums, headers) inside
-  the transaction, and whether that work can be done earlier or in parallel.
-- Whether the progress counter should keep moving during the commit instead of sitting
-  at 190 of 190 with an unchanging "Current" Cell.
-- A target time for a 190-Cell import and a regression check that keeps it there.
 
 ## Packaging, deployment, and maintenance
 
@@ -946,3 +950,13 @@ _No ideas recorded yet._
 When an idea is ready for implementation, record or link its numbered spec here and
 move the idea out of the exploratory section. Keep this file focused on future ideas,
 not completed work or a chronological activity log.
+
+Removed 2026-12-06 because they are implemented:
+
+- Speed up header indexing on network locations: Specs 127 and 127.1.
+- Profile slow Cell registration on large imports: Specs 128, 128.1 and 128.2.
+- Show only a selected plot series: "show only" in every plot family; Plotly's legend
+  double-click is turned off.
+- Rename saved plots: renaming in the analysis editor's saved plots.
+- Configurable reference cycle for capacity retention (SoH): the **Reference cycle**
+  setting, with the reference cycle marked on the plot.
