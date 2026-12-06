@@ -885,6 +885,28 @@ discharge capacity (mAh/g), resolved with the Cell Database precedence
 have no scientific rollup because summing cycles across unrelated cells and choosing one subtree
 capacity is not a meaningful sample statistic.
 
+## Online-only cloud files (Spec 129)
+
+OneDrive and SharePoint Files On-Demand placeholders list with their real size and modified
+time, but reading any byte downloads the whole file. `services/cloud_files.py` tells them apart
+by stat attributes only (`RECALL_ON_DATA_ACCESS`, `RECALL_ON_OPEN`, `OFFLINE`); on the owner's
+OneDrive every cloud-only file carried `RECALL_ON_DATA_ACCESS`. Downloading a file or freeing up
+its space changes only these attributes and the pinned/unpinned bits, never size or mtime.
+
+- Never read a cloud-only file without the user asking: search indexing stores it as
+  `metadata_state = "online_only"`, header hints return `online_only` without reading, and the
+  Load cells preview and Continue ask before downloading.
+- Anything that hashes or parses an existing source must stat first. Checksum source checks
+  report an online-only source with unchanged size and mtime as online without hashing it
+  (`_source_check_worker`); metadata checks already hash only on a size or mtime change.
+- The live search watcher subscribes to name and last-write changes only, so hydration and
+  "Free up space" raise no events. Do not add `FILE_NOTIFY_CHANGE_ATTRIBUTES` without handling
+  that.
+- To test on a real OneDrive folder, `attrib -P +U` frees up space once OneDrive has adopted the
+  folder (it becomes a reparse point, about a minute after creation). Locally, `attrib +O` sets
+  `OFFLINE` on an ordinary file, which the app treats the same way. Ask the owner before writing
+  into their OneDrive.
+
 ## Frontend startup summaries
 
 `frontend/src/startupQueryPersistence.ts` persists only compact navigation summaries:

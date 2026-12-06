@@ -295,6 +295,7 @@ Cellxplorer/
 │           ├── import_search_worker.py Spawned source discovery and header enrichment
 │           ├── filesystem_cleanup.py Bounded strict cleanup for owned disposable trees
 │           ├── network_paths.py    Network-location classification (UNC, mapped drives) and its test seam (Spec 128)
+│           ├── cloud_files.py      OneDrive/SharePoint online-only placeholder detection from stat attributes (Spec 129)
 │           ├── database_maintenance.py SQLite freelist VACUUM/incremental vacuum and list-index statistics (Spec 128)
 │           ├── data_path_length.py Startup/Settings check that the data folder leaves room for the longest cache path (Spec 128)
 │           ├── import_search_diagnostics.py Opt-in local JSONL scan tracing
@@ -342,6 +343,8 @@ Cellxplorer/
 │   │   │   ├── WhatsNewCoordinator.tsx Next-release feature introduction and bundled search guide
 │   │   │   ├── AppUpdateModal.tsx
 │   │   │   ├── MergeCellModal.tsx   Merge another Cell into this one: preview, findings, uses (Spec 126.17)
+│   │   │   ├── NewAnalysisFromCellsModal.tsx  Cell Database New analysis: name, create and open (Spec 129)
+│   │   │   ├── SearchAttentionModal.tsx  Files a search location has not fully indexed, by reason (Spec 129)
 │   │   │   ├── FolderTrackingSettingsModal.tsx  Continued-Cell folder tracking settings (Spec 047.4)
 │   │   │   └── ImportProgressPanel.tsx  Staged import scan, inspection, and registration progress (Spec 035.6)
 │   │   ├── features/               Feature-owned frontend modules
@@ -401,6 +404,10 @@ Cellxplorer/
 │   │   ├── importBrowserSelection.ts Pure folder/file row and range-selection policy (Spec 035.1)
 │   │   ├── importPathBreadcrumbs.ts  Windows path parsing and edit-mode policy (Spec 035.2)
 │   │   ├── importFolderHistory.ts  Successful-folder Back navigation for the import picker (Spec 088)
+│   │   ├── importRememberedFolder.ts  Unreachable remembered-folder notice wording (Spec 129)
+│   │   ├── importReviewConflicts.ts  Import-review duplicate/conflict labels and one-click removal (Spec 129)
+│   │   ├── cloudFiles.ts           Online-only file labels and download-size confirmation (Spec 129)
+│   │   ├── searchAttention.ts      Attention reasons, explanations and Retry policy for search locations (Spec 129)
 │   │   ├── importProgress.ts         Truthful staged import progress policy (Spec 035.6)
 │   │   ├── notificationPreferences.ts  Independent notification preferences and native batch baseline
 │   │   ├── aiChangeNotifications.ts    Native Windows AI-change notification adapter (Spec 126.12)
@@ -408,6 +415,7 @@ Cellxplorer/
 │   │   ├── analysisUpdateNoticePolicy.ts  Database-scoped update acknowledgement and counts
 │   │   ├── useImportJobProgress.ts   Tokenized staged import progress polling (Spec 035.6)
 │   │   ├── cellMergePolicy.ts        Merge-cell choices, confirmation state and wording (Spec 126.17)
+│   │   ├── cellAnalysisCreate.ts     New-analysis name and sample order from a Cell selection (Spec 129)
 │   │   ├── continuationPolicy.ts     Continuation ordering, findings, and submission policy
 │   │   ├── continuedImportWorkspacePolicy.ts  Continued-import workspace projection and source identity policy (Spec 047)
 │   │   ├── continuedImportPreviewPolicy.ts  Combined continuation preview request/trace policy (Spec 047.2)
@@ -491,6 +499,7 @@ Cellxplorer/
 │   │                               folder resolver, parse workers, inspection copy pool and trust (Spec 128.2)
 │   ├── test_library_database.py    Cell-list query parity, covering-index plans, migrations 0008/0009, picker tail mtimes, freelist maintenance (Specs 128/128.1)
 │   ├── test_data_path_length.py    Data-folder path-length check and the test runner's short data root (Spec 128)
+│   ├── test_cloud_files.py         Online-only placeholders: no reads in indexing, hints, listing or source checks (Spec 129)
 │   ├── test_import_search_live.py   Native changes, safe deltas, fallback and interval gates (Spec 063)
 │   ├── test_biologic_mpr.py          Independent BioLogic MPR reader tests (Spec 041.1)
 │   ├── test_biologic_gcpl.py         BioLogic GCPL canonical mapping tests (Spec 041.2)

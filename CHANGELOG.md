@@ -25,6 +25,23 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.70 - 2026-12-06
+
+### New features
+
+- Cell Database: **New analysis** creates an analysis from the selected Cells and opens it. The name is prefilled, and the dialog says when selected replicate groups are left out.
+- Import review: **Remove duplicates** and **Remove conflicting files** remove every such file in one click, with Undo. A copy of another staged file is labelled "Duplicate of …".
+- Settings → File search: "Some files need attention" opens a list of the files that are not fully indexed, grouped by reason, with **Retry** where it can help.
+- OneDrive and SharePoint files stored online only are labelled "Online only". Browsing, file search indexing, previews and source checks no longer download them; importing or previewing one asks first and shows the size to download.
+
+### Bug fixes
+
+- While Cells are being registered, **Import** and **Back** are disabled, and **Cancel** becomes **Close**, which says that registration keeps running.
+- After an import, the Cell Database no longer jumps to a page showing only the last few Cells; it says which page the imported Cells are on, with **Show imported Cells**.
+- Load cells opens at once when the last folder used is on an unreachable drive or share: after at most 3 seconds it shows the default folder, names the unreachable path, and offers **Retry**.
+- The first click on **Load cells** opens the dialog at once with a loading indicator instead of appearing to do nothing.
+- A name conflict during import says which staged file collides with which existing Cell.
+
 ## 0.29.0-alpha.69 - 2026-12-06
 
 ### New features
