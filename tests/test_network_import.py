@@ -1044,9 +1044,32 @@ class InspectionTests(_StagedBuildCase):
         self.assertTrue(outside._closed)
         missing = path.with_name("missing.mpr")
         with mpr.shared_header_documents():
-            for _attempt in range(2):
-                with self.assertRaises(mpr.MprError):
-                    mpr.read_mpr_header(missing)
+            with self.assertRaises(mpr.MprError):
+                mpr.read_mpr_header(missing)
+            shutil.copyfile(path, missing)
+            # The failed open was not remembered: the file now opens.
+            with mpr.read_mpr_header(missing) as reopened:
+                self.assertEqual(reopened.path, missing)
+            # A borrower's close leaves the shared document open.
+            mpr.read_mpr_header(missing).close()
+            with mpr.read_mpr_header(missing) as again:
+                self.assertIs(again, reopened)
+                self.assertFalse(again._closed)
+        self.assertTrue(reopened._closed)
+
+    def test_shared_header_scope_keeps_the_block_error_when_closing_fails(self):
+        path = self.mpr()
+        mpr = parsing.biologic_mpr
+        with patch.object(mpr.MprDocument, "close", side_effect=mpr.MprError("view still held")):
+            with self.assertRaisesRegex(ValueError, "the block's own error"):
+                with mpr.shared_header_documents():
+                    with mpr.read_mpr_header(path):
+                        pass
+                    raise ValueError("the block's own error")
+            with self.assertRaisesRegex(mpr.MprError, "view still held"):
+                with mpr.shared_header_documents():
+                    with mpr.read_mpr_header(path):
+                        pass
 
 
 class _stacked:

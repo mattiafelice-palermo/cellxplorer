@@ -463,3 +463,22 @@ stat guard. Permissive mode opened the header a third time.
 
 The profiler counted a copy attempt refused by the size cap as a full hash; it now counts only a
 completed copy.
+
+Review of this follow-up (independent, xhigh): no real bugs; a differential run over GCPL, CP, OCV,
+MB, unsupported and damaged MPR files in Safe and Permissive mode found no difference from the
+previous behaviour. Nits fixed: closing the shared documents never replaces the block's own error
+and closes every document; a borrower's `close()` leaves the shared document open; the failed-open
+retry test now reopens a file that appears in between.
+
+## Follow-up: data folder path length
+
+The longest cache path is the data folder plus 185 characters, set by the temporary file written
+before an atomic rename (`<name>.tmp-<32 hex>` of a thumbnail index; the raw cache's
+`.candidate-<32 hex>` is close). It is measured from the cache path functions, so the data folder
+can be at most 74 characters for the Windows 259-character limit.
+Default data folders are about 33 characters. `data_path_length.check` logs a warning at startup
+and Settings → Cache shows an orange alert with the numbers when a folder is too deep; nothing is
+moved or refused. The development failures came from per-module test data folders under a deep
+worktree; `run_backend_tests.py` now picks a short `%TEMP%\cxt-<hash>` root in that case, and
+`test_mcp_sources_e2e.py` makes its folders under `CELLXPLORER_DATA` instead of the checkout.
+

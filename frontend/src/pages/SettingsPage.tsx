@@ -2091,6 +2091,17 @@ export function SettingsPage() {
                     </Button>
                   </Group>
                 </Group>
+                {cacheInventory.data?.path_length?.status === "too_long" ? (
+                  <Alert color="orange" variant="light" title="The data folder path is too long">
+                    <Text size="sm">
+                      Some cache files would have paths of {cacheInventory.data.path_length.longest_cache_path_chars} characters,
+                      over the Windows limit of {cacheInventory.data.path_length.limit_chars}, so preparing or saving them can fail.
+                      The data folder path has {cacheInventory.data.path_length.data_path_chars} characters; use one of at
+                      most {cacheInventory.data.path_length.max_data_path_chars}. Set CELLXPLORER_DATA to a shorter folder and
+                      restart CellXplorer.
+                    </Text>
+                  </Alert>
+                ) : null}
                 <Group grow align="start">
                   <Select
                     label="Scientific cache"

@@ -246,7 +246,18 @@ def inventory(db: Session, *, offender_limit: int = 20) -> dict[str, Any]:
         "total_bytes": total,
         "free_bytes": shutil.disk_usage(CACHE_DIR.parent).free,
         "offenders": offenders[: max(1, min(offender_limit, 100))],
+        "path_length": _data_path_length(),
     }
+
+
+def _data_path_length() -> dict | None:
+    from . import data_path_length
+
+    try:
+        return data_path_length.check(CACHE_DIR.parent)
+    except Exception:
+        logger.exception("could not check the data folder path length")
+        return None
 
 
 def _remove_directory(directory: Path) -> int:

@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -146,6 +148,41 @@ def _print_slowest(results: list[TaskResult]) -> None:
         print(f"{result.duration:5.1f} s  {result.name}")
 
 
+# The longest cache path is the data folder plus this many characters; a test
+# keeps it equal to backend/app/services/data_path_length.cache_path_tail_units().
+# It is a constant so the runner need not import the app (which creates folders).
+CACHE_PATH_TAIL_CHARS = 185
+WINDOWS_MAX_PATH_CHARS = 259
+
+
+def default_data_root(root: Path, modules: list[str]) -> Path:
+    """``.test-cellxplorer`` in the checkout, or a short temp folder when that is too deep.
+
+    Each module gets ``<data root>/<module>``. In a checkout nested deep enough
+    (a worktree under ``.claude/worktrees``, say) its cache paths pass the
+    Windows path limit and tests fail with "file not found". The temp folder
+    also gives each module a short folder name (``module_data_name``).
+    """
+    preferred = root / ".test-cellxplorer"
+    longest_module = max((len(name.replace(".", "-")) for name in modules), default=0)
+    longest = len(os.path.abspath(preferred)) + 1 + longest_module + CACHE_PATH_TAIL_CHARS
+    if longest <= WINDOWS_MAX_PATH_CHARS:
+        return preferred
+    digest = hashlib.sha256(os.path.abspath(root).casefold().encode("utf-8")).hexdigest()[:8]
+    return Path(tempfile.gettempdir()) / f"cxt-{digest}"
+
+
+def module_data_name(module: str, *, short: bool) -> str:
+    """A module's data folder name: its dotted name, or 8 hex characters under a temp root.
+
+    A test may nest its own folder (``mkdtemp``) under its module's data folder,
+    and ``%TEMP%`` already takes ~35 characters, so full module names would not fit.
+    """
+    if not short:
+        return module.replace(".", "-")
+    return "m" + hashlib.sha256(module.encode("utf-8")).hexdigest()[:8]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -197,9 +234,15 @@ def main(argv: list[str] | None = None) -> int:
         print("Node.js is not available on PATH.", file=sys.stderr)
         return 1
 
-    data_root = args.data_root or Path(
-        os.environ.get("CELLXPLORER_DATA", root / ".test-cellxplorer")
-    )
+    if args.data_root is not None:
+        data_root = args.data_root
+    elif os.environ.get("CELLXPLORER_DATA"):
+        data_root = Path(os.environ["CELLXPLORER_DATA"])
+    else:
+        data_root = default_data_root(root, modules)
+    short_names = data_root.parent != root and data_root.name.startswith("cxt-")
+    if short_names:
+        print(f"Test data in {data_root}: this checkout is too deep for Windows cache paths.")
     data_root.mkdir(parents=True, exist_ok=True)
 
     task_count = len(modules) + len(frontend_files)
@@ -231,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
                     python_executable=args.python,
                     root=root,
                     module=name,
-                    data_dir=data_root / name.replace(".", "-"),
+                    data_dir=data_root / module_data_name(name, short=short_names),
                     backend_jobs=jobs,
                 )
             else:

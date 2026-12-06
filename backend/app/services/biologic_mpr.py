@@ -1234,6 +1234,10 @@ class _BorrowedHeaderDocument:
     def __exit__(self, exc_type, exc_value, traceback) -> None:
         return None
 
+    def close(self) -> None:
+        """The scope owns the document; a borrower's close leaves it open."""
+        return None
+
     def __getattr__(self, name):
         return getattr(self._document, name)
 
@@ -1253,12 +1257,24 @@ def shared_header_documents() -> Iterator[None]:
     previous = getattr(_shared_headers, "documents", None)
     documents: dict[str, MprDocument] = {}
     _shared_headers.documents = documents
+    failed = False
     try:
         yield
+    except BaseException:
+        failed = True
+        raise
     finally:
         _shared_headers.documents = previous
+        close_error: BaseException | None = None
         for document in documents.values():
-            document.close()
+            try:
+                document.close()
+            except Exception as exc:
+                # As MprDocument.__exit__: never replace the block's own
+                # exception, and close every document either way.
+                close_error = close_error or exc
+        if close_error is not None and not failed:
+            raise close_error
 
 
 def read_mpr_header(path: str | Path) -> MprDocument:
@@ -1277,7 +1293,7 @@ def read_mpr_header(path: str | Path) -> MprDocument:
         return read_mpr(path, decode_records=False)
     key = os.path.normcase(os.path.abspath(os.fspath(path)))
     document = documents.get(key)
-    if document is None:
+    if document is None or document._closed:
         document = read_mpr(path, decode_records=False)
         documents[key] = document
     return _BorrowedHeaderDocument(document)  # type: ignore[return-value]

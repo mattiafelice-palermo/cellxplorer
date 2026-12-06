@@ -76,6 +76,10 @@ async def _lifespan(_app: FastAPI):
     daemon threads), which matches how Starlette invoked them before.
     """
     api_guard.warn_if_unprotected()
+    from .config import APP_DATA_DIR
+    from .services import data_path_length
+
+    data_path_length.warn_if_too_long(APP_DATA_DIR)
     if DATABASE_STATUS.compatible:
         from .services import index_admission
         index_admission.start_runtime()

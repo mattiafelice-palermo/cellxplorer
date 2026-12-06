@@ -295,6 +295,7 @@ Cellxplorer/
 │           ├── filesystem_cleanup.py Bounded strict cleanup for owned disposable trees
 │           ├── network_paths.py    Network-location classification (UNC, mapped drives) and its test seam (Spec 128)
 │           ├── database_maintenance.py SQLite freelist VACUUM/incremental vacuum and list-index statistics (Spec 128)
+│           ├── data_path_length.py Startup/Settings check that the data folder leaves room for the longest cache path (Spec 128)
 │           ├── import_search_diagnostics.py Opt-in local JSONL scan tracing
 │           ├── import_search_transport.py Atomic local scan-batch spool
 │           ├── windows_known_folders.py  Windows Known Folder API with per-folder fallbacks (Spec 035.3)
@@ -487,6 +488,7 @@ Cellxplorer/
 │   ├── test_header_io.py Header I/O fallbacks, source-change guards and resource ownership
 │   ├── test_network_import.py      Network registration pool, hash-before-write, staged cache builds, inspection reuse (Spec 128)
 │   ├── test_library_database.py    Cell-list query parity, covering-index plan, migration 0008, freelist maintenance (Spec 128)
+│   ├── test_data_path_length.py    Data-folder path-length check and the test runner's short data root (Spec 128)
 │   ├── test_import_search_live.py   Native changes, safe deltas, fallback and interval gates (Spec 063)
 │   ├── test_biologic_mpr.py          Independent BioLogic MPR reader tests (Spec 041.1)
 │   ├── test_biologic_gcpl.py         BioLogic GCPL canonical mapping tests (Spec 041.2)
@@ -578,7 +580,7 @@ Cellxplorer/
 │   ├── release_channel_policy.py   Future-Stable Beta/Alpha release gate (Specs 023/053.2)
 │   ├── release_channels.py         Manifest-only three-channel branch contract gate (Specs 023/053.2)
 │   ├── verify_updater_manifest.py  Channel-aware latest.json validation
-│   └── run_backend_tests.py        Unified bounded backend/frontend test runner for preflight
+│   └── run_backend_tests.py        Unified bounded backend/frontend test runner for preflight; deep checkouts get a short temp data root
 ├── .github/workflows/              GitHub Actions CI and release automation
 │   ├── preflight.yml               Clean Windows preflight on main pushes
 │   └── release.yml                 Signed Stable/Beta/Alpha publishing on v* tags (Specs 019/023/053.2)

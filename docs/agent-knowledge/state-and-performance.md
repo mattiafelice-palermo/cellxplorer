@@ -725,6 +725,21 @@ counts per phase and converts them into an SMB wall-time estimate (stat 167 ms, 
 15 ms, 5 MB/s, matching the owner's per-file figures); use `--files 50 --latency` for a ~2 minute
 run and the instant analytic estimate for larger corpora.
 
+**Cache paths and the Windows path limit.** The longest cache path is the data folder plus a fixed
+tail of 185 characters: the temporary `<name>.tmp-<32 hex>` of a thumbnail index under
+`cache\analysis\thumbnail-index\<analysis>\<plot uuid>\`; the raw cache's `raw__p<parser
+identity>.parquet.candidate-<32 hex>` is close behind. Temporary names set the limit, not final
+ones. So the data folder may be at most 74 characters for the 259-character limit.
+`services/data_path_length.py` measures the tail from the real path functions, logs one warning at
+startup and feeds the orange warning in Settings → Cache (`/api/cache/inventory` `path_length`). A
+default root such as `C:\Users\name\.cellxplorer` has ~40 characters to spare. The failures seen in
+development came from `scripts/run_backend_tests.py` giving each module `<data root>\<module name>`
+under a checkout in `.claude\worktrees\…`; the runner now uses `%TEMP%\cxt-<hash of checkout>` (with
+9-character per-module folder names) when `.test-cellxplorer` would be too deep, and a test that
+makes its own folders must put them under `CELLXPLORER_DATA`, not a hardcoded `.test-cellxplorer`.
+Its `CACHE_PATH_TAIL_CHARS` constant must equal `cache_path_tail_units()` (a test checks it): update
+it when a cache file name grows. Running `pytest` directly still uses `.test-cellxplorer`.
+
 Cell deletion is a set operation, not a loop. `delete_cells_from_library` clears each dependent
 table with one chunked statement for the whole batch and collects empty replicate groups **once** at
 the end; `delete_empty_replicate_groups` uses a single aggregate query rather than a `COUNT` per
