@@ -1,0 +1,228 @@
+"""SQLite freelist reclamation and planner statistics (Spec 128 P4).
+
+Nothing here runs on a request path:
+
+- ``run_startup_maintenance`` runs once, after migrations and before the API
+  accepts requests. It makes sure the Cell-list covering index has its planner
+  statistic, and runs ``VACUUM`` when the freelist is at least 25 % of the file
+  and at least 32 MB, and the disk has room for a full copy. In the same pass
+  it switches ``auto_vacuum`` to ``INCREMENTAL``; SQLite applies that only if
+  the pragma is set *before* ``VACUUM``.
+- ``run_idle_maintenance`` runs from the cache maintenance thread. Once
+  ``auto_vacuum`` is incremental it returns free pages in bounded steps with
+  ``PRAGMA incremental_vacuum(N)``.
+
+This is not a schema change, so the migration backup rules do not apply.
+``VACUUM`` is atomic: an interrupted run leaves the previous database intact.
+"""
+from __future__ import annotations
+
+import logging
+import shutil
+import sqlite3
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from time import perf_counter
+
+from sqlalchemy.engine import Engine
+
+logger = logging.getLogger(__name__)
+
+VACUUM_MIN_FREELIST_RATIO = 0.25
+VACUUM_MIN_FREELIST_BYTES = 32 * 1024 * 1024
+VACUUM_FREE_DISK_MARGIN_BYTES = 256 * 1024 * 1024
+INCREMENTAL_VACUUM_PAGES = 2048
+INCREMENTAL_VACUUM_MIN_FREE_PAGES = 256
+AUTO_VACUUM_INCREMENTAL = 2
+SOURCE_LIST_INDEX = "ix_source_files_cell_list"
+# The row count seeded for an empty library, as in migration 0008.
+SEED_ROWS = 1000
+
+
+@dataclass(frozen=True)
+class DatabaseFacts:
+    page_size: int
+    page_count: int
+    freelist_count: int
+    auto_vacuum: int
+
+    @property
+    def freelist_bytes(self) -> int:
+        return self.freelist_count * self.page_size
+
+    @property
+    def freelist_ratio(self) -> float:
+        return self.freelist_count / self.page_count if self.page_count else 0.0
+
+
+@dataclass(frozen=True)
+class MaintenanceReport:
+    action: str
+    reason: str | None
+    before: DatabaseFacts | None
+    after: DatabaseFacts | None = None
+    duration_s: float | None = None
+
+    def as_dict(self) -> dict:
+        return asdict(self)
+
+
+def database_facts(connection) -> DatabaseFacts:
+    """Read the page facts through a DB-API or SQLAlchemy connection."""
+    values = []
+    for pragma in ("page_size", "page_count", "freelist_count", "auto_vacuum"):
+        if hasattr(connection, "exec_driver_sql"):
+            values.append(int(connection.exec_driver_sql(f"PRAGMA {pragma}").scalar_one()))
+        else:
+            values.append(int(connection.execute(f"PRAGMA {pragma}").fetchone()[0]))
+    return DatabaseFacts(*values)
+
+
+def vacuum_skip_reason(facts: DatabaseFacts, *, free_disk_bytes: int) -> str | None:
+    """None when a startup VACUUM is due, otherwise why it is skipped."""
+    if facts.freelist_ratio < VACUUM_MIN_FREELIST_RATIO:
+        return "freelist_below_ratio"
+    if facts.freelist_bytes < VACUUM_MIN_FREELIST_BYTES:
+        return "freelist_below_size"
+    database_bytes = facts.page_count * facts.page_size
+    if free_disk_bytes < 2 * database_bytes + VACUUM_FREE_DISK_MARGIN_BYTES:
+        return "free_disk"
+    return None
+
+
+def _index_exists(connection: sqlite3.Connection, name: str) -> bool:
+    row = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", (name,)
+    ).fetchone()
+    return row is not None
+
+
+def _recorded_rows(connection: sqlite3.Connection, name: str) -> int | None:
+    try:
+        row = connection.execute("SELECT stat FROM sqlite_stat1 WHERE idx = ?", (name,)).fetchone()
+    except sqlite3.OperationalError:
+        return None  # no ANALYZE has run in this database yet
+    if row is None:
+        return None
+    try:
+        return int(str(row[0]).split()[0])
+    except (IndexError, ValueError):
+        return None
+
+
+def _has_statistic(connection: sqlite3.Connection, name: str) -> bool:
+    return _recorded_rows(connection, name) is not None
+
+
+def ensure_source_list_statistics(connection: sqlite3.Connection) -> bool:
+    """Keep a planner statistic for the Cell-list covering index.
+
+    Without one SQLite keeps the rowid lookup for the list join and walks
+    ``header_meta``; with one it reads the covering index. The statistic is
+    re-analysed when missing or when the table has grown or shrunk more than
+    twofold since. ANALYZE writes nothing for an empty table, so the fixed
+    migration seed is written then. Returns whether the statistic changed.
+    """
+    if not _index_exists(connection, SOURCE_LIST_INDEX):
+        return False
+    recorded = _recorded_rows(connection, SOURCE_LIST_INDEX)
+    actual = int(connection.execute(f"SELECT count(*) FROM source_files INDEXED BY {SOURCE_LIST_INDEX}").fetchone()[0])
+    if recorded is not None and (actual == 0 or recorded / 2 <= actual <= recorded * 2):
+        return False
+    connection.execute(f"ANALYZE {SOURCE_LIST_INDEX}")
+    if not _has_statistic(connection, SOURCE_LIST_INDEX):
+        columns = len(connection.execute(f"PRAGMA index_info({SOURCE_LIST_INDEX})").fetchall())
+        connection.execute(
+            "INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES ('source_files', ?, ?)",
+            (SOURCE_LIST_INDEX, " ".join([str(SEED_ROWS)] + ["1"] * columns)),
+        )
+    return True
+
+
+def run_startup_maintenance(
+    engine: Engine,
+    db_path: str | Path,
+    *,
+    disk_usage=shutil.disk_usage,
+) -> MaintenanceReport:
+    """Statistics and, when the freelist is large, VACUUM. Never raises."""
+    # VACUUM must be the only connection. A checked-out connection means
+    # someone is using the database; idle pooled ones are released. (Check
+    # first: dispose() replaces the pool, which forgets checked-out ones.)
+    if engine.pool.checkedout():
+        logger.info("database maintenance skipped: another connection is open")
+        return MaintenanceReport("skipped", "connections_open", None)
+    engine.dispose()
+    path = Path(db_path)
+    try:
+        connection = sqlite3.connect(str(path), timeout=5.0, isolation_level=None)
+    except sqlite3.Error:
+        logger.exception("database maintenance could not open the database")
+        return MaintenanceReport("error", "open_failed", None)
+    try:
+        connection.execute("PRAGMA busy_timeout=5000")
+        try:
+            ensure_source_list_statistics(connection)
+        except sqlite3.Error:
+            logger.exception("could not analyse %s", SOURCE_LIST_INDEX)
+        before = database_facts(connection)
+        try:
+            free_disk = int(disk_usage(path.parent).free)
+        except OSError:
+            free_disk = 0
+        reason = vacuum_skip_reason(before, free_disk_bytes=free_disk)
+        if reason is not None:
+            return MaintenanceReport("skipped", reason, before)
+        started = perf_counter()
+        # Order matters: auto_vacuum changes only take effect through a VACUUM.
+        connection.execute("PRAGMA auto_vacuum=INCREMENTAL")
+        connection.execute("VACUUM")
+        duration = perf_counter() - started
+        after = database_facts(connection)
+        logger.info(
+            "database VACUUM took %.2f s: pages %d -> %d, free pages %d -> %d, auto_vacuum %d -> %d",
+            duration, before.page_count, after.page_count,
+            before.freelist_count, after.freelist_count, before.auto_vacuum, after.auto_vacuum,
+        )
+        return MaintenanceReport("vacuumed", None, before, after, duration)
+    except sqlite3.Error as exc:
+        logger.warning("database maintenance did not complete: %s", exc)
+        return MaintenanceReport("error", type(exc).__name__, None)
+    finally:
+        connection.close()
+
+
+def run_idle_maintenance(engine: Engine, *, pages: int = INCREMENTAL_VACUUM_PAGES) -> MaintenanceReport:
+    """Bounded incremental vacuum and a missing statistic. Never raises."""
+    try:
+        raw = engine.raw_connection()
+    except Exception:
+        logger.exception("idle database maintenance could not connect")
+        return MaintenanceReport("error", "connect_failed", None)
+    try:
+        dbapi = raw.driver_connection
+        previous_isolation = dbapi.isolation_level
+        dbapi.isolation_level = None
+        try:
+            ensure_source_list_statistics(dbapi)
+            before = database_facts(dbapi)
+            if before.auto_vacuum != AUTO_VACUUM_INCREMENTAL:
+                return MaintenanceReport("skipped", "auto_vacuum_not_incremental", before)
+            if before.freelist_count < INCREMENTAL_VACUUM_MIN_FREE_PAGES:
+                return MaintenanceReport("skipped", "freelist_small", before)
+            started = perf_counter()
+            dbapi.execute(f"PRAGMA incremental_vacuum({int(pages)})").fetchall()
+            duration = perf_counter() - started
+            after = database_facts(dbapi)
+        finally:
+            dbapi.isolation_level = previous_isolation
+        logger.info(
+            "incremental vacuum took %.3f s: pages %d -> %d, free pages %d -> %d",
+            duration, before.page_count, after.page_count, before.freelist_count, after.freelist_count,
+        )
+        return MaintenanceReport("incremental_vacuum", None, before, after, duration)
+    except sqlite3.Error as exc:
+        logger.warning("idle database maintenance did not complete: %s", exc)
+        return MaintenanceReport("error", type(exc).__name__, None)
+    finally:
+        raw.close()

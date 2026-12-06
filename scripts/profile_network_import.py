@@ -620,11 +620,29 @@ def add_freelist_bloat(target_ratio: float, header_bytes: int) -> dict:
     return {"rows_inserted_then_deleted": rows, **database_facts()}
 
 
-def measure_list_cells(rounds: int = 3) -> list[dict]:
+def measure_list_cells(rounds: int = 3, *, mmap_size: int = 0) -> list[dict]:
+    """GET /api/cells on a cold and then warm connection; optionally with mmap I/O."""
+    from sqlalchemy import event
+
     from app.db import SessionLocal, engine
     from app.routers import library
 
     engine.dispose()
+
+    def set_mmap(dbapi_connection, _record):
+        dbapi_connection.execute(f"PRAGMA mmap_size={int(mmap_size)}")
+
+    if mmap_size:
+        event.listen(engine, "connect", set_mmap)
+    try:
+        return _measure_list_cells(rounds, SessionLocal, library)
+    finally:
+        if mmap_size:
+            event.remove(engine, "connect", set_mmap)
+            engine.dispose()
+
+
+def _measure_list_cells(rounds, SessionLocal, library) -> list[dict]:
     results = []
     for index in range(rounds):
         before = process_read_bytes()
@@ -963,10 +981,16 @@ def run(args) -> dict:
         report["list_cells_before_bloat"] = measure_list_cells()
         if args.freelist_ratio > 0:
             report["bloat"] = add_freelist_bloat(args.freelist_ratio, args.bloat_header_bytes)
-            maintenance = getattr(sys.modules.get("app.services.database_maintenance"), "run_startup_maintenance", None)
-            if maintenance is not None and args.startup_maintenance:
-                report["startup_maintenance"] = maintenance()
+            if args.startup_maintenance:
+                # What the next app start does: statistics, then VACUUM if due.
+                from app.config import DB_PATH
+                from app.db import engine
+                from app.services import database_maintenance
+
+                report["startup_maintenance"] = database_maintenance.run_startup_maintenance(engine, DB_PATH).as_dict()
             report["list_cells"] = measure_list_cells()
+            if args.mmap_size:
+                report["list_cells_mmap"] = measure_list_cells(mmap_size=args.mmap_size)
         report["database_final"] = database_facts()
         return report
     finally:
@@ -1019,6 +1043,7 @@ def main(argv=None) -> int:
     parser.add_argument("--freelist-ratio", type=float, default=0.73, help="freelist share to create before GET /api/cells")
     parser.add_argument("--bloat-header-bytes", type=int, default=77_000)
     parser.add_argument("--startup-maintenance", action="store_true", help="run the Spec 128 startup maintenance after bloating")
+    parser.add_argument("--mmap-size", type=int, default=0, help="also measure GET /api/cells with PRAGMA mmap_size")
     parser.add_argument("--skip-parity", action="store_true")
     parser.add_argument("--skip-cache-build", action="store_true")
     parser.add_argument("--keep", action="store_true", help="keep the temporary corpus and data root")

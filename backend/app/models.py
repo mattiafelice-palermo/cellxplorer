@@ -42,6 +42,10 @@ class SourceFile(Base):
     """One cycler source file. Identity = content hash; path is mutable."""
 
     __tablename__ = "source_files"
+    # Spec 128 P4: migration 0008 adds the covering index
+    # ix_source_files_cell_list over id and the columns the Cell list reads,
+    # so that list never walks the large header_meta stored before most of
+    # them. It lives in the migration only; create_all is the frozen baseline.
 
     id: Mapped[int] = mapped_column(primary_key=True)
     hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)

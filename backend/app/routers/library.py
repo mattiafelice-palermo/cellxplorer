@@ -757,128 +757,102 @@ def _count_non_overlapping_cp_pairs(summaries: list[dict | None]) -> int:
     return int(_cp_pair_capacity_totals(summaries)["count"] or 0)
 
 
-def _cell_file_summaries(db: Session, cell_ids: list[int]) -> dict[int, dict]:
-    """Build library-row file summaries without materializing ORM graphs."""
+def _cell_list_source_summaries(
+    db: Session, cell_ids: list[int]
+) -> tuple[dict[int, dict], dict[int, tuple[float | None, float | None]]]:
+    """Library-row file summaries and source scientific values in one query.
+
+    Spec 128 P4: one row per source, read through the covering index
+    ``ix_source_files_cell_list`` so the large ``header_meta`` JSON is never
+    walked. The rollup matches the former SQL aggregate exactly; the scientific
+    values match ``_cell_source_scientific_values``.
+    """
     if not cell_ids:
-        return {}
+        return {}, {}
     _require_valid_cell_test_rows(db, cell_ids)
     rows = (
         db.query(
             Test.cell_id.label("cell_id"),
-            func.count(SourceFile.id).label("n_files"),
-            func.coalesce(
-                func.sum(
-                    case(
-                        (
-                            (SourceFile.parse_status == "parsed")
-                            & SourceFile.cycle_count.is_not(None),
-                            func.coalesce(SourceFile.cycle_count, 0),
-                        ),
-                        else_=0,
-                    )
-                ),
-                0,
-            ).label("total_cycles"),
-            func.sum(
-                case(
-                    (
-                        SourceFile.id.is_not(None)
-                        & (
-                            (func.coalesce(SourceFile.parse_status, "") != "parsed")
-                            | SourceFile.cycle_count.is_(None)
-                        ),
-                        1,
-                    ),
-                    else_=0,
-                )
-            ).label("cycle_count_not_ready"),
-            func.sum(SourceFile.total_charge_capacity_mah).label("total_charge"),
-            func.sum(SourceFile.total_discharge_capacity_mah).label("total_discharge"),
-            func.max(SourceFile.max_discharge_capacity_mah).label("max_discharge"),
-            func.sum(
-                case(
-                    (
-                        SourceFile.id.is_not(None)
-                        & (func.coalesce(SourceFile.capacity_summary_status, "") != "ready"),
-                        1,
-                    ),
-                    else_=0,
-                )
-            ).label("not_ready"),
-            func.max(case((SourceFile.location_status == "offline", 1), else_=0)).label(
-                "has_offline"
-            ),
-            func.max(case((SourceFile.location_status == "changed", 1), else_=0)).label(
-                "has_changed"
-            ),
-            func.max(case((SourceFile.location_status == "changing", 1), else_=0)).label(
-                "has_changing"
-            ),
-            func.max(case((SourceFile.parse_status == "parsing", 1), else_=0)).label(
-                "has_parsing"
-            ),
-            func.max(
-                case(
-                    (
-                        (SourceFile.parse_status == "parsed")
-                        & (SourceFile.capacity_summary_status == "pending"),
-                        1,
-                    ),
-                    else_=0,
-                )
-            ).label("has_summary_pending"),
-            func.max(
-                case(
-                    (
-                        (SourceFile.parse_status == "parsed")
-                        & (SourceFile.capacity_summary_status == "error"),
-                        1,
-                    ),
-                    else_=0,
-                )
-            ).label("has_summary_error"),
+            SourceFile.id.label("source_id"),
+            SourceFile.parse_status,
+            SourceFile.cycle_count,
+            SourceFile.capacity_summary_status,
+            SourceFile.location_status,
+            SourceFile.total_charge_capacity_mah,
+            SourceFile.total_discharge_capacity_mah,
+            SourceFile.max_discharge_capacity_mah,
+            SourceFile.active_mass_mg,
+            SourceFile.nominal_capacity_mah,
         )
         .outerjoin(TestFile, TestFile.test_id == Test.id)
         .outerjoin(SourceFile, SourceFile.id == TestFile.file_id)
         .filter(Test.cell_id.in_(cell_ids))
-        .group_by(Test.cell_id)
+        .order_by(Test.id, TestFile.position)
         .all()
     )
-    summaries: dict[int, dict] = {}
+    grouped: dict[int, list] = {}
     for row in rows:
-        all_ready = int(row.n_files or 0) > 0 and int(row.not_ready or 0) == 0
-        summaries[int(row.cell_id)] = {
-            "n_files": int(row.n_files or 0),
-            "total_cycles": int(row.total_cycles or 0),
-            "cycle_count_ready": (
-                int(row.n_files or 0) > 0
-                and int(row.cycle_count_not_ready or 0) == 0
-            ),
+        grouped.setdefault(int(row.cell_id), []).append(row)
+    summaries: dict[int, dict] = {}
+    values: dict[int, tuple[float | None, float | None]] = {}
+    for cell_id, cell_rows in grouped.items():
+        sources = [row for row in cell_rows if row.source_id is not None]
+        n_files = len(sources)
+        not_ready = sum(1 for row in sources if (row.capacity_summary_status or "") != "ready")
+        cycle_count_not_ready = sum(
+            1 for row in sources
+            if (row.parse_status or "") != "parsed" or row.cycle_count is None
+        )
+        all_ready = n_files > 0 and not_ready == 0
+
+        def total(column: str) -> float | None:
+            present = [getattr(row, column) for row in sources if getattr(row, column) is not None]
+            return sum(present) if present else None
+
+        maxima = [row.max_discharge_capacity_mah for row in sources if row.max_discharge_capacity_mah is not None]
+        total_charge = total("total_charge_capacity_mah")
+        total_discharge = total("total_discharge_capacity_mah")
+        max_discharge = max(maxima) if maxima else None
+        statuses = {row.location_status for row in sources}
+        summaries[cell_id] = {
+            "n_files": n_files,
+            "total_cycles": int(sum(
+                row.cycle_count or 0
+                for row in sources
+                if row.parse_status == "parsed" and row.cycle_count is not None
+            )),
+            "cycle_count_ready": n_files > 0 and cycle_count_not_ready == 0,
             "summary_ready": all_ready,
             "total_charge_capacity_mah": (
-                round(float(row.total_charge), 6)
-                if all_ready and row.total_charge is not None
-                else None
+                round(float(total_charge), 6) if all_ready and total_charge is not None else None
             ),
             "total_discharge_capacity_mah": (
-                round(float(row.total_discharge), 6)
-                if all_ready and row.total_discharge is not None
-                else None
+                round(float(total_discharge), 6) if all_ready and total_discharge is not None else None
             ),
             "max_discharge_capacity_mah": (
-                round(float(row.max_discharge), 6)
-                if all_ready and row.max_discharge is not None
-                else None
+                round(float(max_discharge), 6) if all_ready and max_discharge is not None else None
             ),
-            "has_offline": bool(row.has_offline),
-            "has_changed": bool(row.has_changed),
-            "has_changing": bool(row.has_changing),
-            "has_parsing": bool(row.has_parsing),
-            "has_summary_pending": bool(row.has_summary_pending),
-            "has_summary_error": bool(row.has_summary_error),
+            "has_offline": "offline" in statuses,
+            "has_changed": "changed" in statuses,
+            "has_changing": "changing" in statuses,
+            "has_parsing": any(row.parse_status == "parsing" for row in sources),
+            "has_summary_pending": any(
+                row.parse_status == "parsed" and row.capacity_summary_status == "pending" for row in sources
+            ),
+            "has_summary_error": any(
+                row.parse_status == "parsed" and row.capacity_summary_status == "error" for row in sources
+            ),
         }
+        if sources:
+            mass = nominal = None
+            for row in sources:
+                if mass is None:
+                    mass = _positive_float(row.active_mass_mg)
+                if nominal is None:
+                    nominal = _positive_float(row.nominal_capacity_mah)
+            values[cell_id] = (mass, nominal)
     _add_cross_source_cp_cycles(db, summaries, cell_ids)
-    return summaries
+    return summaries, values
 
 
 def _add_cross_source_cp_cycles(
@@ -1321,11 +1295,10 @@ def list_cells(
     cell_ids = [cell.id for cell in cells]
     tags_by_cell: dict[int, list[str]] = {cell.id: [] for cell in cells}
     metadata_by_cell: dict[int, dict[str, str]] = {cell.id: {} for cell in cells}
-    file_summaries = _cell_file_summaries(db, cell_ids)
+    file_summaries, source_values = _cell_list_source_summaries(db, cell_ids)
     picker_source_summaries = (
         _cell_picker_source_summaries(db, cell_ids) if include_picker_metadata else {}
     )
-    source_values = _cell_source_scientific_values(db, cell_ids)
     if cells:
         tag_rows = (
             db.query(CellTag.cell_id, Tag.name)

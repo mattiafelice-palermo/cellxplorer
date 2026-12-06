@@ -1129,6 +1129,14 @@ def _sweep_staging_copies() -> None:
         logger.info("removed %d stale cache staging copies", removed)
 
 
+def _idle_database_maintenance() -> None:
+    """Bounded incremental vacuum once auto_vacuum is incremental (Spec 128)."""
+    from ..db import engine
+    from .database_maintenance import run_idle_maintenance
+
+    run_idle_maintenance(engine)
+
+
 def _maintenance_loop() -> None:
     from .process_priority import apply_background_thread_priority
 
@@ -1137,6 +1145,7 @@ def _maintenance_loop() -> None:
     configure_from_database()
     while not _maintenance_stop.wait(300):
         _sweep_staging_copies()
+        _idle_database_maintenance()
         db = SessionLocal()
         try:
             policy = load_policy(db)
