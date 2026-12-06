@@ -22,6 +22,12 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.65 - 2026-12-06
+
+### Bug fixes
+
+- Checking source headers on network locations is faster again: each background reader now reads several files at once, so a folder of about 1,350 Neware files is checked in about half a minute instead of over a minute and a half. A file that stops responding or crashes a reader is still the only one marked unreadable. Indexed results are unchanged.
+
 ## 0.29.0-alpha.64 - 2026-12-06
 
 ### Bug fixes

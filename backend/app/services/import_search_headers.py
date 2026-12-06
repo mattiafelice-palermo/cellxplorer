@@ -16,6 +16,10 @@ from .import_search_transport import BatchSpool, scan_spool
 from .import_search_worker import inspect_fact
 
 MAX_HEADER_READERS = 4
+# Spec 127.1: headers in flight per reader process. The input spool backpressures at
+# eight frames, so a hung process can never block the coordinator's request put.
+MAX_HEADER_THREADS = 6
+DEFAULT_HEADER_THREADS = 6
 _slots = threading.BoundedSemaphore(MAX_HEADER_READERS)
 _retiring = {}
 _retiring_lock = threading.Lock()
@@ -73,20 +77,46 @@ def _stop_lane(lane):
     threading.Thread(target=_reap_lane, args=(lane,), name="source-header-reaper", daemon=True).start()
 
 
-def header_reader(incoming: str, outgoing: str, metadata_enabled: bool):
-    """One request at a time; no catalog connection or nested children."""
+def header_reader(incoming: str, outgoing: str, metadata_enabled: bool, threads: int = 1):
+    """Read requested headers; no catalog connection or nested children.
+
+    With `threads` > 1 (Spec 127.1) up to that many headers are read at once on
+    threads of this one disposable process, so the parent can still terminate a
+    process whose thread is blocked in a network or native call.
+    """
     from .process_priority import apply_background_process_priority, install_parent_death_watchdog
     install_parent_death_watchdog()  # never outlive a killed backend
     apply_background_process_priority()
     logging.disable(logging.CRITICAL)
     requests, results = BatchSpool(incoming), BatchSpool(outgoing)
+    if threads == 1:
+        while True:
+            try:
+                request = requests.get(timeout=0.1)
+            except (queue.Empty, PermissionError):
+                continue
+            results.put(dict(kind="started", canonical=request["fact"]["canonical"]))
+            results.put(dict(kind="result", fact=inspect_fact(request["fact"], metadata_enabled)))
+    publishing = threading.Lock()  # BatchSpool sequences one writer at a time.
+    work = queue.Queue()
+
+    def publish(message):
+        with publishing:
+            results.put(message)
+
+    def read():
+        while True:
+            fact = work.get()
+            publish(dict(kind="started", canonical=fact["canonical"]))
+            publish(dict(kind="result", fact=inspect_fact(fact, metadata_enabled)))
+
+    for number in range(threads):
+        threading.Thread(target=read, name=f"source-header-{number}", daemon=True).start()
     while True:
         try:
-            request = requests.get(timeout=0.1)
+            work.put(requests.get(timeout=0.1)["fact"])
         except (queue.Empty, PermissionError):
             continue
-        results.put(dict(kind="started", canonical=request["fact"]["canonical"]))
-        results.put(dict(kind="result", fact=inspect_fact(request["fact"], metadata_enabled)))
 
 
 def unavailable(fact):
@@ -94,16 +124,24 @@ def unavailable(fact):
 
 
 def read_headers(facts, *, readers, metadata_enabled, timeout, cancelled, reader=header_reader, admitted=lambda: True,
-                 idle_grace=IDLE_READER_GRACE_SECONDS, tick=lambda: None):
-    """Yield one outcome per fact, with at most `readers` outstanding requests.
+                 idle_grace=IDLE_READER_GRACE_SECONDS, tick=lambda: None, threads=1):
+    """Yield one outcome per fact from at most `readers` processes.
 
-    Deadlines start at dispatch (including process startup). No heartbeat, sibling
+    Each process has at most `threads` headers in flight (Spec 127.1). Deadlines
+    start at dispatch (including process startup). No heartbeat, sibling
     completion or spool-access retry can extend them. After observing worker exit,
-    drain its final frame before classifying failure. Closing the generator kills
+    drain its final frames before classifying failure. Closing the generator kills
     every lane, including processes blocked in a network or native reader call.
 
-    While admission is withheld, a lane that finishes its source is paused: it keeps
-    its process, spool and reader slot but holds no source. It takes the next source
+    Blame stays per file. A single-flight process that times out or dies after
+    announcing its source makes only that source unavailable; one that dies
+    before announcing gets one replacement within the original deadline. When a
+    multi-flight process times out or dies, it is terminated and every unfinished
+    source it held is retried alone, in a single-flight process with its own
+    fresh deadline, so only the source that fails alone is made unavailable.
+
+    While admission is withheld, a process with nothing in flight is paused: it
+    keeps its process, spool and reader slot but holds no source. It takes work
     when admission returns, or is stopped once admission has been withheld for
     `idle_grace` seconds (Spec 127 D2). An active source keeps its own deadline.
     `tick` runs on the consumer's thread once per scheduling round, so the caller
@@ -111,41 +149,81 @@ def read_headers(facts, *, readers, metadata_enabled, timeout, cancelled, reader
     """
     if not 1 <= readers <= MAX_HEADER_READERS:
         raise ValueError("Use between one and four header readers")
+    if not 1 <= threads <= MAX_HEADER_THREADS:
+        raise ValueError(f"Use between one and {MAX_HEADER_THREADS} header threads per reader")
     context = multiprocessing.get_context("spawn")
     source = iter(facts)
     lanes = []
-    pending = deque()
+    pending = deque()  # Startup replacements: (fact, started, retries), original deadline.
+    isolation = deque()  # Multi-flight survivors, each retried alone: (fact, None, 0).
 
-    def start(fact):
+    def start(capacity):
         with ExitStack() as owned:
             directory = Path(owned.enter_context(scan_spool("headers-")))
             incoming, outgoing = directory / "in", directory / "out"
             incoming.mkdir()
             outgoing.mkdir()
-            process = context.Process(target=reader, args=(str(incoming), str(outgoing), metadata_enabled), daemon=True)
+            arguments = (str(incoming), str(outgoing), metadata_enabled) + ((capacity,) if capacity > 1 else ())
+            process = context.Process(target=reader, args=arguments, daemon=True)
             try:
                 process.start()
             except BaseException:
                 process.close()
                 raise
             return dict(process=process, requests=BatchSpool(str(incoming)), results=BatchSpool(str(outgoing)),
-                        fact=fact, resources=owned.pop_all())
-
-    def take():
-        return pending.popleft() if pending else (next(source, None), None, 0)
+                        resources=owned.pop_all(), capacity=capacity, inflight={}, isolating=capacity == 1 and threads > 1)
 
     def assign(lane, item):
-        following, started, retries = item
-        lane["fact"] = following
-        lane["started"] = time.monotonic() if started is None else started
-        lane["sent"] = False
-        lane["announced"] = False
-        lane["retries"] = retries
-        trace("header_dispatch", canonical=following["canonical"], reader_pid=lane["process"].pid)
+        fact, started, retries = item
+        lane["inflight"][fact["canonical"]] = dict(fact=fact, started=time.monotonic() if started is None else started,
+                                                   retries=retries, sent=False, announced=False)
+        trace("header_dispatch", canonical=fact["canonical"], reader_pid=lane["process"].pid,
+              isolated=lane["isolating"] or None)
+
+    def take(lane):
+        if lane["isolating"]:
+            return isolation.popleft() if isolation else None
+        if pending:
+            return pending.popleft()
+        if exhausted:
+            return None
+        item = (next(source, None), None, 0)
+        return item if item[0] is not None else None
 
     def retire(lane):
         _stop_lane(lane)
         lanes.remove(lane)
+
+    def work_remains():
+        return bool(pending or isolation or not exhausted)
+
+    def expired(entry):
+        return time.monotonic() - entry["started"] >= timeout
+
+    def isolate(lane, reason):
+        """Terminate a failed multi-flight process; retry each unfinished source alone."""
+        trace("header_reader_failed", reader_pid=lane["process"].pid, reason=reason,
+              exitcode=lane["process"].exitcode, inflight=len(lane["inflight"]))
+        retire(lane)
+        for canonical, entry in sorted(lane["inflight"].items()):
+            isolation.append((entry["fact"], None, 0))
+        lane["inflight"].clear()
+
+    def fail_single(lane, entry, dead):
+        """Legacy per-source blame for a single-flight process."""
+        fact = entry["fact"]
+        trace("header_reader_failed", canonical=fact["canonical"], reader_pid=lane["process"].pid,
+              reason="exit" if dead else "timeout", exitcode=lane["process"].exitcode)
+        retire(lane)
+        lane["inflight"].clear()
+        if not entry["announced"]:
+            # A process may exit after its last result but before
+            # accepting another request. Do not blame the next file.
+            if dead and entry["retries"] == 0 and not expired(entry):
+                (isolation if lane["isolating"] else pending).appendleft((fact, entry["started"], 1))
+                return None
+            raise RuntimeError("Header reader failed before starting its assigned source")
+        return unavailable(fact)
 
     try:
         exhausted = False
@@ -158,47 +236,54 @@ def read_headers(facts, *, readers, metadata_enabled, timeout, cancelled, reader
                 blocked_since = None
             elif blocked_since is None:
                 blocked_since = time.monotonic()
-            # Paused lanes take work before any new lane starts; they never hold a source.
-            for lane in [lane for lane in lanes if lane["fact"] is None]:
-                if not lane["process"].is_alive() or (exhausted and not pending):
+            for lane in list(lanes):
+                if lane["inflight"] and not now_admitted:
+                    continue  # Never dispatch new work during foreground use.
+                if not lane["inflight"] and not lane["process"].is_alive():
                     retire(lane)
-                elif now_admitted:
-                    item = take()
+                    continue
+                while now_admitted and len(lane["inflight"]) < lane["capacity"]:
+                    item = take(lane)
+                    if item is None:
+                        if not lane["isolating"] and not pending:
+                            exhausted = True
+                        break
+                    assign(lane, item)
+                if not lane["inflight"]:
+                    # Paused (no source held) or out of work for this kind of lane.
+                    if now_admitted or not work_remains():
+                        retire(lane)
+                    elif time.monotonic() - blocked_since >= idle_grace:
+                        trace("header_idle_reader_closed", reader_pid=lane["process"].pid)
+                        retire(lane)
+            # Start processes for remaining work; survivors of a failed
+            # multi-flight process take the first free slot, alone.
+            while now_admitted and (isolation or pending or not exhausted) and len(lanes) < readers:
+                isolating = bool(isolation) and threads > 1
+                if isolating or pending:
+                    item = (isolation if isolating else pending).popleft()
+                else:
+                    item = (next(source, None), None, 0)
                     if item[0] is None:
                         exhausted = True
-                        retire(lane)
-                    else:
-                        assign(lane, item)
-                elif time.monotonic() - blocked_since >= idle_grace:
-                    trace("header_idle_reader_closed", reader_pid=lane["process"].pid)
-                    retire(lane)
-            # Refill only empty slots: no unbounded executor queue or fact list.
-            while admitted() and (pending or not exhausted) and len(lanes) < readers:
-                fact, started, retries = pending.popleft() if pending else (next(source, None), None, 0)
-                if fact is None:
-                    exhausted = True
-                    break
+                        break
                 if not _slots.acquire(blocking=False):
-                    pending.appendleft((fact, started, retries))
+                    (isolation if isolating else pending).appendleft(item)
                     break
-                started = time.monotonic() if started is None else started
+                item = (item[0], time.monotonic() if item[1] is None else item[1], item[2])
                 try:
-                    lane = start(fact)
+                    lane = start(1 if isolating else threads)
                 except BaseException:
                     _slots.release()
                     raise
                 lanes.append(lane)
-                lane["started"] = started
-                lane["retries"] = retries
-                lane["announced"] = False
-                lane["sent"] = False
-                trace("header_dispatch", canonical=fact["canonical"], reader_pid=lane["process"].pid)
+                assign(lane, item)
             if not lanes:
                 if not admitted():
                     waiting_since = None
                     time.sleep(0.05)
                     continue
-                if exhausted and not pending:
+                if exhausted and not pending and not isolation:
                     return
                 waiting_since = time.monotonic() if waiting_since is None else waiting_since
                 retry_expired = pending and pending[0][1] is not None and time.monotonic() - pending[0][1] >= timeout
@@ -211,83 +296,94 @@ def read_headers(facts, *, readers, metadata_enabled, timeout, cancelled, reader
             for lane in list(lanes):
                 if cancelled():
                     return
-                fact, process = lane["fact"], lane["process"]
-                if fact is None:
+                if not lane["inflight"]:
                     continue  # Paused: no request outstanding, no deadline running.
-                if not lane["sent"]:
+                process = lane["process"]
+                for entry in lane["inflight"].values():
+                    if not entry["sent"]:
+                        try:
+                            # Local locks yield back to cancellation and sibling deadlines.
+                            lane["requests"].put(dict(fact=entry["fact"]), retry_seconds=0)
+                            entry["sent"] = True
+                        except PermissionError:
+                            pass
+                failed = False
+                for _ in range(2 * lane["capacity"] + 2):
                     try:
-                        # Local locks yield back to cancellation and sibling deadlines.
-                        lane["requests"].put(dict(fact=fact), retry_seconds=0)
-                        lane["sent"] = True
-                    except PermissionError:
-                        if time.monotonic() - lane["started"] < timeout:
-                            continue
-                try:
-                    message = lane["results"].get(timeout=0)
-                except (queue.Empty, PermissionError) as first_error:
-                    # Death and an empty poll are independent observations.
-                    dead = not process.is_alive()
-                    if dead:
+                        message = lane["results"].get(timeout=0)
+                    except (queue.Empty, PermissionError) as first_error:
+                        # Death and an empty poll are independent observations.
+                        if process.is_alive():
+                            late = [entry for entry in lane["inflight"].values() if expired(entry)]
+                            if late:
+                                failed = True
+                                if lane["capacity"] > 1:
+                                    isolate(lane, "timeout")
+                                else:
+                                    outcome = fail_single(lane, late[0], dead=False)
+                                    if outcome is not None:
+                                        yield outcome
+                                progressed = True
+                            break
                         try:
                             message = lane["results"].get(timeout=0)
                         except (queue.Empty, PermissionError) as final_error:
-                            if (isinstance(first_error, PermissionError) or isinstance(final_error, PermissionError)) and time.monotonic() - lane["started"] < timeout:
-                                continue
-                            message = None
-                    else:
-                        message = None
-                    if message is None:
-                        if not dead and time.monotonic() - lane["started"] < timeout:
-                            continue
-                        trace("header_reader_failed", canonical=fact["canonical"], reader_pid=process.pid,
-                              reason="exit" if dead else "timeout", exitcode=process.exitcode)
-                        _stop_lane(lane)
-                        lanes.remove(lane)
-                        if not lane["announced"]:
-                            # A process may exit after its last result but before
-                            # accepting another request. Do not blame the next file.
-                            if dead and lane["retries"] == 0 and time.monotonic() - lane["started"] < timeout:
-                                pending.appendleft((fact, lane["started"], 1))
-                                progressed = True
-                                continue
-                            raise RuntimeError("Header reader failed before starting its assigned source")
-                        yield unavailable(fact)
+                            if isinstance(first_error, PermissionError) or isinstance(final_error, PermissionError):
+                                if any(not expired(entry) for entry in lane["inflight"].values()):
+                                    break
+                            failed = True
+                            if lane["capacity"] > 1:
+                                isolate(lane, "exit")
+                            else:
+                                outcome = fail_single(lane, next(iter(lane["inflight"].values())), dead=True)
+                                if outcome is not None:
+                                    yield outcome
+                            progressed = True
+                            break
+                    canonical = message.get("canonical") if message["kind"] == "started" else message["fact"]["canonical"]
+                    entry = lane["inflight"].get(canonical)
+                    if message["kind"] == "started":
+                        if entry is None:
+                            raise ValueError("Header reader started a different source")
+                        entry["announced"] = True
                         progressed = True
                         continue
-                if message["kind"] == "started":
-                    if message["canonical"] != fact["canonical"]:
-                        raise ValueError("Header reader started a different source")
-                    lane["announced"] = True
+                    if message["kind"] != "result" or entry is None:
+                        raise ValueError("Header reader returned a different source")
+                    if expired(entry):
+                        failed = True
+                        if lane["capacity"] > 1:
+                            isolate(lane, "timeout")
+                        else:
+                            trace("header_reader_failed", canonical=canonical, reader_pid=process.pid,
+                                  reason="timeout", exitcode=process.exitcode)
+                            retire(lane)
+                            lane["inflight"].clear()
+                            yield unavailable(entry["fact"])
+                        progressed = True
+                        break
+                    del lane["inflight"][canonical]
+                    yield message["fact"]
                     progressed = True
+                    if lane not in lanes or not lane["inflight"]:
+                        break  # Nothing left in flight: do not poll an idle spool.
+                if failed or lane not in lanes:
                     continue
-                if time.monotonic() - lane["started"] >= timeout:
-                    trace("header_reader_failed", canonical=fact["canonical"], reader_pid=process.pid,
-                          reason="timeout", exitcode=process.exitcode)
-                    _stop_lane(lane)
-                    lanes.remove(lane)
-                    yield unavailable(fact)
-                    progressed = True
-                    continue
-                result = message["fact"]
-                if message["kind"] != "result" or result["canonical"] != fact["canonical"]:
-                    raise ValueError("Header reader returned a different source")
-                yield result
-                progressed = True
-                if not process.is_alive():
-                    _stop_lane(lane)
-                    lanes.remove(lane)
-                    continue
-                if not admitted():
-                    # Foreground work: keep the warm reader, but give it no source.
-                    lane["fact"] = None
-                    continue
-                item = take()
-                if item[0] is None:
-                    _stop_lane(lane)
-                    lanes.remove(lane)
-                    exhausted = True
-                else:
-                    assign(lane, item)
+                if not lane["inflight"]:
+                    if not process.is_alive():
+                        retire(lane)
+                        continue
+                    if not admitted():
+                        continue  # Foreground work: keep the warm reader, but give it no source.
+                    while len(lane["inflight"]) < lane["capacity"]:
+                        item = take(lane)
+                        if item is None:
+                            if not lane["isolating"] and not pending:
+                                exhausted = True
+                            break
+                        assign(lane, item)
+                    if not lane["inflight"]:
+                        retire(lane)
             if not progressed:
                 time.sleep(0.01)
     finally:

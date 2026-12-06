@@ -5,6 +5,10 @@
   warm header readers through short foreground work, and release the catalog read snapshot and
   publish header results in batches, all with full catalog parity. Opening each `.xlsx` once was
   dropped because it needs parser changes. Branch `feature/faster-network-indexing`.
+  - [127.1 — Concurrent header reads per reader process](127.1-concurrent-network-header-reads.md).
+    **Implemented.** Several headers in flight per reader process (threads in at most four
+    disposable processes), per-file blame kept by retrying a failed process's unfinished files one
+    at a time.
 
 - [126 — Driving CellXplorer analyses through MCP](126-mcp-analysis-sessions.md).
   **Implemented; review 1 resolved; minimised-window run passed; Codex qualified; second-client and update-while-connected checks open.** A local MCP connection (off by default) lets an AI

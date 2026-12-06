@@ -1,6 +1,8 @@
 # 127 — Faster header indexing on network locations
 
-**Status:** Implemented on `feature/faster-network-indexing` (D1–D3, D6); D4 dropped, see below.
+**Status:** Implemented (D1–D3, D6) and merged to `main`; D4 dropped, see below.
+**Children:** [127.1 — Concurrent header reads per reader process](127.1-concurrent-network-header-reads.md)
+continues this spec on the same branch.
 **Branch:** `feature/faster-network-indexing`, from `main` at the commit that adds this spec.
 **Depends on:** 097 (bounded parallel header readers), 098 (header I/O), 100 (foreground-first
 indexing admission). Read `docs/agent-knowledge/state-and-performance.md` (indexing and admission

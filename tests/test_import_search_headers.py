@@ -120,7 +120,7 @@ class ParallelHeaderTests(unittest.TestCase):
         held = []
         def stop(lane):
             original_stop(lane)
-            if lane["fact"]["canonical"] == "stall" and not held:
+            if "stall" in lane["inflight"] and not held:
                 self.assertTrue(capacity.acquire(blocking=False))
                 held.append(True)  # Simulate capacity retained by delayed OS exit.
         try:

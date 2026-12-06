@@ -20,7 +20,7 @@ from ..db import SessionLocal
 from ..models import AppSetting
 from . import automation, background_jobs
 from .import_search_catalog import Catalog, FORMATS, METADATA_VERSION, now, path_key, recover_catalog
-from .import_search_headers import MAX_HEADER_READERS, read_headers
+from .import_search_headers import DEFAULT_HEADER_THREADS, MAX_HEADER_READERS, MAX_HEADER_THREADS, read_headers
 from .import_search_worker import scan_root
 from .import_search_worker import scan_changes
 from .import_search_live import LiveRoots, refresh_deadline
@@ -84,7 +84,7 @@ def save_config(db, value: dict) -> dict:
 
 class SearchIndexer:
     def __init__(self, catalog: Catalog, *, timeout=45.0, worker=scan_root, pause_provider=None, monitoring=True,
-                 header_readers=4, admission=None):
+                 header_readers=4, admission=None, header_threads=DEFAULT_HEADER_THREADS):
         self.admission = admission or (lambda: True)
         self.catalog = catalog
         self.timeout = timeout
@@ -92,6 +92,9 @@ class SearchIndexer:
         if not 0 <= header_readers <= MAX_HEADER_READERS:
             raise ValueError("Use zero (legacy serial) through four header readers")
         self.header_readers = header_readers
+        if not 1 <= header_threads <= MAX_HEADER_THREADS:
+            raise ValueError(f"Use one through {MAX_HEADER_THREADS} headers in flight per reader")
+        self.header_threads = header_threads
         self.header_flush_size = HEADER_FLUSH_SIZE
         self.header_flush_seconds = HEADER_FLUSH_SECONDS
         self.pause_provider = pause_provider
@@ -441,7 +444,7 @@ class SearchIndexer:
             progress.update(scan_phase="metadata", headers_completed=0, headers_total=total)
             background_jobs.update_job(job, total=total, completed=0, phase="metadata",
                 phase_detail=f"Checking source headers ({total} remaining)")
-        trace("parallel_enrichment", root_id=root["id"], total=total, readers=self.header_readers)
+        trace("parallel_enrichment", root_id=root["id"], total=total, readers=self.header_readers, threads=self.header_threads)
         buffered = []
         first_buffered = None
 
@@ -468,7 +471,7 @@ class SearchIndexer:
                     flush()
 
         results = read_headers(facts(), readers=self.header_readers, metadata_enabled=config["metadata_enabled"],
-            timeout=self.timeout, cancelled=cancelled, admitted=self.admission, tick=tick)
+            timeout=self.timeout, cancelled=cancelled, admitted=self.admission, tick=tick, threads=self.header_threads)
         try:
             for fact in results:
                 with self.lock:

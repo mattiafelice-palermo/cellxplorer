@@ -286,7 +286,7 @@ Cellxplorer/
 │           ├── import_search_catalog.py Disposable SQLite filename/metadata catalog (Spec 060)
 │           ├── import_search_filters.py Whole-catalog filters, current library snapshot and bounded regex (Spec 064)
 │           ├── import_search_index.py Search preferences and cancellable scan coordination
-│           ├── import_search_headers.py Bounded, independently killable header readers (Spec 097)
+│           ├── import_search_headers.py Bounded, independently killable header readers; threads per reader (Specs 097/127.1)
 │           ├── header_io.py Header-only Windows fingerprint queries and buffered opening with portable fallbacks (Spec 098)
 │           ├── import_search_live.py Bounded live roots, recovery and fallback scheduling (Spec 063)
 │           ├── import_search_watch.py Stoppable recursive Windows change subscriptions (Spec 063)
@@ -476,6 +476,7 @@ Cellxplorer/
 │   ├── import_search_parity_support.py Synthetic corpus and normalized catalog snapshot for indexing parity (Spec 127)
 │   ├── test_import_search_parity.py Catalog parity with the pre-Spec-127 snapshot in fixtures/import_search_parity_expected.json
 │   ├── test_import_search_batching.py Short candidate snapshot, batched header publication, cancellation parity (Spec 127)
+│   ├── test_import_search_header_pool.py Several headers in flight per reader process, per-file blame (Spec 127.1)
 │   ├── test_filesystem_cleanup.py Readonly, transient and persistent cleanup cases
 │   ├── test_start_webapp.py Native occupied-port and decline behavior
 │   ├── test_import_search_diagnostics.py Local trace isolation and metadata omission

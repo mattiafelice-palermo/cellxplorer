@@ -95,7 +95,7 @@ def _deterministic_workbook(path: Path) -> None:
             archive.writestr(fixed, data)
 
 
-def run_pass(directory: Path, *, readers: int = 4, flush_size: int | None = None) -> dict:
+def run_pass(directory: Path, *, readers: int = 4, flush_size: int | None = None, threads: int | None = None) -> dict:
     """Index the corpus once and return the normalized catalog snapshot."""
     from backend.app.services.import_search_catalog import Catalog
     from backend.app.services.import_search_index import SearchIndexer
@@ -107,6 +107,8 @@ def run_pass(directory: Path, *, readers: int = 4, flush_size: int | None = None
                     formats=[".ndax", ".mpr", ".xlsx", ".txt", ".csv", ".NNN"],
                     metadata_enabled=True, refresh_hours=24, paused=False)
     indexer = SearchIndexer(catalog, monitoring=False, timeout=45, header_readers=readers)
+    if threads is not None:
+        indexer.header_threads = threads
     if flush_size is not None:
         indexer.header_flush_size = flush_size
     original = indexer._enrich_headers
