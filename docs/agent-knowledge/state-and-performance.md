@@ -424,10 +424,14 @@ created it with plain `json_valid(header_meta)`, and their databases already rec
 repair and the statistics are **one `BEGIN IMMEDIATE` transaction** (a failed CREATE must not leave the
 index dropped: 0009 never runs again) that ends with `ANALYZE sqlite_schema` **before COMMIT**: a
 connection that creates an index (or measures one to create `sqlite_stat1`) keeps those statistics
-until it reloads them, idle maintenance returns that connection to the pool, and the reload writes, so
+until it reloads them, idle maintenance returns that connection to the pool, and the reload needs the
+write lock, so
 after COMMIT a waiting import could take the lock and leave it undone. The rollback runs only while
 `connection.in_transaction`: SQLite itself rolls back the whole transaction on an interrupt, and a
-second ROLLBACK would replace the real error. **The index
+second ROLLBACK would replace the real error. The reload is per connection: other open connections pick up
+new statistics only when the schema version changes (a repair, or creating `sqlite_stat1`). Restoring
+rows after an outside manual ANALYZE does not change it, so a pooled connection opened in between keeps
+the measured rows until it is recycled. **The index
 needs SQLite 3.45 or newer** (two-argument `json_valid`). The app's Python ships a newer SQLite, but an
 older SQLite cannot even read the schema of a migrated `cellxplorer.db` ("wrong number of arguments"),
 so external tools must be current.

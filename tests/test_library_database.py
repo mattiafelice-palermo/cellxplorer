@@ -522,6 +522,22 @@ class PickerTechniqueIndexTests(unittest.TestCase):
             self.assertTrue(database_maintenance.ensure_source_list_statistics(connection))
             self.assertIn(database_maintenance.picker_technique_sql(), self.stored_index_sql(connection))
 
+    def test_the_connection_that_creates_the_statistics_plans_with_them(self):
+        # Review 5 of 128.1: creating sqlite_stat1 measures the index on this
+        # connection; without the reload it kept the measured row and scanned
+        # the whole index (a pooled connection, for the life of the process).
+        cell_ids = self.populate(copies=20)
+        statement, parameters = self.picker_statement(cell_ids)
+        self.engine.dispose()
+        with closing(sqlite3.connect(self.path, isolation_level=None)) as connection:
+            self.assertIsNone(connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE name = 'sqlite_stat1'"
+            ).fetchone())
+            self.assertTrue(database_maintenance.ensure_source_list_statistics(connection))
+            plan = [row[-1] for row in connection.execute("EXPLAIN QUERY PLAN " + statement, tuple(parameters))]
+        self.assertTrue(any(f"COVERING INDEX {PICKER_INDEX} (id=?)" in step for step in plan), plan)
+        self.assertFalse(any(step.startswith("SCAN source_files") for step in plan), plan)
+
     def test_the_statistics_reload_happens_before_the_lock_is_released(self):
         # Review 4 of 128.1: after COMMIT the reload would need the write lock
         # again, and a waiting import could take it and leave it undone.

@@ -217,14 +217,16 @@ def ensure_source_list_statistics(connection: sqlite3.Connection) -> bool:
             # A connection that creates an index, or measures one to create
             # sqlite_stat1, keeps those statistics until it reloads them;
             # idle maintenance returns this connection to the pool. The
-            # reload keeps the fixed rows and writes, so it belongs inside
-            # this transaction: after COMMIT it would need the write lock
-            # again, and an import taking it would leave the reload undone.
+            # reload keeps the fixed rows but needs the write lock, so it
+            # belongs inside this transaction: after COMMIT an import taking
+            # the lock would leave it undone. Only this connection reloads;
+            # others reload when the schema changes (a repair, or creating
+            # sqlite_stat1), or when they are next opened.
             connection.execute("ANALYZE sqlite_schema")
         connection.execute("COMMIT")
     except BaseException:
         # SQLite itself rolls back the whole transaction on some errors (an
-        # interrupt, a full disk); a second ROLLBACK would then replace the
+        # interrupt, a failed COMMIT); a second ROLLBACK would then replace the
         # real error with "no transaction is active".
         if connection.in_transaction:
             connection.execute("ROLLBACK")
