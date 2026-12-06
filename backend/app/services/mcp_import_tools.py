@@ -47,7 +47,8 @@ class CheckFilesInput(_Strict):
 def _check_files(db: Session, args: CheckFilesInput) -> dict:
     items = [*(args.file_refs or []), *(args.paths or [])]
     paths = mcp_file_inspect.to_paths(db, items)
-    previews, failures = mcp_file_inspect.inspect(db, paths, args.read_mode)
+    # check_files is the step before import_cells, which reuses this result.
+    previews, failures = mcp_file_inspect.inspect(db, paths, args.read_mode, keep_copies=True)
     rows = []
     for path in paths:
         if path in previews:
@@ -233,7 +234,9 @@ def _plan(db: Session, args: ImportCellsInput, *, before_approval: bool = False,
     previews: dict[tuple[str, str], dict] = {}
     for mode in sorted({e.read_mode for e in args.cells}):
         mode_paths = [p for entry, paths in zip(args.cells, resolved) if entry.read_mode == mode for p in paths]
-        found, failures = mcp_file_inspect.inspect(db, mode_paths, mode, memo_only=before_approval)
+        found, failures = mcp_file_inspect.inspect(
+            db, mode_paths, mode, memo_only=before_approval, keep_copies=True,
+        )
         if failures:
             first = next(iter(failures.values()))
             raise ToolInputError(
@@ -393,7 +396,7 @@ def check_new_chain(db: Session, items: list[str], read_mode: str) -> dict:
     from ..routers import files
 
     paths = mcp_file_inspect.to_paths(db, items)
-    previews, failures = mcp_file_inspect.inspect(db, paths, read_mode)
+    previews, failures = mcp_file_inspect.inspect(db, paths, read_mode, keep_copies=True)
     if failures:
         first = next(iter(failures.values()))
         raise ToolInputError(

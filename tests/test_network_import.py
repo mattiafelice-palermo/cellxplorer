@@ -19,7 +19,7 @@ import threading
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 
@@ -619,23 +619,6 @@ class _StagedBuildCase(unittest.TestCase):
         cache.clear_raw_layout_index_cache()
         self._tmp.cleanup()
 
-    def test_only_the_import_inspection_keeps_its_copy(self):
-        # Folder-watch and continuation inspections never reach a registration
-        # that takes the copy, so they must not fill the pool (review 3).
-        ndax, _ = self.source()
-        with network_paths.treat_as_network(ndax.parent):
-            import_inspection.inspect_file(str(ndax))
-        self.assertEqual(self.staging_entries(), [])
-        self.assertEqual(len(import_inspection.inspection_copies), 0)
-        for keep in (False, True):
-            with self.subTest(keep_copies=keep), network_paths.treat_as_network(ndax.parent):
-                import_inspection.inspection_copies.discard_all()
-                outcomes = import_inspection.inspect_files([str(ndax)], network_io=True, keep_copies=keep)
-                self.assertIsNotNone(outcomes[0].inspection)
-                self.assertEqual(len(import_inspection.inspection_copies), int(keep))
-        import_inspection.inspection_copies.discard_all()
-        self.assertEqual(self.staging_entries(), [])
-
     def assert_only_the_inspection_copy(self, path: Path, inspection) -> None:
         """Spec 128.2 P4: a network inspection leaves its copy, and only that, in the pool."""
         fingerprint = parsing.SourceFingerprint(inspection.hash, inspection.size, inspection.mtime_ns)
@@ -967,6 +950,49 @@ class NetworkCacheJobFlagTests(_RegistrationCase):
 
 class InspectionTests(_StagedBuildCase):
     """Spec 128 P3: header reuse for every format and the single-read header."""
+
+    def test_only_an_inspection_asked_to_keep_its_copy_keeps_it(self):
+        # Previews, folder-watch and continuation inspections never reach a
+        # registration that takes the copy, so they must not fill the pool
+        # (reviews 3 and 4).
+        paths = _make_sources(self.root / "share" / "keep", 3)
+        share = paths[0].parent
+        with network_paths.treat_as_network(share):
+            import_inspection.inspect_file(str(paths[0]))
+        self.assertEqual(self.staging_entries(), [])
+        self.assertEqual(len(import_inspection.inspection_copies), 0)
+        # Every path through inspect_files: the sampled first file, then the
+        # network thread pool (network_io) or the serial loop.
+        for network_io in (True, False):
+            for keep in (False, True):
+                with self.subTest(network_io=network_io, keep_copies=keep), \
+                        network_paths.treat_as_network(share):
+                    import_inspection.inspection_copies.discard_all()
+                    import_inspection._header_cache.clear()
+                    outcomes = import_inspection.inspect_files(
+                        [str(path) for path in paths], network_io=network_io, keep_copies=keep,
+                    )
+                    self.assertTrue(all(outcome.inspection is not None for outcome in outcomes))
+                    self.assertEqual(len(import_inspection.inspection_copies), 3 if keep else 0)
+        import_inspection.inspection_copies.discard_all()
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_the_inspection_route_keeps_copies_only_when_asked(self):
+        seen = []
+
+        def capture(paths, **kwargs):
+            seen.append(kwargs.get("keep_copies"))
+            return []
+
+        with patch.object(import_inspection, "inspect_files", side_effect=capture):
+            for keep in (None, False, True):
+                extra = {} if keep is None else {"keep_copies": keep}
+                request = files.ImportPathInspectRequest(paths=[str(self.root / "a.ndax")], **extra)
+                try:
+                    files.inspect_import_paths(request, MagicMock())
+                except Exception:
+                    pass  # only the inspection call matters here
+        self.assertEqual(seen, [False, False, True])
 
     def setUp(self):
         super().setUp()
@@ -1692,6 +1718,23 @@ class ParentFolderResolverTests(unittest.TestCase):
         except (OSError, NotImplementedError):
             self.skipTest("symbolic links need a privilege here")
         self.assert_same_as_full_resolution(str(link), stat_expected=False)
+
+    @unittest.skipUnless(os.name == "nt", "trailing dots and spaces")
+    def test_a_name_with_a_trailing_dot_or_space_falls_back(self):
+        # Only the \\?\ spelling can create these; unprefixed, Win32 strips
+        # the dot or space and opens the plain name instead.
+        plain = self.paths[0]
+        for suffix in (".", " "):
+            with self.subTest(suffix=repr(suffix)):
+                odd = Path("\\\\?\\" + str(plain) + suffix)
+                odd.write_bytes(b"another file" * 3)
+                try:
+                    value = str(plain) + suffix
+                    path, source_stat = source_paths.ParentFolderResolver().resolve(value)
+                    self.assertIsNone(source_stat)
+                    self.assertEqual(str(path), str(source_paths.resolved_source_io_path(value)))
+                finally:
+                    odd.unlink()
 
     @unittest.skipUnless(os.name == "nt", "8.3 names")
     def test_a_short_name_falls_back_to_full_resolution(self):

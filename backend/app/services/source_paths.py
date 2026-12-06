@@ -133,7 +133,9 @@ class ParentFolderResolver:
         key = _folder_key(lexical)
         if key is not None and (self._shared is None or key in self._shared):
             folder = self._folder(key, lexical.parent)
-            if folder is not None and lexical.name in folder[1]:
+            # Win32 strips a trailing dot or space from an unprefixed name, so
+            # such a name may open another listed file: never on this path.
+            if folder is not None and lexical.name in folder[1] and lexical.name == lexical.name.rstrip(". "):
                 candidate = source_io_path(folder[0] / lexical.name)
                 try:
                     source_stat = os.lstat(candidate)

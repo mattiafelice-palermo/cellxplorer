@@ -768,9 +768,11 @@ Local imports keep the serial, direct-read paths.
   deletion (the search indexer, an antivirus scan), whereas such a file can still be moved. A handle
   without delete sharing blocks even the file move; the claim retries for up to 1 s, then falls back
   and logs the reason (`registration_copy_<reason>` in the staging statistics).
-- **Inspection copies (Spec 128.2 P4).** A network import inspection (`keep_copies=True`, passed
-  only by the import inspection route; folder-watch and continuation inspections never keep one)
-  keeps the copy it hashed in
+- **Inspection copies (Spec 128.2 P4).** A network import inspection keeps the copy it hashed only
+  when asked: `keep_copies` on `/api/imports/inspect-paths` (default false), sent by the Inbox
+  import and the MCP import tools. Previews, continuation checks and folder watching share that
+  route or `inspect_file` but never register, so they must not keep copies (they would evict a
+  pending import's). The copy is kept in
   `import_inspection.inspection_copies` (in-process; 1 GiB, oldest evicted; 15 minutes; folders named
   `i` + 7 hex so `sweep_inspection_copies` can remove a crashed process's after 15 minutes; emptied at
   shutdown). Registration `take`s the entry for the submitted or resolved path and the inspected
@@ -794,7 +796,8 @@ Local imports keep the serial, direct-read paths.
   for the same reason (review 2). On Windows `Path ==` ignores case, so tests of case handling must
   compare `str()` paths, and `fsutil file setCaseSensitiveInfo <dir> enable` makes a real
   case-sensitive folder without elevation. Links, reparse points, names the listing lacks (another
-  case, 8.3 aliases) and errors fall back to `resolved_source_io_path`.
+  case, 8.3 aliases), names ending in a dot or space (Win32 strips them unprefixed) and errors fall
+  back to `resolved_source_io_path`.
 - **Cache results are published one transaction each, deliberately.** Batching them (Spec 128.2 P3)
   breaks locked `test_import_flow` tests: each finished source must be visible as soon as its result
   arrives, and the job must stop at the first result after every imported Cell was deleted.

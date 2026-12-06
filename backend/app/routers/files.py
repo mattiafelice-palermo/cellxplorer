@@ -1804,6 +1804,10 @@ class ImportPathInspectRequest(BaseModel):
     paths: list[str]
     job_token: str | None = Field(default=None, max_length=100)
     known_sizes: dict[str, int] | None = None
+    # Spec 128.2 P4: keep network inspection copies for the registration that
+    # follows. Only import flows set it; previews and continuation checks
+    # never register, so they would only fill the pool.
+    keep_copies: bool = False
 
 
 class ImportHeaderHintsRequest(BaseModel):
@@ -2906,8 +2910,7 @@ def inspect_import_paths(req: ImportPathInspectRequest, db: Session = Depends(ge
             "on_phase": report_phase,
             "is_cancelled": cancel_check,
             "network_io": network_io,
-            # Spec 128.2 P4: a registration follows this inspection.
-            "keep_copies": True,
+            "keep_copies": req.keep_copies,
         }
         if req.read_mode != "safe":
             inspect_kwargs["read_mode"] = req.read_mode
@@ -6263,10 +6266,11 @@ def _register_imported_cells(
 
     # Safety invariant 1 (Spec 128, relaxed by Spec 128.2 P4): every source is
     # re-hashed in full before commit, except a settled, unchanged network
-    # source with a live inspection copy. The pass runs here, before the first relational write, so SQLite
-    # holds no write lock while a network share streams every byte; a
-    # write-locked hash pass outlasted other writers' 5 s busy timeout. The
-    # stat guard immediately before commit covers the relational write.
+    # source with a live inspection copy. The pass runs here, before the first
+    # relational write, so SQLite holds no write lock while a network share
+    # streams every byte; a write-locked hash pass outlasted other writers'
+    # 5 s busy timeout. The stat guard immediately before commit covers the
+    # relational write.
     if job_id is not None:
         background_jobs.update_job(job_id, phase_detail="Verifying source contents")
     _validate_prepared_source_fingerprints(prepared_sources_by_staged_name, pool=io_pool, copies=copies)
