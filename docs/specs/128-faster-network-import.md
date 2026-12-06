@@ -311,8 +311,8 @@ I/O per network source, by phase (mean; `.ndax`, 276 of 300 sources):
 | **Total per source** | **10** (was 19) | **1** (was 2) | **3** (was 5) | **3** | **3.0 ×** (was 4.2 ×) | **0** (was 12) | **4.81 → 2.61** |
 
 `.xlsx` now does 4 stats and 1 open with no seeks in cache build (was 11, 4 and 15); `.mpr` does 4
-stats (was 13). MPR inspection is unchanged at 9 stats, 3 opens and 2 memory maps: its reader needs
-the measurement times, so it is not part of the single-read header path (see the notes below).
+stats (was 13). MPR inspection now takes the single-read path too (follow-up below): 2 stats and 1
+open with no memory map of the original (was 9 stats, 3 opens and 2 maps; SMB model 1.60 → 0.37 s).
 
 Wall time per phase:
 
@@ -364,12 +364,12 @@ Startup maintenance on the bloated database: `VACUUM` in 0.44 s, 48,315 → 12,9
 - **`apply_import_cache_results`** drops its stat for network jobs (`source_verified_after_write`):
   `cache.build` ends with a check of the original after its last write in every mode, staged or
   direct fallback. Local jobs keep the stat.
-- **Single-read header (P3 optional): implemented, not dropped.** For network `.ndax`/`.xlsx` up to
+- **Single-read header (P3 optional): implemented, not dropped.** For network `.ndax`/`.xlsx`/`.mpr` up to
   64 MB, inspection copies the file once to a staging file while hashing and reads the header from
   the copy; paths in the metadata and errors are rewritten to the original. It needed no change to
   `parsing.py` beyond the existing entry points. A test shows identical header metadata in both
-  modes for every golden `.ndax` and the Neware Excel fixture. `.mpr` is excluded: its reader also
-  needs measurement times, so the header cache already covers its repeat inspections.
+  modes for every golden `.ndax` and the Neware Excel fixture. `.mpr` was added in the follow-up
+  below.
 - **Inspection thread cap** is 16. `tests/test_import_inspection.py` pinned the old cap of 8; its
   assertion was updated to 16 (not one of the locked test files). 24 threads were not tried: the
   latency model already shows inspection bound by the per-file hash, not by the thread count.
@@ -439,3 +439,27 @@ fallback as the cache build. Known limits, kept deliberately:
 - A caller joining another caller's pending staged build could, in a narrow race, see the owner's
   exception before the owner renames its staging path. Builds run one per worker process and
   registration rejects duplicate hashes, so this is not reachable in production.
+
+## Follow-up: MPR inspection I/O
+
+MPR inspection read the source three times: once to hash, once for the header (open, three handle
+stats and a memory map), once more for the measurement times (the same again), plus the trailing
+stat guard. Permissive mode opened the header a third time.
+
+- **Up to 64 MB, network:** `.mpr` joins the single-read path. The source is hashed while copied
+  to `cache/tmp`, and the header, the read-mode validation and the measurement times read the copy.
+  Original: 2 stats and 1 open, no memory map. A test checks identical metadata and measurement
+  times against a direct inspection in Safe and Permissive mode.
+- **Over the cap, or local:** `biologic_mpr.shared_header_documents()` lends the first opened header
+  document to every later `read_mpr_header` of the same path on the same thread, and closes it when
+  inspection ends; a failed open is not remembered. Original: 7 stats (1 of them the refused copy
+  attempt), 2 opens and 1 memory map, was 9, 3 and 2. The trailing stat guard is unchanged.
+
+| MPR inspection, per network source | stat | open | memory maps | SMB-model s |
+|---|---|---|---|---|
+| Before | 9 | 3 | 2 | 1.60 |
+| Up to 64 MB (staging copy) | 2 | 1 | 0 | 0.37 |
+| Over 64 MB (one shared header document) | 7 | 2 | 1 | 1.23 |
+
+The profiler counted a copy attempt refused by the size cap as a full hash; it now counts only a
+completed copy.

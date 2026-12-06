@@ -969,6 +969,100 @@ class InspectionTests(_StagedBuildCase):
                 import_inspection.inspect_file(str(ndax), is_cancelled=iter([False, True, True, True]).__next__)
         self.assertEqual(self.staging_entries(), [])
 
+    def mpr(self, name: str = "cell.mpr") -> Path:
+        path = self.root / "share" / "mpr" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _profiler_module()._write_mpr(path)
+        return path
+
+    def mpr_opens(self, path: Path):
+        """Counts MPR container opens of ``path`` (the reader opens through a handle)."""
+        key = os.path.normcase(os.path.abspath(path))
+        calls = []
+        real = parsing.biologic_mpr.read_mpr
+
+        def counting(source, *args, **kwargs):
+            calls.append(os.path.normcase(os.path.abspath(os.fspath(source))) == key)
+            return real(source, *args, **kwargs)
+
+        return calls, patch.object(parsing.biologic_mpr, "read_mpr", side_effect=counting)
+
+    def test_network_mpr_is_read_once_from_a_staging_copy(self):
+        path = self.mpr()
+        for read_mode in ("safe", "permissive"):
+            with self.subTest(read_mode=read_mode):
+                import_inspection._header_cache.clear()
+                direct = import_inspection.inspect_file(str(path), read_mode=read_mode)
+                import_inspection._header_cache.clear()
+                calls, counting = self.mpr_opens(path)
+                with network_paths.treat_as_network(path.parent), counting, _SourceIO(path) as io_count:
+                    staged = import_inspection.inspect_file(str(path), read_mode=read_mode)
+                self.assertEqual(staged.metadata, direct.metadata)
+                self.assertEqual(staged.measurement_times, direct.measurement_times)
+                self.assertEqual((staged.hash, staged.size, staged.mtime_ns), (direct.hash, direct.size, direct.mtime_ns))
+                # The copy is the only read of the original: one open between two
+                # stats. The header, read mode and measurement times use the copy,
+                # opened once.
+                self.assertEqual((io_count.opens, io_count.stats), (1, 2))
+                self.assertEqual(calls, [False])
+                _assert_no_path(self, str(cache.staging_root()), staged.metadata)
+                self.assertEqual(self.staging_entries(), [])
+        self.assertTrue(direct.measurement_times)
+
+    def test_mpr_header_reads_share_one_opened_document(self):
+        path = self.mpr()
+        cases = (
+            ("local", _nothing),
+            ("network over the copy cap", lambda: _stacked(
+                network_paths.treat_as_network(path.parent),
+                patch.object(import_inspection, "SINGLE_READ_HEADER_MAX_BYTES", 10),
+            )),
+        )
+        for label, context in cases:
+            for read_mode in ("safe", "permissive"):
+                with self.subTest(case=label, read_mode=read_mode):
+                    import_inspection._header_cache.clear()
+                    calls, counting = self.mpr_opens(path)
+                    with context(), counting:
+                        inspection = import_inspection.inspect_file(str(path), read_mode=read_mode)
+                    # Metadata, read mode and measurement times: one open, not two or three.
+                    self.assertEqual(calls, [True])
+                    self.assertTrue(inspection.measurement_times)
+
+    def test_shared_header_documents_close_at_the_end_and_retry_failed_opens(self):
+        path = self.mpr()
+        mpr = parsing.biologic_mpr
+        with mpr.shared_header_documents():
+            with mpr.read_mpr_header(path) as first:
+                pass
+            with mpr.read_mpr_header(path) as second:
+                self.assertIs(second, first)
+            self.assertFalse(first._closed)
+        self.assertTrue(first._closed)
+        with mpr.read_mpr_header(path) as outside:
+            self.assertIsNot(outside, first)
+        self.assertTrue(outside._closed)
+        missing = path.with_name("missing.mpr")
+        with mpr.shared_header_documents():
+            for _attempt in range(2):
+                with self.assertRaises(mpr.MprError):
+                    mpr.read_mpr_header(missing)
+
+
+class _stacked:
+    def __init__(self, *contexts):
+        self.contexts = contexts
+        self.stack = None
+
+    def __enter__(self):
+        self.stack = contextlib.ExitStack()
+        for context in self.contexts:
+            self.stack.enter_context(context)
+        return None
+
+    def __exit__(self, *exc):
+        return self.stack.__exit__(*exc)
+
 
 class _nothing:
     def __enter__(self):

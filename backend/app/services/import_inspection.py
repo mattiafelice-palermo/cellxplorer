@@ -33,7 +33,7 @@ _HEADER_CACHE_LIMIT = 1024
 # NDAX or Excel source up to the cap is hashed while it is copied to a local
 # staging file, and its header is read from the copy instead of the share.
 NETWORK_INSPECTION_MAX_THREADS = 16
-SINGLE_READ_HEADER_SUFFIXES = frozenset({".ndax", ".xlsx"})
+SINGLE_READ_HEADER_SUFFIXES = frozenset({".ndax", ".xlsx", ".mpr"})
 SINGLE_READ_HEADER_MAX_BYTES = 64 * 1024 * 1024
 INSPECTION_PROCESS_THRESHOLD = 25
 INSPECTION_READING_START_PERCENT = 10.0
@@ -357,9 +357,11 @@ def inspect_file(
 ) -> FileInspection:
     """Inspect one file using filesystem/parser work only; no DB/session.
 
-    A network NDAX or Excel source up to 64 MB is read once (Spec 128): hashed
-    while copied to a local staging file, with the header read from the copy.
-    Everything else, and any fallback, reads the source directly.
+    A network NDAX, Excel or MPR source up to 64 MB is read once (Spec 128):
+    hashed while copied to a local staging file, with the header (and an MPR's
+    measurement times) read from the copy. Everything else, and any fallback,
+    reads the source directly; an MPR header is then opened once for all its
+    reads.
     """
     if is_cancelled is not None and is_cancelled():
         raise ImportInspectionCancelled("Import inspection cancelled.")
@@ -382,6 +384,10 @@ def inspect_file(
                 staging_dir = _load_cache().new_staging_dir()
             except OSError:
                 staging_dir = None
+        if source_suffix(path).casefold() == ".mpr":
+            # Metadata, read mode and measurement times share one opened header.
+            with parsing.biologic_mpr.shared_header_documents():
+                return _inspect_file(path, path_string, filename, read_mode, is_cancelled, staging_dir)
         return _inspect_file(path, path_string, filename, read_mode, is_cancelled, staging_dir)
     finally:
         if staging_dir is not None:
@@ -463,8 +469,11 @@ def _inspect_file(
         kind = "unsupported" if isinstance(exc, parsing.UnsupportedSourceFormatError) else "invalid" if isinstance(exc, parsing.InvalidSourceFormatError) else None
         raise SourceInspectionRejection(str(exc), kind=kind) from exc
     if is_mpr and measurement_times is None:
-        measurement_times = parsing.staged_mpr_measurements(path, metadata)
-        source_read = True
+        if staging_file is not None:
+            measurement_times = parsing.staged_mpr_measurements(staging_file, metadata)
+        else:
+            measurement_times = parsing.staged_mpr_measurements(path, metadata)
+            source_read = True
     if source_read:
         try:
             # The fingerprint capture already performed the single digest

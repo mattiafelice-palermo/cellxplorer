@@ -708,8 +708,11 @@ Local imports keep the serial, direct-read paths.
   skips `cache/tmp`.
 - **Inspection** reuses the remembered header for every format when hash, size, mtime, read mode
   and path match (an MPR also needs its measurement times), and skips the trailing stat guard when
-  nothing was read after the digest. A network NDAX or Excel source up to 64 MB is hashed while
-  copied to a staging file and its header read from the copy. Network inspection uses 16 threads.
+  nothing was read after the digest. A network NDAX, Excel or MPR source up to 64 MB is hashed
+  while copied to a staging file and its header (and an MPR's measurement times) read from the
+  copy. Otherwise an MPR inspection runs inside `biologic_mpr.shared_header_documents()`, so its
+  metadata, read-mode and measurement-time reads share one opened document instead of opening and
+  memory-mapping the file for each. Network inspection uses 16 threads.
 - **Publication.** `apply_import_cache_results` skips its stat only for a result marked
   `source_verified_after_write`, which the import worker sets for network jobs: every such build
   ends with a stat guard on the original after its last write.

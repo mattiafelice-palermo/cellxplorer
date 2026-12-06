@@ -331,10 +331,12 @@ def install_module_accounting(account: IOAccount) -> None:
     if real_copy is not None:
         # Spec 128 staging copy: one sequential read that also computes the digest.
         def counting_copy(source_path, *args, **kwargs):
+            result = real_copy(source_path, *args, **kwargs)
             key = account.key(source_path)
-            if key is not None:
+            # A source over the copy cap returns None after one stat: no digest.
+            if key is not None and result is not None:
                 account.add(key, "full_hash")
-            return real_copy(source_path, *args, **kwargs)
+            return result
 
         cache.copy_source_to_staging = counting_copy
 
