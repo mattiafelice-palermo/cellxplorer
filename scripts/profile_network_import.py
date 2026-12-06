@@ -663,6 +663,11 @@ def _measure_list_cells(rounds, SessionLocal, library) -> list[dict]:
     return results
 
 
+def _mean_or_none(values) -> float | None:
+    values = list(values)
+    return round(statistics.fmean(values), 4) if values else None
+
+
 def smb_seconds(record: dict, model: dict) -> float:
     """Serial SMB wait implied by one source's I/O counts under the latency model.
 
@@ -911,7 +916,9 @@ def run(args) -> dict:
                         try:
                             return real(*a, **k)
                         finally:
-                            key = account.normalize(a[path_arg]) if len(a) > path_arg else "?"
+                            # A staged parse reads the copy; book it on the original.
+                            source = k["staged_from"][0] if k.get("staged_from") else (a[path_arg] if len(a) > path_arg else None)
+                            key = account.normalize(source) if source is not None else "?"
                             with account.lock:
                                 per_file[key if field != "write_s" else threading.current_thread().name][field] += (
                                     time.perf_counter() - started_inner
@@ -921,6 +928,8 @@ def run(args) -> dict:
                     patched.append((module, name, real))
 
                 timed(parsing, "compute_hash", "hash_s", 0)
+                if hasattr(cache, "copy_source_to_staging"):
+                    timed(cache, "copy_source_to_staging", "hash_s", 0)
                 timed(parsing, "parse_timeseries", "parse_s", 0)
                 timed(cache, "_publish_optimized_raw", "write_s", 1)
                 timed(cache, "_write_atomic", "write_s", 1)
@@ -964,8 +973,8 @@ def run(args) -> dict:
                     "executor": "threads (in-process, so I/O is counted)",
                     "failures": len(failures),
                     "first_failure": failures[0].get("error") if failures else None,
-                    "per_file_hash_s_mean": round(statistics.fmean(v["hash_s"] for k, v in per_file.items() if k in account.tracked) or 0, 4) if per_file else None,
-                    "per_file_parse_s_mean": round(statistics.fmean(v["parse_s"] for k, v in per_file.items() if k in account.tracked) or 0, 4) if per_file else None,
+                    "per_file_hash_s_mean": _mean_or_none(v["hash_s"] for k, v in per_file.items() if k in account.tracked),
+                    "per_file_parse_s_mean": _mean_or_none(v["parse_s"] for k, v in per_file.items() if k in account.tracked),
                     "write_s_total": round(sum(v["write_s"] for k, v in per_file.items() if k not in account.tracked), 3),
                     "staging": getattr(cache, "staging_statistics", lambda: None)(),
                 }

@@ -1,6 +1,6 @@
 # 128 — Faster imports from network locations
 
-**Status:** Planned.
+**Status:** Implemented, awaiting owner review (not merged to `main`).
 **Branch:** `feature/faster-network-import`, from `main` at the commit that adds this spec.
 **Depends on:** 035.7 (bounded import inspection), 040.3 (per-source parser identity), 050.2 (raw
 cache layout), 098 (header I/O), 127 (network header indexing). Read
@@ -291,3 +291,108 @@ Wall time per phase:
 cache 2 MiB, `page_count` 48,266, `freelist_count` 35,344 (73 %), `auto_vacuum` 0: 44–79 ms and
 **50.9 MB read per call**, cold or warm. The read volume equals the `header_meta` total. Every call
 walks every source's overflow chain, and the freelist does not change it.
+
+### After (P5, branch at `ff089837` plus the P5 profiler fixes)
+
+Same corpus, same command. `--startup-maintenance` ran the startup maintenance on the bloated
+database before the `GET /api/cells` measurement. Every network source took the staged path in cache
+build (`staging: {'staged': 300}`).
+
+I/O per network source, by phase (mean; `.ndax`, 276 of 300 sources):
+
+| Phase | stat | resolve | open | full hash | bytes read | seeks | SMB-model s, before → after |
+|---|---|---|---|---|---|---|---|
+| Inspection | 2 | 0 | 1 | 1 | 1.0 × file | 0 | 0.92 → 0.59 |
+| Stage A (now 16 threads) | 1 | 1 | 0 | 0 | 0 | 0 | 0.67 → 0.33 |
+| Final fingerprint pass (now 16 threads, before the write transaction) | 2 | 0 | 1 | 1 | 1.0 × file | 0 | 0.59 → 0.59 |
+| Commit stat guard (new, 16 threads) | 1 | 0 | 0 | 0 | 0 | 0 | — → 0.17 |
+| Cache build (staged copy-and-hash, local parse) | 4 | 0 | 1 | 1 | 1.0 × file | 0 | 2.46 → 0.93 |
+| `apply_import_cache_results` | 0 | 0 | 0 | 0 | 0 | 0 | 0.17 → 0 |
+| **Total per source** | **10** (was 19) | **1** (was 2) | **3** (was 5) | **3** | **3.0 ×** (was 4.2 ×) | **0** (was 12) | **4.81 → 2.61** |
+
+`.xlsx` now does 4 stats and 1 open with no seeks in cache build (was 11, 4 and 15); `.mpr` does 4
+stats (was 13). MPR inspection is unchanged at 9 stats, 3 opens and 2 memory maps: its reader needs
+the measurement times, so it is not part of the single-read header path (see the notes below).
+
+Wall time per phase:
+
+| Phase | 300 files, local disk, before → after | 50 files, SMB latency model, before → after | Model scaled to 283 files, before → after |
+|---|---|---|---|
+| Inspection | 8.9 → 10.2 s | 8.2 → 4.2 s | ~46 → ~24 s |
+| Stage A | 0.07 → 0.06 s | 33.4 → 1.2 s | ~189 → ~7 s |
+| Final fingerprint pass | 0.32 → 0.15 s | 28.9 → 2.2 s | ~164 → ~12 s |
+| Commit stat guard (new) | — → 0.01 s | — → 0.7 s | — → ~4 s |
+| Relational write and commit | 1.1 → 1.05 s | 0.4 → 0.36 s | — |
+| Cache build (4 workers) | 57.8 → 57.9 s | 28.2 → 17.3 s | ~160 → ~98 s |
+| `apply_import_cache_results` | 2.6 → 2.8 s | 9.0 → 0.36 s | ~51 → ~2 s |
+| **Total** | 70.8 → 72.2 s | **108.1 → 26.2 s** | ~610 → ~148 s |
+
+Local disk is unchanged within noise, as expected: the work removed is SMB round trips. Local
+inspection is about 1 s slower because 16 threads contend for the GIL on a local disk; it is 2×
+faster under the latency model. The scaled column multiplies the 50-file latency run by 283/50, as
+the baseline did; it is an estimate, not a measurement on the share.
+
+`GET /api/cells`, 300 Cells, same 51.6 MB of `header_meta`:
+
+| | Before | After, no freelist | After bloat, then startup maintenance |
+|---|---|---|---|
+| Cold connection | 44–79 ms, 50.9 MB read | 21 ms, 1.49 MB read | 50 ms, 1.46 MB read |
+| Warm connection | 44–79 ms, 50.9 MB read | 11–14 ms, 0.14 MB read | 14–15 ms, 0.14 MB read |
+| Query plan for `source_files` | rowid lookup, every overflow chain | `COVERING INDEX ix_source_files_cell_list` | same |
+
+Startup maintenance on the bloated database: `VACUUM` in 0.44 s, 48,315 → 12,938 pages, freelist
+35,384 → 0 pages, `auto_vacuum` 0 → 2 (incremental). With `mmap_size = 256 MB` the warm list took
+15–17 ms, no better than without it, so `mmap_size` was not adopted (decision below).
+
+## Implementation notes
+
+- **Commits:** P0 `eb6b64ca`, P1 `3545ed83`, P2 `46cf02e4`, P3 `ff5c8a26`, P4 `ff089837`, then P5
+  (this measurement section, knowledge docs, version bump).
+- **Network classification** is `network_paths.is_network_path` (UNC, `\\?\UNC\`, mapped drives
+  through `GetDriveTypeW`). The test seam `treat_as_network` is process-local, so import cache jobs
+  carry `"network_source": True` to reach the process-pool workers.
+- **Staging location:** `cache/tmp/<8 hex>/<original filename>` rather than `cache/staging/`, to
+  keep the prefix short under Windows `MAX_PATH`. When the staging path would reach 248 UTF-16
+  units, the build falls back to the direct path (`direct_path_too_long`). Other fallbacks: file
+  over 512 MB, free space below size + 256 MB, and a failed staging write. `cache_maintenance`
+  skips `tmp/` in its inventory and sweeps staging folders untouched for an hour, at startup and on
+  each pass.
+- **Staged errors and rejection memory:** exceptions raised while parsing the copy are rewritten to
+  name the original path (`source_paths.rename_paths_in_exception`), and
+  `parse_timeseries(staged_from=...)` records or clears the format rejection against the original
+  path and fingerprint, never the copy.
+- **`apply_import_cache_results`** drops its stat only when the same job's staged build verified
+  the original fingerprint after its write (`source_verified_after_write`). Direct builds keep it.
+- **Single-read header (P3 optional): implemented, not dropped.** For network `.ndax`/`.xlsx` up to
+  64 MB, inspection copies the file once to a staging file while hashing and reads the header from
+  the copy; paths in the metadata and errors are rewritten to the original. It needed no change to
+  `parsing.py` beyond the existing entry points. A test shows identical header metadata in both
+  modes for every golden `.ndax` and the Neware Excel fixture. `.mpr` is excluded: its reader also
+  needs measurement times, so the header cache already covers its repeat inspections.
+- **Inspection thread cap** is 16. `tests/test_import_inspection.py` pinned the old cap of 8; its
+  assertion was updated to 16 (not one of the locked test files). 24 threads were not tried: the
+  latency model already shows inspection bound by the per-file hash, not by the thread count.
+- **Covering index and planner statistics.** SQLite chooses `ix_source_files_cell_list` for the
+  list join only when `sqlite_stat1` has a row for it; without one it keeps the rowid lookup and
+  reads every `header_meta` overflow chain. Migration `0008` therefore creates the index, runs
+  `ANALYZE` on it, and writes a fixed seed statistic when the table is empty (ANALYZE writes
+  nothing then). `database_maintenance.ensure_source_list_statistics` re-analyses at startup and
+  during idle maintenance when the statistic is missing or the row count has drifted more than
+  twofold. No table rebuild or `header_meta` move was needed.
+- **The index lives only in the migration**, not on the model: `create_all` would otherwise build
+  it in the historical baseline, and migration `0002`'s test, which drops a `source_files` column,
+  fails while the index covers it. Tests that use `create_all` add the index with the migration's
+  SQL.
+- **`cell_metadata`** in the same request already uses its `(cell_id, key)` unique index; a test
+  asserts the plan never scans it.
+- **PRAGMAs and memory:** `cache_size = -32768` (32 MiB) and `temp_store = MEMORY` per connection.
+  The SQLAlchemy pool is 5 plus 10 overflow, so the worst case is 15 × 32 MiB = 480 MiB of page
+  cache, reached only with 15 concurrent busy connections. `mmap_size` was not adopted: no
+  measurable gain, and memory-mapped reads are invisible to the I/O counters the profiler uses.
+- **Freelist maintenance** checks `engine.pool.checkedout()` before `dispose()` (dispose replaces
+  the pool and forgets checked-out connections), sets `auto_vacuum = INCREMENTAL` before `VACUUM`,
+  and never raises. Idle maintenance runs `incremental_vacuum(2048)` from the cache maintenance
+  thread when at least 256 pages are free.
+- **Version:** the branch was on `0.29.0-alpha.65`. `bump_version.py --patch` would produce
+  `0.29.1`, so the patch bump follows the repository's prerelease convention instead:
+  `0.29.0-alpha.66`.

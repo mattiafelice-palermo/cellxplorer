@@ -1,7 +1,7 @@
 # Feature specs
 
 - [128 — Faster imports from network locations](128-faster-network-import.md).
-  **Planned.** Baseline profile on synthetic data, then parallel registration checks with the
+  **Implemented, awaiting owner review** (single-read header kept). Baseline profile on synthetic data, then parallel registration checks with the
   final hash moved out of the write transaction, one sequential copy-and-hash per network source
   in cache build, header-cache reuse for every format during inspection, and a leaner
   `GET /api/cells` (PRAGMAs, one covering query, freelist maintenance). Branch

@@ -351,6 +351,19 @@ Each connection enables foreign keys and a finite SQLite busy timeout. The timeo
 background writes to finish instead of immediately surfacing `database is locked`. Keep long
 parsing, checksum, and cache-rebuild work outside request transactions.
 
+Each connection also sets `cache_size=-32768` (32 MiB) and `temp_store=MEMORY` (Spec 128). The
+pool holds 5 + 10 overflow connections, so the worst case is 480 MiB of page cache, reached only
+for pages a connection actually read. `mmap_size` is not set: measure on Windows before adding it.
+
+Freelist reclamation lives in `services/database_maintenance.py`, never on a request path. At
+startup, after migrations and before the API serves, it runs `VACUUM` when the freelist is at least
+25 % of the file and at least 32 MB and the disk has 2 x the database + 256 MB free, and switches
+`auto_vacuum` to `INCREMENTAL` in the same pass. **Set the pragma before `VACUUM`**: SQLite applies
+an `auto_vacuum` change only through a following `VACUUM`. It refuses to run while a connection is
+checked out (check before `engine.dispose()`, which swaps in a fresh pool that forgets checked-out
+connections). The cache maintenance thread then runs bounded `PRAGMA incremental_vacuum(2048)`.
+An interrupted `VACUUM` rolls back and leaves the previous file valid.
+
 Regression coverage for these rules is in `tests/test_db_configuration.py`.
 
 ## Database list endpoints
@@ -373,8 +386,21 @@ checking only that the Cell retains some parsed source misreports a detached con
 
 Opening the Cell Database or Analysis Database should only read compact relational summaries. It
 must not inspect source files, read Parquet caches, import the scientific stack, or recompute
-capacity totals. `/api/cells` uses aggregate SQL and bulk metadata loading; avoid restoring
+capacity totals. `/api/cells` uses one bulk source query and bulk metadata loading; avoid restoring
 per-cell ORM traversal or serializer queries that create N+1 behavior.
+
+`source_files.header_meta` holds a whole instrument header (often 100+ KB) and sits **before** most
+columns the list needs in older databases, so any row read of those columns walks its overflow
+pages: 51 MB per `/api/cells` call for 300 cells in the Spec 128 baseline. Migration 0008 adds the
+covering index `ix_source_files_cell_list` (`id` plus every column the list reads) and
+`_cell_list_source_summaries` reads only those columns. **SQLite uses a covering index for this
+rowid join only when `sqlite_stat1` has a statistic for it**; without one it keeps the
+`INTEGER PRIMARY KEY` lookup and reads the table row. The migration analyses the index and seeds a
+fixed statistic for an empty library (ANALYZE writes none then); startup and idle maintenance
+re-analyse when the row count drifts past 2x. When adding a column to the list, add it to a new
+index revision too, and keep the `EXPLAIN QUERY PLAN` test in `tests/test_library_database.py`
+asserting `COVERING INDEX`. The index lives only in the migration: `create_all` is the frozen
+baseline, and old-schema tests drop columns from a `create_all` schema.
 
 Missing legacy capacity summaries may be backfilled after startup. Until ready, the UI should mark
 those values as pending rather than block the whole list. Benchmark cold and warm list requests
@@ -638,12 +664,59 @@ raw cache. Compute this origin with a linear scan rather than sorting/copying th
 frame. Do not apply this shortcut to multi-source chains until each segment's offset and mapping
 semantics are preserved.
 
-Registration does **not** re-hash a submitted source. `_prepare_import_source_file` reuses the
-inspected hash whenever size and `mtime_ns` still match, and a real 200-file registration performs
-zero hash computations and zero header reads. The always-hashing
-`_source_identity_snapshot_or_error` is reached only through `_validate_staged_source_snapshots` on
-the continuation-attach path. Measured shares of the pre-commit path for 1,000 files: `scandir`
+Stage A of registration does not hash: `_prepare_import_source_filesystem` reuses the inspected
+hash whenever size and `mtime_ns` still match, with one stat per source on a header-cache hit and
+no header read. Registration then hashes every source **once** in
+`_validate_prepared_source_fingerprints` (locked invariant: a same-size, same-mtime rewrite between
+inspection and commit must be caught). Since Spec 128 that pass runs **before the first relational
+write**, so no SQLite write transaction is open during it; a stat guard per source
+(`_stat_guard_prepared_sources`) runs immediately before `db.commit()` and covers the relational
+write itself. Keep that order: the earlier hash-after-flush held the write lock for the whole hash
+pass, longer than the 5 s `busy_timeout` on a network share. The always-hashing
+`_source_identity_snapshot_or_error` is reached through `_validate_staged_source_snapshots` on the
+continuation-attach path, where a network attach hashes before the `UPDATE tests` write lock and
+stat-guards before commit. Measured shares of the pre-commit path for 1,000 local files: `scandir`
 discovery 0.01 s, inspection hashing 0.89 s and header reads 1.60 s at four workers, Stage A ~1.4 s.
+
+## Network imports (Spec 128)
+
+Network behaviour is decided by `network_paths.is_network_path` (UNC names, `\\?\UNC\`, and mapped
+drives through `GetDriveTypeW`, a local query). The MCP refusal keeps the text-only
+`is_unc_path`. Tests and the profiler use the `network_paths.treat_as_network(root)` seam; it is
+process-local, so a cache job carries `network_source: True` into process-pool workers instead.
+Local imports keep the serial, direct-read paths.
+
+- **One bounded pool per import job.** `ImportFilesystemPool` runs Stage A, the hash pass and the
+  commit stat guard on at most 16 threads for network batches of 4 or more sources; smaller
+  batches stay serial. Never nest pools. Errors are collected and the earliest source in request
+  order is raised, so parallel and serial runs report the same error.
+- **Staging copies.** A network cache build (`cache.build(..., network_source=True)`) streams the
+  source once into `cache/tmp/<8 hex>/<original name>` while hashing
+  (`cache.copy_source_to_staging`), then parses the copy. The bytes parsed are the bytes hashed.
+  Guards that only bracket reads of the copy are skipped; the pre-publish and post-write guards
+  still stat the **original** path. Files over 512 MB, less than size + 256 MB free disk, a staging
+  path near 260 characters, or a failed staging write fall back to the direct read
+  (`cache.staging_statistics()` counts which). Keep the staging prefix short: the copy keeps the
+  original file name for suffix dispatch, and Windows still limits ordinary paths. Errors and
+  remembered rejections are renamed to the original path (`source_paths.rename_paths_in_exception`,
+  `parse_timeseries(staged_from=...)`); a staging path must never reach a message, a row or a cache.
+  The cache maintenance thread sweeps staging folders untouched for an hour; the cache inventory
+  skips `cache/tmp`.
+- **Inspection** reuses the remembered header for every format when hash, size, mtime, read mode
+  and path match (an MPR also needs its measurement times), and skips the trailing stat guard when
+  nothing was read after the digest. A network NDAX or Excel source up to 64 MB is hashed while
+  copied to a staging file and its header read from the copy. Network inspection uses 16 threads.
+- **Publication.** `apply_import_cache_results` skips its stat only for a result marked
+  `source_verified_after_write`, which the import worker sets for network jobs: every such build
+  ends with a stat guard on the original after its last write.
+
+I/O budget per network source (CI-asserted in `tests/test_network_import.py`): registration does 1
+stat in Stage A on a header-cache hit, 1 full hash and 1 commit-guard stat; a staged cache build
+opens the original once, reads it sequentially with no seeks, and stats it 4 times (3 on a warm
+hit); a repeated inspection reads no header. `scripts/profile_network_import.py` measures these
+counts per phase and converts them into an SMB wall-time estimate (stat 167 ms, open 30 ms, seek
+15 ms, 5 MB/s, matching the owner's per-file figures); use `--files 50 --latency` for a ~2 minute
+run and the instant analytic estimate for larger corpora.
 
 Cell deletion is a set operation, not a loop. `delete_cells_from_library` clears each dependent
 table with one chunked statement for the whole batch and collects empty replicate groups **once** at
