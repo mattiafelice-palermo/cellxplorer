@@ -522,6 +522,48 @@ class PickerTechniqueIndexTests(unittest.TestCase):
             self.assertTrue(database_maintenance.ensure_source_list_statistics(connection))
             self.assertIn(database_maintenance.picker_technique_sql(), self.stored_index_sql(connection))
 
+    def test_the_statistics_reload_happens_before_the_lock_is_released(self):
+        # Review 4 of 128.1: after COMMIT the reload would need the write lock
+        # again, and a waiting import could take it and leave it undone.
+        self.populate()
+        self.install_stale_index()
+        statements = []
+        with closing(sqlite3.connect(self.path, isolation_level=None)) as connection:
+            connection.set_trace_callback(statements.append)
+            self.assertTrue(database_maintenance.ensure_source_list_statistics(connection))
+        normalized = [statement.strip().upper() for statement in statements]
+        self.assertIn("ANALYZE SQLITE_SCHEMA", normalized)
+        self.assertLess(normalized.index("ANALYZE SQLITE_SCHEMA"), normalized.index("COMMIT"))
+
+    def test_an_error_sqlite_rolled_back_itself_is_not_hidden(self):
+        # Review 4 of 128.1: an interrupt makes SQLite roll back the whole
+        # transaction; a second ROLLBACK must not replace the real error.
+        self.populate()
+        stale = self.install_stale_index()
+        real_sql = database_maintenance.picker_index_sql
+        with closing(sqlite3.connect(self.path, isolation_level=None)) as connection:
+            def interrupt_the_create():
+                fired = []
+
+                def interrupt_once():
+                    # Interrupt the CREATE only, not a later ROLLBACK.
+                    fired.append(True)
+                    return 1 if len(fired) == 1 else 0
+
+                connection.set_progress_handler(interrupt_once, 1)
+                return real_sql()
+
+            with patch.object(database_maintenance, "picker_index_sql", side_effect=interrupt_the_create):
+                with self.assertRaises(sqlite3.OperationalError) as raised:
+                    database_maintenance.ensure_source_list_statistics(connection)
+            connection.set_progress_handler(None, 1)
+            self.assertIn("interrupt", str(raised.exception))
+            self.assertFalse(connection.in_transaction)
+            self.assertEqual(
+                self.stored_index_sql(connection),
+                stale.replace("CREATE INDEX IF NOT EXISTS", "CREATE INDEX"),
+            )
+
     def test_a_malformed_header_gives_no_technique_and_does_not_fail_the_write(self):
         cell_ids = self.populate()
         with self.engine.begin() as connection:

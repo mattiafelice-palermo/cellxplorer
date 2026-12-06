@@ -422,9 +422,12 @@ applies, and `ensure_source_list_statistics` restores both rows. It also recreat
 stored expression differs from the query's (`repair_picker_index`): Spec 128.1's development builds
 created it with plain `json_valid(header_meta)`, and their databases already record 0009. The
 repair and the statistics are **one `BEGIN IMMEDIATE` transaction** (a failed CREATE must not leave the
-index dropped: 0009 never runs again), followed by `ANALYZE sqlite_schema` on the same connection,
-because a connection that creates an index keeps default statistics for it until it reloads them, and
-idle maintenance returns that connection to the pool. **The index
+index dropped: 0009 never runs again) that ends with `ANALYZE sqlite_schema` **before COMMIT**: a
+connection that creates an index (or measures one to create `sqlite_stat1`) keeps those statistics
+until it reloads them, idle maintenance returns that connection to the pool, and the reload writes, so
+after COMMIT a waiting import could take the lock and leave it undone. The rollback runs only while
+`connection.in_transaction`: SQLite itself rolls back the whole transaction on an interrupt, and a
+second ROLLBACK would replace the real error. **The index
 needs SQLite 3.45 or newer** (two-argument `json_valid`). The app's Python ships a newer SQLite, but an
 older SQLite cannot even read the schema of a migrated `cellxplorer.db` ("wrong number of arguments"),
 so external tools must be current.

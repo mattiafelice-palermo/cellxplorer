@@ -1503,6 +1503,29 @@ class RegistrationCopyBuildTests(_StagedBuildCase):
         # it later. The claim's own fresh folder is gone.
         self.assertEqual(self.staging_entries(), [copy.parent])
 
+    def test_a_failure_after_the_move_names_its_reason_and_removes_the_claim(self):
+        # Review 4 of 128.1: reasons after the move, and no folder left behind.
+        for error, reason in (
+            (FileNotFoundError("gone"), "missing"),
+            (PermissionError("sharing violation"), "claim_failed"),
+        ):
+            with self.subTest(reason=reason):
+                path, fingerprint = self.source(reason)
+                copy = self.registration_copy(path, fingerprint)
+                with patch.object(parsing, "compute_hash", side_effect=error):
+                    verified, found = cache._usable_registration_copy(fingerprint.hash, path, copy, fingerprint)
+                self.assertIsNone(verified)
+                self.assertEqual(found, reason)
+                cache.discard_registration_copy(copy)
+                self.assertEqual(self.staging_entries(), [])
+        path, fingerprint = self.source("unexpected")
+        copy = self.registration_copy(path, fingerprint)
+        with patch.object(parsing, "compute_hash", side_effect=RuntimeError("unexpected")):
+            with self.assertRaises(RuntimeError):
+                cache._usable_registration_copy(fingerprint.hash, path, copy, fingerprint)
+        cache.discard_registration_copy(copy)
+        self.assertEqual(self.staging_entries(), [])
+
     def test_the_import_worker_passes_the_copy(self):
         path, fingerprint = self.source()
         copy = self.registration_copy(path, fingerprint)
