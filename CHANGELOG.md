@@ -22,6 +22,12 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.68 - 2026-12-06
+
+### Bug fixes
+
+- Importing from a network share no longer downloads each file a second time when the import is confirmed: the copy made while the files were checked is used, as long as the file has not changed since and was not still being written. Confirming an import also looks up each folder on the share once instead of each file, and preparing the imported files' caches uses more of the computer's cores when the files are already local.
+
 ## 0.29.0-alpha.67 - 2026-12-06
 
 ### Bug fixes

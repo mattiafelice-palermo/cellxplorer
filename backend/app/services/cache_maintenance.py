@@ -1138,6 +1138,17 @@ def _sweep_staging_copies() -> None:
         return
     if removed:
         logger.info("removed %d stale cache staging copies", removed)
+    # Spec 128.2 P4: inspection copies expire after 15 minutes; folders a
+    # crashed process left are removed once that old.
+    try:
+        from . import import_inspection
+
+        expired = import_inspection.sweep_inspection_copies()
+    except Exception:
+        logger.exception("could not sweep inspection copies")
+        return
+    if expired:
+        logger.info("removed %d expired inspection copies", expired)
 
 
 def _idle_database_maintenance() -> None:

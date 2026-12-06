@@ -47,6 +47,13 @@ The following are intentional, and some are enforced by tests. They must hold af
    Enforced by `test_final_import_fingerprint_pass_rejects_source_mutation` (409
    `source_identity_unstable`). Lab cyclers append to or overwrite files on the NAS while the user
    reviews Phase 3.
+   **Relaxed by the owner for Spec 128.2 P4 (2026-12-06):** a network source with a live inspection
+   copy, unchanged in size and mtime and modified at least 5 s before it was inspected, gets a stat
+   instead of the re-hash; the cache build still hashes that copy in full. Any change, a missing or
+   expired copy, or a recent mtime takes the full re-hash. A rewrite that keeps both the size and the
+   nanosecond mtime between inspection and registration is the accepted residue. The mutation test
+   above still passes unchanged (a local source), and
+   `test_a_change_after_stage_a_is_rejected_with_source_identity_unstable` covers the relaxed path.
 2. **`cache.build` hashes exactly once and uses stat-only guards after that:**
    `test_cache_build_hashes_once_then_uses_stat_only_guards`.
 3. **A source that changes during parsing is rejected before anything is published:**

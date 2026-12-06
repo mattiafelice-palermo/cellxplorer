@@ -2827,11 +2827,17 @@ def reset_staging_statistics() -> None:
         _staging_counts.clear()
 
 
-def sweep_staging(*, older_than_seconds: float = STAGING_STALE_SECONDS) -> int:
+def sweep_staging(
+    *,
+    older_than_seconds: float = STAGING_STALE_SECONDS,
+    name_prefix: str | None = None,
+) -> int:
     """Remove staging folders a crashed or killed build left behind.
 
     Only folders untouched for ``older_than_seconds`` go, so a build that is
     still copying in another process sharing the data root keeps its file.
+    ``name_prefix`` limits the sweep to folders whose name starts with it
+    (inspection copies, Spec 128.2 P4).
     """
     root = staging_root()
     try:
@@ -2841,6 +2847,8 @@ def sweep_staging(*, older_than_seconds: float = STAGING_STALE_SECONDS) -> int:
     cutoff = time.time() - older_than_seconds
     removed = 0
     for entry in entries:
+        if name_prefix is not None and not entry.name.startswith(name_prefix):
+            continue
         try:
             newest = max(
                 [entry.stat().st_mtime]
@@ -2887,9 +2895,13 @@ def staging_path_too_long(filename: str) -> bool:
     return _path_units(staging_root() / ("0" * 8) / filename) >= _STAGING_MAX_PATH_UNITS
 
 
-def new_staging_dir() -> Path:
-    """Create one short, private staging folder; StagingWriteError if it cannot."""
-    staging_dir = staging_root() / uuid.uuid4().hex[:8]
+def new_staging_dir(prefix: str = "") -> Path:
+    """Create one short, private staging folder; StagingWriteError if it cannot.
+
+    The name is always 8 characters; ``prefix`` (not a hex digit) marks a kind
+    of folder for the sweep, such as inspection copies (Spec 128.2 P4).
+    """
+    staging_dir = staging_root() / (prefix + uuid.uuid4().hex[: 8 - len(prefix)])
     try:
         staging_dir.mkdir(parents=True, exist_ok=False)
     except OSError as exc:
@@ -3046,7 +3058,7 @@ def _usable_registration_copy(
     folder = registration_copy_owner(copy)
     if folder is None:
         return None, "foreign"
-    if Path(copy).name != Path(source_path).name:
+    if os.path.normcase(Path(copy).name) != os.path.normcase(Path(source_path).name):
         return None, "name"
     # Claim the copy: touch its folder, then move the file into a fresh
     # folder. The staging sweep decides by age and then deletes by the old

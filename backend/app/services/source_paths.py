@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import stat
+import threading
 from functools import lru_cache
 from pathlib import Path
 
@@ -39,6 +41,81 @@ def display_source_path(value: str | Path) -> str:
 def resolved_source_io_path(value: str | Path, *, strict: bool = False) -> Path:
     # Resolving a mapped drive may produce a longer UNC name.
     return source_io_path(source_io_path(Path(value).expanduser()).resolve(strict=strict))
+
+
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+
+
+class _ResolvedFolder:
+    __slots__ = ("ready", "value")
+
+    def __init__(self) -> None:
+        self.ready = threading.Event()
+        self.value: tuple[Path, dict[str, str]] | None = None
+
+
+class ParentFolderResolver:
+    """Resolve many sources that share folders with one resolution per folder (Spec 128.2 P1).
+
+    ``Path.resolve()`` of a file on a share opens it twice and a stat follows,
+    each a round trip. Imports take hundreds of files from a few folders, so
+    each folder is resolved and listed once, and a file costs one ``lstat``
+    inside the resolved folder; that stat is returned for the caller to reuse.
+
+    The result equals ``resolved_source_io_path``: the resolved folder joined
+    with the name's on-disk spelling, which is what resolving the file gives
+    for a regular file. A leaf that is a link or reparse point, a name the
+    listing does not hold (missing, an 8.3 short name) or any error falls back
+    to ``resolved_source_io_path`` with no stat, so errors are unchanged.
+    Safe to share between threads.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._folders: dict[str, _ResolvedFolder] = {}
+
+    def _folder(self, parent: Path) -> tuple[Path, dict[str, str]] | None:
+        key = os.path.normcase(str(parent))
+        with self._lock:
+            entry = self._folders.get(key)
+            owner = entry is None
+            if owner:
+                entry = self._folders[key] = _ResolvedFolder()
+        if not owner:
+            entry.ready.wait()
+            return entry.value
+        try:
+            resolved = resolved_source_io_path(parent)
+            names: dict[str, str] = {}
+            with os.scandir(resolved) as entries:
+                for item in entries:
+                    names.setdefault(os.path.normcase(item.name), item.name)
+            entry.value = (resolved, names)
+        except (OSError, ValueError):
+            entry.value = None
+        finally:
+            entry.ready.set()
+        return entry.value
+
+    def resolve(self, value: str | Path) -> tuple[Path, os.stat_result | None]:
+        """The resolved source path, and its ``lstat`` when one was taken."""
+        lexical = source_io_path(Path(value).expanduser())
+        if lexical.is_absolute() and lexical.name and lexical.parent != lexical:
+            folder = self._folder(lexical.parent)
+            name = None if folder is None else folder[1].get(os.path.normcase(lexical.name))
+            if name is not None:
+                candidate = source_io_path(folder[0] / name)
+                try:
+                    source_stat = os.lstat(candidate)
+                except (OSError, ValueError):
+                    source_stat = None
+                if (
+                    source_stat is not None
+                    and stat.S_ISREG(source_stat.st_mode)
+                    and not getattr(source_stat, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT
+                ):
+                    return candidate, source_stat
+        return resolved_source_io_path(value), None
 
 
 def _path_spelling_pairs(old: str | Path, new: str | Path) -> list[tuple[str, str]]:

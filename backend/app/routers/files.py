@@ -25,7 +25,13 @@ from ..services import import_inspection
 from ..services import import_file_hints
 from ..services import header_io
 from ..services import network_paths
-from ..services.source_paths import display_source_path, preview_source_io_path, resolved_source_io_path, source_io_path
+from ..services.source_paths import (
+    ParentFolderResolver,
+    display_source_path,
+    preview_source_io_path,
+    resolved_source_io_path,
+    source_io_path,
+)
 from ..services.source_extensions import MACCOR_CHANNEL_FORMAT, extension_key, source_suffix
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
@@ -204,6 +210,19 @@ def resolve_import_source_path(staged_name: str, source_path: str | None = None)
     if source_path:
         return resolved_source_io_path(source_path)
     return resolve_import_staged_path(staged_name)
+
+
+def _resolve_stage_a_source(
+    source_draft,
+    resolver: "ParentFolderResolver | None",
+) -> tuple[Path, os.stat_result | None]:
+    """Stage A's source path and, from a folder resolver (Spec 128.2 P1), its stat."""
+    try:
+        if resolver is not None and source_draft.source_path:
+            return resolver.resolve(source_draft.source_path)
+        return resolve_import_source_path(source_draft.staged_name, source_draft.source_path), None
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 def _continuation_read_path(draft) -> Path:
@@ -901,11 +920,23 @@ def _build_import_cache_worker(job: dict) -> dict:
         }
 
 
-def import_cache_worker_count(n_jobs: int, max_workers: int | None = None) -> int:
+IMPORT_CACHE_MAX_WORKERS = 4
+# Spec 128.2 P3: when every input is a local registration copy the build is
+# CPU-bound, so it may use more of the machine.
+IMPORT_CACHE_MAX_LOCAL_WORKERS = 8
+
+
+def import_cache_worker_count(
+    n_jobs: int,
+    max_workers: int | None = None,
+    *,
+    local_inputs: bool = False,
+) -> int:
     if n_jobs <= 25:
         return 1
     logical_cpus = os.cpu_count() or 1
-    cap = min(4, max(1, logical_cpus // 2), n_jobs)
+    limit = IMPORT_CACHE_MAX_LOCAL_WORKERS if local_inputs else IMPORT_CACHE_MAX_WORKERS
+    cap = min(limit, max(1, logical_cpus // 2), n_jobs)
     if max_workers is not None:
         cap = min(cap, max(1, int(max_workers)))
     return max(1, cap)
@@ -924,7 +955,11 @@ def build_import_caches_parallel(
     # settle any in-flight cache writes before dispatching
     for job in jobs:
         cache.wait_for_pending(job["hash"])
-    worker_count = import_cache_worker_count(len(jobs), max_workers=max_workers)
+    worker_count = import_cache_worker_count(
+        len(jobs),
+        max_workers=max_workers,
+        local_inputs=all(job.get("registration_copy") for job in jobs),
+    )
     if worker_count == 1:
         results = {}
         for job in jobs:
@@ -4791,6 +4826,15 @@ class RegistrationCopies:
         with self._lock:
             self._copies.append(copy)
 
+    def adopt(self, copy: Path, size: int) -> bool:
+        """Take ownership of a copy already on disk (an inspection copy), within the budget."""
+        with self._lock:
+            if self._handed_off or self._reserved + size > self.budget_bytes:
+                return False
+            self._reserved += size
+            self._copies.append(copy)
+            return True
+
     def hand_off(self) -> None:
         """The cache job owns the copies from now on."""
         with self._lock:
@@ -4854,6 +4898,33 @@ def _hash_into_registration_copy(
     return True
 
 
+# Spec 128.2 P4: an inspection copy is trusted only for a source whose mtime
+# was at least this much older than its inspection; a file a cycler may still
+# be writing is re-hashed.
+INSPECTION_COPY_SETTLED_NS = 5_000_000_000
+
+
+def _take_inspection_copy(prepared: dict, expected: parsing.SourceFingerprint):
+    if not _is_likely_network_path(prepared["source_path"]):
+        return None
+    return import_inspection.inspection_copies.take(
+        [prepared.get("submitted_path"), str(prepared["source_path"])], expected,
+    )
+
+
+def _inspection_copy_is_trusted(prepared: dict, expected: parsing.SourceFingerprint, entry) -> bool:
+    """The three conditions of Spec 128.2 P4 besides a live pool entry."""
+    if entry.copied_at_ns - expected.mtime_ns < INSPECTION_COPY_SETTLED_NS:
+        return False
+    try:
+        if entry.path.stat().st_size != expected.size:
+            return False
+        current = Path(prepared["source_path"]).stat()
+    except OSError:
+        return False
+    return (current.st_size, current.st_mtime_ns) == (expected.size, expected.mtime_ns)
+
+
 def _validate_prepared_source_fingerprint(
     prepared: dict,
     copies: RegistrationCopies | None = None,
@@ -4864,6 +4935,22 @@ def _validate_prepared_source_fingerprint(
         int(prepared["observed_mtime_ns"]),
     )
     prepared.pop("registration_copy", None)
+    prepared["identity_check"] = "hash"
+    if copies is not None:
+        # Spec 128.2 P4 (owner-approved relaxation of Spec 128 invariant 1):
+        # a network source inspection copied, unchanged in size and mtime and
+        # settled before it was inspected, gets a stat instead of a re-hash.
+        # Anything else falls through to the full re-hash below.
+        entry = _take_inspection_copy(prepared, expected)
+        if entry is not None:
+            if _inspection_copy_is_trusted(prepared, expected, entry):
+                prepared["identity_check"] = "inspection_copy"
+                if _wants_registration_copy(prepared) and copies.adopt(entry.path, expected.size):
+                    prepared["registration_copy"] = str(entry.path)
+                else:
+                    cache.discard_registration_copy(entry.path)
+                return
+            cache.discard_registration_copy(entry.path)
     if copies is not None and _wants_registration_copy(prepared):
         if _hash_into_registration_copy(prepared, expected, copies):
             return
@@ -4889,7 +4976,9 @@ def _validate_prepared_source_fingerprints(
     Registration runs this before its first relational write, so SQLite holds
     no write lock during the hash pass; ``_stat_guard_prepared_sources``
     covers the relational write itself. With ``copies``, network sources that
-    will get a cache job are hashed into a local copy for it (Spec 128.1).
+    will get a cache job are hashed into a local copy for it (Spec 128.1),
+    and a network source with a trusted inspection copy gets a stat instead
+    of the re-hash (Spec 128.2 P4, the owner's relaxation of invariant 1).
     """
 
     values = _prepared_values(prepared_sources)
@@ -4897,8 +4986,14 @@ def _validate_prepared_source_fingerprints(
     if pool is None:
         for prepared in values:
             check(prepared)
-        return
-    pool.run_in_order(check, values)
+    else:
+        pool.run_in_order(check, values)
+    trusted = sum(prepared.get("identity_check") == "inspection_copy" for prepared in values)
+    if trusted:
+        logger.info(
+            "registration trusted %d inspection copies and re-hashed %d sources",
+            trusted, len(values) - trusted,
+        )
 
 
 def _stat_guard_prepared_source(prepared: dict) -> None:
@@ -4997,6 +5092,7 @@ def _prepare_import_source_filesystem(
     inspection: object = None,
     allow_metadata_only: bool = False,
     read_mode: str = "safe",
+    source_stat: os.stat_result | None = None,
 ) -> dict:
     """The filesystem half of Stage A: no session, safe to run on a worker thread.
 
@@ -5005,9 +5101,12 @@ def _prepare_import_source_filesystem(
     is needed. When the header is read from the source (a cache miss, or a
     Permissive MPR whose binary layout is validated from the file), the
     pre/post stat pair around that read stays (Spec 128 invariant 6).
+    ``source_stat`` is a stat the caller just took of ``source_path`` (the
+    folder resolver's ``lstat`` of a regular file, Spec 128.2 P1).
     """
     try:
-        source_stat = source_path.stat()
+        if source_stat is None:
+            source_stat = source_path.stat()
     except FileNotFoundError as exc:
         raise HTTPException(404, f"Source file is missing: {filename}") from exc
     except OSError as exc:
@@ -5084,6 +5183,7 @@ def _prepare_import_source_file(
     allow_metadata_only: bool = False,
     existing_sources_by_hash: dict[str, SourceFile] | None = None,
     read_mode: str = "safe",
+    source_stat: os.stat_result | None = None,
 ) -> dict:
     """Prepare immutable source facts before the relational write transaction."""
     prepared = _prepare_import_source_filesystem(
@@ -5093,6 +5193,7 @@ def _prepare_import_source_file(
         inspection=inspection,
         allow_metadata_only=allow_metadata_only,
         read_mode=read_mode,
+        source_stat=source_stat,
     )
     file_hash = prepared["hash"]
     existing = (
@@ -6008,17 +6109,14 @@ def _register_imported_cells(
         for draft_index, draft in enumerate(req.cells)
         for source_draft in normalize_import_cell_sources(draft)
     ]
+    # Spec 128.2 P1: a network batch resolves each folder once, then takes one
+    # lstat per file; local batches resolve each file as before.
+    resolver = ParentFolderResolver() if io_pool.parallel else None
     if io_pool.uses_threads(len(stage_a_items)):
         def prepare_source_filesystem(item) -> dict:
             _draft_index, _draft, source_draft = item
-            try:
-                source_path = resolve_import_source_path(
-                    source_draft.staged_name,
-                    source_draft.source_path,
-                )
-            except ValueError as exc:
-                raise HTTPException(400, str(exc)) from exc
-            return _complete_prepared_import_source_file(
+            source_path, source_stat = _resolve_stage_a_source(source_draft, resolver)
+            prepared = _complete_prepared_import_source_file(
                 _prepare_import_source_filesystem(
                     source_path=source_path,
                     filename=source_draft.filename,
@@ -6026,9 +6124,12 @@ def _register_imported_cells(
                     inspection=source_draft.inspection,
                     allow_metadata_only=source_draft.allow_metadata_only,
                     read_mode=source_draft.read_mode,
+                    source_stat=source_stat,
                 ),
                 None,
             )
+            prepared["submitted_path"] = source_draft.source_path
+            return prepared
 
         completed_sources = 0
 
@@ -6070,13 +6171,7 @@ def _register_imported_cells(
                     current_item_label=draft.cell_name.strip() or sources[0].filename,
                 )
             for source_draft in normalize_import_cell_sources(draft):
-                try:
-                    source_path = resolve_import_source_path(
-                        source_draft.staged_name,
-                        source_draft.source_path,
-                    )
-                except ValueError as exc:
-                    raise HTTPException(400, str(exc)) from exc
+                source_path, source_stat = _resolve_stage_a_source(source_draft, resolver)
                 prepared_sources_by_staged_name[source_draft.staged_name] = _prepare_import_source_file(
                     db,
                     source_path=source_path,
@@ -6086,7 +6181,9 @@ def _register_imported_cells(
                     allow_metadata_only=source_draft.allow_metadata_only,
                     read_mode=source_draft.read_mode,
                     existing_sources_by_hash={},
+                    source_stat=source_stat,
                 )
+                prepared_sources_by_staged_name[source_draft.staged_name]["submitted_path"] = source_draft.source_path
                 source_hashes.add(prepared_sources_by_staged_name[source_draft.staged_name]["hash"])
 
     existing_sources_by_hash: dict[str, SourceFile] = {}

@@ -768,6 +768,25 @@ Local imports keep the serial, direct-read paths.
   deletion (the search indexer, an antivirus scan), whereas such a file can still be moved. A handle
   without delete sharing blocks even the file move; the claim retries for up to 1 s, then falls back
   and logs the reason (`registration_copy_<reason>` in the staging statistics).
+- **Inspection copies (Spec 128.2 P4).** A network inspection keeps the copy it hashed in
+  `import_inspection.inspection_copies` (in-process; 1 GiB, oldest evicted; 15 minutes; folders named
+  `i` + 7 hex so `sweep_inspection_copies` can remove a crashed process's after 15 minutes; emptied at
+  shutdown). Registration `take`s the entry for the submitted or resolved path and the inspected
+  identity, and **trusts it instead of re-hashing** only when a fresh stat of the original shows the
+  inspected size and mtime and the copy finished at least 5 s after that mtime
+  (`INSPECTION_COPY_SETTLED_NS`). This is the owner's relaxation of Spec 128 invariant 1. A trusted
+  copy becomes the registration copy (`RegistrationCopies.adopt`, within the 2 GiB budget); anything
+  else falls back to the 128.1 path. Test files are freshly written, so P4 tests age them with
+  `os.utime` first, or the 5 s rule silently sends them down the re-hash path.
+- **Stage A folder resolution (Spec 128.2 P1).** `Path.resolve()` of a file on a share is two opens
+  (`_getfinalpathname` twice: once to resolve, once to check the unprefixed spelling). Network Stage A
+  uses `source_paths.ParentFolderResolver`: each folder is resolved and listed once (the listing gives
+  each name's on-disk spelling, which `resolve()` also returns), then one `lstat` per file is both the
+  check that the leaf is a plain file and Stage A's stat. Links, reparse points, names the listing
+  lacks (8.3 aliases) and errors fall back to `resolved_source_io_path`.
+- **Cache results are published one transaction each, deliberately.** Batching them (Spec 128.2 P3)
+  breaks locked `test_import_flow` tests: each finished source must be visible as soon as its result
+  arrives, and the job must stop at the first result after every imported Cell was deleted.
 - **Publication.** `apply_import_cache_results` skips its stat only for a result marked
   `source_verified_after_write`, which the import worker sets for network jobs: every such build
   ends with a stat guard on the original after its last write.
