@@ -18,27 +18,23 @@ Newest first. "by" means the idea already existed on that date; its exact propos
 
 | Proposed (ISO week) | Idea | Section |
 |---|---|---|
-| 2026-12-06 (W49) | Check how OneDrive and SharePoint on-demand files are handled | Import, parsing, and data management |
+| 2026-12-06 (W49) | Tell damaged files apart from unreadable ones in "Files not fully indexed" | Import, parsing, and data management |
+| 2026-12-06 (W49) | Ask before continued-Cell folder tracking downloads online-only files | Import, parsing, and data management |
+| 2026-12-06 (W49) | Read the headers of online-only files on request | Import, parsing, and data management |
 | 2026-12-06 (W49) | Show BioLogic charge-CV current reconstructed from ΔQ/Δt, checked against EC-Lab | Analysis and scientific capabilities |
-| 2026-12-06 (W49) | Remove all duplicate or conflicting files in one click | Import, parsing, and data management |
-| 2026-12-06 (W49) | Cell database shows only 2 Cells after a large import | Import, parsing, and data management |
 | 2026-12-06 (W49) | Stop another folder flashing when opening a network folder | Import, parsing, and data management |
 | 2026-12-06 (W49) | Fix slow character deletion in the Load cells address bar | Import, parsing, and data management |
 | 2026-12-06 (W49) | Profile the folder walk during the daily index check on network locations | Performance and reliability |
 | 2026-12-05 (W49) | Lock the import footer while Cells are being registered | Import, parsing, and data management |
 | 2026-12-05 (W49) | Investigate repeated "Reconnecting" after indexing finishes | Import, parsing, and data management |
-| 2026-12-05 (W49) | Make "Some files need attention" actionable | Import, parsing, and data management |
 | 2026-12-05 (W49) | Recognize an original source that supersedes a portable-report copy | Import, parsing, and data management |
 | 2026-12-05 (W49) | Click a plot element to edit its settings | User interface and experience |
 | 2026-12-05 (W49) | Streamline the plot toolbar and navigation | User interface and experience |
 | 2026-12-05 (W49) | Rewrite overlong and technical tooltips | User interface and experience |
 | 2026-12-04 (W49) | Show time remaining and priority on search-location indexing progress | Import, parsing, and data management |
 | 2026-11-22 (W47) | Graceful abort when a network drive disconnects during scanning or reading | Import, parsing, and data management |
-| 2026-11-22 (W47) | Investigate "Load cells" failing to open the import dialog on first click | Import, parsing, and data management |
-| 2026-11-22 (W47) | Keep local folders and drives visible when the remembered startup path is unreachable | Import, parsing, and data management |
 | 2026-11-22 (W47) | Investigate and speed up network-folder navigation compared to Windows File Explorer | Import, parsing, and data management |
 | by 2026-11-22 (W47) | Staged cell additions in analysis | Product and workflow |
-| by 2026-11-22 (W47) | Create an analysis from the Cell database | Product and workflow |
 | by 2026-11-22 (W47) | Improve the Add Cells to analysis picker | Product and workflow |
 | by 2026-11-22 (W47) | Bulk data exporter | Product and workflow |
 | by 2026-11-22 (W47) | Report bugs and improvements with screenshots | Product and workflow |
@@ -76,54 +72,50 @@ entries and a quick look at the code; rescore an idea when you learn more.
 
 | # | Idea | I | E | R | Score |
 |---|---|---|---|---|---|
-| 1 | Lock the import footer: disable Import and Back while registering | 3 | 1 | 1 | 3.00 |
-| 2 | Cell database shows only 2 Cells after a large import | 4 | 2 | 1 | 2.67 |
-| 3 | Create an analysis from the Cell database | 4 | 2 | 1 | 2.67 |
-| 4 | Keep local folders and drives visible when the remembered startup path is unreachable | 4 | 2 | 2 | 2.00 |
-| 5 | Remove all duplicate or conflicting files in one click | 3 | 2 | 1 | 2.00 |
-| 6 | Make "Some files need attention" actionable | 3 | 2 | 1 | 2.00 |
-| 7 | Investigate "Load cells" failing to open the import dialog on first click | 3 | 2 | 1 | 2.00 |
-| 8 | Verify foreground responsiveness with three indexed NAS locations | 3 | 2 | 1 | 2.00 |
-| 9 | Check how OneDrive and SharePoint on-demand files are handled | 3 | 2 | 1 | 2.00 |
-| 10 | Recognize an original source that supersedes a portable-report copy: step 1, name the conflict | 2 | 1 | 1 | 2.00 |
-| 11 | Fix slow character deletion in the Load cells address bar | 2 | 1 | 1 | 2.00 |
-| 12 | Prevent false plot changes after PNG download | 2 | 1 | 1 | 2.00 |
-| 13 | Improve Cell-loading path navigation | 2 | 1 | 1 | 2.00 |
-| 14 | Repair non-consecutive specific-cycle plots | 5 | 3 | 3 | 1.67 |
-| 15 | Bulk data exporter | 3 | 3 | 1 | 1.50 |
-| 16 | Evaluate charge-side capacity retention | 3 | 2 | 2 | 1.50 |
-| 17 | Show BioLogic charge-CV current reconstructed from ΔQ/Δt, checked against EC-Lab | 5 | 4 | 3 | 1.43 |
-| 18 | Stop another folder flashing when opening a network folder | 2 | 2 | 1 | 1.33 |
-| 19 | Show time remaining and priority on search-location indexing progress | 2 | 2 | 1 | 1.33 |
-| 20 | Rewrite overlong and technical tooltips | 2 | 2 | 1 | 1.33 |
-| 21 | Staged cell additions in analysis | 2 | 2 | 1 | 1.33 |
-| 22 | Percentage-based plot reference lines | 2 | 2 | 1 | 1.33 |
-| 23 | Investigate and speed up network-folder navigation compared to Windows File Explorer | 3 | 3 | 2 | 1.20 |
-| 24 | Richer columns and ordering in the Cell adder | 3 | 3 | 2 | 1.20 |
-| 25 | Correct plot hover coordinates and pointer alignment | 3 | 3 | 2 | 1.20 |
-| 26 | Improve the Add Cells to analysis picker | 3 | 3 | 2 | 1.20 |
-| 27 | Graceful abort when a network drive disconnects during scanning or reading | 4 | 4 | 3 | 1.14 |
-| 28 | Automatically detect and tag DCIR and FC protocol segments | 5 | 5 | 4 | 1.11 |
-| 29 | Analysis landing page with categorized plot overview | 3 | 4 | 2 | 1.00 |
-| 30 | Select plot data points and inspect raw data | 3 | 4 | 2 | 1.00 |
-| 31 | Report bugs and improvements with screenshots | 3 | 4 | 2 | 1.00 |
-| 32 | Investigate repeated "Reconnecting" after indexing finishes | 3 | 3 | 3 | 1.00 |
-| 33 | Streamline the plot toolbar and navigation | 3 | 3 | 3 | 1.00 |
-| 34 | Prevent unnecessary cross-plot cache invalidation | 3 | 3 | 3 | 1.00 |
-| 35 | Lock the import footer: Cancel import that interrupts registration | 3 | 3 | 3 | 1.00 |
-| 36 | Configurable folder-browser columns and sorting | 2 | 3 | 1 | 1.00 |
-| 37 | Highlight curve points on hover | 2 | 2 | 2 | 1.00 |
-| 38 | Profile the folder walk during the daily index check on network locations | 2 | 2 | 2 | 1.00 |
-| 39 | Isolate updater process shutdown by release channel | 3 | 3 | 4 | 0.86 |
-| 40 | Click a plot element to edit its settings | 3 | 5 | 3 | 0.75 |
-| 41 | Make automatic updates non-interactive | 3 | 4 | 5 | 0.67 |
-| 42 | Recognize an original source that supersedes a portable-report copy: steps 2–3, detect and relink | 3 | 5 | 4 | 0.67 |
+| 1 | Verify foreground responsiveness with three indexed NAS locations | 3 | 2 | 1 | 2.00 |
+| 2 | Fix slow character deletion in the Load cells address bar | 2 | 1 | 1 | 2.00 |
+| 3 | Prevent false plot changes after PNG download | 2 | 1 | 1 | 2.00 |
+| 4 | Improve Cell-loading path navigation | 2 | 1 | 1 | 2.00 |
+| 5 | Tell damaged files apart from unreadable ones in "Files not fully indexed" | 2 | 1 | 1 | 2.00 |
+| 6 | Ask before continued-Cell folder tracking downloads online-only files | 2 | 1 | 1 | 2.00 |
+| 7 | Repair non-consecutive specific-cycle plots | 5 | 3 | 3 | 1.67 |
+| 8 | Bulk data exporter | 3 | 3 | 1 | 1.50 |
+| 9 | Evaluate charge-side capacity retention | 3 | 2 | 2 | 1.50 |
+| 10 | Show BioLogic charge-CV current reconstructed from ΔQ/Δt, checked against EC-Lab | 5 | 4 | 3 | 1.43 |
+| 11 | Stop another folder flashing when opening a network folder | 2 | 2 | 1 | 1.33 |
+| 12 | Show time remaining and priority on search-location indexing progress | 2 | 2 | 1 | 1.33 |
+| 13 | Rewrite overlong and technical tooltips | 2 | 2 | 1 | 1.33 |
+| 14 | Staged cell additions in analysis | 2 | 2 | 1 | 1.33 |
+| 15 | Percentage-based plot reference lines | 2 | 2 | 1 | 1.33 |
+| 16 | Read the headers of online-only files on request | 2 | 2 | 1 | 1.33 |
+| 17 | Investigate and speed up network-folder navigation compared to Windows File Explorer | 3 | 3 | 2 | 1.20 |
+| 18 | Richer columns and ordering in the Cell adder | 3 | 3 | 2 | 1.20 |
+| 19 | Correct plot hover coordinates and pointer alignment | 3 | 3 | 2 | 1.20 |
+| 20 | Improve the Add Cells to analysis picker | 3 | 3 | 2 | 1.20 |
+| 21 | Graceful abort when a network drive disconnects during scanning or reading | 4 | 4 | 3 | 1.14 |
+| 22 | Automatically detect and tag DCIR and FC protocol segments | 5 | 5 | 4 | 1.11 |
+| 23 | Analysis landing page with categorized plot overview | 3 | 4 | 2 | 1.00 |
+| 24 | Select plot data points and inspect raw data | 3 | 4 | 2 | 1.00 |
+| 25 | Report bugs and improvements with screenshots | 3 | 4 | 2 | 1.00 |
+| 26 | Investigate repeated "Reconnecting" after indexing finishes | 3 | 3 | 3 | 1.00 |
+| 27 | Streamline the plot toolbar and navigation | 3 | 3 | 3 | 1.00 |
+| 28 | Prevent unnecessary cross-plot cache invalidation | 3 | 3 | 3 | 1.00 |
+| 29 | Lock the import footer: Cancel import that interrupts registration | 3 | 3 | 3 | 1.00 |
+| 30 | Configurable folder-browser columns and sorting | 2 | 3 | 1 | 1.00 |
+| 31 | Highlight curve points on hover | 2 | 2 | 2 | 1.00 |
+| 32 | Profile the folder walk during the daily index check on network locations | 2 | 2 | 2 | 1.00 |
+| 33 | Isolate updater process shutdown by release channel | 3 | 3 | 4 | 0.86 |
+| 34 | Click a plot element to edit its settings | 3 | 5 | 3 | 0.75 |
+| 35 | Recognize an original source that supersedes a portable-report copy: steps 2–3, detect and relink | 3 | 5 | 4 | 0.67 |
+| 36 | Make automatic updates non-interactive | 3 | 4 | 5 | 0.67 |
 
 Notes on the ranking:
 
-- Items 4, 5, 7, 10, 11, 13 and 18 all touch the **Load cells** dialog; doing them as one
+- Rescored 2026-12-06 (W49) after Spec 129: its completed ideas left the ranking, and the
+  ideas it found were added.
+- Items 2, 4, 11 all touch the **Load cells** dialog; doing them as one
   branch lowers the effort of each.
-- Items 8 and 32 may have changed after Specs 127 and 128; recheck before planning them.
+- Items 1 and 26 may have changed after Specs 127 and 128; recheck before planning them.
 
 ## Product and workflow
 
@@ -140,18 +132,6 @@ Acceptance details to clarify later:
 - Whether staged additions should be visibly distinguished from existing analysis Cells.
 - Whether the regular confirmation action keeps the dialog open for further additions.
 - What should happen when the user removes a Cell that was already in the analysis.
-
-### Create an analysis from the Cell database — by 2026-11-22 (W47)
-
-Add a new button/action in the Cell database that creates an analysis directly from
-the selected Cell or Cells, reducing the need to open the analysis workflow first
-and add the Cells manually.
-
-Acceptance details to clarify later:
-
-- Whether the action is available for one Cell, multiple selected Cells, or both.
-- Whether it opens a new analysis immediately or first asks for an analysis name.
-- Whether the new analysis opens directly in the plot view.
 
 ### Improve the Add Cells to analysis picker — by 2026-11-22 (W47)
 
@@ -339,39 +319,6 @@ Acceptance details to clarify later:
 - Whether partially completed batch operations retain already-read items or roll back
   cleanly.
 
-### Investigate "Load cells" failing to open the import dialog on first click — 2026-11-22 (W47)
-
-Investigate why clicking **Load cells** can occasionally fail to open the cell-loading
-dialog on the first click. This was observed after restarting the application
-following a network-drive disconnect, though it is not yet confirmed whether it is
-caused by the prior network disconnect (for example, probing an unreachable
-last-visited network path) or by an independent frontend state / lazy-loading issue.
-
-Acceptance details to clarify later:
-
-- Whether a remembered unreachable network folder path blocks or delays modal open.
-- Whether the click is dropped while lazy-loading the import launcher chunk or waiting
-  on an initial query.
-- How to guarantee that clicking **Load cells** always opens the modal immediately.
-
-### Keep local folders and drives visible when the remembered startup path is unreachable — 2026-11-22 (W47)
-
-When the **Load cells** modal opens on a remembered last-visited network path that is
-no longer reachable (for example, after a network disconnect), the dialog currently
-stalls while waiting on that path and then shows a "path is not accessible" error
-while leaving the rest of the sidebar / local folders and drives empty. Ensure that
-local drives, known folders (Desktop, Documents, Downloads), and recent accessible
-locations always remain visible and navigable even when the initial or requested
-network path fails or times out, and avoid blocking initial modal interaction on a
-slow/offline UNC or mapped-drive path.
-
-Acceptance details to clarify later:
-
-- Whether known local roots/drives should be fetched independently or always included
-  in the error response when the target path is inaccessible.
-- Whether an unreachable remembered startup path should time out quickly and offer a
-  one-click fallback to a local default folder.
-
 ### Investigate and speed up network-folder navigation compared to Windows File Explorer — 2026-11-22 (W47)
 
 Even with the 180 ms delayed loading indicator in the **Load cells** browser, navigating
@@ -441,25 +388,6 @@ Acceptance details to clarify later:
   yet" beside real results).
 - Whether transient retries should be shown at all, or only once they persist.
 
-### Make "Some files need attention" actionable — 2026-12-05 (W49)
-
-A search location can show a **Some files need attention** badge (with counts such as
-"6 pending / 2 excluded / 7 metadata unavailable"), but the user cannot see which files
-are affected, why, or whether they need to do anything. The badge raises an alarm
-without a way to act on it. Let the user open the list of affected files with a short
-reason for each (unsupported format, unreadable, header metadata unavailable, still
-pending) and a clear next step where one exists, or say plainly that no action is needed.
-
-Acceptance details to clarify later:
-
-- Which states deserve a warning badge versus quiet information (excluded unsupported
-  files and pending files probably should not be warnings).
-- Where the file list lives (expandable card section, modal, or a filter in indexed
-  search) and how it copes with large counts.
-- Which actions to offer per file or reason (retry, open containing folder, exclude,
-  nothing needed).
-- Badge wording and severity that matches the visual style guide's feedback states.
-
 ### Recognize an original source that supersedes a portable-report copy — 2026-12-05 (W49)
 
 Observed workflow: a colleague shares a portable analysis with the source files embedded
@@ -477,8 +405,8 @@ and the final import do not use it.
 
 Possible improvements, from easiest to hardest:
 
-1. **Name the conflict.** Say which staged file collides with which existing Cell, and
-   show the error on that file's card rather than only in the footer.
+1. **Name the conflict.** Done in Spec 129 (part J): the error names the staged file and
+   the existing Cell it collides with.
 2. **Detect a superseding source.** When a staged file matches an existing Cell's name
    or similarity, compare the data: if the existing source's records are an exact prefix
    of the staged file (same header identity, identical rows up to the copy's end, the
@@ -509,10 +437,9 @@ drafts" and "Committing Cell registration" for a long time, but the footer staye
 nothing were running: **Import 190 cells** remained clickable, **Back** stayed enabled,
 and **Cancel** gave no sign of what it would do to the running registration.
 
-Proposed footer behavior while registration runs:
+Spec 129 (part A) disabled **Import** and **Back** while registration runs and turned
+**Cancel** into **Close**, which says that registration keeps running. What remains:
 
-- **Import** is disabled (greyed out, ideally showing that it is busy).
-- **Back** is disabled.
 - **Cancel** becomes a red **Cancel import** that interrupts the registration. Because
   registration commits as one transaction, cancelling before the commit leaves no
   partial Cells.
@@ -568,101 +495,51 @@ To check when this is picked up:
 - Whether it happens only on slow network folders or on local ones too.
 - Whether a single click (select) followed by Enter shows the same flash.
 
-### Cell database shows only 2 Cells after a large import — 2026-12-06 (W49)
+### Tell damaged files apart from unreadable ones in "Files not fully indexed" — 2026-12-06 (W49)
 
-Bug. The user imported 82 BioLogic `.mpr` files and removed some conflicting files by
-hand in the import dialog. The import finished, but back in the Cell database only 2
-Cells were listed and all the others, existing ones included, seemed to be gone. After
-moving to another page and back, every Cell was listed again. No data was lost.
+Found while building Spec 129 (part F). The list groups a file under **Could not be read**
+when its header read failed. A damaged or truncated file (for example a broken `.xlsx`)
+lands there too, next to files that failed only because a network share was briefly
+unavailable. **Retry** helps the second kind and never the first, so the list currently
+explains both in one sentence.
 
-What the code shows so far (not yet reproduced):
-
-- **Backend probably not at fault:** `GET /api/cells` (`list_cells` in
-  `backend/app/routers/library.py`) filters only on the Cell table (not archived,
-  optional search, tag or folder) and orders by name. Source summaries are added per Cell
-  with an empty default, so this query cannot drop a Cell for missing summaries or cache
-  state.
-- **Likely frontend view state.** When the import dialog hands off, `InboxPage` queues the
-  new Cell IDs for highlighting. `useImportedCellHighlight` then calls `setCellPage(...)`
-  to jump to the page that holds the first new Cell, and `LibraryPage` clamps the page
-  (`safeCellPage`). Leaving the page and coming back resets `cellPage` to 1. That fits the
-  symptom if the jump, or a clamp made while the list was still being refetched, left the
-  table on a nearly empty last page. A page jump would also explain why everything
-  "reappeared" without any backend change.
-- **Other candidate:** the table drew a stale or partial `["cells", searchQuery]`
-  result and nothing refetched it. The list refetches every 2 s only while some Cell is
-  still parsing.
-
-To check when this is picked up:
-
-- Whether the 2 Cells shown were new ones (highlighted) and whether the pager showed a
-  page other than 1.
-- Which build it happened on (Alpha or the Spec 128.2 Import Test build), and the page
-  size and sort in use.
-- Reproduce with a library larger than one page: import a batch, remove some conflicting
-  files from it, finish, and watch `cellPage` and the `/api/cells` responses during the
-  hand-off.
-- If it is the reveal jump: never land on a page that does not contain the revealed Cell,
-  and recompute the target only after the refreshed list has arrived.
-
-### Remove all duplicate or conflicting files in one click — 2026-12-06 (W49)
-
-When an import contains duplicate files, the user has to scroll through the file list,
-find each one and remove it by hand. Proposed: one button that removes all of them at
-once, next to the warning that reports them.
-
-What exists today (`frontend/src/pages/InboxPage.tsx`): a **Remove all already
-imported** button removes files that are exact duplicates of sources already in the
-library (red "duplicate" badge, orange "N already imported" banner). Nothing removes the
-other kinds in one step:
-
-- **Duplicates inside the same batch:** the same file selected twice, for example
-  through two paths or a copied folder.
-- **Cell name conflicts:** the red "Rename the conflicting Cell names before importing"
-  banner lists the files, but the user must find and fix each row.
+Possible improvement: record why the header read failed (I/O error or timeout versus a
+format error) and show damaged files under their own reason without **Retry**.
 
 Acceptance details to clarify later:
 
-- Which case the user hit in the 82-file `.mpr` import: in-batch duplicates, name
-  conflicts or both.
-- For in-batch duplicates, which copy to keep (first selected, or a preferred path) and
-  showing that choice before removing.
-- For name conflicts, whether "remove all" is right or a bulk "rename automatically"
-  (for example by appending the folder name) is better.
-- Clicking a file name in a warning should scroll to and select its row, so single
-  fixes don't need scrolling either.
-- One undo for the whole bulk removal.
+- Where the failure kind is stored in the search catalog, and whether a catalog schema
+  change is needed.
+- Whether a damaged file should still count toward "Some files need attention".
 
-### Check how OneDrive and SharePoint on-demand files are handled — 2026-12-06 (W49)
+### Ask before continued-Cell folder tracking downloads online-only files — 2026-12-06 (W49)
 
-Researchers often keep cycling data in OneDrive or in SharePoint libraries synced through
-OneDrive. With Files On-Demand, a file can be a cloud-only placeholder: it lists with its
-full size, but its contents download only when something reads it. Nothing in the
-backend checks for this today (no handling of the `RECALL_ON_DATA_ACCESS`,
-`RECALL_ON_OPEN` or `OFFLINE` file attributes was found).
+Found while checking OneDrive in Spec 129 (part I). Folder tracking (Spec 047.4) only stats
+the files already in a tracked folder, so freeing up space or downloading them causes no
+work. A new matching file, however, is inspected and hashed before it is appended, which
+downloads it when it is an online-only placeholder. The user asked for new files to be
+appended, so this is expected, but a tracked OneDrive folder that receives large files
+downloads each of them without a prompt.
 
-Check what each part of the app does with placeholders:
+Possible improvement: when a new candidate is online only, show it as waiting in the Cell's
+tracking panel with its size and an **Append** action, or add a per-watch setting to allow
+downloads.
 
-- **Folder browsing and import hints:** whether listing a folder or reading header
-  hints triggers downloads.
-- **Search-location indexing:** whether the header pass downloads every file in an
-  indexed OneDrive folder, which could pull gigabytes and fill the disk.
-- **Import:** full hashing and parsing read the whole file. Check how slow this is, how
-  failures look when offline, and whether downloaded files stay on the device afterwards.
-- **Source monitoring and change detection:** whether OneDrive's sync activity
-  (placeholder to downloaded, "Free up space") changes size, modification time or the
-  checksum, and whether the app then reports a changed or missing source wrongly.
-- **Live folder watching:** whether OneDrive events trigger spurious rescans.
+### Read the headers of online-only files on request — 2026-12-06 (W49)
+
+Since Spec 129 (part I), search indexing never reads an online-only file's header, so such
+files have no supplier, technique or protocol metadata and are missing from metadata
+filters until they are downloaded. **Files not fully indexed** lists them under **Online
+only**.
+
+Possible improvement: an action on that list that downloads the selected online-only files
+(after confirming the total size) and indexes their headers, optionally freeing up the space
+again afterwards.
 
 Acceptance details to clarify later:
 
-- Test on a real OneDrive folder with a mix of cloud-only, locally available and "Always
-  keep on this device" files, online and offline.
-- Whether indexing should skip cloud-only files' headers, or read them only with the
-  user's consent, and how the file list labels them.
-- Whether import should warn before downloading large cloud-only files, and show
-  download progress.
-- That a freed-up (dehydrated) source is not reported as changed or deleted.
+- Whether freeing up space afterwards is safe to automate through the Windows Cloud Files
+  API, and how the action behaves offline.
 
 ## User interface and experience
 
@@ -947,5 +824,9 @@ Promoted to [Spec 129](specs/129-backlog-import-and-library-fixes.md) on 2026-12
 1–10): lock the import footer (disable Import and Back), Cell database shows only 2 Cells,
 create an analysis from the Cell database, unreachable remembered path, remove duplicates in
 one click, "Some files need attention", Load cells first click, NAS responsiveness check,
-OneDrive on-demand files, and naming the conflict (portable-copy step 1). Their entries stay
-here until Spec 129 is merged.
+OneDrive on-demand files, and naming the conflict (portable-copy step 1). Implemented there
+and removed from this file: create an analysis from the Cell database, Cell database shows
+only 2 Cells, unreachable remembered path, remove duplicates in one click, "Some files need
+attention", Load cells first click, and OneDrive on-demand files. The import-footer and
+portable-copy entries stay for their remaining parts (**Cancel import**; detect and relink).
+The NAS responsiveness check stays until the owner decides how to run it.

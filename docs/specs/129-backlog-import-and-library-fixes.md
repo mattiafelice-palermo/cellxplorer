@@ -1,6 +1,6 @@
 # 129 — Import and library fixes from the backlog top ten
 
-**Status:** Planned (2026-12-06).
+**Status:** Implemented (A–G, I, J), in review; H on hold (2026-12-06).
 **Branch:** `feature/backlog-import-library-fixes`, from `main` after the `0.29.0-alpha.69` release
 commit.
 **Source:** the owner picked the ten highest-scoring ideas in the priority ranking of
@@ -204,4 +204,59 @@ Implement all parts, then run an independent review cycle with **Opus 5.5 at ext
 
 ## Measurements and findings
 
-_To be filled in by the implementing session._
+### H. NAS responsiveness check
+
+On hold (2026-12-06). When asked for the three network locations, the owner asked what the
+check covers and whether it is still relevant after Specs 127 and 128. No network location
+was read or measured. The backlog entry stays until the owner decides.
+
+### I. OneDrive and SharePoint on-demand files
+
+Checked on 2026-12-06, first with `os.stat` only on the owner's synced OneDrive folder, then
+with the owner's approval in a test folder `C:\Users\matti\OneDrive\CellXplorer-spec129-test`
+holding two golden `.ndax` files (about 1 MB). OneDrive's **Free up space** (`attrib -P +U`)
+made them cloud-only; the folder was deleted afterwards. The isolated branch backend and Vite
+dev server ran with a disposable data root.
+
+- **Attributes.** Of the first 5000 files in the owner's OneDrive, 4989 carried
+  `RECALL_ON_DATA_ACCESS` (0x400000); none carried `RECALL_ON_OPEN` or `OFFLINE`; 3 were pinned
+  and 399 unpinned. A freed-up test file read `0x500020` (archive, unpinned,
+  `RECALL_ON_DATA_ACCESS`); once downloaded it read `0x20`. A new folder only becomes a OneDrive
+  placeholder folder (reparse point) once OneDrive has picked it up, about a minute here; until
+  then **Free up space** does nothing.
+- **Size and modified time** stay the same through downloading and freeing up space, so only
+  the attributes tell the two states apart.
+- **Before this spec**, nothing checked these attributes. Clicking an online-only file in Load
+  cells started a voltage preview and an inspection, which read and so downloaded it; header
+  hints and search indexing read the header of every listed or indexed file, downloading each
+  one; checksum source checks hashed every source.
+- **Browsing** (`/api/imports/browse`) only stats: both files stayed cloud-only and were flagged
+  `online_only`.
+- **Header hints** returned `online_only` with the supplier guessed from the extension, without
+  reading. The files stayed cloud-only.
+- **Search indexing** catalogued both files as **Online only** (`metadata_state =
+  "online_only"`), not pending and not a warning; **Files not fully indexed** lists them under
+  that reason. The files stayed cloud-only. Online-only files are re-checked by stat on each scan
+  and indexed normally once they are local.
+- **Load cells.** The row reads "Online only"; the preview offers **Download and preview**
+  instead of reading; **Continue** asks "Download online-only files?" with the total size. No
+  preview or inspection request was sent before confirming, and the files stayed cloud-only
+  until **Download and continue**. The import then downloaded them (`0x20`) and they stay on the
+  device, as OneDrive keeps a downloaded copy. The two golden files are byte-identical, so the
+  review correctly offered one Cell and a "Duplicate of …" label.
+- **Automatic source monitoring** (metadata mode) stats every source and hashes only when size
+  or modified time change, so a placeholder state change never reads the file or reports it
+  changed. A unit test fakes this.
+- **Explicit Check sources** (checksum mode) hashed every source and so downloaded the freed-up
+  source. Fixed here: an online-only source whose size and modified time match the recorded
+  values is reported online without being read. On the real test it stayed cloud-only (55 of 56
+  sources hashed) and nothing was reported changed. When size or time differ it is still hashed.
+- **Live search watching** subscribes to file-name, folder-name and last-write changes only, so
+  downloading or freeing up space raises no events and no rescans.
+- **Continued-Cell folder tracking** only stats the files already in a tracked folder. A new
+  matching file is inspected and hashed before it is appended, which downloads it if it is
+  online only. That is what the user asked for, so it is unchanged; asking first is a backlog
+  idea.
+- **Offline behaviour** (OneDrive signed out or no network) was not tested: it would have meant
+  disconnecting the owner's machine. Reading an online-only file offline fails with an I/O
+  error, which import and preview already report as an unreadable file.
