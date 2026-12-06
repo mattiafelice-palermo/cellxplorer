@@ -19,22 +19,28 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 from app import models  # noqa: E402
 from app.db import Base  # noqa: E402
-from app.migrations.versions import v0008_source_list_index  # noqa: E402
+from app.migrations.registry import CURRENT_SCHEMA_REVISION  # noqa: E402
+from app.migrations.versions import v0008_source_list_index, v0009_source_picker_index  # noqa: E402
 from app.models import Cell, CellMetadata, SourceFile, Test, TestFile  # noqa: E402
 from app.routers import library  # noqa: E402
-from app.services import database_maintenance  # noqa: E402
+from app.services import database_maintenance, network_paths  # noqa: E402
 from app.services.database_migrations import migrate_database  # noqa: E402
 from backend.app.services.filesystem_cleanup import TemporaryDirectory  # noqa: E402
 
 INDEX = database_maintenance.SOURCE_LIST_INDEX
+PICKER_INDEX = database_maintenance.SOURCE_PICKER_INDEX
 
 
 def _create_schema(engine) -> None:
-    """The current schema as production has it: create_all plus migration 0008's index."""
+    """The current schema as production has it: create_all plus the indexes of migrations 0008 and 0009."""
     Base.metadata.create_all(engine)
     with engine.begin() as connection:
         connection.exec_driver_sql(
             f"CREATE INDEX {INDEX} ON source_files ({', '.join(v0008_source_list_index.COLUMNS)})"
+        )
+        connection.exec_driver_sql(
+            f"CREATE INDEX {PICKER_INDEX} ON source_files "
+            f"({', '.join(v0009_source_picker_index.KEY_COLUMNS)}, {v0009_source_picker_index.TECHNIQUE_EXPRESSION})"
         )
 
 
@@ -263,7 +269,9 @@ class SourceListIndexMigrationTests(unittest.TestCase):
             with engine.connect() as connection:
                 for table, rows in before.items():
                     self.assertEqual(connection.exec_driver_sql(f"SELECT * FROM {table} ORDER BY 1").all(), rows, table)
-                self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0008")
+                self.assertEqual(
+                    connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), CURRENT_SCHEMA_REVISION
+                )
                 columns = [row[2] for row in connection.exec_driver_sql(f"PRAGMA index_info({INDEX})")]
                 self.assertEqual(tuple(columns), v0008_source_list_index.COLUMNS)
                 stat = connection.exec_driver_sql("SELECT stat FROM sqlite_stat1 WHERE idx = ?", (INDEX,)).scalar_one()
@@ -312,6 +320,323 @@ class SourceListIndexMigrationTests(unittest.TestCase):
                 self.assertEqual(stat, v0008_source_list_index.FIXED_STATISTIC)
                 self.assertFalse(database_maintenance.ensure_source_list_statistics(connection))
             engine.dispose()
+
+
+def _former_picker_techniques(db: Session, cell_ids: list[int]) -> list[tuple]:
+    """The picker's technique query before Spec 128.1 (bound json_extract paths), as the parity oracle."""
+    technique = func.coalesce(
+        func.json_extract(SourceFile.header_meta, "$.settings.technique"),
+        func.json_extract(SourceFile.header_meta, "$.technique"),
+        func.json_extract(SourceFile.header_meta, "$.technique_family"),
+        func.json_extract(SourceFile.header_meta, "$.protocol.technique"),
+        func.json_extract(SourceFile.header_meta, "$.protocol.name"),
+    )
+    return [
+        tuple(row)
+        for row in db.query(Test.cell_id, TestFile.position, technique)
+        .join(TestFile, TestFile.test_id == Test.id)
+        .join(SourceFile, SourceFile.id == TestFile.file_id)
+        .filter(Test.cell_id.in_(cell_ids))
+        .order_by(Test.cell_id, TestFile.position)
+        .all()
+    ]
+
+
+PICKER_HEADERS = [
+    None,
+    {},
+    {"technique": "GCPL"},
+    {"settings": {"technique": "CP"}, "technique": "ignored"},
+    {"technique_family": "Neware protocol"},
+    {"protocol": {"technique": "OCV"}},
+    {"protocol": {"name": "Formation 3x C/10"}},
+    {"settings": {"technique": {"technique": "MB", "name": "x"}}},
+    {"technique": ["a", "b"]},
+    {"technique": 7},
+    {"technique": None, "technique_family": "fallback"},
+    {"pad": "x" * 9000, "technique": "after padding"},
+]
+
+
+class PickerTechniqueIndexTests(unittest.TestCase):
+    """Spec 128.1 P3: the picker's technique facet comes from a covering expression index."""
+
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.root = Path(self._tmp.name).resolve()
+        self.path = self.root / "library.db"
+        self.engine = _engine(self.path)
+        _create_schema(self.engine)
+        self.Session = sessionmaker(bind=self.engine, autoflush=False, expire_on_commit=False)
+
+    def tearDown(self):
+        self.engine.dispose()
+        self._tmp.cleanup()
+
+    def populate(self, *, copies: int = 1) -> list[int]:
+        with self.Session() as db:
+            identifier = 0
+            for repeat in range(copies):
+                for index, header in enumerate(PICKER_HEADERS):
+                    cell = Cell(name=f"picker {repeat}-{index:02d}")
+                    test = Test(cell=cell, name="internal")
+                    db.add_all([cell, test])
+                    for position in range(2):
+                        identifier += 1
+                        db.add(TestFile(test=test, position=position, file=SourceFile(
+                            hash=f"{identifier:064d}", path=f"C:/data/{identifier}.mpr", filename=f"{identifier}.mpr",
+                            size=1, ext="mpr", parser_version="bl:1", observed_mtime_ns=identifier, header_meta=header,
+                        )))
+            db.commit()
+            return [cell_id for (cell_id,) in db.query(Cell.id).order_by(Cell.id)]
+
+    def picker_statement(self, cell_ids: list[int]) -> tuple[str, object]:
+        statements: list[tuple[str, object]] = []
+
+        def capture(_conn, _cursor, statement, parameters, _context, _many):
+            statements.append((statement, parameters))
+
+        event.listen(self.engine, "before_cursor_execute", capture)
+        try:
+            with self.Session() as db:
+                library._cell_picker_source_summaries(db, cell_ids)
+        finally:
+            event.remove(self.engine, "before_cursor_execute", capture)
+        return next(item for item in statements if "json_extract" in item[0])
+
+    def test_the_query_spells_the_migrations_expression(self):
+        self.assertEqual(database_maintenance.picker_technique_sql(), v0009_source_picker_index.TECHNIQUE_EXPRESSION)
+        self.assertEqual(database_maintenance.PICKER_TECHNIQUE_PATHS, v0009_source_picker_index.TECHNIQUE_PATHS)
+        self.assertEqual(database_maintenance.SOURCE_PICKER_INDEX, v0009_source_picker_index.INDEX_NAME)
+
+    def test_the_facets_match_the_former_query(self):
+        cell_ids = self.populate()
+        with self.Session() as db:
+            former = _former_picker_techniques(db, cell_ids)
+            summaries = library._cell_picker_source_summaries(db, cell_ids)
+        self.assertEqual(len(former), 2 * len(PICKER_HEADERS))
+        for cell_id, position, technique in former:
+            facet = summaries[cell_id]["source_facets"][position]
+            label = str(technique).strip()[:64] if isinstance(technique, (str, int, float)) else ""
+            if label.startswith(("{", "[")):
+                import json as _json
+
+                decoded = _json.loads(label)
+                label = str(decoded.get("technique") or "").strip()[:64] if isinstance(decoded, dict) else ""
+            self.assertEqual(facet["technique"], label or None, (cell_id, position, technique))
+        with self.engine.connect() as connection:
+            rows = connection.exec_driver_sql(
+                "SELECT " + database_maintenance.picker_technique_sql("header_meta") + " FROM source_files ORDER BY id"
+            ).scalars().all()
+        self.assertEqual(rows, [technique for _, _, technique in former])
+
+    def test_the_join_reads_the_covering_index_and_never_header_meta(self):
+        cell_ids = self.populate(copies=20)
+        self.engine.dispose()
+        with closing(sqlite3.connect(self.path, isolation_level=None)) as connection:
+            self.assertTrue(database_maintenance.ensure_source_list_statistics(connection))
+            self.assertEqual(
+                connection.execute("SELECT stat FROM sqlite_stat1 WHERE idx = ?", (PICKER_INDEX,)).fetchone()[0],
+                v0009_source_picker_index.FIXED_STATISTIC,
+            )
+        statement, parameters = self.picker_statement(cell_ids)
+        with self.engine.connect() as connection:
+            plan = [row[-1] for row in connection.exec_driver_sql("EXPLAIN QUERY PLAN " + statement, parameters)]
+        self.assertTrue(any(f"COVERING INDEX {PICKER_INDEX}" in step for step in plan), plan)
+        self.assertFalse(any("source_files USING INTEGER PRIMARY KEY" in step for step in plan), plan)
+
+    def test_a_malformed_header_gives_no_technique_and_does_not_fail_the_write(self):
+        cell_ids = self.populate()
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("UPDATE source_files SET header_meta = '{not json' WHERE id = 3")
+        with self.Session() as db:
+            summaries = library._cell_picker_source_summaries(db, cell_ids)
+        cell_id = cell_ids[1]
+        self.assertIsNone(summaries[cell_id]["source_facets"][0]["technique"])
+
+
+class PickerIndexMigrationTests(unittest.TestCase):
+    def test_0009_adds_the_expression_index_and_its_statistic_and_preserves_rows(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "cellxplorer.db"
+            engine = _engine(path)
+            Base.metadata.create_all(engine)
+            with engine.begin() as connection:
+                connection.exec_driver_sql("CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY NOT NULL)")
+                connection.exec_driver_sql("INSERT INTO alembic_version VALUES ('0008')")
+                v0008_source_list_index.upgrade(None, connection)  # a real 0008 database
+            with Session(engine) as db:
+                _populate(db, cells=12, seed=4, header_bytes=3000)
+                db.query(SourceFile).filter(SourceFile.id == 1).update({"header_meta": {"technique": "GCPL"}})
+                db.commit()
+            with engine.connect() as connection:
+                before = {
+                    table: connection.exec_driver_sql(f"SELECT * FROM {table} ORDER BY 1").all()
+                    for table in ("cells", "tests", "test_files", "source_files")
+                }
+            status = migrate_database(engine, path, backup_dir=root / "backups")
+            self.assertTrue(status.compatible, status)
+            with engine.connect() as connection:
+                for table, rows in before.items():
+                    self.assertEqual(connection.exec_driver_sql(f"SELECT * FROM {table} ORDER BY 1").all(), rows, table)
+                self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0009")
+                columns = [row[2] for row in connection.exec_driver_sql(f"PRAGMA index_info({PICKER_INDEX})")]
+                self.assertEqual(columns, [*v0009_source_picker_index.KEY_COLUMNS, None])
+                stat = connection.exec_driver_sql("SELECT stat FROM sqlite_stat1 WHERE idx = ?", (PICKER_INDEX,)).scalar_one()
+                self.assertEqual(stat, v0009_source_picker_index.FIXED_STATISTIC)
+            engine.dispose()
+            with closing(sqlite3.connect(path, isolation_level=None)) as connection:
+                self.assertEqual(
+                    database_maintenance.source_list_statistic(connection, PICKER_INDEX),
+                    v0009_source_picker_index.FIXED_STATISTIC,
+                )
+                self.assertFalse(database_maintenance.ensure_source_list_statistics(connection))
+                connection.execute("ANALYZE")
+                self.assertTrue(database_maintenance.ensure_source_list_statistics(connection))
+                for name, expected in (
+                    (INDEX, v0008_source_list_index.FIXED_STATISTIC),
+                    (PICKER_INDEX, v0009_source_picker_index.FIXED_STATISTIC),
+                ):
+                    stat = connection.execute("SELECT stat FROM sqlite_stat1 WHERE idx = ?", (name,)).fetchone()[0]
+                    self.assertEqual(stat, expected, name)
+
+
+class NetworkTailMtimeTests(unittest.TestCase):
+    """Spec 128.1 P3: a network tail never holds the picker; local tails keep the stat-and-wait."""
+
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.root = Path(self._tmp.name).resolve()
+        self.engine = _engine(self.root / "library.db")
+        _create_schema(self.engine)
+        self.Session = sessionmaker(bind=self.engine, autoflush=False, expire_on_commit=False)
+        self.share = self.root / "share"
+        self.share.mkdir()
+        self.local = self.root / "local"
+        self.local.mkdir()
+        library._reset_network_tail_mtimes()
+
+    def tearDown(self):
+        library._reset_network_tail_mtimes()
+        self.engine.dispose()
+        self._tmp.cleanup()
+
+    def add_cell(self, name: str, tail: Path, stored_ns: int) -> int:
+        tail.write_bytes(b"source")
+        with self.Session() as db:
+            cell = Cell(name=name)
+            test = Test(cell=cell, name="internal")
+            db.add_all([cell, test, TestFile(test=test, position=0, file=SourceFile(
+                hash=name.ljust(64, "0"), path=str(tail), filename=tail.name, size=6, ext="ndax",
+                observed_mtime_ns=stored_ns, header_meta={"technique": "GCPL"},
+            ))])
+            db.commit()
+            return cell.id
+
+    @staticmethod
+    def iso(ns: int) -> str:
+        from datetime import datetime, timezone
+
+        return datetime.fromtimestamp(ns / 1_000_000_000, tz=timezone.utc).isoformat()
+
+    def summaries(self, cell_ids):
+        with self.Session() as db:
+            return library._cell_picker_source_summaries(db, cell_ids)
+
+    def wait_for_refresh(self, path: Path) -> None:
+        import time
+
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            with library._network_tail_mtime_lock:
+                if str(path) in library._network_tail_mtimes and str(path) not in library._network_tail_refreshing:
+                    return
+            time.sleep(0.01)
+        self.fail("the background refresh did not finish")
+
+    def test_a_network_tail_never_waits_and_shows_the_refreshed_value_next_time(self):
+        import threading
+        import time
+
+        stored, actual = 1_600_000_000_000_000_000, 1_700_000_000_000_000_000
+        tail = self.share / "tail.ndax"
+        cell_id = self.add_cell("network", tail, stored)
+        os.utime(tail, ns=(actual, actual))
+        release = threading.Event()
+        real_stat = library._cell_picker_source_mtime_ns
+
+        def slow_share_stat(path):
+            release.wait(10)
+            return real_stat(path)
+
+        with network_paths.treat_as_network(self.share), \
+                patch.object(library, "_cell_picker_source_mtime_ns", slow_share_stat):
+            started = time.monotonic()
+            first = self.summaries([cell_id])[cell_id]
+            elapsed = time.monotonic() - started
+            # Asked again while the refresh is still running: no second stat is queued.
+            again = self.summaries([cell_id])[cell_id]
+            release.set()
+            self.wait_for_refresh(tail)
+            second = self.summaries([cell_id])[cell_id]
+        self.assertLess(elapsed, library._CELL_PICKER_STAT_TIMEOUT_SECONDS / 2)
+        self.assertEqual(first["last_modified_at"], self.iso(stored))
+        self.assertEqual(again["last_modified_at"], self.iso(stored))
+        self.assertEqual(second["last_modified_at"], self.iso(actual))
+
+    def test_a_fresh_value_is_reused_and_a_stale_one_refreshed(self):
+        stored, actual = 1_600_000_000_000_000_000, 1_700_000_000_000_000_000
+        tail = self.share / "tail.ndax"
+        cell_id = self.add_cell("network", tail, stored)
+        os.utime(tail, ns=(actual, actual))
+        calls = []
+        real_stat = library._cell_picker_source_mtime_ns
+
+        def counting(path):
+            calls.append(path)
+            return real_stat(path)
+
+        with network_paths.treat_as_network(self.share), patch.object(library, "_cell_picker_source_mtime_ns", counting):
+            self.summaries([cell_id])
+            self.wait_for_refresh(tail)
+            self.summaries([cell_id])
+            self.assertEqual(len(calls), 1)
+            with library._network_tail_mtime_lock:
+                value, _checked = library._network_tail_mtimes[str(tail)]
+                library._network_tail_mtimes[str(tail)] = (value, 0.0)
+            result = self.summaries([cell_id])[cell_id]
+            self.wait_for_refresh(tail)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(result["last_modified_at"], self.iso(actual))
+
+    def test_an_unreachable_network_tail_keeps_the_stored_mtime(self):
+        stored = 1_600_000_000_000_000_000
+        tail = self.share / "gone.ndax"
+        cell_id = self.add_cell("gone", tail, stored)
+        tail.unlink()
+        with network_paths.treat_as_network(self.share):
+            self.summaries([cell_id])
+            self.wait_for_refresh(tail)
+            result = self.summaries([cell_id])[cell_id]
+        self.assertEqual(result["last_modified_at"], self.iso(stored))
+
+    def test_a_local_tail_is_still_statted_while_the_response_waits(self):
+        stored, actual = 1_600_000_000_000_000_000, 1_700_000_000_000_000_000
+        tail = self.local / "tail.ndax"
+        cell_id = self.add_cell("local", tail, stored)
+        os.utime(tail, ns=(actual, actual))
+        result = self.summaries([cell_id])[cell_id]
+        self.assertEqual(result["last_modified_at"], self.iso(actual))
+        with library._network_tail_mtime_lock:
+            self.assertEqual(dict(library._network_tail_mtimes), {})
+
+    def test_the_memo_is_bounded(self):
+        with patch.object(library, "_NETWORK_TAIL_MTIME_MAX_ENTRIES", 3):
+            for index in range(5):
+                library._refresh_network_tail_mtime(str(self.share / f"{index}.ndax"))
+        with library._network_tail_mtime_lock:
+            self.assertEqual(list(library._network_tail_mtimes), [str(self.share / f"{index}.ndax") for index in (2, 3, 4)])
 
 
 class _MaintenanceCase(unittest.TestCase):

@@ -6,7 +6,9 @@ import logging
 import math
 import os
 import threading
+from collections import OrderedDict
 from functools import lru_cache
+from time import monotonic
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -17,7 +19,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import case, func
+from sqlalchemy import case, func, literal_column
 from sqlalchemy.orm import Session, selectinload
 
 from ..config import CALC_VERSION
@@ -38,6 +40,7 @@ from ..models import (
     TestFile,
 )
 from ..services import background_jobs
+from ..services import database_maintenance, network_paths
 from ..services.activity_log import record_activity
 from ..services import maccor_metadata
 from ..services.source_extensions import MACCOR_CHANNEL_FORMAT, extension_key
@@ -995,20 +998,76 @@ def _cell_picker_source_mtime_ns(path: str) -> int | None:
         return None
 
 
+# Spec 128.1: a network tail path is never statted while the picker waits.
+# The response uses the last value a background stat found, and each request
+# refreshes entries older than this. The refreshes run on their own pool so
+# they never delay a local tail's stat.
+_NETWORK_TAIL_MTIME_FRESH_SECONDS = 30.0
+_NETWORK_TAIL_MTIME_MAX_ENTRIES = 20_000
+_network_tail_mtime_lock = threading.Lock()
+_network_tail_mtimes: OrderedDict[str, tuple[int | None, float]] = OrderedDict()
+_network_tail_refreshing: set[str] = set()
+_network_tail_stat_executor = thread_pool_executor(
+    max_workers=8,
+    thread_name_prefix="cell-picker-network-stat",
+)
+
+
+def _refresh_network_tail_mtime(path: str) -> None:
+    modified_ns = None
+    try:
+        modified_ns = _cell_picker_source_mtime_ns(path)
+    finally:
+        with _network_tail_mtime_lock:
+            _network_tail_mtimes[path] = (modified_ns, monotonic())
+            _network_tail_mtimes.move_to_end(path)
+            while len(_network_tail_mtimes) > _NETWORK_TAIL_MTIME_MAX_ENTRIES:
+                _network_tail_mtimes.popitem(last=False)
+            _network_tail_refreshing.discard(path)
+
+
+def _network_tail_mtimes_now(paths) -> dict[str, int]:
+    """Known mtimes of network tail paths, without waiting; queue stale ones for a refresh."""
+    now = monotonic()
+    known: dict[str, int] = {}
+    stale: list[str] = []
+    with _network_tail_mtime_lock:
+        for path in paths:
+            entry = _network_tail_mtimes.get(path)
+            if entry is not None and entry[0] is not None:
+                known[path] = entry[0]
+            if (entry is None or now - entry[1] > _NETWORK_TAIL_MTIME_FRESH_SECONDS) and path not in _network_tail_refreshing:
+                _network_tail_refreshing.add(path)
+                stale.append(path)
+    for path in stale:
+        try:
+            _network_tail_stat_executor.submit(_refresh_network_tail_mtime, path)
+        except RuntimeError:  # interpreter shutdown
+            with _network_tail_mtime_lock:
+                _network_tail_refreshing.discard(path)
+    return known
+
+
+def _reset_network_tail_mtimes() -> None:
+    """Forget every remembered network tail mtime (tests)."""
+    with _network_tail_mtime_lock:
+        _network_tail_mtimes.clear()
+        _network_tail_refreshing.clear()
+
+
 def _cell_picker_source_summaries(db: Session, cell_ids: list[int]) -> dict[int, dict]:
     """Return compact source facets and the ordered tail file modification time.
 
     This is a single scalar-column query: it deliberately does not materialize
-    each SourceFile or its potentially large complete header document.
+    each SourceFile or its potentially large complete header document. The
+    technique expression is spelled exactly as migration 0009 indexes it, so
+    SQLite reads it from that covering index and never reads ``header_meta``
+    (Spec 128.1).
     """
     if not cell_ids:
         return {}
-    technique = func.coalesce(
-        func.json_extract(SourceFile.header_meta, "$.settings.technique"),
-        func.json_extract(SourceFile.header_meta, "$.technique"),
-        func.json_extract(SourceFile.header_meta, "$.technique_family"),
-        func.json_extract(SourceFile.header_meta, "$.protocol.technique"),
-        func.json_extract(SourceFile.header_meta, "$.protocol.name"),
+    technique = literal_column(
+        database_maintenance.picker_technique_sql(f"{SourceFile.__tablename__}.header_meta")
     )
     rows = (
         db.query(
@@ -1083,6 +1142,8 @@ def _cell_picker_source_summaries(db: Session, cell_ids: list[int]) -> dict[int,
         for summary in summaries.values()
         if summary["_tail_path"]
     }
+    network_tails = {path for path in tail_paths if network_paths.is_network_path(path)}
+    tail_paths -= network_tails
     stat_futures = {
         _cell_picker_stat_executor.submit(_cell_picker_source_mtime_ns, path): path
         for path in sorted(
@@ -1105,6 +1166,8 @@ def _cell_picker_source_summaries(db: Session, cell_ids: list[int]) -> dict[int,
         # cancelled, and each unfinished source keeps its last observed mtime.
         for future in pending:
             future.cancel()
+
+    actual_mtimes.update(_network_tail_mtimes_now(sorted(network_tails)))
 
     for summary in summaries.values():
         tail_path = summary.pop("_tail_path")
