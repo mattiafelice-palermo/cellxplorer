@@ -126,13 +126,21 @@ class _RegistrationCase(unittest.TestCase):
         self.engine, self.Session = _file_session(self.root)
         self.sources_root = self.root / "share"
         self.sources_root.mkdir()
+        # Registration copies (Spec 128.1) go to this test's own cache folder.
+        self.cache_patch = patch.object(cache, "CACHE_DIR", self.root / "cache")
+        self.cache_patch.start()
         self.start_cache = patch.object(files, "start_import_cache_jobs", return_value={"queued": False})
         self.start_cache.start()
 
     def tearDown(self):
         self.start_cache.stop()
+        self.cache_patch.stop()
         self.engine.dispose()
         self._tmp.cleanup()
+
+    def staging_entries(self) -> list[Path]:
+        root = cache.staging_root()
+        return list(root.iterdir()) if root.exists() else []
 
     def register(self, request, *, network: bool):
         db = self.Session()
@@ -293,6 +301,14 @@ class RegistrationIOBudgetTests(_RegistrationCase):
             count(path, "hash")
             return real_hash(path, *args, **kwargs)
 
+        real_copy = cache.copy_source_to_staging
+
+        def counting_copy(path, *args, **kwargs):
+            # Spec 128.1: the hash pass may hash a network source into a local
+            # copy for the cache build; that is its one full read.
+            count(path, "hash")
+            return real_copy(path, *args, **kwargs)
+
         def phased(name, phase):
             original = getattr(files, name)
 
@@ -310,7 +326,7 @@ class RegistrationIOBudgetTests(_RegistrationCase):
                 phased("_validate_prepared_source_fingerprint", "hash_pass"), \
                 phased("_stat_guard_prepared_source", "commit_guard"), \
                 patch.object(os, "stat", counting_stat), \
-                patch.object(parsing, "compute_hash", counting_hash):
+                patch.object(parsing, "compute_hash", counting_hash),                 patch.object(cache, "copy_source_to_staging", counting_copy):
             self.register(request, network=True)
         n = len(paths)
         self.assertEqual(counts.get(("stage_a", "stat")), n)
@@ -1093,6 +1109,301 @@ class _nothing:
 
     def __exit__(self, *exc):
         return False
+
+
+class RegistrationCopyTests(_RegistrationCase):
+    """Spec 128.1 P2: the final hash pass copies network sources for the cache job."""
+
+    def jobs(self) -> list[dict]:
+        return self.start_cache.target.start_import_cache_jobs.call_args.args[1]
+
+    def test_network_registration_hands_each_cache_job_a_verified_copy(self):
+        paths = _make_sources(self.sources_root, 5)
+        self.register(_request(paths), network=True)
+        jobs = self.jobs()
+        self.assertEqual(len(jobs), 5)
+        for job in jobs:
+            copy = Path(job["registration_copy"])
+            self.assertEqual(copy.parent.parent, cache.staging_root().resolve())
+            self.assertEqual(copy.name, Path(job["path"]).name)
+            self.assertEqual(copy.read_bytes(), Path(job["path"]).read_bytes())
+            self.assertEqual(parsing.compute_hash(copy), job["hash"])
+        self.assertEqual(len(self.staging_entries()), 5)
+
+    def test_local_registration_makes_no_copy(self):
+        paths = _make_sources(self.sources_root, 5)
+        self.register(_request(paths), network=False)
+        self.assertTrue(all("registration_copy" not in job for job in self.jobs()))
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_only_sources_that_get_a_cache_job_are_copied(self):
+        with network_paths.treat_as_network(self.sources_root):
+            path = str(self.sources_root / "a.ndax")
+            self.assertTrue(files._wants_registration_copy({"source_path": path, "cache_ready": False, "metadata_only": False}))
+            self.assertFalse(files._wants_registration_copy({"source_path": path, "cache_ready": True, "metadata_only": False}))
+            self.assertFalse(files._wants_registration_copy({"source_path": path, "cache_ready": False, "metadata_only": True}))
+        self.assertFalse(files._wants_registration_copy({"source_path": path, "cache_ready": False, "metadata_only": False}))
+
+    def test_a_change_during_the_copying_hash_pass_fails_and_leaves_no_copy(self):
+        paths = _make_sources(self.sources_root, 5)
+        real_copy = cache.copy_source_to_staging
+
+        def change_one(source, *args, **kwargs):
+            if Path(source).name == paths[2].name:
+                with open(source, "ab") as handle:
+                    handle.write(b"appended by the cycler")
+            return real_copy(source, *args, **kwargs)
+
+        with patch.object(cache, "copy_source_to_staging", change_one):
+            with self.assertRaises(files.HTTPException) as raised:
+                self.register(_request(paths), network=True)
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertEqual(raised.exception.detail["code"], "source_identity_unstable")
+        self.assertEqual(raised.exception.detail["filename"], paths[2].name)
+        self.assertEqual(self.registered_cells(), 0)
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_a_same_size_rewrite_before_the_hash_pass_still_fails_the_digest(self):
+        paths = _make_sources(self.sources_root, 4)
+        request = _request(paths)
+        real_validate = files._validate_prepared_source_fingerprints
+
+        def rewrite_then_validate(*args, **kwargs):
+            _same_size_rewrite(paths[1])
+            return real_validate(*args, **kwargs)
+
+        with patch.object(files, "_validate_prepared_source_fingerprints", rewrite_then_validate):
+            with self.assertRaises(files.HTTPException) as raised:
+                self.register(request, network=True)
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_a_failure_after_the_hash_pass_removes_every_copy(self):
+        paths = _make_sources(self.sources_root, 5)
+
+        def fail(*_args, **_kwargs):
+            self.assertEqual(len(self.staging_entries()), 5)
+            raise files.HTTPException(409, "changed before commit")
+
+        with patch.object(files, "_stat_guard_prepared_sources", fail):
+            with self.assertRaises(files.HTTPException):
+                self.register(_request(paths), network=True)
+        self.assertEqual(self.registered_cells(), 0)
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_a_failed_cache_handoff_removes_every_copy(self):
+        paths = _make_sources(self.sources_root, 4)
+        self.start_cache.target.start_import_cache_jobs.side_effect = RuntimeError("no thread")
+        try:
+            with self.assertRaises(RuntimeError):
+                self.register(_request(paths), network=True)
+        finally:
+            self.start_cache.target.start_import_cache_jobs.side_effect = None
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_the_budget_limits_the_copies_and_the_rest_are_only_hashed(self):
+        paths = _make_sources(self.sources_root, 5)
+        size = paths[0].stat().st_size
+        with patch.object(cache, "REGISTRATION_COPY_BUDGET_BYTES", size * 2 + size // 2):
+            self.register(_request(paths), network=True)
+        copies = [job for job in self.jobs() if job.get("registration_copy")]
+        self.assertEqual(len(copies), 2)
+        self.assertEqual(len(self.staging_entries()), 2)
+        self.assertEqual(self.registered_cells(), 5)
+
+    def test_a_staging_write_failure_hashes_without_a_copy(self):
+        paths = _make_sources(self.sources_root, 4)
+
+        def cannot_write(*_args, **_kwargs):
+            raise cache.StagingWriteError("disk full")
+
+        with patch.object(cache, "copy_source_to_staging", cannot_write):
+            self.register(_request(paths), network=True)
+        self.assertTrue(all("registration_copy" not in job for job in self.jobs()))
+        self.assertEqual(self.staging_entries(), [])
+        self.assertEqual(self.registered_cells(), 4)
+
+    def test_a_fallback_reason_hashes_without_a_copy(self):
+        paths = _make_sources(self.sources_root, 4)
+        with patch.object(cache, "STAGING_MAX_BYTES", 10):
+            self.register(_request(paths), network=True)
+        self.assertTrue(all("registration_copy" not in job for job in self.jobs()))
+        self.assertEqual(self.staging_entries(), [])
+
+
+class RegistrationCopyBuildTests(_StagedBuildCase):
+    """Spec 128.1 P2: the cache build parses registration's copy."""
+
+    def registration_copy(self, path: Path, fingerprint: parsing.SourceFingerprint) -> Path:
+        folder = cache.new_staging_dir()
+        copy = folder / path.name
+        cache.copy_source_to_staging(path, copy, expected=fingerprint, file_hash=fingerprint.hash)
+        return copy
+
+    def frames(self, fingerprint: parsing.SourceFingerprint, identity: str):
+        return (
+            pd.read_parquet(cache.raw_path(fingerprint.hash, identity)),
+            pd.read_parquet(cache.cycles_path(fingerprint.hash, identity)),
+        )
+
+    def test_build_parses_the_copy_without_opening_the_original(self):
+        path, fingerprint = self.source()
+        copy = self.registration_copy(path, fingerprint)
+        with patch.object(parsing, "compute_hash", wraps=parsing.compute_hash) as digest, _SourceIO(path) as io_count:
+            info = self.build(path, fingerprint, registration_copy=copy)
+        self.assertFalse(info.get("cached"))
+        self.assertEqual(io_count.opens, 0)
+        # Only the pre-publish and post-write guards touch the original.
+        self.assertEqual(io_count.stats, 2)
+        # One hash, of the local copy.
+        self.assertEqual([Path(call.args[0]) for call in digest.call_args_list], [copy])
+        self.assertEqual(cache.staging_statistics(), {"registration_copy": 1})
+        self.assertEqual(self.staging_entries(), [])
+        identity = info["parser_version"]
+        raw, cycles = self.frames(fingerprint, identity)
+        # Same output as a direct build of the original.
+        cache.remove_hash_cache(fingerprint.hash)
+        direct = cache.build(fingerprint.hash, path, expected_fingerprint=fingerprint, prepare_time_capacity=False)
+        self.assertEqual(direct["parser_version"], identity)
+        direct_raw, direct_cycles = self.frames(fingerprint, identity)
+        pd.testing.assert_frame_equal(raw, direct_raw)
+        pd.testing.assert_frame_equal(cycles, direct_cycles)
+        self.assertEqual(
+            {key: info[key] for key in ("rows", "cycles", "total_charge_capacity_mah", "total_discharge_capacity_mah")},
+            {key: direct[key] for key in ("rows", "cycles", "total_charge_capacity_mah", "total_discharge_capacity_mah")},
+        )
+
+    def test_an_altered_copy_falls_back_to_the_share(self):
+        path, fingerprint = self.source()
+        copy = self.registration_copy(path, fingerprint)
+        _same_size_rewrite(copy)
+        info = self.build(path, fingerprint, registration_copy=copy)
+        self.assertFalse(info.get("cached"))
+        self.assertEqual(cache.staging_statistics(), {"registration_copy_unusable": 1, "staged": 1})
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_a_missing_copy_falls_back_to_the_share(self):
+        path, fingerprint = self.source()
+        copy = self.registration_copy(path, fingerprint)
+        cache.discard_registration_copy(copy)
+        info = self.build(path, fingerprint, registration_copy=copy)
+        self.assertFalse(info.get("cached"))
+        self.assertEqual(cache.staging_statistics(), {"registration_copy_unusable": 1, "staged": 1})
+
+    def test_a_change_to_the_original_before_the_build_is_rejected(self):
+        path, fingerprint = self.source()
+        copy = self.registration_copy(path, fingerprint)
+        with open(path, "ab") as handle:
+            handle.write(b"appended after registration")
+        with self.assertRaises(cache.SourceChangedDuringBuild):
+            self.build(path, fingerprint, registration_copy=copy)
+        self.assertFalse(cache.raw_path(fingerprint.hash, parsing.parser_identity(copy)).exists())
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_a_change_during_parsing_of_the_copy_is_rejected(self):
+        path, fingerprint = self.source()
+        copy = self.registration_copy(path, fingerprint)
+        real_parse = parsing.parse_timeseries
+
+        def parse_and_change(parse_path, **kwargs):
+            frame = real_parse(parse_path, **kwargs)
+            with open(path, "ab") as handle:
+                handle.write(b"changed")
+            return frame
+
+        with patch.object(parsing, "parse_timeseries", side_effect=parse_and_change):
+            with self.assertRaises(cache.SourceChangedDuringBuild):
+                self.build(path, fingerprint, registration_copy=copy)
+        self.assertFalse(cache.raw_path(fingerprint.hash, parsing.parser_identity(copy)).exists())
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_a_path_outside_the_staging_folder_is_neither_used_nor_removed(self):
+        path, fingerprint = self.source()
+        foreign = self.root / "elsewhere" / path.name
+        foreign.parent.mkdir()
+        shutil.copyfile(path, foreign)
+        self.assertIsNone(cache.registration_copy_owner(foreign))
+        self.assertIsNone(cache.registration_copy_owner(cache.staging_root() / path.name))
+        self.build(path, fingerprint, registration_copy=foreign)
+        self.assertTrue(foreign.exists())
+        self.assertEqual(cache.staging_statistics(), {"registration_copy_unusable": 1, "staged": 1})
+
+    def test_a_copy_with_another_name_is_not_used(self):
+        path, fingerprint = self.source()
+        folder = cache.new_staging_dir()
+        renamed = folder / ("other" + path.suffix)
+        shutil.copyfile(path, renamed)
+        self.build(path, fingerprint, registration_copy=renamed)
+        self.assertEqual(cache.staging_statistics(), {"registration_copy_unusable": 1, "staged": 1})
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_a_local_build_removes_a_copy_it_does_not_use(self):
+        path, fingerprint = self.source()
+        copy = self.registration_copy(path, fingerprint)
+        cache.build(fingerprint.hash, path, expected_fingerprint=fingerprint, prepare_time_capacity=False, registration_copy=copy)
+        self.assertEqual(cache.staging_statistics(), {})
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_the_claimed_copy_survives_the_staging_sweep(self):
+        path, fingerprint = self.source()
+        copy = self.registration_copy(path, fingerprint)
+        old = time.time() - 2 * cache.STAGING_STALE_SECONDS
+        os.utime(copy, (old, old))
+        os.utime(copy.parent, (old, old))
+        verified = cache._usable_registration_copy(fingerprint.hash, path, copy, fingerprint)
+        self.assertEqual(verified, copy)
+        self.assertEqual(cache.sweep_staging(), 0)
+        self.assertTrue(copy.exists())
+
+    def test_the_import_worker_passes_the_copy(self):
+        path, fingerprint = self.source()
+        copy = self.registration_copy(path, fingerprint)
+        job = {
+            "staged_name": "00-a",
+            "hash": fingerprint.hash,
+            "path": str(path),
+            "source_fingerprint": {"hash": fingerprint.hash, "size": fingerprint.size, "mtime_ns": fingerprint.mtime_ns},
+            "network_source": True,
+            "registration_copy": str(copy),
+        }
+        result = files._build_import_cache_worker(job)
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(result["source_verified_after_write"])
+        self.assertEqual(cache.staging_statistics(), {"registration_copy": 1})
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_the_cache_job_removes_copies_it_never_reached(self):
+        paths = [self.source(name)[0] for name in ("a", "b", "c")]
+        copies = []
+        jobs = []
+        for index, path in enumerate(paths):
+            fingerprint = parsing.capture_source_fingerprint(path)
+            copy = self.registration_copy(path, fingerprint)
+            copies.append(copy)
+            jobs.append({
+                "staged_name": f"{index:02d}", "hash": fingerprint.hash, "path": str(path),
+                "source_fingerprint": {"hash": fingerprint.hash, "size": fingerprint.size, "mtime_ns": fingerprint.mtime_ns},
+                "network_source": True, "registration_copy": str(copy),
+            })
+        for failure in (RuntimeError("pool broke"), None):
+            with self.subTest(failure=failure):
+                for job, copy, path in zip(jobs, copies, paths):
+                    if not copy.exists():
+                        copy.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(path, copy)
+
+                def stop_early(*_args, **_kwargs):
+                    if failure is not None:
+                        raise failure
+                    return {}
+
+                with patch.object(files, "build_import_caches_parallel", stop_early), \
+                        patch.object(files, "SessionLocal"), \
+                        patch.object(files.background_jobs, "update_item"), \
+                        patch.object(files.background_jobs, "update_job"), \
+                        patch.object(files, "record_activity"):
+                    files.run_import_cache_jobs({job["staged_name"]: index for index, job in enumerate(jobs)}, jobs, 1)
+                self.assertEqual(self.staging_entries(), [])
 
 
 if __name__ == "__main__":

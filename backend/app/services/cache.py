@@ -2794,6 +2794,8 @@ STAGING_DIR_NAME = "tmp"
 STAGING_MAX_BYTES = 512 * 1024 * 1024
 STAGING_FREE_SPACE_MARGIN_BYTES = 256 * 1024 * 1024
 STAGING_STALE_SECONDS = 3600.0
+# Copies one registration may keep for its cache job (Spec 128.1).
+REGISTRATION_COPY_BUDGET_BYTES = 2 * 1024 * 1024 * 1024
 _STAGING_COPY_CHUNK_BYTES = 1024 * 1024
 # Leave room below MAX_PATH for the names parsers add inside a folder.
 _STAGING_MAX_PATH_UNITS = 248
@@ -2860,7 +2862,7 @@ def _path_units(path: Path) -> int:
     return len(os.path.abspath(str(path)).encode("utf-16-le", errors="surrogatepass")) // 2
 
 
-def _staging_fallback_reason(
+def staging_fallback_reason(
     source_path: str | Path,
     expected: parsing.SourceFingerprint,
 ) -> str | None:
@@ -2978,6 +2980,72 @@ def copy_source_to_staging(
     return current
 
 
+def registration_copy_owner(copy: str | Path) -> Path | None:
+    """The private staging folder that holds ``copy``, or None if it is not one.
+
+    Only a file directly inside ``cache/tmp/<folder>/`` qualifies, so a job
+    payload can never make a build read or delete anything else.
+    """
+    try:
+        candidate = Path(os.path.abspath(str(copy)))
+        root = Path(os.path.abspath(str(staging_root())))
+    except (OSError, ValueError):
+        return None
+    folder = candidate.parent
+    if folder.parent != root or not folder.name or candidate.name in {"", ".", ".."}:
+        return None
+    return folder
+
+
+def discard_registration_copy(copy: str | Path | None) -> None:
+    """Remove a registration copy and its private folder; a missing one is fine."""
+    if copy is None:
+        return
+    folder = registration_copy_owner(copy)
+    if folder is not None:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def _usable_registration_copy(
+    file_hash: str,
+    source_path: str | Path,
+    copy: str | Path,
+    expected: parsing.SourceFingerprint,
+) -> Path | None:
+    """The verified registration copy (Spec 128.1), or None to read the share instead.
+
+    Registration hashed the source into this copy before its commit, and the
+    copy is hashed again here in full: the build's one hash, of the bytes it
+    will parse. The original is not touched: no read of it happens before the
+    pre-publish guard, which compares it with the registered fingerprint, so a
+    stat here would only repeat that guard (Spec 128 P2).
+    """
+    if expected.hash.casefold() != file_hash.casefold():
+        raise SourceChangedDuringBuild("Cache source identity does not match the supplied content hash.")
+    folder = registration_copy_owner(copy)
+    if folder is None:
+        return None
+    local = folder / Path(copy).name
+    if local.name != Path(source_path).name:
+        return None
+    try:
+        # Claim it: the staging sweep keeps folders touched in the last hour.
+        os.utime(folder)
+        os.utime(local)
+        local_size = local.stat().st_size
+    except OSError:
+        return None
+    if local_size != expected.size:
+        return None
+    try:
+        local_hash = parsing.compute_hash(local)
+    except OSError:
+        return None
+    if local_hash.casefold() != expected.hash.casefold():
+        return None
+    return local
+
+
 def _build_staged(
     file_hash: str,
     source_path: str | Path,
@@ -2986,15 +3054,25 @@ def _build_staged(
     read_mode: str,
     expected_fingerprint: parsing.SourceFingerprint,
     prepare_time_capacity: bool,
+    verified_copy: Path | None = None,
 ) -> dict:
-    staging_dir = new_staging_dir()
-    staging_file = staging_dir / Path(source_path).name
+    """Parse a local copy of a network source; ``verified_copy`` is registration's."""
+    if verified_copy is None:
+        staging_dir = new_staging_dir()
+        staging_file = staging_dir / Path(source_path).name
+    else:
+        staging_dir = verified_copy.parent
+        staging_file = verified_copy
     original = Path(source_path)
     try:
-        fingerprint = copy_source_to_staging(
-            source_path, staging_file, expected=expected_fingerprint, file_hash=file_hash,
-        )
-        _record_staging("staged")
+        if verified_copy is None:
+            fingerprint = copy_source_to_staging(
+                source_path, staging_file, expected=expected_fingerprint, file_hash=file_hash,
+            )
+            _record_staging("staged")
+        else:
+            fingerprint = expected_fingerprint
+            _record_staging("registration_copy")
         # The copy is verified, so the identity read needs no source guards.
         parser_identity = parsing.parser_identity(staging_file, read_mode=read_mode)
         work, owner = _start_cache_build(
@@ -3028,6 +3106,7 @@ def build(
     expected_fingerprint: parsing.SourceFingerprint | None = None,
     prepare_time_capacity: bool = True,
     network_source: bool = False,
+    registration_copy: str | Path | None = None,
 ) -> dict:
     """Parse source file and (re)build raw + cycles caches at that SOURCE's
     own current effective parser identity (Spec 040.3) and the current calc
@@ -3049,9 +3128,30 @@ def build(
     ``network_source=True`` (Spec 128) reads a network source once, into a
     local staging copy that is hashed while it is written, and parses the
     copy. The guards still check the original path. A large file, a nearly
-    full disk or a long staging path keeps the direct read."""
+    full disk or a long staging path keeps the direct read.
+
+    ``registration_copy`` (Spec 128.1) is the copy registration's final hash
+    pass wrote. It is used when the original still has the registered size and
+    mtime and the copy hashes to the registered digest; otherwise the build
+    copies from the share as above. The build removes it either way."""
+    if network_source and expected_fingerprint is not None and registration_copy is not None:
+        try:
+            verified = _usable_registration_copy(file_hash, source_path, registration_copy, expected_fingerprint)
+            if verified is not None:
+                return _build_staged(
+                    file_hash, source_path, force,
+                    read_mode=read_mode,
+                    expected_fingerprint=expected_fingerprint,
+                    prepare_time_capacity=prepare_time_capacity,
+                    verified_copy=verified,
+                )
+            _record_staging("registration_copy_unusable")
+        finally:
+            discard_registration_copy(registration_copy)
+    elif registration_copy is not None:
+        discard_registration_copy(registration_copy)
     if network_source and expected_fingerprint is not None:
-        reason = _staging_fallback_reason(source_path, expected_fingerprint)
+        reason = staging_fallback_reason(source_path, expected_fingerprint)
         if reason is None:
             try:
                 return _build_staged(

@@ -6,6 +6,8 @@ import os
 import re
 import threading
 import contextvars
+import functools
+import shutil
 import uuid
 import json
 import hashlib
@@ -876,6 +878,7 @@ def _build_import_cache_worker(job: dict) -> dict:
             expected_fingerprint=fingerprint,
             **({"read_mode": job["read_mode"]} if job.get("read_mode", "safe") != "safe" else {}),
             **({"network_source": True} if network_source else {}),
+            **({"registration_copy": job["registration_copy"]} if job.get("registration_copy") else {}),
         )
         return {
             "staged_name": job["staged_name"],
@@ -1070,6 +1073,20 @@ def _ensure_terminal_background_job(background_job_id: int) -> None:
 
 
 def run_import_cache_jobs(
+    source_file_ids_by_staged_name: dict[str, int],
+    cache_jobs: list[dict],
+    background_job_id: int,
+) -> None:
+    try:
+        _run_import_cache_jobs(source_file_ids_by_staged_name, cache_jobs, background_job_id)
+    finally:
+        # Spec 128.1: each build removes its registration copy; these are the
+        # ones a stopped, abandoned or failed job never reached.
+        for cache_job in cache_jobs:
+            cache.discard_registration_copy(cache_job.get("registration_copy"))
+
+
+def _run_import_cache_jobs(
     source_file_ids_by_staged_name: dict[str, int],
     cache_jobs: list[dict],
     background_job_id: int,
@@ -4713,12 +4730,112 @@ def _source_identity_unstable(prepared: dict) -> HTTPException:
     )
 
 
-def _validate_prepared_source_fingerprint(prepared: dict) -> None:
+class RegistrationCopies:
+    """Local copies registration's final hash pass makes for the cache build (Spec 128.1).
+
+    A network source that will get a cache job is hashed into a staging copy
+    instead of only hashed, so the cache build parses that copy and does not
+    read the share again. Registration owns the copies until it hands them to
+    the cache job; ``discard_all`` removes the ones it still owns.
+    """
+
+    def __init__(self, *, budget_bytes: int | None = None):
+        self.budget_bytes = cache.REGISTRATION_COPY_BUDGET_BYTES if budget_bytes is None else budget_bytes
+        self._lock = threading.Lock()
+        self._reserved = 0
+        self._copies: list[Path] = []
+        self._handed_off = False
+
+    def reserve(self, size: int) -> bool:
+        with self._lock:
+            if self._handed_off or self._reserved + size > self.budget_bytes:
+                return False
+            self._reserved += size
+            return True
+
+    def release(self, size: int) -> None:
+        with self._lock:
+            self._reserved = max(0, self._reserved - size)
+
+    def add(self, copy: Path) -> None:
+        with self._lock:
+            self._copies.append(copy)
+
+    def hand_off(self) -> None:
+        """The cache job owns the copies from now on."""
+        with self._lock:
+            self._handed_off = True
+            self._copies = []
+
+    def discard_all(self) -> None:
+        with self._lock:
+            copies, self._copies = self._copies, []
+        for copy in copies:
+            cache.discard_registration_copy(copy)
+
+
+def _wants_registration_copy(prepared: dict) -> bool:
+    return (
+        not prepared.get("cache_ready")
+        and not prepared.get("metadata_only")
+        and _is_likely_network_path(prepared["source_path"])
+    )
+
+
+def _hash_into_registration_copy(
+    prepared: dict,
+    expected: parsing.SourceFingerprint,
+    copies: RegistrationCopies,
+) -> bool:
+    """Hash the source into a staging copy; False to hash it without one.
+
+    The check is the one ``capture_source_fingerprint`` makes: a stat before
+    and after the read, and digest, size and mtime equal to the inspection's.
+    """
+    if cache.staging_fallback_reason(prepared["source_path"], expected) is not None:
+        return False
+    if not copies.reserve(expected.size):
+        return False
+    try:
+        staging_dir = cache.new_staging_dir()
+    except cache.StagingWriteError:
+        copies.release(expected.size)
+        return False
+    copy = staging_dir / Path(prepared["source_path"]).name
+    try:
+        cache.copy_source_to_staging(
+            prepared["source_path"], copy, expected=expected, file_hash=expected.hash,
+        )
+    except cache.StagingWriteError:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        copies.release(expected.size)
+        return False
+    except parsing.SourceIdentityError as exc:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        copies.release(expected.size)
+        raise _source_identity_unstable(prepared) from exc
+    except BaseException:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        copies.release(expected.size)
+        raise
+    copies.add(copy)
+    prepared["registration_copy"] = str(copy)
+    return True
+
+
+def _validate_prepared_source_fingerprint(
+    prepared: dict,
+    copies: RegistrationCopies | None = None,
+) -> None:
     expected = parsing.SourceFingerprint(
         str(prepared["hash"]),
         int(prepared["size"]),
         int(prepared["observed_mtime_ns"]),
     )
+    prepared.pop("registration_copy", None)
+    if copies is not None and _wants_registration_copy(prepared):
+        if _hash_into_registration_copy(prepared, expected, copies):
+            return
     try:
         current = parsing.capture_source_fingerprint(
             prepared["source_path"],
@@ -4734,20 +4851,23 @@ def _validate_prepared_source_fingerprints(
     prepared_sources: object,
     *,
     pool: ImportFilesystemPool | None = None,
+    copies: RegistrationCopies | None = None,
 ) -> None:
     """Re-hash every prepared source in full (safety invariant 1 of Spec 128).
 
     Registration runs this before its first relational write, so SQLite holds
     no write lock during the hash pass; ``_stat_guard_prepared_sources``
-    covers the relational write itself.
+    covers the relational write itself. With ``copies``, network sources that
+    will get a cache job are hashed into a local copy for it (Spec 128.1).
     """
 
     values = _prepared_values(prepared_sources)
+    check = functools.partial(_validate_prepared_source_fingerprint, copies=copies)
     if pool is None:
         for prepared in values:
-            _validate_prepared_source_fingerprint(prepared)
+            check(prepared)
         return
-    pool.run_in_order(_validate_prepared_source_fingerprint, values)
+    pool.run_in_order(check, values)
 
 
 def _stat_guard_prepared_source(prepared: dict) -> None:
@@ -5723,12 +5843,16 @@ def _create_imported_cells_impl_raw(
     # Network batches overlap their SMB round trips on one bounded pool for the
     # whole registration (Spec 128 P1); local batches keep the serial path.
     io_pool = ImportFilesystemPool(parallel=_import_request_uses_network(req))
+    # Spec 128.1: local copies of network sources for the cache job. Until
+    # the job takes them over, any failure removes them.
+    copies = RegistrationCopies()
     try:
         return _register_imported_cells(
-            req, db, job_id=job_id, submission_id=submission_id, io_pool=io_pool
+            req, db, job_id=job_id, submission_id=submission_id, io_pool=io_pool, copies=copies
         )
     finally:
         io_pool.close()
+        copies.discard_all()
 
 
 def _register_imported_cells(
@@ -5738,6 +5862,7 @@ def _register_imported_cells(
     job_id: int | None,
     submission_id: int | None,
     io_pool: ImportFilesystemPool,
+    copies: RegistrationCopies | None = None,
 ):
     if not req.cells:
         raise HTTPException(400, "No files selected")
@@ -5984,7 +6109,7 @@ def _register_imported_cells(
     # stat guard immediately before commit covers the relational write.
     if job_id is not None:
         background_jobs.update_job(job_id, phase_detail="Verifying source contents")
-    _validate_prepared_source_fingerprints(prepared_sources_by_staged_name, pool=io_pool)
+    _validate_prepared_source_fingerprints(prepared_sources_by_staged_name, pool=io_pool, copies=copies)
 
     next_folder_positions = {
         folder_id: max(
@@ -6089,6 +6214,11 @@ def _register_imported_cells(
                             "mtime_ns": prepared_source["observed_mtime_ns"],
                         },
                         **({"network_source": True} if _is_likely_network_path(prepared_source["source_path"]) else {}),
+                        **(
+                            {"registration_copy": prepared_source["registration_copy"]}
+                            if prepared_source.get("registration_copy")
+                            else {}
+                        ),
                     }
                 )
         pending_cells.append(
@@ -6228,6 +6358,8 @@ def _register_imported_cells(
             description="Cell registration committed",
         )
     cache_handoff = start_import_cache_jobs(source_file_ids_by_staged_name, cache_jobs)
+    if copies is not None:
+        copies.hand_off()
     return {
         "created": created,
         "replicate_group": replicate_groups[0] if len(replicate_groups) == 1 else None,
