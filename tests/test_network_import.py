@@ -1735,6 +1735,26 @@ class ParentFolderResolverTests(unittest.TestCase):
                     self.assertEqual(str(path), str(source_paths.resolved_source_io_path(value)))
                 finally:
                     odd.unlink()
+        # A folder ending in a dot or space, next to the folder without it:
+        # resolved on its own, Win32 would strip it and list the other one.
+        for suffix in (" ", "..", ". "):
+            with self.subTest(folder_suffix=repr(suffix)):
+                plain_folder = self.root / "run"
+                plain_folder.mkdir(exist_ok=True)
+                (plain_folder / "c0.ndax").write_bytes(b"plain folder")
+                odd_folder = "\\\\?\\" + str(self.root / "run") + suffix
+                os.mkdir(odd_folder)
+                odd_file = odd_folder + "\\c0.ndax"
+                with open(odd_file, "wb") as handle:
+                    handle.write(b"the folder with a trailing dot or space")
+                try:
+                    value = str(self.root / "run") + suffix + os.sep + "c0.ndax"
+                    path, source_stat = source_paths.ParentFolderResolver().resolve(value)
+                    self.assertIsNone(source_stat)
+                    self.assertEqual(str(path), str(source_paths.resolved_source_io_path(value)))
+                finally:
+                    os.unlink(odd_file)
+                    os.rmdir(odd_folder)
 
     @unittest.skipUnless(os.name == "nt", "8.3 names")
     def test_a_short_name_falls_back_to_full_resolution(self):

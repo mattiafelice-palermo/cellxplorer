@@ -82,8 +82,9 @@ class ParentFolderResolver:
     case-sensitive folder (NTFS, WSL, a Samba share) it may be another file or
     none. Folders are told apart by their exact spelling for the same reason.
     A leaf that is a link or reparse point, a name the listing does not hold
-    exactly (missing, another case, an 8.3 short name), or any error falls
-    back to ``resolved_source_io_path`` with no stat, so errors are unchanged.
+    exactly (missing, another case, an 8.3 short name), a name or folder
+    ending in a dot or space (Win32 strips those), or any error falls back to
+    ``resolved_source_io_path`` with no stat, so errors are unchanged.
 
     With ``sources``, only folders holding at least ``min_shared`` of them are
     listed: listing a large folder for one file would cost more than resolving
@@ -133,9 +134,15 @@ class ParentFolderResolver:
         key = _folder_key(lexical)
         if key is not None and (self._shared is None or key in self._shared):
             folder = self._folder(key, lexical.parent)
-            # Win32 strips a trailing dot or space from an unprefixed name, so
-            # such a name may open another listed file: never on this path.
-            if folder is not None and lexical.name in folder[1] and lexical.name == lexical.name.rstrip(". "):
+            # Win32 strips a trailing dot or space from the last component of
+            # an unprefixed path, so such a name, or such a folder resolved on
+            # its own, may be another file or folder: never on this path.
+            if (
+                folder is not None
+                and lexical.name in folder[1]
+                and lexical.name == lexical.name.rstrip(". ")
+                and lexical.parent.name == lexical.parent.name.rstrip(". ")
+            ):
                 candidate = source_io_path(folder[0] / lexical.name)
                 try:
                     source_stat = os.lstat(candidate)
