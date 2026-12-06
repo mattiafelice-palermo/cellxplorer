@@ -1,5 +1,12 @@
 # Feature specs
 
+- [129 — Import and library fixes from the backlog top ten](129-backlog-import-and-library-fixes.md).
+  **Planned.** Lock the import footer while registering, fix the Cell database showing 2 Cells
+  after an import, create an analysis from the Cell database, keep Load cells usable when the
+  remembered path is unreachable, remove duplicates in one click, make "Some files need
+  attention" actionable, fix the lost first click on Load cells, check NAS responsiveness,
+  handle OneDrive on-demand files, and name import name conflicts. Branch
+  `feature/backlog-import-library-fixes`.
 - [128 — Faster imports from network locations](128-faster-network-import.md).
   **Implemented, merged** (single-read header kept). Baseline profile on synthetic data, then parallel registration checks with the
   final hash moved out of the write transaction, one sequential copy-and-hash per network source

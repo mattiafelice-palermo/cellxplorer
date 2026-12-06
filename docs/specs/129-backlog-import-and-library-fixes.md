@@ -1,0 +1,207 @@
+# 129 — Import and library fixes from the backlog top ten
+
+**Status:** Planned (2026-12-06).
+**Branch:** `feature/backlog-import-library-fixes`, from `main` after the `0.29.0-alpha.69` release
+commit.
+**Source:** the owner picked the ten highest-scoring ideas in the priority ranking of
+[`docs/future-improvements.md`](../future-improvements.md) (2026-12-06). One of the original ten,
+"Notify when selected Cells have data outside the visible cycle-aligned window", already exists
+(`OutOfWindowCellsNotice.tsx`, Spec 123), so the eleventh idea takes its place.
+
+## Scope
+
+| Part | Backlog idea | Kind |
+|---|---|---|
+| A | Lock the import footer: disable Import and Back while registering | Fix |
+| B | Cell database shows only 2 Cells after a large import | Bug |
+| C | Create an analysis from the Cell database | Feature |
+| D | Keep local folders and drives visible when the remembered startup path is unreachable | Fix |
+| E | Remove all duplicate or conflicting files in one click | Feature |
+| F | Make "Some files need attention" actionable | Feature |
+| G | "Load cells" failing to open the import dialog on the first click | Bug |
+| H | Verify foreground responsiveness with three indexed NAS locations | Check |
+| I | Check how OneDrive and SharePoint on-demand files are handled | Check, then fix |
+| J | Name which staged file conflicts with which existing Cell | Fix |
+
+Read each idea's full entry in the backlog first. This spec records the decisions; where it is
+silent, follow the backlog entry, the visual style guide and existing patterns.
+
+Out of scope: the import footer's **Cancel import** that interrupts registration, the portable-copy
+relink (backlog steps 2–3), and automatic renaming of conflicting Cells.
+
+## Decisions
+
+### A. Import footer while registering
+
+- From the moment **Import** is pressed until registration has committed or failed:
+  - **Import** is disabled and shows a busy state;
+  - **Back** is disabled.
+- Find out what **Cancel** and the dialog's close button do today while registration runs. Make
+  their wording truthful, for example a tooltip saying registration continues in the background,
+  without changing what they do.
+- After a failure that did not commit, the footer returns to its editable state, as today.
+
+### B. Only 2 Cells after a large import
+
+- Reproduce it first. Use a library larger than one page and an import that has conflicting files
+  removed by hand before confirming.
+- Leading hypothesis (backlog entry): the imported-Cell reveal jumps the table to a nearly empty
+  page. The jump comes from `useImportedCellHighlight` calling `setCellPage`, the clamp is
+  `safeCellPage` in `LibraryPage.tsx`, and leaving the page resets `cellPage`.
+- Fix the confirmed cause. Whatever the cause, the table must never show a page that leaves out
+  Cells present in the current filter, and must never jump while the refreshed list is still
+  arriving.
+- Add a regression test at the level where the bug lives (TypeScript policy test or backend
+  test).
+
+### C. Create an analysis from the Cell database
+
+- Add a **New analysis** action to the Cell database's selection actions, enabled when at least
+  one Cell is selected.
+- It opens a small dialog with the name prefilled: the Cell's name for one Cell, otherwise
+  "Analysis of N cells". The user can edit the name.
+- Confirming creates the analysis with the selected Cells as its samples, through the existing
+  analysis-creation path, and opens it in the editor on its default tab.
+- Selected replicate-group rows are not included in this version. If the selection contains any,
+  say so in the dialog.
+
+### D. Unreachable remembered path in Load cells
+
+- Some of this exists: the folder error state already offers **Open default folder** and
+  **Retry**. Check what is still missing against the backlog entry.
+- Quick access, drives and known folders must always be listed and usable, independently of the
+  remembered path.
+- Probing the remembered path must be bounded, about 3 s. If the probe fails or times out, open
+  the default local folder and show an inline notice naming the unreachable path, with **Retry**.
+- The dialog must be usable at once; nothing in it may wait on the network path.
+
+### E. Remove duplicates in one click
+
+- Treat an exact duplicate inside the same batch like an already-imported file. Keep the first
+  copy in staging order and label the other copies "Duplicate of <file>".
+- Replace **Remove all already imported** with **Remove duplicates (N)**. It removes
+  already-imported files and extra in-batch copies in one action, and its tooltip gives both
+  counts.
+- In the red Cell-name conflict banner:
+  - add **Remove conflicting files (N)**;
+  - make each listed file name clickable, scrolling to and selecting its row.
+- After either bulk removal, show a notification with **Undo** that restores the removed drafts.
+
+### F. "Some files need attention"
+
+- The badge opens a list of the affected files grouped by reason, each with a plain-language
+  explanation. Reasons include: unsupported format (excluded), unreadable, header metadata
+  unavailable, and still pending.
+- Offer an action per reason where one exists:
+  - **Retry** for unreadable files and for files whose metadata is unavailable;
+  - "No action needed" for unsupported formats and pending files.
+- Only states the user can act on make the badge orange. Excluded unsupported files and pending
+  files are shown as quiet information.
+- Large counts must stay usable: virtualize or page the list, and show the totals.
+- Add a backend query for the files in each state if none exists. Never put file contents in it.
+
+### G. Load cells first click
+
+- Reproduce both suspected causes:
+  - after a network disconnect, with an unreachable remembered path;
+  - with a cold lazy-loaded import launcher chunk.
+- Fix: the first click always opens the dialog at once, with a loading state while its code or
+  data arrives. The click must never be lost.
+- Part D's bounded probe likely covers the first cause; verify both causes together.
+
+### H. NAS responsiveness check
+
+- This is a measurement, not a code change. Ask the owner which three network locations to use.
+  Never read them from the owner's database or settings.
+- Use the branch build with a disposable data root. Add the three locations, then record
+  foreground response times while indexing is queued and while it runs:
+  - opening the library;
+  - interacting with an analysis;
+  - browsing folders in Load cells.
+- Also check pausing indexing and resuming it when idle.
+- Record the results in this spec. Report a stall with diagnostics, and fix it here only if the fix
+  is small and clearly safe; otherwise add it to the backlog.
+
+### I. OneDrive and SharePoint on-demand files
+
+- Investigate first:
+  - Whether OneDrive and a synced folder exist on this machine.
+  - What browsing, import hints, search indexing, import, source monitoring and live watching do
+    with cloud-only placeholders. Placeholders carry the Windows attributes
+    `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS` (0x400000), `FILE_ATTRIBUTE_RECALL_ON_OPEN` (0x40000)
+    and `FILE_ATTRIBUTE_OFFLINE` (0x1000), visible through `os.stat().st_file_attributes`.
+- **Ask the owner before writing any file into OneDrive or reading a cloud-only file's contents.**
+  Writing uploads to their cloud, and reading downloads the file. Use a test folder the owner
+  approves.
+- Unless the investigation shows a better design, implement:
+  - one shared detection helper;
+  - search indexing and import-browser hints skip header reads of cloud-only files, so they never
+    trigger downloads, and the file list labels them "Online only";
+  - import of cloud-only files warns with the total size to download and proceeds only on
+    confirmation;
+  - source monitoring does not report a source as changed or missing when only OneDrive's
+    placeholder state changes (downloaded or freed up), while size, mtime and content are
+    unchanged.
+- Cover the logic with unit tests that fake the attributes. Record the investigation's findings
+  in this spec.
+
+### J. Name the conflict
+
+- The backend's 409 for an existing Cell name ("A Cell with this name already exists...") must
+  name the staged file and the existing Cell.
+- The import review must show the conflict on that file's card, with the existing Cell's name,
+  not only in the footer. This works together with part E's clickable banner.
+
+## Verification environment
+
+- Never open, copy, migrate or write the owner's real data under `%USERPROFILE%\.cellxplorer*`.
+  Run every check with `CELLXPLORER_DATA` set to a disposable folder, and delete it afterwards.
+- For browser checks, run the Vite dev server with `VITE_BACKEND_PORT` pointing at an isolated
+  backend. Never serve the built frontend on a port other than 8642: it calls the owner's real
+  backend on 8642. Right after opening a preview, check that the network requests go to the
+  isolated backend.
+- Build test libraries from `tests/fixtures/golden_analysis` and synthetic copies, large enough for
+  more than one Cell-database page (part B).
+
+## Reviews
+
+Implement all parts, then run an independent review cycle with **Opus 5.5 at extra-high effort**
+(`model: "opus"`, `effort: "xhigh"`):
+
+- The reviewer reads the code in depth over `main...feature/backlog-import-library-fixes` and this
+  spec.
+- It also exercises every part in the in-app browser against the isolated backend, to check that
+  it works in practice, not only in tests.
+- Findings are reported with severity, file and failure scenario. Check each one against the code,
+  fix the confirmed ones and run the review again. Repeat until a round comes back clean.
+- Record every round in `docs/specs/reviews/129-backlog-import-and-library-fixes-review.md`.
+
+## Deliverables
+
+1. **Code:** the code and tests for parts A–G, I and J. Part H is a measurement.
+2. **Before/after page:** one self-contained HTML file with images embedded as data URIs. For
+   every visible part, it shows a "before" screenshot taken from `main` at the branch base and an
+   "after" screenshot from the branch, with one or two sentences on what changed.
+   - Take both with the same disposable library and the same window size.
+   - Where a change cannot be photographed (H, the non-visible parts of I), give a short text
+     summary instead.
+   - Write it to `C:\Users\matti\Documents\Cellxplorer\tmp\spec-129-before-after\index.html`
+     (untracked; never commit it).
+3. **Test installer:** a side-by-side test installer built from the branch so the owner can try
+   the changes before merging. Use a separate app identity and data folder, like the earlier
+   `local/import-test-build` (local-only identity commit, never pushed or merged).
+4. **Measurements:** results for H, and findings for I, in this spec.
+
+## Workflow
+
+- Branch from current `main`. Commit focused checkpoints, run `python scripts\preflight.py`, and
+  push the branch to `origin`.
+- Do not merge to `main`: the owner reviews the before/after page and the test installer first.
+- Bump the version and `CHANGELOG.md` per `AGENTS.md` when committing the completed work, after
+  `0.29.0-alpha.69`.
+- Update `docs/future-improvements.md`: move the ideas this spec completes into its promotion
+  notes, and record anything found along the way as new ideas.
+
+## Measurements and findings
+
+_To be filled in by the implementing session._

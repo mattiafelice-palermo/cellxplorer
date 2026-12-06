@@ -37,7 +37,6 @@ Newest first. "by" means the idea already existed on that date; its exact propos
 | 2026-11-22 (W47) | Investigate "Load cells" failing to open the import dialog on first click | Import, parsing, and data management |
 | 2026-11-22 (W47) | Keep local folders and drives visible when the remembered startup path is unreachable | Import, parsing, and data management |
 | 2026-11-22 (W47) | Investigate and speed up network-folder navigation compared to Windows File Explorer | Import, parsing, and data management |
-| 2026-11-22 (W47) | Notify when selected Cells have data outside the visible cycle-aligned window | User interface and experience |
 | by 2026-11-22 (W47) | Staged cell additions in analysis | Product and workflow |
 | by 2026-11-22 (W47) | Create an analysis from the Cell database | Product and workflow |
 | by 2026-11-22 (W47) | Improve the Add Cells to analysis picker | Product and workflow |
@@ -83,49 +82,48 @@ entries and a quick look at the code; rescore an idea when you learn more.
 | 4 | Keep local folders and drives visible when the remembered startup path is unreachable | 4 | 2 | 2 | 2.00 |
 | 5 | Remove all duplicate or conflicting files in one click | 3 | 2 | 1 | 2.00 |
 | 6 | Make "Some files need attention" actionable | 3 | 2 | 1 | 2.00 |
-| 7 | Notify when selected Cells have data outside the visible cycle-aligned window | 3 | 2 | 1 | 2.00 |
-| 8 | Investigate "Load cells" failing to open the import dialog on first click | 3 | 2 | 1 | 2.00 |
-| 9 | Verify foreground responsiveness with three indexed NAS locations | 3 | 2 | 1 | 2.00 |
-| 10 | Check how OneDrive and SharePoint on-demand files are handled | 3 | 2 | 1 | 2.00 |
-| 11 | Recognize an original source that supersedes a portable-report copy: step 1, name the conflict | 2 | 1 | 1 | 2.00 |
-| 12 | Fix slow character deletion in the Load cells address bar | 2 | 1 | 1 | 2.00 |
-| 13 | Prevent false plot changes after PNG download | 2 | 1 | 1 | 2.00 |
-| 14 | Improve Cell-loading path navigation | 2 | 1 | 1 | 2.00 |
-| 15 | Repair non-consecutive specific-cycle plots | 5 | 3 | 3 | 1.67 |
-| 16 | Bulk data exporter | 3 | 3 | 1 | 1.50 |
-| 17 | Evaluate charge-side capacity retention | 3 | 2 | 2 | 1.50 |
-| 18 | Show BioLogic charge-CV current reconstructed from ΔQ/Δt, checked against EC-Lab | 5 | 4 | 3 | 1.43 |
-| 19 | Stop another folder flashing when opening a network folder | 2 | 2 | 1 | 1.33 |
-| 20 | Show time remaining and priority on search-location indexing progress | 2 | 2 | 1 | 1.33 |
-| 21 | Rewrite overlong and technical tooltips | 2 | 2 | 1 | 1.33 |
-| 22 | Staged cell additions in analysis | 2 | 2 | 1 | 1.33 |
-| 23 | Percentage-based plot reference lines | 2 | 2 | 1 | 1.33 |
-| 24 | Investigate and speed up network-folder navigation compared to Windows File Explorer | 3 | 3 | 2 | 1.20 |
-| 25 | Richer columns and ordering in the Cell adder | 3 | 3 | 2 | 1.20 |
-| 26 | Correct plot hover coordinates and pointer alignment | 3 | 3 | 2 | 1.20 |
-| 27 | Improve the Add Cells to analysis picker | 3 | 3 | 2 | 1.20 |
-| 28 | Graceful abort when a network drive disconnects during scanning or reading | 4 | 4 | 3 | 1.14 |
-| 29 | Automatically detect and tag DCIR and FC protocol segments | 5 | 5 | 4 | 1.11 |
-| 30 | Analysis landing page with categorized plot overview | 3 | 4 | 2 | 1.00 |
-| 31 | Select plot data points and inspect raw data | 3 | 4 | 2 | 1.00 |
-| 32 | Report bugs and improvements with screenshots | 3 | 4 | 2 | 1.00 |
-| 33 | Investigate repeated "Reconnecting" after indexing finishes | 3 | 3 | 3 | 1.00 |
-| 34 | Streamline the plot toolbar and navigation | 3 | 3 | 3 | 1.00 |
-| 35 | Prevent unnecessary cross-plot cache invalidation | 3 | 3 | 3 | 1.00 |
-| 36 | Lock the import footer: Cancel import that interrupts registration | 3 | 3 | 3 | 1.00 |
-| 37 | Configurable folder-browser columns and sorting | 2 | 3 | 1 | 1.00 |
-| 38 | Highlight curve points on hover | 2 | 2 | 2 | 1.00 |
-| 39 | Profile the folder walk during the daily index check on network locations | 2 | 2 | 2 | 1.00 |
-| 40 | Isolate updater process shutdown by release channel | 3 | 3 | 4 | 0.86 |
-| 41 | Click a plot element to edit its settings | 3 | 5 | 3 | 0.75 |
-| 42 | Make automatic updates non-interactive | 3 | 4 | 5 | 0.67 |
-| 43 | Recognize an original source that supersedes a portable-report copy: steps 2–3, detect and relink | 3 | 5 | 4 | 0.67 |
+| 7 | Investigate "Load cells" failing to open the import dialog on first click | 3 | 2 | 1 | 2.00 |
+| 8 | Verify foreground responsiveness with three indexed NAS locations | 3 | 2 | 1 | 2.00 |
+| 9 | Check how OneDrive and SharePoint on-demand files are handled | 3 | 2 | 1 | 2.00 |
+| 10 | Recognize an original source that supersedes a portable-report copy: step 1, name the conflict | 2 | 1 | 1 | 2.00 |
+| 11 | Fix slow character deletion in the Load cells address bar | 2 | 1 | 1 | 2.00 |
+| 12 | Prevent false plot changes after PNG download | 2 | 1 | 1 | 2.00 |
+| 13 | Improve Cell-loading path navigation | 2 | 1 | 1 | 2.00 |
+| 14 | Repair non-consecutive specific-cycle plots | 5 | 3 | 3 | 1.67 |
+| 15 | Bulk data exporter | 3 | 3 | 1 | 1.50 |
+| 16 | Evaluate charge-side capacity retention | 3 | 2 | 2 | 1.50 |
+| 17 | Show BioLogic charge-CV current reconstructed from ΔQ/Δt, checked against EC-Lab | 5 | 4 | 3 | 1.43 |
+| 18 | Stop another folder flashing when opening a network folder | 2 | 2 | 1 | 1.33 |
+| 19 | Show time remaining and priority on search-location indexing progress | 2 | 2 | 1 | 1.33 |
+| 20 | Rewrite overlong and technical tooltips | 2 | 2 | 1 | 1.33 |
+| 21 | Staged cell additions in analysis | 2 | 2 | 1 | 1.33 |
+| 22 | Percentage-based plot reference lines | 2 | 2 | 1 | 1.33 |
+| 23 | Investigate and speed up network-folder navigation compared to Windows File Explorer | 3 | 3 | 2 | 1.20 |
+| 24 | Richer columns and ordering in the Cell adder | 3 | 3 | 2 | 1.20 |
+| 25 | Correct plot hover coordinates and pointer alignment | 3 | 3 | 2 | 1.20 |
+| 26 | Improve the Add Cells to analysis picker | 3 | 3 | 2 | 1.20 |
+| 27 | Graceful abort when a network drive disconnects during scanning or reading | 4 | 4 | 3 | 1.14 |
+| 28 | Automatically detect and tag DCIR and FC protocol segments | 5 | 5 | 4 | 1.11 |
+| 29 | Analysis landing page with categorized plot overview | 3 | 4 | 2 | 1.00 |
+| 30 | Select plot data points and inspect raw data | 3 | 4 | 2 | 1.00 |
+| 31 | Report bugs and improvements with screenshots | 3 | 4 | 2 | 1.00 |
+| 32 | Investigate repeated "Reconnecting" after indexing finishes | 3 | 3 | 3 | 1.00 |
+| 33 | Streamline the plot toolbar and navigation | 3 | 3 | 3 | 1.00 |
+| 34 | Prevent unnecessary cross-plot cache invalidation | 3 | 3 | 3 | 1.00 |
+| 35 | Lock the import footer: Cancel import that interrupts registration | 3 | 3 | 3 | 1.00 |
+| 36 | Configurable folder-browser columns and sorting | 2 | 3 | 1 | 1.00 |
+| 37 | Highlight curve points on hover | 2 | 2 | 2 | 1.00 |
+| 38 | Profile the folder walk during the daily index check on network locations | 2 | 2 | 2 | 1.00 |
+| 39 | Isolate updater process shutdown by release channel | 3 | 3 | 4 | 0.86 |
+| 40 | Click a plot element to edit its settings | 3 | 5 | 3 | 0.75 |
+| 41 | Make automatic updates non-interactive | 3 | 4 | 5 | 0.67 |
+| 42 | Recognize an original source that supersedes a portable-report copy: steps 2–3, detect and relink | 3 | 5 | 4 | 0.67 |
 
 Notes on the ranking:
 
-- Items 4, 5, 8, 11, 12, 14 and 19 all touch the **Load cells** dialog; doing them as one
+- Items 4, 5, 7, 10, 11, 13 and 18 all touch the **Load cells** dialog; doing them as one
   branch lowers the effort of each.
-- Items 9 and 33 may have changed after Specs 127 and 128; recheck before planning them.
+- Items 8 and 32 may have changed after Specs 127 and 128; recheck before planning them.
 
 ## Product and workflow
 
@@ -668,24 +666,6 @@ Acceptance details to clarify later:
 
 ## User interface and experience
 
-### Notify when selected Cells have data outside the visible cycle-aligned window — 2026-11-22 (W47)
-
-When multiple Cells (for example, 6–8 Cells) are opened together in the Time /
-capacity (`Voltage vs. time / capacity`) panel in cycle-aligned mode, and one Cell has
-cycled for significantly more cycles than the others, the default view showing only
-the latest 30 cycles makes it look as if only that longest-running Cell has data while
-the remaining Cells' curves are simply located much earlier in the cycle sequence. Show
-a popup or notice informing the user that the other selected Cells also have data in
-earlier cycles.
-
-Acceptance details to clarify later:
-
-- Whether the notice includes a one-click action to jump to the shared/overlapping
-  cycle range (e.g., cycles 1–30) or expand the cycle window.
-- When the notice triggers (for example, whenever at least one selected Cell has
-  valid data overall but zero points inside the auto-selected last-30-cycles window).
-- Whether the popup can be dismissed per analysis session once acknowledged.
-
 ### Richer columns and ordering in the Cell adder — by 2026-11-22 (W47)
 
 When adding Cells to an analysis, show additional columns that help the user choose
@@ -960,3 +940,12 @@ Removed 2026-12-06 because they are implemented:
 - Rename saved plots: renaming in the analysis editor's saved plots.
 - Configurable reference cycle for capacity retention (SoH): the **Reference cycle**
   setting, with the reference cycle marked on the plot.
+- Notify when selected Cells have data outside the visible cycle-aligned window:
+  `OutOfWindowCellsNotice.tsx` (Spec 123), with a jump to the earlier cycles.
+
+Promoted to [Spec 129](specs/129-backlog-import-and-library-fixes.md) on 2026-12-06 (ranks
+1–10): lock the import footer (disable Import and Back), Cell database shows only 2 Cells,
+create an analysis from the Cell database, unreachable remembered path, remove duplicates in
+one click, "Some files need attention", Load cells first click, NAS responsiveness check,
+OneDrive on-demand files, and naming the conflict (portable-copy step 1). Their entries stay
+here until Spec 129 is merged.
