@@ -3074,16 +3074,23 @@ def _usable_registration_copy(
     except OSError:
         shutil.rmtree(claimed, ignore_errors=True)
         return None, "claim_failed"
-    usable = False
+    reason = None
     try:
         os.utime(local)
-        if local.stat().st_size == expected.size:
-            usable = parsing.compute_hash(local).casefold() == expected.hash.casefold()
+        if local.stat().st_size != expected.size:
+            reason = "altered"
+        elif parsing.compute_hash(local).casefold() != expected.hash.casefold():
+            reason = "altered"
+    except FileNotFoundError:
+        reason = "missing"
     except OSError:
-        usable = False
-    if not usable:
+        reason = "claim_failed"
+    except BaseException:
         shutil.rmtree(claimed, ignore_errors=True)
-        return None, "altered"
+        raise
+    if reason is not None:
+        shutil.rmtree(claimed, ignore_errors=True)
+        return None, reason
     return local, None
 
 
@@ -3172,9 +3179,10 @@ def build(
     full disk or a long staging path keeps the direct read.
 
     ``registration_copy`` (Spec 128.1) is the copy registration's final hash
-    pass wrote. It is used when the original still has the registered size and
-    mtime and the copy hashes to the registered digest; otherwise the build
-    copies from the share as above. The build removes it either way."""
+    pass wrote. It is used when it hashes to the registered digest; a missing,
+    altered or still-held copy makes the build copy from the share as above.
+    The original is not statted first: the pre-publish guard rejects a change
+    since registration either way. The build removes the copy."""
     if network_source and expected_fingerprint is not None and registration_copy is not None:
         try:
             verified, unusable = _usable_registration_copy(

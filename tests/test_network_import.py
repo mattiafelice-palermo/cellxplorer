@@ -110,8 +110,11 @@ def _open_windows_handle(path: Path, *, access: int, share: int) -> int:
 
 def _close_windows_handle(handle: int) -> None:
     import ctypes
+    from ctypes import wintypes
 
-    ctypes.WinDLL("kernel32").CloseHandle(handle)
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle(handle)
 
 
 class NetworkPathClassificationTests(unittest.TestCase):

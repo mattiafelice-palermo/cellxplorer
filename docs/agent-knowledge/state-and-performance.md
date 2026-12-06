@@ -420,7 +420,11 @@ recomputes the expression on every write of `header_meta`, so the value cannot g
 reads. The same fixed statistic rule
 applies, and `ensure_source_list_statistics` restores both rows. It also recreates a picker index whose
 stored expression differs from the query's (`repair_picker_index`): Spec 128.1's development builds
-created it with plain `json_valid(header_meta)`, and their databases already record 0009. **The index
+created it with plain `json_valid(header_meta)`, and their databases already record 0009. The
+repair and the statistics are **one `BEGIN IMMEDIATE` transaction** (a failed CREATE must not leave the
+index dropped: 0009 never runs again), followed by `ANALYZE sqlite_schema` on the same connection,
+because a connection that creates an index keeps default statistics for it until it reloads them, and
+idle maintenance returns that connection to the pool. **The index
 needs SQLite 3.45 or newer** (two-argument `json_valid`). The app's Python ships a newer SQLite, but an
 older SQLite cannot even read the schema of a migrated `cellxplorer.db` ("wrong number of arguments"),
 so external tools must be current.

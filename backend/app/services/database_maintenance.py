@@ -148,6 +148,13 @@ def picker_index_sql() -> str:
     )
 
 
+def _picker_index_is_stale(connection: sqlite3.Connection) -> bool:
+    row = connection.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", (SOURCE_PICKER_INDEX,)
+    ).fetchone()
+    return row is not None and picker_technique_sql() not in str(row[0] or "")
+
+
 def repair_picker_index(connection: sqlite3.Connection) -> bool:
     """Recreate a picker index whose expression is not the one the query spells.
 
@@ -155,16 +162,26 @@ def repair_picker_index(connection: sqlite3.Connection) -> bool:
     made during Spec 128.1's development created the index with
     ``json_valid(header_meta)``; their databases already record migration 0009,
     so the migration never runs again and the picker would silently read every
-    header. Returns whether the index was recreated.
+    header. Run it inside a transaction (``ensure_source_list_statistics``
+    does), so a failed CREATE cannot leave the index dropped. Returns whether
+    the index was recreated.
     """
-    row = connection.execute(
-        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", (SOURCE_PICKER_INDEX,)
-    ).fetchone()
-    if row is None or picker_technique_sql() in str(row[0] or ""):
+    if not _picker_index_is_stale(connection):
         return False
     connection.execute(f"DROP INDEX {SOURCE_PICKER_INDEX}")
     connection.execute(picker_index_sql())
     return True
+
+
+def _statistics_to_restore(connection: sqlite3.Connection) -> list[tuple[str, str]]:
+    missing = []
+    for index in FIXED_STATISTIC_INDEXES:
+        if not _index_exists(connection, index):
+            continue
+        expected = source_list_statistic(connection, index)
+        if _recorded_statistic(connection, index) != expected:
+            missing.append((index, expected))
+    return missing
 
 
 def ensure_source_list_statistics(connection: sqlite3.Connection) -> bool:
@@ -176,25 +193,36 @@ def ensure_source_list_statistics(connection: sqlite3.Connection) -> bool:
     ``source_files``. A manual ANALYZE replaces it; this restores it. A picker
     index with a stale expression is recreated first. Returns whether an
     index or a statistic changed.
+
+    ``connection`` must be in autocommit mode (``isolation_level=None``). All
+    changes are one transaction: a failure leaves the database as it was.
     """
-    changed = repair_picker_index(connection)
-    for index in FIXED_STATISTIC_INDEXES:
-        if not _index_exists(connection, index):
-            continue
-        expected = source_list_statistic(connection, index)
-        if _recorded_statistic(connection, index) == expected:
-            continue
-        if connection.execute(
+    if not _picker_index_is_stale(connection) and not _statistics_to_restore(connection):
+        return False  # the usual case: no write lock taken
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        repaired = repair_picker_index(connection)
+        restore = _statistics_to_restore(connection)
+        if restore and connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_stat1'"
         ).fetchone() is None:
-            connection.execute(f"ANALYZE {index}")  # creates sqlite_stat1
-        connection.execute("DELETE FROM sqlite_stat1 WHERE idx = ?", (index,))
-        connection.execute(
-            "INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES ('source_files', ?, ?)",
-            (index, expected),
-        )
-        changed = True
-    return changed
+            connection.execute(f"ANALYZE {restore[0][0]}")  # creates sqlite_stat1
+        for index, expected in restore:
+            connection.execute("DELETE FROM sqlite_stat1 WHERE idx = ?", (index,))
+            connection.execute(
+                "INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES ('source_files', ?, ?)",
+                (index, expected),
+            )
+        connection.execute("COMMIT")
+    except BaseException:
+        connection.execute("ROLLBACK")
+        raise
+    if repaired:
+        # The connection that created the index keeps default statistics for
+        # it until it reloads them; without this a pooled connection would
+        # plan the picker without the index for the life of the process.
+        connection.execute("ANALYZE sqlite_schema")
+    return repaired or bool(restore)
 
 
 def run_startup_maintenance(
@@ -222,7 +250,7 @@ def run_startup_maintenance(
         try:
             ensure_source_list_statistics(connection)
         except sqlite3.Error:
-            logger.exception("could not analyse %s", SOURCE_LIST_INDEX)
+            logger.exception("could not restore the source index statistics")
         before = database_facts(connection)
         try:
             free_disk = int(disk_usage(path.parent).free)

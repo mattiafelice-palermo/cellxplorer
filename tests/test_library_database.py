@@ -448,18 +448,10 @@ class PickerTechniqueIndexTests(unittest.TestCase):
         self.assertTrue(any(f"COVERING INDEX {PICKER_INDEX}" in step for step in plan), plan)
         self.assertFalse(any("source_files USING INTEGER PRIMARY KEY" in step for step in plan), plan)
 
-    def test_maintenance_recreates_an_index_with_a_stale_expression(self):
-        # Review 2 of 128.1: development builds created the index with
-        # json_valid(header_meta) and already recorded 0009, so the picker
-        # silently read every header again until maintenance repairs it.
-        cell_ids = self.populate(copies=20)
+    def install_stale_index(self) -> str:
+        """An index as development builds made it, with its fixed statistic."""
         stale = database_maintenance.picker_index_sql().replace("json_valid(header_meta, 2)", "json_valid(header_meta)")
         self.assertNotEqual(stale, database_maintenance.picker_index_sql())
-        self.assertEqual(
-            database_maintenance.picker_index_sql(),
-            f"CREATE INDEX IF NOT EXISTS {PICKER_INDEX} ON source_files "
-            f"({', '.join(v0009_source_picker_index.KEY_COLUMNS)}, {v0009_source_picker_index.TECHNIQUE_EXPRESSION})",
-        )
         self.engine.dispose()
         with closing(sqlite3.connect(self.path, isolation_level=None)) as connection:
             connection.execute(f"DROP INDEX {PICKER_INDEX}")
@@ -471,6 +463,25 @@ class PickerTechniqueIndexTests(unittest.TestCase):
                 "INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES ('source_files', ?, ?)",
                 (PICKER_INDEX, v0009_source_picker_index.FIXED_STATISTIC),
             )
+        return stale
+
+    def stored_index_sql(self, connection) -> str | None:
+        row = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", (PICKER_INDEX,)
+        ).fetchone()
+        return None if row is None else row[0]
+
+    def test_maintenance_recreates_an_index_with_a_stale_expression(self):
+        # Review 2 of 128.1: development builds created the index with
+        # json_valid(header_meta) and already recorded 0009, so the picker
+        # silently read every header again until maintenance repairs it.
+        cell_ids = self.populate(copies=20)
+        self.assertEqual(
+            database_maintenance.picker_index_sql(),
+            f"CREATE INDEX IF NOT EXISTS {PICKER_INDEX} ON source_files "
+            f"({', '.join(v0009_source_picker_index.KEY_COLUMNS)}, {v0009_source_picker_index.TECHNIQUE_EXPRESSION})",
+        )
+        self.install_stale_index()
         statement, parameters = self.picker_statement(cell_ids)
         with self.engine.connect() as connection:
             plan = [row[-1] for row in connection.exec_driver_sql("EXPLAIN QUERY PLAN " + statement, parameters)]
@@ -485,10 +496,31 @@ class PickerTechniqueIndexTests(unittest.TestCase):
                 connection.execute("SELECT stat FROM sqlite_stat1 WHERE idx = ?", (PICKER_INDEX,)).fetchone()[0],
                 v0009_source_picker_index.FIXED_STATISTIC,
             )
+            # Review 3: the repairing connection (a pooled one in idle
+            # maintenance) plans with the new index too.
+            plan = [row[-1] for row in connection.execute("EXPLAIN QUERY PLAN " + statement, tuple(parameters))]
+            self.assertTrue(any(f"COVERING INDEX {PICKER_INDEX}" in step for step in plan), plan)
         statement, parameters = self.picker_statement(cell_ids)
         with self.engine.connect() as connection:
             plan = [row[-1] for row in connection.exec_driver_sql("EXPLAIN QUERY PLAN " + statement, parameters)]
         self.assertTrue(any(f"COVERING INDEX {PICKER_INDEX}" in step for step in plan), plan)
+
+    def test_a_failed_repair_keeps_the_old_index(self):
+        # Review 3 of 128.1: DROP and CREATE are one transaction, so a CREATE
+        # that fails (locked database, full disk) cannot lose the index.
+        self.populate()
+        stale = self.install_stale_index()
+        with closing(sqlite3.connect(self.path, isolation_level=None)) as connection:
+            with patch.object(database_maintenance, "picker_index_sql", return_value="CREATE INDEX broken ON"):
+                with self.assertRaises(sqlite3.Error):
+                    database_maintenance.ensure_source_list_statistics(connection)
+            self.assertFalse(connection.in_transaction)
+            self.assertEqual(
+                self.stored_index_sql(connection),
+                stale.replace("CREATE INDEX IF NOT EXISTS", "CREATE INDEX"),
+            )
+            self.assertTrue(database_maintenance.ensure_source_list_statistics(connection))
+            self.assertIn(database_maintenance.picker_technique_sql(), self.stored_index_sql(connection))
 
     def test_a_malformed_header_gives_no_technique_and_does_not_fail_the_write(self):
         cell_ids = self.populate()
