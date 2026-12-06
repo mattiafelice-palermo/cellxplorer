@@ -473,6 +473,9 @@ Cellxplorer/
 │   ├── test_import_file_hints.py    Optional header-only import-browser hint tests
 │   ├── test_import_search.py        Catalog, worker lifecycle, freshness and recovery tests (Spec 060)
 │   ├── test_import_search_filters.py Global filters, source facts, relationships, presets and regex limits (Spec 064)
+│   ├── import_search_parity_support.py Synthetic corpus and normalized catalog snapshot for indexing parity (Spec 127)
+│   ├── test_import_search_parity.py Catalog parity with the pre-Spec-127 snapshot in fixtures/import_search_parity_expected.json
+│   ├── test_import_search_batching.py Short candidate snapshot, batched header publication, cancellation parity (Spec 127)
 │   ├── test_filesystem_cleanup.py Readonly, transient and persistent cleanup cases
 │   ├── test_start_webapp.py Native occupied-port and decline behavior
 │   ├── test_import_search_diagnostics.py Local trace isolation and metadata omission
@@ -552,6 +555,8 @@ Cellxplorer/
 │   ├── profile_time_capacity_refinement.py Focused adaptive-refinement S25 measurement (Spec 050.15)
 │   ├── profile_import_search.py     Disposable indexed-search catalog benchmark (Spec 060)
 │   ├── benchmark_index_headers.py   Read-only real-folder serial/parallel parity and rescan benchmark
+│   ├── benchmark_header_pass.py     Disposable local header pass with a simulated search refresh (Spec 127)
+│   ├── capture_import_search_parity.py Captures the indexing parity snapshot on a reference commit (Spec 127)
 │   ├── profile_import_search_filters.py Disposable whole-catalog filter/relationship benchmark (Spec 064)
 │   ├── smoke_import_search.py       Frozen-backend indexing/recovery smoke in disposable data
 │   ├── profile_time_capacity_path.py Indexed versus legacy Time/Capacity path profiler (Spec 050.3)

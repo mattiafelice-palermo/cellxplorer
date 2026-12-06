@@ -118,8 +118,8 @@ app.add_middleware(GZipMiddleware, minimum_size=4096, compresslevel=5)
 
 @app.middleware("http")
 async def _foreground_index_admission(request: Request, call_next):
-    from .services.index_admission import foreground_request_scope
-    with foreground_request_scope(request.url.path):
+    from .services.index_admission import foreground_request_scope, refresh_marked
+    with foreground_request_scope(request.url.path, refresh_marked(request.headers)):
         return await call_next(request)
 
 _ALLOWED_ORIGIN = re.compile(ALLOWED_ORIGIN_REGEX)

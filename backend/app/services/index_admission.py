@@ -7,6 +7,12 @@ from contextlib import contextmanager
 
 STARTUP_GRACE_SECONDS = 10.0
 FOREGROUND_QUIET_SECONDS = 1.0
+# Spec 127 D2: idle header readers are paused, not stopped, during foreground work
+# shorter than this; longer foreground work closes them and returns the machine.
+IDLE_READER_GRACE_SECONDS = 10.0
+# Spec 127 D1: the search list marks automatic refreshes of an unchanged query.
+REFRESH_HEADER = "X-CellXplorer-Refresh"
+REFRESH_PATHS = frozenset({"/api/import-search/query"})
 
 
 class IndexAdmission:
@@ -50,8 +56,12 @@ class IndexAdmission:
         return ready
 
 
-def foreground_request(path):
+def foreground_request(path, refresh=False):
     if not path.startswith("/api/"):
+        return False
+    # A marked automatic refresh of the unchanged search list is a status poll;
+    # the marker changes admission only, never the response (Spec 127 D1).
+    if refresh and path in REFRESH_PATHS:
         return False
     # The AI-connection polls (figure long poll, Activity Center task list and
     # settings) run whenever the connection is on; they must not hold indexing off.
@@ -79,10 +89,14 @@ def allowed():
     return _runtime is None or _runtime.allowed()
 
 
+def refresh_marked(headers):
+    return headers.get(REFRESH_HEADER) == "1"
+
+
 @contextmanager
-def foreground_request_scope(path):
+def foreground_request_scope(path, refresh=False):
     runtime = _runtime
-    if runtime is not None and foreground_request(path):
+    if runtime is not None and foreground_request(path, refresh):
         with runtime.foreground():
             yield
     else:

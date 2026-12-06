@@ -11,6 +11,7 @@ import threading
 import time
 
 from .import_search_diagnostics import trace
+from .index_admission import IDLE_READER_GRACE_SECONDS
 from .import_search_transport import BatchSpool, scan_spool
 from .import_search_worker import inspect_fact
 
@@ -92,13 +93,21 @@ def unavailable(fact):
     return dict(fact, metadata_state="unavailable", metadata={}, metadata_version=0)
 
 
-def read_headers(facts, *, readers, metadata_enabled, timeout, cancelled, reader=header_reader, admitted=lambda: True):
+def read_headers(facts, *, readers, metadata_enabled, timeout, cancelled, reader=header_reader, admitted=lambda: True,
+                 idle_grace=IDLE_READER_GRACE_SECONDS, tick=lambda: None):
     """Yield one outcome per fact, with at most `readers` outstanding requests.
 
     Deadlines start at dispatch (including process startup). No heartbeat, sibling
     completion or spool-access retry can extend them. After observing worker exit,
     drain its final frame before classifying failure. Closing the generator kills
     every lane, including processes blocked in a network or native reader call.
+
+    While admission is withheld, a lane that finishes its source is paused: it keeps
+    its process, spool and reader slot but holds no source. It takes the next source
+    when admission returns, or is stopped once admission has been withheld for
+    `idle_grace` seconds (Spec 127 D2). An active source keeps its own deadline.
+    `tick` runs on the consumer's thread once per scheduling round, so the caller
+    can publish time-bounded batches while no result arrives.
     """
     if not 1 <= readers <= MAX_HEADER_READERS:
         raise ValueError("Use between one and four header readers")
@@ -122,10 +131,47 @@ def read_headers(facts, *, readers, metadata_enabled, timeout, cancelled, reader
             return dict(process=process, requests=BatchSpool(str(incoming)), results=BatchSpool(str(outgoing)),
                         fact=fact, resources=owned.pop_all())
 
+    def take():
+        return pending.popleft() if pending else (next(source, None), None, 0)
+
+    def assign(lane, item):
+        following, started, retries = item
+        lane["fact"] = following
+        lane["started"] = time.monotonic() if started is None else started
+        lane["sent"] = False
+        lane["announced"] = False
+        lane["retries"] = retries
+        trace("header_dispatch", canonical=following["canonical"], reader_pid=lane["process"].pid)
+
+    def retire(lane):
+        _stop_lane(lane)
+        lanes.remove(lane)
+
     try:
         exhausted = False
         waiting_since = None
+        blocked_since = None
         while not cancelled():
+            tick()
+            now_admitted = admitted()
+            if now_admitted:
+                blocked_since = None
+            elif blocked_since is None:
+                blocked_since = time.monotonic()
+            # Paused lanes take work before any new lane starts; they never hold a source.
+            for lane in [lane for lane in lanes if lane["fact"] is None]:
+                if not lane["process"].is_alive() or (exhausted and not pending):
+                    retire(lane)
+                elif now_admitted:
+                    item = take()
+                    if item[0] is None:
+                        exhausted = True
+                        retire(lane)
+                    else:
+                        assign(lane, item)
+                elif time.monotonic() - blocked_since >= idle_grace:
+                    trace("header_idle_reader_closed", reader_pid=lane["process"].pid)
+                    retire(lane)
             # Refill only empty slots: no unbounded executor queue or fact list.
             while admitted() and (pending or not exhausted) and len(lanes) < readers:
                 fact, started, retries = pending.popleft() if pending else (next(source, None), None, 0)
@@ -166,6 +212,8 @@ def read_headers(facts, *, readers, metadata_enabled, timeout, cancelled, reader
                 if cancelled():
                     return
                 fact, process = lane["fact"], lane["process"]
+                if fact is None:
+                    continue  # Paused: no request outstanding, no deadline running.
                 if not lane["sent"]:
                     try:
                         # Local locks yield back to cancellation and sibling deadlines.
@@ -230,21 +278,16 @@ def read_headers(facts, *, readers, metadata_enabled, timeout, cancelled, reader
                     lanes.remove(lane)
                     continue
                 if not admitted():
-                    _stop_lane(lane)
-                    lanes.remove(lane)
+                    # Foreground work: keep the warm reader, but give it no source.
+                    lane["fact"] = None
                     continue
-                following, started, retries = pending.popleft() if pending else (next(source, None), None, 0)
-                if following is None:
+                item = take()
+                if item[0] is None:
                     _stop_lane(lane)
                     lanes.remove(lane)
                     exhausted = True
                 else:
-                    lane["fact"] = following
-                    lane["started"] = time.monotonic() if started is None else started
-                    lane["sent"] = False
-                    lane["announced"] = False
-                    lane["retries"] = retries
-                    trace("header_dispatch", canonical=following["canonical"], reader_pid=process.pid)
+                    assign(lane, item)
             if not progressed:
                 time.sleep(0.01)
     finally:

@@ -26,6 +26,10 @@ from .import_search_worker import scan_changes
 from .import_search_live import LiveRoots, refresh_deadline
 
 SETTING_KEY = "import_search"
+# Spec 127 D3: bounded candidate-row loading and batched header publication.
+HEADER_CHUNK_SIZE = 256
+HEADER_FLUSH_SIZE = 32
+HEADER_FLUSH_SECONDS = 0.5
 DEFAULT_CONFIG = dict(roots=[], formats=list(FORMATS), metadata_enabled=True, refresh_hours=24, paused=False)
 
 
@@ -88,6 +92,8 @@ class SearchIndexer:
         if not 0 <= header_readers <= MAX_HEADER_READERS:
             raise ValueError("Use zero (legacy serial) through four header readers")
         self.header_readers = header_readers
+        self.header_flush_size = HEADER_FLUSH_SIZE
+        self.header_flush_seconds = HEADER_FLUSH_SECONDS
         self.pause_provider = pause_provider
         self.lock = threading.RLock()
         self.config = dict(DEFAULT_CONFIG)
@@ -395,46 +401,93 @@ class SearchIndexer:
                             message="Background automation is paused. Resume it from the power menu.")
             return self.stop_event.is_set() or epoch != self.epoch
 
-        statement = """SELECT e.* FROM entries e JOIN memberships m ON m.canonical=e.canonical
+        statement = """SELECT e.canonical FROM entries e JOIN memberships m ON m.canonical=e.canonical
             WHERE m.root_id=? AND m.generation=? AND e.recognition!='unsupported'
             AND (e.recognition='pending' OR (? AND (e.metadata_state!='ready' OR e.metadata_version!=?)))
             ORDER BY e.canonical"""
         parameters = (root["id"], root["generation"], config["metadata_enabled"], METADATA_VERSION)
         warnings = 0
-        # A read snapshot fixes the candidate set while the single writer publishes.
+        # Spec 127 D3: a short read transaction fixes the ordered candidate keys,
+        # then closes, so no snapshot holds WAL checkpoints back while headers are read.
         with self.catalog.connect() as db:
             db.execute("BEGIN")
-            total = db.execute("SELECT count(*) FROM (" + statement + ")", parameters).fetchone()[0]
-            rows = db.execute(statement, parameters)
+            candidates = [row[0] for row in db.execute(statement, parameters)]
+        total = len(candidates)
+        skipped = 0
 
-            def facts():
-                for row in rows:
+        def facts():
+            nonlocal skipped
+            # Full rows load in bounded chunks; only canonical strings are held for the pass.
+            for offset in range(0, total, HEADER_CHUNK_SIZE):
+                chunk = candidates[offset:offset + HEADER_CHUNK_SIZE]
+                with self.catalog.connect() as db:
+                    rows = {row["canonical"]: row for row in db.execute(
+                        "SELECT e.* FROM entries e JOIN memberships m ON m.canonical=e.canonical "
+                        "WHERE m.root_id=? AND m.generation=? AND e.canonical IN (" + ",".join("?" for _ in chunk) + ")",
+                        (root["id"], root["generation"], *chunk))}
+                for canonical in chunk:
+                    row = rows.get(canonical)
+                    if row is None:
+                        # Membership or generation no longer matches: apply_batch would reject it.
+                        skipped += 1
+                        continue
                     fact = dict(row)
                     fact["metadata"] = json.loads(fact.pop("metadata_json"))
                     yield fact
 
+        with self.lock:
+            if cancelled():
+                return False, 0
+            progress.update(scan_phase="metadata", headers_completed=0, headers_total=total)
+            background_jobs.update_job(job, total=total, completed=0, phase="metadata",
+                phase_detail=f"Checking source headers ({total} remaining)")
+        trace("parallel_enrichment", root_id=root["id"], total=total, readers=self.header_readers)
+        buffered = []
+        first_buffered = None
+
+        def flush():
+            # One transaction and one revision/progress update per batch (Spec 127 D3).
+            nonlocal buffered, first_buffered, skipped
+            if not buffered and not skipped:
+                return
+            batch, counted = buffered, len(buffered) + skipped
+            buffered, first_buffered, skipped = [], None, 0
+            if batch and self.catalog.apply_batch(root["id"], root["generation"], batch):
+                self.revision += 1
+            progress["headers_completed"] += counted
+            background_jobs.update_job(job, completed=progress["headers_completed"],
+                phase_detail=f"Checked {progress['headers_completed']} / {total} source headers")
+
+        def due():
+            return len(buffered) >= self.header_flush_size or (
+                first_buffered is not None and time.monotonic() - first_buffered >= self.header_flush_seconds)
+
+        def tick():
             with self.lock:
-                if cancelled():
-                    return False, 0
-                progress.update(scan_phase="metadata", headers_completed=0, headers_total=total)
-                background_jobs.update_job(job, total=total, completed=0, phase="metadata",
-                    phase_detail=f"Checking source headers ({total} remaining)")
-            trace("parallel_enrichment", root_id=root["id"], total=total, readers=self.header_readers)
-            results = read_headers(facts(), readers=self.header_readers, metadata_enabled=config["metadata_enabled"],
-                timeout=self.timeout, cancelled=cancelled, admitted=self.admission)
-            try:
-                for fact in results:
-                    with self.lock:
-                        if cancelled():
-                            return False, warnings
-                        self.catalog.apply_batch(root["id"], root["generation"], [fact])
-                        self.revision += 1
-                        warnings += fact["metadata_state"] == "unavailable" and fact["recognition"] != "unsupported"
-                        progress["headers_completed"] += 1
-                        background_jobs.update_job(job, completed=progress["headers_completed"],
-                            phase_detail=f"Checked {progress['headers_completed']} / {total} source headers")
-            finally:
-                results.close()
+                if due() and not cancelled():
+                    flush()
+
+        results = read_headers(facts(), readers=self.header_readers, metadata_enabled=config["metadata_enabled"],
+            timeout=self.timeout, cancelled=cancelled, admitted=self.admission, tick=tick)
+        try:
+            for fact in results:
+                with self.lock:
+                    if cancelled():
+                        # Results received before cancellation was observed are
+                        # published (they were applied one by one before Spec 127).
+                        flush()
+                        return False, warnings
+                    buffered.append(fact)
+                    first_buffered = time.monotonic() if first_buffered is None else first_buffered
+                    warnings += fact["metadata_state"] == "unavailable" and fact["recognition"] != "unsupported"
+                    if due():
+                        flush()
+            with self.lock:
+                flush()
+        finally:
+            results.close()
+            with self.lock:
+                flush()
         return not cancelled(), warnings
 
     def _scan(self, root: dict, config: dict, epoch: int):
