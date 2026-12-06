@@ -2863,6 +2863,8 @@ export interface ImportPathInspectRequest {
   read_mode?: MprReadMode;
   paths: string[];
   job_token?: string;
+  /** Keep network inspection copies for the import that follows (Spec 128.2 P4). */
+  keep_copies?: boolean;
 }
 
 export interface ContinuationInspectSource extends MprReadPresentation {

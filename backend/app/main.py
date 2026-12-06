@@ -114,6 +114,10 @@ async def _lifespan(_app: FastAPI):
             source_monitor.stop_source_monitor()
             cache_maintenance.stop_cache_maintenance()
             import_search_index.stop_search_index()
+            # Spec 128.2 P4: inspection copies are only useful to this process.
+            from .services import import_inspection
+
+            import_inspection.inspection_copies.discard_all()
             sessions.finish_runtime_session("backend_shutdown")
         mcp_connector.release_on_shutdown()
         mcp_tasks.stop_persistence()

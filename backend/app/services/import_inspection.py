@@ -4,7 +4,10 @@ from __future__ import annotations
 from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from collections import OrderedDict
 from dataclasses import dataclass
+import multiprocessing
+import os
 from pathlib import Path
+import shutil
 import threading
 import time
 from time import perf_counter
@@ -17,7 +20,7 @@ from .lazy_module import LazyModule
 from .process_priority import process_pool_executor
 from . import network_paths
 from .source_extensions import source_suffix
-from .source_paths import rename_paths_in_exception, rename_paths_in_value, source_io_path
+from .source_paths import display_source_path, rename_paths_in_exception, rename_paths_in_value, source_io_path
 
 
 def _load_parsing():
@@ -322,17 +325,166 @@ def _reserve_staging_room() -> bool:
         return True
 
 
+# Spec 128.2 P4: a network inspection keeps the copy it hashed, so
+# registration can trust it instead of downloading the source again. The pool
+# lives in this process; its folders carry this prefix so the sweep can
+# remove ones a crashed process left behind.
+INSPECTION_COPY_PREFIX = "i"
+INSPECTION_COPY_POOL_BYTES = 1024**3
+INSPECTION_COPY_TTL_SECONDS = 15 * 60
+
+
+@dataclass(frozen=True)
+class InspectionCopy:
+    """A copy inspection hashed: the bytes of ``fingerprint`` at ``copied_at_ns``."""
+
+    path: Path
+    key: str
+    fingerprint: "parsing.SourceFingerprint"
+    copied_at_ns: int
+    added: float
+
+
+def inspection_copy_key(path: str | os.PathLike) -> str:
+    """One spelling for a source path: no extended prefix, normalised case."""
+    return os.path.normcase(os.path.normpath(display_source_path(source_io_path(path))))
+
+
+class InspectionCopyPool:
+    """Bounded, expiring inspection copies, oldest evicted first (Spec 128.2 P4)."""
+
+    def __init__(
+        self,
+        *,
+        max_bytes: int = INSPECTION_COPY_POOL_BYTES,
+        ttl_seconds: float = INSPECTION_COPY_TTL_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.max_bytes = max_bytes
+        self.ttl_seconds = ttl_seconds
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._entries: "OrderedDict[str, InspectionCopy]" = OrderedDict()
+        self._bytes = 0
+
+    def _remove_locked(self, key: str) -> InspectionCopy | None:
+        entry = self._entries.pop(key, None)
+        if entry is not None:
+            self._bytes -= entry.fingerprint.size
+        return entry
+
+    def _expired_locked(self) -> list[InspectionCopy]:
+        # Entries are in the order they were added, so the scan stops at the
+        # first live one.
+        cutoff = self._clock() - self.ttl_seconds
+        expired = []
+        for key, entry in self._entries.items():
+            if entry.added > cutoff:
+                break
+            expired.append(key)
+        return [entry for key in expired if (entry := self._remove_locked(key)) is not None]
+
+    @staticmethod
+    def _discard(entries: list[InspectionCopy]) -> None:
+        if not entries:
+            return
+        cache = _load_cache()
+        for entry in entries:
+            cache.discard_registration_copy(entry.path)
+
+    def add(self, source_path: str, fingerprint, copy: Path, copied_at_ns: int) -> bool:
+        """Keep ``copy``; False when it cannot be kept (the caller removes it)."""
+        if fingerprint.size > self.max_bytes:
+            return False
+        try:
+            os.utime(copy.parent)  # the sweep's age counts from now
+        except OSError:
+            return False
+        key = inspection_copy_key(source_path)
+        with self._lock:
+            # Read under the lock, so entries are always in ``added`` order.
+            entry = InspectionCopy(copy, key, fingerprint, copied_at_ns, self._clock())
+            dropped = self._expired_locked()
+            replaced = self._remove_locked(key)
+            if replaced is not None:
+                dropped.append(replaced)
+            while self._entries and self._bytes + fingerprint.size > self.max_bytes:
+                dropped.append(self._remove_locked(next(iter(self._entries))))
+            self._entries[key] = entry
+            self._bytes += fingerprint.size
+        self._discard([item for item in dropped if item.path != copy])
+        return True
+
+    def take(self, source_paths, fingerprint) -> InspectionCopy | None:
+        """Remove and return the live copy of one of ``source_paths`` with this identity.
+
+        A copy of another identity (the file was inspected again, or changed)
+        is removed and None returned. The caller owns the returned copy.
+        """
+        keys = list(dict.fromkeys(inspection_copy_key(path) for path in source_paths if path))
+        found: InspectionCopy | None = None
+        with self._lock:
+            dropped = self._expired_locked()
+            for key in keys:
+                entry = self._remove_locked(key)
+                if entry is None:
+                    continue
+                if found is None and entry.fingerprint == fingerprint:
+                    found = entry
+                else:
+                    dropped.append(entry)
+        self._discard(dropped)
+        return found
+
+    def expire(self) -> int:
+        with self._lock:
+            dropped = self._expired_locked()
+        self._discard(dropped)
+        return len(dropped)
+
+    def discard_all(self) -> int:
+        with self._lock:
+            dropped = list(self._entries.values())
+            self._entries.clear()
+            self._bytes = 0
+        self._discard(dropped)
+        return len(dropped)
+
+    def total_bytes(self) -> int:
+        with self._lock:
+            return self._bytes
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+
+inspection_copies = InspectionCopyPool()
+
+
+def sweep_inspection_copies() -> int:
+    """Expire pool entries and remove inspection folders a crashed process left."""
+    expired = inspection_copies.expire()
+    swept = _load_cache().sweep_staging(
+        older_than_seconds=INSPECTION_COPY_TTL_SECONDS,
+        name_prefix=INSPECTION_COPY_PREFIX,
+    )
+    return expired + swept
+
+
 def _release_staging_room() -> None:
     global _staging_room_reserved
     with _staging_room_lock:
         _staging_room_reserved = max(0, _staging_room_reserved - SINGLE_READ_HEADER_MAX_BYTES)
 
 
-def _capture_with_staging_copy(path: Path, staging_dir: Path, is_cancelled):
+def _capture_with_staging_copy(path: Path, staging_dir: Path, is_cancelled, copy_state: dict | None = None):
     """Hash a network source while copying it locally (Spec 128 P3).
 
     Returns the fingerprint and the staging copy, or None when the source is
     over the cap or the copy cannot be written; the caller then reads directly.
+    ``copy_state`` receives the copy, its fingerprint and when it finished,
+    for the inspection copy pool (Spec 128.2 P4).
     """
     cache = _load_cache()
     staging_file = staging_dir / path.name
@@ -346,6 +498,8 @@ def _capture_with_staging_copy(path: Path, staging_dir: Path, is_cancelled):
         return None
     if fingerprint is None:
         return None
+    if copy_state is not None:
+        copy_state.update(file=staging_file, fingerprint=fingerprint, copied_at_ns=time.time_ns())
     return fingerprint, staging_file
 
 
@@ -354,6 +508,7 @@ def inspect_file(
     *,
     read_mode: str = "safe",
     is_cancelled: Callable[[], bool] | None = None,
+    keep_copy: bool = False,
 ) -> FileInspection:
     """Inspect one file using filesystem/parser work only; no DB/session.
 
@@ -372,6 +527,8 @@ def inspect_file(
             f"{parsing.SUPPORTED_SOURCE_DESCRIPTION}; unsupported file: {filename}"
         )
     staging_dir: Path | None = None
+    copy_state: dict = {}
+    kept = False
     reserved = (
         source_suffix(path).casefold() in SINGLE_READ_HEADER_SUFFIXES
         and network_paths.is_network_path(path_string)
@@ -381,18 +538,34 @@ def inspect_file(
     try:
         if reserved:
             try:
-                staging_dir = _load_cache().new_staging_dir()
+                staging_dir = _load_cache().new_staging_dir(INSPECTION_COPY_PREFIX)
             except OSError:
                 staging_dir = None
         if source_suffix(path).casefold() == ".mpr":
             # Metadata, read mode and measurement times share one opened header.
             with parsing.biologic_mpr.shared_header_documents():
-                return _inspect_file(path, path_string, filename, read_mode, is_cancelled, staging_dir)
-        return _inspect_file(path, path_string, filename, read_mode, is_cancelled, staging_dir)
+                inspection = _inspect_file(
+                    path, path_string, filename, read_mode, is_cancelled, staging_dir, copy_state,
+                )
+        else:
+            inspection = _inspect_file(
+                path, path_string, filename, read_mode, is_cancelled, staging_dir, copy_state,
+            )
+        # Spec 128.2 P4: keep the copy for registration, when the caller is
+        # the import inspection a registration follows. Only this process's
+        # registrations can use it, so a worker process never keeps one.
+        if (
+            keep_copy
+            and copy_state
+            and multiprocessing.parent_process() is None
+            and copy_state["fingerprint"].hash == inspection.hash
+        ):
+            kept = inspection_copies.add(
+                path_string, copy_state["fingerprint"], copy_state["file"], copy_state["copied_at_ns"],
+            )
+        return inspection
     finally:
-        if staging_dir is not None:
-            import shutil
-
+        if staging_dir is not None and not kept:
             shutil.rmtree(staging_dir, ignore_errors=True)
         if reserved:
             _release_staging_room()
@@ -405,11 +578,12 @@ def _inspect_file(
     read_mode: str,
     is_cancelled: Callable[[], bool] | None,
     staging_dir: Path | None,
+    copy_state: dict | None = None,
 ) -> FileInspection:
     staged: tuple | None = None
     try:
         if staging_dir is not None:
-            staged = _capture_with_staging_copy(path, staging_dir, is_cancelled)
+            staged = _capture_with_staging_copy(path, staging_dir, is_cancelled, copy_state)
         if staged is not None:
             fingerprint, staging_file = staged
         else:
@@ -504,6 +678,7 @@ def _inspect_file_outcome(
     path_string: str,
     read_mode: str = "safe",
     is_cancelled: Callable[[], bool] | None = None,
+    keep_copy: bool = False,
 ) -> FileInspectionOutcome:
     """Convert source-level inspection errors into a picklable batch outcome."""
 
@@ -513,6 +688,8 @@ def _inspect_file_outcome(
             kwargs["read_mode"] = read_mode
         if is_cancelled is not None:
             kwargs["is_cancelled"] = is_cancelled
+        if keep_copy:
+            kwargs["keep_copy"] = True
         inspection = inspect_file(path_string, **kwargs)
         return FileInspectionOutcome(
             path=path_string,
@@ -552,6 +729,7 @@ def inspect_files(
     executor_cls: type | None = None,
     is_cancelled: Callable[[], bool] | None = None,
     network_io: bool = False,
+    keep_copies: bool = False,
 ) -> list[FileInspectionOutcome]:
     """Inspect paths with an adaptive strategy, restoring input order before returning.
 
@@ -602,7 +780,7 @@ def inspect_files(
         progress_percent=0.0,
     )
     sample_started = perf_counter()
-    sampled = _inspect_file_outcome(paths[0], read_mode, is_cancelled)
+    sampled = _inspect_file_outcome(paths[0], read_mode, is_cancelled, keep_copies)
     sample_seconds = perf_counter() - sample_started
     results[0] = sampled
     if on_outcome is not None:
@@ -723,7 +901,7 @@ def inspect_files(
     if strategy == "serial" and executor_cls is None:
         for index, path in enumerate(remaining, start=1):
             check_cancelled()
-            store_result(index, _inspect_file_outcome(path, read_mode, is_cancelled))
+            store_result(index, _inspect_file_outcome(path, read_mode, is_cancelled, keep_copies))
     else:
         if use_network_threads:
             executor = ThreadPoolExecutor(max_workers=worker_count)
@@ -735,7 +913,7 @@ def inspect_files(
             executor = executor_cls(max_workers=worker_count)
             pass_cancel = is_cancelled if not isinstance(executor, ProcessPoolExecutor) else None
         futures: dict[Future[FileInspectionOutcome], int] = {
-            executor.submit(_inspect_file_outcome, path, read_mode, pass_cancel): index
+            executor.submit(_inspect_file_outcome, path, read_mode, pass_cancel, keep_copies): index
             for index, path in enumerate(remaining, start=1)
         }
         shut_down = False

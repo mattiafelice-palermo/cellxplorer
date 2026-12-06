@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import stat
+import threading
 from functools import lru_cache
 from pathlib import Path
 
@@ -39,6 +41,121 @@ def display_source_path(value: str | Path) -> str:
 def resolved_source_io_path(value: str | Path, *, strict: bool = False) -> Path:
     # Resolving a mapped drive may produce a longer UNC name.
     return source_io_path(source_io_path(Path(value).expanduser()).resolve(strict=strict))
+
+
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+
+
+class _ResolvedFolder:
+    __slots__ = ("ready", "value")
+
+    def __init__(self) -> None:
+        self.ready = threading.Event()
+        self.value: tuple[Path, frozenset[str]] | None = None
+
+
+def _lexical_source(value: str | Path) -> Path:
+    return source_io_path(Path(value).expanduser())
+
+
+def _folder_key(lexical: Path) -> str | None:
+    # The exact spelling, not normcase: on a case-sensitive share ``Run`` and
+    # ``run`` are two folders, so one listing must never stand for both. A
+    # folder typed in two spellings is only listed twice.
+    if lexical.is_absolute() and lexical.name and lexical.parent != lexical:
+        return str(lexical.parent)
+    return None
+
+
+class ParentFolderResolver:
+    """Resolve many sources that share folders with one resolution per folder (Spec 128.2 P1).
+
+    ``Path.resolve()`` of a file on a share opens it twice and a stat follows,
+    each a round trip. Imports take hundreds of files from a few folders, so
+    each folder is resolved and listed once, and a file costs one ``lstat``
+    inside the resolved folder; that stat is returned for the caller to reuse.
+
+    The result equals ``resolved_source_io_path``: the resolved folder joined
+    with the name, used only when the listing holds that exact name, which is
+    then its on-disk spelling and what resolving the file gives for a regular
+    file. A name in another case is never matched to a listed one: in a
+    case-sensitive folder (NTFS, WSL, a Samba share) it may be another file or
+    none. Folders are told apart by their exact spelling for the same reason.
+    A leaf that is a link or reparse point, a name the listing does not hold
+    exactly (missing, another case, an 8.3 short name), a name or folder
+    ending in a dot or space (Win32 strips those), or any error falls back to
+    ``resolved_source_io_path`` with no stat, so errors are unchanged.
+
+    With ``sources``, only folders holding at least ``min_shared`` of them are
+    listed: listing a large folder for one file would cost more than resolving
+    the file. Safe to share between threads.
+    """
+
+    def __init__(self, sources=None, *, min_shared: int = 3) -> None:
+        self._lock = threading.Lock()
+        self._folders: dict[str, _ResolvedFolder] = {}
+        self._shared: set[str] | None = None
+        if sources is not None:
+            counts: dict[str, int] = {}
+            for value in sources:
+                if not value:
+                    continue
+                try:
+                    key = _folder_key(_lexical_source(value))
+                except (OSError, ValueError):
+                    continue
+                if key is not None:
+                    counts[key] = counts.get(key, 0) + 1
+            self._shared = {key for key, count in counts.items() if count >= min_shared}
+
+    def _folder(self, key: str, parent: Path) -> tuple[Path, frozenset[str]] | None:
+        with self._lock:
+            entry = self._folders.get(key)
+            owner = entry is None
+            if owner:
+                entry = self._folders[key] = _ResolvedFolder()
+        if not owner:
+            entry.ready.wait()
+            return entry.value
+        try:
+            resolved = resolved_source_io_path(parent)
+            with os.scandir(resolved) as entries:
+                names = frozenset(item.name for item in entries)
+            entry.value = (resolved, names)
+        except (OSError, ValueError):
+            entry.value = None
+        finally:
+            entry.ready.set()
+        return entry.value
+
+    def resolve(self, value: str | Path) -> tuple[Path, os.stat_result | None]:
+        """The resolved source path, and its ``lstat`` when one was taken."""
+        lexical = _lexical_source(value)
+        key = _folder_key(lexical)
+        # Win32 strips a trailing dot or space from the last component of an
+        # unprefixed path, so such a name, or such a folder resolved on its
+        # own, may be another file or folder: never on this path, and checked
+        # before the folder is listed.
+        if (
+            key is not None
+            and (self._shared is None or key in self._shared)
+            and lexical.name == lexical.name.rstrip(". ")
+            and lexical.parent.name == lexical.parent.name.rstrip(". ")
+        ):
+            folder = self._folder(key, lexical.parent)
+            if folder is not None and lexical.name in folder[1]:
+                candidate = source_io_path(folder[0] / lexical.name)
+                try:
+                    source_stat = os.lstat(candidate)
+                except (OSError, ValueError):
+                    source_stat = None
+                if (
+                    source_stat is not None
+                    and stat.S_ISREG(source_stat.st_mode)
+                    and not getattr(source_stat, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT
+                ):
+                    return candidate, source_stat
+        return resolved_source_io_path(value), None
 
 
 def _path_spelling_pairs(old: str | Path, new: str | Path) -> list[tuple[str, str]]:

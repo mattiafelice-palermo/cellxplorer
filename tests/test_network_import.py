@@ -19,7 +19,7 @@ import threading
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 
@@ -33,7 +33,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 from app.db import Base  # noqa: E402
 from app.models import Cell, SourceFile, Test, TestFile  # noqa: E402
 from app.routers import files  # noqa: E402
-from app.services import cache, cache_maintenance, import_inspection, mcp_file_inspect, network_paths, parsing, source_readability  # noqa: E402
+from app.services import cache, cache_maintenance, import_inspection, mcp_file_inspect, network_paths, parsing, source_paths, source_readability  # noqa: E402
 from app.services.source_format_errors import InvalidSourceFormatError  # noqa: E402
 from backend.app.services.filesystem_cleanup import TemporaryDirectory  # noqa: E402
 
@@ -66,10 +66,10 @@ def _file_session(root: Path):
     return engine, sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
-def _request(paths: list[Path], prefix: str = "Network cell") -> files.ImportCellsRequest:
+def _request(paths: list[Path], prefix: str = "Network cell", *, keep_copy: bool = False) -> files.ImportCellsRequest:
     cells = []
     for index, path in enumerate(paths):
-        inspected = import_inspection.inspect_file(str(path))
+        inspected = import_inspection.inspect_file(str(path), keep_copy=keep_copy)
         cells.append(
             files.ImportCellDraft(
                 staged_name=f"{index:02d}-{path.name}",
@@ -157,8 +157,10 @@ class _RegistrationCase(unittest.TestCase):
         self.cache_patch.start()
         self.start_cache = patch.object(files, "start_import_cache_jobs", return_value={"queued": False})
         self.start_cache.start()
+        import_inspection.inspection_copies.discard_all()
 
     def tearDown(self):
+        import_inspection.inspection_copies.discard_all()
         self.start_cache.stop()
         self.cache_patch.stop()
         self.engine.dispose()
@@ -348,15 +350,32 @@ class RegistrationIOBudgetTests(_RegistrationCase):
 
             return patch.object(files, name, wrapper)
 
-        with phased("_prepare_import_source_filesystem", "stage_a"), \
+        real_lstat, real_realpath = os.lstat, os.path.realpath
+
+        def counting_lstat(path, *args, **kwargs):
+            count(path, "stat")
+            return real_lstat(path, *args, **kwargs)
+
+        def counting_realpath(path, *args, **kwargs):
+            count(path, "resolve")
+            return real_realpath(path, *args, **kwargs)
+
+        with phased("_resolve_stage_a_source", "resolve"), \
+                phased("_prepare_import_source_filesystem", "stage_a"), \
                 phased("_validate_prepared_source_fingerprint", "hash_pass"), \
                 phased("_stat_guard_prepared_source", "commit_guard"), \
                 patch.object(os, "stat", counting_stat), \
+                patch.object(os, "lstat", counting_lstat), \
+                patch.object(os.path, "realpath", counting_realpath), \
                 patch.object(parsing, "compute_hash", counting_hash), \
                 patch.object(cache, "copy_source_to_staging", counting_copy):
             self.register(request, network=True)
         n = len(paths)
-        self.assertEqual(counts.get(("stage_a", "stat")), n)
+        # Spec 128.2 P1: each folder is resolved once, so no file is; the
+        # resolver's one lstat per file is Stage A's stat, reused by it.
+        self.assertIsNone(counts.get(("resolve", "resolve")))
+        self.assertEqual(counts.get(("resolve", "stat")), n)
+        self.assertIsNone(counts.get(("stage_a", "stat")))
         self.assertIsNone(counts.get(("stage_a", "hash")))
         self.assertEqual(counts.get(("hash_pass", "hash")), n)
         self.assertEqual(counts.get(("commit_guard", "stat")), n)
@@ -502,7 +521,11 @@ class NetworkContinuationAttachTests(unittest.TestCase):
 
                 classification = network_paths.treat_as_network(root) if network else contextlib.nullcontext()
                 try:
-                    with classification,                             patch.object(files, "_inspect_test_chain", return_value=analysis),                             patch.object(files.parsing, "read_header_metadata", return_value={}),                             patch.object(files, "_register_or_refresh_source_file", side_effect=mutate_then_register),                             patch.object(files, "start_import_cache_jobs") as start_cache:
+                    with classification, \
+                            patch.object(files, "_inspect_test_chain", return_value=analysis), \
+                            patch.object(files.parsing, "read_header_metadata", return_value={}), \
+                            patch.object(files, "_register_or_refresh_source_file", side_effect=mutate_then_register), \
+                            patch.object(files, "start_import_cache_jobs") as start_cache:
                         with self.assertRaises(files.HTTPException) as raised:
                             files.attach_continuations(test.id, request, db)
                     self.assertEqual(raised.exception.status_code, 409)
@@ -588,11 +611,23 @@ class _StagedBuildCase(unittest.TestCase):
         self.cache_patch.start()
         cache.clear_raw_layout_index_cache()
         cache.reset_staging_statistics()
+        import_inspection.inspection_copies.discard_all()
 
     def tearDown(self):
+        import_inspection.inspection_copies.discard_all()
         self.cache_patch.stop()
         cache.clear_raw_layout_index_cache()
         self._tmp.cleanup()
+
+    def assert_only_the_inspection_copy(self, path: Path, inspection) -> None:
+        """Spec 128.2 P4: a network inspection leaves its copy, and only that, in the pool."""
+        fingerprint = parsing.SourceFingerprint(inspection.hash, inspection.size, inspection.mtime_ns)
+        entries = self.staging_entries()
+        self.assertEqual(len(entries), 1, entries)
+        self.assertTrue(entries[0].name.startswith(import_inspection.INSPECTION_COPY_PREFIX))
+        self.assertEqual(len(import_inspection.inspection_copies), 1)
+        self.assertEqual(import_inspection.inspection_copies.discard_all(), 1)
+        self.assertEqual(self.staging_entries(), [])
 
     def source(self, name: str = "a") -> tuple[Path, parsing.SourceFingerprint]:
         path = _make_sources(self.root / "share" / name, 1)[0]
@@ -916,6 +951,49 @@ class NetworkCacheJobFlagTests(_RegistrationCase):
 class InspectionTests(_StagedBuildCase):
     """Spec 128 P3: header reuse for every format and the single-read header."""
 
+    def test_only_an_inspection_asked_to_keep_its_copy_keeps_it(self):
+        # Previews, folder-watch and continuation inspections never reach a
+        # registration that takes the copy, so they must not fill the pool
+        # (reviews 3 and 4).
+        paths = _make_sources(self.root / "share" / "keep", 3)
+        share = paths[0].parent
+        with network_paths.treat_as_network(share):
+            import_inspection.inspect_file(str(paths[0]))
+        self.assertEqual(self.staging_entries(), [])
+        self.assertEqual(len(import_inspection.inspection_copies), 0)
+        # Every path through inspect_files: the sampled first file, then the
+        # network thread pool (network_io) or the serial loop.
+        for network_io in (True, False):
+            for keep in (False, True):
+                with self.subTest(network_io=network_io, keep_copies=keep), \
+                        network_paths.treat_as_network(share):
+                    import_inspection.inspection_copies.discard_all()
+                    import_inspection._header_cache.clear()
+                    outcomes = import_inspection.inspect_files(
+                        [str(path) for path in paths], network_io=network_io, keep_copies=keep,
+                    )
+                    self.assertTrue(all(outcome.inspection is not None for outcome in outcomes))
+                    self.assertEqual(len(import_inspection.inspection_copies), 3 if keep else 0)
+        import_inspection.inspection_copies.discard_all()
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_the_inspection_route_keeps_copies_only_when_asked(self):
+        seen = []
+
+        def capture(paths, **kwargs):
+            seen.append(kwargs.get("keep_copies"))
+            return []
+
+        with patch.object(import_inspection, "inspect_files", side_effect=capture):
+            for keep in (None, False, True):
+                extra = {} if keep is None else {"keep_copies": keep}
+                request = files.ImportPathInspectRequest(paths=[str(self.root / "a.ndax")], **extra)
+                try:
+                    files.inspect_import_paths(request, MagicMock())
+                except Exception:
+                    pass  # only the inspection call matters here
+        self.assertEqual(seen, [False, False, True])
+
     def setUp(self):
         super().setUp()
         import_inspection._header_cache.clear()
@@ -964,14 +1042,14 @@ class InspectionTests(_StagedBuildCase):
                 with network_paths.treat_as_network(share), \
                         patch.object(parsing, "read_header_metadata", wraps=parsing.read_header_metadata) as header, \
                         _SourceIO(path) as io_count:
-                    staged = import_inspection.inspect_file(str(path))
+                    staged = import_inspection.inspect_file(str(path), keep_copy=True)
                 self.assertEqual(staged.metadata, direct.metadata)
                 self.assertEqual((staged.hash, staged.size, staged.mtime_ns), (direct.hash, direct.size, direct.mtime_ns))
                 self.assertEqual(header.call_count, 1)
                 self.assertNotEqual(Path(header.call_args.args[0]), path)
                 self.assertEqual((io_count.opens, io_count.stats), (1, 2))
                 _assert_no_path(self, str(cache.staging_root()), staged.metadata)
-                self.assertEqual(self.staging_entries(), [])
+                self.assert_only_the_inspection_copy(path, staged)
 
     def test_network_header_over_the_cap_reads_the_source_directly(self):
         ndax, _ = self.source()
@@ -984,7 +1062,10 @@ class InspectionTests(_StagedBuildCase):
 
     def test_network_header_with_a_long_staging_path_reads_the_source_directly(self):
         ndax, _ = self.source()
-        with network_paths.treat_as_network(ndax.parent),                 patch.object(cache, "_STAGING_MAX_PATH_UNITS", 10),                 patch.object(import_inspection, "_reserve_staging_room") as reserve,                 patch.object(parsing, "read_header_metadata", wraps=parsing.read_header_metadata) as header:
+        with network_paths.treat_as_network(ndax.parent), \
+                patch.object(cache, "_STAGING_MAX_PATH_UNITS", 10), \
+                patch.object(import_inspection, "_reserve_staging_room") as reserve, \
+                patch.object(parsing, "read_header_metadata", wraps=parsing.read_header_metadata) as header:
             import_inspection.inspect_file(str(ndax))
         self.assertEqual(Path(header.call_args.args[0]), ndax)
         reserve.assert_not_called()
@@ -1039,7 +1120,7 @@ class InspectionTests(_StagedBuildCase):
                 import_inspection._header_cache.clear()
                 calls, counting = self.mpr_opens(path)
                 with network_paths.treat_as_network(path.parent), counting, _SourceIO(path) as io_count:
-                    staged = import_inspection.inspect_file(str(path), read_mode=read_mode)
+                    staged = import_inspection.inspect_file(str(path), read_mode=read_mode, keep_copy=True)
                 self.assertEqual(staged.metadata, direct.metadata)
                 self.assertEqual(staged.measurement_times, direct.measurement_times)
                 self.assertEqual((staged.hash, staged.size, staged.mtime_ns), (direct.hash, direct.size, direct.mtime_ns))
@@ -1049,7 +1130,7 @@ class InspectionTests(_StagedBuildCase):
                 self.assertEqual((io_count.opens, io_count.stats), (1, 2))
                 self.assertEqual(calls, [False])
                 _assert_no_path(self, str(cache.staging_root()), staged.metadata)
-                self.assertEqual(self.staging_entries(), [])
+                self.assert_only_the_inspection_copy(path, staged)
         self.assertTrue(direct.measurement_times)
 
     def test_mpr_header_reads_share_one_opened_document(self):
@@ -1575,6 +1656,674 @@ class RegistrationCopyBuildTests(_StagedBuildCase):
                         patch.object(files, "record_activity"):
                     files.run_import_cache_jobs({job["staged_name"]: index for index, job in enumerate(jobs)}, jobs, 1)
                 self.assertEqual(self.staging_entries(), [])
+
+
+class ParentFolderResolverTests(unittest.TestCase):
+    """Spec 128.2 P1: one resolution and one listing per folder, one lstat per file."""
+
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.root = Path(self._tmp.name).resolve()
+        self.folder = self.root / "share" / "Cycler A"
+        self.paths = _make_sources(self.folder, 3)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def assert_same_as_full_resolution(self, value, *, stat_expected: bool):
+        resolver = source_paths.ParentFolderResolver()
+        path, source_stat = resolver.resolve(value)
+        self.assertEqual(path, source_paths.resolved_source_io_path(value))
+        if stat_expected:
+            self.assertIsNotNone(source_stat)
+            real = os.stat(path)
+            self.assertEqual((source_stat.st_size, source_stat.st_mtime_ns), (real.st_size, real.st_mtime_ns))
+        else:
+            self.assertIsNone(source_stat)
+
+    def test_regular_files_resolve_as_before_with_their_stat(self):
+        for path in self.paths:
+            self.assert_same_as_full_resolution(str(path), stat_expected=True)
+
+    def test_a_name_in_another_case_falls_back_to_full_resolution(self):
+        # Only a name the listing holds exactly takes the fast path: in a
+        # case-sensitive folder another case may be another file, or none.
+        if os.name != "nt":
+            self.skipTest("case-insensitive names")
+        value = str(self.folder).upper() + os.sep + self.paths[0].name.upper()
+        self.assert_same_as_full_resolution(value, stat_expected=False)
+        self.assertEqual(source_paths.ParentFolderResolver().resolve(value)[0].name, self.paths[0].name)
+        # The folder may be typed in another case; the name is exact.
+        value = str(self.folder).upper() + os.sep + self.paths[0].name
+        self.assert_same_as_full_resolution(value, stat_expected=True)
+
+    def test_a_missing_file_falls_back_with_no_stat(self):
+        self.assert_same_as_full_resolution(str(self.folder / "missing.ndax"), stat_expected=False)
+        self.assert_same_as_full_resolution(str(self.root / "no folder" / "x.ndax"), stat_expected=False)
+
+    @unittest.skipUnless(os.name == "nt", "junctions")
+    def test_a_folder_reached_through_a_junction_resolves_to_its_target(self):
+        import _winapi
+
+        link = self.root / "junction"
+        _winapi.CreateJunction(str(self.folder), str(link))
+        value = str(link / self.paths[1].name)
+        self.assert_same_as_full_resolution(value, stat_expected=True)
+        self.assertEqual(source_paths.ParentFolderResolver().resolve(value)[0].parent, self.folder)
+
+    def test_a_leaf_link_falls_back_to_full_resolution(self):
+        link = self.folder / "link.ndax"
+        try:
+            os.symlink(self.paths[0], link)
+        except (OSError, NotImplementedError):
+            self.skipTest("symbolic links need a privilege here")
+        self.assert_same_as_full_resolution(str(link), stat_expected=False)
+
+    @unittest.skipUnless(os.name == "nt", "trailing dots and spaces")
+    def test_a_name_with_a_trailing_dot_or_space_falls_back(self):
+        # Only the \\?\ spelling can create these; unprefixed, Win32 strips
+        # the dot or space and opens the plain name instead.
+        plain = self.paths[0]
+        for suffix in (".", " "):
+            with self.subTest(suffix=repr(suffix)):
+                odd = Path("\\\\?\\" + str(plain) + suffix)
+                # An unprefixed cleanup would remove the plain name instead.
+                self.addCleanup(lambda odd=odd: odd.unlink(missing_ok=True))
+                odd.write_bytes(b"another file" * 3)
+                try:
+                    value = str(plain) + suffix
+                    path, source_stat = source_paths.ParentFolderResolver().resolve(value)
+                    self.assertIsNone(source_stat)
+                    self.assertEqual(str(path), str(source_paths.resolved_source_io_path(value)))
+                finally:
+                    odd.unlink()
+        # A folder ending in a dot or space, next to the folder without it:
+        # resolved on its own, Win32 would strip it and list the other one.
+        for suffix in (" ", "..", ". "):
+            with self.subTest(folder_suffix=repr(suffix)):
+                plain_folder = self.root / "run"
+                plain_folder.mkdir(exist_ok=True)
+                (plain_folder / "c0.ndax").write_bytes(b"plain folder")
+                odd_folder = "\\\\?\\" + str(self.root / "run") + suffix
+                os.mkdir(odd_folder)
+                # Registered before anything else can fail: TemporaryDirectory
+                # cleans up with unprefixed paths, which cannot reach it.
+                self.addCleanup(shutil.rmtree, odd_folder, ignore_errors=True)
+                odd_file = odd_folder + "\\c0.ndax"
+                with open(odd_file, "wb") as handle:
+                    handle.write(b"the folder with a trailing dot or space")
+                try:
+                    value = str(self.root / "run") + suffix + os.sep + "c0.ndax"
+                    path, source_stat = source_paths.ParentFolderResolver().resolve(value)
+                    self.assertIsNone(source_stat)
+                    self.assertEqual(str(path), str(source_paths.resolved_source_io_path(value)))
+                finally:
+                    os.unlink(odd_file)
+                    os.rmdir(odd_folder)
+
+    @unittest.skipUnless(os.name == "nt", "8.3 names")
+    def test_a_short_name_falls_back_to_full_resolution(self):
+        import ctypes
+
+        long_name = self.folder / "a rather long file name for a short alias.ndax"
+        shutil.copyfile(self.paths[0], long_name)
+        buffer = ctypes.create_unicode_buffer(1024)
+        ctypes.windll.kernel32.GetShortPathNameW(str(long_name), buffer, 1024)
+        short = Path(buffer.value)
+        if not buffer.value or short.name == long_name.name:
+            self.skipTest("this volume has no 8.3 names")
+        self.assert_same_as_full_resolution(str(short), stat_expected=False)
+
+    def test_names_differing_only_in_case_are_never_mapped_to_each_other(self):
+        # A listing as a case-sensitive folder or a Samba share returns it.
+        class Entry:
+            def __init__(self, name):
+                self.name = name
+
+        class Listing(list):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        names = ["Cell.ndax", "cell.ndax", "Other.ndax"]
+        regular = os.stat(self.paths[0])
+        with patch.object(source_paths.os, "scandir", lambda _path: Listing(Entry(name) for name in names)), \
+                patch.object(source_paths.os, "lstat", return_value=regular), \
+                patch.object(source_paths, "resolved_source_io_path", side_effect=lambda value, **_: Path(str(value))):
+            resolver = source_paths.ParentFolderResolver()
+            for value in ("Cell.ndax", "cell.ndax", "Other.ndax"):
+                with self.subTest(value=value):
+                    path, source_stat = resolver.resolve(str(self.folder / value))
+                    self.assertEqual(path.name, value)
+                    self.assertIsNotNone(source_stat)
+            # Any other spelling, ambiguous or not, is never matched to a listed name.
+            for value in ("CELL.ndax", "other.ndax"):
+                with self.subTest(value=value):
+                    path, source_stat = resolver.resolve(str(self.folder / value))
+                    self.assertEqual((path.name, source_stat), (value, None))
+
+    @unittest.skipUnless(os.name == "nt", "per-folder case sensitivity")
+    def test_a_case_sensitive_folder_resolves_each_exact_name(self):
+        import subprocess
+
+        folder = self.root / "case sensitive"
+        folder.mkdir()
+        done = subprocess.run(
+            ["fsutil.exe", "file", "setCaseSensitiveInfo", str(folder), "enable"],
+            capture_output=True,
+        )
+        if done.returncode != 0:
+            self.skipTest("this volume cannot enable per-folder case sensitivity")
+        try:
+            upper, lower, other = folder / "Cell.ndax", folder / "cell.ndax", folder / "Other.ndax"
+            upper.write_bytes(b"upper")
+            lower.write_bytes(b"lower bytes")
+            other.write_bytes(b"other")
+            resolver = source_paths.ParentFolderResolver()
+            for path in (upper, lower):
+                with self.subTest(name=path.name):
+                    resolved, source_stat = resolver.resolve(str(path))
+                    self.assertEqual(resolved.name, path.name)
+                    self.assertEqual(resolved, source_paths.resolved_source_io_path(path))
+                    self.assertEqual(source_stat.st_size, path.stat().st_size)
+            # Another spelling falls back to full resolution, which gives 404
+            # here: no such file exists in this case-sensitive folder.
+            for value in ("CELL.ndax", "other.ndax"):
+                with self.subTest(name=value):
+                    path, source_stat = resolver.resolve(str(folder / value))
+                    self.assertIsNone(source_stat)
+                    self.assertEqual(str(path), str(source_paths.resolved_source_io_path(folder / value)))
+                    self.assertFalse(os.path.exists(path))
+        finally:
+            for path in folder.iterdir():
+                path.unlink()
+
+    @unittest.skipUnless(os.name == "nt", "per-folder case sensitivity")
+    def test_folders_differing_only_in_case_are_never_mapped_to_each_other(self):
+        import subprocess
+
+        root = self.root / "case sensitive folders"
+        root.mkdir()
+        done = subprocess.run(
+            ["fsutil.exe", "file", "setCaseSensitiveInfo", str(root), "enable"],
+            capture_output=True,
+        )
+        if done.returncode != 0:
+            self.skipTest("this volume cannot enable per-folder case sensitivity")
+        upper, lower = root / "Run", root / "run"
+        try:
+            upper.mkdir()
+            lower.mkdir()
+            for index in range(3):
+                (upper / f"cell_{index:02d}.ndax").write_bytes(b"upper" * (index + 1))
+            (lower / "cell_00.ndax").write_bytes(b"lower bytes")
+            values = [str(upper / f"cell_{index:02d}.ndax") for index in range(3)] + [str(lower / "cell_00.ndax")]
+            for order in (values, list(reversed(values))):
+                resolver = source_paths.ParentFolderResolver(values, min_shared=1)
+                results = {value: resolver.resolve(value) for value in order}
+                for value, (path, source_stat) in results.items():
+                    with self.subTest(value=value, first=order[0]):
+                        # str(): Path equality ignores case on Windows.
+                        self.assertEqual(str(path), str(source_paths.resolved_source_io_path(value)))
+                        self.assertEqual(str(path.parent), str(Path(value).parent))
+                        self.assertEqual(source_stat.st_size, os.stat(value).st_size)
+        finally:
+            for folder in (upper, lower):
+                if folder.exists():
+                    for path in folder.iterdir():
+                        path.unlink()
+                    folder.rmdir()
+
+    def test_a_folder_with_few_of_the_sources_is_not_listed(self):
+        other = _make_sources(self.root / "share" / "Single", 1)
+        values = [str(path) for path in self.paths + other]
+        listed = []
+        real_scandir = os.scandir
+
+        def counting_scandir(value=".", *args, **kwargs):
+            listed.append(os.path.normcase(str(value)))
+            return real_scandir(value, *args, **kwargs)
+
+        resolver = source_paths.ParentFolderResolver(values)
+        with patch.object(source_paths.os, "scandir", side_effect=counting_scandir):
+            results = [resolver.resolve(value) for value in values]
+        self.assertEqual(listed, [os.path.normcase(str(self.folder))])
+        self.assertTrue(all(source_stat is not None for _, source_stat in results[:3]))
+        self.assertEqual(results[3], (source_paths.resolved_source_io_path(other[0]), None))
+
+    def test_each_folder_is_resolved_and_listed_once_across_threads(self):
+        other = _make_sources(self.root / "share" / "Cycler B", 3)
+        values = [str(path) for path in self.paths + other] * 6
+        resolver = source_paths.ParentFolderResolver()
+        real_resolve, real_scandir = source_paths.resolved_source_io_path, os.scandir
+        resolved, listed = [], []
+
+        def counting_resolve(value, *args, **kwargs):
+            resolved.append(os.path.normcase(str(value)))
+            return real_resolve(value, *args, **kwargs)
+
+        def counting_scandir(value=".", *args, **kwargs):
+            listed.append(os.path.normcase(str(value)))
+            time.sleep(0.01)  # widen the race between threads
+            return real_scandir(value, *args, **kwargs)
+
+        from concurrent.futures import ThreadPoolExecutor
+
+        with patch.object(source_paths, "resolved_source_io_path", side_effect=counting_resolve), \
+                patch.object(source_paths.os, "scandir", side_effect=counting_scandir), \
+                ThreadPoolExecutor(8) as pool:
+            results = list(pool.map(resolver.resolve, values))
+        self.assertEqual(sorted(resolved), sorted({os.path.normcase(str(self.folder)), os.path.normcase(str(other[0].parent))}))
+        self.assertEqual(len(listed), 2)
+        self.assertTrue(all(source_stat is not None for _, source_stat in results))
+
+    def test_network_registration_stores_the_paths_full_resolution_gives(self):
+        case = _RegistrationCase()
+        case.setUp()
+        try:
+            paths = _make_sources(case.sources_root / "Upper Folder", 5)
+            request = _request(paths)
+            for draft in request.cells:
+                draft.source_path = draft.source_path.upper() if os.name == "nt" else draft.source_path
+            case.register(request, network=True)
+            db = case.Session()
+            try:
+                stored = sorted(row.path for row in db.query(SourceFile).all())
+            finally:
+                db.close()
+            self.assertEqual(stored, sorted(str(source_paths.resolved_source_io_path(path)) for path in paths))
+        finally:
+            case.tearDown()
+
+
+class ImportCacheWorkerCountTests(unittest.TestCase):
+    """Spec 128.2 P3: up to 8 parse workers when every input is a local copy."""
+
+    def test_the_cap_is_8_only_for_local_inputs(self):
+        with patch.object(files.os, "cpu_count", return_value=16):
+            self.assertEqual(files.import_cache_worker_count(283, local_inputs=True), 8)
+            self.assertEqual(files.import_cache_worker_count(283), 4)
+            self.assertEqual(files.import_cache_worker_count(25, local_inputs=True), 1)
+            self.assertEqual(files.import_cache_worker_count(283, max_workers=3, local_inputs=True), 3)
+        with patch.object(files.os, "cpu_count", return_value=6):
+            self.assertEqual(files.import_cache_worker_count(283, local_inputs=True), 3)
+
+    def test_a_batch_counts_as_local_only_when_every_job_has_a_copy(self):
+        jobs = [{"staged_name": f"{index}", "hash": f"{index:064d}", "registration_copy": "x"} for index in range(30)]
+        seen = []
+
+        def capture(n_jobs, max_workers=None, *, local_inputs=False):
+            seen.append(local_inputs)
+            return 1
+
+        with patch.object(files, "import_cache_worker_count", side_effect=capture), \
+                patch.object(files, "_build_import_cache_worker", side_effect=lambda job: {"staged_name": job["staged_name"]}):
+            files.build_import_caches_parallel(jobs)
+            jobs[7] = {key: value for key, value in jobs[7].items() if key != "registration_copy"}
+            files.build_import_caches_parallel(jobs)
+        self.assertEqual(seen, [True, False])
+
+
+def _age(paths: list[Path], seconds: float = 3600) -> None:
+    """Make sources look settled: modified well before they are inspected."""
+    past = time.time() - seconds
+    for path in paths:
+        os.utime(path, (past, past))
+
+
+def _network_request(case, paths: list[Path], prefix: str = "Network cell") -> files.ImportCellsRequest:
+    # As the import inspection does: it keeps its copies for registration.
+    with network_paths.treat_as_network(case.sources_root):
+        return _request(paths, prefix, keep_copy=True)
+
+
+class InspectionCopyRegistrationTests(_RegistrationCase):
+    """Spec 128.2 P4: registration trusts a settled, unchanged inspection copy."""
+
+    def jobs(self) -> list[dict]:
+        return self.start_cache.target.start_import_cache_jobs.call_args.args[1]
+
+    def register_counting(self, request):
+        hashed, copied = [], []
+        real_hash, real_copy = parsing.compute_hash, cache.copy_source_to_staging
+
+        def counting_hash(path, *args, **kwargs):
+            hashed.append(path)
+            return real_hash(path, *args, **kwargs)
+
+        def counting_copy(path, *args, **kwargs):
+            copied.append(path)
+            return real_copy(path, *args, **kwargs)
+
+        with patch.object(parsing, "compute_hash", counting_hash), \
+                patch.object(cache, "copy_source_to_staging", counting_copy):
+            result = self.register(request, network=True)
+        return result, hashed, copied
+
+    def test_a_trusted_copy_skips_the_rehash_and_becomes_the_registration_copy(self):
+        paths = _make_sources(self.sources_root, 5)
+        _age(paths)
+        request = _network_request(self, paths)
+        self.assertEqual(len(import_inspection.inspection_copies), 5)
+        _, hashed, copied = self.register_counting(request)
+        self.assertEqual((hashed, copied), ([], []))  # no source read at registration
+        self.assertEqual(self.registered_cells(), 5)
+        self.assertEqual(len(import_inspection.inspection_copies), 0)
+        jobs = self.jobs()
+        self.assertEqual(len(jobs), 5)
+        for job in jobs:
+            copy = Path(job["registration_copy"])
+            # Adopted copies move into fresh folders, which the staging sweep
+            # ages from the adoption, not from the inspection.
+            self.assertFalse(copy.parent.name.startswith(import_inspection.INSPECTION_COPY_PREFIX))
+            self.assertEqual(parsing.compute_hash(copy), job["hash"])
+        self.assertEqual(len(self.staging_entries()), 5)  # no emptied inspection folders
+
+    def test_a_trusted_copy_over_the_registration_budget_is_rehashed(self):
+        paths = _make_sources(self.sources_root, 4)
+        _age(paths)
+        request = _network_request(self, paths)
+        checked = []
+        real_capture = parsing.capture_source_fingerprint
+
+        def counting_capture(path, *args, **kwargs):
+            checked.append(path)
+            return real_capture(path, *args, **kwargs)
+
+        with patch.object(cache, "REGISTRATION_COPY_BUDGET_BYTES", 1), \
+                patch.object(parsing, "capture_source_fingerprint", counting_capture):
+            _, _hashed, copied = self.register_counting(request)
+        self.assertEqual(copied, [])  # nothing fits the budget
+        self.assertEqual(len(checked), 4)  # so every source is re-hashed in full
+        self.assertEqual(self.registered_cells(), 4)
+        self.assertTrue(all("registration_copy" not in job for job in self.jobs()))
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_a_change_after_stage_a_is_rejected_with_source_identity_unstable(self):
+        # The dedicated mutation test: Spec 128 invariant 1 as relaxed by P4.
+        for change in ("append", "touch"):
+            with self.subTest(change=change):
+                import_inspection.inspection_copies.discard_all()
+                paths = _make_sources(self.sources_root / change, 4)
+                _age(paths)
+                request = _network_request(self, paths)
+                real = files._validate_prepared_source_fingerprint
+                target = paths[2]
+
+                def change_then_check(prepared, *args, **kwargs):
+                    if Path(prepared["source_path"]).name == target.name and target.exists():
+                        if change == "append":
+                            with target.open("ab") as handle:
+                                handle.write(b"written after inspection")
+                        else:
+                            os.utime(target, None)
+                    return real(prepared, *args, **kwargs)
+
+                with patch.object(files, "_validate_prepared_source_fingerprint", side_effect=change_then_check):
+                    with self.assertRaises(files.HTTPException) as raised:
+                        self.register(request, network=True)
+                self.assertEqual(raised.exception.status_code, 409)
+                self.assertEqual(raised.exception.detail["code"], "source_identity_unstable")
+                self.assertEqual(self.registered_cells(), 0)
+                self.assertEqual(self.staging_entries(), [])
+
+    def test_a_same_size_same_mtime_rewrite_is_the_accepted_trade_off(self):
+        # Recorded, not hidden: such a rewrite is not caught before commit,
+        # and the cache build parses the inspected bytes it hashed.
+        paths = _make_sources(self.sources_root, 4)
+        _age(paths)
+        request = _network_request(self, paths)
+        inspected = parsing.compute_hash(paths[1])
+        _same_size_rewrite(paths[1])
+        self.register(request, network=True)
+        self.assertEqual(self.registered_cells(), 4)
+        job = next(job for job in self.jobs() if Path(job["path"]).name == paths[1].name)
+        self.assertEqual(job["hash"], inspected)
+        self.assertEqual(parsing.compute_hash(Path(job["registration_copy"])), inspected)
+
+    def test_a_source_modified_close_to_its_inspection_is_rehashed(self):
+        paths = _make_sources(self.sources_root, 4)
+        _age(paths, seconds=1)  # still possibly being written
+        request = _network_request(self, paths)
+        self.assertEqual(len(import_inspection.inspection_copies), 4)
+        _, hashed, copied = self.register_counting(request)
+        self.assertEqual(len(copied), 4)  # hashed into fresh registration copies
+        self.assertEqual(self.registered_cells(), 4)
+        self.assertEqual(len(import_inspection.inspection_copies), 0)
+        for job in self.jobs():
+            self.assertFalse(Path(job["registration_copy"]).parent.name.startswith(import_inspection.INSPECTION_COPY_PREFIX))
+        self.assertEqual(len(self.staging_entries()), 4)  # the inspection copies are gone
+
+    def test_a_source_modified_within_five_minutes_of_its_inspection_is_rehashed(self):
+        # The owner's window: clock skew up to Kerberos's 5 minutes.
+        self.assertEqual(files.INSPECTION_COPY_SETTLED_NS, 300 * 1_000_000_000)
+        paths = _make_sources(self.sources_root, 3)
+        _age(paths, seconds=60)
+        request = _network_request(self, paths)
+        _, _hashed, copied = self.register_counting(request)
+        self.assertEqual(len(copied), 3)
+        self.assertEqual(self.registered_cells(), 3)
+
+    def test_a_copy_that_cannot_be_adopted_is_rehashed_and_leaves_nothing(self):
+        for error in (FileNotFoundError, PermissionError):
+            with self.subTest(error=error.__name__):
+                import_inspection.inspection_copies.discard_all()
+                paths = _make_sources(self.sources_root / error.__name__, 3)
+                _age(paths)
+                request = _network_request(self, paths, error.__name__)
+                # Another registration's copies being written: a failed
+                # adoption must leave that process-wide count alone.
+                before = 64 * 1024**2
+                inflight = patch.object(files, "_registration_copy_inflight_bytes", before)
+                inflight.start()
+                self.addCleanup(inflight.stop)
+                made = []
+                real_new = cache.new_staging_dir
+
+                def tracking_new(*args, **kwargs):
+                    folder = real_new(*args, **kwargs)
+                    made.append(folder)
+                    return folder
+
+                def failing_move(source, destination):
+                    raise error("held by another program")
+
+                adopted = []
+                real_adopt = files.RegistrationCopies.adopt
+
+                def tracking_adopt(copies, copy, size):
+                    result = real_adopt(copies, copy, size)
+                    adopted.append((result, copies))
+                    return result
+
+                with patch.object(cache, "_move_when_released", failing_move), \
+                        patch.object(cache, "new_staging_dir", tracking_new), \
+                        patch.object(files.RegistrationCopies, "adopt", tracking_adopt):
+                    _, _hashed, copied = self.register_counting(request)
+                self.assertEqual([result for result, _ in adopted], [None] * 3)
+                # The failed adoptions' reservations were undone: only the 3
+                # re-hashed registration copies are reserved.
+                self.assertEqual(adopted[0][1]._reserved, sum(path.stat().st_size for path in paths))
+                self.assertEqual(files._registration_copy_inflight_bytes, before)
+                inflight.stop()
+                self.assertEqual(len(copied), 3)  # re-hashed into fresh registration copies
+                self.assertEqual(self.registered_cells(), 3 * (1 + (error is PermissionError)))
+                # The failed moves' folders are gone; only the 3 new registration copies remain.
+                self.assertEqual(len(self.staging_entries()), 3)
+                for job in self.jobs():
+                    self.assertTrue(Path(job["registration_copy"]).exists())
+                kept = {Path(job["registration_copy"]).parent for job in self.jobs()}
+                self.assertEqual({folder for folder in made if folder.exists()}, kept)
+                self.assertEqual(len(made), 6)  # 3 failed moves, 3 registration copies
+                for job in self.jobs():
+                    cache.discard_registration_copy(job["registration_copy"])
+
+    def test_an_evicted_or_expired_copy_is_rehashed(self):
+        for case in ("evicted", "expired", "missing", "local"):
+            with self.subTest(case=case):
+                import_inspection.inspection_copies.discard_all()
+                paths = _make_sources(self.sources_root / case, 4)
+                _age(paths)
+                request = _network_request(self, paths, case) if case != "local" else _request(paths, case)
+                if case == "evicted":
+                    import_inspection.inspection_copies.discard_all()
+                elif case == "expired":
+                    clock = time.monotonic() + import_inspection.INSPECTION_COPY_TTL_SECONDS + 1
+                    patcher = patch.object(import_inspection.inspection_copies, "_clock", lambda: clock)
+                    patcher.start()
+                    self.addCleanup(patcher.stop)
+                elif case == "missing":
+                    import_inspection.inspection_copies._entries[next(iter(import_inspection.inspection_copies._entries))].path.unlink()
+                _, hashed, copied = self.register_counting(request)
+                expected = 1 if case == "missing" else 4
+                if case == "expired":
+                    patcher.stop()
+                self.assertEqual(len(copied), expected)
+                self.assertEqual(self.registered_cells(), 4 * (1 + ["evicted", "expired", "missing", "local"].index(case)))
+
+    def test_the_trust_check_needs_the_same_size_and_mtime_and_a_settled_file(self):
+        # The pre-commit stat guard would also catch most of these; this
+        # checks P4's own conditions directly.
+        path = _make_sources(self.sources_root, 1)[0]
+        _age([path])
+        current = path.stat()
+        copy = cache.new_staging_dir(import_inspection.INSPECTION_COPY_PREFIX) / path.name
+        shutil.copyfile(path, copy)
+        prepared = {"source_path": path}
+
+        def entry(copied_at_ns):
+            return import_inspection.InspectionCopy(copy, "k", None, copied_at_ns, 0.0)
+
+        expected = parsing.SourceFingerprint("0" * 64, current.st_size, current.st_mtime_ns)
+        settled = current.st_mtime_ns + files.INSPECTION_COPY_SETTLED_NS
+        self.assertTrue(files._inspection_copy_is_trusted(prepared, expected, entry(settled)))
+        self.assertFalse(files._inspection_copy_is_trusted(prepared, expected, entry(settled - 1)))
+        for changed in (
+            parsing.SourceFingerprint(expected.hash, expected.size + 1, expected.mtime_ns),
+            parsing.SourceFingerprint(expected.hash, expected.size, expected.mtime_ns + 1),
+        ):
+            self.assertFalse(files._inspection_copy_is_trusted(prepared, changed, entry(settled + 10)))
+        copy.unlink()
+        self.assertFalse(files._inspection_copy_is_trusted(prepared, expected, entry(settled)))
+
+    def test_the_cache_build_parses_the_inspection_copy_without_opening_the_original(self):
+        paths = _make_sources(self.sources_root, 1)
+        _age(paths)
+        request = _network_request(self, paths)
+        self.register(request, network=True)
+        job = self.jobs()[0]
+        cache.reset_staging_statistics()
+        with _SourceIO(paths[0]) as io_count:
+            result = files._build_import_cache_worker(job)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(io_count.opens, 0)
+        self.assertEqual(cache.staging_statistics(), {"registration_copy": 1})
+        self.assertEqual(self.staging_entries(), [])
+
+
+class InspectionCopyPoolTests(unittest.TestCase):
+    """Spec 128.2 P4: the pool stays within 1 GiB and 15 minutes."""
+
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.root = Path(self._tmp.name).resolve()
+        self.cache_patch = patch.object(cache, "CACHE_DIR", self.root / "cache")
+        self.cache_patch.start()
+        self.now = 1000.0
+        self.pool = import_inspection.InspectionCopyPool(max_bytes=100, ttl_seconds=60, clock=lambda: self.now)
+
+    def tearDown(self):
+        self.pool.discard_all()
+        self.cache_patch.stop()
+        self._tmp.cleanup()
+
+    def copy(self, name: str, size: int) -> tuple[Path, parsing.SourceFingerprint]:
+        folder = cache.new_staging_dir(import_inspection.INSPECTION_COPY_PREFIX)
+        path = folder / name
+        path.write_bytes(b"x" * size)
+        return path, parsing.SourceFingerprint(f"{size:064d}", size, 1)
+
+    def test_the_oldest_copies_are_evicted_to_stay_within_the_cap(self):
+        kept = []
+        for index in range(4):
+            path, fingerprint = self.copy(f"{index}.ndax", 30)
+            self.assertTrue(self.pool.add(f"//srv/share/{index}.ndax", fingerprint, path, 0))
+            kept.append(path)
+            self.now += 1
+        self.assertEqual(len(self.pool), 3)
+        self.assertEqual(self.pool.total_bytes(), 90)
+        self.assertFalse(kept[0].exists())
+        self.assertTrue(all(path.exists() for path in kept[1:]))
+        too_big, fingerprint = self.copy("big.ndax", 101)
+        self.assertFalse(self.pool.add("//srv/share/big.ndax", fingerprint, too_big, 0))
+
+    def test_only_the_expired_copies_go_when_live_ones_follow(self):
+        old, old_fingerprint = self.copy("old.ndax", 10)
+        self.pool.add("//srv/share/old.ndax", old_fingerprint, old, 0)
+        self.now += 30
+        live, live_fingerprint = self.copy("live.ndax", 10)
+        self.pool.add("//srv/share/live.ndax", live_fingerprint, live, 0)
+        self.now += 31  # the first is 61 s old, the second 31 s
+        self.assertEqual(self.pool.expire(), 1)
+        self.assertFalse(old.exists())
+        self.assertTrue(live.exists())
+        self.assertEqual(len(self.pool), 1)
+        self.now += 30
+        self.assertEqual(self.pool.expire(), 1)
+        self.assertEqual(len(self.pool), 0)
+
+    def test_copies_expire_after_the_ttl(self):
+        path, fingerprint = self.copy("a.ndax", 10)
+        self.pool.add("//srv/share/a.ndax", fingerprint, path, 0)
+        self.now += 59
+        self.assertEqual(self.pool.expire(), 0)
+        self.now += 2
+        self.assertEqual(self.pool.expire(), 1)
+        self.assertFalse(path.exists())
+        self.assertIsNone(self.pool.take(["//srv/share/a.ndax"], fingerprint))
+
+    def test_a_new_inspection_replaces_the_copy_and_another_identity_is_not_taken(self):
+        first, fingerprint = self.copy("a.ndax", 10)
+        self.pool.add("//srv/share/a.ndax", fingerprint, first, 0)
+        second, fingerprint = self.copy("a.ndax", 10)
+        self.pool.add("//SRV/share/A.ndax" if os.name == "nt" else "//srv/share/a.ndax", fingerprint, second, 0)
+        self.assertFalse(first.exists())
+        self.assertEqual(len(self.pool), 1)
+        other = parsing.SourceFingerprint("f" * 64, 10, 1)
+        self.assertIsNone(self.pool.take(["//srv/share/a.ndax"], other))
+        self.assertFalse(second.exists())  # a copy of another identity is removed
+        third, fingerprint = self.copy("a.ndax", 10)
+        self.pool.add("//srv/share/a.ndax", fingerprint, third, 0)
+        taken = self.pool.take([None, "//srv/share/a.ndax"], fingerprint)
+        self.assertEqual(taken.path, third)
+        self.assertTrue(third.exists())  # the taker owns it now
+        self.assertEqual(len(self.pool), 0)
+
+    def test_discard_all_empties_the_pool_and_removes_the_copies(self):
+        paths = []
+        for index in range(3):
+            path, fingerprint = self.copy(f"{index}.ndax", 10)
+            self.pool.add(f"//srv/share/{index}.ndax", fingerprint, path, 0)
+            paths.append(path)
+        self.assertEqual(self.pool.discard_all(), 3)
+        self.assertEqual((len(self.pool), self.pool.total_bytes()), (0, 0))
+        self.assertFalse(any(path.parent.exists() for path in paths))
+
+    def test_the_sweep_removes_only_stale_inspection_folders(self):
+        stale_inspection = cache.new_staging_dir(import_inspection.INSPECTION_COPY_PREFIX)
+        fresh_inspection = cache.new_staging_dir(import_inspection.INSPECTION_COPY_PREFIX)
+        build = cache.new_staging_dir()
+        old = time.time() - import_inspection.INSPECTION_COPY_TTL_SECONDS - 5
+        for folder in (stale_inspection, build):
+            os.utime(folder, (old, old))
+        self.assertFalse(build.name.startswith(import_inspection.INSPECTION_COPY_PREFIX))
+        removed = import_inspection.sweep_inspection_copies()
+        self.assertEqual(removed, 1)
+        self.assertFalse(stale_inspection.exists())
+        self.assertTrue(fresh_inspection.exists())
+        self.assertTrue(build.exists())  # a build's folder keeps its one-hour rule
 
 
 if __name__ == "__main__":

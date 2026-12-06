@@ -598,6 +598,7 @@ class FileCheckBase(SourcesBase):
         self.addCleanup(self.files_dir.cleanup)
         self.hashes = {}
         self.inspect_calls = []
+        self.keep_copies = []
         self.failures = {}
         self.matches = {}
         patcher = mock.patch.object(files_router, "inspect_import_paths", side_effect=self.fake_inspect)
@@ -606,6 +607,7 @@ class FileCheckBase(SourcesBase):
 
     def fake_inspect(self, req, db):
         self.inspect_calls.append(list(req.paths))
+        self.keep_copies.append(req.keep_copies)
         previews, failures = [], []
         for path in req.paths:
             name = Path(path).name
@@ -621,6 +623,20 @@ class FileCheckBase(SourcesBase):
 
 
 class CheckFilesTests(FileCheckBase):
+    def test_only_import_checks_keep_inspection_copies(self):
+        # Spec 128.2 P4: check_files and a new chain lead to import_cells,
+        # whose registration reuses the network inspection copies; a check
+        # for a continuation of an existing cell never registers.
+        a, b, c = self.paths("keep-a.ndax", "keep-b.ndax", "keep-c.ndax")
+        call(self.db, "check_files", paths=[a])
+        self.assertEqual(self.keep_copies, [True])
+        call(self.db, "check_continuation", paths=[b])
+        self.assertEqual(self.keep_copies, [True, True])
+        from app.services import mcp_sources
+
+        mcp_sources._inspect_files(self.db, [c], "safe")
+        self.assertEqual(self.keep_copies, [True, True, False])
+
     def test_check_files_reports_without_importing_and_withholds_identifiers(self):
         a, b, c = self.paths("one.ndax", "two.ndax", "bad.ndax")
         self.failures["bad.ndax"] = f"Cannot read {c}: truncated"
@@ -709,6 +725,12 @@ class ImportCellsTests(FileCheckBase):
         self.assertTrue(result["isError"])
         self.assertIn("off", error_text(result).lower())
         self.assertEqual(self.accepted, [])
+
+    def test_import_cells_keeps_inspection_copies(self):
+        a, b = self.paths("fresh-a.ndax", "fresh-b.ndax")
+        self.run_import(cells=[{"name": "Kept", "files": [a, b]}], request_id="import-keep")
+        self.assertTrue(self.keep_copies)
+        self.assertTrue(all(self.keep_copies))
 
     def test_single_and_multi_file_cells_become_the_apps_own_request(self):
         a, b, c, d = self.paths("a.ndax", "b.ndax", "c.ndax", "d.ndax")

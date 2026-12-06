@@ -10,6 +10,11 @@
     **Implemented, awaiting owner review.** The cache build parses the copy that registration's final hash pass makes of
     each network source, and the analysis editor's Cell list reads the technique facet from a
     covering expression index and never waits for network stats.
+  - [128.2 — Single-transfer network imports](128.2-single-transfer-network-import.md).
+    **Implemented, awaiting owner review** (branch `feature/faster-network-import-v2`). Stage A
+    resolves each folder once; the cache build may use 8 workers on local copies; registration
+    trusts a settled, unchanged inspection copy instead of downloading the source again (the
+    owner's relaxation of Spec 128 invariant 1).
 - [127 — Faster header indexing on network locations](127-faster-network-header-indexing.md).
   **Implemented** (D4 dropped). Stop automatic search refreshes from holding indexing off, keep
   warm header readers through short foreground work, and release the catalog read snapshot and

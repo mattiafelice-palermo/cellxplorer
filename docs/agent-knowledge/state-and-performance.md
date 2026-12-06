@@ -768,6 +768,39 @@ Local imports keep the serial, direct-read paths.
   deletion (the search indexer, an antivirus scan), whereas such a file can still be moved. A handle
   without delete sharing blocks even the file move; the claim retries for up to 1 s, then falls back
   and logs the reason (`registration_copy_<reason>` in the staging statistics).
+- **Inspection copies (Spec 128.2 P4).** A network import inspection keeps the copy it hashed only
+  when asked: `keep_copies` on `/api/imports/inspect-paths` (default false), sent by the Inbox
+  import and the MCP import tools. Previews, continuation checks and folder watching share that
+  route or `inspect_file` but never register, so they must not keep copies (they would evict a
+  pending import's). The copy is kept in
+  `import_inspection.inspection_copies` (in-process; 1 GiB, oldest evicted; 15 minutes; folders named
+  `i` + 7 hex so `sweep_inspection_copies` can remove a crashed process's after 15 minutes; emptied at
+  shutdown). Registration `take`s the entry for the submitted or resolved path and the inspected
+  identity, and **trusts it instead of re-hashing** only when a fresh stat of the original shows the
+  inspected size and mtime and the copy finished at least 5 minutes after that mtime
+  (`INSPECTION_COPY_SETTLED_NS`; the window also absorbs clock skew between the file server, whose
+  clock stamps the mtime, and this PC). This is the owner's relaxation of Spec 128 invariant 1. A
+  trusted copy becomes the registration copy (`RegistrationCopies.adopt`, within the 2 GiB budget,
+  moved into a fresh staging folder so the `i*` sweep cannot take it); anything else, including a
+  copy over the budget, falls back to the 128.1 path. Test files are freshly written, so P4 tests
+  age them with `os.utime` first, or the settle rule silently sends them down the re-hash path.
+- **Stage A folder resolution (Spec 128.2 P1).** `Path.resolve()` of a file on a share is two opens
+  (`_getfinalpathname` twice: once to resolve, once to check the unprefixed spelling). Network Stage A
+  uses `source_paths.ParentFolderResolver`: each folder is resolved and listed once, then one `lstat`
+  per file is both the check that the leaf is a plain file and Stage A's stat. Only folders holding
+  at least 3 of the registration's sources are listed. **Only a name the listing holds exactly takes
+  the fast path** (it is then the on-disk spelling `resolve()` would return). Any case-insensitive
+  matching is wrong somewhere: a case-sensitive folder or a Samba share can hold `Cell.ndax` and
+  `cell.ndax`, or only `Cell.ndax` when `cell.ndax` was typed (a 404 that must stay a 404). Reviews
+  1 and 3 each found such a match storing the wrong file. Folders are cached by their exact spelling
+  for the same reason (review 2). On Windows `Path ==` ignores case, so tests of case handling must
+  compare `str()` paths, and `fsutil file setCaseSensitiveInfo <dir> enable` makes a real
+  case-sensitive folder without elevation. Links, reparse points, names the listing lacks (another
+  case, 8.3 aliases), names ending in a dot or space (Win32 strips them unprefixed) and errors fall
+  back to `resolved_source_io_path`.
+- **Cache results are published one transaction each, deliberately.** Batching them (Spec 128.2 P3)
+  breaks locked `test_import_flow` tests: each finished source must be visible as soon as its result
+  arrives, and the job must stop at the first result after every imported Cell was deleted.
 - **Publication.** `apply_import_cache_results` skips its stat only for a result marked
   `source_verified_after_write`, which the import worker sets for network jobs: every such build
   ends with a stat guard on the original after its last write.

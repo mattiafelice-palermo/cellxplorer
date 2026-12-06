@@ -261,12 +261,18 @@ def _fresh_matches(db: Session, previews: list[dict], read_mode: str) -> None:
 
 
 def inspect(
-    db: Session, paths: list[str], read_mode: str = "safe", *, memo_only: bool = False
+    db: Session,
+    paths: list[str],
+    read_mode: str = "safe",
+    *,
+    memo_only: bool = False,
+    keep_copies: bool = False,
 ) -> tuple[dict[str, dict], dict[str, dict]]:
     """``(previews by path, failures by path)`` through the app's import inspection.
 
     A recent result is reused for the file's identity; its library match is computed again. With
     ``memo_only`` nothing is read: a file without a recent result is simply absent from both.
+    ``keep_copies`` keeps network inspection copies for an import that follows (Spec 128.2 P4).
     """
     from ..routers import files
 
@@ -288,7 +294,9 @@ def inspect(
         _fresh_matches(db, reused, read_mode)
     if todo and not memo_only:
         try:
-            result = files.inspect_import_paths(files.ImportPathInspectRequest(paths=todo, read_mode=read_mode), db)
+            result = files.inspect_import_paths(
+                files.ImportPathInspectRequest(paths=todo, read_mode=read_mode, keep_copies=keep_copies), db,
+            )
         except HTTPException as error:
             detail = error.detail
             raise ToolInputError(clean_text(str(detail.get("message") if isinstance(detail, dict) else detail))) from None

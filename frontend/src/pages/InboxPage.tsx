@@ -2769,6 +2769,8 @@ function useImportRequestControl(
           job_token: groupToken,
           read_mode,
           known_sizes: filterKnownSizesForGroup(group, knownSizes),
+          // The import's registration reuses network inspection copies.
+          keep_copies: true,
         },
         { signal: controller.signal },
       );
