@@ -125,3 +125,61 @@ Reviewed at `cd5487a0`. Not clean: 2 medium, 4 low, 2 nits. Fixes landed in `4ac
 | 7 | Nit | The duplicate detail alert used the bare file name. | Fixed: same display name as the card label. |
 | 8 | Nit | Esc in the path editor dropped the unreachable-folder notice. | Fixed: the request is reset only when it differs from the folder on screen. |
 
+### Step 2: browser exercise
+
+Run at `8164cd5a`. The review Vite server stopped again partway, so part I was exercised in the
+browser end to end (listing, preview prompt, Download and preview, the Import question with Escape,
+Enter on Cancel, Cancel, Download and continue, Don't ask again and the Settings switch), and the
+other re-checks were done through the API. The placeholders kept their attributes throughout;
+reads happened only after a confirmation.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | Low | D: the probe pool had two threads, so after two probes of an unreachable share every later probe, even of a local folder, waited behind them and timed out. | Fixed: each folder is probed on its own daemon thread; a folder still being probed shares that probe; at most 8 probes run at once. Test in `test_import_flow.py`. |
+
+Checked over the API: `list-sources` and `header-hints` report online-only from a fresh stat while
+the catalog still says ready, so the indexed-preview check has the right input; a Retry of the large
+attention location went queued (about 30 s), scanning, then needs attention, and ended on the final
+counts.
+
+### Step 3: UI/UX quality
+
+Run at `8164cd5a`, with the owner's direction that the UI must be clean: clutter is a first-class
+finding. Not clean: 4 medium, 8 low, 5 nits.
+
+**Fixed**
+
+- E/J: the conflict banner listed one sentence per conflict and squeezed the review at 1366x768. It
+  is now one count sentence and one line of file links (at most two lines, "and N more").
+- E: card labels are short ("Duplicate", "Name in use", "Same name"); the tooltip, detail pane and
+  banner name the files. The duplicate tooltip wraps long paths. The pink background on conflicting
+  cards is gone (the red edge stays). "Already imported" is orange like the other skipped files, so
+  red means only a blocking name conflict. The skipped-files banner reads "N files will be skipped:
+  …". Focus moves to Undo after a removal.
+- F: the list no longer switches reason while a scan runs; it decides after the scan ends. The status
+  line shows after any Retry. Tabs show only reasons with files (plus the one on screen), with
+  shorter labels ("Unreadable"), so nothing is clipped. Explanations are one sentence. Folders are
+  shown inside the location. In Settings the location card has one entry point (**View files**): the
+  badge is no longer a second button, and the generic "refresh to retry" sentence is hidden while
+  the list exists.
+- D: a network folder that is not found is reported as unreachable (Windows answers "path not
+  found" at once for a host it has cached as failed). A failed Retry repeats the shown reason ("Still
+  not found." / "Still not reachable."). The notice no longer repeats the default folder shown in the
+  address bar.
+- C: the selection actions (Replicate, New analysis, Place in folders, status, delete) appear in their
+  own row under the Cells heading when Cells are selected, so the toolbar is one short row at 1366
+  and 1440, and **New analysis** has a label again.
+- I: the "Checking the file" state appears only after 200 ms, with text and `role="status"`. If the
+  check fails, the preview waits for **Preview** instead of reading the file (fail closed).
+- H: while another folder opens, the in-list "Opening X…" is the only loader; the path-field text,
+  Refresh spinner and bar show only for a refresh of the folder on screen.
+- A: the disabled X's description says "Use Close below. Registration keeps running in the
+  background."
+- I: the download question drops its second paragraph.
+
+**Declined**
+
+- Light-mode contrast of the existing orange and red 12 px state labels: these are the app's
+  existing state-label colours, used across the import review; changing them belongs to a style-guide
+  change.
+

@@ -2302,6 +2302,34 @@ class ImportFlowTests(unittest.TestCase):
         self.assertEqual(result["unreachable_reason"], "timeout")
         self.assertIn("quick_access", result)
 
+    def test_stuck_probes_never_delay_another_folder_and_share_one_thread_per_folder(self):
+        # A Retry on an unreachable share must not make the next, local folder
+        # wait behind the stuck probes and time out.
+        release = threading.Event()
+        self.addCleanup(release.set)
+        calls = []
+        real_state = files._remembered_folder_state
+
+        def state(path):
+            calls.append(path)
+            if path.startswith("\\\\"):
+                release.wait(30)
+                return "unreachable"
+            return real_state(path)
+
+        share = r"\\10.255.255.1\cycler-data\exports"
+        with TemporaryDirectory() as tmp, patch.object(files, "_remembered_folder_state", state):
+            for _ in range(3):
+                self.assertEqual(files.probe_remembered_import_folder(share, timeout=0.1), "timeout")
+            self.assertEqual(files.probe_remembered_import_folder(r"\\other\share", timeout=0.1), "timeout")
+            started = time.monotonic()
+            self.assertIsNone(files.probe_remembered_import_folder(tmp, timeout=2))
+            self.assertLess(time.monotonic() - started, 1)
+            self.assertEqual(files.probe_remembered_import_folder(str(Path(tmp) / "gone"), timeout=2), "missing")
+        # The share was probed once although it was asked for three times.
+        self.assertEqual(calls.count(share), 1)
+        release.set()
+
     def test_remembered_folder_probe_reports_missing_and_passes_reachable_folders(self):
         db = self.make_session()
         with TemporaryDirectory() as tmp, \
@@ -2342,6 +2370,10 @@ class ImportFlowTests(unittest.TestCase):
                 self.assertIsInstance(refused, FileNotFoundError)
                 with patch.object(files.os, "stat", side_effect=refused):
                     self.assertEqual(files._remembered_folder_state(r"\\nas\share\runs"), "unreachable")
+            # A cached failed host answers "path not found" (winerror 3) at once.
+            cached = OSError(0, "The system cannot find the path specified", None, 3)
+            with patch.object(files.os, "stat", side_effect=cached):
+                self.assertEqual(files._remembered_folder_state(r"\\nas\share\runs"), "unreachable")
             with patch.object(files.os, "stat", side_effect=PermissionError(13, "Access is denied")):
                 self.assertEqual(files._remembered_folder_state(str(folder)), "unreachable")
 

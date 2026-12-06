@@ -2177,83 +2177,6 @@ export function LibraryPage() {
               </Menu.Item>
             </Menu.Dropdown>
           </Menu>
-          <Menu withinPortal position="bottom-end">
-            <Menu.Target>
-              <Button
-                variant="default"
-                size="sm"
-                rightSection={<IconChevronDown size={14} />}
-                leftSection={<IconLayersIntersect size={15} />}
-                disabled={selectedCellIds.size === 0}
-              >
-                Replicate
-              </Button>
-            </Menu.Target>
-            <Menu.Dropdown>
-              <Menu.Item
-                leftSection={<IconLayersIntersect size={14} />}
-                disabled={selectedCellIds.size < 2}
-                onClick={() => openCreateReplicateDialog()}
-              >
-                Group selected as replicate
-              </Menu.Item>
-              <Menu.Item
-                leftSection={<IconLayersIntersect size={14} />}
-                disabled={selectedCellIds.size === 0 || (replicateGroups.data ?? []).length === 0}
-                onClick={() => {
-                  setTargetGroupId(null);
-                  setAddToGroupDialogOpen(true);
-                }}
-              >
-                Add selected to replicate
-              </Menu.Item>
-            </Menu.Dropdown>
-          </Menu>
-          {/* An icon, like Remove selected, so the toolbar keeps one row at
-              common laptop widths (Spec 129 C). */}
-          <Tooltip label="New analysis from the selected Cells">
-            <ActionIcon
-              variant="default"
-              size={30}
-              aria-label="New analysis from the selected Cells"
-              disabled={selectedCellIds.size === 0}
-              onClick={() => setNewAnalysisOpen(true)}
-            >
-              <IconChartLine size={15} />
-            </ActionIcon>
-          </Tooltip>
-          <Button
-            variant="default"
-            size="sm"
-            leftSection={<IconFolder size={15} />}
-            disabled={selectedCellIds.size === 0}
-            onClick={() => setPlaceCellsOpen(true)}
-          >
-            Place in folders
-          </Button>
-          <Button
-            variant="default"
-            size="sm"
-            leftSection={nextStatus === "complete" ? <IconCircleCheck size={15} /> : <IconPlayerPlay size={15} />}
-            loading={setCellStatus.isPending}
-            disabled={selectedCellIds.size === 0}
-            onClick={() => setCellStatus.mutate({ cellIds: selectedIds, cyclingStatus: nextStatus })}
-          >
-            {statusButtonLabel}
-          </Button>
-          <Tooltip label="Remove selected">
-            <ActionIcon
-              variant="default"
-              color="red"
-              size={30}
-              aria-label="Remove selected"
-              loading={removeCells.isPending}
-              disabled={selectedCellIds.size === 0}
-              onClick={confirmRemoveSelected}
-            >
-              <IconTrash size={15} />
-            </ActionIcon>
-          </Tooltip>
           </Group>
         </Group>
         <Group gap="sm" justify="space-between" align="center" wrap="nowrap">
@@ -2292,6 +2215,84 @@ export function LibraryPage() {
             </Group>
           )}
         </Group>
+        {/* Selection actions appear in their own row with a selection, so the
+            toolbar above stays one short row (Spec 129 C). */}
+        {selectedCellIds.size > 0 && (
+          <Group gap="xs" wrap="wrap">
+          <Menu withinPortal position="bottom-end">
+            <Menu.Target>
+              <Button
+                variant="default"
+                size="xs"
+                rightSection={<IconChevronDown size={14} />}
+                leftSection={<IconLayersIntersect size={14} />}
+                disabled={selectedCellIds.size === 0}
+              >
+                Replicate
+              </Button>
+            </Menu.Target>
+            <Menu.Dropdown>
+              <Menu.Item
+                leftSection={<IconLayersIntersect size={14} />}
+                disabled={selectedCellIds.size < 2}
+                onClick={() => openCreateReplicateDialog()}
+              >
+                Group selected as replicate
+              </Menu.Item>
+              <Menu.Item
+                leftSection={<IconLayersIntersect size={14} />}
+                disabled={selectedCellIds.size === 0 || (replicateGroups.data ?? []).length === 0}
+                onClick={() => {
+                  setTargetGroupId(null);
+                  setAddToGroupDialogOpen(true);
+                }}
+              >
+                Add selected to replicate
+              </Menu.Item>
+            </Menu.Dropdown>
+          </Menu>
+          <Button
+            variant="default"
+            size="xs"
+            leftSection={<IconChartLine size={14} />}
+            onClick={() => setNewAnalysisOpen(true)}
+          >
+            New analysis
+          </Button>
+          <Button
+            variant="default"
+            size="xs"
+            leftSection={<IconFolder size={14} />}
+            disabled={selectedCellIds.size === 0}
+            onClick={() => setPlaceCellsOpen(true)}
+          >
+            Place in folders
+          </Button>
+          <Button
+            variant="default"
+            size="xs"
+            leftSection={nextStatus === "complete" ? <IconCircleCheck size={14} /> : <IconPlayerPlay size={14} />}
+            loading={setCellStatus.isPending}
+            disabled={selectedCellIds.size === 0}
+            onClick={() => setCellStatus.mutate({ cellIds: selectedIds, cyclingStatus: nextStatus })}
+          >
+            {statusButtonLabel}
+          </Button>
+          <Tooltip label="Remove selected">
+            <ActionIcon
+              variant="default"
+              color="red"
+              size={30}
+              aria-label="Remove selected"
+              loading={removeCells.isPending}
+              disabled={selectedCellIds.size === 0}
+              onClick={confirmRemoveSelected}
+            >
+              <IconTrash size={14} />
+            </ActionIcon>
+          </Tooltip>
+          </Group>
+        )}
       </Stack>
 
       <Stack gap="xs">

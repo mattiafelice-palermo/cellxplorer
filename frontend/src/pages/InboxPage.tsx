@@ -1100,6 +1100,8 @@ function restoreStagedDrafts(
 }
 
 const RAW_PAGE_SIZE = 100;
+// The header X is disabled while registering; it points to the footer Close.
+const IMPORT_REGISTERING_X_REASON = "Use Close below. Registration keeps running in the background.";
 const IMPORT_REGISTERING_CLOSE_REASON =
   "Registration keeps running in the background after the dialog closes. The new Cells appear in the Cell Database when it finishes.";
 
@@ -1441,6 +1443,7 @@ function ImportModal({
     [continuedMode, existingCellNames, includedDrafts, serverConflicts],
   );
   const hasCellNameConflicts = nameConflicts.groups.length > 0;
+  const conflictFiles = useMemo(() => nameConflicts.groups.flatMap((group) => group.files), [nameConflicts]);
   const duplicatePlan = useMemo(() => duplicateRemovalPlan(drafts), [drafts]);
   const duplicateCount = duplicatePlan.alreadyImported.length;
   const removableDuplicateCount = duplicatePlan.all.length;
@@ -1455,6 +1458,12 @@ function ImportModal({
   useEffect(() => {
     if (!opened) setLastRemoval(null);
   }, [opened]);
+  // The removal button may disappear with the files it removed; keep focus in
+  // the review on Undo.
+  const undoButtonRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (lastRemoval) undoButtonRef.current?.focus();
+  }, [lastRemoval]);
   const undoLastRemoval = () => {
     if (!lastRemoval) return;
     onRestoreSources(lastRemoval.removed);
@@ -1847,7 +1856,7 @@ function ImportModal({
         opened={opened}
         onClose={registrationAccepted && registrationCommitted ? continueInBackground : handleClose}
         closeDisabled={effectiveRegistrationUi.closeLocked}
-        closeDisabledReason={registering ? IMPORT_REGISTERING_CLOSE_REASON : undefined}
+        closeDisabledReason={registering ? IMPORT_REGISTERING_X_REASON : undefined}
         title="Import cells"
         step={3}
         fill
@@ -1859,7 +1868,7 @@ function ImportModal({
                   <Group justify="space-between" wrap="nowrap" gap="sm">
                     <Text size="sm">{lastRemoval.message}</Text>
                     <Group gap="xs" wrap="nowrap">
-                      <Button size="compact-sm" variant="default" onClick={undoLastRemoval}>Undo</Button>
+                      <Button ref={undoButtonRef} size="compact-sm" variant="default" onClick={undoLastRemoval}>Undo</Button>
                       <CloseButton size="sm" aria-label="Dismiss" onClick={() => setLastRemoval(null)} />
                     </Group>
                   </Group>
@@ -1874,12 +1883,13 @@ function ImportModal({
                 <Alert color="orange" icon={<IconAlertTriangle size={16} />} p="xs">
                   <Group justify="space-between" align="flex-start" wrap="nowrap" gap="sm">
                     <Text size="sm">
+                      {`${duplicateCount + batchDuplicates.size} file${duplicateCount + batchDuplicates.size === 1 ? "" : "s"} will be skipped: `}
                       {[
                         duplicateCount > 0 ? `${duplicateCount} already imported` : null,
                         batchDuplicates.size > 0
                           ? `${batchDuplicates.size} duplicate${batchDuplicates.size === 1 ? "" : "s"} of another selected file`
                           : null,
-                      ].filter(Boolean).join(" and ")} — will be skipped. They remain visible until removed.
+                      ].filter(Boolean).join(", ")}.
                     </Text>
                     <Tooltip label={duplicateRemovalTooltip(duplicatePlan)} multiline w={300} withArrow>
                       <Button
@@ -1904,7 +1914,9 @@ function ImportModal({
                 <Alert color="red" icon={<IconAlertTriangle size={16} />} p="xs">
                   <Group justify="space-between" align="flex-start" wrap="nowrap" gap="sm">
                     <Text size="sm" fw={600}>
-                      Rename the conflicting Cell names before importing.
+                      {conflictFiles.length === 1
+                        ? "1 file would get a Cell name that is already in use. Rename it before importing."
+                        : `${conflictFiles.length} files would get a Cell name that is already in use. Rename them before importing.`}
                     </Text>
                     <Tooltip
                       label="Takes out every file whose name is already a Cell, and all but the first file of names used twice in this batch. You can undo it."
@@ -1923,36 +1935,25 @@ function ImportModal({
                       </Button>
                     </Tooltip>
                   </Group>
-                  <Stack gap={2} mt={4}>
-                    {nameConflicts.groups.slice(0, 6).map((conflict) => (
-                      <Text key={`${conflict.kind}:${conflict.name}`} size="sm">
-                        {conflict.files.map((file, index) => (
-                          <span key={file.staged_name}>
-                            {index > 0 && ", "}
-                            <Anchor
-                              component="button"
-                              type="button"
-                              size="sm"
-                              c="inherit"
-                              fw={600}
-                              underline="always"
-                              onClick={() => revealDraft(file.staged_name)}
-                            >
-                              {file.filename}
-                            </Anchor>
-                          </span>
-                        ))}
-                        {conflict.kind === "existing"
-                          ? <> would become “{conflict.name}”, which is already a Cell in the library.</>
-                          : <> would all become “{conflict.name}”.</>}
-                      </Text>
+                  <Text size="sm" mt={4} lineClamp={2}>
+                    {conflictFiles.slice(0, 8).map((file, index) => (
+                      <span key={file.staged_name}>
+                        {index > 0 && ", "}
+                        <Anchor
+                          component="button"
+                          type="button"
+                          size="sm"
+                          c="inherit"
+                          fw={600}
+                          underline="always"
+                          onClick={() => revealDraft(file.staged_name)}
+                        >
+                          {file.filename}
+                        </Anchor>
+                      </span>
                     ))}
-                    {nameConflicts.groups.length > 6 && (
-                      <Text size="xs" c="dimmed">
-                        And {nameConflicts.groups.length - 6} more names. Each conflicting file is marked in Loaded files.
-                      </Text>
-                    )}
-                  </Stack>
+                    {conflictFiles.length > 8 && ` and ${conflictFiles.length - 8} more`}
+                  </Text>
                 </Alert>
               )}
             </Stack>
@@ -2340,10 +2341,12 @@ function ImportModal({
                              : null;
                            const stateLabel = duplicate
                              ? "Already imported"
+                             // Short labels fit a narrow card; the tooltip,
+                             // the detail pane and the banner name the files.
                              : copyOf
-                               ? `Duplicate of ${stagedFileDisplayName(copyOf, item.filename)}`
+                               ? "Duplicate"
                              : nameConflict
-                               ? draftConflictLabel(nameConflict)
+                               ? nameConflict.kind === "existing" ? "Name in use" : "Same name"
                              : item.metadata_only
                              ? "Metadata only"
                              : previewError
@@ -2365,11 +2368,9 @@ function ImportModal({
                                  style={{
                                    cursor: "pointer",
                                    borderColor: index === active ? "var(--mantine-primary-color-5)" : undefined,
-                                   background: nameConflict
-                                     ? "light-dark(var(--mantine-color-red-0), var(--mantine-color-dark-8))"
-                                     : checked
-                                       ? "light-dark(var(--mantine-primary-color-0), var(--mantine-primary-color-9))"
-                                       : undefined,
+                                   background: checked
+                                     ? "light-dark(var(--mantine-primary-color-0), var(--mantine-primary-color-9))"
+                                     : undefined,
                                    boxShadow: nameConflict
                                      ? "inset 3px 0 0 var(--mantine-color-red-6)"
                                      : undefined,
@@ -2413,11 +2414,11 @@ function ImportModal({
                                        ) : null}
                                         <Tooltip label={
                                           duplicate ? "This exact file is already in the Cell Database. It will be skipped."
-                                          : copyOf ? `This file has the same contents as ${copyOf.source_path ?? copyOf.filename}, which stays in the import. This copy will be skipped.`
-                                          : nameConflict?.kind === "existing" ? `This file would create a Cell named “${nameConflict.cellName}”, but that Cell already exists. Rename it before importing.`
-                                          : nameConflict ? `${stateLabel}. Give each file its own Cell name before importing.`
-                                          : previewError ? `The capacity preview could not be prepared: ${previewError}. Review the source before importing; import may also fail.` : item.import_match?.kind === "possible_update" ? "A library file has a similar name or path. Its checksum differs; importing this file will not replace the existing cell." : stateLabel} multiline w={360} withArrow>
-                                          <Text size="xs" truncate c={duplicate || nameConflict ? "red" : copyOf || item.metadata_only ? "orange" : "dimmed"}>
+                                          : copyOf ? `Same contents as ${stagedFileDisplayName(copyOf, item.filename)}, which stays in the import. This copy will be skipped.`
+                                          : nameConflict?.kind === "existing" ? `A Cell named “${nameConflict.cellName}” already exists. Rename this file's Cell before importing.`
+                                          : nameConflict ? `${draftConflictLabel(nameConflict)}. Give each file its own Cell name before importing.`
+                                          : previewError ? `The capacity preview could not be prepared: ${previewError}. Review the source before importing; import may also fail.` : item.import_match?.kind === "possible_update" ? "A library file has a similar name or path. Its checksum differs; importing this file will not replace the existing cell." : stateLabel} multiline w={360} withArrow styles={{ tooltip: { overflowWrap: "anywhere" } }}>
+                                          <Text size="xs" truncate c={nameConflict ? "red" : duplicate || copyOf || item.metadata_only ? "orange" : "dimmed"}>
                                             {stateLabel}
                                           </Text>
                                         </Tooltip>

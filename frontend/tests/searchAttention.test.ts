@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  actionableAttentionCount, attentionFileFolder, defaultAttentionReason, formatAttentionSize,
-  SEARCH_ATTENTION_INFO, searchRootHasAttentionFiles,
+  actionableAttentionCount, attentionFileFolder, attentionRelativeFolder, defaultAttentionReason, formatAttentionSize,
+  SEARCH_ATTENTION_INFO, searchRootHasAttentionFiles, visibleAttentionReasons,
 } from "../src/searchAttention.ts";
 
 test("only unreadable files and missing headers are actionable", () => {
@@ -32,4 +32,18 @@ test("folder and size formatting", () => {
   assert.equal(attentionFileFolder("C:/data/b.mpr"), "C:/data");
   assert.equal(formatAttentionSize(512), "512 B");
   assert.equal(formatAttentionSize(3 * 1024 * 1024), "3 MB");
+});
+
+test("only reasons with files get a tab, plus the one on screen", () => {
+  const totals = { unreadable: 0, metadata_unavailable: 3, excluded: 0, pending: 2, online_only: 0 };
+  assert.deepEqual(visibleAttentionReasons(totals, "metadata_unavailable"), ["metadata_unavailable", "pending"]);
+  assert.deepEqual(visibleAttentionReasons(totals, "unreadable"), ["unreadable", "metadata_unavailable", "pending"]);
+});
+
+test("folders are shown inside the search location", () => {
+  const sep = String.fromCharCode(92);
+  const root = ["C:", "data", "runs"].join(sep);
+  assert.equal(attentionRelativeFolder([root, "a.ndax"].join(sep), root), "");
+  assert.equal(attentionRelativeFolder([root, "batch", "b", "a.ndax"].join(sep), root + sep), ["batch", "b"].join(sep));
+  assert.equal(attentionRelativeFolder(["c:", "DATA", "runs2", "a.ndax"].join(sep), root), ["c:", "DATA", "runs2"].join(sep));
 });

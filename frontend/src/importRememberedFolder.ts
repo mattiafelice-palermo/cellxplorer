@@ -16,3 +16,15 @@ export function importUnreachableFolderText(reason: UnreachableFolderReason): st
       return "The last folder you used could not be reached:";
   }
 }
+
+/** After a Retry that failed again; matches the reason shown. */
+export function importStillUnreachableText(reason: UnreachableFolderReason): string {
+  switch (reason) {
+    case "missing":
+      return "Still not found.";
+    case "not_a_folder":
+      return "Still not a folder.";
+    default:
+      return "Still not reachable.";
+  }
+}

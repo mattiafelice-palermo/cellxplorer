@@ -110,7 +110,6 @@ export function OnlineOnlyDownloadModal({
       {download && (
         <Stack gap="sm">
           <Text size="sm">{onlineOnlyImportText(download)}</Text>
-          <Text size="sm" c="dimmed">The files stay where they are; OneDrive keeps the downloaded copy on this computer.</Text>
           <Checkbox
             size="sm"
             checked={dontAsk}

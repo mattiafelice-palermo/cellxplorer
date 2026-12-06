@@ -39,37 +39,42 @@ export const SEARCH_ATTENTION_REASONS: readonly SearchAttentionReason[] = [
   "online_only",
 ];
 
+// One short sentence each: the list explains the reason, the rows show the files.
 export const SEARCH_ATTENTION_INFO: Record<SearchAttentionReason, SearchAttentionReasonInfo> = {
   unreadable: {
-    label: "Could not be read",
-    explanation:
-      "These files could not be opened to check their format. They may have been open in another program, changed during the scan, or the location may have dropped. Retry checks them again; if a file still fails, it is probably damaged or not a cycler export.",
+    label: "Unreadable",
+    explanation: "These files could not be opened. Retry checks them again; a file that still fails is probably damaged.",
     actionable: true,
   },
   metadata_unavailable: {
     label: "Metadata unavailable",
-    explanation:
-      "These files are searchable by name, but their header could not be read, so barcode, remarks and other metadata filters do not match them. Retry reads the headers again; if a file still fails, its header is probably damaged.",
+    explanation: "Searchable by name, but their header could not be read, so metadata filters miss them. Retry reads them again.",
     actionable: true,
   },
   excluded: {
     label: "Excluded",
-    explanation:
-      "These files have a cycler file extension but are not a supported cycler export, for example an arbitrary spreadsheet. They are left out of search. No action needed.",
+    explanation: "Not a supported cycler export, so left out of search. No action needed.",
     actionable: false,
   },
   pending: {
     label: "Waiting",
-    explanation: "These files are still waiting for their header check. They update on their own. No action needed.",
+    explanation: "Still waiting for their header check; they update on their own. No action needed.",
     actionable: false,
   },
   online_only: {
     label: "Online only",
-    explanation:
-      "These files are stored online only (OneDrive or SharePoint). They are searchable by name; their headers are not read, because reading downloads the whole file. Once a file is on this computer, the next refresh reads it. No action needed.",
+    explanation: "Stored online only, so their headers are not read until the file is on this computer. No action needed.",
     actionable: false,
   },
 };
+
+/** The reasons worth a tab: those with files, plus the one on screen. */
+export function visibleAttentionReasons(
+  totals: Record<SearchAttentionReason, number> | undefined,
+  shown: SearchAttentionReason,
+): SearchAttentionReason[] {
+  return SEARCH_ATTENTION_REASONS.filter((reason) => reason === shown || (totals?.[reason] ?? 0) > 0);
+}
 
 /** Files the user can act on; only these make the location's badge orange. */
 export function actionableAttentionCount(totals: Record<SearchAttentionReason, number> | undefined): number {
@@ -99,6 +104,17 @@ export function searchRootHasAttentionFiles(state: {
 export function attentionFileFolder(path: string): string {
   const index = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
   return index > 0 ? path.slice(0, index) : path;
+}
+
+/** The file's folder inside the search location; "" for the location itself. */
+export function attentionRelativeFolder(path: string, rootPath: string): string {
+  const folder = attentionFileFolder(path);
+  const root = rootPath.replace(/[\\/]+$/, "");
+  if (root && folder.toLocaleLowerCase().startsWith(root.toLocaleLowerCase())) {
+    const rest = folder.slice(root.length);
+    if (rest === "" || /^[\\/]/.test(rest)) return rest.replace(/^[\\/]+/, "");
+  }
+  return folder;
 }
 
 export function formatAttentionSize(bytes: number): string {

@@ -2104,12 +2104,37 @@ REMEMBERED_FOLDER_PROBE_SECONDS = 3.0
 # Windows network errors that Python raises as FileNotFoundError (ENOENT):
 # bad network path/name, network unavailable or unreachable, server gone.
 _UNREACHABLE_NETWORK_WINERRORS = frozenset({51, 53, 59, 64, 67, 1219, 1222, 1231, 1232})
-# A stat on an unreachable UNC path can block for about 40 s. The probe runs on
-# its own two threads so a stuck probe never holds a request thread, and a
-# probe that has not started when its bound runs out is cancelled.
-_remembered_folder_probe_pool = ThreadPoolExecutor(
-    max_workers=2, thread_name_prefix="import-folder-probe"
-)
+# A stat on an unreachable UNC path can block for about 40 s. Each probe runs
+# on its own daemon thread so a stuck probe never holds a request thread, and
+# a later probe never queues behind a stuck one for another folder. A folder
+# that is still being probed shares that probe instead of starting another,
+# and the number of probes still running is capped.
+_REMEMBERED_FOLDER_PROBES_MAX = 8
+_remembered_folder_probes: dict[str, Future] = {}
+_remembered_folder_probes_lock = threading.Lock()
+
+
+def _start_remembered_folder_probe(path: str) -> Future | None:
+    key = os.path.normcase(os.path.abspath(os.path.expanduser(path)))
+    with _remembered_folder_probes_lock:
+        for stale in [k for k, f in _remembered_folder_probes.items() if f.done()]:
+            del _remembered_folder_probes[stale]
+        existing = _remembered_folder_probes.get(key)
+        if existing is not None:
+            return existing
+        if len(_remembered_folder_probes) >= _REMEMBERED_FOLDER_PROBES_MAX:
+            return None
+        future: Future = Future()
+        _remembered_folder_probes[key] = future
+
+    def run() -> None:
+        try:
+            future.set_result(_remembered_folder_state(path))
+        except BaseException as exc:  # pragma: no cover - reported as unreachable
+            future.set_exception(exc)
+
+    threading.Thread(target=run, name="import-folder-probe", daemon=True).start()
+    return future
 
 
 def _remembered_folder_state(path: str) -> str | None:
@@ -2120,6 +2145,10 @@ def _remembered_folder_state(path: str) -> str | None:
         info = os.stat(target)
     except (FileNotFoundError, NotADirectoryError) as exc:
         if getattr(exc, "winerror", None) in _UNREACHABLE_NETWORK_WINERRORS:
+            return "unreachable"
+        # Windows caches a failed host and then answers "path not found" at
+        # once; on a network location that is not proof the folder is gone.
+        if _is_likely_network_path(Path(path)):
             return "unreachable"
         return "missing"
     except (OSError, ValueError):
@@ -2134,11 +2163,12 @@ def probe_remembered_import_folder(
     within the bound; otherwise ``timeout``, ``missing``, ``not_a_folder`` or
     ``unreachable``."""
     bound = REMEMBERED_FOLDER_PROBE_SECONDS if timeout is None else timeout
-    future = _remembered_folder_probe_pool.submit(_remembered_folder_state, path)
+    future = _start_remembered_folder_probe(path)
+    if future is None:
+        return "timeout"
     try:
         return future.result(timeout=bound)
     except FuturesTimeoutError:
-        future.cancel()
         return "timeout"
     except Exception:
         return "unreachable"

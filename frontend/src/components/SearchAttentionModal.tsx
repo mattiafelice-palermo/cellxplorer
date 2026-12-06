@@ -7,8 +7,8 @@ import { useEffect, useRef, useState } from "react";
 
 import { get, post } from "../api";
 import {
-  attentionFileFolder, defaultAttentionReason, formatAttentionSize, SEARCH_ATTENTION_INFO,
-  SEARCH_ATTENTION_REASONS, type SearchAttentionReason, type SearchAttentionResult,
+  attentionFileFolder, attentionRelativeFolder, defaultAttentionReason, formatAttentionSize,
+  SEARCH_ATTENTION_INFO, visibleAttentionReasons, type SearchAttentionReason, type SearchAttentionResult,
 } from "../searchAttention";
 
 const PAGE_SIZE = 50;
@@ -65,11 +65,11 @@ export function SearchAttentionModal({
     refetchInterval: polling ? 2000 : false,
   });
   const shown = reason ?? defaultAttentionReason(totals.data?.totals);
-  // Keep the reason shown while the counts refresh during a scan; move on by
-  // itself only when that reason empties (after a successful Retry) and the
-  // user did not pick it.
+  // Keep the reason shown while a scan runs; once it ends, move on by itself
+  // only when that reason emptied (a successful Retry) and the user did not
+  // pick it.
   useEffect(() => {
-    if (!totals.data || reasonChosen) return;
+    if (!totals.data || reasonChosen || (reason !== null && polling)) return;
     if (reason === null || totals.data.totals[reason] === 0) {
       const next = defaultAttentionReason(totals.data.totals);
       if (next !== reason) {
@@ -77,7 +77,7 @@ export function SearchAttentionModal({
         setPage(1);
       }
     }
-  }, [reason, reasonChosen, totals.data]);
+  }, [polling, reason, reasonChosen, totals.data]);
   const files = useQuery({
     queryKey: ["search-attention", rootId, shown, page],
     queryFn: () => get<SearchAttentionResult>(
@@ -125,7 +125,7 @@ export function SearchAttentionModal({
               fullWidth
               value={shown}
               onChange={(value) => { setReason(value as SearchAttentionReason); setReasonChosen(true); setPage(1); }}
-              data={SEARCH_ATTENTION_REASONS.map((item) => ({
+              data={visibleAttentionReasons(counts, shown).map((item) => ({
                 value: item,
                 label: `${SEARCH_ATTENTION_INFO[item].label} (${(counts?.[item] ?? 0).toLocaleString()})`,
               }))}
@@ -153,7 +153,7 @@ export function SearchAttentionModal({
                 )}
               </Group>
             </Alert>
-            {(retried || scanning) && info.actionable && (
+            {(retried || scanning) && (
               <Text size="xs" c="dimmed" role="status">
                 {scanning
                   ? "Checking this location again. The list updates as files are read."
@@ -181,7 +181,7 @@ export function SearchAttentionModal({
                           <Table.Td style={{ overflowWrap: "anywhere" }}>{file.name}</Table.Td>
                           <Table.Td>
                             <Text size="xs" c="dimmed" truncate="start" maw={320} title={attentionFileFolder(file.path)}>
-                              {attentionFileFolder(file.path)}
+                              {attentionRelativeFolder(file.path, rootPath) || "—"}
                             </Text>
                           </Table.Td>
                           <Table.Td ta="right" style={{ whiteSpace: "nowrap" }}>{formatAttentionSize(file.size)}</Table.Td>
