@@ -4730,6 +4730,13 @@ def _source_identity_unstable(prepared: dict) -> HTTPException:
     )
 
 
+# Bytes of registration copies being written now, by every registration in
+# this process. The disk's free space does not show them yet, so a new copy
+# must leave room for them as well as the staging margin (Spec 128.1 review).
+_registration_copy_inflight_lock = threading.Lock()
+_registration_copy_inflight_bytes = 0
+
+
 class RegistrationCopies:
     """Local copies registration's final hash pass makes for the cache build (Spec 128.1).
 
@@ -4739,21 +4746,44 @@ class RegistrationCopies:
     the cache job; ``discard_all`` removes the ones it still owns.
     """
 
-    def __init__(self, *, budget_bytes: int | None = None):
+    def __init__(self, *, budget_bytes: int | None = None, disk_usage=shutil.disk_usage):
         self.budget_bytes = cache.REGISTRATION_COPY_BUDGET_BYTES if budget_bytes is None else budget_bytes
+        self._disk_usage = disk_usage
         self._lock = threading.Lock()
         self._reserved = 0
         self._copies: list[Path] = []
         self._handed_off = False
 
     def reserve(self, size: int) -> bool:
+        """Room for one more copy: within this registration's budget, and on disk.
+
+        Free space must cover this copy, every copy still being written in
+        this process, and the staging margin.
+        """
+        global _registration_copy_inflight_bytes
         with self._lock:
             if self._handed_off or self._reserved + size > self.budget_bytes:
                 return False
+            with _registration_copy_inflight_lock:
+                try:
+                    free = int(self._disk_usage(cache.staging_root()).free)
+                except OSError:
+                    return False
+                needed = _registration_copy_inflight_bytes + size + cache.STAGING_FREE_SPACE_MARGIN_BYTES
+                if free < needed:
+                    return False
+                _registration_copy_inflight_bytes += size
             self._reserved += size
             return True
 
+    def written(self, size: int) -> None:
+        """A reserved copy is on disk (or abandoned): free space now accounts for it."""
+        global _registration_copy_inflight_bytes
+        with _registration_copy_inflight_lock:
+            _registration_copy_inflight_bytes = max(0, _registration_copy_inflight_bytes - size)
+
     def release(self, size: int) -> None:
+        self.written(size)
         with self._lock:
             self._reserved = max(0, self._reserved - size)
 
@@ -4806,6 +4836,7 @@ def _hash_into_registration_copy(
         cache.copy_source_to_staging(
             prepared["source_path"], copy, expected=expected, file_hash=expected.hash,
         )
+        copies.written(expected.size)
     except cache.StagingWriteError:
         shutil.rmtree(staging_dir, ignore_errors=True)
         copies.release(expected.size)

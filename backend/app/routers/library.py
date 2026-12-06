@@ -1167,12 +1167,16 @@ def _cell_picker_source_summaries(db: Session, cell_ids: list[int]) -> dict[int,
         for future in pending:
             future.cancel()
 
-    actual_mtimes.update(_network_tail_mtimes_now(sorted(network_tails)))
+    network_mtimes = _network_tail_mtimes_now(sorted(network_tails))
 
     for summary in summaries.values():
         tail_path = summary.pop("_tail_path")
         modified_ns = summary.pop("_modified_ns")
-        if tail_path:
+        if tail_path and str(tail_path) in network_mtimes:
+            # A remembered stat may predate a newer observation stored since.
+            remembered = network_mtimes[str(tail_path)]
+            modified_ns = remembered if modified_ns is None else max(int(modified_ns), remembered)
+        elif tail_path:
             modified_ns = actual_mtimes.get(str(tail_path), modified_ns)
         if modified_ns is not None:
             try:

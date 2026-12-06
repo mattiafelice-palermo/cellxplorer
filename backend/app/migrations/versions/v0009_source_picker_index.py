@@ -9,8 +9,10 @@ alone. SQLite keeps an index expression current on every write of
 
 The query must spell the expression exactly as the index does; the
 application builds it with ``database_maintenance.picker_technique_sql``, and
-a test keeps the two equal. ``json_valid`` makes a malformed header give no
-technique instead of an error on reads and on writes of that row.
+a test keeps the two equal. ``json_valid(header_meta, 2)`` makes a malformed
+header give no technique instead of an error on reads and on writes of that
+row. Flag 2 accepts JSON5, as ``json_extract`` does, so a header holding the
+``NaN`` or ``Infinity`` tokens Python's JSON writer emits keeps its technique.
 
 As for migration 0008, SQLite chooses the index only with a ``sqlite_stat1``
 row, and that row is fixed rather than measured so no other plan changes.
@@ -32,7 +34,7 @@ TECHNIQUE_PATHS = (
     "$.protocol.name",
 )
 TECHNIQUE_EXPRESSION = (
-    "CASE WHEN json_valid(header_meta) THEN coalesce("
+    "CASE WHEN json_valid(header_meta, 2) THEN coalesce("
     + ", ".join(f"json_extract(header_meta, '{path}')" for path in TECHNIQUE_PATHS)
     + ") END"
 )

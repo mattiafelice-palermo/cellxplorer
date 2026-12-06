@@ -58,7 +58,7 @@ def picker_technique_sql(column: str = "header_meta") -> str:
     with literal paths rather than bound parameters.
     """
     return (
-        f"CASE WHEN json_valid({column}) THEN coalesce("
+        f"CASE WHEN json_valid({column}, 2) THEN coalesce("
         + ", ".join(f"json_extract({column}, '{path}')" for path in PICKER_TECHNIQUE_PATHS)
         + ") END"
     )

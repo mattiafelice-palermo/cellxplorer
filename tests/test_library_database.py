@@ -355,6 +355,9 @@ PICKER_HEADERS = [
     {"technique": 7},
     {"technique": None, "technique_family": "fallback"},
     {"pad": "x" * 9000, "technique": "after padding"},
+    # Python's JSON writer emits NaN and Infinity tokens (review of 128.1).
+    {"technique": "GCPL", "mass_mg": float("nan")},
+    {"technique_family": "Formation", "limit": float("inf"), "floor": float("-inf")},
 ]
 
 
@@ -630,6 +633,16 @@ class NetworkTailMtimeTests(unittest.TestCase):
         self.assertEqual(result["last_modified_at"], self.iso(actual))
         with library._network_tail_mtime_lock:
             self.assertEqual(dict(library._network_tail_mtimes), {})
+
+    def test_a_newer_stored_mtime_is_not_hidden_by_a_remembered_one(self):
+        stored, remembered = 1_700_000_000_000_000_000, 1_600_000_000_000_000_000
+        tail = self.share / "tail.ndax"
+        cell_id = self.add_cell("network", tail, stored)
+        with library._network_tail_mtime_lock:
+            library._network_tail_mtimes[str(tail)] = (remembered, library.monotonic())
+        with network_paths.treat_as_network(self.share):
+            result = self.summaries([cell_id])[cell_id]
+        self.assertEqual(result["last_modified_at"], self.iso(stored))
 
     def test_the_memo_is_bounded(self):
         with patch.object(library, "_NETWORK_TAIL_MTIME_MAX_ENTRIES", 3):

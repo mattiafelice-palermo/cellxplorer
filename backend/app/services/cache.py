@@ -3025,23 +3025,29 @@ def _usable_registration_copy(
     folder = registration_copy_owner(copy)
     if folder is None:
         return None
-    local = folder / Path(copy).name
-    if local.name != Path(source_path).name:
+    if Path(copy).name != Path(source_path).name:
         return None
+    # Claim the copy: touch its folder, then move it to a fresh name. The
+    # hourly staging sweep decides by age and then deletes by the old name,
+    # so once the move succeeds the sweep can no longer remove the copy
+    # from under the build; if the sweep got there first, the move or the
+    # hash below fails and the build reads the share instead.
+    claimed = staging_root() / uuid.uuid4().hex[:8]
     try:
-        # Claim it: the staging sweep keeps folders touched in the last hour.
         os.utime(folder)
-        os.utime(local)
-        local_size = local.stat().st_size
+        os.replace(folder, claimed)
     except OSError:
         return None
-    if local_size != expected.size:
-        return None
+    local = claimed / Path(copy).name
+    usable = False
     try:
-        local_hash = parsing.compute_hash(local)
+        os.utime(local)
+        if local.stat().st_size == expected.size:
+            usable = parsing.compute_hash(local).casefold() == expected.hash.casefold()
     except OSError:
-        return None
-    if local_hash.casefold() != expected.hash.casefold():
+        usable = False
+    if not usable:
+        shutil.rmtree(claimed, ignore_errors=True)
         return None
     return local
 

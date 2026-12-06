@@ -326,7 +326,8 @@ class RegistrationIOBudgetTests(_RegistrationCase):
                 phased("_validate_prepared_source_fingerprint", "hash_pass"), \
                 phased("_stat_guard_prepared_source", "commit_guard"), \
                 patch.object(os, "stat", counting_stat), \
-                patch.object(parsing, "compute_hash", counting_hash),                 patch.object(cache, "copy_source_to_staging", counting_copy):
+                patch.object(parsing, "compute_hash", counting_hash), \
+                patch.object(cache, "copy_source_to_staging", counting_copy):
             self.register(request, network=True)
         n = len(paths)
         self.assertEqual(counts.get(("stage_a", "stat")), n)
@@ -1223,6 +1224,45 @@ class RegistrationCopyTests(_RegistrationCase):
         self.assertEqual(self.staging_entries(), [])
         self.assertEqual(self.registered_cells(), 4)
 
+    def test_copies_being_written_count_against_free_space(self):
+        # Review of 128.1: parallel hash-pass threads each saw the same free
+        # space before any copy was on disk.
+        size = 10 * 1024 * 1024
+        free = [cache.STAGING_FREE_SPACE_MARGIN_BYTES + 2 * size + size // 2]
+        usage = lambda _path: shutil._ntuple_diskusage(10**12, 0, free[0])  # noqa: E731
+        first, second = files.RegistrationCopies(disk_usage=usage), files.RegistrationCopies(disk_usage=usage)
+        self.assertTrue(first.reserve(size))
+        self.assertTrue(second.reserve(size))  # another registration shares the disk
+        self.assertFalse(first.reserve(size))
+        # The first copy is now on disk: free space shows it, the in-flight count no longer does.
+        free[0] -= size
+        first.written(size)
+        self.assertFalse(second.reserve(size))
+        second.release(size)  # a copy that failed is no longer in flight
+        self.assertTrue(second.reserve(size))
+        second.release(size)
+        first.release(0)
+        self.assertEqual(files._registration_copy_inflight_bytes, 0)
+
+    def test_a_nearly_full_disk_limits_the_copies_of_a_registration(self):
+        paths = _make_sources(self.sources_root, 6)
+        size = paths[0].stat().st_size
+        start_free = cache.STAGING_FREE_SPACE_MARGIN_BYTES + 2 * size + size // 2
+
+        def usage(path):
+            root = cache.staging_root()
+            used = sum(item.stat().st_size for item in root.rglob("*") if item.is_file()) if root.exists() else 0
+            return shutil._ntuple_diskusage(10**12, 0, start_free - used)
+
+        # The registration's own RegistrationCopies sees this disk; the
+        # per-file staging check (real disk) is not what is under test.
+        with patch.object(files.RegistrationCopies.__init__, "__kwdefaults__", {"budget_bytes": None, "disk_usage": usage}),                 patch.object(cache, "staging_fallback_reason", return_value=None):
+            self.register(_request(paths), network=True)
+        copies = [job for job in self.jobs() if job.get("registration_copy")]
+        self.assertEqual(len(copies), 2)
+        self.assertEqual(self.registered_cells(), 6)
+        self.assertEqual(files._registration_copy_inflight_bytes, 0)
+
     def test_a_fallback_reason_hashes_without_a_copy(self):
         paths = _make_sources(self.sources_root, 4)
         with patch.object(cache, "STAGING_MAX_BYTES", 10):
@@ -1255,8 +1295,11 @@ class RegistrationCopyBuildTests(_StagedBuildCase):
         self.assertEqual(io_count.opens, 0)
         # Only the pre-publish and post-write guards touch the original.
         self.assertEqual(io_count.stats, 2)
-        # One hash, of the local copy.
-        self.assertEqual([Path(call.args[0]) for call in digest.call_args_list], [copy])
+        # One hash, of the local copy (moved to its claimed folder).
+        hashed = [Path(call.args[0]) for call in digest.call_args_list]
+        self.assertEqual(len(hashed), 1)
+        self.assertEqual(hashed[0].name, copy.name)
+        self.assertEqual(hashed[0].parent.parent, cache.staging_root())
         self.assertEqual(cache.staging_statistics(), {"registration_copy": 1})
         self.assertEqual(self.staging_entries(), [])
         identity = info["parser_version"]
@@ -1351,9 +1394,38 @@ class RegistrationCopyBuildTests(_StagedBuildCase):
         os.utime(copy, (old, old))
         os.utime(copy.parent, (old, old))
         verified = cache._usable_registration_copy(fingerprint.hash, path, copy, fingerprint)
-        self.assertEqual(verified, copy)
+        # Claimed by moving its folder to a fresh name, touched first.
+        self.assertNotEqual(verified.parent, copy.parent)
+        self.assertEqual(verified.name, copy.name)
+        self.assertFalse(copy.parent.exists())
         self.assertEqual(cache.sweep_staging(), 0)
-        self.assertTrue(copy.exists())
+        self.assertTrue(verified.exists())
+
+    def test_a_sweep_deleting_by_the_old_name_after_the_claim_removes_nothing(self):
+        # Review of 128.1: the sweep decides by age, then deletes by name.
+        path, fingerprint = self.source()
+        copy = self.registration_copy(path, fingerprint)
+        verified = cache._usable_registration_copy(fingerprint.hash, path, copy, fingerprint)
+        shutil.rmtree(copy.parent, ignore_errors=True)  # what a late sweep does
+        self.assertTrue(verified.exists())
+        info = cache._build_staged(
+            fingerprint.hash, path, False, read_mode="safe", expected_fingerprint=fingerprint,
+            prepare_time_capacity=False, verified_copy=verified,
+        )
+        self.assertFalse(info.get("cached"))
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_a_copy_the_sweep_removed_first_falls_back_to_the_share(self):
+        path, fingerprint = self.source()
+        copy = self.registration_copy(path, fingerprint)
+        old = time.time() - 2 * cache.STAGING_STALE_SECONDS
+        os.utime(copy, (old, old))
+        os.utime(copy.parent, (old, old))
+        self.assertEqual(cache.sweep_staging(), 1)
+        info = self.build(path, fingerprint, registration_copy=copy)
+        self.assertFalse(info.get("cached"))
+        self.assertEqual(cache.staging_statistics(), {"registration_copy_unusable": 1, "staged": 1})
+        self.assertEqual(self.staging_entries(), [])
 
     def test_the_import_worker_passes_the_copy(self):
         path, fingerprint = self.source()
