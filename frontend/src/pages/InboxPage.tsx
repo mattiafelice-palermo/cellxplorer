@@ -1242,12 +1242,25 @@ function ImportModal({
   );
   const trackingEligibility = useMemo(() => folderTrackingEligibility(continuedDrafts), [continuedDrafts]);
 
+  // The suggested replicate group name follows the first file while the user
+  // has not typed one, so removing that file does not leave its name behind.
+  const autoGroupName = useRef("");
+  useEffect(() => {
+    if (!opened) return;
+    const next = drafts.length > 1 ? `${drafts[0]?.cell_name ?? "Imported"} replicates` : "";
+    setNewGroupName((current) => {
+      if (current !== autoGroupName.current) return current;
+      autoGroupName.current = next;
+      return next;
+    });
+  }, [drafts, opened]);
   useEffect(() => {
     if (opened) {
       setDestinationFolders(targetFolderId === null ? [] : [String(targetFolderId)]);
       setSelectedStagedNames(new Set());
       setReplicateGroups([]);
-      setNewGroupName(drafts.length > 1 ? `${drafts[0]?.cell_name ?? "Imported"} replicates` : "");
+      autoGroupName.current = drafts.length > 1 ? `${drafts[0]?.cell_name ?? "Imported"} replicates` : "";
+      setNewGroupName(autoGroupName.current);
       setModeOverride(null);
       setFolderWatch(null);
       setFolderTrackingSettingsOpen(false);
@@ -1464,9 +1477,26 @@ function ImportModal({
   useEffect(() => {
     if (lastRemoval) undoButtonRef.current?.focus();
   }, [lastRemoval]);
+  // After Undo, focus moves to the first restored card once it is back in
+  // the list, instead of falling to the page body.
+  const [focusAfterUndo, setFocusAfterUndo] = useState<string | null>(null);
+  useEffect(() => {
+    if (!focusAfterUndo) return;
+    const index = drafts.findIndex((item) => item.staged_name === focusAfterUndo);
+    if (index < 0) return;
+    setFocusAfterUndo(null);
+    activateDraft(index);
+    const frame = window.requestAnimationFrame(() => {
+      loadedFilesViewportRef.current
+        ?.querySelector<HTMLElement>(`[data-staged-name="${CSS.escape(focusAfterUndo)}"]`)
+        ?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [drafts, focusAfterUndo]);
   const undoLastRemoval = () => {
     if (!lastRemoval) return;
     onRestoreSources(lastRemoval.removed);
+    setFocusAfterUndo(lastRemoval.removed[0]?.draft.staged_name ?? null);
     // Groups edited since the removal stay as the user left them; the
     // restored files then come back ungrouped.
     setReplicateGroups((current) => (current === lastRemoval.groupsAfter ? lastRemoval.groupsBefore : current));
@@ -1881,7 +1911,7 @@ function ImportModal({
               )}
               {(duplicateCount > 0 || batchDuplicates.size > 0) && (
                 <Alert color="orange" icon={<IconAlertTriangle size={16} />} p="xs">
-                  <Group justify="space-between" align="flex-start" wrap="nowrap" gap="sm">
+                  <Group justify="space-between" align="center" wrap="nowrap" gap="sm">
                     <Text size="sm">
                       {`${duplicateCount + batchDuplicates.size} file${duplicateCount + batchDuplicates.size === 1 ? "" : "s"} will be skipped: `}
                       {[
@@ -1904,7 +1934,7 @@ function ImportModal({
                     </Tooltip>
                   </Group>
                   {includedDrafts.length === 0 && (
-                    <Text size="sm" fw={600} mt={4}>
+                    <Text size="sm" mt={4}>
                       All selected files are already in the Cell Database.
                     </Text>
                   )}
@@ -1912,11 +1942,28 @@ function ImportModal({
               )}
               {hasCellNameConflicts && (
                 <Alert color="red" icon={<IconAlertTriangle size={16} />} p="xs">
-                  <Group justify="space-between" align="flex-start" wrap="nowrap" gap="sm">
-                    <Text size="sm" fw={600}>
+                  <Group justify="space-between" align="center" wrap="nowrap" gap="sm">
+                    <Text size="sm">
                       {conflictFiles.length === 1
-                        ? "1 file would get a Cell name that is already in use. Rename it before importing."
-                        : `${conflictFiles.length} files would get a Cell name that is already in use. Rename them before importing.`}
+                        ? "Cell name already in use: "
+                        : `${conflictFiles.length} Cell names already in use: `}
+                      {conflictFiles.slice(0, 4).map((file, index) => (
+                        <span key={file.staged_name}>
+                          {index > 0 && ", "}
+                          <Anchor
+                            component="button"
+                            type="button"
+                            size="sm"
+                            c="inherit"
+                            underline="always"
+                            onClick={() => revealDraft(file.staged_name)}
+                          >
+                            {file.filename}
+                          </Anchor>
+                        </span>
+                      ))}
+                      {conflictFiles.length > 4 && ` and ${conflictFiles.length - 4} more`}
+                      {conflictFiles.length === 1 ? ". Rename it before importing." : ". Rename them before importing."}
                     </Text>
                     <Tooltip
                       label="Takes out every file whose name is already a Cell, and all but the first file of names used twice in this batch. You can undo it."
@@ -1935,27 +1982,6 @@ function ImportModal({
                       </Button>
                     </Tooltip>
                   </Group>
-                  {/* A few names fit on one or two lines; no clamp, so every
-                      link that can take focus is visible. */}
-                  <Text size="sm" mt={4}>
-                    {conflictFiles.slice(0, 4).map((file, index) => (
-                      <span key={file.staged_name}>
-                        {index > 0 && ", "}
-                        <Anchor
-                          component="button"
-                          type="button"
-                          size="sm"
-                          c="inherit"
-                          fw={600}
-                          underline="always"
-                          onClick={() => revealDraft(file.staged_name)}
-                        >
-                          {file.filename}
-                        </Anchor>
-                      </span>
-                    ))}
-                    {conflictFiles.length > 4 && ` and ${conflictFiles.length - 4} more`}
-                  </Text>
                 </Alert>
               )}
             </Stack>
@@ -1996,7 +2022,11 @@ function ImportModal({
                 <Text size="xs" c="dimmed">{trackingEligibility.reason ?? "Folder tracking is unavailable for this selection."}</Text>
               )
             ) : (
-              <Text size="sm" c="dimmed">Review {drafts.length} selected file{drafts.length === 1 ? "" : "s"} before saving.</Text>
+              <Text size="sm" c="dimmed">
+                {registering
+                  ? `Saving ${includedDrafts.length} file${includedDrafts.length === 1 ? "" : "s"}…`
+                  : `Review ${drafts.length} selected file${drafts.length === 1 ? "" : "s"} before saving.`}
+              </Text>
             )}
             <ImportModalPrimaryActions>
               {!shouldShowDone && !shouldShowContinue && (
@@ -2365,6 +2395,7 @@ function ImportModal({
                                <Paper
                                  withBorder
                                  p="xs"
+                                 data-staged-name={item.staged_name}
                                  draggable
                                  onDragStart={(event) => handleFileDragStart(event, item.staged_name)}
                                  style={{
@@ -2412,7 +2443,10 @@ function ImportModal({
                                          ·
                                        </Text>
                                         {item.metadata_only || flagged ? (
-                                         <IconAlertTriangle size={13} color={nameConflict ? "var(--mantine-color-red-7)" : "var(--mantine-color-orange-7)"} aria-hidden="true" style={{ flex: "none" }} />
+                                         // On a checked card the tinted background would make
+                                         // red or orange text unreadable; the inset bar and the
+                                         // icon still mark the state.
+                                         <IconAlertTriangle size={13} color={checked ? "currentColor" : nameConflict ? "var(--mantine-color-red-7)" : "var(--mantine-color-orange-7)"} aria-hidden="true" style={{ flex: "none" }} />
                                        ) : null}
                                         <Tooltip label={
                                           duplicate ? "This exact file is already in the Cell Database. It will be skipped."
@@ -2420,7 +2454,7 @@ function ImportModal({
                                           : nameConflict?.kind === "existing" ? `A Cell named “${nameConflict.cellName}” already exists. Rename this file's Cell before importing.`
                                           : nameConflict ? `${draftConflictLabel(nameConflict)}. Give each file its own Cell name before importing.`
                                           : previewError ? `The capacity preview could not be prepared: ${previewError}. Review the source before importing; import may also fail.` : item.import_match?.kind === "possible_update" ? "A library file has a similar name or path. Its checksum differs; importing this file will not replace the existing cell." : stateLabel} multiline w={360} withArrow styles={{ tooltip: { overflowWrap: "anywhere" } }}>
-                                          <Text size="xs" truncate c={nameConflict ? "red" : duplicate || copyOf || item.metadata_only ? "orange" : "dimmed"}>
+                                          <Text size="xs" truncate c={checked && (nameConflict || flagged || item.metadata_only) ? undefined : nameConflict ? "red" : duplicate || copyOf || item.metadata_only ? "orange" : "dimmed"}>
                                             {stateLabel}
                                           </Text>
                                         </Tooltip>
@@ -2476,17 +2510,13 @@ function ImportModal({
                   </Text>
                 </div>
                 <Group gap="xs">
-                  {draft.import_match && (
+                  {draft.import_match && !(draft.import_match.kind === "possible_update" && batchDuplicates.has(draft.staged_name)) && (
                     <Badge
-                      color={
-                        draft.import_match.kind === "exact_duplicate" && draft.import_match.registered
-                          ? "red"
-                          : draft.import_match.kind === "possible_update" ? "blue" : "orange"
-                      }
+                      color={draft.import_match.kind === "possible_update" ? "blue" : "orange"}
                       variant="light"
                     >
                       {draft.import_match.kind === "exact_duplicate" && draft.import_match.registered
-                        ? "duplicate"
+                        ? "already imported"
                         : draft.import_match.kind === "exact_duplicate"
                           ? "indexed"
                           : "similar file"}
@@ -2720,13 +2750,9 @@ function ImportModal({
                 electrode_area_preset_name: preset.name, electrode_area_cm2_override: preset.area_cm2,
               })} />
 
-              {draft.import_match && (
+              {draft.import_match && !(draft.import_match.kind === "possible_update" && batchDuplicates.has(draft.staged_name)) && (
                 <Alert
-                  color={
-                    draft.import_match.kind === "exact_duplicate" && draft.import_match.registered
-                      ? "red"
-                      : draft.import_match.kind === "possible_update" ? "blue" : "orange"
-                  }
+                  color={draft.import_match.kind === "possible_update" ? "blue" : "orange"}
                   icon={draft.import_match.kind === "possible_update" ? <IconInfoCircle size={16} /> : <IconAlertTriangle size={16} />}
                 >
                   {draft.import_match.kind === "exact_duplicate" ? (
@@ -2734,7 +2760,7 @@ function ImportModal({
                       This file has the same checksum as{" "}
                       <strong>{draft.import_match.cell_name || draft.import_match.filename}</strong>
                       {draft.import_match.registered
-                        ? " and is already registered in the library."
+                        ? " and is already in the Cell Database. It will be skipped."
                         : " and already exists in the file index, but it is not registered to an active cell. Import can reuse it."}
                     </>
                   ) : (

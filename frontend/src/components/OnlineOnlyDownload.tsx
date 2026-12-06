@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Button, Checkbox, Group, Modal, Paper, Stack, Switch, Text, Title, Tooltip } from "@mantine/core";
-import { IconCloud } from "@tabler/icons-react";
+import { ActionIcon, Button, Checkbox, Group, Modal, Paper, Stack, Switch, Text, Title, Tooltip } from "@mantine/core";
+import { IconCloud, IconInfoCircle } from "@tabler/icons-react";
 import {
   loadOnlineOnlyAutoDownload,
   ONLINE_ONLY_EXPLANATION,
@@ -64,13 +64,21 @@ export function OnlineOnlyFilesSettings() {
   const [autoDownload, setAutoDownload] = useOnlineOnlyAutoDownload();
   return (
     <Stack gap="md">
-      <div>
+      {/* Same heading and info button as File search above it. */}
+      <Group gap="xs">
         <Title order={4}>Online-only files</Title>
-        <Text size="sm" c="dimmed">
-          OneDrive and SharePoint can keep files online only. Load cells marks them with a cloud, and
-          reading one downloads the whole file to this computer.
-        </Text>
-      </div>
+        <Tooltip
+          label="OneDrive and SharePoint can keep files online only. Load cells marks them with a cloud, and reading one downloads the whole file to this computer."
+          multiline
+          w={320}
+          withArrow
+          events={{ hover: true, focus: true, touch: true }}
+        >
+          <ActionIcon size="sm" variant="subtle" color="gray" aria-label="About online-only files">
+            <IconInfoCircle size={15} />
+          </ActionIcon>
+        </Tooltip>
+      </Group>
       <Paper withBorder p="md">
         <Group justify="space-between" wrap="nowrap">
           <div>

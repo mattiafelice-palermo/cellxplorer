@@ -1,5 +1,5 @@
 import {
-  Alert, Button, Center, Group, Loader, Modal, Pagination, ScrollArea, SegmentedControl, Stack, Table, Text,
+  Alert, Button, Group, Loader, Modal, Pagination, ScrollArea, SegmentedControl, Stack, Table, Text,
 } from "@mantine/core";
 import { IconAlertTriangle, IconCircleCheck, IconRefresh } from "@tabler/icons-react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -107,13 +107,22 @@ export function SearchAttentionModal({
     if (page > pages) setPage(pages);
   }, [page, pages]);
   const counts = totals.data?.totals;
+  // While a Retry scan runs, a tab never disappears or jumps: the tabs are
+  // the reasons seen since the scan started.
+  const heldReasons = useRef<Set<SearchAttentionReason>>(new Set());
+  const visibleNow = visibleAttentionReasons(counts, shown);
+  if (!polling) heldReasons.current = new Set(visibleNow);
+  else visibleNow.forEach((item) => heldReasons.current.add(item));
+  const tabReasons = (Object.keys(SEARCH_ATTENTION_INFO) as SearchAttentionReason[])
+    .filter((item) => heldReasons.current.has(item));
+  const orange = info.actionable && total > 0;
 
   return (
     <Modal opened={rootId !== null} onClose={onClose} title="Files not fully indexed" size="xl">
       <Stack gap="sm">
         <Text size="sm" c="dimmed" style={{ overflowWrap: "anywhere" }}>{rootPath}</Text>
         {totals.isPending ? (
-          <Center h={160}><Loader /></Center>
+          <Group gap="xs" px="xs" py="sm" role="status"><Loader size="xs" /><Text size="sm" c="dimmed">Loading files…</Text></Group>
         ) : totals.isError ? (
           <Alert color="red" title="The file list could not be loaded">
             <Group gap="xs">
@@ -127,15 +136,15 @@ export function SearchAttentionModal({
               fullWidth
               value={shown}
               onChange={(value) => { setReason(value as SearchAttentionReason); setReasonChosen(true); setPage(1); }}
-              data={visibleAttentionReasons(counts, shown).map((item) => ({
+              data={tabReasons.map((item) => ({
                 value: item,
                 label: `${SEARCH_ATTENTION_INFO[item].label} (${(counts?.[item] ?? 0).toLocaleString()})`,
               }))}
             />
             <Alert
-              color={info.actionable && total > 0 ? "orange" : "gray"}
+              color={orange ? "orange" : "gray"}
               variant="light"
-              icon={info.actionable ? <IconAlertTriangle size={16} /> : <IconCircleCheck size={16} />}
+              icon={orange ? <IconAlertTriangle size={16} /> : <IconCircleCheck size={16} />}
               p="xs"
             >
               <Group justify="space-between" wrap="nowrap" gap="sm" align="flex-start">
@@ -164,18 +173,19 @@ export function SearchAttentionModal({
               </Text>
             )}
             {retry.isError && <Text size="xs" c="red">{retry.error.message}</Text>}
-            {total === 0 ? (
-              <Text size="sm" c="dimmed" p="sm">No files here.</Text>
-            ) : (
-              <>
-                <ScrollArea h={360} offsetScrollbars>
-                  <Table highlightOnHover verticalSpacing={4} fz="sm">
+            {/* One fixed-height list area in every state, so the dialog never
+                changes height while a Retry updates it. */}
+            <ScrollArea h={360} offsetScrollbars>
+              {total === 0 ? (
+                <Text size="sm" c="dimmed" p="sm">No files here.</Text>
+              ) : (
+                  <Table highlightOnHover verticalSpacing={4} fz="sm" layout="fixed">
                     <Table.Thead>
                       <Table.Tr>
-                        <Table.Th>File</Table.Th>
-                        <Table.Th>Folder</Table.Th>
-                        <Table.Th ta="right">Size</Table.Th>
-                        <Table.Th>Modified</Table.Th>
+                        <Table.Th w="32%">File</Table.Th>
+                        <Table.Th w="34%">Folder</Table.Th>
+                        <Table.Th w="12%" ta="right">Size</Table.Th>
+                        <Table.Th w="22%">Modified</Table.Th>
                       </Table.Tr>
                     </Table.Thead>
                     <Table.Tbody style={{ opacity: files.isPlaceholderData ? 0.55 : 1 }}>
@@ -183,9 +193,13 @@ export function SearchAttentionModal({
                         <Table.Tr key={file.path}>
                           <Table.Td style={{ overflowWrap: "anywhere" }}>{file.name}</Table.Td>
                           <Table.Td>
-                            <Text size="xs" c="dimmed" truncate="start" maw={320} title={attentionFileFolder(file.path)}>
-                              {attentionRelativeFolder(file.path, rootPath) || "—"}
-                            </Text>
+                            {attentionRelativeFolder(file.path, rootPath) ? (
+                              <Text size="xs" c="dimmed" truncate="start" title={attentionFileFolder(file.path)}>
+                                {attentionRelativeFolder(file.path, rootPath)}
+                              </Text>
+                            ) : (
+                              <Text size="xs" c="dimmed" title={attentionFileFolder(file.path)}>—</Text>
+                            )}
                           </Table.Td>
                           <Table.Td ta="right" style={{ whiteSpace: "nowrap" }}>{formatAttentionSize(file.size)}</Table.Td>
                           <Table.Td style={{ whiteSpace: "nowrap" }}>{new Date(file.modified_at).toLocaleString()}</Table.Td>
@@ -193,7 +207,9 @@ export function SearchAttentionModal({
                       ))}
                     </Table.Tbody>
                   </Table>
-                </ScrollArea>
+              )}
+            </ScrollArea>
+            {(
                 <Group justify="space-between">
                   <Text size="xs" c="dimmed">
                     {total <= PAGE_SIZE
@@ -202,7 +218,6 @@ export function SearchAttentionModal({
                   </Text>
                   {pages > 1 && <Pagination size="sm" total={pages} value={page} onChange={setPage} />}
                 </Group>
-              </>
             )}
           </>
         )}

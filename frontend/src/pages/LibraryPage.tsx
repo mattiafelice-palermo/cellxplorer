@@ -15,6 +15,7 @@ import {
   Button,
   Center,
   Checkbox,
+  CloseButton,
   Collapse,
   Code,
   Divider,
@@ -49,6 +50,7 @@ import {
   IconDeviceFloppy,
   IconEye,
   IconFolder,
+  IconCheck,
   IconInfoCircle,
   IconLayersIntersect,
   IconPlayerPlay,
@@ -2323,18 +2325,16 @@ export function LibraryPage() {
             variant="light"
             radius="md"
             p="xs"
-            icon={<IconInfoCircle size={16} />}
+            icon={<IconCheck size={16} />}
             role="status"
           >
-            <Group justify="space-between" gap="sm" wrap="wrap">
+            <Group justify="space-between" gap="sm" wrap="wrap" align="center">
               <Text size="sm">{importRevealNoticeText(importReveal.elsewhere)}</Text>
-              <Group gap="xs" wrap="nowrap">
+              <Group gap="xs" wrap="nowrap" align="center">
                 <Button size="compact-sm" variant="light" color="teal" onClick={importReveal.showImported}>
                   Show imported Cells
                 </Button>
-                <Button size="compact-sm" variant="subtle" color="gray" onClick={importReveal.dismiss}>
-                  Dismiss
-                </Button>
+                <CloseButton size="sm" aria-label="Dismiss" onClick={importReveal.dismiss} />
               </Group>
             </Group>
           </Alert>
