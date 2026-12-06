@@ -41,6 +41,54 @@ def resolved_source_io_path(value: str | Path, *, strict: bool = False) -> Path:
     return source_io_path(source_io_path(Path(value).expanduser()).resolve(strict=strict))
 
 
+def _path_spelling_pairs(old: str | Path, new: str | Path) -> list[tuple[str, str]]:
+    old_text, new_text = str(old), str(new)
+    forward = (lambda value: value.replace("\\", "/"))
+    doubled = (lambda value: value.replace("\\", "\\\\"))
+    pairs = [
+        (old_text, new_text),
+        (forward(old_text), forward(new_text)),
+        (doubled(old_text), doubled(new_text)),
+        (os.path.normcase(old_text), new_text),
+        (forward(os.path.normcase(old_text)), forward(new_text)),
+    ]
+    extended = str(source_io_path(old))
+    if extended != old_text:
+        pairs += [(extended, new_text), (doubled(extended), doubled(new_text))]
+    # Longest first, so a shorter spelling never splits a longer one.
+    unique = {old_spelling: new_spelling for old_spelling, new_spelling in reversed(pairs) if old_spelling}
+    return sorted(unique.items(), key=lambda pair: len(pair[0]), reverse=True)
+
+
+def rename_paths_in_exception(error: BaseException, replacements: list[tuple[str | Path, str | Path]]) -> None:
+    """Rewrite path text in an exception's message, in place.
+
+    Spec 128 parses a local staging copy of a network source. An error from
+    that parse must still name the original file, never the staging folder.
+    ``replacements`` pairs each staging path with the path to show instead;
+    list a file before its folder.
+    """
+    pairs = [pair for old, new in replacements for pair in _path_spelling_pairs(old, new)]
+
+    def rewrite(value):
+        if not isinstance(value, str):
+            return value
+        for old, new in pairs:
+            if old in value:
+                value = value.replace(old, new)
+        return value
+
+    try:
+        error.args = tuple(rewrite(argument) for argument in error.args)
+        if isinstance(error, OSError):
+            if error.filename is not None:
+                error.filename = rewrite(error.filename)
+            if error.filename2 is not None:
+                error.filename2 = rewrite(error.filename2)
+    except (AttributeError, TypeError):
+        pass
+
+
 @lru_cache(maxsize=256)
 def _resolved_preview_parent(parent: Path) -> Path:
     return resolved_source_io_path(parent)

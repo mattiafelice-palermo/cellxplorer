@@ -5,8 +5,13 @@ Network behaviour is exercised on local temporary files through the
 """
 from __future__ import annotations
 
+import builtins
+import importlib.util
+import io
+import json
 import os
 import shutil
+import time
 import sqlite3
 import sys
 import threading
@@ -14,6 +19,8 @@ import unittest
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
+
+import pandas as pd
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
@@ -25,7 +32,8 @@ sys.path.insert(0, str(ROOT / "backend"))
 from app.db import Base  # noqa: E402
 from app.models import Cell, SourceFile, Test, TestFile  # noqa: E402
 from app.routers import files  # noqa: E402
-from app.services import import_inspection, mcp_file_inspect, network_paths, parsing  # noqa: E402
+from app.services import cache, cache_maintenance, import_inspection, mcp_file_inspect, network_paths, parsing, source_readability  # noqa: E402
+from app.services.source_format_errors import InvalidSourceFormatError  # noqa: E402
 from backend.app.services.filesystem_cleanup import TemporaryDirectory  # noqa: E402
 
 GOLDEN = ROOT / "tests" / "fixtures" / "golden_analysis" / "sources" / "chargeability_source.ndax"
@@ -405,6 +413,374 @@ class NetworkContinuationAttachTests(unittest.TestCase):
             finally:
                 db.close()
                 engine.dispose()
+
+
+def _profiler_module():
+    spec = importlib.util.spec_from_file_location("profile_network_import", ROOT / "scripts" / "profile_network_import.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class _SourceIO:
+    """Counts stat and open calls on one source path, from any module."""
+
+    def __init__(self, source: Path):
+        self.key = os.path.normcase(os.path.abspath(source))
+        self.stats = 0
+        self.opens = 0
+        self._patches = []
+
+    def _matches(self, value) -> bool:
+        if isinstance(value, int):
+            return False
+        text = os.fspath(value)
+        if isinstance(text, bytes):
+            return False
+        if text.startswith("\\\\?\\"):
+            text = text[4:]
+        return os.path.normcase(os.path.abspath(text)) == self.key
+
+    def __enter__(self):
+        real_stat, real_open = os.stat, builtins.open
+
+        def counting_stat(path, *args, **kwargs):
+            if self._matches(path):
+                self.stats += 1
+            return real_stat(path, *args, **kwargs)
+
+        def counting_open(file, *args, **kwargs):
+            if self._matches(file):
+                self.opens += 1
+            return real_open(file, *args, **kwargs)
+
+        self._patches = [
+            patch.object(os, "stat", counting_stat),
+            patch.object(builtins, "open", counting_open),
+            patch.object(io, "open", counting_open),
+        ]
+        for item in self._patches:
+            item.start()
+        return self
+
+    def __exit__(self, *_exc):
+        for item in reversed(self._patches):
+            item.stop()
+        return False
+
+
+class _StagedBuildCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.root = Path(self._tmp.name).resolve()
+        self.cache_patch = patch.object(cache, "CACHE_DIR", self.root / "cache")
+        self.cache_patch.start()
+        cache.clear_raw_layout_index_cache()
+        cache.reset_staging_statistics()
+
+    def tearDown(self):
+        self.cache_patch.stop()
+        cache.clear_raw_layout_index_cache()
+        self._tmp.cleanup()
+
+    def source(self, name: str = "a") -> tuple[Path, parsing.SourceFingerprint]:
+        path = _make_sources(self.root / "share" / name, 1)[0]
+        return path, parsing.capture_source_fingerprint(path)
+
+    def staging_entries(self) -> list[Path]:
+        root = cache.staging_root()
+        return list(root.iterdir()) if root.exists() else []
+
+    def build(self, path: Path, fingerprint: parsing.SourceFingerprint, **kwargs):
+        kwargs.setdefault("prepare_time_capacity", False)
+        return cache.build(fingerprint.hash, path, expected_fingerprint=fingerprint, network_source=True, **kwargs)
+
+
+class StagedCacheParityTests(unittest.TestCase):
+    """Staged and direct builds publish the same caches (Spec 128 P2)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = TemporaryDirectory()
+        root = Path(cls._tmp.name).resolve()
+        profiler = _profiler_module()
+        sources = sorted((ROOT / "tests" / "fixtures" / "golden_analysis" / "sources").glob("*.ndax"))
+        cls.sources = list(sources)
+        excel = root / "bases" / "neware_export.xlsx"
+        mpr = root / "bases" / "gcpl_channel.mpr"
+        excel.parent.mkdir(parents=True)
+        profiler._write_xlsx(excel)
+        profiler._write_mpr(mpr)
+        cls.sources += [excel, mpr]
+        cls.root = root
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def _published(self, cache_dir: Path, file_hash: str) -> dict[str, object]:
+        directory = cache_dir / file_hash[:2] / file_hash
+        published: dict[str, object] = {}
+        for path in sorted(directory.iterdir()):
+            if path.suffix == ".parquet":
+                published[path.name] = pd.read_parquet(path)
+            elif path.suffix == ".json":
+                published[path.name] = json.loads(path.read_text(encoding="utf-8"))
+            else:
+                published[path.name] = path.read_bytes()
+        return published
+
+    def test_every_golden_source_builds_identically_staged_and_direct(self):
+        for source in self.sources:
+            with self.subTest(source=source.name):
+                fingerprint = parsing.capture_source_fingerprint(source)
+                outcomes = {}
+                for mode in ("direct", "staged"):
+                    cache_dir = self.root / f"cache-{mode}-{source.stem}"
+                    with patch.object(cache, "CACHE_DIR", cache_dir):
+                        cache.clear_raw_layout_index_cache()
+                        info = cache.build(
+                            fingerprint.hash, source,
+                            expected_fingerprint=fingerprint,
+                            network_source=(mode == "staged"),
+                        )
+                        self.assertFalse(cache.staging_root().exists() and any(cache.staging_root().iterdir()))
+                        outcomes[mode] = (info, self._published(cache_dir, fingerprint.hash))
+                cache.clear_raw_layout_index_cache()
+                direct_info, direct_files = outcomes["direct"]
+                staged_info, staged_files = outcomes["staged"]
+                self.assertEqual(direct_info, staged_info)
+                self.assertEqual(sorted(direct_files), sorted(staged_files))
+                for name, direct_value in direct_files.items():
+                    staged_value = staged_files[name]
+                    if isinstance(direct_value, pd.DataFrame):
+                        pd.testing.assert_frame_equal(direct_value, staged_value, check_exact=True)
+                        self.assertEqual(direct_value.attrs, staged_value.attrs, name)
+                    else:
+                        self.assertEqual(direct_value, staged_value, name)
+                staging_text = "cache-staged-" + source.stem + os.sep + cache.STAGING_DIR_NAME
+                for name, value in staged_files.items():
+                    if not isinstance(value, pd.DataFrame):
+                        self.assertNotIn(staging_text.encode() if isinstance(value, bytes) else staging_text, value if isinstance(value, bytes) else json.dumps(value), name)
+
+
+class StagedCacheBuildTests(_StagedBuildCase):
+    def test_staged_build_reads_the_original_once_and_hashes_once(self):
+        path, fingerprint = self.source()
+        original_hash = parsing.compute_hash
+        with patch.object(parsing, "compute_hash", wraps=original_hash) as digest, _SourceIO(path) as io_count:
+            info = self.build(path, fingerprint)
+        self.assertFalse(info.get("cached"))
+        # The copy computes the digest; nothing else hashes the original.
+        self.assertEqual(digest.call_count, 0)
+        self.assertEqual(io_count.opens, 1)
+        # Copy pre/post stat, pre-publish guard and post-write guard.
+        self.assertEqual(io_count.stats, 4)
+        self.assertEqual(cache.staging_statistics(), {"staged": 1})
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_warm_staged_build_reads_once_and_reports_cached(self):
+        path, fingerprint = self.source()
+        self.build(path, fingerprint)
+        with _SourceIO(path) as io_count:
+            info = self.build(path, fingerprint)
+        self.assertTrue(info["cached"])
+        self.assertEqual(io_count.opens, 1)
+        self.assertEqual(io_count.stats, 3)
+
+    def test_change_during_the_copy_is_rejected(self):
+        path, fingerprint = self.source()
+        real_io_path = cache.source_io_path
+
+        def append_then_open(value):
+            with open(path, "ab") as handle:
+                handle.write(b"appended")
+            return real_io_path(value)
+
+        with patch.object(cache, "source_io_path", side_effect=append_then_open):
+            with self.assertRaises(cache.SourceChangedDuringBuild):
+                self.build(path, fingerprint)
+        self.assertFalse(cache.raw_path(fingerprint.hash, parsing.parser_identity(path)).exists())
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_same_size_rewrite_before_the_copy_fails_the_digest(self):
+        path, fingerprint = self.source()
+        _same_size_rewrite(path)
+        with self.assertRaisesRegex(cache.SourceChangedDuringBuild, "do not match the inspected content hash"):
+            self.build(path, fingerprint)
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_change_during_parsing_is_rejected_before_publication(self):
+        path, fingerprint = self.source()
+        real_parse = parsing.parse_timeseries
+
+        def parse_and_change(parse_path, **kwargs):
+            frame = real_parse(parse_path, **kwargs)
+            with open(path, "ab") as handle:
+                handle.write(b"changed")
+            return frame
+
+        with patch.object(parsing, "parse_timeseries", side_effect=parse_and_change):
+            with self.assertRaises(cache.SourceChangedDuringBuild):
+                self.build(path, fingerprint)
+        identity = parsing.parser_identity(path)
+        self.assertFalse(cache.raw_path(fingerprint.hash, identity).exists())
+        self.assertFalse(cache.cycles_path(fingerprint.hash, identity).exists())
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_change_after_the_write_removes_new_outputs(self):
+        path, fingerprint = self.source()
+        identity = parsing.parser_identity(path)
+        real_write = cache._write_atomic
+
+        def write_then_change(frame, target):
+            real_write(frame, target)
+            if target.name.startswith("cycles__"):
+                with open(path, "ab") as handle:
+                    handle.write(b"changed-after-write")
+
+        with patch.object(cache, "_write_atomic", side_effect=write_then_change):
+            with self.assertRaises(cache.SourceChangedDuringBuild):
+                self.build(path, fingerprint)
+        self.assertFalse(cache.raw_path(fingerprint.hash, identity).exists())
+        self.assertFalse(cache.cycles_path(fingerprint.hash, identity).exists())
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_cancellation_and_errors_remove_the_staging_copy(self):
+        class Cancelled(BaseException):
+            pass
+
+        path, fingerprint = self.source()
+        for error in (Cancelled(), RuntimeError("parse failed")):
+            with self.subTest(error=type(error).__name__):
+                with patch.object(parsing, "parse_timeseries", side_effect=error):
+                    with self.assertRaises(type(error)):
+                        self.build(path, fingerprint)
+                self.assertEqual(self.staging_entries(), [])
+
+    def test_errors_name_the_original_file_not_the_staging_copy(self):
+        path, fingerprint = self.source()
+
+        def reject(parse_path):
+            raise InvalidSourceFormatError(f"Cannot read {parse_path} in {Path(parse_path).parent}")
+
+        with patch.object(parsing, "_parse_source_timeseries", side_effect=reject):
+            with self.assertRaises(InvalidSourceFormatError) as caught:
+                self.build(path, fingerprint)
+        message = str(caught.exception)
+        self.assertIn(str(path), message)
+        self.assertIn(str(path.parent), message)
+        self.assertNotIn(str(cache.staging_root()), message)
+        # The rejection is remembered for the original source, as a direct parse would.
+        remembered = source_readability.known_rejection(path)
+        self.assertIsNotNone(remembered)
+        self.assertNotIn(str(cache.staging_root()), remembered.diagnostic)
+        source_readability.clear()
+
+    def test_fallback_rules_keep_the_direct_read(self):
+        cases = {
+            "direct_size_cap": patch.object(cache, "STAGING_MAX_BYTES", 10),
+            "direct_free_space": patch.object(cache.shutil, "disk_usage", return_value=shutil._ntuple_diskusage(10**12, 10**12, 1024)),
+            "direct_path_length": patch.object(cache, "_STAGING_MAX_PATH_UNITS", 10),
+        }
+        for index, (outcome, context) in enumerate(cases.items()):
+            with self.subTest(outcome=outcome):
+                cache.reset_staging_statistics()
+                path, fingerprint = self.source(f"fallback-{index}")
+                with context, patch.object(parsing, "compute_hash", wraps=parsing.compute_hash) as digest:
+                    self.build(path, fingerprint)
+                self.assertEqual(cache.staging_statistics(), {outcome: 1})
+                self.assertEqual(digest.call_count, 1)
+
+    def test_a_staging_write_failure_falls_back_without_touching_other_folders(self):
+        path, fingerprint = self.source()
+        taken = cache.staging_root() / "deadbeef"
+        taken.mkdir(parents=True)
+        (taken / "keep.txt").write_text("another build", encoding="utf-8")
+
+        class FixedId:
+            hex = "deadbeef" + "0" * 24
+
+        with patch.object(cache.uuid, "uuid4", return_value=FixedId()):
+            info = self.build(path, fingerprint)
+        self.assertFalse(info.get("cached"))
+        self.assertEqual(cache.staging_statistics(), {"direct_staging_write_failed": 1})
+        self.assertTrue((taken / "keep.txt").exists())
+
+    def test_sweep_removes_only_stale_staging_folders(self):
+        root = cache.staging_root()
+        stale, fresh = root / "0badf00d", root / "f00dfeed"
+        for folder in (stale, fresh):
+            folder.mkdir(parents=True)
+            (folder / "cell.ndax").write_bytes(b"x")
+        old = time.time() - 2 * cache.STAGING_STALE_SECONDS
+        os.utime(stale / "cell.ndax", (old, old))
+        os.utime(stale, (old, old))
+        self.assertEqual(cache.sweep_staging(), 1)
+        self.assertFalse(stale.exists())
+        self.assertTrue(fresh.exists())
+
+    def test_staging_folder_is_not_a_scientific_cache_directory(self):
+        (cache.staging_root() / "0badf00d").mkdir(parents=True)
+        with patch.object(cache_maintenance, "CACHE_DIR", cache.CACHE_DIR):
+            self.assertEqual(cache_maintenance._scientific_directories(), [])
+
+
+class ImportCacheJobTests(_StagedBuildCase):
+    def test_network_job_stages_and_skips_the_publication_stat(self):
+        path, fingerprint = self.source()
+        job = {
+            "staged_name": "00-a",
+            "hash": fingerprint.hash,
+            "path": str(path),
+            "source_fingerprint": {"hash": fingerprint.hash, "size": fingerprint.size, "mtime_ns": fingerprint.mtime_ns},
+            "network_source": True,
+        }
+        result = files._build_import_cache_worker(job)
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(result["source_verified_after_write"])
+        self.assertEqual(cache.staging_statistics(), {"staged": 1})
+        local = files._build_import_cache_worker({key: value for key, value in job.items() if key != "network_source"})
+        self.assertNotIn("source_verified_after_write", local)
+
+    def test_apply_stats_only_results_not_verified_after_write(self):
+        engine, Session = _file_session(self.root)
+        path, fingerprint = self.source()
+        db = Session()
+        try:
+            source = SourceFile(
+                filename=path.name, path=str(path), ext=".ndax", hash=fingerprint.hash, size=fingerprint.size,
+                observed_size=fingerprint.size, observed_mtime_ns=fingerprint.mtime_ns,
+                parse_status="parsing",
+            )
+            db.add(source)
+            db.commit()
+            base = {
+                "ok": True, "source_path": str(path), "source_hash": fingerprint.hash,
+                "source_fingerprint": {"hash": fingerprint.hash, "size": fingerprint.size, "mtime_ns": fingerprint.mtime_ns},
+                "parser_version": parsing.parser_identity(path), "rows": 1, "cycles": 1,
+            }
+            for verified, expected_calls in ((True, 0), (False, 1)):
+                with self.subTest(verified=verified):
+                    result = {**base, **({"source_verified_after_write": True} if verified else {})}
+                    with patch.object(parsing, "assert_source_fingerprint", wraps=parsing.assert_source_fingerprint) as guard:
+                        dispositions = files.apply_import_cache_results(db, {"a": source.id}, {"a": result})
+                    self.assertEqual(dispositions, {"a": "applied"})
+                    self.assertEqual(guard.call_count, expected_calls)
+        finally:
+            db.close()
+            engine.dispose()
+
+
+class NetworkCacheJobFlagTests(_RegistrationCase):
+    def test_registration_marks_network_cache_jobs(self):
+        for network in (False, True):
+            with self.subTest(network=network):
+                paths = _make_sources(self.sources_root / f"flag-{network}", 2)
+                self.start_cache.target.start_import_cache_jobs.reset_mock()
+                self.register(_request(paths, prefix=f"Flag {network}"), network=network)
+                jobs = self.start_cache.target.start_import_cache_jobs.call_args.args[1]
+                self.assertEqual([job.get("network_source", False) for job in jobs], [network, network])
 
 
 class _nothing:

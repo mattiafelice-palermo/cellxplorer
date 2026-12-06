@@ -325,6 +325,19 @@ def install_module_accounting(account: IOAccount) -> None:
 
     parsing.compute_hash = counting_hash
 
+    from app.services import cache
+
+    real_copy = getattr(cache, "_copy_source_to_staging", None)
+    if real_copy is not None:
+        # Spec 128 staging copy: one sequential read that also computes the digest.
+        def counting_copy(source_path, *args, **kwargs):
+            key = account.key(source_path)
+            if key is not None:
+                account.add(key, "full_hash")
+            return real_copy(source_path, *args, **kwargs)
+
+        cache._copy_source_to_staging = counting_copy
+
     for name in ("path_fingerprint",):
         real = getattr(header_io, name)
 

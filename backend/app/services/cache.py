@@ -27,6 +27,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
+from stat import S_ISREG
 from typing import Any
 
 import numpy as np
@@ -36,6 +37,7 @@ from ..config import CACHE_DIR, CALC_VERSION
 from . import calc, canonical_cycling, parsing, time_capacity_derived
 from .biologic_quantities import UNRESOLVED_CYCLE_SOURCE
 from .scientific_cache_compatibility import compatible_calculation_versions
+from .source_paths import rename_paths_in_exception, source_io_path
 
 logger = logging.getLogger(__name__)
 
@@ -2726,6 +2728,7 @@ def _start_cache_build(
     force: bool = False,
     prepare_time_capacity: bool = True,
     write_behind: bool = False,
+    parse_path: Path | None = None,
 ) -> tuple[_CacheBuild, bool]:
     key = (file_hash, parser_identity, CALC_VERSION)
 
@@ -2737,7 +2740,8 @@ def _start_cache_build(
 
                     apply_background_thread_priority()
                 info = _build_verified(
-                    file_hash, source_path, read_mode, fingerprint, parser_identity, force, work
+                    file_hash, source_path, read_mode, fingerprint, parser_identity, force, work,
+                    parse_path=parse_path,
                 )
             finally:
                 with _pending_lock:
@@ -2783,6 +2787,203 @@ def _start_cache_build(
     return work, True
 
 
+# Spec 128 staging copies of network sources. The folder name is short on
+# purpose: the staging file keeps the original name, and Windows still limits
+# ordinary paths to 260 characters.
+STAGING_DIR_NAME = "tmp"
+STAGING_MAX_BYTES = 512 * 1024 * 1024
+STAGING_FREE_SPACE_MARGIN_BYTES = 256 * 1024 * 1024
+STAGING_STALE_SECONDS = 3600.0
+_STAGING_COPY_CHUNK_BYTES = 1024 * 1024
+# Leave room below MAX_PATH for the names parsers add inside a folder.
+_STAGING_MAX_PATH_UNITS = 248
+_staging_lock = threading.Lock()
+_staging_counts: dict[str, int] = {}
+
+
+class _StagingWriteError(OSError):
+    """The local staging copy could not be written; the build reads directly."""
+
+
+def staging_root() -> Path:
+    return CACHE_DIR / STAGING_DIR_NAME
+
+
+def _record_staging(outcome: str) -> None:
+    with _staging_lock:
+        _staging_counts[outcome] = _staging_counts.get(outcome, 0) + 1
+
+
+def staging_statistics() -> dict[str, int]:
+    """How many builds in this process were staged or read directly, and why."""
+    with _staging_lock:
+        return dict(_staging_counts)
+
+
+def reset_staging_statistics() -> None:
+    with _staging_lock:
+        _staging_counts.clear()
+
+
+def sweep_staging(*, older_than_seconds: float = STAGING_STALE_SECONDS) -> int:
+    """Remove staging folders a crashed or killed build left behind.
+
+    Only folders untouched for ``older_than_seconds`` go, so a build that is
+    still copying in another process sharing the data root keeps its file.
+    """
+    root = staging_root()
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return 0
+    cutoff = time.time() - older_than_seconds
+    removed = 0
+    for entry in entries:
+        try:
+            newest = max(
+                [entry.stat().st_mtime]
+                + ([child.stat().st_mtime for child in entry.iterdir()] if entry.is_dir() else [])
+            )
+        except OSError:
+            continue
+        if newest > cutoff:
+            continue
+        if entry.is_dir():
+            shutil.rmtree(entry, ignore_errors=True)
+        else:
+            entry.unlink(missing_ok=True)
+        removed += 0 if entry.exists() else 1
+    return removed
+
+
+def _path_units(path: Path) -> int:
+    return len(os.path.abspath(str(path)).encode("utf-16-le", errors="surrogatepass")) // 2
+
+
+def _staging_fallback_reason(
+    source_path: str | Path,
+    expected: parsing.SourceFingerprint,
+) -> str | None:
+    """None to stage this source, otherwise why the build reads it directly."""
+    if expected.size > STAGING_MAX_BYTES:
+        return "size_cap"
+    root = staging_root()
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        free = shutil.disk_usage(root).free
+    except OSError:
+        return "staging_unavailable"
+    if free < expected.size + STAGING_FREE_SPACE_MARGIN_BYTES:
+        return "free_space"
+    if _path_units(root / ("0" * 8) / Path(source_path).name) >= _STAGING_MAX_PATH_UNITS:
+        return "path_length"
+    return None
+
+
+def _copy_source_to_staging(
+    source_path: str | Path,
+    staging_file: Path,
+    file_hash: str,
+    expected: parsing.SourceFingerprint,
+) -> parsing.SourceFingerprint:
+    """Read the source once, sequentially, into ``staging_file`` while hashing.
+
+    The stat before and after bracket the read the way
+    ``parsing.capture_source_fingerprint`` does, so the bytes the build parses
+    are the bytes it hashed, and both match the expected fingerprint.
+    """
+    if expected.hash.casefold() != file_hash.casefold():
+        raise SourceChangedDuringBuild("Cache source identity does not match the supplied content hash.")
+    source = Path(source_path)
+    try:
+        initial = source.stat()
+    except OSError as exc:
+        raise SourceChangedDuringBuild(f"Source is missing or unreadable: {source}") from exc
+    if not S_ISREG(initial.st_mode):
+        raise SourceChangedDuringBuild(f"Source is not a regular file: {source}")
+    if (initial.st_size, initial.st_mtime_ns) != (expected.size, expected.mtime_ns):
+        raise SourceChangedDuringBuild("Cache source identity changed before the build started.")
+    digest = hashlib.sha256()
+    buffer = bytearray(_STAGING_COPY_CHUNK_BYTES)
+    view = memoryview(buffer)
+    try:
+        writer = open(staging_file, "xb")
+    except OSError as exc:
+        raise _StagingWriteError(str(exc)) from exc
+    with writer:
+        try:
+            reader = open(source_io_path(source), "rb", buffering=0)
+        except OSError as exc:
+            raise SourceChangedDuringBuild(f"Source became unavailable while being read: {source}") from exc
+        with reader:
+            while True:
+                try:
+                    count = reader.readinto(buffer)
+                except OSError as exc:
+                    raise SourceChangedDuringBuild(
+                        f"Source became unavailable while being read: {source}"
+                    ) from exc
+                if not count:
+                    break
+                digest.update(view[:count])
+                try:
+                    writer.write(view[:count])
+                except OSError as exc:
+                    raise _StagingWriteError(str(exc)) from exc
+    try:
+        final = source.stat()
+    except OSError as exc:
+        raise SourceChangedDuringBuild(f"Source became unavailable while being read: {source}") from exc
+    if (initial.st_size, initial.st_mtime_ns) != (final.st_size, final.st_mtime_ns):
+        raise SourceChangedDuringBuild("Source changed during identity read")
+    current = parsing.SourceFingerprint(digest.hexdigest(), final.st_size, final.st_mtime_ns)
+    if current.hash.casefold() != expected.hash.casefold():
+        raise SourceChangedDuringBuild("Source bytes do not match the inspected content hash")
+    if current != expected:
+        raise SourceChangedDuringBuild("Cache source identity changed before the build started.")
+    return current
+
+
+def _build_staged(
+    file_hash: str,
+    source_path: str | Path,
+    force: bool,
+    *,
+    read_mode: str,
+    expected_fingerprint: parsing.SourceFingerprint,
+    prepare_time_capacity: bool,
+) -> dict:
+    staging_dir = staging_root() / uuid.uuid4().hex[:8]
+    staging_file = staging_dir / Path(source_path).name
+    original = Path(source_path)
+    try:
+        staging_dir.mkdir(parents=True, exist_ok=False)
+    except OSError as exc:
+        raise _StagingWriteError(str(exc)) from exc
+    try:
+        fingerprint = _copy_source_to_staging(source_path, staging_file, file_hash, expected_fingerprint)
+        _record_staging("staged")
+        # The copy is verified, so the identity read needs no source guards.
+        parser_identity = parsing.parser_identity(staging_file, read_mode=read_mode)
+        work, owner = _start_cache_build(
+            file_hash, source_path, read_mode, fingerprint, parser_identity,
+            force=force, prepare_time_capacity=prepare_time_capacity,
+            parse_path=staging_file,
+        )
+        info = work.finished.result()
+        if not owner:
+            # Another caller built it; check this path after its publication.
+            _require_source_fingerprint(source_path, fingerprint)
+        return info if owner else {**info, "cached": True}
+    except _StagingWriteError:
+        raise
+    except BaseException as exc:
+        rename_paths_in_exception(exc, [(staging_file, original), (staging_dir, original.parent)])
+        raise
+    finally:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+
+
 def build(
     file_hash: str,
     source_path: str | Path,
@@ -2791,6 +2992,7 @@ def build(
     read_mode: str = "safe",
     expected_fingerprint: parsing.SourceFingerprint | None = None,
     prepare_time_capacity: bool = True,
+    network_source: bool = False,
 ) -> dict:
     """Parse source file and (re)build raw + cycles caches at that SOURCE's
     own current effective parser identity (Spec 040.3) and the current calc
@@ -2807,7 +3009,25 @@ def build(
     Idempotent: identical content (hash) at identical versions yields
     identical caches, so if both files already exist the parse is skipped
     (row/cycle counts come from Parquet metadata). Pass force=True to
-    rebuild regardless, e.g. if a cache file is suspected corrupt."""
+    rebuild regardless, e.g. if a cache file is suspected corrupt.
+
+    ``network_source=True`` (Spec 128) reads a network source once, into a
+    local staging copy that is hashed while it is written, and parses the
+    copy. The guards still check the original path. A large file, a nearly
+    full disk or a long staging path keeps the direct read."""
+    if network_source and expected_fingerprint is not None:
+        reason = _staging_fallback_reason(source_path, expected_fingerprint)
+        if reason is None:
+            try:
+                return _build_staged(
+                    file_hash, source_path, force,
+                    read_mode=read_mode,
+                    expected_fingerprint=expected_fingerprint,
+                    prepare_time_capacity=prepare_time_capacity,
+                )
+            except _StagingWriteError:
+                reason = "staging_write_failed"
+        _record_staging(f"direct_{reason}")
     fingerprint, parser_identity = _verified_cache_identity(file_hash, source_path, read_mode, expected_fingerprint)
     work, owner = _start_cache_build(
         file_hash, source_path, read_mode, fingerprint, parser_identity,
@@ -2826,7 +3046,14 @@ def _build_verified(
     parser_identity: str,
     force: bool,
     work: _CacheBuild,
+    *,
+    parse_path: Path | None = None,
 ) -> dict:
+    # A staged build (Spec 128) parses a verified local copy. Guards that only
+    # bracket reads of that copy cannot see the original change, so they are
+    # skipped; the pre-publish and post-write guards still check the original.
+    staged = parse_path is not None
+    read_path = parse_path if staged else source_path
     rp, cp = raw_path(file_hash, parser_identity), cycles_path(file_hash, parser_identity)
     reparse_for_biologic_provenance = False
     cached_cycles = existing_cycles_path(file_hash, parser_identity, CALC_VERSION) if not force else None
@@ -2842,7 +3069,7 @@ def _build_verified(
         totals = capacity_totals(pd.read_parquet(cached_cycles, columns=cycle_columns))
         cached_dimensions = None
         cached_cycle_identity_source = None
-        if Path(source_path).suffix.casefold() == ".mpr":
+        if Path(read_path).suffix.casefold() == ".mpr":
             index = load_raw_layout_index(file_hash, parser_identity)
             if index is not None:
                 cached_dimensions = index.get("gcpl_cell_dimensions")
@@ -2871,18 +3098,26 @@ def _build_verified(
     # cycle cache.
     parsed_from_source = reparse_for_biologic_provenance or not (rp.exists() and not force)
     if parsed_from_source:
-        _require_source_fingerprint(source_path, expected_source_fingerprint)
-        raw = parsing.parse_timeseries(source_path, read_mode=read_mode) if read_mode != "safe" else parsing.parse_timeseries(source_path)
+        if staged:
+            raw = parsing.parse_timeseries(
+                parse_path,
+                read_mode=read_mode,
+                staged_from=(source_path, expected_source_fingerprint),
+            )
+        else:
+            _require_source_fingerprint(source_path, expected_source_fingerprint)
+            raw = parsing.parse_timeseries(source_path, read_mode=read_mode) if read_mode != "safe" else parsing.parse_timeseries(source_path)
         # Full-parse / cache-build boundary (Spec 040.1): a frame already on
         # disk was validated when it was first written, so this only runs on
         # an actual new parse, never on every cache read.
         canonical_cycling.validate_raw_timeseries(raw)
-        _require_source_fingerprint(source_path, expected_source_fingerprint)
+        if not staged:
+            _require_source_fingerprint(source_path, expected_source_fingerprint)
     else:
         raw = pd.read_parquet(rp)
     cycles = calc.per_cycle(raw)
     if parsed_from_source:
-        parsing.validate_parsed_output(source_path, raw, cycles)
+        parsing.validate_parsed_output(read_path, raw, cycles)
         _write_parser_diagnostics(file_hash, parser_identity, raw)
     _require_source_fingerprint(source_path, expected_source_fingerprint)
     d = _dir(file_hash)

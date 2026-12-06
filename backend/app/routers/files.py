@@ -869,17 +869,23 @@ def _build_import_cache_worker(job: dict) -> dict:
             if isinstance(expected, dict)
             else None
         )
+        network_source = bool(job.get("network_source")) and fingerprint is not None
         info = cache.build(
             job["hash"],
             job["path"],
             expected_fingerprint=fingerprint,
             **({"read_mode": job["read_mode"]} if job.get("read_mode", "safe") != "safe" else {}),
+            **({"network_source": True} if network_source else {}),
         )
         return {
             "staged_name": job["staged_name"],
             "source_path": job["path"],
             "source_fingerprint": expected,
             "ok": True,
+            # Spec 128: a build given the fingerprint ends with a stat guard
+            # on the original path after its last write, so the publication
+            # step need not stat a network source again.
+            **({"source_verified_after_write": True} if network_source else {}),
             **info,
         }
     except Exception as exc:
@@ -1007,16 +1013,17 @@ def apply_import_cache_results(
             logger.warning("discarding stale cache result for source %s", sf.id)
             dispositions[staged_name] = "stale"
             continue
-        try:
-            parsing.assert_source_fingerprint(
-                Path(sf.path),
-                result_fingerprint,
-                verify_hash=False,
-            )
-        except (OSError, ValueError) as exc:
-            logger.warning("discarding stale cache result for source %s: %s", sf.id, exc)
-            dispositions[staged_name] = "stale"
-            continue
+        if not (result.get("ok") and result.get("source_verified_after_write") is True):
+            try:
+                parsing.assert_source_fingerprint(
+                    Path(sf.path),
+                    result_fingerprint,
+                    verify_hash=False,
+                )
+            except (OSError, ValueError) as exc:
+                logger.warning("discarding stale cache result for source %s: %s", sf.id, exc)
+                dispositions[staged_name] = "stale"
+                continue
         pending_biologic_candidate = parsing.source_has_pending_biologic_cycle_verification(sf)
         if result.get("ok"):
             sf.parse_status = "parsed"
@@ -6031,6 +6038,7 @@ def _register_imported_cells(
                             "size": prepared_source["size"],
                             "mtime_ns": prepared_source["observed_mtime_ns"],
                         },
+                        **({"network_source": True} if _is_likely_network_path(prepared_source["source_path"]) else {}),
                     }
                 )
         pending_cells.append(
@@ -6968,6 +6976,7 @@ def attach_continuations(
                             "size": sf.observed_size if sf.observed_size is not None else sf.size,
                             "mtime_ns": sf.observed_mtime_ns,
                         },
+                        **({"network_source": True} if _is_likely_network_path(source_path) else {}),
                     }
                 )
         _record_source_lifecycle_activity(
