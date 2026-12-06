@@ -42,6 +42,31 @@ class IndexAdmissionTests(unittest.TestCase):
         for path in ["/api/imports/browse", "/api/analyses/1/compute", "/api/tree", "/api/import-search/query", "/api/alpha-bootstrap/status"]:
             self.assertTrue(foreground_request(path), path)
 
+    def test_refresh_marked_search_query_does_not_block_admission(self):
+        from backend.app.services.index_admission import refresh_marked
+        self.assertFalse(foreground_request("/api/import-search/query", refresh=True))
+        self.assertTrue(foreground_request("/api/import-search/query"))
+        self.assertTrue(foreground_request("/api/import-search/query", refresh=False))
+        # The marker exempts only the search-list refresh, never other foreground paths.
+        for path in ["/api/imports/browse", "/api/tree", "/api/analyses/1/compute"]:
+            self.assertTrue(foreground_request(path, refresh=True), path)
+        self.assertTrue(refresh_marked({"X-CellXplorer-Refresh": "1"}))
+        self.assertFalse(refresh_marked({}))
+        self.assertFalse(refresh_marked({"X-CellXplorer-Refresh": "0"}))
+
+    def test_refresh_marked_query_through_middleware_keeps_admission(self):
+        from fastapi.testclient import TestClient
+        from backend.app import main
+        from backend.app.services import index_admission
+        clock = Mock(return_value=100.0)
+        gate = IndexAdmission(clock=clock, startup_grace=0)
+        with patch.object(index_admission, "_runtime", gate):
+            client = TestClient(main.app, base_url="http://127.0.0.1")
+            client.post("/api/import-search/query", json={"q": ""}, headers={"X-CellXplorer-Refresh": "1"})
+            self.assertTrue(gate.allowed())
+            client.post("/api/import-search/query", json={"q": ""})
+            self.assertFalse(gate.allowed())
+
     def test_setup_gate_uses_only_destination_marker(self):
         with patch("backend.app.services.app_channel.is_packaged_application", return_value=True), patch("backend.app.services.app_channel.resolve_app_channel", return_value="alpha"), patch.object(beta_bootstrap, "_read_marker_for", return_value=None), patch.object(beta_bootstrap, "build_alpha_status", side_effect=AssertionError("must not inspect library")):
             self.assertFalse(beta_bootstrap.indexing_setup_ready())
@@ -56,14 +81,68 @@ class IndexAdmissionTests(unittest.TestCase):
             self.assertEqual([r["canonical"] for r in result], ["a", "b"])
             self.assertTrue(all(t >= 10 for t in clock.dispatches.values()))
 
-    def test_foreground_closes_idle_lanes_but_not_active_deadlines(self):
+    # Spec 127 D2 replaces Spec 100's "foreground closes idle lanes at once".
+    def test_short_foreground_blip_pauses_idle_lanes_without_new_processes(self):
+        with virtual_header_readers() as clock:
+            facts = [dict(canonical=f"f{i}") for i in range(8)]
+            results = list(read_headers(facts, readers=2, metadata_enabled=True, timeout=2,
+                cancelled=lambda: False, admitted=lambda: not .06 <= clock.now < 1.5))
+            self.assertEqual(sorted(r["canonical"] for r in results), sorted(f["canonical"] for f in facts))
+            self.assertTrue(all(r["metadata_state"] == "ready" for r in results))
+            self.assertEqual(len(clock.processes), 2)
+            # Nothing was dispatched while admission was withheld.
+            self.assertFalse(any(.06 <= t < 1.5 for t in clock.dispatches.values()))
+            self.assertTrue(all(not p.alive for p in clock.processes))
+
+    def test_foreground_longer_than_grace_closes_idle_lanes(self):
+        with virtual_header_readers() as clock:
+            facts = [dict(canonical=f"f{i}") for i in range(6)]
+            alive_during = []
+            def admitted():
+                if 11 <= clock.now < 11.5:
+                    alive_during.append(sum(p.alive for p in clock.processes))
+                return not .06 <= clock.now < 12
+            results = list(read_headers(facts, readers=2, metadata_enabled=True, timeout=2,
+                cancelled=lambda: False, admitted=admitted, idle_grace=10))
+            self.assertEqual(len(results), 6)
+            self.assertTrue(alive_during and max(alive_during) == 0)
+            # Readers closed after the grace period; new ones start on admission.
+            self.assertEqual(len(clock.processes), 4)
+
+    def test_timeout_during_blip_keeps_original_deadline(self):
+        with virtual_header_readers() as clock:
+            seen = {}
+            for result in read_headers([dict(canonical="stall"), dict(canonical="fast"), dict(canonical="later")],
+                    readers=2, metadata_enabled=True, timeout=2, cancelled=lambda: clock.now >= 30,
+                    admitted=lambda: not .02 <= clock.now < 20):
+                seen[result["canonical"]] = (result["metadata_state"], clock.now)
+            self.assertEqual(seen["stall"][0], "unavailable")
+            self.assertLess(seen["stall"][1], 2.1)
+            self.assertGreaterEqual(clock.dispatches["later"], 20)
+            self.assertEqual(seen["later"][0], "ready")
+
+    def test_paused_lanes_hold_no_source_and_close_with_the_generator(self):
+        with virtual_header_readers() as clock:
+            blocked = [False]
+            stream = read_headers([dict(canonical=f"f{i}") for i in range(5)], readers=2,
+                metadata_enabled=True, timeout=2, cancelled=lambda: False, admitted=lambda: not blocked[0])
+            first = next(stream)
+            blocked[0] = True
+            second = next(stream)
+            self.assertEqual({first["canonical"], second["canonical"]}, {"f0", "f1"})
+            self.assertEqual(set(clock.dispatches), {"f0", "f1"})
+            self.assertTrue(all(p.alive for p in clock.processes))
+            stream.close()
+            self.assertTrue(all(not p.alive for p in clock.processes))
+
+    def test_cancellation_kills_paused_and_active_lanes(self):
         with virtual_header_readers() as clock:
             results = list(read_headers([dict(canonical="stall"), dict(canonical="fast"), dict(canonical="later")],
-                readers=2, metadata_enabled=True, timeout=2, cancelled=lambda: clock.now >= 3,
+                readers=2, metadata_enabled=True, timeout=5, cancelled=lambda: clock.now >= 1,
                 admitted=lambda: clock.now < .02))
-            self.assertEqual(set(clock.dispatches), {"stall", "fast"})
-            self.assertTrue(any(r["canonical"] == "stall" and r["metadata_state"] == "unavailable" for r in results))
-            self.assertLess(clock.now, 3.1)
+            self.assertEqual([r["canonical"] for r in results], ["fast"])
+            self.assertEqual(len(clock.processes), 2)
+            self.assertTrue(all(not p.alive for p in clock.processes))
 
     def test_three_queued_roots_start_no_workers_until_admitted(self):
         import threading

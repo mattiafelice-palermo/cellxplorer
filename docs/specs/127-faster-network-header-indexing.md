@@ -1,6 +1,6 @@
 # 127 — Faster header indexing on network locations
 
-**Status:** Planned.
+**Status:** Implemented on `feature/faster-network-indexing` (D1–D3, D6); D4 dropped, see below.
 **Branch:** `feature/faster-network-indexing`, from `main` at the commit that adds this spec.
 **Depends on:** 097 (bounded parallel header readers), 098 (header I/O), 100 (foreground-first
 indexing admission). Read `docs/agent-knowledge/state-and-performance.md` (indexing and admission
@@ -99,6 +99,16 @@ Decisions made in this spec (the owner may override them in review):
   shared parsing facade's behaviour for import or registration, drop D4 and record why in this
   spec. D4 is the lowest-value item (about 4% of files in the reported folder).
 
+**Outcome (2026-12-06): D4 dropped.** A single open is not possible without parser changes, which
+the owner's decision 1 rules out. With metadata enabled, the fast Neware path
+(`parsing.read_header_metadata(..., fast_excel_hint=True)` → `neware_excel.read_metadata_fast`)
+opens the workbook by path through python-calamine *and* through `zipfile` for the record header,
+and Maccor detection (`maccor_records.workbook_fields`) opens it again by path. None of these
+accepts an opened archive or bytes, so sharing one open would mean changing the signatures and
+internals of `neware_excel`, `maccor_records` and the `parsing` facade used by import and
+registration. Reading the whole file into memory once instead would read workbooks of up to ~60 MB
+over SMB in full, slower than today's bounded member reads. `inspect_fact` is unchanged.
+
 ### D5 — Out of scope
 
 - Parser fast paths, the four-reader limit, SMB round-trip reduction inside `.ndax` header reads,
@@ -114,6 +124,41 @@ Decisions made in this spec (the owner may override them in review):
   peak WAL size, catalog transactions and wall time. Never use the user's real catalog or library.
 - If a read-only run against a real network folder is possible, report it too, using
   `benchmark_index_headers.py` in disposable data; otherwise say it was not run.
+
+## Implementation notes (2026-12-06)
+
+- D1: `IndexedSourceSearch.tsx` sends `X-CellXplorer-Refresh: 1` when a fetch has the same query
+  key as the last successful one (policy in `frontend/src/importSearch.ts`,
+  `searchRefreshHeaders`); a user Retry is never marked. The progress-driven refetch waits until
+  two seconds after the previous fetch (`progressRefetchDelay`). `index_admission.foreground_request`
+  exempts only a marked `/api/import-search/query`.
+- D2: `read_headers` pauses a lane that finishes while admission is withheld (`fact` is `None`;
+  process, spool and reader slot kept). Paused lanes take work before any new lane starts and are
+  stopped after `IDLE_READER_GRACE_SECONDS` (10 s, in `index_admission.py`) of continuous withheld
+  admission, or as soon as no work remains.
+- D3: `_enrich_headers` reads the ordered candidate keys in one short transaction, loads rows in
+  chunks of `HEADER_CHUNK_SIZE` (256) joined to the current membership/generation, and publishes
+  through `apply_batch` at `HEADER_FLUSH_SIZE` (32) results or `HEADER_FLUSH_SECONDS` (0.5 s). The
+  time bound is enforced by a `tick` callback that `read_headers` calls once per scheduling round on
+  the consumer's thread. A skipped candidate still advances progress. `revision` is bumped only when
+  `apply_batch` publishes.
+- Parity: `scripts/capture_import_search_parity.py` captured
+  `tests/fixtures/import_search_parity_expected.json` on `main` at `ee074cdd`;
+  `tests/test_import_search_parity.py` requires the same snapshot with default batching, a flush
+  size of 1, and one reader. D4 was dropped, so there is no D4 on/off variant.
+- D6 (`scripts/benchmark_header_pass.py --files 400`, local synthetic corpus of 384 `.ndax` and
+  16 `.xlsx`, simulated 2 s automatic refresh, same machine, one run each):
+
+  | | before (`ee074cdd`) | after |
+  |---|---|---|
+  | Header phase | 48.7 s | 12.6 s |
+  | Headers/s | 8.2 | 31.9 |
+  | Reader process starts | 52 | 4 |
+  | Peak catalog WAL | 28.7 MB | 2.2 MB |
+  | Catalog write transactions | 404 | 24 |
+
+  Local read volume no longer needs connection pooling (decision 4). A run against a real network
+  folder was not done; `scripts/benchmark_index_headers.py` can do one in disposable data.
 
 ## Verification
 

@@ -1,0 +1,510 @@
+{
+ "entries": [
+  {
+   "canonical": "<root>\\maccor\\maccor_trace.xlsx",
+   "extension": ".xlsx",
+   "folder_key": "<root>\\maccor",
+   "metadata_json": "{\"remarks\": \"LFP\", \"start_time\": \"2026-11-22T00:00:00\", \"active_mass_mg\": \"10.0\", \"device_info\": \"Maccor #1\", \"channel\": \"7\"}",
+   "metadata_state": "ready",
+   "metadata_version": 2,
+   "modified_at": "2026-05-28T20:26:40+00:00",
+   "mtime_ns": 1780000000000000000,
+   "name": "maccor_trace.xlsx",
+   "name_fold": "maccor_trace.xlsx",
+   "path": "<ROOT>\\maccor\\maccor_trace.xlsx",
+   "recognition": "recognized",
+   "search_text": "<root>\\maccor\\maccor_trace.xlsx\n<root>\\maccor\\maccor_trace.xlsx\n<root>\\maccor\\maccor_trace.xlsx\nlfp\n2026-11-22t00:00:00\n10.0\nmaccor #1\n7",
+   "size": 5939,
+   "supplier": "Maccor",
+   "technique": null
+  },
+  {
+   "canonical": "<root>\\maccor\\record.txt",
+   "extension": ".txt",
+   "folder_key": "<root>\\maccor",
+   "metadata_json": "{\"remarks\": \"Essai mesuré\", \"start_time\": \"2026-11-14T12:00:00\", \"device_info\": \"Maccor #1\", \"channel\": \"2\"}",
+   "metadata_state": "ready",
+   "metadata_version": 2,
+   "modified_at": "2026-05-28T20:26:40+00:00",
+   "mtime_ns": 1780000000000000000,
+   "name": "record.txt",
+   "name_fold": "record.txt",
+   "path": "<ROOT>\\maccor\\record.txt",
+   "recognition": "recognized",
+   "search_text": "<root>\\maccor\\record.txt\n<root>\\maccor\\record.txt\n<root>\\maccor\\record.txt\nessai mesuré\n2026-11-14t12:00:00\nmaccor #1\n2",
+   "size": 1049,
+   "supplier": "Maccor",
+   "technique": null
+  },
+  {
+   "canonical": "<root>\\maccor\\synthetic.003",
+   "extension": ".NNN",
+   "folder_key": "<root>\\maccor",
+   "metadata_json": "{\"remarks\": \"Battery\", \"start_time\": \"2025-12-09T12:00:00.000\", \"device_info\": \"Maccor #0\", \"channel\": \"3\"}",
+   "metadata_state": "ready",
+   "metadata_version": 2,
+   "modified_at": "2026-05-28T20:26:40+00:00",
+   "mtime_ns": 1780000000000000000,
+   "name": "synthetic.003",
+   "name_fold": "synthetic.003",
+   "path": "<ROOT>\\maccor\\synthetic.003",
+   "recognition": "recognized",
+   "search_text": "<root>\\maccor\\synthetic.003\n<root>\\maccor\\synthetic.003\n<root>\\maccor\\synthetic.003\nbattery\n2025-12-09t12:00:00.000\nmaccor #0\n3",
+   "size": 11777,
+   "supplier": "Maccor",
+   "technique": null
+  },
+  {
+   "canonical": "<root>\\maccor\\unrelated.047",
+   "extension": ".NNN",
+   "folder_key": "<root>\\maccor",
+   "metadata_json": "{}",
+   "metadata_state": "unavailable",
+   "metadata_version": 2,
+   "modified_at": "2026-05-28T20:26:40+00:00",
+   "mtime_ns": 1780000000000000000,
+   "name": "unrelated.047",
+   "name_fold": "unrelated.047",
+   "path": "<ROOT>\\maccor\\unrelated.047",
+   "recognition": "unsupported",
+   "search_text": "<root>\\maccor\\unrelated.047\n<root>\\maccor\\unrelated.047\n<root>\\maccor\\unrelated.047\n",
+   "size": 300,
+   "supplier": "Maccor",
+   "technique": null
+  },
+  {
+   "canonical": "<root>\\neware\\cell_a.ndax",
+   "extension": ".ndax",
+   "folder_key": "<root>\\neware",
+   "metadata_json": "{\"remarks\": \"ME_20260512_LFP_LPMoL_613_FM+CYFC_25C\", \"part_number\": \"2026-05-12 16-03-07\", \"start_time\": \"2026-05-12 16:03:08\", \"active_mass_mg\": \"328.62\", \"nominal_capacity_mah\": \"50.61\", \"device_info\": \"24 #62\", \"channel\": \"4-8\"}",
+   "metadata_state": "ready",
+   "metadata_version": 2,
+   "modified_at": "2026-05-28T20:26:40+00:00",
+   "mtime_ns": 1780000000000000000,
+   "name": "cell_a.ndax",
+   "name_fold": "cell_a.ndax",
+   "path": "<ROOT>\\neware\\cell_a.ndax",
+   "recognition": "recognized",
+   "search_text": "<root>\\neware\\cell_a.ndax\n<root>\\neware\\cell_a.ndax\n<root>\\neware\\cell_a.ndax\nme_20260512_lfp_lpmol_613_fm+cyfc_25c\n2026-05-12 16-03-07\n2026-05-12 16:03:08\n328.62\n50.61\n24 #62\n4-8",
+   "size": 1834341,
+   "supplier": "Neware",
+   "technique": null
+  },
+  {
+   "canonical": "<root>\\neware\\cell_b.ndax",
+   "extension": ".ndax",
+   "folder_key": "<root>\\neware",
+   "metadata_json": "{\"remarks\": \"NG_20260609_LFP_LP_MoL_673_FM_CY\", \"part_number\": \"2026-06-09 13-16-50\", \"start_time\": \"2026-06-09 13:16:51\", \"active_mass_mg\": \"323.55\", \"nominal_capacity_mah\": \"49.8\", \"device_info\": \"24 #62\", \"channel\": \"4-2\"}",
+   "metadata_state": "ready",
+   "metadata_version": 2,
+   "modified_at": "2026-05-28T20:26:40+00:00",
+   "mtime_ns": 1780000000000000000,
+   "name": "cell_b.ndax",
+   "name_fold": "cell_b.ndax",
+   "path": "<ROOT>\\neware\\cell_b.ndax",
+   "recognition": "recognized",
+   "search_text": "<root>\\neware\\cell_b.ndax\n<root>\\neware\\cell_b.ndax\n<root>\\neware\\cell_b.ndax\nng_20260609_lfp_lp_mol_673_fm_cy\n2026-06-09 13-16-50\n2026-06-09 13:16:51\n323.55\n49.8\n24 #62\n4-2",
+   "size": 1957722,
+   "supplier": "Neware",
+   "technique": null
+  },
+  {
+   "canonical": "<root>\\neware\\changed.ndax",
+   "extension": ".ndax",
+   "folder_key": "<root>\\neware",
+   "metadata_json": "{}",
+   "metadata_state": "unavailable",
+   "metadata_version": 0,
+   "modified_at": "2026-05-28T20:26:40+00:00",
+   "mtime_ns": 1780000000000000000,
+   "name": "changed.ndax",
+   "name_fold": "changed.ndax",
+   "path": "<ROOT>\\neware\\changed.ndax",
+   "recognition": "recognized",
+   "search_text": "<root>\\neware\\changed.ndax\n<root>\\neware\\changed.ndax\n<root>\\neware\\changed.ndax\n",
+   "size": 1834341,
+   "supplier": "Neware",
+   "technique": null
+  },
+  {
+   "canonical": "<root>\\neware\\garbage.ndax",
+   "extension": ".ndax",
+   "folder_key": "<root>\\neware",
+   "metadata_json": "{}",
+   "metadata_state": "unavailable",
+   "metadata_version": 0,
+   "modified_at": "2026-05-28T20:26:40+00:00",
+   "mtime_ns": 1780000000000000000,
+   "name": "garbage.ndax",
+   "name_fold": "garbage.ndax",
+   "path": "<ROOT>\\neware\\garbage.ndax",
+   "recognition": "recognized",
+   "search_text": "<root>\\neware\\garbage.ndax\n<root>\\neware\\garbage.ndax\n<root>\\neware\\garbage.ndax\n",
+   "size": 1088,
+   "supplier": "Neware",
+   "technique": null
+  },
+  {
+   "canonical": "<root>\\neware\\neware_export.xlsx",
+   "extension": ".xlsx",
+   "folder_key": "<root>\\neware",
+   "metadata_json": "{\"barcode\": \"BAR-1\", \"remarks\": \"Remark-1\", \"part_number\": \"PN-1\", \"start_time\": \"2026-01-01 12:00:00\", \"active_mass_mg\": \"10.0\", \"nominal_capacity_mah\": \"10.0\"}",
+   "metadata_state": "ready",
+   "metadata_version": 2,
+   "modified_at": "2026-05-28T20:26:40+00:00",
+   "mtime_ns": 1780000000000000000,
+   "name": "neware_export.xlsx",
+   "name_fold": "neware_export.xlsx",
+   "path": "<ROOT>\\neware\\neware_export.xlsx",
+   "recognition": "recognized",
+   "search_text": "<root>\\neware\\neware_export.xlsx\n<root>\\neware\\neware_export.xlsx\n<root>\\neware\\neware_export.xlsx\nbar-1\nremark-1\npn-1\n2026-01-01 12:00:00\n10.0\n10.0",
+   "size": 8658,
+   "supplier": "Neware",
+   "technique": null
+  },
+  {
+   "canonical": "<root>\\other\\cp.mpr",
+   "extension": ".mpr",
+   "folder_key": "<root>\\other",
+   "metadata_json": "{\"technique\": \"CP\"}",
+   "metadata_state": "ready",
+   "metadata_version": 2,
+   "modified_at": "2026-05-28T20:26:40+00:00",
+   "mtime_ns": 1780000000000000000,
+   "name": "cp.mpr",
+   "name_fold": "cp.mpr",
+   "path": "<ROOT>\\other\\cp.mpr",
+   "recognition": "recognized",
+   "search_text": "<root>\\other\\cp.mpr\n<root>\\other\\cp.mpr\n<root>\\other\\cp.mpr\ncp",
+   "size": 1515,
+   "supplier": "BioLogic",
+   "technique": "CP"
+  },
+  {
+   "canonical": "<root>\\other\\garbage.xlsx",
+   "extension": ".xlsx",
+   "folder_key": "<root>\\other",
+   "metadata_json": "{}",
+   "metadata_state": "unavailable",
+   "metadata_version": 0,
+   "modified_at": "2026-05-28T20:26:40+00:00",
+   "mtime_ns": 1780000000000000000,
+   "name": "garbage.xlsx",
+   "name_fold": "garbage.xlsx",
+   "path": "<ROOT>\\other\\garbage.xlsx",
+   "recognition": "pending",
+   "search_text": "<root>\\other\\garbage.xlsx\n<root>\\other\\garbage.xlsx\n<root>\\other\\garbage.xlsx\n",
+   "size": 17,
+   "supplier": "Neware",
+   "technique": null
+  },
+  {
+   "canonical": "<root>\\other\\notes.csv",
+   "extension": ".csv",
+   "folder_key": "<root>\\other",
+   "metadata_json": "{}",
+   "metadata_state": "unavailable",
+   "metadata_version": 2,
+   "modified_at": "2026-05-28T20:26:40+00:00",
+   "mtime_ns": 1780000000000000000,
+   "name": "notes.csv",
+   "name_fold": "notes.csv",
+   "path": "<ROOT>\\other\\notes.csv",
+   "recognition": "unsupported",
+   "search_text": "<root>\\other\\notes.csv\n<root>\\other\\notes.csv\n<root>\\other\\notes.csv\n",
+   "size": 10,
+   "supplier": "Maccor",
+   "technique": null
+  },
+  {
+   "canonical": "<root>\\other\\ocv.mpr",
+   "extension": ".mpr",
+   "folder_key": "<root>\\other",
+   "metadata_json": "{\"start_time\": \"2023-03-15T00:00:00.000000\", \"technique\": \"OCV\", \"device_info\": \"host 127.0.0.1; address 127.0.0.2; device fixture-device; channel serial 1234\", \"channel\": \"3\"}",
+   "metadata_state": "ready",
+   "metadata_version": 2,
+   "modified_at": "2026-05-28T20:26:40+00:00",
+   "mtime_ns": 1780000000000000000,
+   "name": "ocv.mpr",
+   "name_fold": "ocv.mpr",
+   "path": "<ROOT>\\other\\ocv.mpr",
+   "recognition": "recognized",
+   "search_text": "<root>\\other\\ocv.mpr\n<root>\\other\\ocv.mpr\n<root>\\other\\ocv.mpr\n2023-03-15t00:00:00.000000\nocv\nhost 127.0.0.1; address 127.0.0.2; device fixture-device; channel serial 1234\n3",
+   "size": 2302,
+   "supplier": "BioLogic",
+   "technique": "OCV"
+  },
+  {
+   "canonical": "<root>\\other\\unrelated.xlsx",
+   "extension": ".xlsx",
+   "folder_key": "<root>\\other",
+   "metadata_json": "{}",
+   "metadata_state": "unavailable",
+   "metadata_version": 2,
+   "modified_at": "2026-05-28T20:26:40+00:00",
+   "mtime_ns": 1780000000000000000,
+   "name": "unrelated.xlsx",
+   "name_fold": "unrelated.xlsx",
+   "path": "<ROOT>\\other\\unrelated.xlsx",
+   "recognition": "unsupported",
+   "search_text": "<root>\\other\\unrelated.xlsx\n<root>\\other\\unrelated.xlsx\n<root>\\other\\unrelated.xlsx\n",
+   "size": 4789,
+   "supplier": "Neware",
+   "technique": null
+  },
+  {
+   "canonical": "<root>\\other\\unsupported.mpr",
+   "extension": ".mpr",
+   "folder_key": "<root>\\other",
+   "metadata_json": "{}",
+   "metadata_state": "unavailable",
+   "metadata_version": 2,
+   "modified_at": "2026-05-28T20:26:40+00:00",
+   "mtime_ns": 1780000000000000000,
+   "name": "unsupported.mpr",
+   "name_fold": "unsupported.mpr",
+   "path": "<ROOT>\\other\\unsupported.mpr",
+   "recognition": "unsupported",
+   "search_text": "<root>\\other\\unsupported.mpr\n<root>\\other\\unsupported.mpr\n<root>\\other\\unsupported.mpr\n",
+   "size": 1239,
+   "supplier": "BioLogic",
+   "technique": null
+  }
+ ],
+ "fts": {
+  "2026": [
+   "<root>\\maccor\\maccor_trace.xlsx",
+   "<root>\\maccor\\record.txt",
+   "<root>\\neware\\cell_a.ndax",
+   "<root>\\neware\\cell_b.ndax",
+   "<root>\\neware\\neware_export.xlsx"
+  ],
+  "cell": [
+   "<root>\\neware\\cell_a.ndax",
+   "<root>\\neware\\cell_b.ndax"
+  ],
+  "changed": [
+   "<root>\\neware\\changed.ndax"
+  ],
+  "garbage": [
+   "<root>\\neware\\garbage.ndax",
+   "<root>\\other\\garbage.xlsx"
+  ],
+  "lfp": [
+   "<root>\\maccor\\maccor_trace.xlsx",
+   "<root>\\neware\\cell_a.ndax",
+   "<root>\\neware\\cell_b.ndax"
+  ],
+  "maccor": [
+   "<root>\\maccor\\maccor_trace.xlsx",
+   "<root>\\maccor\\record.txt",
+   "<root>\\maccor\\synthetic.003",
+   "<root>\\maccor\\unrelated.047"
+  ],
+  "neware": [
+   "<root>\\neware\\cell_a.ndax",
+   "<root>\\neware\\cell_b.ndax",
+   "<root>\\neware\\changed.ndax",
+   "<root>\\neware\\garbage.ndax",
+   "<root>\\neware\\neware_export.xlsx"
+  ],
+  "pn-1": [
+   "<root>\\neware\\neware_export.xlsx"
+  ],
+  "record": [
+   "<root>\\maccor\\record.txt"
+  ],
+  "synthetic": [
+   "<root>\\maccor\\synthetic.003"
+  ],
+  "zzz-none": []
+ },
+ "memberships": [
+  [
+   "root",
+   "<root>\\maccor\\maccor_trace.xlsx",
+   true
+  ],
+  [
+   "root",
+   "<root>\\maccor\\record.txt",
+   true
+  ],
+  [
+   "root",
+   "<root>\\maccor\\synthetic.003",
+   true
+  ],
+  [
+   "root",
+   "<root>\\maccor\\unrelated.047",
+   true
+  ],
+  [
+   "root",
+   "<root>\\neware\\cell_a.ndax",
+   true
+  ],
+  [
+   "root",
+   "<root>\\neware\\cell_b.ndax",
+   true
+  ],
+  [
+   "root",
+   "<root>\\neware\\changed.ndax",
+   true
+  ],
+  [
+   "root",
+   "<root>\\neware\\garbage.ndax",
+   true
+  ],
+  [
+   "root",
+   "<root>\\neware\\neware_export.xlsx",
+   true
+  ],
+  [
+   "root",
+   "<root>\\other\\cp.mpr",
+   true
+  ],
+  [
+   "root",
+   "<root>\\other\\garbage.xlsx",
+   true
+  ],
+  [
+   "root",
+   "<root>\\other\\notes.csv",
+   true
+  ],
+  [
+   "root",
+   "<root>\\other\\ocv.mpr",
+   true
+  ],
+  [
+   "root",
+   "<root>\\other\\unrelated.xlsx",
+   true
+  ],
+  [
+   "root",
+   "<root>\\other\\unsupported.mpr",
+   true
+  ]
+ ],
+ "progress": {
+  "headers_completed": 15,
+  "headers_total": 15,
+  "scan_phase": "complete"
+ },
+ "root": {
+  "message": "Some source headers could not be read. File results remain searchable; refresh to retry.",
+  "status": "needs_attention"
+ },
+ "searches": {
+  "": {
+   "items": [
+    "<root>\\maccor\\maccor_trace.xlsx",
+    "<root>\\maccor\\record.txt",
+    "<root>\\maccor\\synthetic.003",
+    "<root>\\neware\\cell_a.ndax",
+    "<root>\\neware\\cell_b.ndax",
+    "<root>\\neware\\changed.ndax",
+    "<root>\\neware\\garbage.ndax",
+    "<root>\\neware\\neware_export.xlsx",
+    "<root>\\other\\cp.mpr",
+    "<root>\\other\\garbage.xlsx",
+    "<root>\\other\\ocv.mpr"
+   ],
+   "total": 11
+  },
+  "2026": {
+   "items": [
+    "<root>\\maccor\\maccor_trace.xlsx",
+    "<root>\\maccor\\record.txt",
+    "<root>\\neware\\cell_a.ndax",
+    "<root>\\neware\\cell_b.ndax",
+    "<root>\\neware\\neware_export.xlsx"
+   ],
+   "total": 5
+  },
+  "cell": {
+   "items": [
+    "<root>\\neware\\cell_a.ndax",
+    "<root>\\neware\\cell_b.ndax"
+   ],
+   "total": 2
+  },
+  "changed": {
+   "items": [
+    "<root>\\neware\\changed.ndax"
+   ],
+   "total": 1
+  },
+  "cp": {
+   "items": [
+    "<root>\\other\\cp.mpr"
+   ],
+   "total": 1
+  },
+  "garbage": {
+   "items": [
+    "<root>\\neware\\garbage.ndax",
+    "<root>\\other\\garbage.xlsx"
+   ],
+   "total": 2
+  },
+  "lfp": {
+   "items": [
+    "<root>\\maccor\\maccor_trace.xlsx",
+    "<root>\\neware\\cell_a.ndax",
+    "<root>\\neware\\cell_b.ndax"
+   ],
+   "total": 3
+  },
+  "maccor": {
+   "items": [
+    "<root>\\maccor\\maccor_trace.xlsx",
+    "<root>\\maccor\\record.txt",
+    "<root>\\maccor\\synthetic.003"
+   ],
+   "total": 3
+  },
+  "neware": {
+   "items": [
+    "<root>\\neware\\cell_a.ndax",
+    "<root>\\neware\\cell_b.ndax",
+    "<root>\\neware\\changed.ndax",
+    "<root>\\neware\\garbage.ndax",
+    "<root>\\neware\\neware_export.xlsx"
+   ],
+   "total": 5
+  },
+  "pn-1": {
+   "items": [
+    "<root>\\neware\\neware_export.xlsx"
+   ],
+   "total": 1
+  },
+  "record": {
+   "items": [
+    "<root>\\maccor\\record.txt"
+   ],
+   "total": 1
+  },
+  "synthetic": {
+   "items": [
+    "<root>\\maccor\\synthetic.003"
+   ],
+   "total": 1
+  },
+  "zzz-none": {
+   "items": [],
+   "total": 0
+  }
+ }
+}

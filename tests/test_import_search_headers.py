@@ -102,7 +102,11 @@ def virtual_header_readers(completion_delay=.05):
         channel = channels.setdefault(str(Path(directory).parent), {})
         return Requests(channel) if Path(directory).name == 'in' else Results(channel)
     context = Mock()
-    context.Process.side_effect = lambda **kwargs: Process()
+    clock.processes = []
+    def process(**kwargs):
+        clock.processes.append(Process())
+        return clock.processes[-1]
+    context.Process.side_effect = process
     with patch.object(headers, "time", clock), \
          patch.object(headers.multiprocessing, "get_context", return_value=context), \
          patch.object(headers, "BatchSpool", side_effect=spool):

@@ -195,6 +195,28 @@ process pool or shared parser state is used. Incremental watcher deltas retain t
 existing serial worker and recovery rules. `header_readers=0` is the unchanged legacy
 full-scan path for benchmark comparisons, not a persisted user setting.
 
+Spec 100 holds new header work off while the user navigates (`index_admission.py`). Spec 127
+refines it. A fetch of `/api/import-search/query` with `X-CellXplorer-Refresh: 1` is not foreground
+work; the search list marks only refetches of its last successful query key, so typing, filtering,
+paging and Retry still count. A lane that finishes while admission is withheld is paused, not
+stopped: it keeps its process, spool and reader slot but holds no source, takes work first when
+admission returns, and is stopped after `IDLE_READER_GRACE_SECONDS` (10 s) of continuous withheld
+admission or as soon as no work remains. Before this, a 1-second blip from the picker's own 2-second
+refresh killed warm readers, so every header paid a spawned-process cold start. Deadlines and
+active sources are unchanged by pausing.
+
+`_enrich_headers` must not hold a catalog transaction while readers run: an open read snapshot
+blocks WAL checkpoints for the whole pass, the WAL grows (82 MB was observed) and every catalog
+reader scans it. It fixes the ordered candidate keys in one short transaction, loads full rows in
+256-row chunks joined to the current membership/generation (a vanished candidate is skipped but
+still counted in progress), and publishes through one `apply_batch` per 32 results or 0.5 s. The
+time bound relies on the `tick` callback `read_headers` calls each scheduling round. On
+cancellation, results received before it was observed are flushed; later ones are not. Catalog
+parity is locked by `tests/test_import_search_parity.py` against a snapshot captured from the
+pre-Spec-127 code; regenerate it only on purpose with `scripts/capture_import_search_parity.py`.
+`scripts/benchmark_header_pass.py` measures headers/s, reader starts, peak WAL and transactions
+on a disposable local corpus with a simulated refresh.
+
 Header-only MPR reads use `header_io.py` on Windows: a buffered raw descriptor
 avoids FileIO's implicit full-stat query, and FileBasicInfo/FileStandardInfo supply
 the size/mtime fingerprint. All three MPR checkpoints remain; full scientific record

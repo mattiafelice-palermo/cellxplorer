@@ -14,7 +14,7 @@ import { activeSearchFilters, chipSortField, filterChips, filterMatchExplanation
 import { importPathsEqual } from "../importPathBreadcrumbs";
 import { toggleImportFileSelection } from "../importBrowserSelection";
 import { importSourceRejection, type ImportSourceRejection } from "../importSourceReadability";
-import { indexedFileAvailable, indexedFileStatus, indexedMatchExplanation, searchLocationName, searchRootStatus, type FileSearchResults, type FileSearchSettings as Settings, type IndexedFile } from "../importSearch";
+import { indexedFileAvailable, indexedFileStatus, indexedMatchExplanation, progressRefetchDelay, searchLocationName, searchQueryKeyId, searchRefreshHeaders, searchRootStatus, SEARCH_REFRESH_INTERVAL_MS, type FileSearchResults, type FileSearchSettings as Settings, type IndexedFile } from "../importSearch";
 import { FileSearchSettings } from "./FileSearchSettings";
 
 import { canTryPermissiveMpr, withMprReadMode, type MprReadModes } from "../mprReadMode";
@@ -75,17 +75,37 @@ export function IndexedSourceSearch({ active, selected, sourceRejections, header
   };
   const settings = useQuery({ queryKey: ["file-search-settings"], queryFn: () => get<Settings>("/api/import-search/settings"), enabled: active, refetchInterval: active ? 2000 : false });
   const config = settings.data?.config;
+  // Spec 127 D1: refetches of the last successful query key are automatic refreshes.
+  const lastSucceededKey = useRef<string | null>(null);
+  const lastFetchAt = useRef<number | null>(null);
+  const userRefetch = useRef(false);
   const query = useQuery({
     queryKey: ["indexed-source-search", queryText, appliedFilters, page, config],
-    queryFn: () => post<FileSearchResults>("/api/import-search/query", { q: queryText, offset: page * 100, filters: appliedFilters }),
+    queryFn: async ({ queryKey }) => {
+      const key = searchQueryKeyId(queryKey);
+      const headers = searchRefreshHeaders(lastSucceededKey.current, key, userRefetch.current);
+      userRefetch.current = false;
+      lastFetchAt.current = Date.now();
+      const result = await post<FileSearchResults>("/api/import-search/query", { q: queryText, offset: page * 100, filters: appliedFilters }, { headers });
+      lastSucceededKey.current = key;
+      return result;
+    },
     enabled: active && Boolean(config?.roots.some((r) => r.enabled)),
-    refetchInterval: active && settings.data?.roots.some((r) => ["scanning", "queued"].includes(r.status)) ? 2000 : false,
+    refetchInterval: active && settings.data?.roots.some((r) => ["scanning", "queued"].includes(r.status)) ? SEARCH_REFRESH_INTERVAL_MS : false,
   });
   // Keep rows mounted during progress and completion refetches so focus survives.
   const progress = JSON.stringify([settings.data?.revision, settings.data?.roots.map((r) => [r.id, r.status, r.count, r.pending, r.last_success])]);
   const previousProgress = useRef(progress);
+  const progressRefetch = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (progressRefetch.current) clearTimeout(progressRefetch.current); }, []);
   useEffect(() => {
-    if (active && previousProgress.current !== progress && config?.roots.some((r) => r.enabled)) void query.refetch();
+    if (active && previousProgress.current !== progress && config?.roots.some((r) => r.enabled) && !progressRefetch.current) {
+      // Never more often than the interval refresh it accompanies; a pending one already fetches the latest key.
+      progressRefetch.current = setTimeout(() => {
+        progressRefetch.current = null;
+        void query.refetch();
+      }, progressRefetchDelay(lastFetchAt.current, Date.now()));
+    }
     previousProgress.current = progress;
   }, [active, progress, config, query.refetch]);
   useEffect(() => {
@@ -196,7 +216,7 @@ export function IndexedSourceSearch({ active, selected, sourceRejections, header
       {undo && <Button size="compact-sm" variant="subtle" onClick={() => { setFilters(undo); setUndo(null); }}>Undo filter change</Button>}
     </Group></Box>}
     {incomplete.length > 0 && <Group gap={6}>{incomplete.map((state) => <Tooltip key={state.id} label={state.message ?? `${state.count ?? 0} files indexed · ${state.pending ?? 0} awaiting metadata`} multiline w={300}><Button size="compact-xs" color={state.status === "offline" ? "red" : state.status === "needs_attention" ? "orange" : "gray"} variant="light" onClick={() => setManage(true)}>{searchLocationName(state.path)}: {searchRootStatus(state.status)}</Button></Tooltip>)}</Group>}
-    {(query.isError || settings.isError) && <Alert color="red">{query.error instanceof Error ? query.error.message : "Search could not be loaded."} <Button variant="subtle" onClick={onOpenFilters}>Edit filters</Button><Button variant="subtle" onClick={() => { void settings.refetch(); void query.refetch(); }}>Retry</Button></Alert>}
+    {(query.isError || settings.isError) && <Alert color="red">{query.error instanceof Error ? query.error.message : "Search could not be loaded."} <Button variant="subtle" onClick={onOpenFilters}>Edit filters</Button><Button variant="subtle" onClick={() => { userRefetch.current = true; void settings.refetch(); void query.refetch(); }}>Retry</Button></Alert>}
     {settings.isPending ? <Text size="sm" c="dimmed">Loading search locations…</Text> : !enabledRoots.length ? <Paper withBorder p="lg"><Stack align="center"><Text size="sm">{config?.roots.length ? "Your search locations are disabled." : "Add a folder to find files across its subfolders."}</Text><Button onClick={() => { setAddImmediately(!config?.roots.length); setManage(true); }}>{config?.roots.length ? "Enable search locations" : "Add a search location"}</Button></Stack></Paper> : <>
       <Group justify="space-between" wrap="nowrap" style={{ flexShrink: 0 }}><Tooltip label="Click or use arrows to preview. Space/Ctrl-click includes; Shift-click selects a range. Double-click includes. Ctrl+A selects this page."><Text size="xs" c="dimmed" truncate style={{ minWidth: 0, flex: 1 }} role="status" data-search-query={!query.isFetching && query.data ? queryText : undefined}>{query.isPending ? "Searching…" : `${total} result${total === 1 ? "" : "s"}`} · Click to preview, Space to include</Text></Tooltip><Button size="compact-sm" variant="subtle" disabled={!available.length} onClick={() => selectPage(available.every(isSelected))}>{available.length && available.every(isSelected) ? "Clear this page" : "Select this page"}</Button></Group>
       <ScrollArea viewportRef={viewport} onScrollPositionChange={({ y }) => { if (active && !manage) setScrollTop(y); }} viewportProps={{ role: "listbox", "aria-label": "Indexed file results", "aria-multiselectable": true }} style={{ flex: 1, minHeight: 0 }} offsetScrollbars scrollbarSize={12}><Box ref={resultList} style={{ height: files.length * rowHeight + 12, minHeight: !files.length ? 60 : undefined, position: "relative" }}>

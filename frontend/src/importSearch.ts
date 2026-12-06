@@ -96,3 +96,28 @@ export function searchIndexProgressLabel(phase: string | undefined, discovered: 
   if (phase === "discovering" || !phase) return `Finding files · ${discovered} candidates found`;
   return total > 0 ? `Checking source headers · ${completed} / ${total}` : "Finishing scan · no headers need checking";
 }
+
+/** Spec 127 D1: the request header that marks an automatic search-list refresh. */
+export const SEARCH_REFRESH_HEADER = "X-CellXplorer-Refresh";
+/** Interval of the automatic search-list refresh while a location is scanning or queued. */
+export const SEARCH_REFRESH_INTERVAL_MS = 2000;
+
+/** Stable identity of an indexed-search request (text, filters, page, config). */
+export function searchQueryKeyId(key: readonly unknown[]): string {
+  return JSON.stringify(key);
+}
+
+/**
+ * Headers for one indexed-search fetch. A fetch of the same query key as the last
+ * successful one (interval or progress refetch) is an automatic refresh and is marked,
+ * so it does not hold indexing off; a changed key or a user retry is foreground work.
+ * The marker changes indexing admission only, never the response.
+ */
+export function searchRefreshHeaders(lastSucceededKey: string | null, key: string, userInitiated = false): Record<string, string> {
+  return !userInitiated && lastSucceededKey !== null && lastSucceededKey === key ? { [SEARCH_REFRESH_HEADER]: "1" } : {};
+}
+
+/** Milliseconds to wait before a progress-driven refetch so it never outpaces the refresh interval. */
+export function progressRefetchDelay(lastFetchAt: number | null, now: number, interval = SEARCH_REFRESH_INTERVAL_MS): number {
+  return lastFetchAt === null ? 0 : Math.max(0, lastFetchAt + interval - now);
+}

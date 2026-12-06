@@ -22,6 +22,12 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.64 - 2026-12-06
+
+### Bug fixes
+
+- Checking source headers in the file search index is much faster, especially on network locations: the search list's automatic refresh no longer holds indexing back, header readers stay ready through short pauses instead of restarting, and results are saved in small batches without letting the index's temporary log grow. Indexed results are unchanged.
+
 ## 0.29.0-alpha.63 - 2026-12-06
 
 ### New features

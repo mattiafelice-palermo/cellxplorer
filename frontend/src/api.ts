@@ -143,7 +143,7 @@ async function requestBlob(url: string, options?: RequestInit): Promise<Blob> {
 }
 
 export const get = <T>(url: string, options?: Pick<RequestInit, "signal">) => request<T>(url, options);
-export const post = <T>(url: string, body?: unknown, options?: Pick<RequestInit, "signal">) =>
+export const post = <T>(url: string, body?: unknown, options?: Pick<RequestInit, "signal" | "headers">) =>
   request<T>(url, {
     method: "POST",
     body: body === undefined ? undefined : JSON.stringify(body),
