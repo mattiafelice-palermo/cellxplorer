@@ -76,6 +76,17 @@ async def _lifespan(_app: FastAPI):
     daemon threads), which matches how Starlette invoked them before.
     """
     api_guard.warn_if_unprotected()
+    from .config import APP_DATA_DIR
+    from .services import data_path_length
+
+    # Measuring the cache path tail imports the cache and parser modules
+    # (about 0.9 s), so the advisory check runs beside startup, not before it.
+    threading.Thread(
+        target=data_path_length.warn_if_too_long,
+        args=(APP_DATA_DIR,),
+        name="data-path-length-check",
+        daemon=True,
+    ).start()
     if DATABASE_STATUS.compatible:
         from .services import index_admission
         index_admission.start_runtime()

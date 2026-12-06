@@ -47,7 +47,7 @@ def cell_metrics(db: Session, cell_ids: list[int]) -> dict[int, dict]:
     One grouped query for the whole tree, deliberately: `/api/tree` already loads
     every folder, cell, group and analysis in a single pass, and a per-node lookup
     would make the endpoint N+1 for everybody. The join shape mirrors
-    `library._cell_file_summaries`, which computes the same rollup for the Cell
+    `library._cell_list_source_summaries`, which computes the same rollup for the Cell
     Database table.
 
     A cell whose files are not all summarised reports `None` rather than a partial

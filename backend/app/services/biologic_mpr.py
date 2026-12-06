@@ -14,12 +14,14 @@ strict trailing opaque suffix after every required GCPL field has been found.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import mmap
 import os
 from pathlib import Path
 import struct
-from typing import BinaryIO
+import threading
+from typing import BinaryIO, Iterator
 
 import numpy as np
 from . import header_io
@@ -1217,6 +1219,64 @@ def read_mpr(path: str | Path, *, decode_records: bool = True) -> MprDocument:
         raise
 
 
+_shared_headers = threading.local()
+
+
+class _BorrowedHeaderDocument:
+    """A shared header document lent to one ``with`` block; exiting keeps it open."""
+
+    def __init__(self, document: MprDocument) -> None:
+        self._document = document
+
+    def __enter__(self) -> MprDocument:
+        return self._document
+
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        return None
+
+    def close(self) -> None:
+        """The scope owns the document; a borrower's close leaves it open."""
+        return None
+
+    def __getattr__(self, name):
+        return getattr(self._document, name)
+
+
+@contextmanager
+def shared_header_documents() -> Iterator[None]:
+    """Open each MPR header at most once on this thread inside the block (Spec 128).
+
+    Import inspection reads an MPR header for its metadata, its read mode and
+    its measurement times. Each read used to open, stat and memory-map the
+    file again, which over SMB costs a round trip per call. Inside this block
+    ``read_mpr_header`` lends the first opened document to later readers of
+    the same path; the document is closed when the block ends. A failed open
+    is not remembered, so a later reader retries as it would outside.
+    """
+
+    previous = getattr(_shared_headers, "documents", None)
+    documents: dict[str, MprDocument] = {}
+    _shared_headers.documents = documents
+    failed = False
+    try:
+        yield
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        _shared_headers.documents = previous
+        close_error: BaseException | None = None
+        for document in documents.values():
+            try:
+                document.close()
+            except Exception as exc:
+                # As MprDocument.__exit__: never replace the block's own
+                # exception, and close every document either way.
+                close_error = close_error or exc
+        if close_error is not None and not failed:
+            raise close_error
+
+
 def read_mpr_header(path: str | Path) -> MprDocument:
     """Open an MPR while decoding only module and data-column headers.
 
@@ -1224,10 +1284,19 @@ def read_mpr_header(path: str | Path) -> MprDocument:
     as :func:`read_mpr`, but ``document.vmp_data.records`` is ``None`` and no
     record-sized NumPy array is constructed.  This is the only path metadata
     readers should use; displaying header/settings information must not scale
-    with the number of cycling rows.
+    with the number of cycling rows. Use it as a context manager; inside
+    :func:`shared_header_documents` the document is shared and stays open.
     """
 
-    return read_mpr(path, decode_records=False)
+    documents = getattr(_shared_headers, "documents", None)
+    if documents is None:
+        return read_mpr(path, decode_records=False)
+    key = os.path.normcase(os.path.abspath(os.fspath(path)))
+    document = documents.get(key)
+    if document is None or document._closed:
+        document = read_mpr(path, decode_records=False)
+        documents[key] = document
+    return _BorrowedHeaderDocument(document)  # type: ignore[return-value]
 
 
 __all__ = [
@@ -1265,5 +1334,6 @@ __all__ = [
     "UnsupportedMprModuleVersion",
     "read_mpr",
     "read_mpr_header",
+    "shared_header_documents",
     "mpr_technique_id",
 ]

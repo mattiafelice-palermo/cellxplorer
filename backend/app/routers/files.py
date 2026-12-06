@@ -6,6 +6,8 @@ import os
 import re
 import threading
 import contextvars
+import functools
+import shutil
 import uuid
 import json
 import hashlib
@@ -22,6 +24,7 @@ from ..services.source_registration import cell_owned_sources
 from ..services import import_inspection
 from ..services import import_file_hints
 from ..services import header_io
+from ..services import network_paths
 from ..services.source_paths import display_source_path, preview_source_io_path, resolved_source_io_path, source_io_path
 from ..services.source_extensions import MACCOR_CHANNEL_FORMAT, extension_key, source_suffix
 
@@ -868,17 +871,24 @@ def _build_import_cache_worker(job: dict) -> dict:
             if isinstance(expected, dict)
             else None
         )
+        network_source = bool(job.get("network_source")) and fingerprint is not None
         info = cache.build(
             job["hash"],
             job["path"],
             expected_fingerprint=fingerprint,
             **({"read_mode": job["read_mode"]} if job.get("read_mode", "safe") != "safe" else {}),
+            **({"network_source": True} if network_source else {}),
+            **({"registration_copy": job["registration_copy"]} if job.get("registration_copy") else {}),
         )
         return {
             "staged_name": job["staged_name"],
             "source_path": job["path"],
             "source_fingerprint": expected,
             "ok": True,
+            # Spec 128: a build given the fingerprint ends with a stat guard
+            # on the original path after its last write, so the publication
+            # step need not stat a network source again.
+            **({"source_verified_after_write": True} if network_source else {}),
             **info,
         }
     except Exception as exc:
@@ -1006,16 +1016,17 @@ def apply_import_cache_results(
             logger.warning("discarding stale cache result for source %s", sf.id)
             dispositions[staged_name] = "stale"
             continue
-        try:
-            parsing.assert_source_fingerprint(
-                Path(sf.path),
-                result_fingerprint,
-                verify_hash=False,
-            )
-        except (OSError, ValueError) as exc:
-            logger.warning("discarding stale cache result for source %s: %s", sf.id, exc)
-            dispositions[staged_name] = "stale"
-            continue
+        if not (result.get("ok") and result.get("source_verified_after_write") is True):
+            try:
+                parsing.assert_source_fingerprint(
+                    Path(sf.path),
+                    result_fingerprint,
+                    verify_hash=False,
+                )
+            except (OSError, ValueError) as exc:
+                logger.warning("discarding stale cache result for source %s: %s", sf.id, exc)
+                dispositions[staged_name] = "stale"
+                continue
         pending_biologic_candidate = parsing.source_has_pending_biologic_cycle_verification(sf)
         if result.get("ok"):
             sf.parse_status = "parsed"
@@ -1062,6 +1073,20 @@ def _ensure_terminal_background_job(background_job_id: int) -> None:
 
 
 def run_import_cache_jobs(
+    source_file_ids_by_staged_name: dict[str, int],
+    cache_jobs: list[dict],
+    background_job_id: int,
+) -> None:
+    try:
+        _run_import_cache_jobs(source_file_ids_by_staged_name, cache_jobs, background_job_id)
+    finally:
+        # Spec 128.1: each build removes its registration copy; these are the
+        # ones a stopped, abandoned or failed job never reached.
+        for cache_job in cache_jobs:
+            cache.discard_registration_copy(cache_job.get("registration_copy"))
+
+
+def _run_import_cache_jobs(
     source_file_ids_by_staged_name: dict[str, int],
     cache_jobs: list[dict],
     background_job_id: int,
@@ -1843,14 +1868,7 @@ def _normalized_unique_paths(paths: list[str], require_existing: bool = False) -
 
 
 def _windows_drive_type(drive_root: str) -> int | None:
-    if os.name != "nt":
-        return None
-    try:
-        import ctypes
-
-        return int(ctypes.windll.kernel32.GetDriveTypeW(str(drive_root)))
-    except (OSError, AttributeError, ValueError):
-        return None
+    return network_paths.windows_drive_type(drive_root)
 
 
 def _windows_logical_drive_letters() -> list[str] | None:
@@ -1872,19 +1890,8 @@ def _windows_logical_drive_letters() -> list[str] | None:
 
 
 def _is_likely_network_path(path: Path) -> bool:
-    raw = str(path)
-    if raw.startswith(("\\\\", "//")):
-        if os.name == "nt" and len(raw) >= 6 and raw[1:4] in ("\\?\\", "\\.\\", "//?/", "//./"):
-            if raw[4:8].upper() == "UNC\\":
-                return True
-            drive_root = raw[4:7]
-            return len(drive_root) == 3 and drive_root[1] == ":" and _windows_drive_type(drive_root) == 4
-        return True
-    if os.name == "nt":
-        drive = path.drive
-        if len(drive) == 2 and drive[1] == ":":
-            return _windows_drive_type(f"{drive}\\") == 4
-    return False
+    # The drive-type lookup keeps this module's name so callers can patch it.
+    return network_paths.is_network_path(path, drive_type=_windows_drive_type)
 
 
 def _default_import_directory() -> Path:
@@ -3401,6 +3408,7 @@ def _established_source_fingerprint(
     expected_hash: str | None,
     inspection: object = None,
     filename: str | None = None,
+    source_stat: os.stat_result | None = None,
 ) -> parsing.SourceFingerprint:
     """Carry the server-established identity without rereading the bytes.
 
@@ -3408,7 +3416,8 @@ def _established_source_fingerprint(
     continuation preparation therefore use the receipt hash plus a stat-only
     guard; the one full digest that follows is the final pre-commit check.
     Direct internal callers without an established hash retain the safe full
-    capture fallback.
+    capture fallback. ``source_stat`` reuses a stat the caller just took, so a
+    network source pays one round trip instead of two (Spec 128 P1).
     """
 
     values = _inspection_identity_values(inspection)
@@ -3430,7 +3439,8 @@ def _established_source_fingerprint(
             expected_hash=None,
         )
     try:
-        source_stat = source_path.stat()
+        if source_stat is None:
+            source_stat = source_path.stat()
     except OSError as exc:
         raise HTTPException(
             409,
@@ -4517,7 +4527,18 @@ def _ensure_import_source_admitted(source_path: Path, filename: str) -> str:
 def _validate_staged_source_snapshots(
     source_drafts: list[ImportSourceDraft | ContinuationInspectSourceRequest],
     inspected_hashes_by_staged_name: dict[str, str],
-) -> None:
+    *,
+    full_digest: bool = False,
+) -> dict[str, parsing.SourceFingerprint]:
+    """Check every staged source against its inspection receipt.
+
+    ``full_digest`` re-hashes the bytes as well. A network attachment uses it
+    before taking the write lock, so the commit needs only a stat guard
+    (Spec 128 P1); otherwise the full digest happens just before commit.
+    Returns the hashed fingerprint for each staged name (empty without
+    ``full_digest``); the caller binds the registered rows to it.
+    """
+    hashed: dict[str, parsing.SourceFingerprint] = {}
     for source_draft in source_drafts:
         try:
             source_path = resolve_import_source_path(
@@ -4539,12 +4560,67 @@ def _validate_staged_source_snapshots(
         # The continuation inspection established the content hash already.
         # Keep this pre-registration guard stat-only; the final attachment
         # validation performs the one full digest immediately before commit.
-        _established_source_fingerprint(
+        established = _established_source_fingerprint(
             source_path,
             expected_hash=expected_hash,
             inspection=source_draft.inspection,
             filename=source_path.name,
         )
+        if full_digest:
+            try:
+                current = parsing.capture_source_fingerprint(source_path, expected_hash=established.hash)
+            except parsing.SourceIdentityError as exc:
+                raise HTTPException(
+                    409,
+                    "A continuation source changed before commit; inspect again.",
+                ) from exc
+            if current != established:
+                raise HTTPException(
+                    409,
+                    "A continuation source changed before commit; inspect again.",
+                )
+            hashed[source_draft.staged_name] = current
+    return hashed
+
+
+def _require_registered_source_matches(source: SourceFile, hashed: parsing.SourceFingerprint | None) -> None:
+    """Bind a network attachment's row to the bytes hashed before the lock.
+
+    Registration stats the source again. Without an inspection receipt that
+    stat is compared with nothing, so a change between the hash and that stat
+    would become the row's observed identity, and the commit stat guard would
+    then compare against it. Requiring the row to equal the hashed
+    fingerprint closes that window (safety invariant 1, Spec 128).
+    """
+    registered = (
+        source.hash,
+        source.observed_size if source.observed_size is not None else source.size,
+        source.observed_mtime_ns,
+    )
+    if hashed is None or registered != (hashed.hash, hashed.size, hashed.mtime_ns):
+        raise HTTPException(
+            409,
+            "A continuation source changed before commit; inspect again.",
+        )
+
+
+def _precheck_import_request(db: Session, req, replicate_plan: dict) -> None:
+    """Cheap request checks the write phase repeats; see the call site."""
+    for draft in req.cells:
+        if not normalize_import_cell_sources(draft):
+            continue
+        for key, value in (
+            ("override.active_mass_mg", draft.active_mass_mg_override),
+            ("override.nominal_capacity_mah", draft.nominal_capacity_mah_override),
+            ("override.electrode_area_cm2", draft.electrode_area_cm2_override),
+            ("override.active_material_specific_capacity_mah_g", draft.active_material_specific_capacity_mah_g),
+        ):
+            if value is not None and value <= 0:
+                raise HTTPException(422, f"{key} must be positive")
+    for planned_group in replicate_plan["groups"]:
+        group_name = planned_group["name"]
+        if db.query(ReplicateGroup).filter(ReplicateGroup.name == group_name).first() is not None:
+            raise HTTPException(409, f"Replicate group already exists: {group_name}")
 
 
 def _complete_prepared_import_source_file(prepared: dict, existing: SourceFile | None) -> dict:
@@ -4579,47 +4655,290 @@ def _complete_prepared_import_source_file(prepared: dict, existing: SourceFile |
     return prepared
 
 
-def _validate_prepared_source_fingerprints(prepared_sources: object) -> None:
-    """Revalidate every prepared source immediately before relational commit."""
+NETWORK_IMPORT_MAX_THREADS = 16
+NETWORK_IMPORT_PARALLEL_MIN = 4
 
+
+class ImportFilesystemPool:
+    """One bounded thread pool per import job for network source I/O (Spec 128 decision 5).
+
+    Every step that runs on it is filesystem-only: no SQLAlchemy session is
+    shared with a worker. ``run_in_order`` waits for every item, then raises the
+    error of the earliest item in request order, so a parallel run reports the
+    same status, code and message as the serial loop did. Steps never submit
+    work to the pool from inside it, so pools are never nested.
+    """
+
+    def __init__(self, *, parallel: bool):
+        self.parallel = parallel
+        self._executor: ThreadPoolExecutor | None = None
+
+    def uses_threads(self, count: int) -> bool:
+        return self.parallel and count >= NETWORK_IMPORT_PARALLEL_MIN
+
+    def run_in_order(self, function, items: list, *, on_done=None) -> list:
+        if not self.uses_threads(len(items)):
+            results = []
+            for index, item in enumerate(items):
+                results.append(function(item))
+                if on_done is not None:
+                    on_done(index)
+            return results
+        if self._executor is None:
+            self._executor = ThreadPoolExecutor(
+                max_workers=NETWORK_IMPORT_MAX_THREADS,
+                thread_name_prefix="import-network-io",
+            )
+        futures = {self._executor.submit(function, item): index for index, item in enumerate(items)}
+        results: list = [None] * len(items)
+        errors: dict[int, Exception] = {}
+        for future in as_completed(futures):
+            index = futures[future]
+            try:
+                results[index] = future.result()
+            except Exception as exc:
+                errors[index] = exc
+            if on_done is not None:
+                on_done(index)
+        if errors:
+            raise errors[min(errors)]
+        return results
+
+    def close(self) -> None:
+        if self._executor is not None:
+            self._executor.shutdown(wait=True)
+            self._executor = None
+
+
+def _prepared_values(prepared_sources: object) -> list[dict]:
     values = (
         prepared_sources.values()
         if isinstance(prepared_sources, dict)
         else prepared_sources
     )
-    for prepared in values or ():
-        expected = parsing.SourceFingerprint(
-            str(prepared["hash"]),
-            int(prepared["size"]),
-            int(prepared["observed_mtime_ns"]),
+    return list(values or ())
+
+
+def _source_identity_unstable(prepared: dict) -> HTTPException:
+    return HTTPException(
+        409,
+        {
+            "code": "source_identity_unstable",
+            "message": "A source changed before registration could be committed; inspect again.",
+            "filename": prepared["filename"],
+        },
+    )
+
+
+# Bytes of registration copies being written now, by every registration in
+# this process. The disk's free space does not show them yet, so a new copy
+# must leave room for them as well as the staging margin (Spec 128.1 review).
+_registration_copy_inflight_lock = threading.Lock()
+_registration_copy_inflight_bytes = 0
+
+
+class RegistrationCopies:
+    """Local copies registration's final hash pass makes for the cache build (Spec 128.1).
+
+    A network source that will get a cache job is hashed into a staging copy
+    instead of only hashed, so the cache build parses that copy and does not
+    read the share again. Registration owns the copies until it hands them to
+    the cache job; ``discard_all`` removes the ones it still owns.
+    """
+
+    def __init__(self, *, budget_bytes: int | None = None, disk_usage=shutil.disk_usage):
+        self.budget_bytes = cache.REGISTRATION_COPY_BUDGET_BYTES if budget_bytes is None else budget_bytes
+        self._disk_usage = disk_usage
+        self._lock = threading.Lock()
+        self._reserved = 0
+        self._copies: list[Path] = []
+        self._handed_off = False
+
+    def reserve(self, size: int) -> bool:
+        """Room for one more copy: within this registration's budget, and on disk.
+
+        Free space must cover this copy, every copy still being written in
+        this process, and the staging margin.
+        """
+        global _registration_copy_inflight_bytes
+        with self._lock:
+            if self._handed_off or self._reserved + size > self.budget_bytes:
+                return False
+            with _registration_copy_inflight_lock:
+                try:
+                    free = int(self._disk_usage(cache.staging_root()).free)
+                except OSError:
+                    return False
+                needed = _registration_copy_inflight_bytes + size + cache.STAGING_FREE_SPACE_MARGIN_BYTES
+                if free < needed:
+                    return False
+                _registration_copy_inflight_bytes += size
+            self._reserved += size
+            return True
+
+    def written(self, size: int) -> None:
+        """A reserved copy is on disk (or abandoned): free space now accounts for it."""
+        global _registration_copy_inflight_bytes
+        with _registration_copy_inflight_lock:
+            _registration_copy_inflight_bytes = max(0, _registration_copy_inflight_bytes - size)
+
+    def release(self, size: int) -> None:
+        self.written(size)
+        with self._lock:
+            self._reserved = max(0, self._reserved - size)
+
+    def add(self, copy: Path) -> None:
+        with self._lock:
+            self._copies.append(copy)
+
+    def hand_off(self) -> None:
+        """The cache job owns the copies from now on."""
+        with self._lock:
+            self._handed_off = True
+            self._copies = []
+
+    def discard_all(self) -> None:
+        with self._lock:
+            copies, self._copies = self._copies, []
+        for copy in copies:
+            cache.discard_registration_copy(copy)
+
+
+def _wants_registration_copy(prepared: dict) -> bool:
+    return (
+        not prepared.get("cache_ready")
+        and not prepared.get("metadata_only")
+        and _is_likely_network_path(prepared["source_path"])
+    )
+
+
+def _hash_into_registration_copy(
+    prepared: dict,
+    expected: parsing.SourceFingerprint,
+    copies: RegistrationCopies,
+) -> bool:
+    """Hash the source into a staging copy; False to hash it without one.
+
+    The check is the one ``capture_source_fingerprint`` makes: a stat before
+    and after the read, and digest, size and mtime equal to the inspection's.
+    """
+    if cache.staging_fallback_reason(prepared["source_path"], expected) is not None:
+        return False
+    if not copies.reserve(expected.size):
+        return False
+    try:
+        staging_dir = cache.new_staging_dir()
+    except cache.StagingWriteError:
+        copies.release(expected.size)
+        return False
+    copy = staging_dir / Path(prepared["source_path"]).name
+    try:
+        cache.copy_source_to_staging(
+            prepared["source_path"], copy, expected=expected, file_hash=expected.hash,
         )
-        try:
-            current = parsing.capture_source_fingerprint(
-                prepared["source_path"],
-                expected_hash=expected.hash,
-            )
-        except parsing.SourceIdentityError as exc:
-            raise HTTPException(
-                409,
-                {
-                    "code": "source_identity_unstable",
-                    "message": "A source changed before registration could be committed; inspect again.",
-                    "filename": prepared["filename"],
-                },
-            ) from exc
-        if current != expected:
-            raise HTTPException(
-                409,
-                {
-                    "code": "source_identity_unstable",
-                    "message": "A source changed before registration could be committed; inspect again.",
-                    "filename": prepared["filename"],
-                },
-            )
+        copies.written(expected.size)
+    except cache.StagingWriteError:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        copies.release(expected.size)
+        return False
+    except parsing.SourceIdentityError as exc:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        copies.release(expected.size)
+        raise _source_identity_unstable(prepared) from exc
+    except BaseException:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        copies.release(expected.size)
+        raise
+    copies.add(copy)
+    prepared["registration_copy"] = str(copy)
+    return True
 
 
-def _validate_registered_source_fingerprints(db: Session, source_ids: list[int]) -> None:
-    """Revalidate attached sources immediately before continuation commit."""
+def _validate_prepared_source_fingerprint(
+    prepared: dict,
+    copies: RegistrationCopies | None = None,
+) -> None:
+    expected = parsing.SourceFingerprint(
+        str(prepared["hash"]),
+        int(prepared["size"]),
+        int(prepared["observed_mtime_ns"]),
+    )
+    prepared.pop("registration_copy", None)
+    if copies is not None and _wants_registration_copy(prepared):
+        if _hash_into_registration_copy(prepared, expected, copies):
+            return
+    try:
+        current = parsing.capture_source_fingerprint(
+            prepared["source_path"],
+            expected_hash=expected.hash,
+        )
+    except parsing.SourceIdentityError as exc:
+        raise _source_identity_unstable(prepared) from exc
+    if current != expected:
+        raise _source_identity_unstable(prepared)
+
+
+def _validate_prepared_source_fingerprints(
+    prepared_sources: object,
+    *,
+    pool: ImportFilesystemPool | None = None,
+    copies: RegistrationCopies | None = None,
+) -> None:
+    """Re-hash every prepared source in full (safety invariant 1 of Spec 128).
+
+    Registration runs this before its first relational write, so SQLite holds
+    no write lock during the hash pass; ``_stat_guard_prepared_sources``
+    covers the relational write itself. With ``copies``, network sources that
+    will get a cache job are hashed into a local copy for it (Spec 128.1).
+    """
+
+    values = _prepared_values(prepared_sources)
+    check = functools.partial(_validate_prepared_source_fingerprint, copies=copies)
+    if pool is None:
+        for prepared in values:
+            check(prepared)
+        return
+    pool.run_in_order(check, values)
+
+
+def _stat_guard_prepared_source(prepared: dict) -> None:
+    try:
+        current = Path(prepared["source_path"]).stat()
+    except OSError as exc:
+        raise _source_identity_unstable(prepared) from exc
+    if (current.st_size, current.st_mtime_ns) != (
+        int(prepared["size"]),
+        int(prepared["observed_mtime_ns"]),
+    ):
+        raise _source_identity_unstable(prepared)
+
+
+def _stat_guard_prepared_sources(
+    prepared_sources: object,
+    *,
+    pool: ImportFilesystemPool | None = None,
+) -> None:
+    """Size/mtime check of every prepared source immediately before commit."""
+
+    values = _prepared_values(prepared_sources)
+    if pool is None:
+        for prepared in values:
+            _stat_guard_prepared_source(prepared)
+        return
+    pool.run_in_order(_stat_guard_prepared_source, values)
+
+
+def _validate_registered_source_fingerprints(
+    db: Session,
+    source_ids: list[int],
+    *,
+    verify_hash: bool = True,
+) -> None:
+    """Revalidate attached sources immediately before continuation commit.
+
+    ``verify_hash=False`` keeps only the size/mtime guard. It is used for a
+    network attachment, whose full digest already ran before the write lock.
+    """
 
     for source_id in source_ids:
         source = (
@@ -4648,11 +4967,17 @@ def _validate_registered_source_fingerprints(db: Session, source_ids: list[int])
             int(source.observed_mtime_ns),
         )
         try:
-            current = parsing.capture_source_fingerprint(
-                source.path,
-                expected_hash=expected.hash,
-            )
-        except parsing.SourceIdentityError as exc:
+            if verify_hash:
+                current = parsing.capture_source_fingerprint(
+                    source.path,
+                    expected_hash=expected.hash,
+                )
+            else:
+                current_stat = Path(source.path).stat()
+                current = parsing.SourceFingerprint(
+                    expected.hash, current_stat.st_size, current_stat.st_mtime_ns
+                )
+        except (parsing.SourceIdentityError, OSError) as exc:
             raise HTTPException(
                 409,
                 "A continuation source changed before commit; inspect again.",
@@ -4664,18 +4989,23 @@ def _validate_registered_source_fingerprints(db: Session, source_ids: list[int])
             )
 
 
-def _prepare_import_source_file(
-    db: Session,
+def _prepare_import_source_filesystem(
     *,
     source_path: Path,
     filename: str,
     expected_hash: str | None = None,
     inspection: object = None,
     allow_metadata_only: bool = False,
-    existing_sources_by_hash: dict[str, SourceFile] | None = None,
     read_mode: str = "safe",
 ) -> dict:
-    """Prepare immutable source facts before the relational write transaction."""
+    """The filesystem half of Stage A: no session, safe to run on a worker thread.
+
+    One stat establishes the source on a header-cache hit: no source bytes are
+    read, so the established-fingerprint check reuses it and no post-read guard
+    is needed. When the header is read from the source (a cache miss, or a
+    Permissive MPR whose binary layout is validated from the file), the
+    pre/post stat pair around that read stays (Spec 128 invariant 6).
+    """
     try:
         source_stat = source_path.stat()
     except FileNotFoundError as exc:
@@ -4698,6 +5028,7 @@ def _prepare_import_source_file(
         expected_hash=expected_hash,
         inspection=inspection,
         filename=source_path.name,
+        source_stat=source_stat,
     )
     file_hash = fingerprint.hash
 
@@ -4707,23 +5038,31 @@ def _prepare_import_source_file(
         fingerprint.mtime_ns,
         **({"read_mode": read_mode} if read_mode != "safe" else {}),
     )
-    if not isinstance(meta, dict):
+    read_source = not isinstance(meta, dict)
+    if read_source:
         meta = parsing.read_header_metadata(source_path)
+    if (
+        parsing.normalize_mpr_read_mode(read_mode) == "permissive"
+        and source_path.suffix.casefold() == ".mpr"
+    ):
+        # metadata_for_read_mode validates the binary layout from the file.
+        read_source = True
     meta = parsing.metadata_for_read_mode(source_path, meta, read_mode)
     parsing.ensure_supported_source_metadata(source_path, meta)
-    try:
-        parsing.assert_source_fingerprint(source_path, fingerprint, verify_hash=False)
-    except parsing.SourceIdentityError as exc:
-        raise HTTPException(
-            409,
-            {
-                "code": "source_identity_unstable",
-                "message": "The source changed during submission; inspect again.",
-                "filename": source_path.name,
-            },
-        ) from exc
+    if read_source:
+        try:
+            parsing.assert_source_fingerprint(source_path, fingerprint, verify_hash=False)
+        except parsing.SourceIdentityError as exc:
+            raise HTTPException(
+                409,
+                {
+                    "code": "source_identity_unstable",
+                    "message": "The source changed during submission; inspect again.",
+                    "filename": source_path.name,
+                },
+            ) from exc
 
-    prepared = {
+    return {
         "source_path": source_path,
         "filename": filename,
         "hash": file_hash,
@@ -4733,6 +5072,29 @@ def _prepare_import_source_file(
         "meta": meta,
         "read_mode": read_mode,
     }
+
+
+def _prepare_import_source_file(
+    db: Session,
+    *,
+    source_path: Path,
+    filename: str,
+    expected_hash: str | None = None,
+    inspection: object = None,
+    allow_metadata_only: bool = False,
+    existing_sources_by_hash: dict[str, SourceFile] | None = None,
+    read_mode: str = "safe",
+) -> dict:
+    """Prepare immutable source facts before the relational write transaction."""
+    prepared = _prepare_import_source_filesystem(
+        source_path=source_path,
+        filename=filename,
+        expected_hash=expected_hash,
+        inspection=inspection,
+        allow_metadata_only=allow_metadata_only,
+        read_mode=read_mode,
+    )
+    file_hash = prepared["hash"]
     existing = (
         db.query(SourceFile).filter(SourceFile.hash == file_hash).first()
         if existing_sources_by_hash is None
@@ -5492,12 +5854,46 @@ def _create_imported_cells_impl(
         raise _translate_import_integrity_error(req, db, exc) from exc
 
 
+def _import_request_uses_network(req: ImportCellsRequest) -> bool:
+    paths = [
+        path
+        for draft in req.cells
+        for path in [draft.source_path, *(source.source_path for source in draft.sources)]
+        if path
+    ]
+    return any(_is_likely_network_path(Path(path)) for path in paths)
+
+
 def _create_imported_cells_impl_raw(
     req: ImportCellsRequest,
     db: Session,
     *,
     job_id: int | None = None,
     submission_id: int | None = None,
+):
+    # Network batches overlap their SMB round trips on one bounded pool for the
+    # whole registration (Spec 128 P1); local batches keep the serial path.
+    io_pool = ImportFilesystemPool(parallel=_import_request_uses_network(req))
+    # Spec 128.1: local copies of network sources for the cache job. Until
+    # the job takes them over, any failure removes them.
+    copies = RegistrationCopies()
+    try:
+        return _register_imported_cells(
+            req, db, job_id=job_id, submission_id=submission_id, io_pool=io_pool, copies=copies
+        )
+    finally:
+        io_pool.close()
+        copies.discard_all()
+
+
+def _register_imported_cells(
+    req: ImportCellsRequest,
+    db: Session,
+    *,
+    job_id: int | None,
+    submission_id: int | None,
+    io_pool: ImportFilesystemPool,
+    copies: RegistrationCopies | None = None,
 ):
     if not req.cells:
         raise HTTPException(400, "No files selected")
@@ -5607,20 +6003,14 @@ def _create_imported_cells_impl_raw(
     # are joined in one batch after all inspected hashes are known.
     prepared_sources_by_staged_name: dict[str, dict] = {}
     source_hashes: set[str] = set()
-    for draft_index, draft in enumerate(req.cells):
-        if job_id is not None:
-            sources = normalize_import_cell_sources(draft)
-            background_jobs.update_job(
-                job_id,
-                stage="register",
-                phase="validation",
-                phase_current=draft_index + 1,
-                phase_total=len(req.cells),
-                phase_detail="Checking source identity and import constraints",
-                current_item_id=str(draft_index),
-                current_item_label=draft.cell_name.strip() or sources[0].filename,
-            )
-        for source_draft in normalize_import_cell_sources(draft):
+    stage_a_items = [
+        (draft_index, draft, source_draft)
+        for draft_index, draft in enumerate(req.cells)
+        for source_draft in normalize_import_cell_sources(draft)
+    ]
+    if io_pool.uses_threads(len(stage_a_items)):
+        def prepare_source_filesystem(item) -> dict:
+            _draft_index, _draft, source_draft = item
             try:
                 source_path = resolve_import_source_path(
                     source_draft.staged_name,
@@ -5628,17 +6018,76 @@ def _create_imported_cells_impl_raw(
                 )
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
-            prepared_sources_by_staged_name[source_draft.staged_name] = _prepare_import_source_file(
-                db,
-                source_path=source_path,
-                filename=source_draft.filename,
-                expected_hash=inspected_hashes_by_staged_name.get(source_draft.staged_name),
-                inspection=source_draft.inspection,
-                allow_metadata_only=source_draft.allow_metadata_only,
-                read_mode=source_draft.read_mode,
-                existing_sources_by_hash={},
+            return _complete_prepared_import_source_file(
+                _prepare_import_source_filesystem(
+                    source_path=source_path,
+                    filename=source_draft.filename,
+                    expected_hash=inspected_hashes_by_staged_name.get(source_draft.staged_name),
+                    inspection=source_draft.inspection,
+                    allow_metadata_only=source_draft.allow_metadata_only,
+                    read_mode=source_draft.read_mode,
+                ),
+                None,
             )
-            source_hashes.add(prepared_sources_by_staged_name[source_draft.staged_name]["hash"])
+
+        completed_sources = 0
+
+        def report_stage_a(index: int) -> None:
+            nonlocal completed_sources
+            completed_sources += 1
+            if job_id is None:
+                return
+            draft_index, draft, source_draft = stage_a_items[index]
+            background_jobs.update_job(
+                job_id,
+                stage="register",
+                phase="validation",
+                phase_current=completed_sources,
+                phase_total=len(stage_a_items),
+                phase_detail="Checking source identity and import constraints",
+                current_item_id=str(draft_index),
+                current_item_label=draft.cell_name.strip() or source_draft.filename,
+            )
+
+        prepared_in_order = io_pool.run_in_order(
+            prepare_source_filesystem, stage_a_items, on_done=report_stage_a
+        )
+        for (_draft_index, _draft, source_draft), prepared in zip(stage_a_items, prepared_in_order):
+            prepared_sources_by_staged_name[source_draft.staged_name] = prepared
+            source_hashes.add(prepared["hash"])
+    else:
+        for draft_index, draft in enumerate(req.cells):
+            if job_id is not None:
+                sources = normalize_import_cell_sources(draft)
+                background_jobs.update_job(
+                    job_id,
+                    stage="register",
+                    phase="validation",
+                    phase_current=draft_index + 1,
+                    phase_total=len(req.cells),
+                    phase_detail="Checking source identity and import constraints",
+                    current_item_id=str(draft_index),
+                    current_item_label=draft.cell_name.strip() or sources[0].filename,
+                )
+            for source_draft in normalize_import_cell_sources(draft):
+                try:
+                    source_path = resolve_import_source_path(
+                        source_draft.staged_name,
+                        source_draft.source_path,
+                    )
+                except ValueError as exc:
+                    raise HTTPException(400, str(exc)) from exc
+                prepared_sources_by_staged_name[source_draft.staged_name] = _prepare_import_source_file(
+                    db,
+                    source_path=source_path,
+                    filename=source_draft.filename,
+                    expected_hash=inspected_hashes_by_staged_name.get(source_draft.staged_name),
+                    inspection=source_draft.inspection,
+                    allow_metadata_only=source_draft.allow_metadata_only,
+                    read_mode=source_draft.read_mode,
+                    existing_sources_by_hash={},
+                )
+                source_hashes.add(prepared_sources_by_staged_name[source_draft.staged_name]["hash"])
 
     existing_sources_by_hash: dict[str, SourceFile] = {}
     if source_hashes:
@@ -5674,10 +6123,24 @@ def _create_imported_cells_impl_raw(
         existing = existing_sources_by_hash.get(file_hash)
         _complete_prepared_import_source_file(prepared, existing)
 
+    # Request errors that need no source bytes are reported before the full
+    # hash pass, in the order they had when that pass ran last (Spec 128
+    # review 1). The checks in the write phase stay as the authoritative ones.
+    _precheck_import_request(db, req, replicate_plan)
+
     # End the read transaction before Stage B starts. The prepared dictionaries
     # contain only immutable source facts and database ids, so no ORM object
     # from the validation phase is carried into the write transaction.
     db.rollback()
+
+    # Safety invariant 1 (Spec 128): every source is re-hashed in full before
+    # commit. The pass runs here, before the first relational write, so SQLite
+    # holds no write lock while a network share streams every byte; a
+    # write-locked hash pass outlasted other writers' 5 s busy timeout. The
+    # stat guard immediately before commit covers the relational write.
+    if job_id is not None:
+        background_jobs.update_job(job_id, phase_detail="Verifying source contents")
+    _validate_prepared_source_fingerprints(prepared_sources_by_staged_name, pool=io_pool, copies=copies)
 
     next_folder_positions = {
         folder_id: max(
@@ -5781,6 +6244,12 @@ def _create_imported_cells_impl_raw(
                             "size": prepared_source["size"],
                             "mtime_ns": prepared_source["observed_mtime_ns"],
                         },
+                        **({"network_source": True} if _is_likely_network_path(prepared_source["source_path"]) else {}),
+                        **(
+                            {"registration_copy": prepared_source["registration_copy"]}
+                            if prepared_source.get("registration_copy")
+                            else {}
+                        ),
                     }
                 )
         pending_cells.append(
@@ -5882,7 +6351,6 @@ def _create_imported_cells_impl_raw(
             "parsing_started": bool(cache_jobs),
         },
     )
-    _validate_prepared_source_fingerprints(prepared_sources_by_staged_name)
     _remember_import_folders(db, [
         Path(source.path).parent
         for pending in pending_cells
@@ -5897,6 +6365,7 @@ def _create_imported_cells_impl_raw(
             # registration already happened.
             submission.status = "committed"
             submission.error = None
+    _stat_guard_prepared_sources(prepared_sources_by_staged_name, pool=io_pool)
     db.commit()
     if job_id is not None:
         background_jobs.update_job(job_id, registration_committed=True, created_cell_ids=created_cell_ids)
@@ -5920,6 +6389,8 @@ def _create_imported_cells_impl_raw(
             description="Cell registration committed",
         )
     cache_handoff = start_import_cache_jobs(source_file_ids_by_staged_name, cache_jobs)
+    if copies is not None:
+        copies.hand_off()
     return {
         "created": created,
         "replicate_group": replicate_groups[0] if len(replicate_groups) == 1 else None,
@@ -6657,7 +7128,20 @@ def attach_continuations(
         continuations.ensure_submittable_chain(analysis)
     except continuations.ContinuationValidationError as exc:
         _raise_continuation_validation(exc)
-    _validate_staged_source_snapshots(req.sources, inspected_hashes_by_staged_name)
+    # A network attachment hashes before the write lock (Spec 128 P1); the
+    # commit then needs only a stat guard. Local attachments are unchanged.
+    network_attach = any(
+        _is_likely_network_path(Path(source.source_path))
+        for source in req.sources
+        if source.source_path
+    )
+    hashed_fingerprints: dict[str, parsing.SourceFingerprint] = {}
+    if network_attach:
+        hashed_fingerprints = _validate_staged_source_snapshots(
+            req.sources, inspected_hashes_by_staged_name, full_digest=True
+        )
+    else:
+        _validate_staged_source_snapshots(req.sources, inspected_hashes_by_staged_name)
 
     # Take the write lock first, then read the next position by query, so no other writer can append in between.
     db.execute(text("UPDATE tests SET id = id WHERE id = :id"), {"id": test.id})
@@ -6686,6 +7170,8 @@ def attach_continuations(
                 allow_metadata_only=source_draft.allow_metadata_only,
                 read_mode=source_draft.read_mode,
             )
+            if network_attach:
+                _require_registered_source_matches(sf, hashed_fingerprints.get(source_draft.staged_name))
             db.add(TestFile(test_id=test.id, file_id=sf.id, position=base_position + offset))
             if not parsing.source_metadata_only({"raw": sf.header_meta}):
                 sf.parse_status = "parsing"
@@ -6708,6 +7194,7 @@ def attach_continuations(
                             "size": sf.observed_size if sf.observed_size is not None else sf.size,
                             "mtime_ns": sf.observed_mtime_ns,
                         },
+                        **({"network_source": True} if _is_likely_network_path(source_path) else {}),
                     }
                 )
         _record_source_lifecycle_activity(
@@ -6729,7 +7216,10 @@ def attach_continuations(
                 "previous_source_order": old_order,
             },
         )
-        _validate_registered_source_fingerprints(db, attached_ids)
+        if network_attach:
+            _validate_registered_source_fingerprints(db, attached_ids, verify_hash=False)
+        else:
+            _validate_registered_source_fingerprints(db, attached_ids)
         _remember_import_folders(db, recent_import_folders)
         if (before_commit := ATTACH_BEFORE_COMMIT.get()) is not None:
             before_commit()  # an AI client's call that was cancelled or ran late during the digest stops here

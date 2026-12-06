@@ -236,12 +236,22 @@ export interface CacheOffender {
   analysis_id?: number | null;
 }
 
+export interface DataPathLength {
+  status: "ok" | "too_long";
+  data_path_chars: number;
+  longest_cache_path_chars: number;
+  limit_chars: number;
+  max_data_path_chars: number;
+}
+
 export interface CacheInventory {
   policy: CacheSettings;
   categories: Record<string, CacheCategoryStats>;
   total_bytes: number;
   free_bytes: number;
   offenders: CacheOffender[];
+  /** Whether the data folder leaves room for the longest cache paths; null if it could not be checked. */
+  path_length?: DataPathLength | null;
 }
 
 export interface CacheWarmupTask {

@@ -15,8 +15,9 @@ from sqlalchemy.orm import Session
 from ..models import Cell, SourceFile, Test, TestFile
 from .lazy_module import LazyModule
 from .process_priority import process_pool_executor
+from . import network_paths
 from .source_extensions import source_suffix
-from .source_paths import source_io_path
+from .source_paths import rename_paths_in_exception, rename_paths_in_value, source_io_path
 
 
 def _load_parsing():
@@ -28,6 +29,12 @@ def _load_parsing():
 parsing = LazyModule(_load_parsing)
 
 _HEADER_CACHE_LIMIT = 1024
+# Spec 128: network inspection threads, and the single-read header. A network
+# NDAX or Excel source up to the cap is hashed while it is copied to a local
+# staging file, and its header is read from the copy instead of the share.
+NETWORK_INSPECTION_MAX_THREADS = 16
+SINGLE_READ_HEADER_SUFFIXES = frozenset({".ndax", ".xlsx", ".mpr"})
+SINGLE_READ_HEADER_MAX_BYTES = 64 * 1024 * 1024
 INSPECTION_PROCESS_THRESHOLD = 25
 INSPECTION_READING_START_PERCENT = 10.0
 INSPECTION_READING_END_PERCENT = 90.0
@@ -282,13 +289,80 @@ def match_import(snapshot: ImportIdentitySnapshot, file_hash: str, filename: str
     return _payload(item, "possible_update", matched_on)
 
 
+def _load_cache():
+    from . import cache as module
+
+    return module
+
+
+# Room reserved on the data volume for inspection staging copies in flight.
+# Each copy may take up to SINGLE_READ_HEADER_MAX_BYTES; a copy starts only
+# when the free space covers it, the copies already reserved and the cache
+# build's staging margin (Spec 128 review 1).
+_staging_room_lock = threading.Lock()
+_staging_room_reserved = 0
+
+
+def _reserve_staging_room() -> bool:
+    global _staging_room_reserved
+    import shutil
+
+    cache = _load_cache()
+    with _staging_room_lock:
+        try:
+            root = cache.staging_root()
+            root.mkdir(parents=True, exist_ok=True)
+            free = shutil.disk_usage(root).free
+        except OSError:
+            return False
+        needed = _staging_room_reserved + SINGLE_READ_HEADER_MAX_BYTES + cache.STAGING_FREE_SPACE_MARGIN_BYTES
+        if free < needed:
+            return False
+        _staging_room_reserved += SINGLE_READ_HEADER_MAX_BYTES
+        return True
+
+
+def _release_staging_room() -> None:
+    global _staging_room_reserved
+    with _staging_room_lock:
+        _staging_room_reserved = max(0, _staging_room_reserved - SINGLE_READ_HEADER_MAX_BYTES)
+
+
+def _capture_with_staging_copy(path: Path, staging_dir: Path, is_cancelled):
+    """Hash a network source while copying it locally (Spec 128 P3).
+
+    Returns the fingerprint and the staging copy, or None when the source is
+    over the cap or the copy cannot be written; the caller then reads directly.
+    """
+    cache = _load_cache()
+    staging_file = staging_dir / path.name
+    try:
+        fingerprint = cache.copy_source_to_staging(
+            path, staging_file,
+            cancel_check=is_cancelled,
+            max_bytes=SINGLE_READ_HEADER_MAX_BYTES,
+        )
+    except cache.StagingWriteError:
+        return None
+    if fingerprint is None:
+        return None
+    return fingerprint, staging_file
+
+
 def inspect_file(
     path_string: str,
     *,
     read_mode: str = "safe",
     is_cancelled: Callable[[], bool] | None = None,
 ) -> FileInspection:
-    """Inspect one file using filesystem/parser work only; no DB/session."""
+    """Inspect one file using filesystem/parser work only; no DB/session.
+
+    A network NDAX, Excel or MPR source up to 64 MB is read once (Spec 128):
+    hashed while copied to a local staging file, with the header (and an MPR's
+    measurement times) read from the copy. Everything else, and any fallback,
+    reads the source directly; an MPR header is then opened once for all its
+    reads.
+    """
     if is_cancelled is not None and is_cancelled():
         raise ImportInspectionCancelled("Import inspection cancelled.")
     path = source_io_path(path_string)
@@ -297,12 +371,54 @@ def inspect_file(
         raise SourceInspectionRejection(
             f"{parsing.SUPPORTED_SOURCE_DESCRIPTION}; unsupported file: {filename}"
         )
+    staging_dir: Path | None = None
+    reserved = (
+        source_suffix(path).casefold() in SINGLE_READ_HEADER_SUFFIXES
+        and network_paths.is_network_path(path_string)
+        and not _load_cache().staging_path_too_long(filename)
+        and _reserve_staging_room()
+    )
     try:
-        fingerprint = (
-            parsing.capture_source_fingerprint(path, cancel_check=is_cancelled)
-            if is_cancelled is not None
-            else parsing.capture_source_fingerprint(path)
-        )
+        if reserved:
+            try:
+                staging_dir = _load_cache().new_staging_dir()
+            except OSError:
+                staging_dir = None
+        if source_suffix(path).casefold() == ".mpr":
+            # Metadata, read mode and measurement times share one opened header.
+            with parsing.biologic_mpr.shared_header_documents():
+                return _inspect_file(path, path_string, filename, read_mode, is_cancelled, staging_dir)
+        return _inspect_file(path, path_string, filename, read_mode, is_cancelled, staging_dir)
+    finally:
+        if staging_dir is not None:
+            import shutil
+
+            shutil.rmtree(staging_dir, ignore_errors=True)
+        if reserved:
+            _release_staging_room()
+
+
+def _inspect_file(
+    path: Path,
+    path_string: str,
+    filename: str,
+    read_mode: str,
+    is_cancelled: Callable[[], bool] | None,
+    staging_dir: Path | None,
+) -> FileInspection:
+    staged: tuple | None = None
+    try:
+        if staging_dir is not None:
+            staged = _capture_with_staging_copy(path, staging_dir, is_cancelled)
+        if staged is not None:
+            fingerprint, staging_file = staged
+        else:
+            staging_file = None
+            fingerprint = (
+                parsing.capture_source_fingerprint(path, cancel_check=is_cancelled)
+                if is_cancelled is not None
+                else parsing.capture_source_fingerprint(path)
+            )
     except parsing.SourceReadCancelled as exc:
         raise ImportInspectionCancelled("Import inspection cancelled.") from exc
     except parsing.SourceIdentityError as exc:
@@ -316,13 +432,35 @@ def inspect_file(
     if is_cancelled is not None and is_cancelled():
         raise ImportInspectionCancelled("Import inspection cancelled.")
     is_mpr = path.suffix.lower() == ".mpr"
-    cached = _cached_header(fingerprint.hash, fingerprint.size, fingerprint.mtime_ns, read_mode) if is_mpr else None
-    if cached is not None and cached.path == path_string and cached.measurement_times is not None:
+    cached = _cached_header(fingerprint.hash, fingerprint.size, fingerprint.mtime_ns, read_mode)
+    # Reuse a remembered header for every format when the identity, the read
+    # mode and the path match. An MPR also needs its measurement times. A
+    # header that records a read error (an NDAX reader turns a transient
+    # network error into one) is read again, as before Spec 128.
+    source_read = False
+    if (
+        cached is not None
+        and cached.path == path_string
+        and (not is_mpr or cached.measurement_times is not None)
+        and not (isinstance(cached.metadata, dict) and cached.metadata.get("error"))
+    ):
         metadata = cached.metadata
         measurement_times = cached.measurement_times
+    elif staging_file is not None:
+        renames = [(staging_file, Path(path_string)), (staging_file.parent, Path(path_string).parent)]
+        try:
+            metadata = parsing.metadata_for_read_mode(
+                staging_file, parsing.read_header_metadata(staging_file), read_mode,
+            )
+        except BaseException as exc:
+            rename_paths_in_exception(exc, renames)
+            raise
+        metadata = rename_paths_in_value(metadata, renames)
+        measurement_times = None
     else:
         metadata = parsing.metadata_for_read_mode(path, parsing.read_header_metadata(path), read_mode)
         measurement_times = None
+        source_read = True
     if is_cancelled is not None and is_cancelled():
         raise ImportInspectionCancelled("Import inspection cancelled.")
     try:
@@ -331,15 +469,21 @@ def inspect_file(
         kind = "unsupported" if isinstance(exc, parsing.UnsupportedSourceFormatError) else "invalid" if isinstance(exc, parsing.InvalidSourceFormatError) else None
         raise SourceInspectionRejection(str(exc), kind=kind) from exc
     if is_mpr and measurement_times is None:
-        measurement_times = parsing.staged_mpr_measurements(path, metadata)
-    try:
-        # capture_source_fingerprint already performed the single digest read
-        # for this inspection; this boundary only needs a cheap stat guard.
-        parsing.assert_source_fingerprint(path, fingerprint, verify_hash=False)
-    except parsing.SourceIdentityError as exc:
-        raise SourceInspectionRejection(
-            f"Source changed during inspection: {filename}"
-        ) from exc
+        if staging_file is not None:
+            measurement_times = parsing.staged_mpr_measurements(staging_file, metadata)
+        else:
+            measurement_times = parsing.staged_mpr_measurements(path, metadata)
+            source_read = True
+    if source_read:
+        try:
+            # The fingerprint capture already performed the single digest
+            # read; a later header read of the source needs a stat guard. A
+            # cached header or a staging copy read nothing from the source.
+            parsing.assert_source_fingerprint(path, fingerprint, verify_hash=False)
+        except parsing.SourceIdentityError as exc:
+            raise SourceInspectionRejection(
+                f"Source changed during inspection: {filename}"
+            ) from exc
     remember_header_metadata(
         fingerprint.hash, fingerprint.size, fingerprint.mtime_ns, metadata,
         path=path_string, measurement_times=measurement_times,
@@ -431,7 +575,7 @@ def inspect_files(
     use_network_threads = network_io and executor_cls is None and total > 1
     if use_network_threads:
         strategy = "threaded"
-        worker_count = min(8, total)
+        worker_count = min(NETWORK_INSPECTION_MAX_THREADS, total)
     else:
         strategy = inspection_strategy(total)
         worker_count = inspection_worker_count(total) if strategy == "multiprocessing" else 1

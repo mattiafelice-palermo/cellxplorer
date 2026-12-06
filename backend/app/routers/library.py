@@ -6,7 +6,9 @@ import logging
 import math
 import os
 import threading
+from collections import OrderedDict
 from functools import lru_cache
+from time import monotonic
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -17,7 +19,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import case, func
+from sqlalchemy import case, func, literal_column
 from sqlalchemy.orm import Session, selectinload
 
 from ..config import CALC_VERSION
@@ -38,6 +40,7 @@ from ..models import (
     TestFile,
 )
 from ..services import background_jobs
+from ..services import database_maintenance, network_paths
 from ..services.activity_log import record_activity
 from ..services import maccor_metadata
 from ..services.source_extensions import MACCOR_CHANNEL_FORMAT, extension_key
@@ -757,128 +760,102 @@ def _count_non_overlapping_cp_pairs(summaries: list[dict | None]) -> int:
     return int(_cp_pair_capacity_totals(summaries)["count"] or 0)
 
 
-def _cell_file_summaries(db: Session, cell_ids: list[int]) -> dict[int, dict]:
-    """Build library-row file summaries without materializing ORM graphs."""
+def _cell_list_source_summaries(
+    db: Session, cell_ids: list[int]
+) -> tuple[dict[int, dict], dict[int, tuple[float | None, float | None]]]:
+    """Library-row file summaries and source scientific values in one query.
+
+    Spec 128 P4: one row per source, read through the covering index
+    ``ix_source_files_cell_list`` so the large ``header_meta`` JSON is never
+    walked. The rollup matches the former SQL aggregate exactly; the scientific
+    values match ``_cell_source_scientific_values``.
+    """
     if not cell_ids:
-        return {}
+        return {}, {}
     _require_valid_cell_test_rows(db, cell_ids)
     rows = (
         db.query(
             Test.cell_id.label("cell_id"),
-            func.count(SourceFile.id).label("n_files"),
-            func.coalesce(
-                func.sum(
-                    case(
-                        (
-                            (SourceFile.parse_status == "parsed")
-                            & SourceFile.cycle_count.is_not(None),
-                            func.coalesce(SourceFile.cycle_count, 0),
-                        ),
-                        else_=0,
-                    )
-                ),
-                0,
-            ).label("total_cycles"),
-            func.sum(
-                case(
-                    (
-                        SourceFile.id.is_not(None)
-                        & (
-                            (func.coalesce(SourceFile.parse_status, "") != "parsed")
-                            | SourceFile.cycle_count.is_(None)
-                        ),
-                        1,
-                    ),
-                    else_=0,
-                )
-            ).label("cycle_count_not_ready"),
-            func.sum(SourceFile.total_charge_capacity_mah).label("total_charge"),
-            func.sum(SourceFile.total_discharge_capacity_mah).label("total_discharge"),
-            func.max(SourceFile.max_discharge_capacity_mah).label("max_discharge"),
-            func.sum(
-                case(
-                    (
-                        SourceFile.id.is_not(None)
-                        & (func.coalesce(SourceFile.capacity_summary_status, "") != "ready"),
-                        1,
-                    ),
-                    else_=0,
-                )
-            ).label("not_ready"),
-            func.max(case((SourceFile.location_status == "offline", 1), else_=0)).label(
-                "has_offline"
-            ),
-            func.max(case((SourceFile.location_status == "changed", 1), else_=0)).label(
-                "has_changed"
-            ),
-            func.max(case((SourceFile.location_status == "changing", 1), else_=0)).label(
-                "has_changing"
-            ),
-            func.max(case((SourceFile.parse_status == "parsing", 1), else_=0)).label(
-                "has_parsing"
-            ),
-            func.max(
-                case(
-                    (
-                        (SourceFile.parse_status == "parsed")
-                        & (SourceFile.capacity_summary_status == "pending"),
-                        1,
-                    ),
-                    else_=0,
-                )
-            ).label("has_summary_pending"),
-            func.max(
-                case(
-                    (
-                        (SourceFile.parse_status == "parsed")
-                        & (SourceFile.capacity_summary_status == "error"),
-                        1,
-                    ),
-                    else_=0,
-                )
-            ).label("has_summary_error"),
+            SourceFile.id.label("source_id"),
+            SourceFile.parse_status,
+            SourceFile.cycle_count,
+            SourceFile.capacity_summary_status,
+            SourceFile.location_status,
+            SourceFile.total_charge_capacity_mah,
+            SourceFile.total_discharge_capacity_mah,
+            SourceFile.max_discharge_capacity_mah,
+            SourceFile.active_mass_mg,
+            SourceFile.nominal_capacity_mah,
         )
         .outerjoin(TestFile, TestFile.test_id == Test.id)
         .outerjoin(SourceFile, SourceFile.id == TestFile.file_id)
         .filter(Test.cell_id.in_(cell_ids))
-        .group_by(Test.cell_id)
+        .order_by(Test.id, TestFile.position)
         .all()
     )
-    summaries: dict[int, dict] = {}
+    grouped: dict[int, list] = {}
     for row in rows:
-        all_ready = int(row.n_files or 0) > 0 and int(row.not_ready or 0) == 0
-        summaries[int(row.cell_id)] = {
-            "n_files": int(row.n_files or 0),
-            "total_cycles": int(row.total_cycles or 0),
-            "cycle_count_ready": (
-                int(row.n_files or 0) > 0
-                and int(row.cycle_count_not_ready or 0) == 0
-            ),
+        grouped.setdefault(int(row.cell_id), []).append(row)
+    summaries: dict[int, dict] = {}
+    values: dict[int, tuple[float | None, float | None]] = {}
+    for cell_id, cell_rows in grouped.items():
+        sources = [row for row in cell_rows if row.source_id is not None]
+        n_files = len(sources)
+        not_ready = sum(1 for row in sources if (row.capacity_summary_status or "") != "ready")
+        cycle_count_not_ready = sum(
+            1 for row in sources
+            if (row.parse_status or "") != "parsed" or row.cycle_count is None
+        )
+        all_ready = n_files > 0 and not_ready == 0
+
+        def total(column: str) -> float | None:
+            present = [getattr(row, column) for row in sources if getattr(row, column) is not None]
+            return sum(present) if present else None
+
+        maxima = [row.max_discharge_capacity_mah for row in sources if row.max_discharge_capacity_mah is not None]
+        total_charge = total("total_charge_capacity_mah")
+        total_discharge = total("total_discharge_capacity_mah")
+        max_discharge = max(maxima) if maxima else None
+        statuses = {row.location_status for row in sources}
+        summaries[cell_id] = {
+            "n_files": n_files,
+            "total_cycles": int(sum(
+                row.cycle_count or 0
+                for row in sources
+                if row.parse_status == "parsed" and row.cycle_count is not None
+            )),
+            "cycle_count_ready": n_files > 0 and cycle_count_not_ready == 0,
             "summary_ready": all_ready,
             "total_charge_capacity_mah": (
-                round(float(row.total_charge), 6)
-                if all_ready and row.total_charge is not None
-                else None
+                round(float(total_charge), 6) if all_ready and total_charge is not None else None
             ),
             "total_discharge_capacity_mah": (
-                round(float(row.total_discharge), 6)
-                if all_ready and row.total_discharge is not None
-                else None
+                round(float(total_discharge), 6) if all_ready and total_discharge is not None else None
             ),
             "max_discharge_capacity_mah": (
-                round(float(row.max_discharge), 6)
-                if all_ready and row.max_discharge is not None
-                else None
+                round(float(max_discharge), 6) if all_ready and max_discharge is not None else None
             ),
-            "has_offline": bool(row.has_offline),
-            "has_changed": bool(row.has_changed),
-            "has_changing": bool(row.has_changing),
-            "has_parsing": bool(row.has_parsing),
-            "has_summary_pending": bool(row.has_summary_pending),
-            "has_summary_error": bool(row.has_summary_error),
+            "has_offline": "offline" in statuses,
+            "has_changed": "changed" in statuses,
+            "has_changing": "changing" in statuses,
+            "has_parsing": any(row.parse_status == "parsing" for row in sources),
+            "has_summary_pending": any(
+                row.parse_status == "parsed" and row.capacity_summary_status == "pending" for row in sources
+            ),
+            "has_summary_error": any(
+                row.parse_status == "parsed" and row.capacity_summary_status == "error" for row in sources
+            ),
         }
+        if sources:
+            mass = nominal = None
+            for row in sources:
+                if mass is None:
+                    mass = _positive_float(row.active_mass_mg)
+                if nominal is None:
+                    nominal = _positive_float(row.nominal_capacity_mah)
+            values[cell_id] = (mass, nominal)
     _add_cross_source_cp_cycles(db, summaries, cell_ids)
-    return summaries
+    return summaries, values
 
 
 def _add_cross_source_cp_cycles(
@@ -1021,20 +998,76 @@ def _cell_picker_source_mtime_ns(path: str) -> int | None:
         return None
 
 
+# Spec 128.1: a network tail path is never statted while the picker waits.
+# The response uses the last value a background stat found, and each request
+# refreshes entries older than this. The refreshes run on their own pool so
+# they never delay a local tail's stat.
+_NETWORK_TAIL_MTIME_FRESH_SECONDS = 30.0
+_NETWORK_TAIL_MTIME_MAX_ENTRIES = 20_000
+_network_tail_mtime_lock = threading.Lock()
+_network_tail_mtimes: OrderedDict[str, tuple[int | None, float]] = OrderedDict()
+_network_tail_refreshing: set[str] = set()
+_network_tail_stat_executor = thread_pool_executor(
+    max_workers=8,
+    thread_name_prefix="cell-picker-network-stat",
+)
+
+
+def _refresh_network_tail_mtime(path: str) -> None:
+    modified_ns = None
+    try:
+        modified_ns = _cell_picker_source_mtime_ns(path)
+    finally:
+        with _network_tail_mtime_lock:
+            _network_tail_mtimes[path] = (modified_ns, monotonic())
+            _network_tail_mtimes.move_to_end(path)
+            while len(_network_tail_mtimes) > _NETWORK_TAIL_MTIME_MAX_ENTRIES:
+                _network_tail_mtimes.popitem(last=False)
+            _network_tail_refreshing.discard(path)
+
+
+def _network_tail_mtimes_now(paths) -> dict[str, int]:
+    """Known mtimes of network tail paths, without waiting; queue stale ones for a refresh."""
+    now = monotonic()
+    known: dict[str, int] = {}
+    stale: list[str] = []
+    with _network_tail_mtime_lock:
+        for path in paths:
+            entry = _network_tail_mtimes.get(path)
+            if entry is not None and entry[0] is not None:
+                known[path] = entry[0]
+            if (entry is None or now - entry[1] > _NETWORK_TAIL_MTIME_FRESH_SECONDS) and path not in _network_tail_refreshing:
+                _network_tail_refreshing.add(path)
+                stale.append(path)
+    for path in stale:
+        try:
+            _network_tail_stat_executor.submit(_refresh_network_tail_mtime, path)
+        except RuntimeError:  # interpreter shutdown
+            with _network_tail_mtime_lock:
+                _network_tail_refreshing.discard(path)
+    return known
+
+
+def _reset_network_tail_mtimes() -> None:
+    """Forget every remembered network tail mtime (tests)."""
+    with _network_tail_mtime_lock:
+        _network_tail_mtimes.clear()
+        _network_tail_refreshing.clear()
+
+
 def _cell_picker_source_summaries(db: Session, cell_ids: list[int]) -> dict[int, dict]:
     """Return compact source facets and the ordered tail file modification time.
 
     This is a single scalar-column query: it deliberately does not materialize
-    each SourceFile or its potentially large complete header document.
+    each SourceFile or its potentially large complete header document. The
+    technique expression is spelled exactly as migration 0009 indexes it, so
+    SQLite reads it from that covering index and never reads ``header_meta``
+    (Spec 128.1).
     """
     if not cell_ids:
         return {}
-    technique = func.coalesce(
-        func.json_extract(SourceFile.header_meta, "$.settings.technique"),
-        func.json_extract(SourceFile.header_meta, "$.technique"),
-        func.json_extract(SourceFile.header_meta, "$.technique_family"),
-        func.json_extract(SourceFile.header_meta, "$.protocol.technique"),
-        func.json_extract(SourceFile.header_meta, "$.protocol.name"),
+    technique = literal_column(
+        database_maintenance.picker_technique_sql(f"{SourceFile.__tablename__}.header_meta")
     )
     rows = (
         db.query(
@@ -1109,6 +1142,8 @@ def _cell_picker_source_summaries(db: Session, cell_ids: list[int]) -> dict[int,
         for summary in summaries.values()
         if summary["_tail_path"]
     }
+    network_tails = {path for path in tail_paths if network_paths.is_network_path(path)}
+    tail_paths -= network_tails
     stat_futures = {
         _cell_picker_stat_executor.submit(_cell_picker_source_mtime_ns, path): path
         for path in sorted(
@@ -1132,10 +1167,16 @@ def _cell_picker_source_summaries(db: Session, cell_ids: list[int]) -> dict[int,
         for future in pending:
             future.cancel()
 
+    network_mtimes = _network_tail_mtimes_now(sorted(network_tails))
+
     for summary in summaries.values():
         tail_path = summary.pop("_tail_path")
         modified_ns = summary.pop("_modified_ns")
-        if tail_path:
+        if tail_path and str(tail_path) in network_mtimes:
+            # A remembered stat may predate a newer observation stored since.
+            remembered = network_mtimes[str(tail_path)]
+            modified_ns = remembered if modified_ns is None else max(int(modified_ns), remembered)
+        elif tail_path:
             modified_ns = actual_mtimes.get(str(tail_path), modified_ns)
         if modified_ns is not None:
             try:
@@ -1321,11 +1362,10 @@ def list_cells(
     cell_ids = [cell.id for cell in cells]
     tags_by_cell: dict[int, list[str]] = {cell.id: [] for cell in cells}
     metadata_by_cell: dict[int, dict[str, str]] = {cell.id: {} for cell in cells}
-    file_summaries = _cell_file_summaries(db, cell_ids)
+    file_summaries, source_values = _cell_list_source_summaries(db, cell_ids)
     picker_source_summaries = (
         _cell_picker_source_summaries(db, cell_ids) if include_picker_metadata else {}
     )
-    source_values = _cell_source_scientific_values(db, cell_ids)
     if cells:
         tag_rows = (
             db.query(CellTag.cell_id, Tag.name)

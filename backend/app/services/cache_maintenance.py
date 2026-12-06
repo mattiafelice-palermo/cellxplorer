@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import shutil
 import threading
 from collections.abc import Iterable
@@ -52,6 +53,7 @@ def _load_analysis_engine():
 # pulling pandas/pyarrow before uvicorn can bind (spec 031).
 analysis_cache = LazyModule(_load_analysis_cache)
 cache = LazyModule(_load_cache)
+logger = logging.getLogger(__name__)
 analysis_engine = LazyModule(_load_analysis_engine)
 
 CACHE_SETTINGS_KEY = "cache_settings"
@@ -142,7 +144,8 @@ def _scientific_directories() -> list[Path]:
     return [
         directory
         for prefix in CACHE_DIR.iterdir()
-        if prefix.is_dir() and prefix.name != "analysis"
+        # "tmp" holds Spec 128 staging copies (cache.STAGING_DIR_NAME), not hashes.
+        if prefix.is_dir() and prefix.name not in {"analysis", "tmp"}
         for directory in prefix.iterdir()
         if directory.is_dir()
     ]
@@ -243,7 +246,18 @@ def inventory(db: Session, *, offender_limit: int = 20) -> dict[str, Any]:
         "total_bytes": total,
         "free_bytes": shutil.disk_usage(CACHE_DIR.parent).free,
         "offenders": offenders[: max(1, min(offender_limit, 100))],
+        "path_length": _data_path_length(),
     }
+
+
+def _data_path_length() -> dict | None:
+    from . import data_path_length
+
+    try:
+        return data_path_length.check(CACHE_DIR.parent)
+    except Exception:
+        logger.exception("could not check the data folder path length")
+        return None
 
 
 def _remove_directory(directory: Path) -> int:
@@ -1115,12 +1129,34 @@ _maintenance_stop = threading.Event()
 _maintenance_thread: threading.Thread | None = None
 
 
+def _sweep_staging_copies() -> None:
+    """Remove staging copies left by a crashed or killed build (Spec 128)."""
+    try:
+        removed = cache.sweep_staging()
+    except Exception:
+        logger.exception("could not sweep cache staging copies")
+        return
+    if removed:
+        logger.info("removed %d stale cache staging copies", removed)
+
+
+def _idle_database_maintenance() -> None:
+    """Bounded incremental vacuum once auto_vacuum is incremental (Spec 128)."""
+    from ..db import engine
+    from .database_maintenance import run_idle_maintenance
+
+    run_idle_maintenance(engine)
+
+
 def _maintenance_loop() -> None:
     from .process_priority import apply_background_thread_priority
 
     apply_background_thread_priority()
+    _sweep_staging_copies()
     configure_from_database()
     while not _maintenance_stop.wait(300):
+        _sweep_staging_copies()
+        _idle_database_maintenance()
         db = SessionLocal()
         try:
             policy = load_policy(db)

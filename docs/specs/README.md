@@ -1,11 +1,15 @@
 # Feature specs
 
 - [128 — Faster imports from network locations](128-faster-network-import.md).
-  **Planned.** Baseline profile on synthetic data, then parallel registration checks with the
+  **Implemented, awaiting owner review** (single-read header kept). Baseline profile on synthetic data, then parallel registration checks with the
   final hash moved out of the write transaction, one sequential copy-and-hash per network source
   in cache build, header-cache reuse for every format during inspection, and a leaner
   `GET /api/cells` (PRAGMAs, one covering query, freelist maintenance). Branch
   `feature/faster-network-import`.
+  - [128.1 — Network import follow-ups from the real-share run](128.1-network-import-follow-ups.md).
+    **Implemented, awaiting owner review.** The cache build parses the copy that registration's final hash pass makes of
+    each network source, and the analysis editor's Cell list reads the technique facet from a
+    covering expression index and never waits for network stats.
 - [127 — Faster header indexing on network locations](127-faster-network-header-indexing.md).
   **Implemented** (D4 dropped). Stop automatic search refreshes from holding indexing off, keep
   warm header readers through short foreground work, and release the catalog read snapshot and

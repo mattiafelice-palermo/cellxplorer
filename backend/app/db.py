@@ -21,11 +21,20 @@ engine = create_engine(
 )
 
 
+# Spec 128 P4: a 32 MiB page cache per connection (the default is 2 MiB) and
+# in-memory temporary b-trees. The pool holds up to 5 + 10 overflow
+# connections, so the worst case is 15 x 32 MiB = 480 MiB, and only for pages a
+# connection has actually read; ordinary use stays near the database size.
+SQLITE_CACHE_SIZE_KIB = 32 * 1024
+
+
 @event.listens_for(engine, "connect")
 def _set_sqlite_pragma(dbapi_connection, connection_record):
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA foreign_keys=ON")
     cursor.execute("PRAGMA busy_timeout=5000")
+    cursor.execute(f"PRAGMA cache_size=-{SQLITE_CACHE_SIZE_KIB}")
+    cursor.execute("PRAGMA temp_store=MEMORY")
     cursor.close()
 
 
@@ -50,6 +59,10 @@ def initialize_database():
     _database_status = migrate_database(engine, DB_PATH)
     if _database_status.compatible:
         _enable_write_ahead_logging(engine)
+        from .services.database_maintenance import run_startup_maintenance
+
+        # Before the API accepts requests, so no other connection is open.
+        run_startup_maintenance(engine, DB_PATH)
     return _database_status
 
 

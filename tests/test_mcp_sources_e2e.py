@@ -18,8 +18,9 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-TEST_ROOT = ROOT / ".test-cellxplorer"
-os.environ.setdefault("CELLXPLORER_DATA", str(TEST_ROOT))
+# The runner's per-module data folder when there is one: a deep checkout's
+# .test-cellxplorer is too long for these tests' cache paths on Windows.
+TEST_ROOT = Path(os.environ.setdefault("CELLXPLORER_DATA", str(ROOT / ".test-cellxplorer")))
 sys.path.insert(0, str(ROOT / "backend"))
 sys.path.insert(0, str(ROOT))
 

@@ -89,6 +89,7 @@ from sqlalchemy import inspect as sqlalchemy_inspect
 
 from . import biologic_cp_ocv, biologic_gcpl, biologic_mpr, canonical_cycling, fast_neware, maccor_binary, maccor_records, maccor_text, neware_excel
 from .source_extensions import MACCOR_CHANNEL_FORMAT, extension_key, source_suffix
+from .source_paths import rename_paths_in_exception
 from .source_format_errors import (
     InvalidSourceFormatError,
     SourceFormatError,
@@ -1675,20 +1676,39 @@ def source_presentation(source: object) -> dict[str, object]:
     }
 
 
-def parse_timeseries(path: str | Path, *, read_mode: str = "safe") -> pd.DataFrame:
-    """Parse canonically and retain only identity-stable adapter rejections."""
+def parse_timeseries(
+    path: str | Path,
+    *,
+    read_mode: str = "safe",
+    staged_from: tuple[str | Path, "SourceFingerprint"] | None = None,
+) -> pd.DataFrame:
+    """Parse canonically and retain only identity-stable adapter rejections.
+
+    ``staged_from`` names the original source and its fingerprint when
+    ``path`` is a local staging copy of it (Spec 128). The rejection memory
+    then belongs to the original, and an error names the original file.
+    """
     from . import source_readability
 
     mode = normalize_mpr_read_mode(read_mode)
-    before = source_readability.file_identity(path)
+    before = source_readability.file_identity(path) if staged_from is None else None
     try:
         frame = _parse_source_timeseries(path, read_mode=mode) if mode != "safe" else _parse_source_timeseries(path)
     except SourceFormatError as exc:
+        if staged_from is not None:
+            original = Path(staged_from[0])
+            rename_paths_in_exception(exc, [(path, original), (Path(path).parent, original.parent)])
         if mode == "safe":
-            source_readability.remember_rejection(path, before, exc)
+            if staged_from is None:
+                source_readability.remember_rejection(path, before, exc)
+            else:
+                source_readability.remember_staged_rejection(staged_from[0], staged_from[1], exc)
         raise
     if mode == "safe":
-        source_readability.clear_success(path, before)
+        if staged_from is None:
+            source_readability.clear_success(path, before)
+        else:
+            source_readability.clear_staged_success(staged_from[0])
     return frame
 
 

@@ -103,6 +103,33 @@ def remember_rejection(path: str | Path, before: FileIdentity | None, error: Sou
             _drop_rejection_locked(oldest)
 
 
+def remember_staged_rejection(original: str | Path, fingerprint, error: SourceFormatError) -> None:
+    """Remember a staging-copy rejection for its original source (Spec 128).
+
+    The copied bytes are the original's only while it keeps the fingerprint
+    the copy was verified against, so a changed original is not marked.
+    """
+    if source_rejection_kind(error) is None:
+        return
+    current = file_identity(original)
+    if current is None or (current.size, current.mtime_ns) != (fingerprint.size, fingerprint.mtime_ns):
+        return
+    remember_rejection(original, current, error)
+
+
+def clear_staged_success(original: str | Path) -> None:
+    """Forget a rejection after a staging copy of ``original`` parsed.
+
+    Reads nothing while no rejection is remembered at all, so a network source
+    costs no extra round trip in the ordinary case. Otherwise it matches like
+    ``clear_success``, including by the resolved identity of another spelling.
+    """
+    with _lock:
+        if not _rejections:
+            return
+    clear_success(original, file_identity(original))
+
+
 def known_rejection(path: str | Path) -> SourceRejection | None:
     key = _key(path)
     with _lock:

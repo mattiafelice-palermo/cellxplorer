@@ -11,6 +11,8 @@ from .versions import (
     v0005_folder_watch_multi_format,
     v0006_cell_data_update,
     v0007_maccor_scap_mass,
+    v0008_source_list_index,
+    v0009_source_picker_index,
 )
 
 
@@ -52,6 +54,16 @@ REVISIONS = (
         revision=v0007_maccor_scap_mass.revision,
         down_revision=v0007_maccor_scap_mass.down_revision,
         module=v0007_maccor_scap_mass,
+    ),
+    MigrationRevision(
+        revision=v0008_source_list_index.revision,
+        down_revision=v0008_source_list_index.down_revision,
+        module=v0008_source_list_index,
+    ),
+    MigrationRevision(
+        revision=v0009_source_picker_index.revision,
+        down_revision=v0009_source_picker_index.down_revision,
+        module=v0009_source_picker_index,
     ),
 )
 

@@ -22,6 +22,21 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.67 - 2026-12-06
+
+### Bug fixes
+
+- Building the caches of files imported from a network share no longer reads each file over the network again: the copy made while the files are checked during import is parsed instead. In a model of a typical share, the cache build for 50 files takes about 10 seconds instead of 17.
+- The sample picker in the analysis editor opens faster: it no longer reads each source's full header to show its technique, and it no longer waits for a network share to report when each Cell's last file changed; the last known time is shown and refreshed in the background.
+
+## 0.29.0-alpha.66 - 2026-12-06
+
+### Bug fixes
+
+- Importing from a network share is much faster: files are checked in parallel, each file is read over the network once for its cache instead of twice, BioLogic `.mpr` files are read once while they are checked instead of three times, and nothing is re-read while the library is being written. In a model of a typical share, 50 files now import in about 26 seconds instead of 108. The checks that stop a file changed during import are unchanged.
+- The Cell Database opens faster on large libraries: the list no longer reads each source's full header, and unused space in the library file is reclaimed at startup when it is large.
+- Settings → Cache warns when the data folder path is so long that cache files would pass the Windows path limit, and says how short it must be.
+
 ## 0.29.0-alpha.65 - 2026-12-06
 
 ### Bug fixes

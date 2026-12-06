@@ -211,7 +211,9 @@ Cellxplorer/
 │       ├── api_guard.py            Per-launch window token and Host check for the local API (Spec 126.14)
 │       ├── assets/                 Bundled browser assets for portable reports; mcp_explainers.json, mcp_style_groups.json
 │       │                           is generated from the frontend explainers (Spec 126.7)
-│       ├── migrations/             Forward-only database migration registry and revisions
+│       ├── migrations/             Forward-only database migration registry and revisions;
+│       │                           0008 adds the Cell-list covering index and its statistic (Spec 128);
+│       │                           0009 the sample picker's covering expression index (Spec 128.1)
 │       ├── routers/                FastAPI `/api` endpoint modules
 │       │   ├── automation.py       Pause/resume for background automation
 │       │   ├── import_search.py    Indexed discovery and root-management API (Spec 060)
@@ -292,6 +294,9 @@ Cellxplorer/
 │           ├── import_search_watch.py Stoppable recursive Windows change subscriptions (Spec 063)
 │           ├── import_search_worker.py Spawned source discovery and header enrichment
 │           ├── filesystem_cleanup.py Bounded strict cleanup for owned disposable trees
+│           ├── network_paths.py    Network-location classification (UNC, mapped drives) and its test seam (Spec 128)
+│           ├── database_maintenance.py SQLite freelist VACUUM/incremental vacuum and list-index statistics (Spec 128)
+│           ├── data_path_length.py Startup/Settings check that the data folder leaves room for the longest cache path (Spec 128)
 │           ├── import_search_diagnostics.py Opt-in local JSONL scan tracing
 │           ├── import_search_transport.py Atomic local scan-batch spool
 │           ├── windows_known_folders.py  Windows Known Folder API with per-folder fallbacks (Spec 035.3)
@@ -482,6 +487,9 @@ Cellxplorer/
 │   ├── test_import_search_diagnostics.py Local trace isolation and metadata omission
 │   ├── test_import_search_headers.py Bounded reader deadlines, crash isolation and cancellation
 │   ├── test_header_io.py Header I/O fallbacks, source-change guards and resource ownership
+│   ├── test_network_import.py      Network registration pool, hash-before-write, staged cache builds, inspection reuse (Spec 128)
+│   ├── test_library_database.py    Cell-list query parity, covering-index plans, migrations 0008/0009, picker tail mtimes, freelist maintenance (Specs 128/128.1)
+│   ├── test_data_path_length.py    Data-folder path-length check and the test runner's short data root (Spec 128)
 │   ├── test_import_search_live.py   Native changes, safe deltas, fallback and interval gates (Spec 063)
 │   ├── test_biologic_mpr.py          Independent BioLogic MPR reader tests (Spec 041.1)
 │   ├── test_biologic_gcpl.py         BioLogic GCPL canonical mapping tests (Spec 041.2)
@@ -557,6 +565,7 @@ Cellxplorer/
 │   ├── profile_import_search.py     Disposable indexed-search catalog benchmark (Spec 060)
 │   ├── benchmark_index_headers.py   Read-only real-folder serial/parallel parity and rescan benchmark
 │   ├── benchmark_header_pass.py     Disposable local header pass with a simulated search refresh (Spec 127)
+│   ├── profile_network_import.py    Disposable whole-import I/O accounting and SMB latency model (Spec 128)
 │   ├── capture_import_search_parity.py Captures the indexing parity snapshot on a reference commit (Spec 127)
 │   ├── profile_import_search_filters.py Disposable whole-catalog filter/relationship benchmark (Spec 064)
 │   ├── smoke_import_search.py       Frozen-backend indexing/recovery smoke in disposable data
@@ -572,7 +581,7 @@ Cellxplorer/
 │   ├── release_channel_policy.py   Future-Stable Beta/Alpha release gate (Specs 023/053.2)
 │   ├── release_channels.py         Manifest-only three-channel branch contract gate (Specs 023/053.2)
 │   ├── verify_updater_manifest.py  Channel-aware latest.json validation
-│   └── run_backend_tests.py        Unified bounded backend/frontend test runner for preflight
+│   └── run_backend_tests.py        Unified bounded backend/frontend test runner for preflight; deep checkouts get a short temp data root
 ├── .github/workflows/              GitHub Actions CI and release automation
 │   ├── preflight.yml               Clean Windows preflight on main pushes
 │   └── release.yml                 Signed Stable/Beta/Alpha publishing on v* tags (Specs 019/023/053.2)
