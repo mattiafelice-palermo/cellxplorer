@@ -109,6 +109,39 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(state["metadata_ready"], 0)
         self.assertEqual(state["metadata_unavailable"], 0)
 
+    def test_attention_groups_each_file_under_one_reason_and_pages_without_contents(self):
+        # Spec 129 F.
+        items = []
+        for index in range(3):
+            item = fact(f"C:\\cycling\\locked_{index}.xlsx")
+            item.update(recognition="pending", metadata_state="unavailable")
+            items.append(item)
+        header = fact("C:\\cycling\\header.ndax")
+        header.update(metadata_state="unavailable")
+        excluded = fact("C:\\cycling\\summary.xlsx")
+        excluded.update(recognition="unsupported", metadata_state="unavailable")
+        waiting = fact("C:\\cycling\\waiting.mpr")
+        waiting.update(metadata_state="pending")
+        ready = fact("C:\\cycling\\ready.ndax")
+        disabled = fact("C:\\cycling\\disabled.ndax")
+        disabled.update(metadata_state="disabled")
+        self.catalog.apply_batch("root", "one", [*items, header, excluded, waiting, ready, disabled])
+
+        result = self.catalog.attention("root")
+        self.assertEqual(result["totals"], {"unreadable": 3, "metadata_unavailable": 1, "excluded": 1, "pending": 1})
+        self.assertEqual(result["files"], [])
+        # The location summary counts unreadable files once, not also as pending.
+        self.assertEqual(self.catalog.roots()[0]["pending"], 1)
+
+        page = self.catalog.attention("root", "unreadable", offset=1, limit=1)
+        self.assertEqual(page["total"], 3)
+        self.assertEqual([item["name"] for item in page["files"]], ["locked_1.xlsx"])
+        self.assertEqual(set(page["files"][0]), {"path", "name", "extension", "size", "modified_at"})
+        self.assertEqual(self.catalog.attention("root", "excluded")["files"][0]["name"], "summary.xlsx")
+        self.assertEqual(self.catalog.attention("other")["totals"]["unreadable"], 0)
+        with self.assertRaises(ValueError):
+            self.catalog.attention("root", "everything")
+
     def test_gcpl_upgrade_expires_only_stale_mass_and_search_text(self):
         item = fact(r"C:\cycling\units.mpr")
         item.update(extension=".mpr", metadata={"technique": "GCPL", "active_mass_mg": "12345.6"})

@@ -101,6 +101,19 @@ def refresh(value: dict):
     return {"queued": True}
 
 
+@router.get("/roots/{root_id}/attention")
+def root_attention(root_id: str, reason: str | None = None,
+                   offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200)):
+    """Spec 129 F: which files in a search location are not fully indexed, and why."""
+    service = get_indexer()
+    if not any(root["id"] == root_id for root in service.catalog.roots(counts=False)):
+        raise HTTPException(404, "No such search location")
+    try:
+        return service.catalog.attention(root_id, reason, offset=offset, limit=limit)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @router.post("/rebuild")
 def rebuild():
     get_indexer().rebuild()

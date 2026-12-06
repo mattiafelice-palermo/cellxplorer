@@ -1,0 +1,165 @@
+import {
+  Alert, Button, Center, Group, Loader, Modal, Pagination, ScrollArea, SegmentedControl, Stack, Table, Text,
+} from "@mantine/core";
+import { IconCircleCheck, IconInfoCircle, IconRefresh } from "@tabler/icons-react";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+
+import { get, post } from "../api";
+import {
+  attentionFileFolder, defaultAttentionReason, formatAttentionSize, SEARCH_ATTENTION_INFO,
+  SEARCH_ATTENTION_REASONS, type SearchAttentionReason, type SearchAttentionResult,
+} from "../searchAttention";
+
+const PAGE_SIZE = 50;
+
+/**
+ * Spec 129 F: the files of one search location that are not fully indexed,
+ * grouped by reason, with Retry where the user can act.
+ */
+export function SearchAttentionModal({
+  rootId, rootPath, scanning, onClose,
+}: {
+  rootId: string | null;
+  rootPath: string;
+  scanning: boolean;
+  onClose: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [reason, setReason] = useState<SearchAttentionReason | null>(null);
+  const [page, setPage] = useState(1);
+  const [retried, setRetried] = useState(false);
+
+  useEffect(() => {
+    setReason(null);
+    setPage(1);
+    setRetried(false);
+  }, [rootId]);
+
+  const totals = useQuery({
+    queryKey: ["search-attention", rootId, "totals"],
+    queryFn: () => get<SearchAttentionResult>(`/api/import-search/roots/${encodeURIComponent(rootId ?? "")}/attention`),
+    enabled: rootId !== null,
+    refetchInterval: scanning ? 2000 : false,
+  });
+  const shown = reason ?? defaultAttentionReason(totals.data?.totals);
+  const files = useQuery({
+    queryKey: ["search-attention", rootId, shown, page],
+    queryFn: () => get<SearchAttentionResult>(
+      `/api/import-search/roots/${encodeURIComponent(rootId ?? "")}/attention?reason=${shown}&offset=${(page - 1) * PAGE_SIZE}&limit=${PAGE_SIZE}`,
+    ),
+    enabled: rootId !== null && totals.isSuccess,
+    placeholderData: keepPreviousData,
+    refetchInterval: scanning ? 2000 : false,
+  });
+  const retry = useMutation({
+    mutationFn: () => post("/api/import-search/refresh", { root_id: rootId }),
+    onSuccess: () => {
+      setRetried(true);
+      void queryClient.invalidateQueries({ queryKey: ["file-search-settings"] });
+      void queryClient.invalidateQueries({ queryKey: ["search-attention", rootId] });
+    },
+  });
+
+  const info = SEARCH_ATTENTION_INFO[shown];
+  const total = files.data?.reason === shown ? files.data.total : totals.data?.totals[shown] ?? 0;
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const counts = totals.data?.totals;
+
+  return (
+    <Modal opened={rootId !== null} onClose={onClose} title="Files not fully indexed" size="xl">
+      <Stack gap="sm">
+        <Text size="sm" c="dimmed" style={{ overflowWrap: "anywhere" }}>{rootPath}</Text>
+        {totals.isPending ? (
+          <Center h={160}><Loader /></Center>
+        ) : totals.isError ? (
+          <Alert color="red" title="The file list could not be loaded">
+            <Group gap="xs">
+              <Text size="sm">{totals.error.message}</Text>
+              <Button size="compact-sm" variant="default" onClick={() => void totals.refetch()}>Retry</Button>
+            </Group>
+          </Alert>
+        ) : (
+          <>
+            <SegmentedControl
+              fullWidth
+              value={shown}
+              onChange={(value) => { setReason(value as SearchAttentionReason); setPage(1); }}
+              data={SEARCH_ATTENTION_REASONS.map((item) => ({
+                value: item,
+                label: `${SEARCH_ATTENTION_INFO[item].label} (${(counts?.[item] ?? 0).toLocaleString()})`,
+              }))}
+            />
+            <Alert
+              color={info.actionable && total > 0 ? "orange" : "gray"}
+              variant="light"
+              icon={info.actionable ? <IconInfoCircle size={16} /> : <IconCircleCheck size={16} />}
+              p="xs"
+            >
+              <Group justify="space-between" wrap="nowrap" gap="sm" align="flex-start">
+                <Text size="sm">{info.explanation}</Text>
+                {info.actionable && total > 0 && (
+                  <Button
+                    size="compact-sm"
+                    variant="default"
+                    leftSection={<IconRefresh size={14} />}
+                    loading={retry.isPending}
+                    disabled={scanning}
+                    onClick={() => retry.mutate()}
+                    style={{ flex: "none" }}
+                  >
+                    Retry
+                  </Button>
+                )}
+              </Group>
+            </Alert>
+            {(retried || scanning) && info.actionable && (
+              <Text size="xs" c="dimmed" role="status">
+                {scanning ? "Checking this location again. The list updates as files are read." : "Retry queued."}
+              </Text>
+            )}
+            {retry.isError && <Text size="xs" c="red">{retry.error.message}</Text>}
+            {total === 0 ? (
+              <Text size="sm" c="dimmed" p="sm">No files here.</Text>
+            ) : (
+              <>
+                <ScrollArea h={360} offsetScrollbars>
+                  <Table striped highlightOnHover verticalSpacing={4} fz="sm">
+                    <Table.Thead>
+                      <Table.Tr>
+                        <Table.Th>File</Table.Th>
+                        <Table.Th>Folder</Table.Th>
+                        <Table.Th ta="right">Size</Table.Th>
+                        <Table.Th>Modified</Table.Th>
+                      </Table.Tr>
+                    </Table.Thead>
+                    <Table.Tbody style={{ opacity: files.isPlaceholderData ? 0.55 : 1 }}>
+                      {(files.data?.files ?? []).map((file) => (
+                        <Table.Tr key={file.path}>
+                          <Table.Td style={{ overflowWrap: "anywhere" }}>{file.name}</Table.Td>
+                          <Table.Td>
+                            <Text size="xs" c="dimmed" truncate="start" maw={320} title={attentionFileFolder(file.path)}>
+                              {attentionFileFolder(file.path)}
+                            </Text>
+                          </Table.Td>
+                          <Table.Td ta="right" style={{ whiteSpace: "nowrap" }}>{formatAttentionSize(file.size)}</Table.Td>
+                          <Table.Td style={{ whiteSpace: "nowrap" }}>{new Date(file.modified_at).toLocaleString()}</Table.Td>
+                        </Table.Tr>
+                      ))}
+                    </Table.Tbody>
+                  </Table>
+                </ScrollArea>
+                <Group justify="space-between">
+                  <Text size="xs" c="dimmed">
+                    {`${((page - 1) * PAGE_SIZE + 1).toLocaleString()}–${Math.min(page * PAGE_SIZE, total).toLocaleString()} of ${total.toLocaleString()} files`}
+                  </Text>
+                  {pages > 1 && <Pagination size="sm" total={pages} value={page} onChange={setPage} />}
+                </Group>
+              </>
+            )}
+          </>
+        )}
+      </Stack>
+    </Modal>
+  );
+}

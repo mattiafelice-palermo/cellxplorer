@@ -207,13 +207,51 @@ class Catalog:
                 FROM roots r LEFT JOIN (
                   SELECT m.root_id,
                     sum(e.recognition!='unsupported') AS count,
-                    sum(e.recognition!='unsupported' AND (e.recognition='pending' OR e.metadata_state='pending')) AS pending,
+                    sum(e.recognition!='unsupported' AND e.metadata_state!='unavailable' AND (e.recognition='pending' OR e.metadata_state='pending')) AS pending,
                     sum(e.recognition='unsupported') AS excluded,
                     sum(e.recognition!='unsupported' AND e.metadata_state='ready') AS metadata_ready,
                     sum(e.recognition!='unsupported' AND e.metadata_state='unavailable') AS metadata_unavailable
                   FROM memberships m JOIN entries e INDEXED BY entry_search_state ON e.canonical=m.canonical
                   GROUP BY m.root_id
                 ) s ON s.root_id=r.id ORDER BY r.path""")]
+
+    # Spec 129 F: why a file in a search location is not fully indexed. Each
+    # file falls under at most one reason; the order is the display order.
+    ATTENTION_REASONS = {
+        "unreadable": "e.recognition='pending' AND e.metadata_state='unavailable'",
+        "metadata_unavailable": "e.recognition='recognized' AND e.metadata_state='unavailable'",
+        "excluded": "e.recognition='unsupported'",
+        "pending": "e.recognition!='unsupported' AND e.metadata_state!='unavailable' "
+                   "AND (e.recognition='pending' OR e.metadata_state='pending')",
+    }
+
+    def attention(self, root_id: str, reason: str | None = None, *, offset: int = 0, limit: int = 50) -> dict:
+        """Per-reason totals for one search location, and one page of the files
+        under ``reason``: paths, sizes and dates only, never file contents."""
+        if reason is not None and reason not in self.ATTENTION_REASONS:
+            raise ValueError("Unknown attention reason")
+        totals_sql = ",".join(
+            f"coalesce(sum({clause}),0) AS {name}" for name, clause in self.ATTENTION_REASONS.items()
+        )
+        with self.connect() as db:
+            row = db.execute(
+                f"""SELECT {totals_sql} FROM memberships m
+                    JOIN entries e INDEXED BY entry_search_state ON e.canonical=m.canonical
+                    WHERE m.root_id=?""",
+                (root_id,),
+            ).fetchone()
+            totals = {name: int(row[name] or 0) for name in self.ATTENTION_REASONS}
+            files: list[dict] = []
+            if reason is not None:
+                files = [dict(item) for item in db.execute(
+                    f"""SELECT e.path, e.name, e.extension, e.size, e.modified_at FROM memberships m
+                        JOIN entries e ON e.canonical=m.canonical
+                        WHERE m.root_id=? AND {self.ATTENTION_REASONS[reason]}
+                        ORDER BY e.name_fold, e.canonical LIMIT ? OFFSET ?""",
+                    (root_id, limit, offset),
+                )]
+        return {"totals": totals, "reason": reason, "offset": offset, "limit": limit,
+                "total": totals.get(reason, 0) if reason else 0, "files": files}
 
     def root_state(self, root_id: str, **values):
         allowed = {"status", "last_attempt", "last_success", "message", "generation", "canonical_root", "discovered"}
