@@ -3,7 +3,7 @@ import {
 } from "@mantine/core";
 import { IconAlertTriangle, IconCircleCheck, IconRefresh } from "@tabler/icons-react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { get, post } from "../api";
 import {
@@ -22,6 +22,7 @@ export function SearchAttentionModal({
 }: {
   rootId: string | null;
   rootPath: string;
+  /** The location is queued or being scanned. */
   scanning: boolean;
   onClose: () => void;
 }) {
@@ -30,19 +31,38 @@ export function SearchAttentionModal({
   const [reasonChosen, setReasonChosen] = useState(false);
   const [page, setPage] = useState(1);
   const [retried, setRetried] = useState(false);
+  // A Retry scan can be queued and finish between two settings polls, so the
+  // list keeps polling for a while after Retry even if no scan is seen, and
+  // refreshes once more when a seen scan ends.
+  const [awaitingScan, setAwaitingScan] = useState(false);
+  const polling = scanning || awaitingScan;
+  const wasScanning = useRef(scanning);
+  useEffect(() => {
+    if (wasScanning.current && !scanning) {
+      setAwaitingScan(false);
+      void queryClient.invalidateQueries({ queryKey: ["search-attention", rootId] });
+    }
+    wasScanning.current = scanning;
+  }, [queryClient, rootId, scanning]);
+  useEffect(() => {
+    if (!awaitingScan) return;
+    const timer = window.setTimeout(() => setAwaitingScan(false), 20_000);
+    return () => window.clearTimeout(timer);
+  }, [awaitingScan]);
 
   useEffect(() => {
     setReason(null);
     setReasonChosen(false);
     setPage(1);
     setRetried(false);
+    setAwaitingScan(false);
   }, [rootId]);
 
   const totals = useQuery({
     queryKey: ["search-attention", rootId, "totals"],
     queryFn: () => get<SearchAttentionResult>(`/api/import-search/roots/${encodeURIComponent(rootId ?? "")}/attention`),
     enabled: rootId !== null,
-    refetchInterval: scanning ? 2000 : false,
+    refetchInterval: polling ? 2000 : false,
   });
   const shown = reason ?? defaultAttentionReason(totals.data?.totals);
   // Keep the reason shown while the counts refresh during a scan; move on by
@@ -65,12 +85,13 @@ export function SearchAttentionModal({
     ),
     enabled: rootId !== null && totals.isSuccess,
     placeholderData: keepPreviousData,
-    refetchInterval: scanning ? 2000 : false,
+    refetchInterval: polling ? 2000 : false,
   });
   const retry = useMutation({
     mutationFn: () => post("/api/import-search/refresh", { root_id: rootId }),
     onSuccess: () => {
       setRetried(true);
+      setAwaitingScan(true);
       void queryClient.invalidateQueries({ queryKey: ["file-search-settings"] });
       void queryClient.invalidateQueries({ queryKey: ["search-attention", rootId] });
     },
@@ -134,7 +155,9 @@ export function SearchAttentionModal({
             </Alert>
             {(retried || scanning) && info.actionable && (
               <Text size="xs" c="dimmed" role="status">
-                {scanning ? "Checking this location again. The list updates as files are read." : "Retry queued."}
+                {scanning
+                  ? "Checking this location again. The list updates as files are read."
+                  : awaitingScan ? "Retry queued." : "Checked again."}
               </Text>
             )}
             {retry.isError && <Text size="xs" c="red">{retry.error.message}</Text>}

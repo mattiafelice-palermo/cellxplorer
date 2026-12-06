@@ -89,7 +89,7 @@ export function FileSearchSettings({ initialPath, onDialogChange, compact = fals
       <Modal opened={rebuilding} onClose={() => setRebuilding(false)} title="Rebuild search catalog"><Stack><Text size="sm">Recreate indexed file information from enabled search locations? Search results will return as scanning progresses.</Text><Group justify="flex-end"><Button variant="default" onClick={() => setRebuilding(false)}>Cancel</Button><Button loading={operation.isPending} onClick={() => operation.mutate({ url: "/api/import-search/rebuild" })}>Rebuild</Button></Group></Stack></Modal>
       {(() => {
         const attentionState = query.data?.roots.find((item) => item.id === attentionRoot);
-        return <SearchAttentionModal rootId={attentionRoot} rootPath={attentionState?.path ?? config.roots.find((r) => r.id === attentionRoot)?.path ?? ""} scanning={attentionState?.status === "scanning"} onClose={() => setAttentionRoot(null)} />;
+        return <SearchAttentionModal rootId={attentionRoot} rootPath={attentionState?.path ?? config.roots.find((r) => r.id === attentionRoot)?.path ?? ""} scanning={["queued", "scanning"].includes(attentionState?.status ?? "")} onClose={() => setAttentionRoot(null)} />;
       })()}
       {browse && <Suspense fallback={<Text size="sm">Opening folder chooser…</Text>}><FolderPicker opened loading={mutation.isPending} mode="folder" folderPurpose="search" initialPath={path || initialPath} onClose={() => setBrowse(false)} onFolderConfirm={(folder) => save({ roots: [...config.roots, { id: crypto.randomUUID(), path: folder, enabled: true }] })} /></Suspense>}
     </>}

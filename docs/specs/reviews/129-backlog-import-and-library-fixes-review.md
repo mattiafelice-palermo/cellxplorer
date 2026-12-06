@@ -40,7 +40,22 @@ Reviewed at `956e8a43` (A–J, with H as the folder-flash fix). Fixes landed in 
 
 ### Step 2: browser exercise
 
-Recorded below once the reviewer reports.
+Run on the isolated review servers against the code before `45c183fa`. The Vite server stopped
+twice near the end, so part I was exercised through the API only (browse, header hints, list-sources
+and indexing all marked the scratch placeholders online-only, and their attributes never changed,
+so nothing was downloaded). A–H and J were exercised in the browser.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | Medium | F: after Retry the attention list could freeze on old counts. It polled only while the location's status was `scanning`, which a short scan can pass through between two settings polls (via `queued`), and nothing refreshed when a scan ended. | Fixed: it polls while the location is queued or scanning, keeps polling for 20 s after Retry even if no scan is seen, and refreshes once when a scan ends. The status line ends on "Checked again." |
+| 2 | Medium | J: a 409 name conflict was not marked on the card. | Same cause as round 2 code finding 2; fixed in `4ac34f25`. |
+| 3 | Low | D: an unreachable share was reported as missing. | Same as round 2 code finding 3; fixed in `4ac34f25`. |
+| 4 | Low | D: every first open sent a listing without `remembered: true`, holding a backend thread about 40 s on an unreachable host. | Same as round 1 code finding 3; fixed in `45c183fa`. |
+| 5 | Nit | E: the same-name duplicate alert did not say which copy; two Undos applied out of order reordered drafts. | The alert names the kept copy's folder (`4ac34f25`). Only the latest removal has an Undo now, so out-of-order Undo no longer exists. |
+| 6 | Nit | A: the disabled X and the footer button are both named "Close". | Kept: the X is disabled and its description gives the reason, as the UI/UX step asked. |
+
+Seen but not from Spec 129: typing in the Library search clears the Cell selection, and opening an
+analysis logs React's "Cannot update a component while rendering" warning.
 
 ### Step 3: UI/UX quality
 
