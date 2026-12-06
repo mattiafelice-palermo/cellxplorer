@@ -2328,6 +2328,20 @@ class ImportFlowTests(unittest.TestCase):
                 )
             self.assertEqual(missing.exception.status_code, 404)
 
+    def test_remembered_folder_state_tells_unreachable_from_missing(self):
+        # A share that fails fast is unreachable, not gone; a file is not a folder.
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "a.ndax").write_bytes(b"cell")
+            self.assertIsNone(files._remembered_folder_state(str(folder)))
+            self.assertEqual(files._remembered_folder_state(str(folder / "gone")), "missing")
+            self.assertEqual(files._remembered_folder_state(str(folder / "a.ndax")), "not_a_folder")
+            refused = OSError(53, "The network path was not found")
+            with patch.object(files.os, "stat", side_effect=refused):
+                self.assertEqual(files._remembered_folder_state(r"\\nas\share\runs"), "unreachable")
+            with patch.object(files.os, "stat", side_effect=PermissionError(13, "Access is denied")):
+                self.assertEqual(files._remembered_folder_state(str(folder)), "unreachable")
+
     def test_quick_access_skips_network_probes_and_exposes_roots_and_default_path(self):
         unc_path = Path(r"\\offline-nas\cycler-share\data")
         with patch.object(Path, "is_dir", side_effect=AssertionError("is_dir probed network path")), \

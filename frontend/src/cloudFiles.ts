@@ -66,3 +66,6 @@ export function saveOnlineOnlyAutoDownload(storage: StorageLike, value: boolean)
 export const ONLINE_ONLY_LABEL = "Online only";
 export const ONLINE_ONLY_EXPLANATION =
   "Stored online only (OneDrive or SharePoint). CellXplorer does not read it until you preview or import it, because reading downloads the whole file.";
+
+/** Light blue for the online-only cloud icon (owner choice); blue-5 keeps 3:1 on white. */
+export const ONLINE_ONLY_ICON_COLOR = "light-dark(var(--mantine-color-blue-5), var(--mantine-color-blue-3))";

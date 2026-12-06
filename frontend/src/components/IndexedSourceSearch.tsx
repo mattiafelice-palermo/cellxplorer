@@ -3,7 +3,7 @@ import { importedSourceLabel, renamedImportedCells, subscribeImportedCellNames }
 import { ActionIcon, Alert, Badge, Button, Checkbox, Group, Highlight, Paper, Popover, ScrollArea, Stack, Text, TextInput, Tooltip, Box } from "@mantine/core";
 import { useDebouncedValue, useResizeObserver } from "@mantine/hooks";
 import { IconArrowDown, IconArrowUp, IconArrowLeft, IconCloud, IconX, IconFolder, IconInfoCircle, IconSearch, IconSettings } from "@tabler/icons-react";
-import { ONLINE_ONLY_ICON_COLOR } from "./OnlineOnlyDownload";
+import { ONLINE_ONLY_ICON_COLOR } from "../cloudFiles";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { get, post, type ImportBrowseEntry } from "../api";

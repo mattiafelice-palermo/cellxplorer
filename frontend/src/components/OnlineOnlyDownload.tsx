@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Button, Checkbox, Group, Modal, Paper, Stack, Switch, Text, Title, Tooltip } from "@mantine/core";
 import { IconCloud } from "@tabler/icons-react";
 import {
   loadOnlineOnlyAutoDownload,
   ONLINE_ONLY_EXPLANATION,
+  ONLINE_ONLY_ICON_COLOR,
   ONLINE_ONLY_LABEL,
   ONLINE_ONLY_PREFERENCE_CHANGED,
+  onlineOnlyDownload,
   onlineOnlyImportText,
   saveOnlineOnlyAutoDownload,
 } from "../cloudFiles";
@@ -40,15 +42,15 @@ export function useOnlineOnlyAutoDownload(): [boolean, (value: boolean) => void]
 }
 
 /** Light blue, an owner decision (Spec 129 I), so online-only files stand out from local ones. */
-export const ONLINE_ONLY_ICON_COLOR = "light-dark(var(--mantine-color-blue-4), var(--mantine-color-blue-3))";
 
 /** File-row icon for an online-only file: the cloud replaces the plain file icon. */
-export function OnlineOnlyFileIcon({ size = 17 }: { size?: number }) {
+/** `color` overrides the light blue where the row behind it is filled (selected rows). */
+export function OnlineOnlyFileIcon({ size = 17, color }: { size?: number; color?: string }) {
   return (
     <Tooltip label={ONLINE_ONLY_EXPLANATION} multiline w={320} withArrow>
       <IconCloud
         size={size}
-        color={ONLINE_ONLY_ICON_COLOR}
+        color={color ?? ONLINE_ONLY_ICON_COLOR}
         aria-label={ONLINE_ONLY_LABEL}
         role="img"
         style={{ flexShrink: 0 }}
@@ -117,9 +119,9 @@ export function OnlineOnlyDownloadModal({
             description="You can change this in Settings → File search."
           />
           <Group justify="flex-end" gap="sm">
-            <Button variant="default" onClick={onCancel}>Cancel</Button>
+            {/* Focus starts on Cancel so Enter never starts a large download. */}
+            <Button variant="default" data-autofocus onClick={onCancel}>Cancel</Button>
             <Button
-              data-autofocus
               onClick={() => {
                 if (dontAsk) setAutoDownload(true);
                 onConfirm();
@@ -132,4 +134,44 @@ export function OnlineOnlyDownloadModal({
       )}
     </Modal>
   );
+}
+
+interface ListedFile {
+  path: string | null;
+  relative_path?: string;
+  size: number;
+  online_only?: boolean;
+}
+
+/**
+ * Spec 129 I: asks once before an import reads online-only files. Callers pass
+ * the list-sources result, whose online-only flags come from a fresh stat, so
+ * neither stale search-index facts nor a folder's members are missed.
+ */
+export function useOnlineOnlyImportGate(): { ask: (files: readonly ListedFile[]) => Promise<boolean>; asking: boolean; modal: ReactNode } {
+  const [autoDownload] = useOnlineOnlyAutoDownload();
+  const [pending, setPending] = useState<{ count: number; bytes: number } | null>(null);
+  const resolveRef = useRef<((allowed: boolean) => void) | null>(null);
+  const ask = useCallback((files: readonly ListedFile[]) => {
+    const download = onlineOnlyDownload(files.map((file) => ({
+      path: file.path ?? file.relative_path ?? "",
+      kind: "file" as const,
+      size: file.size,
+      online_only: file.online_only,
+    })));
+    if (download.count === 0 || autoDownload) return Promise.resolve(true);
+    resolveRef.current?.(false);
+    return new Promise<boolean>((resolve) => {
+      resolveRef.current = resolve;
+      setPending(download);
+    });
+  }, [autoDownload]);
+  const settle = (allowed: boolean) => {
+    const resolve = resolveRef.current;
+    resolveRef.current = null;
+    setPending(null);
+    resolve?.(allowed);
+  };
+  const modal = <OnlineOnlyDownloadModal download={pending} onCancel={() => settle(false)} onConfirm={() => settle(true)} />;
+  return { ask, asking: pending !== null, modal };
 }

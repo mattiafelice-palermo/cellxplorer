@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import stat as stat_module
 import re
 import threading
 import contextvars
@@ -2110,12 +2111,15 @@ _remembered_folder_probe_pool = ThreadPoolExecutor(
 
 def _remembered_folder_state(path: str) -> str | None:
     target = source_io_path(Path(path).expanduser())
+    # os.path.isdir/exists hide every OSError as "missing"; a share that
+    # refuses quickly (network name not found, access denied) is unreachable.
     try:
-        if os.path.isdir(target):
-            return None
-        return "missing" if not os.path.exists(target) else "not_a_folder"
-    except OSError:
+        info = os.stat(target)
+    except (FileNotFoundError, NotADirectoryError):
+        return "missing"
+    except (OSError, ValueError):
         return "unreachable"
+    return None if stat_module.S_ISDIR(info.st_mode) else "not_a_folder"
 
 
 def probe_remembered_import_folder(

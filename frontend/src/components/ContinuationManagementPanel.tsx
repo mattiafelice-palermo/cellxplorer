@@ -44,6 +44,7 @@ import {
   invalidateSourceScientificQueries,
 } from "../features/analyses/workspace/analysisQueryCache";
 import { ImportFilesystemPickerModal, ImportSourceSelection } from "./ImportFilesystemPickerModal";
+import { useOnlineOnlyImportGate } from "./OnlineOnlyDownload";
 import { ContinuationSourceList } from "./ContinuationSourceList";
 import { FolderTrackingSettingsModal } from "./FolderTrackingSettingsModal";
 import { MergeCellModal } from "./MergeCellModal";
@@ -316,14 +317,17 @@ export function ContinuationManagementPanel({
     },
   });
 
+  const onlineOnlyGate = useOnlineOnlyImportGate();
   const loadStagedSources = async ({ filePaths, folderPaths, readModes = {} }: ImportSourceSelection) => {
     setPickerLoading(true);
     try {
-      let paths = filePaths;
-      if (folderPaths.length) {
-        const listed = await post<ImportFolderSelectionResult>("/api/imports/list-sources", { file_paths: filePaths, folder_paths: folderPaths, screen_sources: true });
-        paths = listed.files.map((file) => file.path).filter((path): path is string => Boolean(path));
-      }
+      // Listing also stats each file, so the online-only question uses fresh
+      // flags for direct files and folder members alike (Spec 129 I).
+      const listed = await post<ImportFolderSelectionResult>("/api/imports/list-sources", { file_paths: filePaths, folder_paths: folderPaths, screen_sources: folderPaths.length > 0 });
+      const paths = folderPaths.length
+        ? listed.files.map((file) => file.path).filter((path): path is string => Boolean(path))
+        : filePaths;
+      if (!(await onlineOnlyGate.ask(listed.files))) return;
       const inspected = await inspectPathsWithReadModes(paths, readModes, (group, read_mode) => post<ImportInspectResult>("/api/imports/inspect-paths", { paths: group, read_mode }));
       if (inspected.failures.length > 0) {
         const details = inspected.failures
@@ -460,7 +464,8 @@ export function ContinuationManagementPanel({
       />
 
       <MergeCellModal opened={mergeOpen} cell={cell} onClose={() => setMergeOpen(false)} onMerged={onChanged} />
-      <ImportFilesystemPickerModal opened={pickerOpen} loading={pickerLoading} onClose={() => setPickerOpen(false)} onConfirm={loadStagedSources} />
+      <ImportFilesystemPickerModal opened={pickerOpen} loading={pickerLoading} onClose={() => setPickerOpen(false)} onConfirm={loadStagedSources} escapeBlocked={onlineOnlyGate.asking} />
+      {onlineOnlyGate.modal}
       <FolderTrackingSettingsModal
         opened={trackingSettingsOpen}
         config={folderWatchDraft}

@@ -41,6 +41,7 @@ function harness(overrides: Record<string, any> = {}, readModes = {}) {
     "./SavedSearchMenu": { SavedSearchMenu: "SavedSearchMenu" },
     "./IndexedSearchFilters": { IndexedSearchFilters: "IndexedSearchFilters" },
     "./FileSearchSettings": {}, "../importSearchFilters": filtersPolicy, "../importSearch": searchPolicy,
+    "../cloudFiles": { ONLINE_ONLY_ICON_COLOR: "blue" },
     "../importPathBreadcrumbs": { importPathsEqual: (a: string, b: string) => a.toLowerCase() === b.toLowerCase() },
     "../importBrowserSelection": { toggleImportFileSelection: (_file: any, _available: any, selected: Map<string, any>) => ({ selected: new Map(selected).set(file.path, file) }) },
   };

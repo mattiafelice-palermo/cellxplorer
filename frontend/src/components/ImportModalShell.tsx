@@ -1,6 +1,6 @@
 import { Group, Modal, Text, Tooltip } from "@mantine/core";
 import { IconInfoCircle } from "@tabler/icons-react";
-import { ReactNode } from "react";
+import { ReactNode, useId } from "react";
 
 import styles from "./ImportModalShell.module.css";
 
@@ -65,6 +65,7 @@ export function ImportModalShell({
   fill?: boolean;
   children: ReactNode;
 }) {
+  const closeReasonId = useId();
   return (
     <Modal
       opened={opened}
@@ -72,7 +73,11 @@ export function ImportModalShell({
       closeOnEscape={!closeDisabled && !escapeDisabled}
       closeButtonProps={closeDisabled ? {
         "aria-disabled": true,
-        "aria-label": closeDisabledReason ?? "Close is unavailable right now",
+        // The name stays "Close"; the reason is its description. Mantine's own
+        // close button cannot take a Mantine Tooltip, so the title attribute
+        // shows the reason on hover.
+        "aria-label": "Close",
+        "aria-describedby": closeDisabledReason ? closeReasonId : undefined,
         title: closeDisabledReason,
         style: { opacity: 0.4, cursor: "not-allowed" },
       } : undefined}
@@ -108,6 +113,9 @@ export function ImportModalShell({
       transitionProps={{ duration: 0 }}
       classNames={{ content: styles.content, body: styles.body }}
     >
+      {closeDisabled && closeDisabledReason && (
+        <span id={closeReasonId} style={{ display: "none" }}>{closeDisabledReason}</span>
+      )}
       <div className={fill ? styles.workFill : styles.work}>{children}</div>
       <div className={styles.footer}>
         {notice !== undefined && notice !== null && <div className={styles.slot}>{notice}</div>}

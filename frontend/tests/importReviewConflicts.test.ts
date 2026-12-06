@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   batchDuplicateOf,
   draftConflictLabel,
+  stagedFileDisplayName,
   duplicateRemovalPlan,
   duplicateRemovalTooltip,
   existingCellNameIndex,
@@ -35,7 +36,7 @@ test("an exact copy inside the batch keeps the first copy and labels the others"
     draft("old-copy", "h3", { import_match: registered }),
   ];
   const duplicates = batchDuplicateOf(drafts);
-  assert.deepEqual([...duplicates], [["a-copy", { staged_name: "a", filename: "a.ndax" }]]);
+  assert.deepEqual([...duplicates], [["a-copy", { staged_name: "a", filename: "a.ndax", source_path: null }]]);
   assert.deepEqual(includedReviewDrafts(drafts).map((item) => item.staged_name), ["a", "b"]);
   const plan = duplicateRemovalPlan(drafts);
   assert.deepEqual(plan.alreadyImported, ["old", "old-copy"]);
@@ -51,7 +52,7 @@ test("name conflicts name the existing Cell and the colliding staged files", () 
   const existing = existingCellNameIndex([{ id: 7, name: "Taken" }]);
   const conflicts = reviewNameConflicts(drafts, existing);
   assert.deepEqual(conflicts.byStagedName.get("y"), { kind: "existing", cellName: "Taken", cellId: 7 });
-  assert.equal(draftConflictLabel(conflicts.byStagedName.get("y")!), "Name taken by Cell “Taken”");
+  assert.equal(draftConflictLabel(conflicts.byStagedName.get("y")!), "Name in use: “Taken”");
   assert.equal(draftConflictLabel(conflicts.byStagedName.get("z")!), "Same name as x.ndax");
   assert.deepEqual(conflicts.groups.map((group) => [group.kind, group.name, group.files.map((file) => file.staged_name)]), [
     ["batch", "x", ["x", "z"]],
@@ -82,4 +83,11 @@ test("undo puts removed drafts back where they were", () => {
   assert.deepEqual(restoreRemovedDrafts(remaining, removed).map((item) => item.staged_name), ["a", "b", "c", "d"]);
   // A draft already back (or re-added) is not duplicated.
   assert.deepEqual(restoreRemovedDrafts(drafts, removed).map((item) => item.staged_name), ["a", "b", "c", "d"]);
+});
+
+test("a duplicate label names the kept file's folder when the file names match", () => {
+  const kept = { staged_name: "a", filename: "New_cell_01.ndax", source_path: ["C:", "runs", "batch", "New_cell_01.ndax"].join(String.fromCharCode(92)) };
+  assert.equal(stagedFileDisplayName(kept, "new_cell_01.ndax"), "batch" + String.fromCharCode(92) + "New_cell_01.ndax");
+  assert.equal(stagedFileDisplayName(kept, "Other.ndax"), "New_cell_01.ndax");
+  assert.equal(stagedFileDisplayName({ staged_name: "b", filename: "x.ndax" }, "x.ndax"), "x.ndax");
 });

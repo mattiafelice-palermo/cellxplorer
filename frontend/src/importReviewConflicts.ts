@@ -10,11 +10,13 @@ export type ReviewDraftLike = ImportDraftLike & {
   filename: string;
   cell_name: string;
   hash?: string | null;
+  source_path?: string | null;
 };
 
 export interface StagedFileRef {
   staged_name: string;
   filename: string;
+  source_path?: string | null;
 }
 
 /**
@@ -30,7 +32,7 @@ export function batchDuplicateOf<T extends ReviewDraftLike>(drafts: readonly T[]
     if (!hash || isRegisteredExactDuplicate(draft)) continue;
     const first = firstByHash.get(hash);
     if (first) duplicates.set(draft.staged_name, first);
-    else firstByHash.set(hash, { staged_name: draft.staged_name, filename: draft.filename });
+    else firstByHash.set(hash, { staged_name: draft.staged_name, filename: draft.filename, source_path: draft.source_path ?? null });
   }
   return duplicates;
 }
@@ -142,10 +144,22 @@ export function reviewNameConflicts<T extends ReviewDraftLike>(
   return { byStagedName, groups, removable };
 }
 
+// Card labels lead with the name they exist to show, so a narrow card keeps it.
 export function draftConflictLabel(conflict: DraftNameConflict): string {
   return conflict.kind === "existing"
-    ? `Name taken by Cell “${conflict.cellName}”`
+    ? `Name in use: “${conflict.cellName}”`
     : `Same name as ${conflict.others.map((file) => file.filename).join(", ")}`;
+}
+
+/**
+ * Which file a copy duplicates. When both have the same file name, the kept
+ * file's folder is named too, or the label would seem to point at itself.
+ */
+export function stagedFileDisplayName(ref: StagedFileRef, ownFilename: string): string {
+  if (ref.filename.toLocaleLowerCase() !== ownFilename.toLocaleLowerCase() || !ref.source_path) return ref.filename;
+  const parts = ref.source_path.split(/[\\/]+/).filter(Boolean);
+  const folder = parts.length >= 2 ? parts[parts.length - 2] : null;
+  return folder ? `${folder}\\${ref.filename}` : ref.filename;
 }
 
 export function existingCellNameIndex(cells: readonly { id: number; name: string }[] | undefined): Map<string, ExistingCellRef> {

@@ -70,11 +70,12 @@ export function NewAnalysisFromCellsModal({
       {opened && (
         <Stack gap="sm">
           <Text size="sm" c="dimmed">
-            {count === 1 ? "The selected Cell becomes" : `The ${count} selected Cells become`} the
-            analysis samples.
+            {count === 1
+              ? "The selected Cell becomes the analysis sample."
+              : `The ${count} selected Cells become the analysis samples.`}
           </Text>
           <SelectInitialTitleInput
-            label="Name"
+            label="Title"
             value={name}
             error={error}
             onChange={(event) => {

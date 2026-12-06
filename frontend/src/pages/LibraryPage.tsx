@@ -2209,15 +2209,19 @@ export function LibraryPage() {
               </Menu.Item>
             </Menu.Dropdown>
           </Menu>
-          <Button
-            variant="default"
-            size="sm"
-            leftSection={<IconChartLine size={15} />}
-            disabled={selectedCellIds.size === 0}
-            onClick={() => setNewAnalysisOpen(true)}
-          >
-            New analysis
-          </Button>
+          {/* An icon, like Remove selected, so the toolbar keeps one row at
+              common laptop widths (Spec 129 C). */}
+          <Tooltip label="New analysis from the selected Cells">
+            <ActionIcon
+              variant="default"
+              size={30}
+              aria-label="New analysis from the selected Cells"
+              disabled={selectedCellIds.size === 0}
+              onClick={() => setNewAnalysisOpen(true)}
+            >
+              <IconChartLine size={15} />
+            </ActionIcon>
+          </Tooltip>
           <Button
             variant="default"
             size="sm"

@@ -1808,19 +1808,22 @@ def _source_check_worker(job: dict) -> dict:
         stat = path.stat()
     except OSError:
         return {"id": job["id"], "location_status": "offline", "hash": None}
+    prior_status = job.get("location_status")
     if (
         stat_cloud_only(stat)
         and job.get("hash")
+        and prior_status in {"online", "changed"}
         and job.get("observed_size") == stat.st_size
         and job.get("observed_mtime_ns") == stat.st_mtime_ns
     ):
         # Spec 129 I: hashing a cloud-only placeholder downloads the whole file.
         # OneDrive changes the size and modified time when the cloud copy
-        # changes, so an unchanged placeholder is reported online unread.
+        # changes, so a placeholder unchanged since its last check keeps that
+        # check's result unread: online stays online and changed stays changed.
         return {
             "id": job["id"],
-            "location_status": "online",
-            "hash": job["hash"],
+            "location_status": prior_status,
+            "hash": job["hash"] if prior_status == "online" else None,
             "size": stat.st_size,
             "mtime_ns": stat.st_mtime_ns,
         }
@@ -1849,6 +1852,7 @@ def _source_stat_worker(job: dict) -> dict:
         "location_status": "online",
         "size": stat.st_size,
         "mtime_ns": stat.st_mtime_ns,
+        "cloud_only": stat_cloud_only(stat),
     }
 
 
@@ -2100,6 +2104,17 @@ def _run_metadata_source_checks(
         )
         if unchanged_metadata:
             _record_source_check_result(job_id, db, source_job, result)
+        elif (
+            result.get("cloud_only")
+            and source_job.get("location_status") == "changed"
+            and source_job.get("observed_size") == result["size"]
+            and source_job.get("observed_mtime_ns") == result["mtime_ns"]
+        ):
+            # Spec 129 I: a changed source that OneDrive has since freed up is
+            # still changed; hashing it again would download it on every pass.
+            _record_source_check_result(
+                job_id, db, source_job, {**result, "location_status": "changed"}
+            )
         else:
             candidates.append(source_job)
 

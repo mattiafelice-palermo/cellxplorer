@@ -1,7 +1,7 @@
 import {
   Alert, Button, Center, Group, Loader, Modal, Pagination, ScrollArea, SegmentedControl, Stack, Table, Text,
 } from "@mantine/core";
-import { IconCircleCheck, IconInfoCircle, IconRefresh } from "@tabler/icons-react";
+import { IconAlertTriangle, IconCircleCheck, IconRefresh } from "@tabler/icons-react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
@@ -27,11 +27,13 @@ export function SearchAttentionModal({
 }) {
   const queryClient = useQueryClient();
   const [reason, setReason] = useState<SearchAttentionReason | null>(null);
+  const [reasonChosen, setReasonChosen] = useState(false);
   const [page, setPage] = useState(1);
   const [retried, setRetried] = useState(false);
 
   useEffect(() => {
     setReason(null);
+    setReasonChosen(false);
     setPage(1);
     setRetried(false);
   }, [rootId]);
@@ -43,6 +45,19 @@ export function SearchAttentionModal({
     refetchInterval: scanning ? 2000 : false,
   });
   const shown = reason ?? defaultAttentionReason(totals.data?.totals);
+  // Keep the reason shown while the counts refresh during a scan; move on by
+  // itself only when that reason empties (after a successful Retry) and the
+  // user did not pick it.
+  useEffect(() => {
+    if (!totals.data || reasonChosen) return;
+    if (reason === null || totals.data.totals[reason] === 0) {
+      const next = defaultAttentionReason(totals.data.totals);
+      if (next !== reason) {
+        setReason(next);
+        setPage(1);
+      }
+    }
+  }, [reason, reasonChosen, totals.data]);
   const files = useQuery({
     queryKey: ["search-attention", rootId, shown, page],
     queryFn: () => get<SearchAttentionResult>(
@@ -64,6 +79,10 @@ export function SearchAttentionModal({
   const info = SEARCH_ATTENTION_INFO[shown];
   const total = files.data?.reason === shown ? files.data.total : totals.data?.totals[shown] ?? 0;
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  // Retry can shrink the list; never stay on a page past its end.
+  useEffect(() => {
+    if (page > pages) setPage(pages);
+  }, [page, pages]);
   const counts = totals.data?.totals;
 
   return (
@@ -84,7 +103,7 @@ export function SearchAttentionModal({
             <SegmentedControl
               fullWidth
               value={shown}
-              onChange={(value) => { setReason(value as SearchAttentionReason); setPage(1); }}
+              onChange={(value) => { setReason(value as SearchAttentionReason); setReasonChosen(true); setPage(1); }}
               data={SEARCH_ATTENTION_REASONS.map((item) => ({
                 value: item,
                 label: `${SEARCH_ATTENTION_INFO[item].label} (${(counts?.[item] ?? 0).toLocaleString()})`,
@@ -93,7 +112,7 @@ export function SearchAttentionModal({
             <Alert
               color={info.actionable && total > 0 ? "orange" : "gray"}
               variant="light"
-              icon={info.actionable ? <IconInfoCircle size={16} /> : <IconCircleCheck size={16} />}
+              icon={info.actionable ? <IconAlertTriangle size={16} /> : <IconCircleCheck size={16} />}
               p="xs"
             >
               <Group justify="space-between" wrap="nowrap" gap="sm" align="flex-start">
@@ -124,7 +143,7 @@ export function SearchAttentionModal({
             ) : (
               <>
                 <ScrollArea h={360} offsetScrollbars>
-                  <Table striped highlightOnHover verticalSpacing={4} fz="sm">
+                  <Table highlightOnHover verticalSpacing={4} fz="sm">
                     <Table.Thead>
                       <Table.Tr>
                         <Table.Th>File</Table.Th>
@@ -151,7 +170,9 @@ export function SearchAttentionModal({
                 </ScrollArea>
                 <Group justify="space-between">
                   <Text size="xs" c="dimmed">
-                    {`${((page - 1) * PAGE_SIZE + 1).toLocaleString()}–${Math.min(page * PAGE_SIZE, total).toLocaleString()} of ${total.toLocaleString()} files`}
+                    {total <= PAGE_SIZE
+                      ? `${total.toLocaleString()} file${total === 1 ? "" : "s"}`
+                      : `${((page - 1) * PAGE_SIZE + 1).toLocaleString()}–${Math.min(page * PAGE_SIZE, total).toLocaleString()} of ${total.toLocaleString()} files`}
                   </Text>
                   {pages > 1 && <Pagination size="sm" total={pages} value={page} onChange={setPage} />}
                 </Group>

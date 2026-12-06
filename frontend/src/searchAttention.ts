@@ -47,7 +47,7 @@ export const SEARCH_ATTENTION_INFO: Record<SearchAttentionReason, SearchAttentio
     actionable: true,
   },
   metadata_unavailable: {
-    label: "Header unavailable",
+    label: "Metadata unavailable",
     explanation:
       "These files are searchable by name, but their header could not be read, so barcode, remarks and other metadata filters do not match them. Retry reads the headers again; if a file still fails, its header is probably damaged.",
     actionable: true,

@@ -122,6 +122,27 @@ class CloudFileSourceMonitoringTests(unittest.TestCase):
                 library._run_metadata_source_checks(1, None, [job], batch_size=8, worker_count=1, stability_seconds=0)
         self.assertEqual([result["location_status"] for result in recorded], ["online"])
 
+    def test_monitor_keeps_a_freed_up_changed_source_changed_unread(self):
+        """Automatic checks must not download a changed source again on every pass."""
+        from backend.app.routers import library
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "run.ndax"
+            path.write_bytes(b"edited cell data")
+            stat = path.stat()
+            job = {"id": 8, "path": str(path), "hash": "registered", "observed_size": stat.st_size,
+                   "observed_mtime_ns": stat.st_mtime_ns, "location_status": "changed"}
+
+            def run(cloud_only, compute_hash):
+                recorded = []
+                with patch.object(library, "_update_source_check_file"),                      patch.object(library, "stat_cloud_only", return_value=cloud_only),                      patch.object(library, "_record_source_check_result",
+                                  side_effect=lambda job_id, db, source_job, result: recorded.append(result)),                      patch.object(library.parsing, "compute_hash", side_effect=compute_hash),                      patch.object(library, "_sleep"):
+                    library._run_metadata_source_checks(1, None, [job], batch_size=8, worker_count=1, stability_seconds=0)
+                return [result["location_status"] for result in recorded]
+
+            self.assertEqual(run(True, AssertionError("content read")), ["changed"])
+            # A local changed file is verified again, as on main.
+            self.assertEqual(run(False, lambda _path: "edited"), ["changed"])
+
     def test_checksum_check_leaves_an_unchanged_placeholder_unread(self):
         """An explicit Check sources run must not download a whole OneDrive library."""
         from backend.app.routers import library
@@ -130,8 +151,9 @@ class CloudFileSourceMonitoringTests(unittest.TestCase):
             path.write_bytes(b"cell data")
             stat = path.stat()
             job = {"id": 3, "path": str(path), "hash": "abc", "observed_size": stat.st_size,
-                   "observed_mtime_ns": stat.st_mtime_ns}
-            with patch.object(library, "stat_cloud_only", return_value=True),                  patch.object(library.parsing, "compute_hash", side_effect=AssertionError("content read")):
+                   "observed_mtime_ns": stat.st_mtime_ns, "location_status": "online"}
+            unread = patch.object(library.parsing, "compute_hash", side_effect=AssertionError("content read"))
+            with patch.object(library, "stat_cloud_only", return_value=True), unread:
                 result = library._source_check_worker(job)
             self.assertEqual(result["location_status"], "online")
             self.assertEqual(result["hash"], "abc")
@@ -139,10 +161,32 @@ class CloudFileSourceMonitoringTests(unittest.TestCase):
             # A placeholder whose size or time moved is read as before, and a
             # local file is always hashed.
             for changed, cloud in (({"observed_size": stat.st_size + 1}, True), ({}, False)):
-                with patch.object(library, "stat_cloud_only", return_value=cloud),                      patch.object(library.parsing, "compute_hash", return_value="new") as hashed:
+                with patch.object(library, "stat_cloud_only", return_value=cloud),                         patch.object(library.parsing, "compute_hash", return_value="new") as hashed:
                     result = library._source_check_worker({**job, **changed})
                 hashed.assert_called_once()
                 self.assertEqual(result["location_status"], "changed")
+
+    def test_freed_up_changed_source_stays_changed(self):
+        """A change found while the file was local survives OneDrive freeing up space."""
+        from backend.app.routers import library
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "run.ndax"
+            path.write_bytes(b"edited cell data")
+            stat = path.stat()
+            job = {"id": 4, "path": str(path), "hash": "registered", "observed_size": stat.st_size,
+                   "observed_mtime_ns": stat.st_mtime_ns, "location_status": "changed"}
+            unread = patch.object(library.parsing, "compute_hash", side_effect=AssertionError("content read"))
+            with patch.object(library, "stat_cloud_only", return_value=True), unread:
+                result = library._source_check_worker(job)
+            self.assertEqual(result["location_status"], "changed")
+            self.assertNotIn("hashed", result)
+            # Any other earlier state (offline, changing, never checked) is not
+            # trusted: the placeholder is read, as on main.
+            for prior in ("offline", "changing", None):
+                with patch.object(library, "stat_cloud_only", return_value=True),                         patch.object(library.parsing, "compute_hash", return_value="registered") as hashed:
+                    result = library._source_check_worker({**job, "location_status": prior})
+                hashed.assert_called_once()
+                self.assertEqual(result["location_status"], "online")
 
 
 if __name__ == "__main__":

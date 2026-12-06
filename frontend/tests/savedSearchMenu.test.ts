@@ -43,9 +43,13 @@ test("saved-search popup reports Escape ownership and closes innermost choices f
 });
 
 test("import shell disables Escape while a nested popup owns it", () => {
-  const component = compile("../src/components/ImportModalShell.tsx", { "react/jsx-runtime": { jsx, jsxs: jsx }, "@mantine/core": core, "@tabler/icons-react": { IconInfoCircle: "Info" }, "./ImportModalShell.module.css": { default: {} } });
+  const component = compile("../src/components/ImportModalShell.tsx", { "react": { useId: () => "close-reason" }, "react/jsx-runtime": { jsx, jsxs: jsx }, "@mantine/core": core, "@tabler/icons-react": { IconInfoCircle: "Info" }, "./ImportModalShell.module.css": { default: {} } });
   const props = { opened: true, onClose: () => {}, title: "Load cells", children: null };
   assert.equal(component.ImportModalShell(props).props.closeOnEscape, true);
   assert.equal(component.ImportModalShell({ ...props, escapeDisabled: true }).props.closeOnEscape, false);
   assert.equal(component.ImportModalShell({ ...props, closeDisabled: true }).props.closeOnEscape, false);
+  // A locked close button keeps the name "Close"; the reason is its description.
+  const locked = component.ImportModalShell({ ...props, closeDisabled: true, closeDisabledReason: "Registration keeps running." }).props.closeButtonProps;
+  assert.equal(locked["aria-label"], "Close");
+  assert.equal(locked["aria-describedby"], "close-reason");
 });

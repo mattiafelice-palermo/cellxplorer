@@ -28,3 +28,17 @@ test("reviewing whole folders keeps nested files editable and removes implicit r
   assert.equal(reviewFolderTree([...selected.values()], origins, "restart")[0].children[0].name, "restart");
   assert.equal(reviewFolderMembers(files).get(importSourcePathKey(b.path + "/restart"))!.length, 2);
 });
+
+test("folder members keep the online-only flag so a preview asks before downloading", () => {
+  const folder: ImportBrowseEntry = { path: "C:/OneDrive/Cell 1", name: "Cell 1", kind: "folder", size: null, modified_at: null };
+  const file = (name: string, onlineOnly: boolean): ImportFolderFile => ({
+    filename: name, size: 10, relative_path: name, path: folder.path + "/" + name, online_only: onlineOnly,
+    selection_root: { kind: "folder", path: folder.path, label: folder.name },
+  });
+  const files = [file("cloud.ndax", true), file("local.ndax", false)];
+  const selected = materializeFolderSelection(new Map([[folder.path, folder]]), [folder.path], files);
+  assert.equal(selected.get(files[0].path!)?.online_only, true);
+  assert.equal("online_only" in selected.get(files[1].path!)!, false);
+  const members = reviewFolderMembers(files).get(importSourcePathKey(folder.path))!;
+  assert.deepEqual(members.map((entry) => entry.online_only === true), [true, false]);
+});

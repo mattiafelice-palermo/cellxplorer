@@ -89,13 +89,17 @@ export function reviewFolderTree(entries: ImportBrowseEntry[], origins: Readonly
   return roots;
 }
 
+// Spec 129 I: a folder member that is online only must keep its flag, or a
+// preview of it would download it without asking.
+const onlineOnlyFlag = (file: ImportFolderFile) => file.online_only ? { online_only: true } : {};
+
 export function materializeFolderSelection(current: ReadonlyMap<string, ImportBrowseEntry>, folders: string[], files: ImportFolderFile[]) {
   const next = new Map(current);
   const selectedRoots = new Set(folders.filter(path => current.get(path)?.kind === "folder").map(importSourcePathKey));
   for (const path of folders) next.delete(path);
   for (const file of files) {
     if (file.path && selectedRoots.has(importSourcePathKey(file.selection_root.path)) && !next.has(file.path)) {
-      next.set(file.path, { kind: "file", path: file.path, name: file.filename, size: file.size, modified_at: null });
+      next.set(file.path, { kind: "file", path: file.path, name: file.filename, size: file.size, modified_at: null, ...onlineOnlyFlag(file) });
     }
   }
   return next;
@@ -105,7 +109,7 @@ export function reviewFolderMembers(files: Iterable<ImportFolderFile>) {
   const members = new Map<string, ImportBrowseEntry[]>();
   for (const file of files) {
     if (!file.path) continue;
-    const entry: ImportBrowseEntry = { path: file.path, name: file.filename, kind: "file", size: file.size, modified_at: null };
+    const entry: ImportBrowseEntry = { path: file.path, name: file.filename, kind: "file", size: file.size, modified_at: null, ...onlineOnlyFlag(file) };
     let folder = importSourcePathKey(file.selection_root.path);
     const parts = file.relative_path.split(/[\\/]/);
     for (const part of parts) {
