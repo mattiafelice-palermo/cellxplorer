@@ -1,6 +1,7 @@
 # Feature specs
 
 - [129 — Import and library fixes from the backlog top ten](129-backlog-import-and-library-fixes.md).
+  Review: [129 review](reviews/129-backlog-import-and-library-fixes-review.md).
   **Implemented, in review.** Lock the import footer while registering, fix the Cell database
   showing 2 Cells after an import, create an analysis from the Cell database, keep Load cells
   usable when the remembered path is unreachable, remove duplicates in one click, make "Some

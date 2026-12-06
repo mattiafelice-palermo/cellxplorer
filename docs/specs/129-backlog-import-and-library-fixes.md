@@ -1,6 +1,7 @@
 # 129 — Import and library fixes from the backlog top ten
 
 **Status:** Implemented (A–J), in review. Part H was replaced by owner decision on 2026-12-06.
+**Review document:** [129 review](reviews/129-backlog-import-and-library-fixes-review.md)
 **Branch:** `feature/backlog-import-library-fixes`, from `main` after the `0.29.0-alpha.69` release
 commit.
 **Source:** the owner picked the ten highest-scoring ideas in the priority ranking of

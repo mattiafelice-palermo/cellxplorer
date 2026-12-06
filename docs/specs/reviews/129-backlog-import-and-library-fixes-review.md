@@ -1,0 +1,94 @@
+# 129 — Import and library fixes from the backlog top ten: review
+
+Spec: [129](../129-backlog-import-and-library-fixes.md).
+
+Each round has three separate steps, each run by an independent Opus 5.5 reviewer at extra-high
+effort:
+
+1. **Code review** of `main...feature/backlog-import-library-fixes` against the spec.
+2. **Browser exercise** of every part in the in-app browser, on an isolated backend and the Vite dev
+   server. The owner's port 8642, real libraries and OneDrive are never touched.
+3. **UI/UX quality**, style and fit with the rest of the app, in light and dark mode, judged against
+   `docs/agent-knowledge/visual-style-guide.md`.
+
+Every finding was checked against the code before it was fixed or declined.
+
+## Round 1
+
+Reviewed at `956e8a43` (A–J, with H as the folder-flash fix). Fixes landed in `45c183fa`.
+
+### Step 1: code review
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | High | `IndexedSourceSearch.tsx` imported the icon colour from a component module the test harness does not stub, so 4 frontend tests failed and preflight was red. | Fixed: the colour lives in the pure `cloudFiles.ts`. |
+| 2 | Medium | `_source_check_worker`'s placeholder shortcut reported a changed source as "online" with the old hash after OneDrive freed it up, so a detected change was lost. | Fixed: the shortcut applies only when the earlier state was "online"; "changed" stays changed without a read. The automatic monitor's metadata pass keeps it too. Tests in `test_cloud_files.py`. |
+| 3 | Medium | On the picker's first open the listing request ran before the reset effect, so it went out without `remembered: true` and skipped the 3 s bound of Part D. | Fixed: the listing waits for the reset (`browseReady`). |
+| 4 | Medium | Folder selections dropped `online_only`, so a preview from the folder review could download a placeholder without asking. | Fixed: both folder builders carry the flag. |
+| 5 | Low–medium | The download prompt used index/header flags that can be stale, missed folder-based continuations, and could show twice for mixed selections. | Fixed: one prompt per Import, decided from the stat-fresh `list-sources` result, in both import dialogs and in Add continuation. |
+| 6 | Low–medium | In-batch copies leaked into continued imports: the channel suggestion was lost and the backend raised a blocking duplicate finding while the review said the copy would be skipped. | Fixed: continued mode uses only the included drafts. |
+| 7 | Low | The name-conflict banner and **Remove conflicting files** showed in continued mode, where matching the existing Cell is expected. | Fixed: no name conflicts in continued mode. |
+| 8 | Low | `_remembered_folder_state` used `isdir`/`exists`, which swallow errors, so the "unreachable" reason could never appear. | Fixed: one `os.stat`; not-found means missing, any other error means unreachable. Test in `test_import_flow.py`. |
+| 9 | Low | Undo after a bulk removal kept a stale active card, could leave a preview stuck loading, and stayed clickable during registration. | Fixed: restore re-validates the active card and resets in-flight previews; Undo disappears when registration starts. |
+| 10 | Nit | Attention list: no page clamp after the totals shrink, and an unexpected reason switch. | Fixed: the page is clamped; the reason stays unless it empties and the user did not pick it. |
+| 10 | Nit | "Header unavailable" in the list and "metadata unavailable" in Settings. | Fixed wording ("Metadata unavailable"). The two counts still come from different predicates (one counts files with a reason, the other a catalog state); recorded as a follow-up below. |
+| 10 | Nit | The disabled X did not say why. | Fixed: `aria-label` "Close", the reason in `aria-describedby` and a tooltip. |
+| 10 | Nit | `list_import_sources` stats each file twice. | Declined: the second stat is the stat-fresh cloud check on a path that may have changed; the cost is negligible next to the hash. |
+| 10 | Nit | Online-only text and xlsx files of unknown format are selectable in indexed search and fail only after download. | Accepted: telling them apart needs a read, which is the download the spec forbids. Inspection names the format problem after the download. |
+| 10 | Nit | The OFFLINE attribute is treated as online-only. | Accepted: on Windows it marks a file whose data is not local; reading it triggers the same recall. |
+| 10 | Nit | Refresh on a missing remembered folder probes again. | Accepted: Refresh is an explicit request to look again. |
+
+### Step 2: browser exercise
+
+Recorded below once the reviewer reports.
+
+### Step 3: UI/UX quality
+
+Verdicts: B fits well; C, D, F, G, I and J have minor issues; A and E need work.
+
+**Fixed**
+
+- A/J (must-fix): right after a successful import the review showed a false name conflict against
+  the Cells it had just created. Conflicts are computed against the library as it was when Import
+  was clicked, and the removal buttons are disabled once the batch is accepted.
+- A: the disabled X keeps the name "Close" and explains itself through `aria-describedby` and a
+  tooltip.
+- C: **New analysis** is an icon button with a tooltip, so the Library toolbar stays on one row at
+  1366 and 1440 px. The dialog uses the label "Title" like the other New analysis dialogs, and the
+  sentence is singular for one Cell.
+- D: "Checking the last folder you used" appears only after 400 ms, so fast folders no longer flash
+  it. A failed Retry says "Still not reachable."
+- E (must-fix): Undo is now inline in the review, inside the dialog's focus trap, with Dismiss.
+- E (must-fix): links in the red banner inherit the text colour, bold and underlined, so they are
+  readable in dark mode.
+- E: card labels lead with the name ("Name in use: “X”", "Duplicate of …"). When the kept copy has
+  the same file name, the label adds its folder.
+- E: each removal button sits in its own banner, both `compact-sm` and `default` variant (not red,
+  because the removal is reversible); "selected file" replaces "staged file".
+- F: the table is no longer striped, actionable reasons use the warning triangle, a single page
+  reads "N files", and after a successful Retry the view moves to the next non-empty reason.
+- I: the icon uses `light-dark(blue-5, blue-3)` for contrast in both schemes and takes the selected
+  row's text colour. The download confirmation focuses Cancel, so Enter never starts a download.
+
+**Declined or deferred**
+
+- A: X and Escape stay disabled while registering, as the spec decided; the footer Close says that
+  registration continues.
+- A: "Close" next to "Continue in background", and the three spinners while the request is
+  pending, are kept as the spec designed the footer; the progress panel is shared with other flows.
+- B: "Dismiss" button versus D's X close; both are existing Alert patterns on their pages.
+- C: no Folder select in the dialog; the analysis lands at the top level as the spec says.
+- E: a banner link replacing the checkbox selection, and the red versus orange duplicate colours,
+  are existing review behaviour outside this spec.
+- F: an unsupported workbook listed under "Could not be read" needs the indexer to tell an
+  unsupported file from an unreadable one; recorded in the backlog as "Tell damaged files apart from
+  unreadable ones". The segmented control's width, the height jump and the three wordings for the
+  same list are low and left as they are.
+- G: the loading frame's empty footer and the loader position at the handover are low; the frame is
+  on screen for well under a second.
+- I: "Online only" stays in the Protocol column; the icon beside the name carries the same text as
+  its tooltip and accessible name.
+
+### Follow-ups
+
+- Count "metadata unavailable" in Settings and in the attention list from one predicate.
