@@ -3,8 +3,8 @@
 Nothing here runs on a request path:
 
 - ``run_startup_maintenance`` runs once, after migrations and before the API
-  accepts requests. It makes sure the Cell-list covering index has its planner
-  statistic, and runs ``VACUUM`` when the freelist is at least 25 % of the file
+  accepts requests. It makes sure the Cell-list covering index has its fixed
+  planner statistic (see migration 0008), and runs ``VACUUM`` when the freelist is at least 25 % of the file
   and at least 32 MB, and the disk has room for a full copy. In the same pass
   it switches ``auto_vacuum`` to ``INCREMENTAL``; SQLite applies that only if
   the pragma is set *before* ``VACUUM``.
@@ -35,8 +35,10 @@ INCREMENTAL_VACUUM_PAGES = 2048
 INCREMENTAL_VACUUM_MIN_FREE_PAGES = 256
 AUTO_VACUUM_INCREMENTAL = 2
 SOURCE_LIST_INDEX = "ix_source_files_cell_list"
-# The row count seeded for an empty library, as in migration 0008.
-SEED_ROWS = 1000
+# SQLite's own row estimate for a table without statistics, as in migration
+# 0008. A measured count would make small libraries scan source_files for
+# ``hash IN (...)`` lookups, reading every header_meta.
+FIXED_TABLE_ROWS = 1048576
 
 
 @dataclass(frozen=True)
@@ -97,45 +99,47 @@ def _index_exists(connection: sqlite3.Connection, name: str) -> bool:
     return row is not None
 
 
-def _recorded_rows(connection: sqlite3.Connection, name: str) -> int | None:
+def _recorded_statistic(connection: sqlite3.Connection, name: str) -> str | None:
     try:
         row = connection.execute("SELECT stat FROM sqlite_stat1 WHERE idx = ?", (name,)).fetchone()
     except sqlite3.OperationalError:
-        return None  # no ANALYZE has run in this database yet
-    if row is None:
-        return None
-    try:
-        return int(str(row[0]).split()[0])
-    except (IndexError, ValueError):
-        return None
+        return None  # no sqlite_stat1 in this database yet
+    return None if row is None else str(row[0])
 
 
 def _has_statistic(connection: sqlite3.Connection, name: str) -> bool:
-    return _recorded_rows(connection, name) is not None
+    return _recorded_statistic(connection, name) is not None
+
+
+def source_list_statistic(connection: sqlite3.Connection) -> str:
+    """The fixed statistic: the default table size, one entry per key prefix."""
+    columns = len(connection.execute(f"PRAGMA index_info({SOURCE_LIST_INDEX})").fetchall())
+    return " ".join([str(FIXED_TABLE_ROWS)] + ["1"] * columns)
 
 
 def ensure_source_list_statistics(connection: sqlite3.Connection) -> bool:
-    """Keep a planner statistic for the Cell-list covering index.
+    """Keep the fixed planner statistic for the Cell-list covering index.
 
-    Without one SQLite keeps the rowid lookup for the list join and walks
-    ``header_meta``; with one it reads the covering index. The statistic is
-    re-analysed when missing or when the table has grown or shrunk more than
-    twofold since. ANALYZE writes nothing for an empty table, so the fixed
-    migration seed is written then. Returns whether the statistic changed.
+    Without a row SQLite keeps the rowid lookup for the list join and walks
+    ``header_meta``. The row is fixed, never measured: a measured row count
+    would replace SQLite's default table-size estimate for every query on
+    ``source_files``. A manual ANALYZE replaces it; this restores it. Returns
+    whether the statistic changed.
     """
     if not _index_exists(connection, SOURCE_LIST_INDEX):
         return False
-    recorded = _recorded_rows(connection, SOURCE_LIST_INDEX)
-    actual = int(connection.execute(f"SELECT count(*) FROM source_files INDEXED BY {SOURCE_LIST_INDEX}").fetchone()[0])
-    if recorded is not None and (actual == 0 or recorded / 2 <= actual <= recorded * 2):
+    expected = source_list_statistic(connection)
+    if _recorded_statistic(connection, SOURCE_LIST_INDEX) == expected:
         return False
-    connection.execute(f"ANALYZE {SOURCE_LIST_INDEX}")
-    if not _has_statistic(connection, SOURCE_LIST_INDEX):
-        columns = len(connection.execute(f"PRAGMA index_info({SOURCE_LIST_INDEX})").fetchall())
-        connection.execute(
-            "INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES ('source_files', ?, ?)",
-            (SOURCE_LIST_INDEX, " ".join([str(SEED_ROWS)] + ["1"] * columns)),
-        )
+    if connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_stat1'"
+    ).fetchone() is None:
+        connection.execute(f"ANALYZE {SOURCE_LIST_INDEX}")  # creates sqlite_stat1
+    connection.execute("DELETE FROM sqlite_stat1 WHERE idx = ?", (SOURCE_LIST_INDEX,))
+    connection.execute(
+        "INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES ('source_files', ?, ?)",
+        (SOURCE_LIST_INDEX, expected),
+    )
     return True
 
 

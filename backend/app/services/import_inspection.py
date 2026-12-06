@@ -295,6 +295,39 @@ def _load_cache():
     return module
 
 
+# Room reserved on the data volume for inspection staging copies in flight.
+# Each copy may take up to SINGLE_READ_HEADER_MAX_BYTES; a copy starts only
+# when the free space covers it, the copies already reserved and the cache
+# build's staging margin (Spec 128 review 1).
+_staging_room_lock = threading.Lock()
+_staging_room_reserved = 0
+
+
+def _reserve_staging_room() -> bool:
+    global _staging_room_reserved
+    import shutil
+
+    cache = _load_cache()
+    with _staging_room_lock:
+        try:
+            root = cache.staging_root()
+            root.mkdir(parents=True, exist_ok=True)
+            free = shutil.disk_usage(root).free
+        except OSError:
+            return False
+        needed = _staging_room_reserved + SINGLE_READ_HEADER_MAX_BYTES + cache.STAGING_FREE_SPACE_MARGIN_BYTES
+        if free < needed:
+            return False
+        _staging_room_reserved += SINGLE_READ_HEADER_MAX_BYTES
+        return True
+
+
+def _release_staging_room() -> None:
+    global _staging_room_reserved
+    with _staging_room_lock:
+        _staging_room_reserved = max(0, _staging_room_reserved - SINGLE_READ_HEADER_MAX_BYTES)
+
+
 def _capture_with_staging_copy(path: Path, staging_dir: Path, is_cancelled):
     """Hash a network source while copying it locally (Spec 128 P3).
 
@@ -337,21 +370,25 @@ def inspect_file(
             f"{parsing.SUPPORTED_SOURCE_DESCRIPTION}; unsupported file: {filename}"
         )
     staging_dir: Path | None = None
-    if (
+    reserved = (
         source_suffix(path).casefold() in SINGLE_READ_HEADER_SUFFIXES
         and network_paths.is_network_path(path_string)
-    ):
-        try:
-            staging_dir = _load_cache().new_staging_dir()
-        except OSError:
-            staging_dir = None
+        and _reserve_staging_room()
+    )
     try:
+        if reserved:
+            try:
+                staging_dir = _load_cache().new_staging_dir()
+            except OSError:
+                staging_dir = None
         return _inspect_file(path, path_string, filename, read_mode, is_cancelled, staging_dir)
     finally:
         if staging_dir is not None:
             import shutil
 
             shutil.rmtree(staging_dir, ignore_errors=True)
+        if reserved:
+            _release_staging_room()
 
 
 def _inspect_file(
@@ -390,9 +427,16 @@ def _inspect_file(
     is_mpr = path.suffix.lower() == ".mpr"
     cached = _cached_header(fingerprint.hash, fingerprint.size, fingerprint.mtime_ns, read_mode)
     # Reuse a remembered header for every format when the identity, the read
-    # mode and the path match. An MPR also needs its measurement times.
+    # mode and the path match. An MPR also needs its measurement times. A
+    # header that records a read error (an NDAX reader turns a transient
+    # network error into one) is read again, as before Spec 128.
     source_read = False
-    if cached is not None and cached.path == path_string and (not is_mpr or cached.measurement_times is not None):
+    if (
+        cached is not None
+        and cached.path == path_string
+        and (not is_mpr or cached.measurement_times is not None)
+        and not (isinstance(cached.metadata, dict) and cached.metadata.get("error"))
+    ):
         metadata = cached.metadata
         measurement_times = cached.measurement_times
     elif staging_file is not None:

@@ -395,9 +395,13 @@ pages: 51 MB per `/api/cells` call for 300 cells in the Spec 128 baseline. Migra
 covering index `ix_source_files_cell_list` (`id` plus every column the list reads) and
 `_cell_list_source_summaries` reads only those columns. **SQLite uses a covering index for this
 rowid join only when `sqlite_stat1` has a statistic for it**; without one it keeps the
-`INTEGER PRIMARY KEY` lookup and reads the table row. The migration analyses the index and seeds a
-fixed statistic for an empty library (ANALYZE writes none then); startup and idle maintenance
-re-analyse when the row count drifts past 2x. When adding a column to the list, add it to a new
+`INTEGER PRIMARY KEY` lookup and reads the table row. **Never write a measured row count there**:
+the first number of any `source_files` statistic becomes SQLite's table-size estimate, and a real
+count of a few hundred makes `hash IN (...)` lookups (import registration) scan the table and read
+every `header_meta`. Migration 0008 therefore writes a fixed statistic with SQLite's own
+no-statistics estimate (1,048,576 rows) and one entry per `id`; startup and idle maintenance
+restore it if a manual `ANALYZE` replaced it. A plan test in `tests/test_library_database.py`
+guards both the covering read and the hash-index searches. When adding a column to the list, add it to a new
 index revision too, and keep the `EXPLAIN QUERY PLAN` test in `tests/test_library_database.py`
 asserting `COVERING INDEX`. The index lives only in the migration: `create_all` is the frozen
 baseline, and old-schema tests drop columns from a `create_all` schema.

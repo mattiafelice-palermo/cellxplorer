@@ -144,6 +144,11 @@ class CellListQueryTests(unittest.TestCase):
         self.engine.dispose()
         self._tmp.cleanup()
 
+    def write_statistic(self) -> None:
+        self.engine.dispose()
+        with closing(sqlite3.connect(self.root / "library.db", isolation_level=None)) as connection:
+            self.assertTrue(database_maintenance.ensure_source_list_statistics(connection))
+
     def test_merged_query_matches_the_former_queries(self):
         for seed in range(4):
             with self.subTest(seed=seed):
@@ -157,11 +162,11 @@ class CellListQueryTests(unittest.TestCase):
                     db.close()
 
     def test_list_cells_issues_one_source_query_through_the_covering_index(self):
+        with self.Session() as db:
+            _populate(db, cells=30, seed=7, header_bytes=6000)
+        self.write_statistic()
         db = self.Session()
         try:
-            _populate(db, cells=30, seed=7, header_bytes=6000)
-            with self.engine.begin() as connection:
-                connection.exec_driver_sql(f"ANALYZE {INDEX}")
             statements: list[tuple[str, object]] = []
 
             def capture(_conn, _cursor, statement, parameters, _context, _many):
@@ -183,6 +188,34 @@ class CellListQueryTests(unittest.TestCase):
         with self.engine.connect() as connection:
             plan = [row[-1] for row in connection.exec_driver_sql("EXPLAIN QUERY PLAN " + statement, parameters)]
         self.assertTrue(any(f"COVERING INDEX {INDEX}" in step for step in plan), plan)
+
+    def test_hash_lookups_keep_their_index_with_the_statistic(self):
+        # Review 1: a measured row count made SQLite scan source_files, and so
+        # every header_meta, for registration's ``hash IN (...)`` lookup on a
+        # small library. The fixed statistic keeps the default table size.
+        from sqlalchemy.dialects import sqlite as sqlite_dialect
+        from sqlalchemy.orm import joinedload
+
+        db = self.Session()
+        try:
+            _populate(db, cells=300, seed=2, header_bytes=200)
+            hashes = [source.hash for source in db.query(SourceFile).limit(283)]
+            registration_lookup = (
+                db.query(SourceFile)
+                .options(joinedload(SourceFile.test_link).joinedload(TestFile.test).joinedload(Test.cell))
+                .filter(SourceFile.hash.in_(hashes))
+            )
+            statements = [
+                str(query.statement.compile(dialect=sqlite_dialect.dialect(), compile_kwargs={"literal_binds": True}))
+                for query in (registration_lookup, db.query(SourceFile).filter(SourceFile.hash.in_(hashes)))
+            ]
+        finally:
+            db.close()
+        self.write_statistic()
+        with self.engine.connect() as connection:
+            for statement in statements:
+                plan = [row[-1] for row in connection.exec_driver_sql("EXPLAIN QUERY PLAN " + statement)]
+                self.assertFalse(any(step.startswith("SCAN source_files") for step in plan), plan)
 
     def test_cell_metadata_lookup_uses_its_index(self):
         with self.engine.connect() as connection:
@@ -234,10 +267,10 @@ class SourceListIndexMigrationTests(unittest.TestCase):
                 columns = [row[2] for row in connection.exec_driver_sql(f"PRAGMA index_info({INDEX})")]
                 self.assertEqual(tuple(columns), v0008_source_list_index.COLUMNS)
                 stat = connection.exec_driver_sql("SELECT stat FROM sqlite_stat1 WHERE idx = ?", (INDEX,)).scalar_one()
-                self.assertTrue(stat.split()[1] == "1", stat)
+                self.assertEqual(stat, v0008_source_list_index.FIXED_STATISTIC)
             engine.dispose()
 
-    def test_a_new_library_gets_a_seeded_statistic_that_selects_the_covering_index(self):
+    def test_a_new_library_gets_the_fixed_statistic_that_selects_the_covering_index(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             path = root / "cellxplorer.db"
@@ -246,7 +279,7 @@ class SourceListIndexMigrationTests(unittest.TestCase):
             self.assertTrue(status.compatible, status)
             with engine.connect() as connection:
                 stat = connection.exec_driver_sql("SELECT stat FROM sqlite_stat1 WHERE idx = ?", (INDEX,)).scalar_one()
-            self.assertEqual(stat, v0008_source_list_index.SEED_STATISTIC)
+            self.assertEqual(stat, v0008_source_list_index.FIXED_STATISTIC)
             engine.dispose()
             with Session(engine) as db:
                 cell_ids = _populate(db, cells=30, seed=5, header_bytes=2000)
@@ -264,12 +297,19 @@ class SourceListIndexMigrationTests(unittest.TestCase):
             with engine.connect() as connection:
                 plan = [row[-1] for row in connection.exec_driver_sql("EXPLAIN QUERY PLAN " + statement, parameters)]
             self.assertTrue(any(f"COVERING INDEX {INDEX}" in step for step in plan), plan)
-            # Maintenance replaces the seed once the real count differs twofold.
+            # Maintenance keeps the fixed row and restores it after a manual
+            # ANALYZE has measured the table.
             with closing(sqlite3.connect(path, isolation_level=None)) as connection:
+                self.assertEqual(
+                    database_maintenance.source_list_statistic(connection), v0008_source_list_index.FIXED_STATISTIC
+                )
+                self.assertFalse(database_maintenance.ensure_source_list_statistics(connection))
+                connection.execute("ANALYZE")
+                stat = connection.execute("SELECT stat FROM sqlite_stat1 WHERE idx = ?", (INDEX,)).fetchone()[0]
+                self.assertNotEqual(stat, v0008_source_list_index.FIXED_STATISTIC)
                 self.assertTrue(database_maintenance.ensure_source_list_statistics(connection))
                 stat = connection.execute("SELECT stat FROM sqlite_stat1 WHERE idx = ?", (INDEX,)).fetchone()[0]
-                actual = connection.execute("SELECT count(*) FROM source_files").fetchone()[0]
-                self.assertEqual(int(stat.split()[0]), actual)
+                self.assertEqual(stat, v0008_source_list_index.FIXED_STATISTIC)
                 self.assertFalse(database_maintenance.ensure_source_list_statistics(connection))
             engine.dispose()
 
@@ -392,6 +432,19 @@ class StartupMaintenanceTests(_MaintenanceCase):
         self.assertEqual(self.snapshot(), self.rows)
         after = self.facts()
         self.assertEqual((after.page_count, after.freelist_count), (before.page_count, before.freelist_count))
+
+    def test_vacuum_switches_a_wal_database_to_incremental(self):
+        with closing(sqlite3.connect(self.path)) as connection:
+            self.assertEqual(connection.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
+        with self.small_thresholds():
+            report = database_maintenance.run_startup_maintenance(self.engine, self.path)
+        self.assertEqual(report.action, "vacuumed", report)
+        after = self.facts()
+        self.assertEqual((after.freelist_count, after.auto_vacuum), (0, database_maintenance.AUTO_VACUUM_INCREMENTAL))
+        with closing(sqlite3.connect(self.path)) as connection:
+            self.assertEqual(connection.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+        self.assertEqual(self.integrity(), "ok")
+        self.assertEqual(self.snapshot(), self.rows)
 
     def test_startup_adds_the_missing_index_statistic(self):
         with closing(sqlite3.connect(self.path)) as connection:

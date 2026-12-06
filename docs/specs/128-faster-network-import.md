@@ -374,11 +374,15 @@ Startup maintenance on the bloated database: `VACUUM` in 0.44 s, 48,315 → 12,9
   latency model already shows inspection bound by the per-file hash, not by the thread count.
 - **Covering index and planner statistics.** SQLite chooses `ix_source_files_cell_list` for the
   list join only when `sqlite_stat1` has a row for it; without one it keeps the rowid lookup and
-  reads every `header_meta` overflow chain. Migration `0008` therefore creates the index, runs
-  `ANALYZE` on it, and writes a fixed seed statistic when the table is empty (ANALYZE writes
-  nothing then). `database_maintenance.ensure_source_list_statistics` re-analyses at startup and
-  during idle maintenance when the statistic is missing or the row count has drifted more than
-  twofold. No table rebuild or `header_meta` move was needed.
+  reads every `header_meta` overflow chain. The row must not be measured: its first number becomes
+  the planner's size estimate for the whole table, and with a real count of a few hundred to about
+  a thousand rows SQLite scans `source_files` (every `header_meta`) for registration's
+  `hash IN (...)` lookup (found in review 1). Migration `0008` therefore writes a fixed row,
+  `1048576 1 1 … 1`: SQLite's own estimate for a table without statistics, and one entry per
+  `id`. The covering index is then chosen at every library size and every other plan is as it was
+  without statistics. `database_maintenance.ensure_source_list_statistics` restores the row at
+  startup and during idle maintenance if a manual `ANALYZE` replaced it. No table rebuild or
+  `header_meta` move was needed.
 - **The index lives only in the migration**, not on the model: `create_all` would otherwise build
   it in the historical baseline, and migration `0002`'s test, which drops a `source_files` column,
   fails while the index covers it. Tests that use `create_all` add the index with the migration's
@@ -396,3 +400,26 @@ Startup maintenance on the bloated database: `VACUUM` in 0.44 s, 48,315 → 12,9
 - **Version:** the branch was on `0.29.0-alpha.65`. `bump_version.py --patch` would produce
   `0.29.1`, so the patch bump follows the repository's prerelease convention instead:
   `0.29.0-alpha.66`.
+
+## Review 1 (independent, xhigh) — fixes
+
+- **Network continuation attach without a receipt** could commit a source changed between the
+  pre-lock digest and registration's stat (invariant 1). The attach now binds each registered row to
+  the fingerprint the digest produced, and refuses with 409 otherwise. Test:
+  `test_network_attach_without_a_receipt_binds_the_row_to_the_hashed_bytes`.
+- **Measured planner statistic** turned registration's `hash IN (...)` into a full table scan on
+  small libraries. Replaced by the fixed statistic described above. Test:
+  `test_hash_lookups_keep_their_index_with_the_statistic`.
+- **Warm staged build** had its last check of the original before the derived Time/Capacity
+  preparation, while the job skipped the publication stat. It now checks after the result
+  (one stat more on a warm build). Test: `test_change_during_warm_derived_preparation_is_rejected`.
+- **Inspection staging copies** reserve room first: each needs free space for itself, the copies
+  in flight and the 256 MB margin, otherwise the header is read directly.
+- **Error headers** (an NDAX read error kept as metadata) are no longer reused from the header
+  cache.
+- Nits: request errors that need no source bytes (non-positive overrides, an existing replicate
+  group) are reported before the full hash pass again; a failed close of the staging file falls
+  back to the direct read; `clear_staged_success` matches like `clear_success`; the staging-path
+  leak checks also look for JSON-escaped spellings; a WAL database test covers the incremental
+  switch. The one-hour staging sweep is kept: a parse running an hour after its copy is not
+  reachable within the 512 MB cap.

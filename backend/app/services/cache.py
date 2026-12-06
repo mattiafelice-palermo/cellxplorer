@@ -2927,7 +2927,7 @@ def copy_source_to_staging(
         writer = open(staging_file, "xb")
     except OSError as exc:
         raise StagingWriteError(str(exc)) from exc
-    with writer:
+    try:
         try:
             reader = open(source_io_path(source), "rb", buffering=0)
         except OSError as exc:
@@ -2949,6 +2949,15 @@ def copy_source_to_staging(
                     writer.write(view[:count])
                 except OSError as exc:
                     raise StagingWriteError(str(exc)) from exc
+        try:
+            writer.close()  # a full disk can surface only when buffers flush
+        except OSError as exc:
+            raise StagingWriteError(str(exc)) from exc
+    finally:
+        try:
+            writer.close()
+        except OSError:
+            pass  # already reported, or an earlier error is propagating
     try:
         final = source.stat()
     except OSError as exc:
@@ -2989,8 +2998,11 @@ def _build_staged(
             parse_path=staging_file,
         )
         info = work.finished.result()
-        if not owner:
-            # Another caller built it; check this path after its publication.
+        if not owner or info.get("cached"):
+            # A fresh parse ends with the post-write guard of the original.
+            # Another caller's build, or a warm cache whose last check ran
+            # before the derived Time/Capacity preparation, needs one here:
+            # callers rely on a check after the last write (Spec 128).
             _require_source_fingerprint(source_path, fingerprint)
         return info if owner else {**info, "cached": True}
     except StagingWriteError:

@@ -120,11 +120,12 @@ def remember_staged_rejection(original: str | Path, fingerprint, error: SourceFo
 def clear_staged_success(original: str | Path) -> None:
     """Forget a rejection after a staging copy of ``original`` parsed.
 
-    Reads nothing unless a rejection is remembered under this name, so a
-    network source costs no extra round trip in the ordinary case.
+    Reads nothing while no rejection is remembered at all, so a network source
+    costs no extra round trip in the ordinary case. Otherwise it matches like
+    ``clear_success``, including by the resolved identity of another spelling.
     """
     with _lock:
-        if _aliases.get(_key(original)) is None:
+        if not _rejections:
             return
     clear_success(original, file_identity(original))
 

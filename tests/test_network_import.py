@@ -6,6 +6,7 @@ Network behaviour is exercised on local temporary files through the
 from __future__ import annotations
 
 import builtins
+import contextlib
 import importlib.util
 import io
 import json
@@ -415,6 +416,73 @@ class NetworkContinuationAttachTests(unittest.TestCase):
                 engine.dispose()
 
 
+    def test_network_attach_without_a_receipt_binds_the_row_to_the_hashed_bytes(self):
+        # Review 1: with no inspection receipt, registration's own stat was
+        # compared with nothing, so a change after the pre-lock digest became
+        # the row's identity and passed the commit stat guard.
+        for network in (True, False):
+            with self.subTest(network=network), TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                engine, Session = _file_session(root)
+                db = Session()
+                old_path = root / "old.ndax"
+                old_path.write_bytes(b"old source")
+                staged_path = root / "continued.ndax"
+                staged_path.write_bytes(b"continued source")
+                old_fingerprint = parsing.capture_source_fingerprint(old_path)
+                staged_fingerprint = parsing.capture_source_fingerprint(staged_path)
+                cell = Cell(name="Network continuation")
+                test = Test(cell=cell, name="Imported file")
+                old_source = SourceFile(
+                    hash=old_fingerprint.hash, path=str(old_path), filename=old_path.name,
+                    size=old_fingerprint.size, ext="ndax", observed_size=old_fingerprint.size,
+                    observed_mtime_ns=old_fingerprint.mtime_ns, parse_status="parsed",
+                    parser_version=parsing.PARSER_VERSION, capacity_summary_status="ready",
+                )
+                db.add_all([cell, test, old_source])
+                db.flush()
+                db.add(TestFile(test_id=test.id, file_id=old_source.id, position=0))
+                db.commit()
+                analysis = {
+                    "sources": [{"kind": "staged", "key": staged_path.name, "hash": staged_fingerprint.hash,
+                                 "inspection_status": "ready"}],
+                    "findings": [], "inspection_complete": True, "can_submit": True,
+                }
+                request = files.AttachContinuationsRequest(sources=[files.ContinuationInspectSourceRequest(
+                    staged_name=staged_path.name, source_path=str(staged_path), inspection=None,
+                )])
+                original_register = files._register_or_refresh_source_file
+
+                def mutate_then_register(*args, **kwargs):
+                    staged_path.write_bytes(b"the cycler appended data after the digest")
+                    return original_register(*args, **kwargs)
+
+                classification = network_paths.treat_as_network(root) if network else contextlib.nullcontext()
+                try:
+                    with classification,                             patch.object(files, "_inspect_test_chain", return_value=analysis),                             patch.object(files.parsing, "read_header_metadata", return_value={}),                             patch.object(files, "_register_or_refresh_source_file", side_effect=mutate_then_register),                             patch.object(files, "start_import_cache_jobs") as start_cache:
+                        with self.assertRaises(files.HTTPException) as raised:
+                            files.attach_continuations(test.id, request, db)
+                    self.assertEqual(raised.exception.status_code, 409)
+                    self.assertIn("changed before commit", str(raised.exception.detail))
+                    start_cache.assert_not_called()
+                    self.assertEqual(db.query(TestFile).count(), 1)
+                finally:
+                    db.close()
+                    engine.dispose()
+
+
+def _assert_no_path(case: unittest.TestCase, path_text: str, value, label=None) -> None:
+    """Fail when ``value`` names ``path_text`` in any spelling, JSON-escaped included."""
+    spellings = {path_text, path_text.replace("\\", "\\\\"), path_text.replace("\\", "/")}
+    if isinstance(value, bytes):
+        haystack = value
+        spellings = {spelling.encode() for spelling in spellings}
+    else:
+        haystack = value if isinstance(value, str) else json.dumps(value, default=str)
+    for spelling in spellings:
+        case.assertNotIn(spelling, haystack, label)
+
+
 def _profiler_module():
     spec = importlib.util.spec_from_file_location("profile_network_import", ROOT / "scripts" / "profile_network_import.py")
     module = importlib.util.module_from_spec(spec)
@@ -561,7 +629,7 @@ class StagedCacheParityTests(unittest.TestCase):
                 staging_text = "cache-staged-" + source.stem + os.sep + cache.STAGING_DIR_NAME
                 for name, value in staged_files.items():
                     if not isinstance(value, pd.DataFrame):
-                        self.assertNotIn(staging_text.encode() if isinstance(value, bytes) else staging_text, value if isinstance(value, bytes) else json.dumps(value), name)
+                        _assert_no_path(self, staging_text, value, name)
 
 
 class StagedCacheBuildTests(_StagedBuildCase):
@@ -586,7 +654,26 @@ class StagedCacheBuildTests(_StagedBuildCase):
             info = self.build(path, fingerprint)
         self.assertTrue(info["cached"])
         self.assertEqual(io_count.opens, 1)
-        self.assertEqual(io_count.stats, 3)
+        # Copy pre/post stat, the warm-hit guard, and the check after the
+        # derived preparation that replaces the publication stat.
+        self.assertEqual(io_count.stats, 4)
+
+    def test_change_during_warm_derived_preparation_is_rejected(self):
+        # Review 1: the warm-cache branch's last check of the original ran
+        # before the derived preparation, yet the job skipped its own stat.
+        path, fingerprint = self.source()
+        self.build(path, fingerprint)
+        real_prepare = cache._CacheBuild.prepare_derived
+
+        def prepare_then_change(work, *args, **kwargs):
+            real_prepare(work, *args, **kwargs)
+            with open(path, "ab") as handle:
+                handle.write(b"changed-during-derived-preparation")
+
+        with patch.object(cache._CacheBuild, "prepare_derived", prepare_then_change):
+            with self.assertRaises(cache.SourceChangedDuringBuild):
+                self.build(path, fingerprint)
+        self.assertEqual(self.staging_entries(), [])
 
     def test_change_during_the_copy_is_rejected(self):
         path, fingerprint = self.source()
@@ -840,7 +927,7 @@ class InspectionTests(_StagedBuildCase):
                 self.assertEqual(header.call_count, 1)
                 self.assertNotEqual(Path(header.call_args.args[0]), path)
                 self.assertEqual((io_count.opens, io_count.stats), (1, 2))
-                self.assertNotIn(str(cache.staging_root()), json.dumps(staged.metadata, default=str))
+                _assert_no_path(self, str(cache.staging_root()), staged.metadata)
                 self.assertEqual(self.staging_entries(), [])
 
     def test_network_header_over_the_cap_reads_the_source_directly(self):

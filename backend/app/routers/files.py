@@ -4512,13 +4512,16 @@ def _validate_staged_source_snapshots(
     inspected_hashes_by_staged_name: dict[str, str],
     *,
     full_digest: bool = False,
-) -> None:
+) -> dict[str, parsing.SourceFingerprint]:
     """Check every staged source against its inspection receipt.
 
     ``full_digest`` re-hashes the bytes as well. A network attachment uses it
     before taking the write lock, so the commit needs only a stat guard
     (Spec 128 P1); otherwise the full digest happens just before commit.
+    Returns the hashed fingerprint for each staged name (empty without
+    ``full_digest``); the caller binds the registered rows to it.
     """
+    hashed: dict[str, parsing.SourceFingerprint] = {}
     for source_draft in source_drafts:
         try:
             source_path = resolve_import_source_path(
@@ -4559,6 +4562,48 @@ def _validate_staged_source_snapshots(
                     409,
                     "A continuation source changed before commit; inspect again.",
                 )
+            hashed[source_draft.staged_name] = current
+    return hashed
+
+
+def _require_registered_source_matches(source: SourceFile, hashed: parsing.SourceFingerprint | None) -> None:
+    """Bind a network attachment's row to the bytes hashed before the lock.
+
+    Registration stats the source again. Without an inspection receipt that
+    stat is compared with nothing, so a change between the hash and that stat
+    would become the row's observed identity, and the commit stat guard would
+    then compare against it. Requiring the row to equal the hashed
+    fingerprint closes that window (safety invariant 1, Spec 128).
+    """
+    registered = (
+        source.hash,
+        source.observed_size if source.observed_size is not None else source.size,
+        source.observed_mtime_ns,
+    )
+    if hashed is None or registered != (hashed.hash, hashed.size, hashed.mtime_ns):
+        raise HTTPException(
+            409,
+            "A continuation source changed before commit; inspect again.",
+        )
+
+
+def _precheck_import_request(db: Session, req, replicate_plan: dict) -> None:
+    """Cheap request checks the write phase repeats; see the call site."""
+    for draft in req.cells:
+        if not normalize_import_cell_sources(draft):
+            continue
+        for key, value in (
+            ("override.active_mass_mg", draft.active_mass_mg_override),
+            ("override.nominal_capacity_mah", draft.nominal_capacity_mah_override),
+            ("override.electrode_area_cm2", draft.electrode_area_cm2_override),
+            ("override.active_material_specific_capacity_mah_g", draft.active_material_specific_capacity_mah_g),
+        ):
+            if value is not None and value <= 0:
+                raise HTTPException(422, f"{key} must be positive")
+    for planned_group in replicate_plan["groups"]:
+        group_name = planned_group["name"]
+        if db.query(ReplicateGroup).filter(ReplicateGroup.name == group_name).first() is not None:
+            raise HTTPException(409, f"Replicate group already exists: {group_name}")
 
 
 def _complete_prepared_import_source_file(prepared: dict, existing: SourceFile | None) -> dict:
@@ -5922,6 +5967,11 @@ def _register_imported_cells(
         existing = existing_sources_by_hash.get(file_hash)
         _complete_prepared_import_source_file(prepared, existing)
 
+    # Request errors that need no source bytes are reported before the full
+    # hash pass, in the order they had when that pass ran last (Spec 128
+    # review 1). The checks in the write phase stay as the authoritative ones.
+    _precheck_import_request(db, req, replicate_plan)
+
     # End the read transaction before Stage B starts. The prepared dictionaries
     # contain only immutable source facts and database ids, so no ORM object
     # from the validation phase is carried into the write transaction.
@@ -6922,8 +6972,11 @@ def attach_continuations(
         for source in req.sources
         if source.source_path
     )
+    hashed_fingerprints: dict[str, parsing.SourceFingerprint] = {}
     if network_attach:
-        _validate_staged_source_snapshots(req.sources, inspected_hashes_by_staged_name, full_digest=True)
+        hashed_fingerprints = _validate_staged_source_snapshots(
+            req.sources, inspected_hashes_by_staged_name, full_digest=True
+        )
     else:
         _validate_staged_source_snapshots(req.sources, inspected_hashes_by_staged_name)
 
@@ -6954,6 +7007,8 @@ def attach_continuations(
                 allow_metadata_only=source_draft.allow_metadata_only,
                 read_mode=source_draft.read_mode,
             )
+            if network_attach:
+                _require_registered_source_matches(sf, hashed_fingerprints.get(source_draft.staged_name))
             db.add(TestFile(test_id=test.id, file_id=sf.id, position=base_position + offset))
             if not parsing.source_metadata_only({"raw": sf.header_meta}):
                 sf.parse_status = "parsing"
