@@ -140,16 +140,44 @@ def source_list_statistic(connection: sqlite3.Connection, index: str = SOURCE_LI
     return " ".join([str(FIXED_TABLE_ROWS)] + ["1"] * columns)
 
 
+def picker_index_sql() -> str:
+    """The picker index as migration 0009 creates it."""
+    return (
+        f"CREATE INDEX IF NOT EXISTS {SOURCE_PICKER_INDEX} ON source_files "
+        f"(id, ext, parser_version, path, observed_mtime_ns, {picker_technique_sql()})"
+    )
+
+
+def repair_picker_index(connection: sqlite3.Connection) -> bool:
+    """Recreate a picker index whose expression is not the one the query spells.
+
+    SQLite uses an expression index only for the identical expression. Builds
+    made during Spec 128.1's development created the index with
+    ``json_valid(header_meta)``; their databases already record migration 0009,
+    so the migration never runs again and the picker would silently read every
+    header. Returns whether the index was recreated.
+    """
+    row = connection.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", (SOURCE_PICKER_INDEX,)
+    ).fetchone()
+    if row is None or picker_technique_sql() in str(row[0] or ""):
+        return False
+    connection.execute(f"DROP INDEX {SOURCE_PICKER_INDEX}")
+    connection.execute(picker_index_sql())
+    return True
+
+
 def ensure_source_list_statistics(connection: sqlite3.Connection) -> bool:
     """Keep the fixed planner statistics of the Cell-list and picker covering indexes.
 
     Without a row SQLite keeps the rowid lookup for the list join and walks
     ``header_meta``. The row is fixed, never measured: a measured row count
     would replace SQLite's default table-size estimate for every query on
-    ``source_files``. A manual ANALYZE replaces it; this restores it. Returns
-    whether a statistic changed.
+    ``source_files``. A manual ANALYZE replaces it; this restores it. A picker
+    index with a stale expression is recreated first. Returns whether an
+    index or a statistic changed.
     """
-    changed = False
+    changed = repair_picker_index(connection)
     for index in FIXED_STATISTIC_INDEXES:
         if not _index_exists(connection, index):
             continue

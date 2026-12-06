@@ -418,7 +418,12 @@ recomputes the expression on every write of `header_meta`, so the value cannot g
 `json_valid` guard keeps a malformed header from failing that write. Its flag 2 (JSON5) matters: plain
 `json_valid` rejects the `NaN`/`Infinity` tokens Python's JSON writer emits, which `json_extract`
 reads. The same fixed statistic rule
-applies, and `ensure_source_list_statistics` restores both rows.
+applies, and `ensure_source_list_statistics` restores both rows. It also recreates a picker index whose
+stored expression differs from the query's (`repair_picker_index`): Spec 128.1's development builds
+created it with plain `json_valid(header_meta)`, and their databases already record 0009. **The index
+needs SQLite 3.45 or newer** (two-argument `json_valid`). The app's Python ships a newer SQLite, but an
+older SQLite cannot even read the schema of a migrated `cellxplorer.db` ("wrong number of arguments"),
+so external tools must be current.
 
 The picker also shows each Cell's tail-file modification time. Local tails are statted while the
 response waits up to 0.75 s, as before. **A network tail is never statted on the request**: on a
@@ -743,10 +748,15 @@ Local imports keep the serial, direct-read paths.
   parses it, and touches the original only in the pre-publish and post-write guards. A missing,
   altered, misnamed or out-of-folder copy falls back to the staged build. Ownership is strict:
   registration removes its copies on any failure, `hand_off()` passes them to the cache job, each
-  build removes its own, `run_import_cache_jobs` removes the rest when it returns, and the hourly
-  sweep covers a crash. A build claims its copy by touching the folder and then **moving it to a fresh
-  name** (`os.replace`): the sweep decides by age and deletes by name, so after the move it cannot
-  delete the copy, and if it got there first the build falls back to the share.
+  build removes its own, `run_import_cache_jobs` removes the rest when it returns, and the staging
+  sweep (every 5 minutes, folders untouched for an hour) covers a crash. A build claims its copy by
+  touching the folder and then **moving the file into a fresh folder** (`os.replace`): the sweep
+  decides by age and deletes by name, so after the move it cannot delete the copy, and if it got there
+  first the build falls back to the share. **Move the file, not its folder**: Windows refuses to rename
+  a folder while any handle is open on a file inside it, even an attributes-only handle that allows
+  deletion (the search indexer, an antivirus scan), whereas such a file can still be moved. A handle
+  without delete sharing blocks even the file move; the claim retries for up to 1 s, then falls back
+  and logs the reason (`registration_copy_<reason>` in the staging statistics).
 - **Publication.** `apply_import_cache_results` skips its stat only for a result marked
   `source_verified_after_write`, which the import worker sets for network jobs: every such build
   ends with a stat guard on the original after its last write.

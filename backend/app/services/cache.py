@@ -3006,39 +3006,74 @@ def discard_registration_copy(copy: str | Path | None) -> None:
         shutil.rmtree(folder, ignore_errors=True)
 
 
+# A file another program holds open (an antivirus scan, the Windows search
+# indexer reading the archive's properties) cannot be moved until it lets
+# go; such holds are short, so the claim waits this long before giving up.
+REGISTRATION_COPY_CLAIM_WAIT_SECONDS = 1.0
+_REGISTRATION_COPY_CLAIM_RETRY_SECONDS = 0.05
+
+
+def _move_when_released(source: Path, destination: Path) -> None:
+    """``os.replace`` that retries briefly while another handle blocks the move."""
+    deadline = time.monotonic() + REGISTRATION_COPY_CLAIM_WAIT_SECONDS
+    while True:
+        try:
+            os.replace(source, destination)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(_REGISTRATION_COPY_CLAIM_RETRY_SECONDS)
+
+
 def _usable_registration_copy(
     file_hash: str,
     source_path: str | Path,
     copy: str | Path,
     expected: parsing.SourceFingerprint,
-) -> Path | None:
-    """The verified registration copy (Spec 128.1), or None to read the share instead.
+) -> tuple[Path | None, str | None]:
+    """The verified registration copy (Spec 128.1), or why the share is read instead.
 
-    Registration hashed the source into this copy before its commit, and the
-    copy is hashed again here in full: the build's one hash, of the bytes it
-    will parse. The original is not touched: no read of it happens before the
-    pre-publish guard, which compares it with the registered fingerprint, so a
-    stat here would only repeat that guard (Spec 128 P2).
+    Returns ``(copy, None)`` or ``(None, reason)``. Registration hashed the
+    source into this copy before its commit, and the copy is hashed again here
+    in full: the build's one hash, of the bytes it will parse. The original is
+    not touched: no read of it happens before the pre-publish guard, which
+    compares it with the registered fingerprint, so a stat here would only
+    repeat that guard (Spec 128 P2).
     """
     if expected.hash.casefold() != file_hash.casefold():
         raise SourceChangedDuringBuild("Cache source identity does not match the supplied content hash.")
     folder = registration_copy_owner(copy)
     if folder is None:
-        return None
+        return None, "foreign"
     if Path(copy).name != Path(source_path).name:
-        return None
-    # Claim the copy: touch its folder, then move it to a fresh name. The
-    # hourly staging sweep decides by age and then deletes by the old name,
-    # so once the move succeeds the sweep can no longer remove the copy
-    # from under the build; if the sweep got there first, the move or the
-    # hash below fails and the build reads the share instead.
-    claimed = staging_root() / uuid.uuid4().hex[:8]
+        return None, "name"
+    # Claim the copy: touch its folder, then move the file into a fresh
+    # folder. The staging sweep decides by age and then deletes by the old
+    # name, so once the move succeeds it can no longer remove the copy from
+    # under the build; if the sweep got there first, the move fails and the
+    # build reads the share instead. The file is moved rather than its folder
+    # because Windows refuses to rename a folder while any handle is open on a
+    # file inside it, even one that allows deletion.
     try:
         os.utime(folder)
-        os.replace(folder, claimed)
+    except FileNotFoundError:
+        return None, "missing"
     except OSError:
-        return None
+        return None, "claim_failed"
+    try:
+        claimed = new_staging_dir()
+    except StagingWriteError:
+        return None, "claim_failed"
     local = claimed / Path(copy).name
+    try:
+        _move_when_released(Path(copy), local)
+    except FileNotFoundError:
+        shutil.rmtree(claimed, ignore_errors=True)
+        return None, "missing"
+    except OSError:
+        shutil.rmtree(claimed, ignore_errors=True)
+        return None, "claim_failed"
     usable = False
     try:
         os.utime(local)
@@ -3048,8 +3083,8 @@ def _usable_registration_copy(
         usable = False
     if not usable:
         shutil.rmtree(claimed, ignore_errors=True)
-        return None
-    return local
+        return None, "altered"
+    return local, None
 
 
 def _build_staged(
@@ -3142,7 +3177,9 @@ def build(
     copies from the share as above. The build removes it either way."""
     if network_source and expected_fingerprint is not None and registration_copy is not None:
         try:
-            verified = _usable_registration_copy(file_hash, source_path, registration_copy, expected_fingerprint)
+            verified, unusable = _usable_registration_copy(
+                file_hash, source_path, registration_copy, expected_fingerprint,
+            )
             if verified is not None:
                 return _build_staged(
                     file_hash, source_path, force,
@@ -3152,6 +3189,11 @@ def build(
                     verified_copy=verified,
                 )
             _record_staging("registration_copy_unusable")
+            _record_staging(f"registration_copy_{unusable}")
+            logger.info(
+                "registration copy of %s not used (%s); reading the source again",
+                file_hash[:12], unusable,
+            )
         finally:
             discard_registration_copy(registration_copy)
     elif registration_copy is not None:

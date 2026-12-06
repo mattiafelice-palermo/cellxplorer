@@ -448,6 +448,48 @@ class PickerTechniqueIndexTests(unittest.TestCase):
         self.assertTrue(any(f"COVERING INDEX {PICKER_INDEX}" in step for step in plan), plan)
         self.assertFalse(any("source_files USING INTEGER PRIMARY KEY" in step for step in plan), plan)
 
+    def test_maintenance_recreates_an_index_with_a_stale_expression(self):
+        # Review 2 of 128.1: development builds created the index with
+        # json_valid(header_meta) and already recorded 0009, so the picker
+        # silently read every header again until maintenance repairs it.
+        cell_ids = self.populate(copies=20)
+        stale = database_maintenance.picker_index_sql().replace("json_valid(header_meta, 2)", "json_valid(header_meta)")
+        self.assertNotEqual(stale, database_maintenance.picker_index_sql())
+        self.assertEqual(
+            database_maintenance.picker_index_sql(),
+            f"CREATE INDEX IF NOT EXISTS {PICKER_INDEX} ON source_files "
+            f"({', '.join(v0009_source_picker_index.KEY_COLUMNS)}, {v0009_source_picker_index.TECHNIQUE_EXPRESSION})",
+        )
+        self.engine.dispose()
+        with closing(sqlite3.connect(self.path, isolation_level=None)) as connection:
+            connection.execute(f"DROP INDEX {PICKER_INDEX}")
+            connection.execute(stale)
+            # What the former maintenance did: the statistic only.
+            connection.execute(f"ANALYZE {PICKER_INDEX}")
+            connection.execute("DELETE FROM sqlite_stat1 WHERE idx = ?", (PICKER_INDEX,))
+            connection.execute(
+                "INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES ('source_files', ?, ?)",
+                (PICKER_INDEX, v0009_source_picker_index.FIXED_STATISTIC),
+            )
+        statement, parameters = self.picker_statement(cell_ids)
+        with self.engine.connect() as connection:
+            plan = [row[-1] for row in connection.exec_driver_sql("EXPLAIN QUERY PLAN " + statement, parameters)]
+        self.assertFalse(any(f"COVERING INDEX {PICKER_INDEX}" in step for step in plan), plan)
+        self.engine.dispose()
+        with closing(sqlite3.connect(self.path, isolation_level=None)) as connection:
+            # The startup and idle maintenance entry point repairs it.
+            self.assertTrue(database_maintenance.ensure_source_list_statistics(connection))
+            self.assertFalse(database_maintenance.ensure_source_list_statistics(connection))
+            self.assertFalse(database_maintenance.repair_picker_index(connection))
+            self.assertEqual(
+                connection.execute("SELECT stat FROM sqlite_stat1 WHERE idx = ?", (PICKER_INDEX,)).fetchone()[0],
+                v0009_source_picker_index.FIXED_STATISTIC,
+            )
+        statement, parameters = self.picker_statement(cell_ids)
+        with self.engine.connect() as connection:
+            plan = [row[-1] for row in connection.exec_driver_sql("EXPLAIN QUERY PLAN " + statement, parameters)]
+        self.assertTrue(any(f"COVERING INDEX {PICKER_INDEX}" in step for step in plan), plan)
+
     def test_a_malformed_header_gives_no_technique_and_does_not_fail_the_write(self):
         cell_ids = self.populate()
         with self.engine.begin() as connection:

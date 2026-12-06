@@ -58,4 +58,9 @@ Do not edit an already released migration. Do not use `Base.metadata.create_all(
 for a new production migration. The `0001` revision uses it only to establish the historical
 CellXplorer 0.5 baseline and normalize the columns previously handled by `ensure_runtime_schema()`.
 
+Migration 0009 indexes the expression `json_valid(header_meta, 2)`, so a migrated database needs
+SQLite 3.45 or newer to be read at all: an older SQLite rejects the whole schema with "wrong number
+of arguments to function json_valid()". The app's bundled Python has a newer SQLite; external tools
+that open `cellxplorer.db` must be current too.
+
 Downgrades are intentionally unsupported. Restoring the pre-migration backup is the recovery path.

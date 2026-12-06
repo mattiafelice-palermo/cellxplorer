@@ -91,6 +91,29 @@ def _same_size_rewrite(path: Path) -> None:
     os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
 
 
+def _open_windows_handle(path: Path, *, access: int, share: int) -> int:
+    """A raw handle with the given access and sharing, as another program would hold."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    ]
+    handle = kernel32.CreateFileW(str(path), access, share, None, 3, 0x80, None)  # OPEN_EXISTING
+    if handle in (None, wintypes.HANDLE(-1).value):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return handle
+
+
+def _close_windows_handle(handle: int) -> None:
+    import ctypes
+
+    ctypes.WinDLL("kernel32").CloseHandle(handle)
+
+
 class NetworkPathClassificationTests(unittest.TestCase):
     def test_unc_and_extended_unc_spellings_are_network(self):
         for path in (r"\\nas\share\cells\a.ndax", "//nas/share/a.ndax", r"\\?\UNC\nas\share\a.ndax"):
@@ -1256,7 +1279,8 @@ class RegistrationCopyTests(_RegistrationCase):
 
         # The registration's own RegistrationCopies sees this disk; the
         # per-file staging check (real disk) is not what is under test.
-        with patch.object(files.RegistrationCopies.__init__, "__kwdefaults__", {"budget_bytes": None, "disk_usage": usage}),                 patch.object(cache, "staging_fallback_reason", return_value=None):
+        with patch.object(files.RegistrationCopies.__init__, "__kwdefaults__", {"budget_bytes": None, "disk_usage": usage}), \
+                patch.object(cache, "staging_fallback_reason", return_value=None):
             self.register(_request(paths), network=True)
         copies = [job for job in self.jobs() if job.get("registration_copy")]
         self.assertEqual(len(copies), 2)
@@ -1322,7 +1346,7 @@ class RegistrationCopyBuildTests(_StagedBuildCase):
         _same_size_rewrite(copy)
         info = self.build(path, fingerprint, registration_copy=copy)
         self.assertFalse(info.get("cached"))
-        self.assertEqual(cache.staging_statistics(), {"registration_copy_unusable": 1, "staged": 1})
+        self.assertEqual(cache.staging_statistics(), {"registration_copy_unusable": 1, "registration_copy_altered": 1, "staged": 1})
         self.assertEqual(self.staging_entries(), [])
 
     def test_a_missing_copy_falls_back_to_the_share(self):
@@ -1331,7 +1355,7 @@ class RegistrationCopyBuildTests(_StagedBuildCase):
         cache.discard_registration_copy(copy)
         info = self.build(path, fingerprint, registration_copy=copy)
         self.assertFalse(info.get("cached"))
-        self.assertEqual(cache.staging_statistics(), {"registration_copy_unusable": 1, "staged": 1})
+        self.assertEqual(cache.staging_statistics(), {"registration_copy_unusable": 1, "registration_copy_missing": 1, "staged": 1})
 
     def test_a_change_to_the_original_before_the_build_is_rejected(self):
         path, fingerprint = self.source()
@@ -1369,7 +1393,7 @@ class RegistrationCopyBuildTests(_StagedBuildCase):
         self.assertIsNone(cache.registration_copy_owner(cache.staging_root() / path.name))
         self.build(path, fingerprint, registration_copy=foreign)
         self.assertTrue(foreign.exists())
-        self.assertEqual(cache.staging_statistics(), {"registration_copy_unusable": 1, "staged": 1})
+        self.assertEqual(cache.staging_statistics(), {"registration_copy_unusable": 1, "registration_copy_foreign": 1, "staged": 1})
 
     def test_a_copy_with_another_name_is_not_used(self):
         path, fingerprint = self.source()
@@ -1377,7 +1401,7 @@ class RegistrationCopyBuildTests(_StagedBuildCase):
         renamed = folder / ("other" + path.suffix)
         shutil.copyfile(path, renamed)
         self.build(path, fingerprint, registration_copy=renamed)
-        self.assertEqual(cache.staging_statistics(), {"registration_copy_unusable": 1, "staged": 1})
+        self.assertEqual(cache.staging_statistics(), {"registration_copy_unusable": 1, "registration_copy_name": 1, "staged": 1})
         self.assertEqual(self.staging_entries(), [])
 
     def test_a_local_build_removes_a_copy_it_does_not_use(self):
@@ -1393,11 +1417,12 @@ class RegistrationCopyBuildTests(_StagedBuildCase):
         old = time.time() - 2 * cache.STAGING_STALE_SECONDS
         os.utime(copy, (old, old))
         os.utime(copy.parent, (old, old))
-        verified = cache._usable_registration_copy(fingerprint.hash, path, copy, fingerprint)
-        # Claimed by moving its folder to a fresh name, touched first.
+        verified, reason = cache._usable_registration_copy(fingerprint.hash, path, copy, fingerprint)
+        self.assertIsNone(reason)
+        # Claimed by moving the file into a fresh folder, the old one touched first.
         self.assertNotEqual(verified.parent, copy.parent)
         self.assertEqual(verified.name, copy.name)
-        self.assertFalse(copy.parent.exists())
+        self.assertFalse(copy.exists())
         self.assertEqual(cache.sweep_staging(), 0)
         self.assertTrue(verified.exists())
 
@@ -1405,7 +1430,8 @@ class RegistrationCopyBuildTests(_StagedBuildCase):
         # Review of 128.1: the sweep decides by age, then deletes by name.
         path, fingerprint = self.source()
         copy = self.registration_copy(path, fingerprint)
-        verified = cache._usable_registration_copy(fingerprint.hash, path, copy, fingerprint)
+        verified, reason = cache._usable_registration_copy(fingerprint.hash, path, copy, fingerprint)
+        self.assertIsNone(reason)
         shutil.rmtree(copy.parent, ignore_errors=True)  # what a late sweep does
         self.assertTrue(verified.exists())
         info = cache._build_staged(
@@ -1424,8 +1450,55 @@ class RegistrationCopyBuildTests(_StagedBuildCase):
         self.assertEqual(cache.sweep_staging(), 1)
         info = self.build(path, fingerprint, registration_copy=copy)
         self.assertFalse(info.get("cached"))
-        self.assertEqual(cache.staging_statistics(), {"registration_copy_unusable": 1, "staged": 1})
+        self.assertEqual(cache.staging_statistics(), {"registration_copy_unusable": 1, "registration_copy_missing": 1, "staged": 1})
         self.assertEqual(self.staging_entries(), [])
+
+    @unittest.skipUnless(os.name == "nt", "Windows sharing modes")
+    def test_a_handle_another_program_holds_on_the_copy_does_not_stop_the_claim(self):
+        # Review 2 of 128.1: Windows refuses to rename a folder while any handle
+        # is open inside it, even an attributes-only one that allows deletion
+        # (an indexer reading properties); moving the file itself succeeds.
+        path, fingerprint = self.source()
+        copy = self.registration_copy(path, fingerprint)
+        handle = _open_windows_handle(copy, access=0x80, share=7)  # FILE_READ_ATTRIBUTES, share R|W|D
+        try:
+            info = self.build(path, fingerprint, registration_copy=copy)
+        finally:
+            _close_windows_handle(handle)
+        self.assertFalse(info.get("cached"))
+        self.assertEqual(cache.staging_statistics(), {"registration_copy": 1})
+
+    @unittest.skipUnless(os.name == "nt", "Windows sharing modes")
+    def test_the_claim_waits_for_a_short_hold_that_blocks_the_move(self):
+        path, fingerprint = self.source()
+        copy = self.registration_copy(path, fingerprint)
+        handle = _open_windows_handle(copy, access=0x80000000, share=3)  # read, no delete sharing
+        releaser = threading.Timer(0.2, _close_windows_handle, args=(handle,))
+        releaser.start()
+        try:
+            info = self.build(path, fingerprint, registration_copy=copy)
+        finally:
+            releaser.join()
+        self.assertFalse(info.get("cached"))
+        self.assertEqual(cache.staging_statistics(), {"registration_copy": 1})
+
+    @unittest.skipUnless(os.name == "nt", "Windows sharing modes")
+    def test_a_hold_longer_than_the_wait_falls_back_to_the_share(self):
+        path, fingerprint = self.source()
+        copy = self.registration_copy(path, fingerprint)
+        handle = _open_windows_handle(copy, access=0x80000000, share=3)
+        try:
+            with patch.object(cache, "REGISTRATION_COPY_CLAIM_WAIT_SECONDS", 0.1), \
+                    self.assertLogs("app.services.cache", level="INFO") as logs:
+                info = self.build(path, fingerprint, registration_copy=copy)
+        finally:
+            _close_windows_handle(handle)
+        self.assertFalse(info.get("cached"))
+        self.assertEqual(cache.staging_statistics(), {"registration_copy_unusable": 1, "registration_copy_claim_failed": 1, "staged": 1})
+        self.assertTrue(any("claim_failed" in line for line in logs.output))
+        # The held copy could not be removed either; the staging sweep takes
+        # it later. The claim's own fresh folder is gone.
+        self.assertEqual(self.staging_entries(), [copy.parent])
 
     def test_the_import_worker_passes_the_copy(self):
         path, fingerprint = self.source()
