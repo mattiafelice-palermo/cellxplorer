@@ -6,6 +6,10 @@
   in cache build, header-cache reuse for every format during inspection, and a leaner
   `GET /api/cells` (PRAGMAs, one covering query, freelist maintenance). Branch
   `feature/faster-network-import`.
+  - [128.1 — Network import follow-ups from the real-share run](128.1-network-import-follow-ups.md).
+    **Implementing.** The cache build parses the copy that registration's final hash pass makes of
+    each network source, and the analysis editor's Cell list reads the technique facet from a
+    covering expression index and never waits for network stats.
 - [127 — Faster header indexing on network locations](127-faster-network-header-indexing.md).
   **Implemented** (D4 dropped). Stop automatic search refreshes from holding indexing off, keep
   warm header readers through short foreground work, and release the catalog read snapshot and

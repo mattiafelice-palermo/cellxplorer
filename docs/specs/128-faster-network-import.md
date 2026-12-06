@@ -344,6 +344,44 @@ Startup maintenance on the bloated database: `VACUUM` in 0.44 s, 48,315 → 12,9
 35,384 → 0 pages, `auto_vacuum` 0 → 2 (incremental). With `mmap_size = 256 MB` the warm list took
 15–17 ms, no better than without it, so `mmap_size` was not adopted (decision below).
 
+### Real share (2026-12-06, branch at `0408dbfd`)
+
+The owner's own 283 files (282 `.ndax`, 1 `.xlsx`, 179.11 MB) on the SMB share, 34–36 ms round
+trip (a wide-area link, not a LAN). Same-day `main` (`05d04065`) and the branch ran from detached
+worktrees with fresh disposable data roots, in the order main, branch, main, branch. The table
+uses the second, clean pair; the first pair (in parentheses) ran while the owner's apps were busy
+and the link was noisy. Registration and cache times come from the job timestamps.
+
+| Phase | Owner baseline (pre-128) | Same-day `main` | Branch | Branch vs `main` |
+|---|---|---|---|---|
+| Inspection, mean of 3 | 39.3 s | 42.8 s | **24.9 s** | 1.7× |
+| Stage A | ~142 s | 152.5 s (228.3) | **21.1 s** (23.1) | 7.2× |
+| Final re-hash | ~151 s | 169.2 s (180.1) | **28.3 s** (30.2) | 6.0× |
+| Relational write to commit | ~5 s | 0.9 s (2.7) | 3.6 s (3.6) | see below |
+| Registration total | 298.3 s | 322.6 s (411.1) | **53.0 s** (56.8) | 6.1× |
+| Cache build | 138.1 s | 156.1 s (165.1) | **96.2 s** (138.9) | 1.6× |
+| End to end | ~475.7 s | 521.5 s (648.1) | **174.1 s** (227.5) | 3.0× |
+| `GET /api/cells`, warm median, on a copy of the owner's database | 159–328 ms | 150 ms | **87 ms** | 1.7× |
+| `GET /api/cells`, bytes read per call | 128.6 MB | 42.6 MB | **0.8 MB** | 53× fewer |
+
+- All four counted runs inspected, registered and cached all 283 files with no failure. A first
+  attempt was discarded when the share dropped mid-run.
+- Registration order on the branch was Stage A → re-hash → relational write → commit, as P1
+  intends; on `main` the re-hash ran after the relational write.
+- Startup maintenance on the copy of the owner's Alpha database: `VACUUM` in 1.06 s,
+  45,151 → 11,864 pages, freelist 32,917 → 0, file 184.9 → 48.6 MB.
+- **Relational write to commit** on the branch includes the commit stat guard (decision 4): 283
+  stats on 16 threads over the share. The write itself is unchanged locally (1.1 → 1.05 s).
+- **Startup:** the branch took 12.5 s once on an empty data root, but `main` also took 10.2 s once,
+  and both took about 4.5 s in the other runs: machine variance, not a regression (rechecked in
+  128.1).
+- `main`'s 42.6 MB per Cell-list call, against the owner's 128.6 MB on the live app, was not
+  explained (the live write-ahead log or background work counted in the same process are
+  candidates). The branch reads 0.8 MB either way.
+- Open after this run, and addressed in [128.1](128.1-network-import-follow-ups.md): the cache build
+  (96 s against a 25–35 s target, and sensitive to the link) and the analysis editor's Cell list
+  (about 1 s on both versions).
+
 ## Implementation notes
 
 - **Commits:** P0 `eb6b64ca`, P1 `3545ed83`, P2 `46cf02e4`, P3 `ff5c8a26`, P4 `ff089837`, then P5
