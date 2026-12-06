@@ -622,8 +622,12 @@ def add_freelist_bloat(target_ratio: float, header_bytes: int) -> dict:
     return {"rows_inserted_then_deleted": rows, **database_facts()}
 
 
-def measure_list_cells(rounds: int = 3, *, mmap_size: int = 0) -> list[dict]:
-    """GET /api/cells on a cold and then warm connection; optionally with mmap I/O."""
+def measure_list_cells(rounds: int = 3, *, mmap_size: int = 0, picker: bool = False) -> list[dict]:
+    """GET /api/cells on a cold and then warm connection; optionally with mmap I/O.
+
+    ``picker`` measures the analysis editor's variant
+    (``include_archived=true&include_picker_metadata=true``).
+    """
     from sqlalchemy import event
 
     from app.db import SessionLocal, engine
@@ -637,21 +641,24 @@ def measure_list_cells(rounds: int = 3, *, mmap_size: int = 0) -> list[dict]:
     if mmap_size:
         event.listen(engine, "connect", set_mmap)
     try:
-        return _measure_list_cells(rounds, SessionLocal, library)
+        return _measure_list_cells(rounds, SessionLocal, library, picker=picker)
     finally:
         if mmap_size:
             event.remove(engine, "connect", set_mmap)
             engine.dispose()
 
 
-def _measure_list_cells(rounds, SessionLocal, library) -> list[dict]:
+def _measure_list_cells(rounds, SessionLocal, library, *, picker: bool = False) -> list[dict]:
     results = []
     for index in range(rounds):
         before = process_read_bytes()
         started = time.perf_counter()
         session = SessionLocal()
         try:
-            rows = library.list_cells(db=session)
+            rows = (
+                library.list_cells(include_archived=True, include_picker_metadata=True, db=session)
+                if picker else library.list_cells(db=session)
+            )
         finally:
             session.close()
         elapsed = time.perf_counter() - started
@@ -1000,6 +1007,10 @@ def run(args) -> dict:
 
                 report["startup_maintenance"] = database_maintenance.run_startup_maintenance(engine, DB_PATH).as_dict()
             report["list_cells"] = measure_list_cells()
+            # The picker stats each Cell's tail source; keep the corpus a
+            # network location here too, as it is in the app.
+            with classify_as_network(source_root, network):
+                report["list_cells_picker"] = measure_list_cells(picker=True)
             if args.mmap_size:
                 report["list_cells_mmap"] = measure_list_cells(mmap_size=args.mmap_size)
         report["database_final"] = database_facts()
@@ -1034,7 +1045,7 @@ def print_summary(report: dict) -> None:
             )
             print(f"  {phase:22s} {ext:5s} n={values['sources']:4d}  smb_s={values['smb_s_mean']}  {cells}")
         print(f"  {phase:22s} serial SMB-model seconds for the phase: {data['smb_s_serial']}")
-    for label in ("list_cells_before_bloat", "list_cells"):
+    for label in ("list_cells_before_bloat", "list_cells", "list_cells_picker"):
         if label in report:
             print(f"\n{label}: {report[label]}")
     print(f"\ndatabase: {report.get('database_final')}")

@@ -22,6 +22,13 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.67 - 2026-12-06
+
+### Bug fixes
+
+- Building the caches of files imported from a network share no longer reads each file over the network again: the copy made while the files are checked during import is parsed instead. In a model of a typical share, the cache build for 50 files takes about 10 seconds instead of 17.
+- The sample picker in the analysis editor opens faster: it no longer reads each source's full header to show its technique, and it no longer waits for a network share to report when each Cell's last file changed; the last known time is shown and refreshed in the background.
+
 ## 0.29.0-alpha.66 - 2026-12-06
 
 ### Bug fixes

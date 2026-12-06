@@ -212,7 +212,8 @@ Cellxplorer/
 │       ├── assets/                 Bundled browser assets for portable reports; mcp_explainers.json, mcp_style_groups.json
 │       │                           is generated from the frontend explainers (Spec 126.7)
 │       ├── migrations/             Forward-only database migration registry and revisions;
-│       │                           0008 adds the Cell-list covering index and its statistic (Spec 128)
+│       │                           0008 adds the Cell-list covering index and its statistic (Spec 128);
+│       │                           0009 the sample picker's covering expression index (Spec 128.1)
 │       ├── routers/                FastAPI `/api` endpoint modules
 │       │   ├── automation.py       Pause/resume for background automation
 │       │   ├── import_search.py    Indexed discovery and root-management API (Spec 060)
@@ -487,7 +488,7 @@ Cellxplorer/
 │   ├── test_import_search_headers.py Bounded reader deadlines, crash isolation and cancellation
 │   ├── test_header_io.py Header I/O fallbacks, source-change guards and resource ownership
 │   ├── test_network_import.py      Network registration pool, hash-before-write, staged cache builds, inspection reuse (Spec 128)
-│   ├── test_library_database.py    Cell-list query parity, covering-index plan, migration 0008, freelist maintenance (Spec 128)
+│   ├── test_library_database.py    Cell-list query parity, covering-index plans, migrations 0008/0009, picker tail mtimes, freelist maintenance (Specs 128/128.1)
 │   ├── test_data_path_length.py    Data-folder path-length check and the test runner's short data root (Spec 128)
 │   ├── test_import_search_live.py   Native changes, safe deltas, fallback and interval gates (Spec 063)
 │   ├── test_biologic_mpr.py          Independent BioLogic MPR reader tests (Spec 041.1)

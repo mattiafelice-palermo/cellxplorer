@@ -79,7 +79,14 @@ async def _lifespan(_app: FastAPI):
     from .config import APP_DATA_DIR
     from .services import data_path_length
 
-    data_path_length.warn_if_too_long(APP_DATA_DIR)
+    # Measuring the cache path tail imports the cache and parser modules
+    # (about 0.9 s), so the advisory check runs beside startup, not before it.
+    threading.Thread(
+        target=data_path_length.warn_if_too_long,
+        args=(APP_DATA_DIR,),
+        name="data-path-length-check",
+        daemon=True,
+    ).start()
     if DATABASE_STATUS.compatible:
         from .services import index_admission
         index_admission.start_runtime()

@@ -406,6 +406,24 @@ index revision too, and keep the `EXPLAIN QUERY PLAN` test in `tests/test_librar
 asserting `COVERING INDEX`. The index lives only in the migration: `create_all` is the frozen
 baseline, and old-schema tests drop columns from a `create_all` schema.
 
+The analysis editor's variant (`include_picker_metadata=true`) also needs each source's technique,
+which lives inside `header_meta`. Migration 0009 indexes it as an **expression**
+(`ix_source_files_picker`: the list's key columns, then
+`CASE WHEN json_valid(header_meta) THEN coalesce(json_extract(...) × 5) END`), and the query spells
+`database_maintenance.picker_technique_sql()`. **SQLite matches an indexed expression only when the
+query's text is identical, with literal JSON paths**: `func.json_extract(col, "$.x")` binds the path
+as a parameter and silently falls back to reading every header (49 MB and ~170 ms for 300 sources). A
+test compares the function with the migration's frozen copy and asserts `COVERING INDEX`. SQLite
+recomputes the expression on every write of `header_meta`, so the value cannot go stale; the
+`json_valid` guard keeps a malformed header from failing that write. The same fixed statistic rule
+applies, and `ensure_source_list_statistics` restores both rows.
+
+The picker also shows each Cell's tail-file modification time. Local tails are statted while the
+response waits up to 0.75 s, as before. **A network tail is never statted on the request**: on a
+34 ms link, 457 stats on 8 threads always used up the wait (about 1 s per request). The response
+uses the last value a background stat found (`library._network_tail_mtimes`, bounded, refreshed
+after 30 s on its own pool so it never delays local stats), else the stored `observed_mtime_ns`.
+
 Missing legacy capacity summaries may be backfilled after startup. Until ready, the UI should mark
 those values as pending rather than block the whole list. Benchmark cold and warm list requests
 when changing summary fields, and test semantic parity between list and detail responses.
@@ -713,14 +731,24 @@ Local imports keep the serial, direct-read paths.
   copy. Otherwise an MPR inspection runs inside `biologic_mpr.shared_header_documents()`, so its
   metadata, read-mode and measurement-time reads share one opened document instead of opening and
   memory-mapping the file for each. Network inspection uses 16 threads.
+- **Registration copies (Spec 128.1).** Registration's final hash pass hashes each network source
+  that will get a cache job into a staging copy (`files.RegistrationCopies`, at most 2 GiB per
+  registration, the same fallbacks as above). The cache job passes it to
+  `cache.build(registration_copy=...)`, which hashes the **local copy** (the build's one hash),
+  parses it, and touches the original only in the pre-publish and post-write guards. A missing,
+  altered, misnamed or out-of-folder copy falls back to the staged build. Ownership is strict:
+  registration removes its copies on any failure, `hand_off()` passes them to the cache job, each
+  build removes its own, `run_import_cache_jobs` removes the rest when it returns, and the hourly
+  sweep covers a crash (a build touches its copy first so the sweep keeps it).
 - **Publication.** `apply_import_cache_results` skips its stat only for a result marked
   `source_verified_after_write`, which the import worker sets for network jobs: every such build
   ends with a stat guard on the original after its last write.
 
 I/O budget per network source (CI-asserted in `tests/test_network_import.py`): registration does 1
-stat in Stage A on a header-cache hit, 1 full hash and 1 commit-guard stat; a staged cache build
-opens the original once, reads it sequentially with no seeks, and stats it 4 times (a warm hit
-included); a repeated inspection reads no header. `scripts/profile_network_import.py` measures these
+stat in Stage A on a header-cache hit, 1 full hash (into the registration copy when one is made)
+and 1 commit-guard stat; a cache build from a registration copy never opens the original and stats
+it twice; a staged cache build without one opens the original once, reads it sequentially with no
+seeks, and stats it 4 times (a warm hit included); a repeated inspection reads no header. `scripts/profile_network_import.py` measures these
 counts per phase and converts them into an SMB wall-time estimate (stat 167 ms, open 30 ms, seek
 15 ms, 5 MB/s, matching the owner's per-file figures); use `--files 50 --latency` for a ~2 minute
 run and the instant analytic estimate for larger corpora.
@@ -731,7 +759,7 @@ tail of 185 characters: the temporary `<name>.tmp-<32 hex>` of a thumbnail index
 identity>.parquet.candidate-<32 hex>` is close behind. Temporary names set the limit, not final
 ones. So the data folder may be at most 74 characters for the 259-character limit.
 `services/data_path_length.py` measures the tail from the real path functions, logs one warning at
-startup and feeds the orange warning in Settings → Cache (`/api/cache/inventory` `path_length`). A
+startup from a background thread (measuring imports the cache and parser modules, ~0.9 s) and feeds the orange warning in Settings → Cache (`/api/cache/inventory` `path_length`). A
 default root such as `C:\Users\name\.cellxplorer` has ~40 characters to spare. The failures seen in
 development came from `scripts/run_backend_tests.py` giving each module `<data root>\<module name>`
 under a checkout in `.claude\worktrees\…`; the runner now uses `%TEMP%\cxt-<hash of checkout>` (with
