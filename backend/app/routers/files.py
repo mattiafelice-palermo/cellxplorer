@@ -4826,14 +4826,27 @@ class RegistrationCopies:
         with self._lock:
             self._copies.append(copy)
 
-    def adopt(self, copy: Path, size: int) -> bool:
-        """Take ownership of a copy already on disk (an inspection copy), within the budget."""
+    def adopt(self, copy: Path, size: int) -> Path | None:
+        """Own a copy already on disk (an inspection copy), within the budget.
+
+        The file moves into a fresh staging folder, so the sweep ages it as a
+        registration copy from now on, not from its inspection (Spec 128.2
+        P4). Returns the new path, or None when it does not fit or cannot
+        move; the caller still owns ``copy`` then.
+        """
         with self._lock:
             if self._handed_off or self._reserved + size > self.budget_bytes:
-                return False
+                return None
             self._reserved += size
-            self._copies.append(copy)
-            return True
+        try:
+            adopted = cache.move_into_new_staging_dir(copy)
+        except (OSError, cache.StagingWriteError):
+            self.release(size)
+            return None
+        cache.discard_registration_copy(copy)  # the emptied inspection folder
+        with self._lock:
+            self._copies.append(adopted)
+        return adopted
 
     def hand_off(self) -> None:
         """The cache job owns the copies from now on."""
@@ -4900,8 +4913,11 @@ def _hash_into_registration_copy(
 
 # Spec 128.2 P4: an inspection copy is trusted only for a source whose mtime
 # was at least this much older than its inspection; a file a cycler may still
-# be writing is re-hashed.
-INSPECTION_COPY_SETTLED_NS = 5_000_000_000
+# be writing is re-hashed. The mtime comes from the file server's (or the
+# cycler's) clock and the inspection time from this PC's, so the owner chose
+# 5 minutes: Kerberos's clock-skew tolerance, which a domain share already
+# needs to hold. The server's clock is not queried.
+INSPECTION_COPY_SETTLED_NS = 300 * 1_000_000_000
 
 
 def _take_inspection_copy(prepared: dict, expected: parsing.SourceFingerprint):
@@ -4941,15 +4957,20 @@ def _validate_prepared_source_fingerprint(
         # a network source inspection copied, unchanged in size and mtime and
         # settled before it was inspected, gets a stat instead of a re-hash.
         # Anything else falls through to the full re-hash below.
+        # A trusted source that wants a cache job but whose copy cannot be
+        # adopted (over the budget) takes the full path below as well.
         entry = _take_inspection_copy(prepared, expected)
         if entry is not None:
             if _inspection_copy_is_trusted(prepared, expected, entry):
-                prepared["identity_check"] = "inspection_copy"
-                if _wants_registration_copy(prepared) and copies.adopt(entry.path, expected.size):
-                    prepared["registration_copy"] = str(entry.path)
-                else:
+                if not _wants_registration_copy(prepared):
                     cache.discard_registration_copy(entry.path)
-                return
+                    prepared["identity_check"] = "inspection_copy"
+                    return
+                adopted = copies.adopt(entry.path, expected.size)
+                if adopted is not None:
+                    prepared["registration_copy"] = str(adopted)
+                    prepared["identity_check"] = "inspection_copy"
+                    return
             cache.discard_registration_copy(entry.path)
     if copies is not None and _wants_registration_copy(prepared):
         if _hash_into_registration_copy(prepared, expected, copies):
@@ -6109,9 +6130,14 @@ def _register_imported_cells(
         for draft_index, draft in enumerate(req.cells)
         for source_draft in normalize_import_cell_sources(draft)
     ]
-    # Spec 128.2 P1: a network batch resolves each folder once, then takes one
-    # lstat per file; local batches resolve each file as before.
-    resolver = ParentFolderResolver() if io_pool.parallel else None
+    # Spec 128.2 P1: a network batch resolves each folder that holds several of
+    # its sources once, then takes one lstat per file; other sources, and
+    # local batches, resolve each file as before.
+    resolver = (
+        ParentFolderResolver(source_draft.source_path for _index, _draft, source_draft in stage_a_items)
+        if io_pool.parallel
+        else None
+    )
     if io_pool.uses_threads(len(stage_a_items)):
         def prepare_source_filesystem(item) -> dict:
             _draft_index, _draft, source_draft = item

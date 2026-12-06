@@ -773,17 +773,22 @@ Local imports keep the serial, direct-read paths.
   `i` + 7 hex so `sweep_inspection_copies` can remove a crashed process's after 15 minutes; emptied at
   shutdown). Registration `take`s the entry for the submitted or resolved path and the inspected
   identity, and **trusts it instead of re-hashing** only when a fresh stat of the original shows the
-  inspected size and mtime and the copy finished at least 5 s after that mtime
-  (`INSPECTION_COPY_SETTLED_NS`). This is the owner's relaxation of Spec 128 invariant 1. A trusted
-  copy becomes the registration copy (`RegistrationCopies.adopt`, within the 2 GiB budget); anything
-  else falls back to the 128.1 path. Test files are freshly written, so P4 tests age them with
-  `os.utime` first, or the 5 s rule silently sends them down the re-hash path.
+  inspected size and mtime and the copy finished at least 5 minutes after that mtime
+  (`INSPECTION_COPY_SETTLED_NS`; the window also absorbs clock skew between the file server, whose
+  clock stamps the mtime, and this PC). This is the owner's relaxation of Spec 128 invariant 1. A
+  trusted copy becomes the registration copy (`RegistrationCopies.adopt`, within the 2 GiB budget,
+  moved into a fresh staging folder so the `i*` sweep cannot take it); anything else, including a
+  copy over the budget, falls back to the 128.1 path. Test files are freshly written, so P4 tests
+  age them with `os.utime` first, or the settle rule silently sends them down the re-hash path.
 - **Stage A folder resolution (Spec 128.2 P1).** `Path.resolve()` of a file on a share is two opens
   (`_getfinalpathname` twice: once to resolve, once to check the unprefixed spelling). Network Stage A
   uses `source_paths.ParentFolderResolver`: each folder is resolved and listed once (the listing gives
   each name's on-disk spelling, which `resolve()` also returns), then one `lstat` per file is both the
-  check that the leaf is a plain file and Stage A's stat. Links, reparse points, names the listing
-  lacks (8.3 aliases) and errors fall back to `resolved_source_io_path`.
+  check that the leaf is a plain file and Stage A's stat. Only folders holding at least 3 of the
+  registration's sources are listed. Names match exactly first, then case-insensitively only when
+  unique: a case-sensitive folder or a Samba share can hold `Cell.ndax` and `cell.ndax`, and a
+  first-listed-wins lookup stored the wrong file (review 1). Links, reparse points, names the
+  listing lacks (8.3 aliases), ambiguous names and errors fall back to `resolved_source_io_path`.
 - **Cache results are published one transaction each, deliberately.** Batching them (Spec 128.2 P3)
   breaks locked `test_import_flow` tests: each finished source must be visible as soon as its result
   arrives, and the job must stop at the first result after every imported Cell was deleted.

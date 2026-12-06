@@ -374,14 +374,23 @@ class InspectionCopyPool:
         return entry
 
     def _expired_locked(self) -> list[InspectionCopy]:
+        # Entries are in the order they were added, so the scan stops at the
+        # first live one.
         cutoff = self._clock() - self.ttl_seconds
-        expired = [key for key, entry in self._entries.items() if entry.added <= cutoff]
+        expired = []
+        for key, entry in self._entries.items():
+            if entry.added > cutoff:
+                break
+            expired.append(key)
         return [entry for key in expired if (entry := self._remove_locked(key)) is not None]
 
     @staticmethod
     def _discard(entries: list[InspectionCopy]) -> None:
+        if not entries:
+            return
+        cache = _load_cache()
         for entry in entries:
-            shutil.rmtree(entry.path.parent, ignore_errors=True)
+            cache.discard_registration_copy(entry.path)
 
     def add(self, source_path: str, fingerprint, copy: Path, copied_at_ns: int) -> bool:
         """Keep ``copy``; False when it cannot be kept (the caller removes it)."""

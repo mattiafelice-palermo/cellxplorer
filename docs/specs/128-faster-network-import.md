@@ -48,9 +48,10 @@ The following are intentional, and some are enforced by tests. They must hold af
    `source_identity_unstable`). Lab cyclers append to or overwrite files on the NAS while the user
    reviews Phase 3.
    **Relaxed by the owner for Spec 128.2 P4 (2026-12-06):** a network source with a live inspection
-   copy, unchanged in size and mtime and modified at least 5 s before it was inspected, gets a stat
-   instead of the re-hash; the cache build still hashes that copy in full. Any change, a missing or
-   expired copy, or a recent mtime takes the full re-hash. A rewrite that keeps both the size and the
+   copy, unchanged in size and mtime and modified at least 5 minutes before it was inspected, gets a
+   stat instead of the re-hash. When it needs a cache build, the build parses that copy and hashes it
+   in full first; the published cache always matches the registered hash. Any change, a missing or
+   expired copy, a copy over the registration budget, or a recent mtime takes the full re-hash. A rewrite that keeps both the size and the
    nanosecond mtime between inspection and registration is the accepted residue. The mutation test
    above still passes unchanged (a local source), and
    `test_a_change_after_stage_a_is_rejected_with_source_identity_unstable` covers the relaxed path.

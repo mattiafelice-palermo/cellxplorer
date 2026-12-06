@@ -3038,6 +3038,23 @@ def _move_when_released(source: Path, destination: Path) -> None:
             time.sleep(_REGISTRATION_COPY_CLAIM_RETRY_SECONDS)
 
 
+def move_into_new_staging_dir(copy: str | Path) -> Path:
+    """Move a staging copy into a fresh staging folder; the old folder stays.
+
+    OSError or StagingWriteError when it cannot; the new folder is removed
+    then and the copy is left where it was.
+    """
+    source = Path(copy)
+    folder = new_staging_dir()
+    target = folder / source.name
+    try:
+        _move_when_released(source, target)
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    return target
+
+
 def _usable_registration_copy(
     file_hash: str,
     source_path: str | Path,

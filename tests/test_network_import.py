@@ -1678,6 +1678,81 @@ class ParentFolderResolverTests(unittest.TestCase):
             self.skipTest("this volume has no 8.3 names")
         self.assert_same_as_full_resolution(str(short), stat_expected=False)
 
+    def test_names_differing_only_in_case_are_never_mapped_to_each_other(self):
+        # A listing as a case-sensitive folder or a Samba share returns it.
+        class Entry:
+            def __init__(self, name):
+                self.name = name
+
+        class Listing(list):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        names = ["Cell.ndax", "cell.ndax", "Other.ndax"]
+        regular = os.stat(self.paths[0])
+        with patch.object(source_paths.os, "scandir", lambda _path: Listing(Entry(name) for name in names)),                 patch.object(source_paths.os, "lstat", return_value=regular),                 patch.object(source_paths, "resolved_source_io_path", side_effect=lambda value, **_: Path(str(value))):
+            resolver = source_paths.ParentFolderResolver()
+            for value, expected in (("Cell.ndax", "Cell.ndax"), ("cell.ndax", "cell.ndax"), ("other.ndax", "Other.ndax")):
+                with self.subTest(value=value):
+                    path, source_stat = resolver.resolve(str(self.folder / value))
+                    self.assertEqual(path.name, expected)
+                    self.assertIsNotNone(source_stat)
+            # Another spelling of the two: never guess one of them.
+            path, source_stat = resolver.resolve(str(self.folder / "CELL.ndax"))
+            self.assertEqual((path.name, source_stat), ("CELL.ndax", None))
+
+    @unittest.skipUnless(os.name == "nt", "per-folder case sensitivity")
+    def test_a_case_sensitive_folder_resolves_each_exact_name(self):
+        import subprocess
+
+        folder = self.root / "case sensitive"
+        folder.mkdir()
+        done = subprocess.run(
+            ["fsutil.exe", "file", "setCaseSensitiveInfo", str(folder), "enable"],
+            capture_output=True,
+        )
+        if done.returncode != 0:
+            self.skipTest("this volume cannot enable per-folder case sensitivity")
+        try:
+            upper, lower, other = folder / "Cell.ndax", folder / "cell.ndax", folder / "Other.ndax"
+            upper.write_bytes(b"upper")
+            lower.write_bytes(b"lower bytes")
+            other.write_bytes(b"other")
+            resolver = source_paths.ParentFolderResolver()
+            for path in (upper, lower):
+                with self.subTest(name=path.name):
+                    resolved, source_stat = resolver.resolve(str(path))
+                    self.assertEqual(resolved.name, path.name)
+                    self.assertEqual(resolved, source_paths.resolved_source_io_path(path))
+                    self.assertEqual(source_stat.st_size, path.stat().st_size)
+            # Another spelling of an ambiguous name falls back to full resolution.
+            self.assertIsNone(resolver.resolve(str(folder / "CELL.ndax"))[1])
+            # A unique name still takes its on-disk spelling.
+            self.assertEqual(resolver.resolve(str(folder / "other.ndax"))[0].name, "Other.ndax")
+        finally:
+            for path in folder.iterdir():
+                path.unlink()
+
+    def test_a_folder_with_few_of_the_sources_is_not_listed(self):
+        other = _make_sources(self.root / "share" / "Single", 1)
+        values = [str(path) for path in self.paths + other]
+        listed = []
+        real_scandir = os.scandir
+
+        def counting_scandir(value=".", *args, **kwargs):
+            listed.append(os.path.normcase(str(value)))
+            return real_scandir(value, *args, **kwargs)
+
+        resolver = source_paths.ParentFolderResolver(values)
+        with patch.object(source_paths.os, "scandir", side_effect=counting_scandir):
+            results = [resolver.resolve(value) for value in values]
+        self.assertEqual(listed, [os.path.normcase(str(self.folder))])
+        self.assertTrue(all(source_stat is not None for _, source_stat in results[:3]))
+        self.assertEqual(results[3], (source_paths.resolved_source_io_path(other[0]), None))
+
     def test_each_folder_is_resolved_and_listed_once_across_threads(self):
         other = _make_sources(self.root / "share" / "Cycler B", 3)
         values = [str(path) for path in self.paths + other] * 6
@@ -1799,9 +1874,30 @@ class InspectionCopyRegistrationTests(_RegistrationCase):
         self.assertEqual(len(jobs), 5)
         for job in jobs:
             copy = Path(job["registration_copy"])
-            self.assertTrue(copy.parent.name.startswith(import_inspection.INSPECTION_COPY_PREFIX))
+            # Adopted copies move into fresh folders, which the staging sweep
+            # ages from the adoption, not from the inspection.
+            self.assertFalse(copy.parent.name.startswith(import_inspection.INSPECTION_COPY_PREFIX))
             self.assertEqual(parsing.compute_hash(copy), job["hash"])
-        self.assertEqual(len(self.staging_entries()), 5)
+        self.assertEqual(len(self.staging_entries()), 5)  # no emptied inspection folders
+
+    def test_a_trusted_copy_over_the_registration_budget_is_rehashed(self):
+        paths = _make_sources(self.sources_root, 4)
+        _age(paths)
+        request = _network_request(self, paths)
+        checked = []
+        real_capture = parsing.capture_source_fingerprint
+
+        def counting_capture(path, *args, **kwargs):
+            checked.append(path)
+            return real_capture(path, *args, **kwargs)
+
+        with patch.object(cache, "REGISTRATION_COPY_BUDGET_BYTES", 1),                 patch.object(parsing, "capture_source_fingerprint", counting_capture):
+            _, _hashed, copied = self.register_counting(request)
+        self.assertEqual(copied, [])  # nothing fits the budget
+        self.assertEqual(len(checked), 4)  # so every source is re-hashed in full
+        self.assertEqual(self.registered_cells(), 4)
+        self.assertTrue(all("registration_copy" not in job for job in self.jobs()))
+        self.assertEqual(self.staging_entries(), [])
 
     def test_a_change_after_stage_a_is_rejected_with_source_identity_unstable(self):
         # The dedicated mutation test: Spec 128 invariant 1 as relaxed by P4.
