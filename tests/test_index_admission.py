@@ -55,16 +55,37 @@ class IndexAdmissionTests(unittest.TestCase):
         self.assertFalse(refresh_marked({"X-CellXplorer-Refresh": "0"}))
 
     def test_refresh_marked_query_through_middleware_keeps_admission(self):
-        from fastapi.testclient import TestClient
+        # Raw ASGI instead of fastapi.testclient.TestClient: TestClient needs
+        # httpx, which is not a runtime dependency (see tests/test_app_startup.py).
+        import asyncio
+        import json
         from backend.app import main
         from backend.app.services import index_admission
+
+        def post(path, body, headers=None):
+            raw = [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()]
+            scope = {
+                "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+                "method": "POST", "path": path, "raw_path": path.encode(), "query_string": b"",
+                "headers": raw + [(b"host", b"127.0.0.1"), (b"content-type", b"application/json")],
+                "scheme": "http", "server": ("127.0.0.1", 8642), "client": ("127.0.0.1", 50000),
+            }
+            messages = [{"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}]
+
+            async def receive():
+                return messages.pop(0) if messages else {"type": "http.disconnect"}
+
+            async def send(message):
+                pass
+
+            asyncio.run(main.app(scope, receive, send))
+
         clock = Mock(return_value=100.0)
         gate = IndexAdmission(clock=clock, startup_grace=0)
         with patch.object(index_admission, "_runtime", gate):
-            client = TestClient(main.app, base_url="http://127.0.0.1")
-            client.post("/api/import-search/query", json={"q": ""}, headers={"X-CellXplorer-Refresh": "1"})
+            post("/api/import-search/query", {"q": ""}, {"X-CellXplorer-Refresh": "1"})
             self.assertTrue(gate.allowed())
-            client.post("/api/import-search/query", json={"q": ""})
+            post("/api/import-search/query", {"q": ""})
             self.assertFalse(gate.allowed())
 
     def test_setup_gate_uses_only_destination_marker(self):
