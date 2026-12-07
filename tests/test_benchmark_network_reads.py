@@ -82,6 +82,16 @@ class BenchmarkNetworkReadsTests(unittest.TestCase):
                 self.assertEqual(completed.returncode, 0, completed.stderr)
                 counts[select] = json.loads(report_path.read_text(encoding="utf-8"))["corpus"]["files"]
             self.assertEqual(counts, {"even": 2, "odd": 2})
+            listing = Path(directory) / "sources.txt"
+            listed = sorted(folder.glob("*.ndax"))
+            lines = [str(path) for path in listed[:3]] + ["notes.txt"]
+            listing.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            report_path = Path(directory) / "listed.json"
+            completed = run_script("--paths-file", str(listing), "--modes", "ndax-headers", "--select", "even",
+                                   "--rounds", "1", "--json", str(report_path))
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual(json.loads(report_path.read_text(encoding="utf-8"))["corpus"]["files"], 2)
+            self.assertNotEqual(run_script(str(folder), "--paths-file", str(listing)).returncode, 0)
 
     def test_refuses_a_real_data_root(self):
         real = Path.home() / ".cellxplorer" / "never-created"

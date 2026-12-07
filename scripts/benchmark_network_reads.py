@@ -29,6 +29,8 @@ Modes (run in the order given with ``--modes``):
 The SMB client cache keeps what a mode read, so a mode that runs after
 another on the same files is warm. ``--select even|odd`` splits the folder so
 the header modes and the inspection can each run cold on their own half.
+``--paths-file`` takes one source path per line instead of a folder, for
+sources spread over several folders; the list's order is kept.
 
     python scripts\\benchmark_network_reads.py \\\\server\\share\\folder --modes inspection,ceiling --select even
     python scripts\\benchmark_network_reads.py \\\\server\\share\\folder --modes ndax-headers,workbooks --select odd
@@ -71,6 +73,21 @@ def refuse_real_data_root(path: Path, what: str) -> None:
             raise SystemExit(f"Refusing to use a real CellXplorer data root as the {what}.")
 
 
+def listed_corpus(paths_file: Path, select: str, limit: int | None) -> list[Path]:
+    lines = paths_file.read_text(encoding="utf-8-sig").splitlines()
+    found = [Path(line.strip()) for line in lines
+             if line.strip() and Path(line.strip()).suffix.casefold() in SUPPORTED_SUFFIXES]
+    return _selected(found, select, limit)
+
+
+def _selected(found: list[Path], select: str, limit: int | None) -> list[Path]:
+    if select == "even":
+        found = found[0::2]
+    elif select == "odd":
+        found = found[1::2]
+    return found[:limit] if limit else found
+
+
 def corpus(folder: Path, select: str, limit: int | None) -> list[Path]:
     found: list[Path] = []
     stack = [folder]
@@ -83,11 +100,7 @@ def corpus(folder: Path, select: str, limit: int | None) -> list[Path]:
                 elif entry.is_file(follow_symlinks=False) and Path(entry.name).suffix.casefold() in SUPPORTED_SUFFIXES:
                     found.append(Path(entry.path))
     found.sort(key=lambda path: str(path).casefold())
-    if select == "even":
-        found = found[0::2]
-    elif select == "odd":
-        found = found[1::2]
-    return found[:limit] if limit else found
+    return _selected(found, select, limit)
 
 
 def summary(values: list[float]) -> dict:
@@ -381,7 +394,8 @@ def _int_list(text: str) -> list[int]:
 
 def main(argv: list[str] | None = None) -> dict:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("folder", type=Path)
+    parser.add_argument("folder", type=Path, nargs="?")
+    parser.add_argument("--paths-file", type=Path, help="one source path per line, instead of a folder")
     parser.add_argument("--modes", default="ceiling,inspection")
     parser.add_argument("--threads", type=_int_list, default=[1, 4, 8, 16, 32])
     parser.add_argument("--chunks-mib", type=_int_list, default=[1, 4, 8])
@@ -398,8 +412,11 @@ def main(argv: list[str] | None = None) -> dict:
     unknown = sorted(set(modes) - set(MODES))
     if unknown:
         raise SystemExit(f"Unknown mode(s): {', '.join(unknown)}")
+    if (args.folder is None) == (args.paths_file is None):
+        raise SystemExit("Give either a folder or --paths-file.")
+    if args.treat_as_network and args.folder is None:
+        raise SystemExit("--treat-as-network needs a folder.")
     folder = args.folder
-    refuse_real_data_root(folder, "source folder")
     if os.environ.get("CELLXPLORER_DATA"):
         refuse_real_data_root(Path(os.environ["CELLXPLORER_DATA"]), "data folder")
     temporary = Path(tempfile.mkdtemp(prefix="cxr-"))
@@ -412,7 +429,13 @@ def main(argv: list[str] | None = None) -> dict:
 
         if Path(config.APP_DATA_DIR).resolve() != data.resolve():
             raise SystemExit("CELLXPLORER_DATA was not honoured; refusing to continue")
-        paths = corpus(folder, args.select, args.limit)
+        if folder is not None:
+            refuse_real_data_root(folder, "source folder")
+            paths = corpus(folder, args.select, args.limit)
+        else:
+            paths = listed_corpus(args.paths_file, args.select, args.limit)
+        for path in paths:
+            refuse_real_data_root(path, "source")
         if not paths:
             raise SystemExit("No supported sources in the folder.")
         sizes = [path.stat().st_size for path in paths]
