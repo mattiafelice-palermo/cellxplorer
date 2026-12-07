@@ -1,0 +1,101 @@
+"""Spec 130 A1: the network-read benchmark is read-only, private and disposable."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("CELLXPLORER_DATA", str(Path(__file__).resolve().parents[1] / ".test-cellxplorer"))
+from backend.app.services.filesystem_cleanup import TemporaryDirectory
+
+REPOSITORY = Path(__file__).resolve().parents[1]
+SCRIPT = REPOSITORY / "scripts" / "benchmark_network_reads.py"
+GOLDEN = REPOSITORY / "tests" / "fixtures" / "golden_analysis" / "sources"
+
+
+def run_script(*args: str, timeout: float = 240) -> subprocess.CompletedProcess:
+    environment = dict(os.environ)
+    environment.pop("CELLXPLORER_DATA", None)
+    return subprocess.run([sys.executable, str(SCRIPT), *args], cwd=REPOSITORY, env=environment,
+                          capture_output=True, text=True, timeout=timeout)
+
+
+def snapshot(folder: Path) -> dict:
+    return {str(path.relative_to(folder)): (path.stat().st_size, path.stat().st_mtime_ns)
+            for path in folder.rglob("*")}
+
+
+class BenchmarkNetworkReadsTests(unittest.TestCase):
+    def test_all_modes_report_counts_and_timings_only_and_leave_the_folder_alone(self):
+        from tests.test_neware_excel import _write_metadata_workbook
+
+        with TemporaryDirectory() as directory:
+            folder = Path(directory) / "Private Folder Name"
+            (folder / "sub").mkdir(parents=True)
+            for index, source in enumerate(sorted(GOLDEN.glob("*.ndax"))[:3]):
+                shutil.copyfile(source, folder / f"secret_cell_{index}.ndax")
+            _write_metadata_workbook(folder / "sub" / "secret_book.xlsx")
+            (folder / "notes.txt").write_text("ignored", encoding="utf-8")
+            before = snapshot(folder)
+            report_path = Path(directory) / "report.json"
+            completed = run_script(str(folder), "--modes", "ceiling,inspection,ndax-headers,workbooks",
+                                   "--threads", "1,2", "--chunks-mib", "1", "--treat-as-network",
+                                   "--json", str(report_path))
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual(snapshot(folder), before)
+            text = report_path.read_text(encoding="utf-8")
+            for private in ("secret", "Private", "golden", directory):
+                self.assertNotIn(private, text)
+                self.assertNotIn(private, completed.stdout)
+            report = json.loads(text)
+            self.assertEqual(report["corpus"]["files"], 4)
+            self.assertEqual(report["corpus"]["by_suffix"], {".ndax": 3, ".xlsx": 1})
+            ceiling = report["modes"]["ceiling"]["result"]
+            self.assertEqual([(row["threads"], row["chunk_mib"]) for row in ceiling], [(1, 1), (2, 1)])
+            self.assertTrue(all(row["bytes"] == report["corpus"]["bytes"] for row in ceiling))
+            inspection = report["modes"]["inspection"]["result"]
+            self.assertEqual((inspection["files"], inspection["failures"]), (4, 0))
+            self.assertEqual(inspection["per_file"]["copy_and_hash"]["count"], 4)
+            self.assertEqual(inspection["per_file"]["header_from_copy"]["count"], 4)
+            self.assertIsNotNone(inspection["sample_s"])
+            headers = report["modes"]["ndax-headers"]["result"]
+            self.assertEqual((headers["files"], headers["result_mismatches"], headers["errors"]), (3, 0, 0))
+            self.assertEqual(headers["read_requests_after"]["median_s"], 2)
+            workbooks = report["modes"]["workbooks"]["result"]
+            self.assertEqual((workbooks["files"], workbooks["result_mismatches"], workbooks["errors"]), (1, 0, 0))
+
+    def test_select_splits_the_folder(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory) / "src"
+            folder.mkdir()
+            for index, source in enumerate(sorted(GOLDEN.glob("*.ndax"))):
+                shutil.copyfile(source, folder / f"c{index}.ndax")
+            counts = {}
+            for select in ("even", "odd"):
+                report_path = Path(directory) / f"{select}.json"
+                completed = run_script(str(folder), "--modes", "ndax-headers", "--select", select,
+                                       "--rounds", "1", "--json", str(report_path))
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                counts[select] = json.loads(report_path.read_text(encoding="utf-8"))["corpus"]["files"]
+            self.assertEqual(counts, {"even": 2, "odd": 2})
+
+    def test_refuses_a_real_data_root(self):
+        real = Path.home() / ".cellxplorer" / "never-created"
+        completed = run_script(str(real), "--modes", "ceiling")
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("Refusing", completed.stderr)
+        self.assertFalse(real.exists())
+        environment_check = subprocess.run(
+            [sys.executable, str(SCRIPT), str(REPOSITORY / "tests"), "--modes", "ceiling"],
+            cwd=REPOSITORY, capture_output=True, text=True, timeout=60,
+            env={**os.environ, "CELLXPLORER_DATA": str(Path.home() / ".cellxplorer-beta")})
+        self.assertNotEqual(environment_check.returncode, 0)
+        self.assertIn("Refusing", environment_check.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

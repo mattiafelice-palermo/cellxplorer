@@ -1,0 +1,449 @@
+"""Spec 130: measure network reads against the link's ceiling, in disposable data.
+
+Read-only on the source folder. Uses a fresh temporary CELLXPLORER_DATA and
+refuses to run inside a real CellXplorer data root. The report holds counts,
+sizes and timings only: never a path, a folder or a file name.
+
+Modes (run in the order given with ``--modes``):
+
+``ceiling``
+    Read every byte of every supported source with no hashing and no writes,
+    for each thread count (``--threads``, default 1,4,8,16,32) and read size
+    (``--chunks-mib``, default 1,4,8). On Windows each file is opened with
+    FILE_FLAG_NO_BUFFERING so every configuration crosses the network instead
+    of reading the SMB client cache a previous configuration filled; pass
+    ``--cached-ceiling`` for ordinary reads.
+``inspection``
+    ``import_inspection.inspect_files(..., network_io=True, keep_copies=True)``
+    on the same files: the sample file's time, the threaded phase, and per
+    file the copy-and-hash time and the header-from-copy time.
+``ndax-headers``
+    Spec 130 B: each `.ndax` header read with the pre-130 buffered reader or
+    the read-through reader, alternating per file so each file is read once
+    (cold); then the same files the other way round (warm).
+``workbooks``
+    Spec 130 C: each `.xlsx` indexed the pre-130 way (``workbook_format`` then
+    ``read_header_metadata(fast_excel_hint=True)``) or through
+    ``parsing.index_workbook``, alternating per file, then swapped.
+
+The SMB client cache keeps what a mode read, so a mode that runs after
+another on the same files is warm. ``--select even|odd`` splits the folder so
+the header modes and the inspection can each run cold on their own half.
+
+    python scripts\\benchmark_network_reads.py \\\\server\\share\\folder --modes inspection,ceiling --select even
+    python scripts\\benchmark_network_reads.py \\\\server\\share\\folder --modes ndax-headers,workbooks --select odd
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import mmap
+import os
+import shutil
+import statistics
+import sys
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+REAL_DATA_ROOTS = (".cellxplorer", ".cellxplorer-beta", ".cellxplorer-alpha")
+SUPPORTED_SUFFIXES = (".ndax", ".nda", ".xlsx", ".mpr")
+MODES = ("ceiling", "inspection", "ndax-headers", "workbooks")
+MIB = 1 << 20
+
+
+# ---------------------------------------------------------------------------
+# Guards and corpus
+# ---------------------------------------------------------------------------
+
+
+def refuse_real_data_root(path: Path, what: str) -> None:
+    home = Path.home().resolve()
+    resolved = path.resolve()
+    for name in REAL_DATA_ROOTS:
+        real = home / name
+        if resolved == real or real in resolved.parents:
+            raise SystemExit(f"Refusing to use a real CellXplorer data root as the {what}.")
+
+
+def corpus(folder: Path, select: str, limit: int | None) -> list[Path]:
+    found: list[Path] = []
+    stack = [folder]
+    while stack:
+        current = stack.pop()
+        with os.scandir(current) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append(Path(entry.path))
+                elif entry.is_file(follow_symlinks=False) and Path(entry.name).suffix.casefold() in SUPPORTED_SUFFIXES:
+                    found.append(Path(entry.path))
+    found.sort(key=lambda path: str(path).casefold())
+    if select == "even":
+        found = found[0::2]
+    elif select == "odd":
+        found = found[1::2]
+    return found[:limit] if limit else found
+
+
+def summary(values: list[float]) -> dict:
+    if not values:
+        return {"count": 0}
+    ordered = sorted(values)
+    return {
+        "count": len(values),
+        "total_s": round(sum(values), 3),
+        "median_s": round(statistics.median(values), 4),
+        "p90_s": round(ordered[min(len(ordered) - 1, int(len(ordered) * 0.9))], 4),
+        "max_s": round(ordered[-1], 4),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Ceiling
+# ---------------------------------------------------------------------------
+
+
+class _UncachedReader:
+    """Whole-file reads that bypass the client cache (Windows FILE_FLAG_NO_BUFFERING)."""
+
+    def __init__(self, chunk: int):
+        import ctypes
+        from ctypes import wintypes
+
+        self._ctypes = ctypes
+        self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._kernel32.CreateFileW.restype = wintypes.HANDLE
+        self._kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                               wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        self._kernel32.ReadFile.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
+                                            ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
+        self._kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        self._chunk = chunk
+        self._local = threading.local()
+
+    def _buffer(self):
+        buffer = getattr(self._local, "buffer", None)
+        if buffer is None:
+            buffer = mmap.mmap(-1, self._chunk)  # page-aligned, as unbuffered reads require
+            self._local.buffer = buffer
+            self._local.address = self._ctypes.addressof(self._ctypes.c_char.from_buffer(buffer))
+        return self._local.address
+
+    def read(self, path: Path) -> int:
+        from ctypes import wintypes
+
+        generic_read, share_all, open_existing = 0x80000000, 0x7, 3
+        no_buffering, sequential = 0x20000000, 0x08000000
+        handle = self._kernel32.CreateFileW(str(path), generic_read, share_all, None, open_existing,
+                                            no_buffering | sequential, None)
+        if handle in (None, wintypes.HANDLE(-1).value):
+            raise OSError(self._ctypes.get_last_error(), "CreateFileW failed")
+        address = self._buffer()
+        total = 0
+        count = wintypes.DWORD(0)
+        try:
+            while True:
+                if not self._kernel32.ReadFile(handle, address, self._chunk, self._ctypes.byref(count), None):
+                    raise OSError(self._ctypes.get_last_error(), "ReadFile failed")
+                if not count.value:
+                    return total
+                total += count.value
+        finally:
+            self._kernel32.CloseHandle(handle)
+
+
+def _cached_read(path: Path, chunk: int) -> int:
+    buffer = bytearray(chunk)
+    total = 0
+    with open(path, "rb", buffering=0) as stream:
+        while count := stream.readinto(buffer):
+            total += count
+    return total
+
+
+def run_ceiling(paths: list[Path], threads: list[int], chunks: list[int], cached: bool) -> list[dict]:
+    results = []
+    for chunk_mib in chunks:
+        chunk = chunk_mib * MIB
+        reader = None if cached or os.name != "nt" else _UncachedReader(chunk)
+        for thread_count in threads:
+            read = (lambda path: _cached_read(path, chunk)) if reader is None else reader.read
+            started = time.perf_counter()
+            with ThreadPoolExecutor(max_workers=thread_count) as pool:
+                total_bytes = sum(pool.map(read, paths))
+            seconds = time.perf_counter() - started
+            row = {"threads": thread_count, "chunk_mib": chunk_mib, "files": len(paths),
+                   "bytes": total_bytes, "seconds": round(seconds, 3),
+                   "mb_per_s": round(total_bytes / 1e6 / seconds, 2) if seconds else None,
+                   "uncached": reader is not None}
+            print(f"  ceiling {thread_count:>2} threads, {chunk_mib} MiB reads: {seconds:8.2f} s, "
+                  f"{row['mb_per_s']} MB/s", flush=True)
+            results.append(row)
+    return results
+
+
+# ---------------------------------------------------------------------------
+# Inspection
+# ---------------------------------------------------------------------------
+
+
+@contextmanager
+def _timed(module, name: str, sink: list, label: str):
+    original = getattr(module, name)
+
+    def wrapper(*args, **kwargs):
+        started = time.perf_counter()
+        try:
+            return original(*args, **kwargs)
+        finally:
+            sink.append((label, threading.get_ident(), time.perf_counter() - started))
+
+    setattr(module, name, wrapper)
+    try:
+        yield
+    finally:
+        setattr(module, name, original)
+
+
+def run_inspection(paths: list[Path], treat_as_network: Path | None) -> dict:
+    from backend.app.services import cache, import_inspection, network_paths, parsing
+
+    calls: list = []
+    phases: list[tuple[float, dict]] = []
+    with ExitStack() as stack:
+        if treat_as_network is not None:
+            stack.enter_context(network_paths.treat_as_network(treat_as_network))
+        stack.enter_context(_timed(cache, "copy_source_to_staging", calls, "copy_and_hash"))
+        stack.enter_context(_timed(parsing, "read_header_metadata", calls, "header_from_copy"))
+        stack.enter_context(_timed(parsing, "capture_source_fingerprint", calls, "direct_hash"))
+        started = time.perf_counter()
+        outcomes = import_inspection.inspect_files(
+            [str(path) for path in paths],
+            network_io=True,
+            keep_copies=True,
+            on_phase=lambda values: phases.append((time.perf_counter(), dict(values))),
+        )
+        total = time.perf_counter() - started
+    sample_end = next((at for at, values in phases
+                       if values.get("phase") == "sampling" and values.get("phase_current") == 1), started)
+    sample_seconds = next((values.get("sample_duration_seconds") for _at, values in phases
+                           if values.get("sample_duration_seconds") is not None), None)
+    failures = [outcome for outcome in outcomes if outcome.error]
+    import_inspection.inspection_copies.discard_all()
+    by_label: dict[str, list[float]] = {}
+    for label, _thread, seconds in calls:
+        by_label.setdefault(label, []).append(seconds)
+    size = sum(path.stat().st_size for path in paths)
+    report = {
+        "files": len(paths),
+        "bytes": size,
+        "failures": len(failures),
+        "failure_kinds": sorted({str(outcome.error_kind) for outcome in failures}),
+        "total_s": round(total, 3),
+        "mb_per_s": round(size / 1e6 / total, 2) if total else None,
+        "sample_s": round(sample_seconds, 3) if sample_seconds is not None else None,
+        "threaded_phase_s": round(started + total - sample_end, 3),
+        "worker_count": import_inspection.NETWORK_INSPECTION_MAX_THREADS,
+        "over_single_read_limit": sum(1 for path in paths
+                                      if path.stat().st_size > import_inspection.SINGLE_READ_HEADER_MAX_BYTES),
+        "per_file": {label: summary(values) for label, values in sorted(by_label.items())},
+    }
+    print(f"  inspection: {total:.2f} s ({report['mb_per_s']} MB/s), sample {report['sample_s']} s, "
+          f"threaded phase {report['threaded_phase_s']} s, {len(failures)} failures", flush=True)
+    return report
+
+
+# ---------------------------------------------------------------------------
+# Header modes (Parts B and C)
+# ---------------------------------------------------------------------------
+
+
+def _alternating(paths: list[Path], first, second, rounds: int) -> dict:
+    """Read each file with one of two readers, alternating; then swap."""
+    timings: dict[str, list[list[float]]] = {"before": [[] for _ in range(rounds)],
+                                             "after": [[] for _ in range(rounds)]}
+    mismatches = 0
+    errors = 0
+    readers = {"before": first, "after": second}
+    for round_index in range(rounds):
+        for index, path in enumerate(paths):
+            label = ("before", "after")[(index + round_index) % 2]
+            started = time.perf_counter()
+            try:
+                result = readers[label](path)
+            except Exception as exc:  # noqa: BLE001 - counted, never printed with a path
+                result = ("error", type(exc).__name__, str(exc))
+                errors += 1
+            timings[label][round_index].append(time.perf_counter() - started)
+            if round_index == 0:
+                other = readers["after" if label == "before" else "before"]
+                try:
+                    if other(path) != result:
+                        mismatches += 1
+                except Exception as exc:  # noqa: BLE001
+                    if result != ("error", type(exc).__name__, str(exc)):
+                        mismatches += 1
+    return {
+        "files": len(paths),
+        "rounds": [{"round": round_index + 1, "cold": round_index == 0,
+                    "before": summary(timings["before"][round_index]),
+                    "after": summary(timings["after"][round_index])} for round_index in range(rounds)],
+        "result_mismatches": mismatches,
+        "errors": errors,
+    }
+
+
+def run_ndax_headers(paths: list[Path], rounds: int) -> dict:
+    import io
+    import zipfile
+    from unittest import mock
+
+    from backend.app.services import parsing, range_reads
+
+    ndax = [path for path in paths if path.suffix.casefold() == ".ndax"]
+
+    class Buffered:
+        def __init__(self, path):
+            self._file = io.open(str(path), "rb")
+
+        def prefetch(self, ranges):
+            return None
+
+        def __getattr__(self, name):
+            return getattr(self._file, name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._file.close()
+
+    def before(path):
+        with mock.patch.object(parsing.range_reads, "open_read_through", Buffered), \
+                mock.patch.object(parsing.range_reads, "zip_member_extents", lambda archive, names: []):
+            return parsing._read_ndax_metadata_flat(path)
+
+    def after(path):
+        return parsing._read_ndax_metadata_flat(path)
+
+    report = _alternating(ndax, before, after, rounds)
+    requests = []
+    for path in ndax[: min(len(ndax), 20)]:
+        with range_reads.open_read_through(path) as source, zipfile.ZipFile(source) as archive:
+            source.prefetch(range_reads.zip_member_extents(
+                archive, [name for name in archive.namelist() if name.endswith(".xml")]))
+            for name in archive.namelist():
+                if name.endswith(".xml"):
+                    archive.read(name)
+            requests.append(source.requests)
+    report["read_requests_after"] = summary([float(value) for value in requests])
+    print(f"  ndax headers: {report['files']} files, {report['result_mismatches']} mismatches", flush=True)
+    return report
+
+
+def run_workbooks(paths: list[Path], rounds: int) -> dict:
+    from backend.app.services import neware_excel, parsing
+
+    workbooks = [path for path in paths if path.suffix.casefold() == ".xlsx"]
+
+    def before(path):
+        try:
+            kind = parsing.workbook_format(path)
+        except neware_excel.UnsupportedNewareExcelError:
+            return ("unsupported",)
+        return kind, parsing.read_header_metadata(path, fast_excel_hint=True)
+
+    def after(path):
+        try:
+            kind, header = parsing.index_workbook(path, metadata=True)
+        except neware_excel.UnsupportedNewareExcelError:
+            return ("unsupported",)
+        return kind, header
+
+    report = _alternating(workbooks, before, after, rounds)
+    print(f"  workbooks: {report['files']} files, {report['result_mismatches']} mismatches", flush=True)
+    return report
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+
+def _int_list(text: str) -> list[int]:
+    return [int(part) for part in text.split(",") if part.strip()]
+
+
+def main(argv: list[str] | None = None) -> dict:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("--modes", default="ceiling,inspection")
+    parser.add_argument("--threads", type=_int_list, default=[1, 4, 8, 16, 32])
+    parser.add_argument("--chunks-mib", type=_int_list, default=[1, 4, 8])
+    parser.add_argument("--select", choices=("all", "even", "odd"), default="all")
+    parser.add_argument("--limit", type=int)
+    parser.add_argument("--rounds", type=int, default=2, help="header modes: cold round, then swapped rounds")
+    parser.add_argument("--cached-ceiling", action="store_true")
+    parser.add_argument("--treat-as-network", action="store_true",
+                        help="local testing: classify the folder as a network location")
+    parser.add_argument("--json", type=Path, help="write the report here (counts and timings only)")
+    args = parser.parse_args(argv)
+
+    modes = [mode.strip() for mode in args.modes.split(",") if mode.strip()]
+    unknown = sorted(set(modes) - set(MODES))
+    if unknown:
+        raise SystemExit(f"Unknown mode(s): {', '.join(unknown)}")
+    folder = args.folder
+    refuse_real_data_root(folder, "source folder")
+    if os.environ.get("CELLXPLORER_DATA"):
+        refuse_real_data_root(Path(os.environ["CELLXPLORER_DATA"]), "data folder")
+    temporary = Path(tempfile.mkdtemp(prefix="cxr-"))
+    data = temporary / "d"
+    refuse_real_data_root(data, "data folder")
+    os.environ["CELLXPLORER_DATA"] = str(data)
+    sys.path.insert(0, str(ROOT))
+    try:
+        from backend.app import config
+
+        if Path(config.APP_DATA_DIR).resolve() != data.resolve():
+            raise SystemExit("CELLXPLORER_DATA was not honoured; refusing to continue")
+        paths = corpus(folder, args.select, args.limit)
+        if not paths:
+            raise SystemExit("No supported sources in the folder.")
+        sizes = [path.stat().st_size for path in paths]
+        counts: dict[str, int] = {}
+        for path in paths:
+            counts[path.suffix.casefold()] = counts.get(path.suffix.casefold(), 0) + 1
+        report: dict = {
+            "started": datetime.now().isoformat(timespec="seconds"),
+            "select": args.select,
+            "corpus": {"files": len(paths), "bytes": sum(sizes), "by_suffix": counts,
+                       "median_bytes": int(statistics.median(sizes)), "max_bytes": max(sizes)},
+            "modes": {},
+        }
+        print(f"{len(paths)} files, {sum(sizes) / 1e6:.1f} MB", flush=True)
+        for mode in modes:
+            mode_started = time.perf_counter()
+            if mode == "ceiling":
+                result = run_ceiling(paths, args.threads, args.chunks_mib, args.cached_ceiling)
+            elif mode == "inspection":
+                result = run_inspection(paths, folder if args.treat_as_network else None)
+            elif mode == "ndax-headers":
+                result = run_ndax_headers(paths, args.rounds)
+            else:
+                result = run_workbooks(paths, args.rounds)
+            report["modes"][mode] = {"wall_s": round(time.perf_counter() - mode_started, 3), "result": result}
+        if args.json:
+            args.json.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        return report
+    finally:
+        shutil.rmtree(temporary, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()
