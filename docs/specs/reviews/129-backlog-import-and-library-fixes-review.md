@@ -294,3 +294,47 @@ Reviewed at `a5b5d964` in light and dark at 1440×900 and 1366×768. Not clean: 
 | 14 | Nit | The imported notice is teal with a light button; the removal notice gray with a default one. | Partly: the button is default now; teal stays for a completed import, gray for a neutral confirmation. |
 | 15 | Nit | The trash button moved when "Set status" became "Mark complete". | Fixed: the label is "Mark complete" without a selection. |
 | 16 | Nit | The opening spinner was centred in the checkbox column. | Fixed: left-aligned like the checkbox. |
+
+## Round 5
+
+### Step 1: code review
+
+Reviewed `a5b5d964..4171d830`. Not clean: 1 medium, 2 low, 3 nits.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | Medium | During a Retry, switching reason or page drew the snapshot's rows under another reason's explanation and count. | Fixed: the snapshot's rows are used only on the reason and page it was taken on (`attentionSnapshotUse`, tested). |
+| 2 | Low | A later scan the user did not start brought back the pre-Retry list. | Fixed: the snapshot belongs to the user's Retry and ends with it. |
+| 3 | Low | Remove conflicting files also removed skipped copies that would not conflict, without saying so. | Fixed: only skipped copies with the same Cell name go, and the message counts them (`skippedCopiesWithSameName`, tested). |
+| 4 | Nit | The render-time fall-back reason could read mid-scan totals in the render where a scan ended. | Fixed: skipped in that render. |
+| 5 | Nit | The fresh online-only marker applied only to drawn rows and never reset. | Fixed: applied to every row, reset when Load cells opens. |
+| 6 | Nit | Retry spun for 20 s while indexing was paused. | Fixed. |
+
+### Step 2: browser exercise
+
+Exercised at `4171d830`, then re-run at `09428c02`. Two mediums found on `4171d830` (an empty-reason flash at scan end; the snapshot coming back on a later scan) were already fixed at `09428c02`. Not clean at `09428c02`: 3 low, nits.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | Low | A scan the dialog did not start (a scheduled refresh) still showed the gray "resolved" state for about 2 s. | Fixed: any scan that starts while the dialog is open holds the list like a Retry. |
+| 2 | Low | Repairing every file ended on the Unreadable explanation with a gray check. | Fixed: "Every file in this location is indexed.", with no tabs or list text. |
+| 3 | Low | The first-open loader said "Opening exports…" before "Checking the last folder you used…". | Fixed: the remembered folder is known from the first render, so the first request is already the bounded probe. |
+| 4 | Nit | After a per-file 409, focus fell to the page. | Fixed: focus goes to the first card to rename. |
+| 5 | Nit | One frame of an empty dimmed table when the reason moves after a Retry; "Checked again." while the location card says unavailable; watcher changes do not refresh an open list. | Declined: one frame; the location card states availability; refreshing on watcher changes predates 129. |
+
+Outside Spec 129: removing a review card with its X drops focus (since Spec 035.5); the step-2 file checkboxes have no accessible name.
+
+### Step 3: UI/UX quality and fit
+
+Reviewed at `4171d830`, rechecked at `3f8b23a1`. Not clean: 1 medium, 2 low, 3 nits.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | Medium | Retry could still flash a gray "resolved" frame and change the dialog height when the two list requests raced. | Fixed: the pre-Retry view holds until polling stopped and both lists were read again (`attentionRetrySettled`, tested). |
+| 2 | Low | An empty dialog showed between the launcher's loader and the list's loader. | Fixed: the list's loader takes over at once. |
+| 3 | Low | Already-imported and in-batch copies used different patterns in the detail pane. | Fixed: the same orange alert at the top for both, no badge. |
+| 4 | Nit | Gray alert titles were dimmer than their text in light mode. | Fixed: text colour. |
+| 5 | Nit | The preview alert rounded the file size differently from its row. | Fixed: the row's format. |
+| 6 | Nit | The replicate-group suggestion came from a skipped file. | Fixed: from the first file that will be imported. |
+
+Outside Spec 129: the blue similar-file and step-2 info colours are close to the online-only light blue.

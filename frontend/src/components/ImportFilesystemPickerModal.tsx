@@ -257,7 +257,13 @@ export function ImportFilesystemPickerModal({
   );
   // Spec 129 D: the remembered folder is probed with a short bound; a folder
   // the user opens is never probed.
-  const [rememberedProbePath, setRememberedProbePath] = useState<string | null>(null);
+  // Set from the first render, as the open effect would, so the first request
+  // is already the bounded probe and the loader says so from its first frame.
+  const [rememberedProbePath, setRememberedProbePath] = useState<string | null>(() =>
+    mode === "files" && !initialPath && typeof window !== "undefined"
+      ? window.localStorage.getItem(IMPORT_LAST_FOLDER_STORAGE_KEY)
+      : null,
+  );
   const [dismissedUnreachable, setDismissedUnreachable] = useState<string | null>(null);
   // A Retry that finds the folder still unreachable says so, or it looks as if nothing ran.
   const [unreachableRetried, setUnreachableRetried] = useState(false);

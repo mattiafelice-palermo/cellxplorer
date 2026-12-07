@@ -1720,6 +1720,8 @@ function ImportModal({
         // per-file banner, so it keeps the toast and the failure panel.
         setServerConflicts(reported);
         setRegisterToken(null);
+        // Focus goes to the first card to rename instead of the page.
+        setFocusAfterUndo(reported[0]?.staged_names[0] ?? null);
         return;
       }
       notifications.show({ message: e.message, color: "red" });

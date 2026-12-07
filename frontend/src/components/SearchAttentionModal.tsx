@@ -156,6 +156,16 @@ export function SearchAttentionModal({
     },
   });
 
+  // A scan that starts while the dialog is open (a scheduled refresh) holds
+  // the list the same way as the user's own Retry.
+  const sawScanning = useRef(scanning);
+  useEffect(() => {
+    if (scanning && !sawScanning.current && !retryActive && totals.data) {
+      setSnapshot({ totals: totals.data, files: files.data, shown, page });
+      setRetryActive(true);
+    }
+    sawScanning.current = scanning;
+  }, [files.data, page, retryActive, scanning, shown, totals.data]);
   useEffect(() => {
     if (!retryActive) return;
     if (attentionRetrySettled({
@@ -193,6 +203,8 @@ export function SearchAttentionModal({
   const tabReasons = (Object.keys(SEARCH_ATTENTION_INFO) as SearchAttentionReason[])
     .filter((item) => heldReasons.current.has(item));
   const orange = info.actionable && total > 0;
+  // Every file indexed (a Retry that fixed the last one): no reason to show.
+  const allClear = Boolean(counts) && Object.values(counts!).every((count) => count === 0);
   const retryRunning = retry.isPending || (retryActive && !paused);
   const statusText = !(retried || scanning) ? null
     : scanning || (retryActive && !paused) ? "Checking again…"
@@ -214,7 +226,7 @@ export function SearchAttentionModal({
           </Alert>
         ) : (
           <>
-            {tabReasons.length > 1 && <SegmentedControl
+            {tabReasons.length > 1 && !allClear && <SegmentedControl
               fullWidth
               value={shown}
               onChange={(value) => { setReason(value as SearchAttentionReason); setReasonChosen(true); setPage(1); }}
@@ -227,12 +239,14 @@ export function SearchAttentionModal({
               color={orange ? "orange" : "gray"}
               variant="light"
               icon={orange ? <IconAlertTriangle size={16} />
-                : shown === "online_only" ? <IconCloud size={16} color={ONLINE_ONLY_ICON_COLOR} />
+                : shown === "online_only" && !allClear ? <IconCloud size={16} color={ONLINE_ONLY_ICON_COLOR} />
                 : <IconCircleCheck size={16} />}
               p="xs"
             >
               <Group justify="space-between" wrap="nowrap" gap="sm" align="center">
-                <Text size="sm" style={{ flex: 1, minWidth: 0 }}>{info.explanation}</Text>
+                <Text size="sm" style={{ flex: 1, minWidth: 0 }}>
+                  {allClear ? "Every file in this location is indexed." : info.explanation}
+                </Text>
                 {info.actionable && total > 0 && (
                   <Button
                     size="compact-sm"
@@ -253,7 +267,7 @@ export function SearchAttentionModal({
                 changes height while a Retry updates it. */}
             <ScrollArea h={360} offsetScrollbars>
               {total === 0 ? (
-                <Text size="sm" c="dimmed" p="sm">No files here.</Text>
+                allClear ? null : <Text size="sm" c="dimmed" p="sm">No files here.</Text>
               ) : (
                   <Table highlightOnHover verticalSpacing={4} fz="sm" layout="fixed">
                     <Table.Thead>
