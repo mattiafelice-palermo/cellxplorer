@@ -227,6 +227,14 @@ single-flight process with a fresh deadline (an isolation queue that takes the f
 Only a source that fails alone becomes unavailable, so a hung source costs at most two deadlines.
 Lanes carry an `inflight` dict, not one `fact`; a paused lane is one with nothing in flight.
 
+`.ndax` headers (Spec 130 B) are read through `range_reads.ReadThroughFile`: one request for the
+file's last 64 KiB + 22 bytes (end record and central directory), then one `prefetch` of every
+`.xml` member's extent, so a typical header costs 2 read requests instead of 4. On an SMB share each
+request is a round trip; counting requests on the OS file object (`tests/test_range_reads.py`) is
+the reliable local check. Keep its minimum miss at 128 KiB or more: Python 3.14's buffered file
+already reads 128 KiB per request (`io.DEFAULT_BUFFER_SIZE`), so a smaller minimum turns one
+buffered read into several. It opens by path like `zipfile` does, not through `header_io`.
+
 Header-only MPR reads use `header_io.py` on Windows: a buffered raw descriptor
 avoids FileIO's implicit full-stat query, and FileBasicInfo/FileStandardInfo supply
 the size/mtime fingerprint. All three MPR checkpoints remain; full scientific record

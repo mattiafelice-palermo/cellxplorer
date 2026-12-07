@@ -290,6 +290,7 @@ Cellxplorer/
 │           ├── import_search_index.py Search preferences and cancellable scan coordination
 │           ├── import_search_headers.py Bounded, independently killable header readers; threads per reader (Specs 097/127.1)
 │           ├── header_io.py Header-only Windows fingerprint queries and buffered opening with portable fallbacks (Spec 098)
+│           ├── range_reads.py      Read-through file object: tail in one request, merged prefetch, for ZIP headers over SMB (Spec 130)
 │           ├── import_search_live.py Bounded live roots, recovery and fallback scheduling (Spec 063)
 │           ├── import_search_watch.py Stoppable recursive Windows change subscriptions (Spec 063)
 │           ├── import_search_worker.py Spawned source discovery and header enrichment
@@ -487,6 +488,7 @@ Cellxplorer/
 │   ├── test_import_search_diagnostics.py Local trace isolation and metadata omission
 │   ├── test_import_search_headers.py Bounded reader deadlines, crash isolation and cancellation
 │   ├── test_header_io.py Header I/O fallbacks, source-change guards and resource ownership
+│   ├── test_range_reads.py         Read-through reader, `.ndax` header parity and read-request counts (Spec 130 B)
 │   ├── test_network_import.py      Network registration pool, hash-before-write, staged cache builds, inspection reuse (Spec 128);
 │   │                               folder resolver, parse workers, inspection copy pool and trust (Spec 128.2)
 │   ├── test_library_database.py    Cell-list query parity, covering-index plans, migrations 0008/0009, picker tail mtimes, freelist maintenance (Specs 128/128.1)

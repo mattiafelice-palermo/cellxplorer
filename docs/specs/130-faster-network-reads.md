@@ -1,8 +1,12 @@
 # 130 — Faster network reads: file check, `.ndax` details and Excel workbooks
 
-**Status:** Planned.
-**Branch:** `feature/faster-network-reads`, from `main` after Spec 129 and the
-`fix/header-reader-exit-race` branch are merged (both touch the same import and indexing code).
+**Status:** In progress.
+**Branch:** `feature/faster-network-reads`, started from `main` at `046208d8` on 2026-12-07 while
+Spec 129 (`feature/backlog-import-library-fixes`, which already contains the
+`fix/header-reader-exit-race` fix) was still open, by the owner's choice. `main` is merged into this
+branch once Spec 129 lands. Known overlap: Spec 129 adds an early cloud-only return at the top of
+`import_search_worker.inspect_fact`, which Part C also edits; Part C changes only the `.xlsx` branch
+below it, so the merge keeps both.
 **Depends on:** 127 and 127.1 (header indexing), 128.2 (single-transfer network imports), 098
 (header I/O). Read `docs/agent-knowledge/state-and-performance.md` (indexing, header readers,
 network import) before changing any of the readers below.
@@ -154,3 +158,35 @@ Decisions made in this spec (the owner may override them in review):
 - Full `python scripts\preflight.py` with the exact result reported. No test removed or weakened.
 - Update `docs/agent-knowledge/state-and-performance.md` with the read-through reader and the
   Part A outcome, and the AGENTS.md tree for any new module or script.
+
+## Implementation notes and measurements
+
+### Part B — done
+
+- `backend/app/services/range_reads.py` holds `ReadThroughFile`, a read-only `io.RawIOBase` over a
+  plain unbuffered open by path (the same open `zipfile.ZipFile(path)` makes, so no reparse-point
+  refusal). On open it asks for the size with `seek(0, SEEK_END)`, as zipfile does, and fetches the
+  last 64 KiB + 22 bytes in one request: that covers the end-of-archive record behind the longest
+  possible comment, so zipfile's two tail reads and, for `.ndax` files, the central directory are
+  served from it. A miss fetches at least 128 KiB (Python 3.14's buffered file already reads
+  128 KiB per request, so a smaller minimum would be a regression), doubling up to 1 MiB while reads
+  stay sequential, and stops at the next byte already held. `prefetch(ranges)` merges ranges less
+  than 64 KiB apart into one request each and skips the prefetch above 8 MiB. Chunks merge on store,
+  so memory never exceeds the file size. The handle is closed on success, fallback and error,
+  including a failed first read.
+- `_read_ndax_metadata_flat` opens the archive over it and prefetches every `.xml` member's extent
+  (local header to the next member) before the unchanged walk. `_NdaxXmlFallback` and the
+  NewareNDA fallback are unchanged.
+- Read requests per `.ndax` header (counted on the OS file object, `tests/test_range_reads.py`):
+
+  | Source | Before | After |
+  |---|---|---|
+  | Each of the four golden `.ndax` fixtures (0.5–1.96 MB, 5–14 members, XML first) | 4 | 2 |
+  | Synthetic archives: XML before, after and on both sides of a 600 kB member; 65,000-byte comment; ZIP64 | – | ≤ 3 |
+
+  Before: the 22-byte end record, the ZIP64 locator before it, the central directory, then one
+  128 KiB buffered read at offset 0 for the XML members. After: the tail, then one prefetch.
+- Parity: identical flat maps and identical `read_header_metadata` results for the golden
+  fixtures; identical results, exception types and messages for the synthetic layouts (stored and
+  deflated, comment, ZIP64), a namespaced member (still the NewareNDA fallback), garbage, empty,
+  2-byte, truncated, CRC-damaged, bad-local-header and missing-`config` archives, and a missing file.
