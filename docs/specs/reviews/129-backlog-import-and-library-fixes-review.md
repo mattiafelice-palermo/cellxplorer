@@ -492,3 +492,19 @@ tall with `display: block` before and 810 px with `display: flex` and the full b
 - **Indexing status beside the results.** The location chips ("BV - electrolyte: Scanning") moved
   from their own row to the right of "N results · Click to preview, Space to include", and a
   scanning location shows a small spinner in its chip.
+- **Preview showed an error before the plot.** On an indexed network NDAX the preview went
+  skeleton, then "Voltage preview unavailable: The voltage preview is not ready; inspect
+  continuity again before previewing.", then the plot a few seconds later. When the quick NDAX
+  reader cannot draw a file, the voltage request goes out before the inspection has prepared the
+  cache, and the backend's 409 `continuation_cache_incomplete` was drawn as an error; the request
+  ran again once the inspection completed. That answer now counts as loading while the inspection
+  runs (`importPreviewReadiness.ts`, tested), and so does the render between the quick reader giving
+  up and the picker starting the inspection (it showed "No voltage points" for a frame), for at most
+  a second. The skeleton carries the app's thin striped progress bar. Reproduced in the browser by
+  answering the quick reader with no preview, holding the inspection 2.5 s and answering the first
+  voltage request with that 409: six runs went straight from skeleton to plot.
+- **Why 5 s for a 0.22 MB file.** Locally the quick reader draws a 1.87 MB NDAX in about 30 ms and
+  the inspection takes about 55 ms. The slow case is the fallback: the quick reader returned no
+  preview for that file, so the preview waited for hashing, copying, the full parse and the cache
+  over the network. Which of those costs the time, and why the quick reader declines the file,
+  needs that file; not yet measured.

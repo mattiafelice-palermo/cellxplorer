@@ -1,4 +1,4 @@
-import { ActionIcon, Alert, Box, Button, Group, Modal, NumberInput, SegmentedControl, Stack, Switch, Tabs, Text, Tooltip, useComputedColorScheme, useMantineTheme } from "@mantine/core";
+import { ActionIcon, Alert, Box, Button, Group, Modal, NumberInput, Progress, SegmentedControl, Stack, Switch, Tabs, Text, Tooltip, useComputedColorScheme, useMantineTheme } from "@mantine/core";
 import { useElementSize } from "@mantine/hooks";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -13,6 +13,8 @@ import {
   previewQuickNdaxVoltage,
   previewContinuationSources,
 } from "../api";
+import { previewStillPreparing } from "../importPreviewReadiness";
+import { useDelayedFlag } from "../useDelayedFlag";
 import {
   scaleContinuationPreviewTimeAxis,
   type ContinuationPreviewQuantity,
@@ -195,6 +197,9 @@ function ImportPlotSkeleton({
       aria-busy="true"
       style={{ position: "relative", backgroundColor: colors.background, overflow: "hidden" }}
     >
+      {/* The app's indeterminate bar (as in file-search indexing) says work is under way. */}
+      <Progress value={100} striped animated size={4} radius="xl" aria-hidden="true"
+        style={{ position: "absolute", top: 0, left: 76, right: 24, zIndex: 2 }} />
       <Box aria-hidden="true" style={{ position: "relative", width: "100%", height }}>
         <Box
           className="import-preview-plot-grid"
@@ -799,6 +804,17 @@ export function ImportSourcePreview({
     ? capacityTraces
     : capacityView !== "charge" ? fallbackDischargeTrace : [];
   const voltageError = voltageQuery.error instanceof Error ? voltageQuery.error.message : "Voltage preview is unavailable.";
+  // An early request answered "not ready" while the inspection still prepares the
+  // cache: keep loading; the request runs again when the inspection completes.
+  // The quick reader gave up and the picker starts the full inspection on its next
+  // render. Keep loading through that hand-off rather than flashing "No voltage
+  // points", but never for more than a second if no inspection follows.
+  const inspectionHandOff = view === "voltage" && supportsQuickVoltagePreview && quickVoltageTerminal
+    && !quickVoltageAvailable && !inspectedSource && !inspectionError && !sourceInspectionLoading;
+  const inspectionHandOffExpired = useDelayedFlag(inspectionHandOff, 1000, 0);
+  const awaitingInspectionStart = inspectionHandOff && !inspectionHandOffExpired;
+  const voltageStillPreparing = previewStillPreparing(voltageQuery.error, continuationReady,
+    Boolean(inspectionFailure) || inspectionQuery.isError);
   const useQuickExcelCapacity = quickNewareExcelPath
     && !quickExcelCapacityTerminal
     && (!quickExcelCapacityFallbackReady || (Boolean(quickExcelCapacityPreview) && !preferCanonicalCapacityPreview));
@@ -853,7 +869,9 @@ export function ImportSourcePreview({
     || quickVoltageQuery.isFetching))
     || sourceInspectionLoading
     || (inspectionEnabled && (inspectionQuery.isPending || inspectionQuery.isFetching || !continuationReady))
-    || (voltageQueryEnabled && (voltageQuery.isPending || voltageQuery.isFetching || voltageQuery.isPlaceholderData));
+    || (voltageQueryEnabled && (voltageQuery.isPending || voltageQuery.isFetching || voltageQuery.isPlaceholderData))
+    || voltageStillPreparing
+    || awaitingInspectionStart;
   const isCyclesLoading = isCapacityLoading
     || (!usesCapacityBundlePreview && inspectionEnabled && (inspectionQuery.isPending || inspectionQuery.isFetching || !continuationReady))
     || capacityBundleQuery.isPlaceholderData
@@ -1019,7 +1037,7 @@ export function ImportSourcePreview({
               <Alert color="orange" title="Voltage preview unavailable">{inspectionQuery.error instanceof Error ? inspectionQuery.error.message : "Source inspection failed."}</Alert>
             ) : inspectionFailure ? (
               <Alert color="orange" title="Voltage preview unavailable">{inspectionFailureMessage}</Alert>
-            ) : voltageQuery.isError ? (
+            ) : voltageQuery.isError && !voltageStillPreparing ? (
               <Alert color="orange" title="Voltage preview unavailable">{voltageError}</Alert>
             ) : quickPreviewTakingLong && !quickVoltageFallbackReady ? (
               <Alert color="gray" title="Preview is taking longer than expected">
