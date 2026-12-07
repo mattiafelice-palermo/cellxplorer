@@ -234,6 +234,16 @@ request is a round trip; counting requests on the OS file object (`tests/test_ra
 the reliable local check. Keep its minimum miss at 128 KiB or more: Python 3.14's buffered file
 already reads 128 KiB per request (`io.DEFAULT_BUFFER_SIZE`), so a smaller minimum turns one
 buffered read into several. It opens by path like `zipfile` does, not through `header_io`.
+**What a file costs on the owner's SMB share (Spec 130 A1, 30–35 ms round trip).** A file's first
+open takes 217–246 ms and a path `stat` 100–178 ms, each separately and in either order; an
+`os.fstat` of an open handle 66 ms; a later reopen of the same file 0.1 ms (Windows caches the
+handle); a 64–128 KiB read one round trip. So per-file work on the share is bound by opens and
+stats, not reads: halving a header's read requests (Spec 130 B) changed nothing measurable, while
+removing an open saves about 0.2 s. Count opens and path stats first when optimizing a per-file
+network path. The server's own cache also matters: a top-speed read of files the server had not
+just read took twice as long. Measure with `scripts/benchmark_network_reads.py`, splitting the
+files with `--select even|odd` so each run starts on files the computer has not just read.
+
 Indexing an `.xlsx` (Spec 130 C) goes through `parsing.index_workbook`, which runs the same reader
 calls inside `neware_excel.shared_workbook(path)`. Readers get their ZIP archive from
 `neware_excel.workbook_archive(path)`: inside the block, one lazily opened archive over the

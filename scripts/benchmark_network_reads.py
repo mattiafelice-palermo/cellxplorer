@@ -223,7 +223,11 @@ def _timed(module, name: str, sink: list, label: str):
         setattr(module, name, original)
 
 
-def run_inspection(paths: list[Path], sizes: list[int], treat_as_network: Path | None) -> dict:
+def run_inspection(paths: list[Path], sizes: list[int], treat_as_network: Path | None,
+                   threads: int | None = None, chunk_mib: int | None = None) -> dict:
+    """``threads`` and ``chunk_mib`` override the app's constants for this run only (A2 trials)."""
+    from unittest import mock
+
     from backend.app.services import cache, import_inspection, network_paths, parsing
 
     calls: list = []
@@ -231,6 +235,10 @@ def run_inspection(paths: list[Path], sizes: list[int], treat_as_network: Path |
     with ExitStack() as stack:
         if treat_as_network is not None:
             stack.enter_context(network_paths.treat_as_network(treat_as_network))
+        if threads is not None:
+            stack.enter_context(mock.patch.object(import_inspection, "NETWORK_INSPECTION_MAX_THREADS", threads))
+        if chunk_mib is not None:
+            stack.enter_context(mock.patch.object(cache, "_STAGING_COPY_CHUNK_BYTES", chunk_mib * MIB))
         stack.enter_context(_timed(cache, "copy_source_to_staging", calls, "copy_and_hash"))
         stack.enter_context(_timed(parsing, "read_header_metadata", calls, "header_from_copy"))
         stack.enter_context(_timed(parsing, "capture_source_fingerprint", calls, "direct_hash"))
@@ -261,12 +269,13 @@ def run_inspection(paths: list[Path], sizes: list[int], treat_as_network: Path |
         "mb_per_s": round(size / 1e6 / total, 2) if total else None,
         "sample_s": round(sample_seconds, 3) if sample_seconds is not None else None,
         "threaded_phase_s": round(started + total - sample_end, 3),
-        "worker_count": import_inspection.NETWORK_INSPECTION_MAX_THREADS,
+        "worker_count": min(threads or import_inspection.NETWORK_INSPECTION_MAX_THREADS, len(paths)),
+        "copy_chunk_mib": chunk_mib or cache._STAGING_COPY_CHUNK_BYTES // MIB,
         "over_single_read_limit": sum(1 for value in sizes
                                       if value > import_inspection.SINGLE_READ_HEADER_MAX_BYTES),
         "per_file": {label: summary(values) for label, values in sorted(by_label.items())},
     }
-    print(f"  inspection: {total:.2f} s ({report['mb_per_s']} MB/s), sample {report['sample_s']} s, "
+    print(f"  inspection ({report['worker_count']} threads, {report['copy_chunk_mib']} MiB): {total:.2f} s ({report['mb_per_s']} MB/s), sample {report['sample_s']} s, "
           f"threaded phase {report['threaded_phase_s']} s, {len(failures)} failures", flush=True)
     return report
 
@@ -403,6 +412,8 @@ def main(argv: list[str] | None = None) -> dict:
     parser.add_argument("--limit", type=int)
     parser.add_argument("--rounds", type=int, default=2, help="header modes: cold round, then swapped rounds")
     parser.add_argument("--cached-ceiling", action="store_true")
+    parser.add_argument("--inspection-threads", type=int, help="A2 trial: override NETWORK_INSPECTION_MAX_THREADS")
+    parser.add_argument("--inspection-chunk-mib", type=int, help="A2 trial: override the staging copy read size")
     parser.add_argument("--treat-as-network", action="store_true",
                         help="local testing: classify the folder as a network location")
     parser.add_argument("--json", type=Path, help="write the report here (counts and timings only)")
@@ -455,7 +466,8 @@ def main(argv: list[str] | None = None) -> dict:
             if mode == "ceiling":
                 result = run_ceiling(paths, args.threads, args.chunks_mib, args.cached_ceiling)
             elif mode == "inspection":
-                result = run_inspection(paths, sizes, folder if args.treat_as_network else None)
+                result = run_inspection(paths, sizes, folder if args.treat_as_network else None,
+                                        args.inspection_threads, args.inspection_chunk_mib)
             elif mode == "ndax-headers":
                 result = run_ndax_headers(paths, args.rounds)
             else:

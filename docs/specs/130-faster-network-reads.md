@@ -245,3 +245,79 @@ Decisions made in this spec (the owner may override them in review):
   read-through file is closed.
   `test_neware_excel`, `test_maccor_record_formats`, `test_import_file_hints`, `test_golden_analysis`,
   `test_import_search`, `test_import_search_filters` and the parity snapshot pass unchanged.
+
+### Part A — measured on the owner's share (2026-12-07/08), first link
+
+`scripts/benchmark_network_reads.py` (A1) ran from this branch against the same 283 sources as the
+Spec 128.2 runs (282 `.ndax`, 1 `.xlsx`, 179 MB), listed in a local file kept outside the
+repository, with a fresh temporary data root per run. The files were split into two halves (every
+other file) so a header run and a file-check run could each start on files the computer had not just
+read. Top-speed ("ceiling") reads use `FILE_FLAG_NO_BUFFERING`, so they cross the network every
+time.
+
+**The VPN run (196–226 ms round trip) did not complete.** The share became unreachable during the
+first file check, and again later; no VPN figure is recorded. The runs below are on the owner's
+office network, 30–35 ms round trip (the link of the Spec 128 runs), except the first file check,
+which started while the round trip was still unsettled (45–320 ms).
+
+**File check (inspection) against the ceiling.** Second half: 141 files, 90.7 MB.
+
+| Run, in order | Time | MB/s |
+|---|---|---|
+| Ceiling, 16 threads, 1 MiB, first read from the server's disk | 24.35 s | 3.72 |
+| File check (16 threads, 1 MiB) | 16.08 s | 5.64 |
+| Ceiling, 16 threads, 1 MiB | 11.05 s | 8.21 |
+| Ceiling, 32 threads, 1 MiB | 8.68 s | 10.45 |
+| Ceiling, 16 threads, 4 MiB | 9.96 s | 9.10 |
+| Ceiling, 32 threads, 4 MiB | 10.55 s | 8.59 |
+
+First half (142 files, 97.5 MB): file check 47.19 s on the unsettled link, repeated 16.21 s;
+ceiling at 1 MiB with 1, 4, 8, 16 and 32 threads: 100.25, 22.29, 19.60, 11.80 and 11.65 s (0.97 to
+8.37 MB/s); a later repeat at 32 threads: 14.11 s at 1 MiB and 10.95 s at 4 MiB. The server's own
+cache matters as much as the link: the same 16-thread ceiling took 24.35 s on files the server had
+not just read and 11.05 s right after. The computer's cache barely mattered for the file check
+(16.21 s repeated against 16.08 s on files it had not read).
+
+**A2 trials: the file check itself**, on the second half, two alternating rounds:
+
+| Threads, read size | Round 1 | Round 2 |
+|---|---|---|
+| 16, 1 MiB (current) | 12.65 s | 12.07 s |
+| 32, 1 MiB | 14.40 s | 10.82 s |
+| 16, 4 MiB | 20.50 s | 11.91 s |
+| 32, 4 MiB | 11.13 s | 12.66 s |
+| 24, 1 MiB | 10.99 s | 16.63 s |
+
+- **Decision rule.** The file check's median (12.65 s over three runs) is 46% over the best single
+  ceiling (8.68 s) and 15% over the median of the four warm ceilings (10.8 s), so the 15% rule is
+  not met against the best ceiling.
+- **No A2 change is supported on this link.** None of the trial settings beats the current one
+  beyond the run-to-run spread (about ±30% for the same setting). The serial sample file costs
+  0.39–0.49 s (3% of the check). No source is over 64 MB. So no read-size, thread-count, sample or
+  large-file change was made.
+- **Where the gap is.** Per file, the copy-and-hash took a median 1.47–1.48 s against about 1.25 s
+  per file for a ceiling read at the same 16 threads. A probe of 25–30 files shows a file's first
+  open costs 217–246 ms and a path `stat` 100–178 ms (independently, in either order), against one
+  round trip (32–36 ms) for a 64–128 KiB read; an `os.fstat` of the open handle costs 66 ms. The
+  copy brackets its read with a path `stat` before and after (`cache.copy_source_to_staging`).
+  Replacing the first `stat` with an `fstat` of the handle it then reads would save about 0.1 s per
+  file on this link, more on the VPN, without changing the whole-file hash. It is not one of the
+  A2 candidates and touches the identity bracket, so it is left as a finding for the owner.
+- **Still to do:** the VPN measurement, the link the 87% figure came from, and a fast-link run if
+  one is available.
+
+**Part B on the real share.** 141 `.ndax` files (second half), read once each and alternating
+between the pre-130 reader and the read-through reader, then the same files the other way round:
+
+| | Before: median, p90, total | After: median, p90, total |
+|---|---|---|
+| First read | 265 ms, 282 ms, 18.0 s (71 files) | 263 ms, 276 ms, 17.3 s (70 files) |
+| Second read | 263 ms, 295 ms, 18.4 s (70 files) | 260 ms, 280 ms, 17.8 s (71 files) |
+
+The read-through reader made 2 read requests per header (all 20 files checked) and every result
+matched, but the time is the same within 1–4%. A header read is bound by the file's first open
+(about 217 ms here), not by its reads: Windows' SMB client reads ahead through its own cache, so the
+pre-130 reader's four small requests did not become four network round trips. Part B is kept
+because it is parity-proven and Part C reuses it, but it brings no measured time saving on this
+link. For the same reason, Part C's saving is real where it removes opens: each avoided first open
+is worth about 0.2 s here.
