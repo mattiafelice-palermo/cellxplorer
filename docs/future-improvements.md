@@ -18,6 +18,7 @@ Newest first. "by" means the idea already existed on that date; its exact propos
 
 | Proposed (ISO week) | Idea | Section |
 |---|---|---|
+| 2026-12-07 (W50) | Replace the flood of "source offline" badges in the analysis header | User interface and experience |
 | 2026-12-06 (W49) | Check how OneDrive and SharePoint on-demand files are handled | Import, parsing, and data management |
 | 2026-12-06 (W49) | Show BioLogic charge-CV current reconstructed from ΔQ/Δt, checked against EC-Lab | Analysis and scientific capabilities |
 | 2026-12-06 (W49) | Remove all duplicate or conflicting files in one click | Import, parsing, and data management |
@@ -85,39 +86,40 @@ entries and a quick look at the code; rescore an idea when you learn more.
 | 7 | Investigate "Load cells" failing to open the import dialog on first click | 3 | 2 | 1 | 2.00 |
 | 8 | Verify foreground responsiveness with three indexed NAS locations | 3 | 2 | 1 | 2.00 |
 | 9 | Check how OneDrive and SharePoint on-demand files are handled | 3 | 2 | 1 | 2.00 |
-| 10 | Recognize an original source that supersedes a portable-report copy: step 1, name the conflict | 2 | 1 | 1 | 2.00 |
-| 11 | Fix slow character deletion in the Load cells address bar | 2 | 1 | 1 | 2.00 |
-| 12 | Prevent false plot changes after PNG download | 2 | 1 | 1 | 2.00 |
-| 13 | Improve Cell-loading path navigation | 2 | 1 | 1 | 2.00 |
-| 14 | Repair non-consecutive specific-cycle plots | 5 | 3 | 3 | 1.67 |
-| 15 | Bulk data exporter | 3 | 3 | 1 | 1.50 |
-| 16 | Evaluate charge-side capacity retention | 3 | 2 | 2 | 1.50 |
-| 17 | Show BioLogic charge-CV current reconstructed from ΔQ/Δt, checked against EC-Lab | 5 | 4 | 3 | 1.43 |
-| 18 | Stop another folder flashing when opening a network folder | 2 | 2 | 1 | 1.33 |
-| 19 | Show time remaining and priority on search-location indexing progress | 2 | 2 | 1 | 1.33 |
-| 20 | Rewrite overlong and technical tooltips | 2 | 2 | 1 | 1.33 |
-| 21 | Staged cell additions in analysis | 2 | 2 | 1 | 1.33 |
-| 22 | Percentage-based plot reference lines | 2 | 2 | 1 | 1.33 |
-| 23 | Investigate and speed up network-folder navigation compared to Windows File Explorer | 3 | 3 | 2 | 1.20 |
-| 24 | Richer columns and ordering in the Cell adder | 3 | 3 | 2 | 1.20 |
-| 25 | Correct plot hover coordinates and pointer alignment | 3 | 3 | 2 | 1.20 |
-| 26 | Improve the Add Cells to analysis picker | 3 | 3 | 2 | 1.20 |
-| 27 | Graceful abort when a network drive disconnects during scanning or reading | 4 | 4 | 3 | 1.14 |
-| 28 | Automatically detect and tag DCIR and FC protocol segments | 5 | 5 | 4 | 1.11 |
-| 29 | Analysis landing page with categorized plot overview | 3 | 4 | 2 | 1.00 |
-| 30 | Select plot data points and inspect raw data | 3 | 4 | 2 | 1.00 |
-| 31 | Report bugs and improvements with screenshots | 3 | 4 | 2 | 1.00 |
-| 32 | Investigate repeated "Reconnecting" after indexing finishes | 3 | 3 | 3 | 1.00 |
-| 33 | Streamline the plot toolbar and navigation | 3 | 3 | 3 | 1.00 |
-| 34 | Prevent unnecessary cross-plot cache invalidation | 3 | 3 | 3 | 1.00 |
-| 35 | Lock the import footer: Cancel import that interrupts registration | 3 | 3 | 3 | 1.00 |
-| 36 | Configurable folder-browser columns and sorting | 2 | 3 | 1 | 1.00 |
-| 37 | Highlight curve points on hover | 2 | 2 | 2 | 1.00 |
-| 38 | Profile the folder walk during the daily index check on network locations | 2 | 2 | 2 | 1.00 |
-| 39 | Isolate updater process shutdown by release channel | 3 | 3 | 4 | 0.86 |
-| 40 | Click a plot element to edit its settings | 3 | 5 | 3 | 0.75 |
-| 41 | Make automatic updates non-interactive | 3 | 4 | 5 | 0.67 |
-| 42 | Recognize an original source that supersedes a portable-report copy: steps 2–3, detect and relink | 3 | 5 | 4 | 0.67 |
+| 10 | Replace the flood of "source offline" badges in the analysis header | 3 | 2 | 1 | 2.00 |
+| 11 | Recognize an original source that supersedes a portable-report copy: step 1, name the conflict | 2 | 1 | 1 | 2.00 |
+| 12 | Fix slow character deletion in the Load cells address bar | 2 | 1 | 1 | 2.00 |
+| 13 | Prevent false plot changes after PNG download | 2 | 1 | 1 | 2.00 |
+| 14 | Improve Cell-loading path navigation | 2 | 1 | 1 | 2.00 |
+| 15 | Repair non-consecutive specific-cycle plots | 5 | 3 | 3 | 1.67 |
+| 16 | Bulk data exporter | 3 | 3 | 1 | 1.50 |
+| 17 | Evaluate charge-side capacity retention | 3 | 2 | 2 | 1.50 |
+| 18 | Show BioLogic charge-CV current reconstructed from ΔQ/Δt, checked against EC-Lab | 5 | 4 | 3 | 1.43 |
+| 19 | Stop another folder flashing when opening a network folder | 2 | 2 | 1 | 1.33 |
+| 20 | Show time remaining and priority on search-location indexing progress | 2 | 2 | 1 | 1.33 |
+| 21 | Rewrite overlong and technical tooltips | 2 | 2 | 1 | 1.33 |
+| 22 | Staged cell additions in analysis | 2 | 2 | 1 | 1.33 |
+| 23 | Percentage-based plot reference lines | 2 | 2 | 1 | 1.33 |
+| 24 | Investigate and speed up network-folder navigation compared to Windows File Explorer | 3 | 3 | 2 | 1.20 |
+| 25 | Richer columns and ordering in the Cell adder | 3 | 3 | 2 | 1.20 |
+| 26 | Correct plot hover coordinates and pointer alignment | 3 | 3 | 2 | 1.20 |
+| 27 | Improve the Add Cells to analysis picker | 3 | 3 | 2 | 1.20 |
+| 28 | Graceful abort when a network drive disconnects during scanning or reading | 4 | 4 | 3 | 1.14 |
+| 29 | Automatically detect and tag DCIR and FC protocol segments | 5 | 5 | 4 | 1.11 |
+| 30 | Analysis landing page with categorized plot overview | 3 | 4 | 2 | 1.00 |
+| 31 | Select plot data points and inspect raw data | 3 | 4 | 2 | 1.00 |
+| 32 | Report bugs and improvements with screenshots | 3 | 4 | 2 | 1.00 |
+| 33 | Investigate repeated "Reconnecting" after indexing finishes | 3 | 3 | 3 | 1.00 |
+| 34 | Streamline the plot toolbar and navigation | 3 | 3 | 3 | 1.00 |
+| 35 | Prevent unnecessary cross-plot cache invalidation | 3 | 3 | 3 | 1.00 |
+| 36 | Lock the import footer: Cancel import that interrupts registration | 3 | 3 | 3 | 1.00 |
+| 37 | Configurable folder-browser columns and sorting | 2 | 3 | 1 | 1.00 |
+| 38 | Highlight curve points on hover | 2 | 2 | 2 | 1.00 |
+| 39 | Profile the folder walk during the daily index check on network locations | 2 | 2 | 2 | 1.00 |
+| 40 | Isolate updater process shutdown by release channel | 3 | 3 | 4 | 0.86 |
+| 41 | Click a plot element to edit its settings | 3 | 5 | 3 | 0.75 |
+| 42 | Make automatic updates non-interactive | 3 | 4 | 5 | 0.67 |
+| 43 | Recognize an original source that supersedes a portable-report copy: steps 2–3, detect and relink | 3 | 5 | 4 | 0.67 |
 
 Notes on the ranking:
 
@@ -841,6 +843,40 @@ Acceptance details to clarify later:
 - Which tooltips to audit first (indexing/search settings, import, analysis controls).
 - Where removed technical detail should live, if anywhere.
 - Tooltip width and placement so tooltips do not cover the content they describe.
+
+### Replace the flood of "source offline" badges in the analysis header — 2026-12-07 (W50)
+
+When the sources of an analysis cannot be found, the analysis header shows one orange
+"SOURCE OFFLINE: <Cell name>" badge per offline source file. An analysis of six Cells
+from an unavailable location showed six badges wrapping across the full width above the
+family tabs, and a Cell with several sources gets one badge per source. Each badge's
+tooltip ("Source file not found at its last known location. Rendering from cache;
+re-import or update from source to relink.") is wide enough to cover the analysis title.
+
+The user can't do anything about it. The badges are not clickable, the tooltip names no
+place to act, and no relink action exists anywhere in the app: the only hint is
+"re-import or update from source", which is not a path the user can follow from here.
+The plots still draw correctly from the cache, so the warning is pure noise, repeated in
+every analysis that uses those Cells.
+
+Found in the analysis editor's `BadgeBar` (`AnalysisEditor.tsx`), fed by the
+`source_offline` badges from `analysis_engine.py`.
+
+Acceptance details to clarify later:
+
+- One summary badge or notice per analysis ("6 Cells use sources that can't be found;
+  plots use cached data"), with the affected Cells listed on demand, instead of one badge
+  per source.
+- Whether the sample list should mark each affected Cell instead of, or as well as, the
+  header.
+- A real action, or none: a way to point CellXplorer to the new location of the files
+  (relink), or at least a link to the Cell's sources; if nothing can be done, say plainly
+  that the plots are still correct and the warning can be ignored.
+- Whether the notice can be dismissed per analysis, and when it comes back.
+- Badge text in plain words instead of the raw `source offline` kind, and tooltips that
+  do not cover the title, following the visual style guide.
+- The same review for the other header badges (`source changed`, `cache missing`,
+  `cell archived`), which share the same per-Cell repetition.
 
 ## Performance and reliability
 
