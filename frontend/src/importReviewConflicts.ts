@@ -152,19 +152,40 @@ export function draftConflictLabel(conflict: DraftNameConflict, ownFilename = ""
 }
 
 /**
- * Link text for files in the conflict banner: the file name, plus its folder
- * when another listed file has the same name, so two links never look alike.
+ * Link text for files in the conflict banner: the file name, plus as many of
+ * its folders as it takes to tell it apart from another listed file with the
+ * same name, so two links never look alike.
  */
 export function conflictFileLabels(files: readonly StagedFileRef[]): Map<string, string> {
-  const counts = new Map<string, number>();
-  for (const file of files) {
-    const key = file.filename.toLocaleLowerCase();
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  return new Map(files.map((file) => [
+  const parts = new Map(files.map((file) => [
     file.staged_name,
-    (counts.get(file.filename.toLocaleLowerCase()) ?? 0) > 1 ? stagedFileDisplayName(file, file.filename) : file.filename,
+    (file.source_path ?? "").split(/[\\/]+/).filter(Boolean).slice(0, -1),
   ]));
+  const label = (file: StagedFileRef, depth: number) => {
+    const folders = parts.get(file.staged_name) ?? [];
+    return [...folders.slice(Math.max(0, folders.length - depth)), file.filename].join("\\");
+  };
+  const depths = new Map(files.map((file) => [file.staged_name, 0]));
+  for (let round = 0; round < 64; round += 1) {
+    const byLabel = new Map<string, StagedFileRef[]>();
+    for (const file of files) {
+      const key = label(file, depths.get(file.staged_name) ?? 0).toLocaleLowerCase();
+      byLabel.set(key, [...(byLabel.get(key) ?? []), file]);
+    }
+    let grew = false;
+    for (const group of byLabel.values()) {
+      if (group.length < 2) continue;
+      for (const file of group) {
+        const depth = depths.get(file.staged_name) ?? 0;
+        if (depth < (parts.get(file.staged_name)?.length ?? 0)) {
+          depths.set(file.staged_name, depth + 1);
+          grew = true;
+        }
+      }
+    }
+    if (!grew) break;
+  }
+  return new Map(files.map((file) => [file.staged_name, label(file, depths.get(file.staged_name) ?? 0)]));
 }
 
 /**

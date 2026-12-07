@@ -104,3 +104,12 @@ test("files with the same file name are told apart by their folder", () => {
   const files = conflicts.groups.flatMap((group) => group.files);
   assert.deepEqual([...conflictFileLabels(files).values()], ["batch\\Echo.ndax", "same\\Echo.ndax", "c.ndax"]);
 });
+
+test("links add folders until same-named files differ", () => {
+  const files = [
+    { staged_name: "a", filename: "x.ndax", source_path: "D:\\A\\run\\x.ndax" },
+    { staged_name: "b", filename: "x.ndax", source_path: "D:\\B\\run\\x.ndax" },
+    { staged_name: "c", filename: "y.ndax", source_path: "D:\\A\\run\\y.ndax" },
+  ];
+  assert.deepEqual([...conflictFileLabels(files).values()], ["A\\run\\x.ndax", "B\\run\\x.ndax", "y.ndax"]);
+});

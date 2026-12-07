@@ -67,6 +67,7 @@ export function SearchAttentionModal({
     setAwaitingScan(false);
     setWaitingAfterRetry(false);
     scanEndedAt.current = 0;
+    pendingSeen.current = { count: -1, unchanged: 0 };
   }, [rootId]);
 
   const totals = useQuery({
@@ -90,9 +91,17 @@ export function SearchAttentionModal({
       }
     }
   }, [polling, reason, reasonChosen, totals.data, totals.dataUpdatedAt]);
+  // ...but not forever: a scan that stopped early (an offline location)
+  // leaves files waiting, so polling ends once the waiting count stays the
+  // same for five polls.
+  const pendingSeen = useRef({ count: -1, unchanged: 0 });
   useEffect(() => {
     if (!retried || !totals.data || totals.dataUpdatedAt <= scanEndedAt.current) return;
-    setWaitingAfterRetry(totals.data.totals.pending > 0);
+    const pending = totals.data.totals.pending;
+    const seen = pendingSeen.current;
+    seen.unchanged = pending === seen.count ? seen.unchanged + 1 : 0;
+    seen.count = pending;
+    setWaitingAfterRetry(pending > 0 && seen.unchanged < 5);
   }, [retried, totals.data, totals.dataUpdatedAt]);
   const files = useQuery({
     queryKey: ["search-attention", rootId, shown, page],
@@ -108,6 +117,7 @@ export function SearchAttentionModal({
     onSuccess: () => {
       setRetried(true);
       setAwaitingScan(true);
+      pendingSeen.current = { count: -1, unchanged: 0 };
       void queryClient.invalidateQueries({ queryKey: ["file-search-settings"] });
       void queryClient.invalidateQueries({ queryKey: ["search-attention", rootId] });
     },

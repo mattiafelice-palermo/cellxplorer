@@ -1599,7 +1599,7 @@ export function ImportFilesystemPickerModal({
               <Tooltip label="Back to previous folder" withArrow>
                 <ActionIcon variant="default" size="lg" aria-label="Back to previous folder" disabled={!previousFolder || browseQuery.isFetching} onClick={goBack}><IconArrowLeft size={18} /></ActionIcon>
               </Tooltip>
-              <ActionIcon variant="default" size="lg" aria-label="Go to parent folder" disabled={!browseData?.parent_path} onClick={() => navigate(browseData?.parent_path ?? null)}><IconArrowUp size={18} /></ActionIcon>
+              <ActionIcon variant="default" size="lg" aria-label="Go to parent folder" disabled={!browseData?.parent_path || listingStale} onClick={() => navigate(browseData?.parent_path ?? null)}><IconArrowUp size={18} /></ActionIcon>
               <Paper
                 withBorder
                 radius="md"

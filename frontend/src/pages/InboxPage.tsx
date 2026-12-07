@@ -1245,23 +1245,18 @@ function ImportModal({
 
   // The suggested replicate group name follows the first file while the user
   // has not typed one, so removing that file does not leave its name behind.
-  const autoGroupName = useRef("");
+  const groupNameEdited = useRef(false);
   useEffect(() => {
-    if (!opened) return;
-    const next = drafts.length > 1 ? `${drafts[0]?.cell_name ?? "Imported"} replicates` : "";
-    setNewGroupName((current) => {
-      if (current !== autoGroupName.current) return current;
-      autoGroupName.current = next;
-      return next;
-    });
+    if (!opened || groupNameEdited.current) return;
+    setNewGroupName(drafts.length > 1 ? `${drafts[0]?.cell_name ?? "Imported"} replicates` : "");
   }, [drafts, opened]);
   useEffect(() => {
     if (opened) {
       setDestinationFolders(targetFolderId === null ? [] : [String(targetFolderId)]);
       setSelectedStagedNames(new Set());
       setReplicateGroups([]);
-      autoGroupName.current = drafts.length > 1 ? `${drafts[0]?.cell_name ?? "Imported"} replicates` : "";
-      setNewGroupName(autoGroupName.current);
+      groupNameEdited.current = false;
+      setNewGroupName(drafts.length > 1 ? `${drafts[0]?.cell_name ?? "Imported"} replicates` : "");
       setModeOverride(null);
       setFolderWatch(null);
       setFolderTrackingSettingsOpen(false);
@@ -1545,6 +1540,7 @@ function ImportModal({
         staged_names: [],
       },
     ]);
+    groupNameEdited.current = true;
     setNewGroupName("");
   };
 
@@ -1712,9 +1708,10 @@ function ImportModal({
         continuedSubmissionLocked.current = false;
         void qc.invalidateQueries({ queryKey: ["continued-import-inspection"] });
       }
-      if (reported.length) {
+      if (reported.length && variables?.mode !== "continued") {
         // The cards and the name banner say what to fix; a failure panel and
-        // a toast would repeat it three times.
+        // a toast would repeat it three times. A continued import has no
+        // per-file banner, so it keeps the toast and the failure panel.
         setServerConflicts(reported);
         setRegisterToken(null);
         return;
@@ -2232,7 +2229,10 @@ function ImportModal({
                       size="xs"
                       placeholder="Group name"
                       value={newGroupName}
-                      onChange={(event) => setNewGroupName(event.currentTarget.value)}
+                      onChange={(event) => {
+                        groupNameEdited.current = true;
+                        setNewGroupName(event.currentTarget.value);
+                      }}
                       onKeyDown={(event) => {
                         if (event.key === "Enter") createGroup();
                       }}
