@@ -243,3 +243,54 @@ Reviewed at `81ec911e` in light and dark at 1440×900 and 1366×768. Not clean: 
 | 18 | Nit | The replicate-group name kept a removed file's name. | Fixed: it follows the first file until the user edits it. |
 | 19 | Nit | The Cell Database New analysis dialog differs from the Analysis Database one; "Previewing" chip on a not-yet-downloaded cloud file; teal Remove in Settings. | Declined: different flow (creates and opens with the selection); the chip marks the file in the pane; Remove predates 129. |
 
+## Round 4
+
+### Step 1: code review
+
+Reviewed `81ec911e..a5b5d964`. Not clean: 1 medium, 3 low, 1 nit.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | Medium | A continued import whose Cell name was taken failed silently: the round-3 409 handling hid the toast and panel, and a continued import has no per-file banner. | Fixed: only the per-file review hides them. |
+| 2 | Low | The suggested replicate-group name stopped following the first file in the dev app (a side effect inside a state updater, run twice under StrictMode). | Fixed: a "user edited" flag; the effect sets the name directly. |
+| 3 | Low | After a Retry, polling never stopped while files stayed waiting (an offline location). | Fixed: it stops once the waiting count is unchanged for five polls. |
+| 4 | Low | Up still pointed at the old folder's parent while the breadcrumb named the folder being opened. | Fixed: Up is disabled while a folder opens. |
+| 5 | Nit | Banner links for two `x.ndax` files in different `run` folders looked alike. | Fixed: folders are added until links differ (policy test). |
+
+### Step 2: browser exercise
+
+Exercised on disposable data at `a5b5d964` to `362596b9`. Not clean: 3 low, 3 nits.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | Low | Remove conflicting files promoted a skipped copy of a removed file into the import, with the same conflict. | Fixed: skipped copies of removed files go too (`withSkippedCopies`, policy test). |
+| 2 | Low | An indexed result kept "Available" after the fresh check found it online only (the download gate itself held). | Fixed: the fresh result marks the search row online only. |
+| 3 | Low | For about 110 ms an emptied reason showed "No files here." before the list moved on. | Fixed: the fall-back reason is worked out during render. |
+| 4 | Nit | Dismissing the Undo notice dropped focus to the page. | Fixed: focus moves to the file list. |
+| 5 | Nit | Escape in the path editor dropped focus to the page. | Fixed: focus returns to the current folder in the path bar. |
+| 6 | Nit | The attention dialog is shorter when one reason is left (no tabs) or a picked reason emptied. | Declined: by design; the list area keeps its height. |
+
+Outside Spec 129: the React "update while rendering" warning when an analysis opens predates this branch.
+
+### Step 3: UI/UX quality and fit
+
+Reviewed at `a5b5d964` in light and dark at 1440×900 and 1366×768. Not clean: 1 medium, 10 low, 5 nits.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | Medium | During a Retry scan the attention list showed the reason gray with a check ("resolved"), "No files here.", a passing Waiting tab and a height change. | Fixed: until the scan ends the list shows what it showed when Retry was pressed, the Retry button spins, and the status shares the footer line. |
+| 2 | Low | Retry jumped after a failed retry and sat apart from the close button. | Fixed: they sit together at the right; the text takes the rest. |
+| 3 | Low | The first Load cells open showed four loading states and a lone "This PC" heading that jumped. | Fixed: one inline loader frame, "Checking the last folder you used…" from the start, and This PC drawn with the shortcuts. |
+| 4 | Low | Replicate-group name did not follow in the dev app. | Fixed in step 1. |
+| 5 | Low | A one-option segmented control. | Fixed: hidden when one reason is shown. |
+| 6 | Low | Online-only reason had no cloud cue. | Fixed: the light-blue cloud icon. |
+| 7 | Low | The Settings counts line sat 7 px above the buttons. | Fixed: centred. |
+| 8 | Low | Checked step-2 rows kept the light-blue cloud (2.5:1 in dark). | Fixed: the row's text colour, as in step 1. |
+| 9 | Low | "Could not check this file" used the online-only blue. | Fixed: a neutral cloud. |
+| 10 | Low | A name-conflict file also showed a blue similar-file note. | Fixed: hidden on a name conflict. |
+| 11 | Low | "Saving N files…" repeated the progress panel and was hidden by a toast. | Fixed: the footer is empty while saving. |
+| 12 | Nit | "Another selected file" mixed two meanings of selected. | Fixed: "another file in this import"; "Review N files". |
+| 13 | Nit | "Already imported" truncates at 1366. | Declined: the tooltip has it; a shorter label would be less clear. |
+| 14 | Nit | The imported notice is teal with a light button; the removal notice gray with a default one. | Partly: the button is default now; teal stays for a completed import, gray for a neutral confirmation. |
+| 15 | Nit | The trash button moved when "Set status" became "Mark complete". | Fixed: the label is "Mark complete" without a selection. |
+| 16 | Nit | The opening spinner was centred in the checkbox column. | Fixed: left-aligned like the checkbox. |
