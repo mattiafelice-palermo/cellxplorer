@@ -463,7 +463,6 @@ export function ImportFilesystemPickerModal({
   });
   const showOpeningFolder = useDelayedFlag(listingStale, 150, 0);
   // A reachable folder answers in a moment; name the check only when it lasts.
-  const showCheckingRemembered = useDelayedFlag(probeRemembered && browseQuery.isPending && !browseData, 400, 0);
   const unreachableNotice = browseQuery.data?.unreachable_path
     && browseQuery.data.unreachable_path !== dismissedUnreachable
     && probeRemembered
@@ -1538,10 +1537,12 @@ export function ImportFilesystemPickerModal({
                     </Stack>
                   );
                 })}
-                <Stack gap={3}>
+                {/* Drawn with the shortcuts above it, so the heading never
+                    stands alone and then jumps down when they arrive. */}
+                {(browseData || navigationQuery.data) && <Stack gap={3}>
                   <Text size="sm" fw={700} c="dimmed">This PC</Text>
                   {browseRoots.map((root) => <Button key={root.path} variant="subtle" color={browseData?.current_path === root.path ? "var(--mantine-primary-color-6)" : undefined} size="compact-sm" leftSection={root.name === "Home" ? <IconHome size={15} /> : <IconFolder size={15} />} justify="flex-start" onClick={() => navigate(root.path)} title={root.name}>{root.name}</Button>)}
-                </Stack>
+                </Stack>}
                 </Stack>
               </Box>
             </ScrollArea>
@@ -1685,12 +1686,13 @@ export function ImportFilesystemPickerModal({
                 p="xs"
                 icon={<IconAlertTriangle size={16} />}
               >
-                <Group gap="sm" wrap="nowrap" justify="space-between" align="center">
-                  <Text size="sm" style={{ minWidth: 0 }}>
+                <Group gap="sm" wrap="nowrap" align="center">
+                  <Text size="sm" style={{ flex: 1, minWidth: 0 }}>
                     {importUnreachableFolderText(unreachableNotice.reason)}{" "}
                     <Text span size="sm" fw={500} style={{ wordBreak: "break-all" }}>{unreachableNotice.path}</Text>
                     {unreachableRetried && !browseQuery.isFetching ? `. ${importStillUnreachableText(unreachableNotice.reason)}` : "."}
                   </Text>
+                  <Group gap="xs" wrap="nowrap" style={{ flex: "none" }}>
                   <Button
                     size="compact-sm"
                     variant="default"
@@ -1704,7 +1706,8 @@ export function ImportFilesystemPickerModal({
                   >
                     Retry
                   </Button>
-                  <CloseButton size="sm" aria-label="Dismiss" onClick={() => setDismissedUnreachable(unreachableNotice.path)} style={{ flex: "none" }} />
+                  <CloseButton size="sm" aria-label="Dismiss" onClick={() => setDismissedUnreachable(unreachableNotice.path)} />
+                  </Group>
                 </Group>
               </Alert>
             )}
@@ -1733,12 +1736,12 @@ export function ImportFilesystemPickerModal({
                 setHeaderHints((current) => { const hints = new Map(current); for (const file of files) if (!hints.has(file.path) && next.has(file.path) && file.recognition === "recognized" && !/\.mpr$/i.test(file.path)) hints.set(file.path, { path: file.path, supplier: file.supplier, technique: file.metadata.technique ?? null, source_format: file.extension, cycle_count: null, registered: file.registered, cells: file.cells, compatible: file.recognition === "recognized", error: null, from_index: true }); return hints; });
                 setSelected(next);
               }} /></Box>}
-              {!indexedScope && (browseQuery.isPending && !browseData ? <Box style={{ height: mode === "files" ? "100%" : IMPORT_BROWSER_VIEWPORT_HEIGHT }} data-import-listing-loading>{showFirstOpening && <Group gap="xs" px="md" py="sm" wrap="nowrap" role="status"><Loader size="xs" /><Text size="sm" c="dimmed">{probeRemembered && requestedPath && showCheckingRemembered ? "Checking the last folder you used…" : openingFolderText(requestedPath)}</Text></Group>}</Box> : browseQuery.isError && !browseData ? <Center style={{ height: mode === "files" ? "100%" : IMPORT_BROWSER_VIEWPORT_HEIGHT }} px="lg"><Alert color="red" w="100%" maw={520} icon={<IconAlertTriangle size={16} />} title="This folder couldn't be opened"><Stack gap="xs"><Text size="sm">{browseQuery.error instanceof Error ? browseQuery.error.message : "This folder could not be opened."}</Text>{requestedPath && <Text size="xs" c="dimmed" truncate title={requestedPath}>{requestedPath}</Text>}<Group gap="xs"><Button size="compact-sm" variant="default" leftSection={<IconHome size={14} />} onClick={() => navigate(navigationQuery.data?.default_path ?? null)}>Open default folder</Button><Button size="compact-sm" variant="subtle" leftSection={<IconRefresh size={14} />} onClick={() => void browseQuery.refetch()}>Retry</Button></Group></Stack></Alert></Center> : mode === "folder" ? <ScrollArea h={IMPORT_BROWSER_VIEWPORT_HEIGHT} offsetScrollbars style={{ opacity: showRefreshLoading ? 0.55 : 1, transition: "opacity 150ms ease", userSelect: "none" }}><Stack gap={2} p="xs">{listingStale ? <Box h={160} data-import-listing-loading>{showOpeningFolder && <Group gap="xs" px="xs" py="xs" wrap="nowrap" role="status"><Loader size="xs" /><Text size="sm" c="dimmed">{openingFolderText(requestedPath)}</Text></Group>}</Box> : <>{displayedEntries.filter((entry) => entry.kind === "folder").map((entry) => <Button key={entry.path} variant="subtle" justify="flex-start" leftSection={<IconFolder size={16} />} onClick={() => navigate(entry.path)}><Text size="sm" truncate title={entry.path}>{entry.name}</Text></Button>)}{!displayedEntries.some((entry) => entry.kind === "folder") && <Text size="sm" c="dimmed" p="sm">{folderPurpose === "search" ? "No subfolders here. You can index the current folder." : "No subfolders here. You can use the current folder."}</Text>}</>}</Stack></ScrollArea> : <ScrollArea viewportRef={entryViewportRef} viewportProps={{ style: { boxSizing: "border-box" } }} h={mode === "files" ? "100%" : IMPORT_BROWSER_VIEWPORT_HEIGHT} style={mode === "files" ? { height: "100%", opacity: showRefreshLoading ? 0.55 : 1, transition: "opacity 150ms ease" } : { opacity: showRefreshLoading ? 0.55 : 1, transition: "opacity 150ms ease" }} scrollbarSize={IMPORT_BROWSER_SCROLLBAR_SIZE} type="auto" offsetScrollbars onScrollPositionChange={({ y }) => setEntryScrollTop(y)}><Box ref={tableRootRef} style={{ minWidth: "calc(40px + 64px + var(--import-name-width) + var(--import-extension-width) + var(--import-supplier-width) + var(--import-protocol-width) + var(--import-size-width) + var(--import-modified-width))", boxSizing: "border-box", paddingBottom: IMPORT_BROWSER_SCROLLBAR_SIZE + 8, ...browserGridStyle }}><Stack gap={0}>
+              {!indexedScope && (browseQuery.isPending && !browseData ? <Box style={{ height: mode === "files" ? "100%" : IMPORT_BROWSER_VIEWPORT_HEIGHT }} data-import-listing-loading>{showFirstOpening && <Group gap="xs" px="md" py="sm" wrap="nowrap" role="status"><Loader size="xs" /><Text size="sm" c="dimmed">{probeRemembered && requestedPath ? "Checking the last folder you used…" : openingFolderText(requestedPath)}</Text></Group>}</Box> : browseQuery.isError && !browseData ? <Center style={{ height: mode === "files" ? "100%" : IMPORT_BROWSER_VIEWPORT_HEIGHT }} px="lg"><Alert color="red" w="100%" maw={520} icon={<IconAlertTriangle size={16} />} title="This folder couldn't be opened"><Stack gap="xs"><Text size="sm">{browseQuery.error instanceof Error ? browseQuery.error.message : "This folder could not be opened."}</Text>{requestedPath && <Text size="xs" c="dimmed" truncate title={requestedPath}>{requestedPath}</Text>}<Group gap="xs"><Button size="compact-sm" variant="default" leftSection={<IconHome size={14} />} onClick={() => navigate(navigationQuery.data?.default_path ?? null)}>Open default folder</Button><Button size="compact-sm" variant="subtle" leftSection={<IconRefresh size={14} />} onClick={() => void browseQuery.refetch()}>Retry</Button></Group></Stack></Alert></Center> : mode === "folder" ? <ScrollArea h={IMPORT_BROWSER_VIEWPORT_HEIGHT} offsetScrollbars style={{ opacity: showRefreshLoading ? 0.55 : 1, transition: "opacity 150ms ease", userSelect: "none" }}><Stack gap={2} p="xs">{listingStale ? <Box h={160} data-import-listing-loading>{showOpeningFolder && <Group gap="xs" px="xs" py="xs" wrap="nowrap" role="status"><Loader size="xs" /><Text size="sm" c="dimmed">{openingFolderText(requestedPath)}</Text></Group>}</Box> : <>{displayedEntries.filter((entry) => entry.kind === "folder").map((entry) => <Button key={entry.path} variant="subtle" justify="flex-start" leftSection={<IconFolder size={16} />} onClick={() => navigate(entry.path)}><Text size="sm" truncate title={entry.path}>{entry.name}</Text></Button>)}{!displayedEntries.some((entry) => entry.kind === "folder") && <Text size="sm" c="dimmed" p="sm">{folderPurpose === "search" ? "No subfolders here. You can index the current folder." : "No subfolders here. You can use the current folder."}</Text>}</>}</Stack></ScrollArea> : <ScrollArea viewportRef={entryViewportRef} viewportProps={{ style: { boxSizing: "border-box" } }} h={mode === "files" ? "100%" : IMPORT_BROWSER_VIEWPORT_HEIGHT} style={mode === "files" ? { height: "100%", opacity: showRefreshLoading ? 0.55 : 1, transition: "opacity 150ms ease" } : { opacity: showRefreshLoading ? 0.55 : 1, transition: "opacity 150ms ease" }} scrollbarSize={IMPORT_BROWSER_SCROLLBAR_SIZE} type="auto" offsetScrollbars onScrollPositionChange={({ y }) => setEntryScrollTop(y)}><Box ref={tableRootRef} style={{ minWidth: "calc(40px + 64px + var(--import-name-width) + var(--import-extension-width) + var(--import-supplier-width) + var(--import-protocol-width) + var(--import-size-width) + var(--import-modified-width))", boxSizing: "border-box", paddingBottom: IMPORT_BROWSER_SCROLLBAR_SIZE + 8, ...browserGridStyle }}><Stack gap={0}>
                 <Box px="sm" py={8} bg="light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6))" style={{ minHeight: IMPORT_BROWSER_HEADER_HEIGHT, boxSizing: "border-box", borderBottom: "1px solid var(--mantine-color-default-border)", display: "grid", alignItems: "center", gap: 8, gridTemplateColumns, position: "sticky", top: 0, zIndex: 3 }}>
                   <Checkbox aria-label="Select all visible importable files" checked={allVisibleSelected} indeterminate={someVisibleSelected && !allVisibleSelected} disabled={shownSelection.disabled} onChange={toggleShownSelection} style={{ position: "sticky", left: "var(--mantine-spacing-sm)", zIndex: 5, background: "light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6))" }} />
                   {(["name", "extension", "supplier", "protocol", "size", "modified"] as const).map(renderHeaderCell)}
                 </Box>
-                {listingStale ? <Box h={300} data-import-listing-loading>{showOpeningFolder && <Box px="sm" py="sm" role="status" style={{ position: "sticky", left: 0, width: "fit-content", display: "grid", gridTemplateColumns: "40px auto", gap: 8, alignItems: "center" }}><Center><Loader size="xs" /></Center><Text size="sm" c="dimmed">{openingFolderText(requestedPath)}</Text></Box>}</Box> : displayedEntries.length === 0 ? <Center h={300}><Text size="sm" c="dimmed">No folders or supported cycler files here.</Text></Center> : <>
+                {listingStale ? <Box h={300} data-import-listing-loading>{showOpeningFolder && <Box px="sm" py="sm" role="status" style={{ position: "sticky", left: 0, width: "fit-content", display: "grid", gridTemplateColumns: "40px auto", gap: 8, alignItems: "center" }}><Loader size="xs" /><Text size="sm" c="dimmed">{openingFolderText(requestedPath)}</Text></Box>}</Box> : displayedEntries.length === 0 ? <Center h={300}><Text size="sm" c="dimmed">No folders or supported cycler files here.</Text></Center> : <>
                   <Box h={leadingSpacerHeight} aria-hidden="true" />
                   {renderedEntries.map((entry, renderedIndex) => {
                   const isFolder = entry.kind === "folder";
@@ -1920,7 +1923,7 @@ export function ImportFilesystemPickerModal({
                         ) : previewCloudCheckFailed ? (
                           // Same layout as the online-only alert above: the user
                           // makes the same choice.
-                          <Alert color="gray" variant="light" icon={<IconCloud size={16} color={ONLINE_ONLY_ICON_COLOR} />} title="Could not check this file">
+                          <Alert color="gray" variant="light" icon={<IconCloud size={16} />} title="Could not check this file">
                             <Stack gap="xs" align="flex-start">
                               <Text size="sm">If it is stored online only, a preview downloads it to this computer.</Text>
                               <Button size="compact-sm" variant="default" onClick={() => setPreviewDownloadAllowed((current) => new Set([...current, selectedPreviewEntry.path]))}>

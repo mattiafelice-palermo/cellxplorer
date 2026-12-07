@@ -1,7 +1,7 @@
 import {
   Alert, Button, Group, Loader, Modal, Pagination, ScrollArea, SegmentedControl, Stack, Table, Text,
 } from "@mantine/core";
-import { IconAlertTriangle, IconCircleCheck, IconRefresh } from "@tabler/icons-react";
+import { IconAlertTriangle, IconCircleCheck, IconCloud, IconRefresh } from "@tabler/icons-react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
@@ -10,6 +10,7 @@ import {
   attentionFileFolder, attentionRelativeFolder, defaultAttentionReason, formatAttentionSize,
   SEARCH_ATTENTION_INFO, visibleAttentionReasons, type SearchAttentionReason, type SearchAttentionResult,
 } from "../searchAttention";
+import { ONLINE_ONLY_ICON_COLOR } from "../cloudFiles";
 
 const PAGE_SIZE = 50;
 
@@ -68,6 +69,7 @@ export function SearchAttentionModal({
     setWaitingAfterRetry(false);
     scanEndedAt.current = 0;
     pendingSeen.current = { count: -1, unchanged: 0 };
+    setSnapshot(null);
   }, [rootId]);
 
   const totals = useQuery({
@@ -112,8 +114,15 @@ export function SearchAttentionModal({
     placeholderData: keepPreviousData,
     refetchInterval: polling ? 2000 : false,
   });
+  // A Retry scan first moves the files it reads again to "Waiting", which
+  // made an unresolved reason look resolved for the whole scan. While more
+  // files wait than before the Retry, the list keeps showing what it showed
+  // when Retry was pressed; the Retry button spins meanwhile.
+  const [snapshot, setSnapshot] = useState<{ totals?: SearchAttentionResult; files?: SearchAttentionResult } | null>(null);
   const retry = useMutation({
     mutationFn: () => post("/api/import-search/refresh", { root_id: rootId }),
+    onMutate: () => setSnapshot({ totals: totals.data, files: files.data }),
+    onError: () => setSnapshot(null),
     onSuccess: () => {
       setRetried(true);
       setAwaitingScan(true);
@@ -123,14 +132,20 @@ export function SearchAttentionModal({
     },
   });
 
+  const frozen = Boolean(
+    snapshot?.totals && polling && totals.data
+      && totals.data.totals.pending > snapshot.totals.totals.pending,
+  );
+  const viewTotals = frozen ? snapshot!.totals : totals.data;
+  const viewFiles = frozen ? snapshot!.files : files.data;
   const info = SEARCH_ATTENTION_INFO[shown];
-  const total = files.data?.reason === shown ? files.data.total : totals.data?.totals[shown] ?? 0;
+  const total = viewFiles?.reason === shown ? viewFiles.total : viewTotals?.totals[shown] ?? 0;
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   // Retry can shrink the list; never stay on a page past its end.
   useEffect(() => {
     if (page > pages) setPage(pages);
   }, [page, pages]);
-  const counts = totals.data?.totals;
+  const counts = viewTotals?.totals;
   // While a Retry scan runs, a tab never disappears or jumps: the tabs are
   // the reasons seen since the scan started.
   const heldReasons = useRef<Set<SearchAttentionReason>>(new Set());
@@ -140,6 +155,11 @@ export function SearchAttentionModal({
   const tabReasons = (Object.keys(SEARCH_ATTENTION_INFO) as SearchAttentionReason[])
     .filter((item) => heldReasons.current.has(item));
   const orange = info.actionable && total > 0;
+  const retryRunning = retry.isPending || (retried && polling);
+  const statusText = !(retried || scanning) ? null
+    : scanning || (retried && polling && !paused) ? "Checking again…"
+    : paused ? "Indexing is paused. Retry runs when it resumes."
+    : "Checked again.";
 
   return (
     <Modal opened={rootId !== null} onClose={onClose} title="Files not fully indexed" size="xl">
@@ -156,7 +176,7 @@ export function SearchAttentionModal({
           </Alert>
         ) : (
           <>
-            <SegmentedControl
+            {tabReasons.length > 1 && <SegmentedControl
               fullWidth
               value={shown}
               onChange={(value) => { setReason(value as SearchAttentionReason); setReasonChosen(true); setPage(1); }}
@@ -164,22 +184,24 @@ export function SearchAttentionModal({
                 value: item,
                 label: `${SEARCH_ATTENTION_INFO[item].label} (${(counts?.[item] ?? 0).toLocaleString()})`,
               }))}
-            />
+            />}
             <Alert
               color={orange ? "orange" : "gray"}
               variant="light"
-              icon={orange ? <IconAlertTriangle size={16} /> : <IconCircleCheck size={16} />}
+              icon={orange ? <IconAlertTriangle size={16} />
+                : shown === "online_only" ? <IconCloud size={16} color={ONLINE_ONLY_ICON_COLOR} />
+                : <IconCircleCheck size={16} />}
               p="xs"
             >
-              <Group justify="space-between" wrap="nowrap" gap="sm" align="flex-start">
-                <Text size="sm">{info.explanation}</Text>
+              <Group justify="space-between" wrap="nowrap" gap="sm" align="center">
+                <Text size="sm" style={{ flex: 1, minWidth: 0 }}>{info.explanation}</Text>
                 {info.actionable && total > 0 && (
                   <Button
                     size="compact-sm"
                     variant="default"
                     leftSection={<IconRefresh size={14} />}
-                    loading={retry.isPending}
-                    disabled={scanning}
+                    loading={retryRunning}
+                    disabled={scanning && !retryRunning}
                     onClick={() => retry.mutate()}
                     style={{ flex: "none" }}
                   >
@@ -188,14 +210,6 @@ export function SearchAttentionModal({
                 )}
               </Group>
             </Alert>
-            {(retried || scanning) && (
-              <Text size="xs" c="dimmed" role="status">
-                {scanning
-                  ? "Checking this location again. The list updates as files are read."
-                  : paused ? "Indexing is paused. Retry runs when it resumes."
-                  : awaitingScan ? "Retry queued." : "Checked again."}
-              </Text>
-            )}
             {retry.isError && <Text size="xs" c="red">{retry.error.message}</Text>}
             {/* One fixed-height list area in every state, so the dialog never
                 changes height while a Retry updates it. */}
@@ -212,8 +226,8 @@ export function SearchAttentionModal({
                         <Table.Th w="22%">Modified</Table.Th>
                       </Table.Tr>
                     </Table.Thead>
-                    <Table.Tbody style={{ opacity: files.isPlaceholderData ? 0.55 : 1 }}>
-                      {(files.data?.files ?? []).map((file) => (
+                    <Table.Tbody style={{ opacity: !frozen && files.isPlaceholderData ? 0.55 : 1 }}>
+                      {(viewFiles?.files ?? []).map((file) => (
                         <Table.Tr key={file.path}>
                           <Table.Td style={{ overflowWrap: "anywhere" }}>{file.name}</Table.Td>
                           <Table.Td>
@@ -233,16 +247,17 @@ export function SearchAttentionModal({
                   </Table>
               )}
             </ScrollArea>
-            {(
-                <Group justify="space-between">
-                  <Text size="xs" c="dimmed">
-                    {total <= PAGE_SIZE
-                      ? `${total.toLocaleString()} file${total === 1 ? "" : "s"}`
-                      : `${((page - 1) * PAGE_SIZE + 1).toLocaleString()}–${Math.min(page * PAGE_SIZE, total).toLocaleString()} of ${total.toLocaleString()} files`}
-                  </Text>
-                  {pages > 1 && <Pagination size="sm" total={pages} value={page} onChange={setPage} />}
-                </Group>
-            )}
+            {/* The Retry status shares the footer line with the count, so it
+                never changes the dialog's height. */}
+            <Group justify="space-between">
+              <Text size="xs" c="dimmed" role="status">
+                {total <= PAGE_SIZE
+                  ? `${total.toLocaleString()} file${total === 1 ? "" : "s"}`
+                  : `${((page - 1) * PAGE_SIZE + 1).toLocaleString()}–${Math.min(page * PAGE_SIZE, total).toLocaleString()} of ${total.toLocaleString()} files`}
+                {statusText && ` · ${statusText}`}
+              </Text>
+              {pages > 1 && <Pagination size="sm" total={pages} value={page} onChange={setPage} />}
+            </Group>
           </>
         )}
       </Stack>

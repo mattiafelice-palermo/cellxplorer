@@ -125,12 +125,11 @@ const LazyImportCellsLauncherImpl = lazy(() =>
 function ImportLauncherLoadingDialog({ opened, onClose }: { opened: boolean; onClose: () => void }) {
   return (
     <ImportModalShell opened={opened} onClose={onClose} title="Load cell files" step={1} fill>
-      <Center h="100%">
-        <Stack gap="xs" align="center">
-          <Loader />
-          <Text size="sm" c="dimmed">Opening Load cells</Text>
-        </Stack>
-      </Center>
+      {/* The same small inline loader the folder list uses next. */}
+      <Group gap="xs" px="md" py="sm" wrap="nowrap" role="status">
+        <Loader size="xs" />
+        <Text size="sm" c="dimmed">Opening Load cells…</Text>
+      </Group>
     </ImportModalShell>
   );
 }
@@ -1871,7 +1870,9 @@ export function LibraryPage() {
   const nextStatus: "active" | "complete" = selectedAllComplete ? "active" : "complete";
   const statusButtonLabel =
     selectedCells.length === 0
-      ? "Set status"
+      // The label a selection most often gives, so the row does not shift
+      // when the first Cell is selected.
+      ? "Mark complete"
       : selectedAllComplete
         ? "Mark active"
         : selectedAnyComplete
@@ -2331,7 +2332,7 @@ export function LibraryPage() {
             <Group justify="space-between" gap="sm" wrap="wrap" align="center">
               <Text size="sm">{importRevealNoticeText(importReveal.elsewhere)}</Text>
               <Group gap="xs" wrap="nowrap" align="center">
-                <Button size="compact-sm" variant="light" color="teal" onClick={importReveal.showImported}>
+                <Button size="compact-sm" variant="default" onClick={importReveal.showImported}>
                   Show imported Cells
                 </Button>
                 <CloseButton size="sm" aria-label="Dismiss" onClick={importReveal.dismiss} />

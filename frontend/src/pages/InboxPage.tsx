@@ -872,7 +872,7 @@ function FolderImportSelectionModal({
                         }}
                       />
                       {candidate.online_only
-                        ? <OnlineOnlyFileIcon size={16} />
+                        ? <OnlineOnlyFileIcon size={16} color={selected.has(key) ? "currentColor" : undefined} />
                         : <IconFile size={16} color="var(--mantine-color-dimmed)" />}
                       <Text
                         size="sm"
@@ -1920,7 +1920,7 @@ function ImportModal({
                       {[
                         duplicateCount > 0 ? `${duplicateCount} already imported` : null,
                         batchDuplicates.size > 0
-                          ? `${batchDuplicates.size} duplicate${batchDuplicates.size === 1 ? "" : "s"} of another selected file`
+                          ? `${batchDuplicates.size} duplicate${batchDuplicates.size === 1 ? "" : "s"} of another file in this import`
                           : null,
                       ].filter(Boolean).join(", ")}.
                     </Text>
@@ -2025,10 +2025,9 @@ function ImportModal({
                 <Text size="xs" c="dimmed">{trackingEligibility.reason ?? "Folder tracking is unavailable for this selection."}</Text>
               )
             ) : (
+              // While registering, the progress panel names the operation.
               <Text size="sm" c="dimmed">
-                {registering
-                  ? `Saving ${includedDrafts.length} file${includedDrafts.length === 1 ? "" : "s"}…`
-                  : `Review ${drafts.length} selected file${drafts.length === 1 ? "" : "s"} before saving.`}
+                {registering ? "" : `Review ${drafts.length} file${drafts.length === 1 ? "" : "s"} before saving.`}
               </Text>
             )}
             <ImportModalPrimaryActions>
@@ -2516,7 +2515,7 @@ function ImportModal({
                   </Text>
                 </div>
                 <Group gap="xs">
-                  {draft.import_match && !(draft.import_match.kind === "possible_update" && batchDuplicates.has(draft.staged_name)) && (
+                  {draft.import_match && !(draft.import_match.kind === "possible_update" && (batchDuplicates.has(draft.staged_name) || nameConflicts.byStagedName.has(draft.staged_name))) && (
                     <Badge
                       color={draft.import_match.kind === "possible_update" ? "blue" : "orange"}
                       variant="light"
@@ -2756,7 +2755,7 @@ function ImportModal({
                 electrode_area_preset_name: preset.name, electrode_area_cm2_override: preset.area_cm2,
               })} />
 
-              {draft.import_match && !(draft.import_match.kind === "possible_update" && batchDuplicates.has(draft.staged_name)) && (
+              {draft.import_match && !(draft.import_match.kind === "possible_update" && (batchDuplicates.has(draft.staged_name) || nameConflicts.byStagedName.has(draft.staged_name))) && (
                 <Alert
                   color={draft.import_match.kind === "possible_update" ? "blue" : "orange"}
                   icon={draft.import_match.kind === "possible_update" ? <IconInfoCircle size={16} /> : <IconAlertTriangle size={16} />}
