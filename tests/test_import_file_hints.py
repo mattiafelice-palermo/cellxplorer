@@ -10,6 +10,9 @@ from backend.app.services import import_file_hints
 
 
 class ImportFileHintTests(unittest.TestCase):
+    def setUp(self):
+        import_file_hints.forget_remembered_hints()
+
     def test_peis_is_unavailable_in_both_modes_from_its_header_alone(self):
         from tests.biologic_mpr_fixture import write_gcpl_mpr
 
@@ -89,8 +92,12 @@ class ImportFileHintTests(unittest.TestCase):
                  patch.object(import_file_hints.parsing, "read_header_metadata", side_effect=AssertionError("slow metadata reader called")):
                 accepted = import_file_hints.inspect_header_hint(str(workbook))
                 validate.assert_called_once_with(workbook)
+            # Each verdict below is for the same unchanged file, which the app
+            # would answer from memory (Spec 129.1 C); forget it each time.
+            import_file_hints.forget_remembered_hints()
             with patch.object(neware_excel, "validate_supported_workbook", side_effect=neware_excel.UnsupportedNewareExcelError("Not a supported Neware export.")):
                 rejected = import_file_hints.inspect_header_hint(str(workbook))
+            import_file_hints.forget_remembered_hints()
             with patch.object(neware_excel, "validate_supported_workbook", side_effect=neware_excel.InvalidNewareExcelError("Temporary read failure.")):
                 transient = import_file_hints.inspect_header_hint(str(workbook))
             with patch.object(neware_excel, "validate_supported_workbook", side_effect=OSError("sharing violation")):
@@ -136,6 +143,55 @@ class ImportFileHintTests(unittest.TestCase):
                 result = import_file_hints.inspect_header_hint(str(path))
         self.assertEqual(result["cycle_count"], 5)
         self.assertIsNone(result["error"])
+
+    def test_definite_answers_are_remembered_for_the_unchanged_file_only(self):
+        """Spec 129.1 C: an unchanged file is not opened twice."""
+        import os
+        from backend.app.services import neware_excel
+
+        with TemporaryDirectory() as directory:
+            workbook = Path(directory) / "export.xlsx"
+            workbook.write_bytes(b"workbook")
+            with patch.object(neware_excel, "validate_supported_workbook") as validate:
+                first = import_file_hints.inspect_header_hint(str(workbook))
+                second = import_file_hints.inspect_header_hint(str(workbook))
+                self.assertEqual(validate.call_count, 1)
+                # A different modification time is a different file state.
+                stat = workbook.stat()
+                os.utime(workbook, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+                import_file_hints.inspect_header_hint(str(workbook))
+                self.assertEqual(validate.call_count, 2)
+            self.assertIs(first["compatible"], True)
+            self.assertEqual(second, first)
+
+            other = Path(directory) / "not-cycling.xlsx"
+            other.write_bytes(b"other")
+            with patch.object(neware_excel, "validate_supported_workbook",
+                              side_effect=neware_excel.UnsupportedNewareExcelError("Not a supported Neware export.")) as validate:
+                import_file_hints.inspect_header_hint(str(other))
+                rejected = import_file_hints.inspect_header_hint(str(other))
+                self.assertEqual(validate.call_count, 1)
+            self.assertIs(rejected["compatible"], False)
+
+    def test_failed_reads_and_hashes_are_never_remembered(self):
+        from backend.app.services import neware_excel
+
+        with TemporaryDirectory() as directory:
+            workbook = Path(directory) / "busy.xlsx"
+            workbook.write_bytes(b"workbook")
+            with patch.object(neware_excel, "validate_supported_workbook", side_effect=OSError("sharing violation")) as validate:
+                import_file_hints.inspect_header_hint(str(workbook))
+                import_file_hints.inspect_header_hint(str(workbook))
+                self.assertEqual(validate.call_count, 2)
+            size = workbook.stat().st_size
+            with patch.object(neware_excel, "validate_supported_workbook"),                  patch.object(import_file_hints.parsing, "compute_hash", return_value="ABC") as compute_hash:
+                hashed = import_file_hints.inspect_header_hint(str(workbook), hash_if_size_matches={size})
+                again = import_file_hints.inspect_header_hint(str(workbook), hash_if_size_matches={size})
+                plain = import_file_hints.inspect_header_hint(str(workbook))
+            # The hash is computed for each request that asks for it, never stored.
+            self.assertEqual(compute_hash.call_count, 2)
+            self.assertEqual((hashed["_hash"], again["_hash"]), ("abc", "abc"))
+            self.assertNotIn("_hash", plain)
 
 
 if __name__ == "__main__":

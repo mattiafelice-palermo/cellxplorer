@@ -2705,6 +2705,8 @@ export interface ImportFolderFile {
   size: number;
   /** Spec 129 I: a cloud-only placeholder; reading it downloads the file. */
   online_only?: boolean;
+  /** Spec 129.1 B: found by the Review panel; its contents are checked at Continue. */
+  needs_check?: boolean;
   selection_root: {
     kind: "folder" | "file";
     path: string;

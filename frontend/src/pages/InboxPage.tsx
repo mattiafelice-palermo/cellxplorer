@@ -3108,6 +3108,11 @@ function useImportRequestControl(
         folder_paths: folderPaths,
         job_token: jobToken,
         screen_sources: fromFolders,
+        // Spec 129.1 B: what the Review panel's walk found seconds ago; the
+        // backend does not look those files up again over the network.
+        known_files: reviewedFiles.flatMap(file => file.path
+          ? [{ path: file.path, size: file.size, online_only: Boolean(file.online_only) }]
+          : []),
       },
       { signal: controller.signal },
     )

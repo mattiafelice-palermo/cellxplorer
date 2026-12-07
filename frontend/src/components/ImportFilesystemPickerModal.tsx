@@ -1,4 +1,6 @@
 import { newImportJobToken } from "../importProgress";
+import { useImportJobProgress } from "../useImportJobProgress";
+import { reviewCheckNote } from "../importReviewPolicy";
 import { reviewFolderMembers, materializeFolderSelection } from "../importFolderTree";
 import { ImportedSourceIdentity } from "./ImportedSourceIdentity";
 import { MprReadingHelp, RegisteredFileInfo } from "./ImportPickerInfo";
@@ -381,21 +383,31 @@ export function ImportFilesystemPickerModal({
   const selectedFolders = useMemo(() => [...selected.values()].filter(entry => entry.kind === "folder").map(entry => entry.path), [selected]);
   const scanFolders = useMemo(() => selectedFolders.filter(path =>
     !selectedFolders.some(parent => isImportPathDescendant(parent, path))), [selectedFolders]);
+  // Spec 129.1 B: one job token per scan, so the panel can show its running count.
+  const [scanToken, setScanToken] = useState<string | null>(null);
   const scan = useQuery({
     queryKey: ["import-selection-review", scanFolders],
     enabled: opened && reviewOpen && scanFolders.length > 0,
     retry: false, gcTime: 0, refetchOnWindowFocus: false,
     queryFn: async ({ signal }) => {
       const token = newImportJobToken();
+      setScanToken(token);
       const cancel = () => { void post("/api/background-jobs/by-token/" + encodeURIComponent(token) + "/cancel").catch(() => {}); };
       signal.addEventListener("abort", cancel, { once: true });
       try {
+        // Find files only: a file whose type needs a look inside is checked
+        // once, at Continue (Spec 129.1 B).
         return await post<ImportFolderSelectionResult>("/api/imports/list-sources", {
-          folder_paths: scanFolders, file_paths: [], screen_sources: true, job_token: token,
+          folder_paths: scanFolders, file_paths: [], screen_sources: true, check_contents: false, job_token: token,
         }, { signal });
       } finally { signal.removeEventListener("abort", cancel); }
     },
   });
+  const scanRunning = opened && reviewOpen && scanFolders.length > 0 && scan.isFetching;
+  const scanProgress = useImportJobProgress(scanRunning ? scanToken : null, scanRunning);
+  // Count only what is still selected: a file removed in the panel is not checked.
+  const reviewCheck = useMemo(() => reviewCheckNote([...selected.values()].flatMap(entry =>
+    entry.kind === "file" ? reviewOrigins.get(importSourcePathKey(entry.path)) ?? [] : [])), [reviewOrigins, selected]);
   useEffect(() => {
     if (!opened || !reviewOpen || !scanFolders.length || !scan.data || scan.isFetching || scan.isError) return;
     const { files, skipped } = scan.data;
@@ -2039,6 +2051,7 @@ export function ImportFilesystemPickerModal({
       </Stack>
       {reviewOpen && <ImportSelectionReview entries={selectedEntries} summary={selectionSummary}
         origins={reviewOrigins} scanning={scanFolders.length > 0 && !scan.isError} scanNote={scanNote}
+        scanFound={scanProgress.data?.discovered_files ?? null} checkNote={reviewCheck}
         scanError={scan.isError ? scan.error.message : null} onRetry={() => void scan.refetch()}
         activePath={selectedPreviewPath} onClose={closeReview}
         onClear={() => { setSelected(new Map()); setScanNote(null); setSelectedPreviewPath(null); }}

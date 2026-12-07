@@ -637,6 +637,95 @@ class ImportFlowTests(unittest.TestCase):
         background_jobs.clear_jobs()
         db.close()
 
+    def test_review_scan_opens_no_file_and_marks_what_needs_a_check(self):
+        """Spec 129.1 B: the Review panel only finds files; checks wait for Continue."""
+        background_jobs.clear_jobs()
+        db = self.make_session()
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mixed"
+            root.mkdir()
+            (root / "cell.nda").write_bytes(b"nda-data")
+            registered = root / "already_imported.ndax"
+            registered.write_bytes(b"ndax-data")
+            (root / "notes.xlsx").write_bytes(b"workbook")
+            (root / "run.mpr").write_bytes(b"mpr")
+            cell = Cell(name="Existing Cell")
+            test_row = Test(cell=cell, name="internal")
+            sf = SourceFile(hash="e" * 64, path=str(registered.resolve()), filename=registered.name, size=9, ext="ndax")
+            db.add_all([test_row, sf])
+            db.flush()
+            db.add(TestFile(test_id=test_row.id, file_id=sf.id, position=0))
+            db.commit()
+            with patch.object(files.import_file_hints, "screen_source_candidate",
+                              side_effect=AssertionError("the Review opened a file")):
+                result = files.list_import_source_paths(
+                    files.ImportSourceListRequest(
+                        folder_paths=[str(root)], job_token="review-test",
+                        screen_sources=True, check_contents=False,
+                    ),
+                    db=db,
+                )
+        by_name = {item["filename"]: item for item in result["files"]}
+        self.assertEqual(sorted(by_name), ["cell.nda", "notes.xlsx", "run.mpr"])
+        self.assertTrue(by_name["notes.xlsx"]["needs_check"])
+        self.assertTrue(by_name["run.mpr"]["needs_check"])
+        self.assertNotIn("needs_check", by_name["cell.nda"])
+        self.assertEqual(result["skipped"]["registered"], 1)
+        self.assertEqual(result["skipped"]["unsupported"], 0)
+        background_jobs.clear_jobs()
+        db.close()
+
+    def test_continue_uses_the_reviews_file_records_instead_of_looking_files_up(self):
+        """Spec 129.1 B: Continue after a Review does not stat each file again."""
+        background_jobs.clear_jobs()
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            known = root / "known.nda"
+            known.write_bytes(b"12345")
+            other = root / "other.nda"
+            other.write_bytes(b"123")
+            looked_up: list[str] = []
+            real_stat = files._import_file_stat
+
+            def counting_stat(path):
+                looked_up.append(Path(path).name)
+                return real_stat(path)
+
+            with patch.object(files, "_import_file_stat", side_effect=counting_stat):
+                result = files.list_import_source_paths(
+                    files.ImportSourceListRequest(
+                        file_paths=[str(known), str(other)],
+                        known_files=[{"path": str(known), "size": 777, "online_only": True}],
+                    ),
+                )
+        by_name = {item["filename"]: item for item in result["files"]}
+        self.assertEqual(looked_up, ["other.nda"])
+        self.assertEqual((by_name["known.nda"]["size"], by_name["known.nda"]["online_only"]), (777, True))
+        self.assertEqual(by_name["other.nda"]["size"], 3)
+
+    def test_local_process_pool_answers_remembered_files_without_dispatching(self):
+        """Spec 129.1 C: worker processes do not share memory, so the parent answers known files."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        files.import_file_hints.forget_remembered_hints()
+        with TemporaryDirectory() as tmp:
+            items = []
+            for index in range(files.import_file_hints.SCREEN_PROCESS_POOL_THRESHOLD):
+                path = Path(tmp) / f"book_{index:02d}.xlsx"
+                path.write_bytes(b"book")
+                stat = path.stat()
+                files.import_file_hints.remember_hint({
+                    "path": str(path), "compatible": index != 0, "error": None if index else "Not a cycling workbook.",
+                    "size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
+                })
+                items.append({"path": str(path), "relative_path": path.name, "filename": path.name})
+            with patch("os.cpu_count", return_value=8),                  patch.object(files, "process_pool_executor", side_effect=lambda workers: ThreadPoolExecutor(workers)),                  patch.object(files.import_file_hints, "screen_source_candidate",
+                              side_effect=AssertionError("a remembered file was opened")):
+                kept, skipped = files._screen_import_source_candidates(items)
+        files.import_file_hints.forget_remembered_hints()
+        self.assertEqual(len(kept), len(items) - 1)
+        self.assertEqual(skipped["unsupported"], 1)
+
     def test_source_screening_uses_process_pool_above_threshold_with_thread_fallback(self):
         items = [
             {

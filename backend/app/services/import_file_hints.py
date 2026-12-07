@@ -6,10 +6,12 @@ record-sheet contract; optional workbook metadata is left to inspection.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import stat as stat_module
+import threading
 from typing import Any
 
 from .lazy_module import LazyModule
@@ -30,6 +32,52 @@ MAX_HINT_PATHS = 512
 MAX_HINT_WORKERS = 4
 SCREEN_PROCESS_POOL_THRESHOLD = 24
 MAX_SCREEN_WORKERS = 8
+
+
+# Spec 129.1 C: definite check results, keyed on the normalized path, size
+# and modification time. A file whose size and time still match is answered
+# without opening it again (over a share an open alone costs ~0.3 s). Only
+# supported/unsupported answers are kept; read failures, files that changed
+# while read, online-only placeholders and library hashes never are.
+MAX_REMEMBERED_HINTS = 50_000
+_remembered_hints: OrderedDict[tuple[str, int, int], dict[str, object]] = OrderedDict()
+_remembered_hints_lock = threading.Lock()
+
+
+def _hint_key(path: Path, size: int, mtime_ns: int) -> tuple[str, int, int]:
+    return (os.path.normcase(os.path.abspath(str(path))), int(size), int(mtime_ns))
+
+
+def remembered_hint(path: Path, size: int, mtime_ns: int) -> dict[str, object] | None:
+    """A copy of the remembered result for this exact file state, if any."""
+    key = _hint_key(path, size, mtime_ns)
+    with _remembered_hints_lock:
+        found = _remembered_hints.get(key)
+        if found is None:
+            return None
+        _remembered_hints.move_to_end(key)
+        return dict(found)
+
+
+def remember_hint(result: dict[str, object]) -> None:
+    """Keep a definite result that carries the file state it was read from."""
+    if result.get("online_only") or result.get("compatible") is None:
+        return
+    size, mtime_ns, path = result.get("size"), result.get("mtime_ns"), result.get("path")
+    if not isinstance(size, int) or not isinstance(mtime_ns, int) or not isinstance(path, str):
+        return
+    kept = {key: value for key, value in result.items() if key != "_hash"}
+    key = _hint_key(source_io_path(Path(path).expanduser()), size, mtime_ns)
+    with _remembered_hints_lock:
+        _remembered_hints[key] = kept
+        _remembered_hints.move_to_end(key)
+        while len(_remembered_hints) > MAX_REMEMBERED_HINTS:
+            _remembered_hints.popitem(last=False)
+
+
+def forget_remembered_hints() -> None:
+    with _remembered_hints_lock:
+        _remembered_hints.clear()
 
 
 def screening_worker_count(total_files: int, *, multiprocessing: bool) -> int:
@@ -101,6 +149,7 @@ def inspect_header_hint(
         "error": None,
     }
     metadata: dict[str, Any] = {}
+    identity: tuple[int, int] | None = None
     try:
         from . import source_readability
 
@@ -130,6 +179,14 @@ def inspect_header_hint(
         before = path.stat()
         if not stat_module.S_ISREG(before.st_mode) or not parsing.source_filename_allowed(path.name):
             raise ValueError("File is no longer a supported source.")
+        identity = (before.st_size, before.st_mtime_ns)
+        remembered = remembered_hint(path, *identity)
+        if remembered is not None:
+            remembered["path"] = str(selected)
+            if hash_if_size_matches and before.st_size in hash_if_size_matches:
+                remembered["_hash"] = parsing.compute_hash(path).lower()
+            return remembered
+        result.update(size=identity[0], mtime_ns=identity[1])
         ext = extension_key(source_suffix(path))
         if ext == ".xlsx":
             # Picker eligibility is structural. Do not open Calamine or read
@@ -153,6 +210,7 @@ def inspect_header_hint(
                 supplier="Maccor" if is_maccor else "Neware",
                 compatible=True,
             )
+            remember_hint(result)
             return result
         metadata = parsing.read_header_metadata(
             path,
@@ -180,6 +238,7 @@ def inspect_header_hint(
             if metadata.get("technique") is not None else None,
             cycle_count=_cycle_count_hint(metadata),
         )
+        remember_hint(result)
     except Exception as exc:
         # A negative compatibility result is only justified when the parser
         # explicitly classifies the workbook as unsupported. I/O races,
@@ -193,6 +252,9 @@ def inspect_header_hint(
             elif path.suffix.casefold() == ".mpr":
                 _check_permissive_header(path, result)
         result["error"] = str(exc)[:300] or "Header metadata is unavailable."
+        # Only the parser's own verdict is definite; a failed read is not.
+        if identity is not None and result["compatible"] is False:
+            remember_hint(result)
     return result
 
 

@@ -1,16 +1,21 @@
-import { ActionIcon, Box, Button, Drawer, Group, Paper, Stack, Text, TextInput, UnstyledButton } from "@mantine/core";
+import { ActionIcon, Box, Button, Drawer, Group, Loader, Paper, Stack, Text, TextInput, UnstyledButton } from "@mantine/core";
 import { IconChevronDown, IconChevronRight, IconFile, IconFolder, IconSearch, IconX } from "@tabler/icons-react";
 import { useMemo, useState } from "react";
 import type { ImportBrowseEntry, ImportFolderFile } from "../api";
 import { reviewFolderTree, flattenImportFolderTree, type FolderImportNode } from "../importFolderTree";
+import { reviewFindingText } from "../importReviewPolicy";
 
-export function ImportSelectionReview({ entries, summary, origins, scanning, scanError, scanNote, onRetry, activePath, onClose, onRemove, onClear, onPreview }: {
+export function ImportSelectionReview({ entries, summary, origins, scanning, scanFound = null, scanError, scanNote, checkNote = null, onRetry, activePath, onClose, onRemove, onClear, onPreview }: {
   entries: ImportBrowseEntry[];
   summary: string;
   origins: ReadonlyMap<string, ImportFolderFile>;
   scanning: boolean;
+  /** Files found so far by the running walk (Spec 129.1 B). */
+  scanFound?: number | null;
   scanError: string | null;
   scanNote: string | null;
+  /** Which found files are checked at Continue (Spec 129.1 B). */
+  checkNote?: string | null;
   onRetry: () => void;
   activePath: string | null;
   onClose: () => void;
@@ -77,7 +82,7 @@ export function ImportSelectionReview({ entries, summary, origins, scanning, sca
             <Button size="compact-sm" variant="subtle" color="gray" disabled={!entries.length} onClick={onClear}>Clear all</Button>
           </Group>
           <Stack gap={4} className="cx-vertical-scroll" style={{ overflowY: "auto", minHeight: 0 }}>
-            {scanning && <Text size="sm" role="status">Finding importable files in the selected folders…</Text>}
+            {scanning && <Group gap="xs" wrap="nowrap" role="status"><Loader size="xs" /><Text size="sm">{reviewFindingText(scanFound)}</Text></Group>}
             {scanError && <Group><Text size="sm" c="red" role="alert">{scanError}</Text><Button size="compact-sm" onClick={onRetry}>Retry</Button></Group>}
             {(scanning || scanError) && entries.filter(entry => entry.kind === "folder").map(entry =>
               <Group key={entry.path} px="xs" wrap="nowrap"><IconFolder size={16} />
@@ -86,6 +91,7 @@ export function ImportSelectionReview({ entries, summary, origins, scanning, sca
                   onClick={() => onRemove([entry.path])}><IconX size={14} /></ActionIcon>
               </Group>)}
             {scanNote && !scanning && !scanError && <Text size="xs" c="dimmed">{scanNote}</Text>}
+            {checkNote && !scanning && !scanError && <Text size="xs" c="dimmed">{checkNote}</Text>}
             {!roots.length && !scanning && !scanError && <Text size="sm" c="dimmed">{entries.length ? "No matches in your selection." : "Your selection is empty."}</Text>}
             {roots.map(node => <Paper withBorder px="xs" key={node.key}>{folder(node, 0)}</Paper>)}
           </Stack>

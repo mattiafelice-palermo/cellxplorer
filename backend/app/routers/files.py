@@ -1876,11 +1876,25 @@ class ContinuationPreviewRequest(BaseModel):
     interpretation: Literal["source_chain", "stitched"] = "source_chain"
 
 
+class ImportKnownFile(BaseModel):
+    """A file record an earlier walk of this selection already returned."""
+
+    path: str
+    size: int = Field(ge=0)
+    online_only: bool = False
+
+
 class ImportSourceListRequest(BaseModel):
     file_paths: list[str] = []
     folder_paths: list[str] = []
     job_token: str | None = Field(default=None, max_length=100)
     screen_sources: bool = False
+    # Spec 129.1 B: the Review panel only finds files. Files whose type needs
+    # a look inside are returned with ``needs_check`` and checked at Continue.
+    check_contents: bool = True
+    # Spec 129.1 B: records the Review's walk returned for these file paths,
+    # so Continue does not look each file up again over the network.
+    known_files: list[ImportKnownFile] = Field(default_factory=list, max_length=200_000)
 
 
 class ImportBrowseRequest(BaseModel):
@@ -2494,10 +2508,37 @@ def _run_screen_hint_pool(
     checked = 0
     kept_screened = 0
     skipped_screened = 0
+    remembered: list[tuple[int, dict, dict]] = []
+    if use_process_pool:
+        # Worker processes do not share the parent's memory of check results
+        # (Spec 129.1 C). Local stats are cheap, so answer known files here.
+        to_dispatch = []
+        for index, item in to_screen:
+            try:
+                info = source_io_path(Path(str(item["path"])).expanduser()).stat()
+                hint = import_file_hints.remembered_hint(
+                    source_io_path(Path(str(item["path"])).expanduser()), info.st_size, info.st_mtime_ns,
+                )
+            except OSError:
+                hint = None
+            if hint is None:
+                to_dispatch.append((index, item))
+            else:
+                remembered.append((index, item, hint))
+    else:
+        to_dispatch = to_screen
     future_map = {
         pool.submit(import_file_hints.screen_source_candidate, str(item["path"])): (index, item)
-        for index, item in to_screen
+        for index, item in to_dispatch
     }
+    for index, item, hint in remembered:
+        kept_item, skipped_item = _classify_screened_hint(item, hint)
+        outcomes[index] = (kept_item, skipped_item)
+        checked += 1
+        if kept_item is not None:
+            kept_screened += 1
+        else:
+            skipped_screened += 1
     pending = set(future_map)
     shut_down = False
     try:
@@ -2513,6 +2554,8 @@ def _run_screen_hint_pool(
                     hint = future.result()
                 except Exception:
                     hint = {}
+                if use_process_pool:
+                    import_file_hints.remember_hint(hint)
                 kept_item, skipped_item = _classify_screened_hint(item, hint)
                 outcomes[index] = (kept_item, skipped_item)
                 checked += 1
@@ -2554,8 +2597,13 @@ def _screen_import_source_candidates(
     db: Session | None = None,
     job_id: int | None = None,
     is_cancelled: Callable[[], bool] | None = None,
+    check_contents: bool = True,
 ) -> tuple[list[dict], dict]:
-    """Screen discovered folder files upfront using cheap DB and header checks."""
+    """Screen discovered folder files upfront using cheap DB and header checks.
+
+    With ``check_contents=False`` no file is opened: files whose type needs a
+    header check are kept with ``needs_check`` (Spec 129.1 B).
+    """
     if not files:
         return [], {"registered": 0, "unsupported": 0, "items": []}
 
@@ -2603,7 +2651,11 @@ def _screen_import_source_candidates(
 
         ext = extension_key(source_suffix(filename))
         if ext in {".xlsx", ".mpr", ".txt", ".csv", MACCOR_CHANNEL_FORMAT}:
-            to_screen.append((index, item))
+            if check_contents:
+                to_screen.append((index, item))
+            else:
+                pre_kept_count += 1
+                results[index] = ({**item, "needs_check": True}, None)
             continue
 
         rejection = source_readability.known_rejection(raw_path) if raw_path else None
@@ -2699,10 +2751,19 @@ def list_import_sources(
     job_id: int | None = None,
     db: Session | None = None,
     screen_sources: bool = False,
+    check_contents: bool = True,
+    known_files: dict[str, tuple[int, bool]] | None = None,
     is_cancelled: Callable[[], bool] | None = None,
 ) -> dict:
+    """List the files of a selection.
+
+    ``known_files`` maps ``os.path.normcase`` of a normalized path to the size
+    and online-only flag an earlier walk returned; those files are not looked
+    up again. ``check_contents=False`` screens only what needs no file read.
+    """
     files: list[dict] = []
     seen: set[str] = set()
+    known_files = known_files or {}
     loose_paths = [_normalize_import_folder_path(path) for path in file_paths]
     discovered_files = 0
     total_bytes = 0
@@ -2717,18 +2778,24 @@ def list_import_sources(
                 current_item_label="Loose files",
             )
         io_path = source_io_path(path)
-        if not io_path.is_file():
+        key = os.path.normcase(str(path))
+        known = known_files.get(key)
+        if known is None and not io_path.is_file():
             raise HTTPException(404, f"File is missing: {path}")
         if not import_filename_allowed(path.name):
             raise HTTPException(
                 400,
                 f"{parsing.SUPPORTED_SOURCE_DESCRIPTION}; unsupported file: {path.name}",
             )
-        key = os.path.normcase(str(path))
         if key in seen:
             continue
         seen.add(key)
-        size = _import_file_stat(io_path).st_size
+        # A file the Review's walk returned seconds ago keeps that record:
+        # over a share each lookup is a round trip per file. Inspection still
+        # reads the file itself and fails cleanly if it has gone since.
+        size, online_only = known if known is not None else (
+            _import_file_stat(io_path).st_size, path_cloud_only(io_path),
+        )
         discovered_files += 1
         total_bytes += size
         files.append(
@@ -2737,7 +2804,7 @@ def list_import_sources(
                 "relative_path": path.name,
                 "filename": path.name,
                 "size": size,
-                "online_only": path_cloud_only(io_path),
+                "online_only": online_only,
                 "selection_root": {
                     "kind": "file",
                     "path": str(path),
@@ -2869,6 +2936,7 @@ def list_import_sources(
             db=db,
             job_id=job_id,
             is_cancelled=is_cancelled,
+            check_contents=check_contents,
         )
         return {
             "root_path": None,
@@ -5920,6 +5988,11 @@ def list_import_source_paths(req: ImportSourceListRequest, db: Session = Depends
             job_id=job_id,
             db=session,
             screen_sources=req.screen_sources,
+            check_contents=req.check_contents,
+            known_files={
+                os.path.normcase(str(_normalize_import_folder_path(item.path))): (item.size, item.online_only)
+                for item in req.known_files
+            },
             is_cancelled=cancel_check,
         )
         if job_id is not None:
