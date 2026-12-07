@@ -528,6 +528,21 @@ Acceptance details to clarify later:
 
 ## User interface and experience
 
+### Small interface defects found in the Spec 129 review — 2026-12-07 (W49)
+
+The Spec 129 review rounds noted these outside that spec's scope. Each predates the branch.
+
+- Opening an analysis logs a React "update while rendering" warning.
+- Removing an import review card with its X drops keyboard focus to the page (since
+  Spec 035.5).
+- The file checkboxes in step 2 of the import have no accessible name.
+- The blue of the similar-file notice and the step-2 information alerts is close to the
+  light blue that marks online-only files.
+- On a cold first open of **Load cells**, the Quick access panel is an empty box for about
+  a second.
+
+Possible improvement: fix them together as one small polish change.
+
 ### Richer columns and ordering in the Cell adder — by 2026-11-22 (W47)
 
 When adding Cells to an analysis, show additional columns that help the user choose
