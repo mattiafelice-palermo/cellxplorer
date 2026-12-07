@@ -554,16 +554,21 @@ export function ImportFilesystemPickerModal({
       return;
     }
     if (startAction !== "retry") return;
-    startRetriesRef.current += 1;
     setStartRetryPending(true);
     const timer = window.setTimeout(() => {
+      // Count the retry when it runs: counted at scheduling, the render
+      // during the wait already saw the last retry spent, turned to "show"
+      // and cancelled this timer, leaving "Opening folder…" for good.
+      startRetriesRef.current += 1;
       setStartRetryPending(false);
       void browseQuery.refetch();
     }, START_FOLDER_RETRY_DELAY_MS);
     return () => window.clearTimeout(timer);
-    // browseQuery.refetch is stable for the query's lifetime.
+    // browseQuery.refetch is stable for the query's lifetime. A refused
+    // connection can fail again before the "fetching" state is ever drawn, so
+    // startAction stays "retry": each failure's time keys the next attempt.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [startAction, requestedPath]);
+  }, [startAction, requestedPath, browseQuery.errorUpdatedAt]);
   const isNavigatingFolder =
     opened && !indexedScope && browseQuery.isFetching && Boolean(browseData);
   // Spec 129 H: while another folder opens, its in-list "Opening X…" is the
