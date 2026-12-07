@@ -42,6 +42,8 @@ summarizes their accumulated changes since published Alpha.3.
 - The first click on **Load cells** opens the dialog at once with a loading indicator instead of appearing to do nothing.
 - Opening a folder in Load cells no longer briefly shows the previous folder's files; a slow folder shows "Opening …" until its own files arrive.
 - A name conflict during import says which staged file collides with which existing Cell.
+- In Load cells, **This folder** and **Search indexed locations** keep separate selections, and **Continue** imports the selection of the tab you are on.
+- The Load cells preview of an older-format Neware `.ndax` (NDC version 2) appears at once instead of waiting until the file has been prepared, and a file still being prepared no longer shows "Voltage preview unavailable" first.
 
 ## 0.29.0-alpha.69 - 2026-12-06
 

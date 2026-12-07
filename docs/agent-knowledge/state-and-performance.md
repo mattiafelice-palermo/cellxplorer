@@ -689,7 +689,15 @@ output capped at the ZIP-declared size plus one byte and CRC checked. The displa
 reader also recognizes the split NDC-11 layout (`data.ndc`, `data_runInfo.ndc`, `data_step.ndc`),
 including sparse run-info interpolation. On a real 2.48 MB/120,215-row split source, its selected
 last 20 cycles and all 600 formatted plot points matched canonical parsing exactly; the warmed
-direct route measured about 120–150 ms. Unsupported layouts still fall back, and this reader never
+direct route measured about 120–150 ms. Both voltage and capacity/CE readers also take the
+single-member NDC version-2 layout, which is common in older lab data: 94-byte records, five to a
+512-byte block after a 517-byte header, each opening with the 8-byte marker NewareNDA reads from
+bytes 517:525 and searches for. Fields after the marker sit at the version-5 offsets; only the 0x55
+flag moves from byte 7 to byte 0. The reader finds every marker at once and keeps NewareNDA's rule
+of searching again from the end of each record, so a marker inside a record's bytes is not a record.
+It peeks the NDC type and version from the first compressed block, so an unknown version is refused
+before the whole member is read and inflated; over a network share the read is most of the cost.
+Unsupported layouts still fall back, and this reader never
 substitutes for parser validation or cache preparation. Step 1 requests this direct voltage route
 as soon as a `.ndax` is selected, before checksum/header inspection; startup warms its imports in
 a background thread, and an early request joins the same warmup lock. Do not gate this display

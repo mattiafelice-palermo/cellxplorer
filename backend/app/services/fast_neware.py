@@ -13,8 +13,9 @@ aux channels, merges, dtype casts) remains NewareNDA's own code, so output
 is identical by construction everywhere except these two functions — and
 those are covered by tests/test_fast_neware.py comparing against the
 originals. A separate preview reader selects a bounded cycle window from a
-simple v5/type-1 NDAX without materializing every canonical raw row; it is
-display-only and never replaces the full parser, validator, or cache builder.
+simple v5/type-1 or v2/type-1 NDAX without materializing every canonical raw
+row; it is display-only and never replaces the full parser, validator, or
+cache builder.
 Unfamiliar layouts fall back to the ordinary parser-backed preview.
 
 Set CELLXPLORER_FAST_NDAX=0 to disable.
@@ -61,6 +62,23 @@ _REC_DTYPE = np.dtype(
         "itemsize": REC,
     }
 )
+
+# NDC version 2 stores 94-byte records, five to a 512-byte block, each opening
+# with the same 8-byte marker that NewareNDA reads from bytes 517:525 and
+# searches for. The fields after the marker sit at the same offsets as in a
+# version-5 record; only the validity flag moves from byte 7 to byte 0.
+REC_V2 = 94
+_V2_IDENTIFIER = slice(517, 525)
+_REC_V2_DTYPE = np.dtype(
+    {
+        "names": _REC_DTYPE.names,
+        "offsets": [0] + [_REC_DTYPE.fields[name][1] for name in _REC_DTYPE.names[1:]],
+        "formats": [_REC_DTYPE.fields[name][0] for name in _REC_DTYPE.names],
+        "itemsize": REC_V2,
+    }
+)
+# NDC versions whose single data.ndc member this module reads directly.
+_SIMPLE_NDC_VERSIONS = frozenset({2, 5})
 
 _STATUS_LUT = np.array(
     [state_dict.get(code, "") for code in range(256)], dtype=object
@@ -129,7 +147,11 @@ class NewareNdaxCapacityPreview:
 
 @dataclass(frozen=True)
 class _SimpleNdaxRecords:
-    """A bounded view over the supported one-member NDAX record layout."""
+    """A bounded view over a supported one-member NDAX record layout.
+
+    ``records`` is two-dimensional: pages by slots for version 5, and a single
+    row of every marker-found record for version 2.
+    """
 
     member: bytes
     records: np.ndarray
@@ -195,7 +217,19 @@ def _read_simple_ndax_records(
                 if member_end > archive.start_dir:
                     return None
                 handle.seek(member_offset)
-                compressed = handle.read(info.compress_size)
+                # The NDC type and version are bytes 0 and 2 of the member.
+                # Inflate only those from the first compressed block, so a
+                # layout this reader does not know is refused before the
+                # whole member is read (over a network share this is most
+                # of the cost) and inflated.
+                compressed = handle.read(min(info.compress_size, 4096))
+                try:
+                    head = zlib.decompressobj(-15).decompress(compressed, 3)
+                except zlib.error:
+                    return None
+                if len(head) < 3 or head[0] != 1 or head[2] not in _SIMPLE_NDC_VERSIONS:
+                    return None
+                compressed += handle.read(info.compress_size - len(compressed))
             if len(compressed) != info.compress_size:
                 return None
             inflater = zlib.decompressobj(-15)
@@ -225,11 +259,13 @@ def _read_simple_ndax_records(
         return None
 
     size = len(member)
+    if size > max_member_bytes or member[0] != 1:
+        return None
+    if member[2] == 2:
+        return _read_v2_records(member)
     n_pages = (size - PAGE) // PAGE
     if (
-        size > max_member_bytes
-        or size <= PAGE
-        or member[0] != 1
+        size <= PAGE
         or member[2] != 5
         or (size - PAGE) % PAGE != 0
         or n_pages <= 0
@@ -247,6 +283,52 @@ def _read_simple_ndax_records(
         return None
     valid_prefix = valid_count == flat_valid.size or bool(flat_valid[:valid_count].all())
     return _SimpleNdaxRecords(member, records, valid, valid_count, valid_prefix)
+
+
+def _read_v2_records(member: bytes) -> _SimpleNdaxRecords | None:
+    """Find NDC version-2 records exactly as NewareNDA's marker search does.
+
+    NewareNDA takes the 8 bytes at 517:525 as a marker, finds its first
+    occurrence, reads a 94-byte record there, and searches again from the end
+    of that record. Every marker occurrence is located at once here; the
+    greedy non-overlap walk only runs when two occurrences are closer than a
+    record, which a real file's fixed block layout does not produce.
+    """
+    size = len(member)
+    if size < _V2_IDENTIFIER.stop:
+        return None
+    identifier = np.frombuffer(member[_V2_IDENTIFIER], dtype=np.uint8)
+    # NewareNDA keeps a record only when its first byte is 0x55, and every
+    # record it reads starts with the marker. Any other marker yields no rows.
+    if identifier[0] != 0x55:
+        return None
+    data = np.frombuffer(member, dtype=np.uint8)
+    starts = np.flatnonzero(data[: size - identifier.size + 1] == identifier[0])
+    for offset in range(1, identifier.size):
+        starts = starts[data[starts + offset] == identifier[offset]]
+    if starts.size == 0:
+        return None
+    if starts.size > 1 and np.any(np.diff(starts) < REC_V2):
+        kept = []
+        next_allowed = -1
+        for start in starts.tolist():
+            if start >= next_allowed:
+                kept.append(start)
+                next_allowed = start + REC_V2
+        starts = np.asarray(kept, dtype=np.int64)
+    # NewareNDA reads a short final record when fewer than 94 bytes remain.
+    # Leave that rare case to the authoritative parser.
+    if int(starts[-1]) + REC_V2 > size:
+        return None
+    every_offset = np.ndarray(
+        shape=(size - REC_V2 + 1,),
+        dtype=_REC_V2_DTYPE,
+        buffer=member,
+        strides=(1,),
+    )
+    records = every_offset[starts].reshape(1, -1)
+    valid = np.ones(records.shape, dtype=bool)
+    return _SimpleNdaxRecords(member, records, valid, int(starts.size), True)
 
 
 def _cycle_start_rows(status_codes: np.ndarray) -> np.ndarray:
@@ -426,7 +508,7 @@ def read_recent_ndax_raw_for_preview(
     recent_cycle_count: int = 20,
     max_member_bytes: int = 256 * 1024 * 1024,
 ) -> NewareNdaxPreviewRows | None:
-    """Read only the requested rows needed for a simple v5/1 NDAX preview.
+    """Read only the requested rows needed for a simple v5/1 or v2/1 NDAX preview.
 
     ZIP still has to inflate the complete ``data.ndc`` member because it is a
     single DEFLATE stream. This avoids NewareNDA's wide DataFrame and the
@@ -549,7 +631,7 @@ def read_ndax_capacity_ce_for_preview(
 
     The NDAX stores cumulative per-record capacity counters, not the final
     per-cycle capacity/CE summary. This reduces only those stored counters
-    directly from a simple v5/type-1 record stream. The canonical full parser
+    directly from a simple v5/type-1 or v2/type-1 record stream. The canonical full parser
     and scientific cache builder remain authoritative and run independently.
     """
     decoded = _read_simple_ndax_records(

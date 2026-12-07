@@ -214,6 +214,52 @@ def _write_split_v11_ndax(path: Path) -> None:
         archive.writestr("data_step.ndc", member(7, step_rows, 132, 5))
 
 
+_NDC_V2_HEADER_SIZE = 517
+_NDC_V2_RECORD_SIZE = 94
+_NDC_V2_BLOCK_SIZE = 512
+_NDC_V2_RECORDS_PER_BLOCK = 5
+# The first 8 bytes of every record in a real version-2 file: the 0x55
+# validity flag followed by a fixed channel marker.
+_NDC_V2_MARKER = bytes.fromhex("550701009a030000")
+
+
+def _ndc_v2_bytes(rows: list[dict[str, object]], *, marker_inside_record: bool = False) -> bytes:
+    """Build an NDC version-2 data member in the layout real files use.
+
+    Records are 94 bytes, five to a 512-byte block after a 517-byte header,
+    and each opens with the marker NewareNDA reads from bytes 517:525. A row
+    marked invalid gets a different first byte, so neither reader finds it.
+    """
+    blocks: list[bytes] = []
+    for offset in range(0, len(rows), _NDC_V2_RECORDS_PER_BLOCK):
+        block = bytearray(_NDC_V2_BLOCK_SIZE)
+        for slot, row in enumerate(rows[offset : offset + _NDC_V2_RECORDS_PER_BLOCK]):
+            record = bytearray(_NDC_V2_RECORD_SIZE)
+            record[:8] = _NDC_V2_MARKER if row.get("valid", 0x55) == 0x55 else b"\x00" * 8
+            # Fields follow the marker at the same offsets as a version-5 record.
+            record[8:_NDC_RECORD_SIZE] = _encode_ndc_record(row)[8:]
+            if marker_inside_record and slot == 1:
+                # A marker inside a record's own bytes: NewareNDA searches
+                # again only from the end of the record, so it is not a record.
+                record[86:94] = _NDC_V2_MARKER
+            start = slot * _NDC_V2_RECORD_SIZE
+            block[start : start + _NDC_V2_RECORD_SIZE] = record
+        blocks.append(bytes(block))
+    header = bytearray(_NDC_V2_HEADER_SIZE)
+    header[0] = 1  # filetype
+    header[2] = 2  # NDC version
+    return bytes(header) + b"".join(blocks)
+
+
+def _write_v2_ndax(path: Path, *, repeat_count: int = 5, marker_inside_record: bool = False) -> None:
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("data.ndc", _ndc_v2_bytes(_compact_ndc_rows(repeat_count), marker_inside_record=marker_inside_record))
+        # Real version-2 sources carry these small members; NewareNDA's
+        # auxiliary-file pattern does not match them, so both readers skip them.
+        archive.writestr("data_Aux.ndc", bytes(512))
+        archive.writestr("data_log.ndc", bytes(3072))
+
+
 def _read_ndc(path: Path, reader):
     with path.open("rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as mapped:
         return reader(mapped)
@@ -696,6 +742,77 @@ class FastNdaxPreviewTests(unittest.TestCase):
         np.testing.assert_array_equal(segment["coulombic_efficiency_pct"], expected_ce["y"])
         self.assertEqual(segment["coulombic_efficiency_x"][0], expected_ce["x"][0])
         self.assertEqual(segment["coulombic_efficiency_x"][-1], expected_ce["x"][-1])
+
+    def assert_v2_matches_full_parser(self, path: Path) -> None:
+        full = parsing.parse_timeseries(path)
+        rows = fast_neware.read_recent_ndax_raw_for_preview(path, cycle_start=1, cycle_end=10**6)
+        self.assertIsNotNone(rows)
+        self.assertEqual(rows.cycle_count, int(full["cycle"].max()))
+        self.assertEqual(rows.time_origin_s, float(full["time_s"].iloc[0]))
+        for column in rows.raw.columns:
+            pd.testing.assert_series_equal(
+                rows.raw[column].reset_index(drop=True),
+                full[column].reset_index(drop=True),
+                check_names=False,
+            )
+        expected = calc.per_cycle(full)
+        capacity = fast_neware.read_ndax_capacity_ce_for_preview(path)
+        self.assertIsNotNone(capacity)
+        for column in ("cycle", "charge_capacity_mah", "discharge_capacity_mah", "coulombic_efficiency_pct"):
+            np.testing.assert_array_equal(
+                expected[column].to_numpy(), capacity.cycles[column].to_numpy(), err_msg=column,
+            )
+        self.preview_rows = fast_neware.read_recent_ndax_raw_for_preview(path)
+        self.assert_preview_exact(full)
+
+    def test_version_2_records_match_the_full_parser(self):
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "version-2.ndax"
+            _write_v2_ndax(path)
+            with zipfile.ZipFile(path) as archive:
+                member = archive.read("data.ndc")
+            # The fixture really is the layout NewareNDA's version-2 reader takes.
+            self.assertEqual((member[0], member[2]), (1, 2))
+            self.assertEqual(member[517:525], _NDC_V2_MARKER)
+            self.assert_v2_matches_full_parser(path)
+
+    def test_version_2_marker_inside_a_record_is_not_a_record(self):
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "version-2-inner-marker.ndax"
+            _write_v2_ndax(path, marker_inside_record=True)
+            self.assert_v2_matches_full_parser(path)
+
+    def test_version_2_window_and_unknown_version_fall_back(self):
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "version-2.ndax"
+            _write_v2_ndax(path)
+            full = parsing.parse_timeseries(path)
+            self.preview_rows = fast_neware.read_recent_ndax_raw_for_preview(path, cycle_start=2, cycle_end=4)
+            self.assertIsNotNone(self.preview_rows)
+            self.assert_preview_exact(full, cycle_start=2, cycle_end=4)
+
+            # A version this reader does not know is refused from the
+            # member's first bytes, before the whole member is inflated.
+            unknown = Path(temporary) / "version-7.ndax"
+            member = bytearray(_ndc_v2_bytes(_compact_ndc_rows()))
+            member[2] = 7
+            with zipfile.ZipFile(unknown, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("data.ndc", bytes(member))
+            inflated = []
+            real_decompressobj = fast_neware.zlib.decompressobj
+
+            class CountingInflater:
+                def __init__(self, *args):
+                    self._inner = real_decompressobj(*args)
+
+                def decompress(self, data, max_length=0):
+                    out = self._inner.decompress(data, max_length)
+                    inflated.append(len(out))
+                    return out
+
+            with patch.object(fast_neware.zlib, "decompressobj", CountingInflater):
+                self.assertIsNone(fast_neware.read_recent_ndax_raw_for_preview(unknown))
+            self.assertEqual(inflated, [3])
 
     def test_auxiliary_ndc_layout_uses_fallback(self):
         with TemporaryDirectory() as temporary:
