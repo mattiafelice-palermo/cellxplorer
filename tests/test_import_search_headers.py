@@ -50,6 +50,31 @@ def one_shot_reader(incoming, outgoing, metadata_enabled):
     os._exit(0)
 
 
+def startup_crash_reader(incoming, outgoing, metadata_enabled):
+    os._exit(3)
+
+
+def numbered_spawn_reader(incoming, outgoing, metadata_enabled):
+    """Spawn 1 delivers one result and exits with the next request unread; spawn 2
+    dies at startup; later spawns read normally. Spawns run one at a time."""
+    spawns = Path(os.environ["CELLXPLORER_TEST_SPAWNS"])
+    number = len(list(spawns.iterdir())) + 1
+    (spawns / str(number)).touch(exist_ok=False)
+    if number == 2:
+        os._exit(3)
+    requests, results = BatchSpool(incoming), BatchSpool(outgoing)
+    while True:
+        try:
+            fact = requests.get(timeout=0.1)["fact"]
+        except queue.Empty:
+            continue
+        results.put(dict(kind="started", canonical=fact["canonical"]))
+        results.put(dict(kind="result", fact=dict(fact, metadata_state="ready", metadata={})))
+        if number == 1:
+            time.sleep(0.5)  # The coordinator hands this process the next source meanwhile.
+            os._exit(0)
+
+
 @contextmanager
 def virtual_header_readers(completion_delay=.05):
     # Exercise scheduler fairness with virtual time. OS spawn/import latency
@@ -186,6 +211,22 @@ class ParallelHeaderTests(unittest.TestCase):
             metadata_enabled=True, timeout=10, cancelled=lambda: False, reader=one_shot_reader))
         self.assertEqual(sorted(r["canonical"] for r in results), list(map(str, range(7))))
         self.assertTrue(all(r["metadata_state"] == "ready" for r in results))
+
+    def test_unread_request_after_success_keeps_its_startup_retry(self):
+        # The exit of a process that already delivered a result and never read
+        # the next request must not spend that source's one startup replacement.
+        with TemporaryDirectory() as spawns, patch.dict(os.environ, {"CELLXPLORER_TEST_SPAWNS": spawns}):
+            results = list(read_headers([dict(canonical="a"), dict(canonical="b")], readers=1,
+                metadata_enabled=True, timeout=30, cancelled=lambda: False, reader=numbered_spawn_reader))
+            spawned = len(os.listdir(spawns))
+        self.assertEqual([r["canonical"] for r in results], ["a", "b"])
+        self.assertTrue(all(r["metadata_state"] == "ready" for r in results))
+        self.assertEqual(spawned, 3)
+
+    def test_startup_failures_still_abort_after_one_replacement(self):
+        with self.assertRaisesRegex(RuntimeError, "before starting its assigned source"):
+            list(read_headers([dict(canonical="a")], readers=1, metadata_enabled=True, timeout=30,
+                              cancelled=lambda: False, reader=startup_crash_reader))
 
     def test_input_spool_lock_does_not_block_cancellation(self):
         original = BatchSpool.put
