@@ -9,6 +9,10 @@
   flashing when opening a folder (replacing the dropped NAS check), handle OneDrive on-demand
   files, and name import name conflicts. Branch
   `feature/backlog-import-library-fixes`.
+  - [129.1 — Load cells follow-ups from the installed test build](129.1-load-cells-test-build-follow-ups.md).
+    **In progress.** No red error for the folder Load cells opens by itself, a Review panel that
+    only finds files with the check run once at Continue, remembered check results, Stop and a
+    startup-only What's new, Mantine in its cascade layer, and no flashing Excel files.
 - [128 — Faster imports from network locations](128-faster-network-import.md).
   **Implemented, merged** (single-read header kept). Baseline profile on synthetic data, then parallel registration checks with the
   final hash moved out of the write transaction, one sequential copy-and-hash per network source
