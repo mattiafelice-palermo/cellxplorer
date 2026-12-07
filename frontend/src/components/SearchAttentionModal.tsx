@@ -78,7 +78,11 @@ export function SearchAttentionModal({
     enabled: rootId !== null,
     refetchInterval: polling ? 2000 : false,
   });
-  const shown = reason ?? defaultAttentionReason(totals.data?.totals);
+  // The fall-back to the next reason is worked out here as well as in the
+  // effect below, so an emptied reason is never drawn for a frame.
+  const emptiedAfterScan = reason !== null && !reasonChosen && !polling && Boolean(totals.data)
+    && totals.data!.totals[reason] === 0 && totals.dataUpdatedAt > scanEndedAt.current;
+  const shown = reason === null || emptiedAfterScan ? defaultAttentionReason(totals.data?.totals) : reason;
   // Keep the reason shown while a scan runs; once it ends, move on by itself
   // only when that reason emptied (a successful Retry) and the user did not
   // pick it.

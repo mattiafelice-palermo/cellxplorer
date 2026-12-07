@@ -37,6 +37,19 @@ export function batchDuplicateOf<T extends ReviewDraftLike>(drafts: readonly T[]
   return duplicates;
 }
 
+/**
+ * The files to remove plus every skipped copy of them: removing a file whose
+ * copy was being skipped would otherwise promote that copy into the import,
+ * with the same problem.
+ */
+export function withSkippedCopies<T extends ReviewDraftLike>(drafts: readonly T[], names: readonly string[]): string[] {
+  const removing = new Set(names);
+  const copies = [...batchDuplicateOf(drafts)]
+    .filter(([, first]) => removing.has(first.staged_name))
+    .map(([copy]) => copy);
+  return [...names, ...copies.filter((copy) => !removing.has(copy))];
+}
+
 /** Drafts that become Cells: not already imported and not an extra in-batch copy. */
 export function includedReviewDrafts<T extends ReviewDraftLike>(drafts: readonly T[]): T[] {
   const duplicates = batchDuplicateOf(drafts);

@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   batchDuplicateOf,
   conflictFileLabels,
+  withSkippedCopies,
   draftConflictLabel,
   stagedFileDisplayName,
   duplicateRemovalPlan,
@@ -112,4 +113,10 @@ test("links add folders until same-named files differ", () => {
     { staged_name: "c", filename: "y.ndax", source_path: "D:\\A\\run\\y.ndax" },
   ];
   assert.deepEqual([...conflictFileLabels(files).values()], ["A\\run\\x.ndax", "B\\run\\x.ndax", "y.ndax"]);
+});
+
+test("removing a conflicting file also removes its skipped copy", () => {
+  const drafts = [draft("a", "H1", { cell_name: "Taken" }), draft("b", "h2"), draft("a-copy", "h1", { cell_name: "Taken" })];
+  assert.deepEqual(withSkippedCopies(drafts, ["a"]), ["a", "a-copy"]);
+  assert.deepEqual(withSkippedCopies(drafts, ["b"]), ["b"]);
 });

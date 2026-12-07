@@ -515,6 +515,13 @@ export function ImportFilesystemPickerModal({
   const freshCloudHint = previewNeedsCloudCheck && selectedPreviewEntry
     ? previewCloudCheck.data?.files.find((hint) => importPathsEqual(hint.path, selectedPreviewEntry.path))
     : undefined;
+  // A file found online only after indexing: its search row says so too.
+  const [freshOnlineOnlyPaths, setFreshOnlineOnlyPaths] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    if (freshCloudHint?.online_only !== true || !selectedPreviewEntry) return;
+    const path = selectedPreviewEntry.path;
+    setFreshOnlineOnlyPaths((current) => (current.has(path) ? current : new Set([...current, path])));
+  }, [freshCloudHint, selectedPreviewEntry]);
   // Fail closed: when the check itself fails, the preview waits for the user.
   const previewAwaitingCloudCheck = previewNeedsCloudCheck && !freshCloudHint;
   const previewCloudCheckFailed = previewAwaitingCloudCheck && previewCloudCheck.isError;
@@ -993,6 +1000,7 @@ export function ImportFilesystemPickerModal({
     void browseQuery.refetch();
   };
 
+  const breadcrumbNavRef = useRef<HTMLDivElement | null>(null);
   const enterPathEdit = () => {
     setPendingPathEditTarget(null);
     setPathEditError(null);
@@ -1022,6 +1030,10 @@ export function ImportFilesystemPickerModal({
       // also receive it and close while the user is discarding a bad path.
       event.stopPropagation();
       cancelPathEdit();
+      // Focus returns to the path bar instead of falling to the page.
+      window.requestAnimationFrame(() => {
+        breadcrumbNavRef.current?.querySelector<HTMLElement>('[aria-current="location"]')?.focus();
+      });
     } else {
       const targetPath = pathInput.trim();
       historyInitialRequestRef.current = null;
@@ -1650,7 +1662,7 @@ export function ImportFilesystemPickerModal({
                     </Popover.Dropdown>
                   </Popover>
                 ) : (
-                  <Box component="nav" aria-label="Current folder path" style={{ flex: 1, minWidth: 0, overflowX: "auto", overflowY: "hidden", whiteSpace: "nowrap" }}>
+                  <Box ref={breadcrumbNavRef} component="nav" aria-label="Current folder path" style={{ flex: 1, minWidth: 0, overflowX: "auto", overflowY: "hidden", whiteSpace: "nowrap" }}>
                     <Group gap={3} wrap="nowrap" style={{ minWidth: "max-content", minHeight: 36 }}>
                       {breadcrumbs.map((breadcrumb, index) => <Group key={breadcrumb.targetPath} gap={3} wrap="nowrap">
                         {index > 0 && <Text size="sm" c="dimmed" aria-hidden="true">›</Text>}
@@ -1731,7 +1743,7 @@ export function ImportFilesystemPickerModal({
                   style={{ position: "absolute", top: 0, left: 0, right: 0, zIndex: 6, pointerEvents: "none" }}
                 />
               )}
-              {mode === "files" && <Box p="xs" style={{ flex: 1, minHeight: 0, display: indexedScope ? "flex" : "none", flexDirection: "column" }}><IndexedSourceSearch sourceRejections={sourceRejections}
+              {mode === "files" && <Box p="xs" style={{ flex: 1, minHeight: 0, display: indexedScope ? "flex" : "none", flexDirection: "column" }}><IndexedSourceSearch sourceRejections={sourceRejections} onlineOnlyPaths={freshOnlineOnlyPaths}
                   headerHints={headerHints} readModes={readModes} onTryPermissive={(file) => { setIndexedPreviewEntry(file); tryPermissive(file); }} onOpenEntity={onClose} filterContainer={searchFilterHost} onFilterCount={setSearchFilterCount} onOpenFilters={() => { setPreviewCollapsed(false); setSearchPanelTab("filters"); }} active={indexedScope && opened} onReveal={(file) => { const folder = file.path.slice(0, Math.max(file.path.lastIndexOf("/"), file.path.lastIndexOf("\\")) + 1); navigate(folder); pendingRevealRef.current = { path: file.path, folder }; setHideUnavailable(false); setFocusedEntryPath(file.path); setIndexedPreviewEntry(file); setSelectedPreviewPath(file.path); }} onDialogChange={setSearchDialogOpen} onPopupChange={setSearchPopupOpen} selected={selected} currentPath={browseData?.current_path} onPreview={(file) => { setIndexedPreviewEntry(file); setSelectedPreviewPath(file.path); setSearchPanelTab("preview"); setPreviewCollapsed(false); }} onSelection={(next, files) => {
                 setHeaderHints((current) => { const hints = new Map(current); for (const file of files) if (!hints.has(file.path) && next.has(file.path) && file.recognition === "recognized" && !/\.mpr$/i.test(file.path)) hints.set(file.path, { path: file.path, supplier: file.supplier, technique: file.metadata.technique ?? null, source_format: file.extension, cycle_count: null, registered: file.registered, cells: file.cells, compatible: file.recognition === "recognized", error: null, from_index: true }); return hints; });
                 setSelected(next);

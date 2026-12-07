@@ -71,6 +71,7 @@ import {
   batchDuplicateOf,
   conflictFileLabels,
   draftConflictLabel,
+  withSkippedCopies,
   duplicateRemovalPlan,
   duplicateRemovalTooltip,
   existingCellNameIndex,
@@ -1519,7 +1520,7 @@ function ImportModal({
   };
   const removeConflictingFiles = () => {
     const count = nameConflicts.removable.length;
-    bulkRemove(nameConflicts.removable, `Removed ${count} conflicting file${count === 1 ? "" : "s"} from this import.`);
+    bulkRemove(withSkippedCopies(drafts, nameConflicts.removable), `Removed ${count} conflicting file${count === 1 ? "" : "s"} from this import.`);
   };
   const revealDraft = (stagedName: string) => {
     const index = drafts.findIndex((item) => item.staged_name === stagedName);
@@ -1902,7 +1903,15 @@ function ImportModal({
                     <Text size="sm">{lastRemoval.message}</Text>
                     <Group gap="xs" wrap="nowrap">
                       <Button ref={undoButtonRef} size="compact-sm" variant="default" onClick={undoLastRemoval}>Undo</Button>
-                      <CloseButton size="sm" aria-label="Dismiss" onClick={() => setLastRemoval(null)} />
+                      <CloseButton
+                        size="sm"
+                        aria-label="Dismiss"
+                        onClick={() => {
+                          setLastRemoval(null);
+                          // Focus moves to the file list instead of the page.
+                          loadedFilesViewportRef.current?.querySelector<HTMLElement>("[data-staged-name]")?.focus();
+                        }}
+                      />
                     </Group>
                   </Group>
                 </Alert>
