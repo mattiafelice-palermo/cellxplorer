@@ -82,7 +82,7 @@ import {
   reviewNameConflicts,
   serverNameConflicts,
 } from "../importReviewConflicts";
-import { formatDownloadSize, ONLINE_ONLY_LABEL, onlineOnlyDownload } from "../cloudFiles";
+import { ONLINE_ONLY_LABEL, onlineOnlyDownload } from "../cloudFiles";
 import { ONLINE_ONLY_ICON_COLOR } from "../cloudFiles";
 import { OnlineOnlyDownloadModal, OnlineOnlyFileIcon, useOnlineOnlyAutoDownload, useOnlineOnlyImportGate } from "../components/OnlineOnlyDownload";
 
@@ -936,9 +936,10 @@ function FolderImportSelectionModal({
                   </Text>
                 </div>
                 {focusedOnlineOnly ? (
-                  <Alert color="gray" variant="light" icon={<IconCloud size={16} color={ONLINE_ONLY_ICON_COLOR} />} title={ONLINE_ONLY_LABEL}>
+                  <Alert color="gray" variant="light" icon={<IconCloud size={16} color={ONLINE_ONLY_ICON_COLOR} />} title={ONLINE_ONLY_LABEL}
+                    styles={{ title: { color: "var(--mantine-color-text)" } }}>
                     <Stack gap="xs" align="flex-start">
-                      <Text size="sm">{`This file is stored online only. A preview downloads it to this computer (${formatDownloadSize(focusedCandidate.size)}).`}</Text>
+                      <Text size="sm">{`This file is stored online only. A preview downloads it to this computer (${formatBytes(focusedCandidate.size)}).`}</Text>
                       <Button size="compact-sm" variant="default" onClick={() => setPreviewDownloadAllowed((current) => new Set([...current, focusedCandidate.path ?? ""]))}>
                         Download and preview
                       </Button>
@@ -1278,6 +1279,8 @@ function ImportModal({
       });
       setClosingBranch(null);
     } else {
+      // The next opening suggests a name again (its name effect runs before this one).
+      groupNameEdited.current = false;
       rawRequestVersion.current += 1;
       rawController.current?.abort();
       rawController.current = null;
@@ -2536,11 +2539,7 @@ function ImportModal({
                       color={draft.import_match.kind === "possible_update" ? "blue" : "orange"}
                       variant="light"
                     >
-                      {draft.import_match.kind === "exact_duplicate" && draft.import_match.registered
-                        ? "already imported"
-                        : draft.import_match.kind === "exact_duplicate"
-                          ? "indexed"
-                          : "similar file"}
+                      {draft.import_match.kind === "exact_duplicate" ? "indexed" : "similar file"}
                     </Badge>
                   )}
                   {draft.metadata_error && (
@@ -2582,7 +2581,7 @@ function ImportModal({
                 </Alert>
               ) : batchDuplicates.get(draft.staged_name) ? (
                 <Alert color="orange" icon={<IconAlertTriangle size={16} />} p="xs">
-                  Duplicate of {stagedFileDisplayName(batchDuplicates.get(draft.staged_name)!, draft.filename)}. This copy has the same contents and will be skipped.
+                  Duplicate of <strong>{stagedFileDisplayName(batchDuplicates.get(draft.staged_name)!, draft.filename)}</strong>. This copy has the same contents and will be skipped.
                 </Alert>
               ) : null}
               <TextInput
@@ -2785,9 +2784,7 @@ function ImportModal({
                     <>
                       This file has the same checksum as{" "}
                       <strong>{draft.import_match.cell_name || draft.import_match.filename}</strong>
-                      {draft.import_match.registered
-                        ? " and is already in the Cell Database. It will be skipped."
-                        : " and already exists in the file index, but it is not registered to an active cell. Import can reuse it."}
+                      {" and already exists in the file index, but it is not registered to an active cell. Import can reuse it."}
                     </>
                   ) : (
                     <>

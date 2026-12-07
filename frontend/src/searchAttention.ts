@@ -123,21 +123,27 @@ export function formatAttentionSize(bytes: number): string {
 
 /**
  * Spec 129 F: a Retry scan first moves the files it reads again to "Waiting",
- * which made an unresolved reason look resolved for the whole scan. For the
- * whole of the user's own Retry, until both lists have been read again after
- * it, the list shows the counts from when Retry was pressed, and the rows from
- * then only on the same reason and page.
+ * which made an unresolved reason look resolved for the whole scan. While the
+ * list is held (a Retry, or a scan that started while it was open), until both
+ * lists have been read again after it, the list shows the counts from when the
+ * hold began, and the rows from then only on the same reason and page and only
+ * if they were that view's own rows (not placeholder rows of another view).
  */
 export function attentionSnapshotUse(state: {
   retryActive: boolean;
   hasSnapshot: boolean;
+  hasSnapshotFiles: boolean;
   sameView: boolean;
 }): { totals: boolean; files: boolean } {
   const totals = state.retryActive && state.hasSnapshot;
-  return { totals, files: totals && state.sameView };
+  return { totals, files: totals && state.hasSnapshotFiles && state.sameView };
 }
 
-/** The user's Retry is over once polling stopped and both lists were read again since. */
+/**
+ * A hold is over once polling stopped and both lists were read again since.
+ * Pass each list's latest data or error time, so a failed read ends it too, and
+ * pass `polling` true when polling is about to resume.
+ */
 export function attentionRetrySettled(state: {
   polling: boolean;
   pollingEndedAt: number;

@@ -338,3 +338,44 @@ Reviewed at `4171d830`, rechecked at `3f8b23a1`. Not clean: 1 medium, 2 low, 3 n
 | 6 | Nit | The replicate-group suggestion came from a skipped file. | Fixed: from the first file that will be imported. |
 
 Outside Spec 129: the blue similar-file and step-2 info colours are close to the online-only light blue.
+
+## Round 6
+
+### Step 1: code review
+
+Reviewed `4171d830..3a584349`. Not clean: 1 medium, 3 low, 3 nits.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | Medium | Picking another reason or page during a Retry showed the gray "resolved" look, "No files here." and no Retry, and a page past the scan's half-done count was clamped back to page 1. | Fixed with step 2 #1 and step 3 #1. |
+| 2 | Low | The suggested replicate-group name was not filled again when the review reopened (the "edited" flag outlived the review). | Fixed: the flag resets when the review closes. |
+| 3 | Low | Opening the list during a scan held it or not depending on the query cache. | Fixed: opening shows that scan live; only a scan that starts while the list is open holds it. |
+| 4 | Low | Retry dropped keyboard focus to the page (its loading state disables it), and a successful Retry removed the focused button. | Fixed: the button stays focusable with a spinner and `aria-busy`; when a Retry removes it, focus moves to the status line. |
+| 5 | Nit | The hold could keep another view's placeholder rows. | Fixed: only the view's own rows are kept (`attentionSnapshotUse`, tested). |
+| 6 | Nit | The hold could end in the same commit that resumed polling for waiting files. | Fixed: a resuming poll counts as polling. |
+| 7 | Nit | Stale comments, two unreachable "already imported" branches, and a ref read during render. | Comments and branches fixed. The ref read stays: it marks the render where a scan ended, before its effect runs, which state cannot do. |
+
+### Step 2: browser exercise
+
+Exercised at `3a584349`. Not clean: 4 low, 1 nit.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | Low | Another reason or page during a hold showed the scan's half-done view. | Fixed: while held, every reason keeps its held count; a view with no held rows shows "Checking again…" in the list; the page is never clamped. |
+| 2 | Low | One wrong frame (up to 1.2 s on a slow list request) before "Every file in this location is indexed.". | Fixed: a held list never moves to another reason by itself; it moves when the hold ends, on the same totals as the all-clear test. |
+| 3 | Low | After a scan the dialog did not start, a "Waiting (1)" tab stayed because polling for waiting files only followed a Retry. | Fixed: any scan the dialog saw keeps polling for waiting files, with the same five-poll cap. |
+| 4 | Low | A failed re-read after the scan left the list held. | Fixed: a failed read also ends the hold. |
+| 5 | Nit | The import question's total ("489 KB in total") differs in format from the picker row ("0.48 MB"). | Declined: totals use the import summary's format, as the selection summary does; the picker's size column keeps its MB format. |
+
+### Step 3: UI/UX quality and fit
+
+Reviewed at `3a584349` in light and dark at 1440×900 and 1366×768. Not clean: 1 medium, 1 low, 2 nits.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | Medium | The hold broke when the view left the reason and page it began on: a gray check, "No files here.", "0 files · Checking again…" and height jumps. | Fixed with step 2 #1 and #2. |
+| 2 | Low | "Every file in this location is indexed." was a gray alert over an empty list, with "0 files" in the footer. | Fixed: a teal check and the text inside the list area; no alert; the footer keeps only the status. |
+| 3 | Nit | The step-2 online-only alert kept the dimmed title, and its size used another format than the size above it. | Fixed: text colour; the same format as the header. |
+| 4 | Nit | The already-imported alert bolds its Cell name; the duplicate alert did not bold its kept file. | Fixed: both bold. |
+
+Outside Spec 129: the Quick access panel of Load cells is an empty box for about a second on a cold first open.

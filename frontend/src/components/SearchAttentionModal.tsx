@@ -42,6 +42,15 @@ export function SearchAttentionModal({
   // even once the location no longer reports a scan.
   const [waitingAfterRetry, setWaitingAfterRetry] = useState(false);
   const polling = scanning || awaitingScan || (waitingAfterRetry && !paused);
+  // The hold: a Retry scan first moves the files it reads again to "Waiting",
+  // which made an unresolved reason look resolved for the whole scan. From a
+  // Retry (or a scan that starts while the list is open) until polling has
+  // stopped and both lists were read again, the list shows what it showed
+  // when the hold began; the Retry button spins meanwhile.
+  const [snapshot, setSnapshot] = useState<{
+    totals?: SearchAttentionResult; files?: SearchAttentionResult; shown: SearchAttentionReason; page: number;
+  } | null>(null);
+  const [retryActive, setRetryActive] = useState(false);
   const wasScanning = useRef(scanning);
   // When the last scan ended: totals fetched before then may still be the
   // scan's half-done counts and must not move the list to another reason.
@@ -71,6 +80,10 @@ export function SearchAttentionModal({
     pendingSeen.current = { count: -1, unchanged: 0 };
     setSnapshot(null);
     setRetryActive(false);
+    // Opening the list during a scan shows that scan live; only a scan that
+    // starts while the list is open holds it.
+    sawScanning.current = scanning;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only a new location resets the list
   }, [rootId]);
 
   const totals = useQuery({
@@ -83,15 +96,17 @@ export function SearchAttentionModal({
   // effect below, so an emptied reason is never drawn for a frame.
   // A scan that ended this render has not reached the effect below yet:
   // its totals are still the scan's half-done counts.
+  // A held list (retryActive) never moves on by itself: it moves once the
+  // hold ends, on the same totals that decide everything else.
   const scanJustEnded = wasScanning.current && !scanning;
-  const emptiedAfterScan = reason !== null && !reasonChosen && !polling && !scanJustEnded && Boolean(totals.data)
+  const emptiedAfterScan = reason !== null && !reasonChosen && !polling && !retryActive && !scanJustEnded && Boolean(totals.data)
     && totals.data!.totals[reason] === 0 && totals.dataUpdatedAt > scanEndedAt.current;
   const shown = reason === null || emptiedAfterScan ? defaultAttentionReason(totals.data?.totals) : reason;
   // Keep the reason shown while a scan runs; once it ends, move on by itself
   // only when that reason emptied (a successful Retry) and the user did not
   // pick it.
   useEffect(() => {
-    if (!totals.data || reasonChosen || (reason !== null && polling)) return;
+    if (!totals.data || reasonChosen || (reason !== null && (polling || retryActive))) return;
     if (reason !== null && totals.dataUpdatedAt <= scanEndedAt.current) return;
     if (reason === null || totals.data.totals[reason] === 0) {
       const next = defaultAttentionReason(totals.data.totals);
@@ -100,7 +115,7 @@ export function SearchAttentionModal({
         setPage(1);
       }
     }
-  }, [polling, reason, reasonChosen, totals.data, totals.dataUpdatedAt]);
+  }, [polling, reason, reasonChosen, retryActive, totals.data, totals.dataUpdatedAt]);
   // ...but not forever: a scan that stopped early (an offline location)
   // leaves files waiting, so polling ends once the waiting count stays the
   // same for five polls.
@@ -122,16 +137,6 @@ export function SearchAttentionModal({
     placeholderData: keepPreviousData,
     refetchInterval: polling ? 2000 : false,
   });
-  // A Retry scan first moves the files it reads again to "Waiting", which
-  // made an unresolved reason look resolved for the whole scan. While more
-  // files wait than before the Retry, the list keeps showing what it showed
-  // when Retry was pressed; the Retry button spins meanwhile.
-  const [snapshot, setSnapshot] = useState<{
-    totals?: SearchAttentionResult; files?: SearchAttentionResult; shown: SearchAttentionReason; page: number;
-  } | null>(null);
-  // The user's own Retry: from its success until polling has stopped and
-  // both lists were read again since (polling's end asks for that read).
-  const [retryActive, setRetryActive] = useState(false);
   const pollingEndedAt = useRef(0);
   const wasPolling = useRef(polling);
   useEffect(() => {
@@ -142,9 +147,15 @@ export function SearchAttentionModal({
     if (polling) pollingEndedAt.current = 0;
     wasPolling.current = polling;
   }, [polling, queryClient, rootId]);
+  const holdSnapshot = () => ({
+    totals: totals.data,
+    files: !files.isPlaceholderData && files.data?.reason === shown ? files.data : undefined,
+    shown,
+    page,
+  });
   const retry = useMutation({
     mutationFn: () => post("/api/import-search/refresh", { root_id: rootId }),
-    onMutate: () => setSnapshot({ totals: totals.data, files: files.data, shown, page }),
+    onMutate: () => setSnapshot(holdSnapshot()),
     onError: () => setSnapshot(null),
     onSuccess: () => {
       setRetried(true);
@@ -156,43 +167,54 @@ export function SearchAttentionModal({
     },
   });
 
-  // A scan that starts while the dialog is open (a scheduled refresh) holds
-  // the list the same way as the user's own Retry.
+  // A scan that starts while the dialog is open (a scheduled refresh, or a
+  // Rescan elsewhere) holds the list the same way as the user's own Retry,
+  // and afterwards keeps polling while files still wait for their header.
   const sawScanning = useRef(scanning);
   useEffect(() => {
     if (scanning && !sawScanning.current && !retryActive && totals.data) {
-      setSnapshot({ totals: totals.data, files: files.data, shown, page });
+      setSnapshot(holdSnapshot());
       setRetryActive(true);
+      setRetried(true);
+      pendingSeen.current = { count: -1, unchanged: 0 };
     }
     sawScanning.current = scanning;
-  }, [files.data, page, retryActive, scanning, shown, totals.data]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- holdSnapshot reads this render's view
+  }, [retryActive, scanning, totals.data]);
   useEffect(() => {
     if (!retryActive) return;
+    // The waiting-files effect above may have just asked polling to resume
+    // in this same commit; `polling` here is still the render's value.
+    const seen = pendingSeen.current;
+    const resuming = retried && !paused && seen.count > 0 && seen.unchanged < 5;
     if (attentionRetrySettled({
-      polling,
+      polling: polling || resuming,
       pollingEndedAt: pollingEndedAt.current,
-      totalsUpdatedAt: totals.dataUpdatedAt,
-      filesUpdatedAt: files.dataUpdatedAt,
+      totalsUpdatedAt: Math.max(totals.dataUpdatedAt, totals.errorUpdatedAt),
+      filesUpdatedAt: Math.max(files.dataUpdatedAt, files.errorUpdatedAt),
     })) {
       setRetryActive(false);
       setSnapshot(null);
     }
-  }, [files.dataUpdatedAt, polling, retryActive, totals.dataUpdatedAt]);
+  }, [files.dataUpdatedAt, files.errorUpdatedAt, paused, polling, retried, retryActive, totals.dataUpdatedAt, totals.errorUpdatedAt]);
   const snapshotUse = attentionSnapshotUse({
     retryActive,
     hasSnapshot: Boolean(snapshot?.totals),
+    hasSnapshotFiles: Boolean(snapshot?.files),
     sameView: snapshot?.shown === shown && snapshot?.page === page,
   });
-  const frozen = snapshotUse.files;
-  const viewTotals = snapshotUse.totals ? snapshot!.totals : totals.data;
-  const viewFiles = snapshotUse.files ? snapshot!.files : files.data;
+  const held = snapshotUse.totals;
+  const viewTotals = held ? snapshot!.totals : totals.data;
+  // While held, another reason or page shows the held count and a
+  // "checking" row instead of the scan's half-done rows.
+  const viewFiles = snapshotUse.files ? snapshot!.files : held ? undefined : files.data;
   const info = SEARCH_ATTENTION_INFO[shown];
   const total = viewFiles?.reason === shown ? viewFiles.total : viewTotals?.totals[shown] ?? 0;
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   // Retry can shrink the list; never stay on a page past its end.
   useEffect(() => {
-    if (page > pages) setPage(pages);
-  }, [page, pages]);
+    if (!held && page > pages) setPage(pages);
+  }, [held, page, pages]);
   const counts = viewTotals?.totals;
   // While a Retry scan runs, a tab never disappears or jumps: the tabs are
   // the reasons seen since the scan started.
@@ -206,6 +228,17 @@ export function SearchAttentionModal({
   // Every file indexed (a Retry that fixed the last one): no reason to show.
   const allClear = Boolean(counts) && Object.values(counts!).every((count) => count === 0);
   const retryRunning = retry.isPending || (retryActive && !paused);
+  const showRetry = info.actionable && total > 0 && !allClear;
+  // The Retry button stays focusable while it spins; if a Retry removes it,
+  // focus moves to the status line instead of the page.
+  const retryFocused = useRef(false);
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (!showRetry && retryFocused.current) {
+      retryFocused.current = false;
+      statusRef.current?.focus();
+    }
+  }, [showRetry]);
   const statusText = !(retried || scanning) ? null
     : scanning || (retryActive && !paused) ? "Checking again…"
     : paused ? "Indexing is paused. Retry runs when it resumes."
@@ -235,39 +268,46 @@ export function SearchAttentionModal({
                 label: `${SEARCH_ATTENTION_INFO[item].label} (${(counts?.[item] ?? 0).toLocaleString()})`,
               }))}
             />}
-            <Alert
+            {!allClear && <Alert
               color={orange ? "orange" : "gray"}
               variant="light"
               icon={orange ? <IconAlertTriangle size={16} />
-                : shown === "online_only" && !allClear ? <IconCloud size={16} color={ONLINE_ONLY_ICON_COLOR} />
+                : shown === "online_only" ? <IconCloud size={16} color={ONLINE_ONLY_ICON_COLOR} />
                 : <IconCircleCheck size={16} />}
               p="xs"
             >
               <Group justify="space-between" wrap="nowrap" gap="sm" align="center">
-                <Text size="sm" style={{ flex: 1, minWidth: 0 }}>
-                  {allClear ? "Every file in this location is indexed." : info.explanation}
-                </Text>
-                {info.actionable && total > 0 && (
+                <Text size="sm" style={{ flex: 1, minWidth: 0 }}>{info.explanation}</Text>
+                {showRetry && (
                   <Button
                     size="compact-sm"
                     variant="default"
-                    leftSection={<IconRefresh size={14} />}
-                    loading={retryRunning}
+                    leftSection={retryRunning ? <Loader size={14} /> : <IconRefresh size={14} />}
+                    aria-busy={retryRunning}
                     disabled={scanning && !retryRunning}
-                    onClick={() => retry.mutate()}
+                    onClick={() => { if (!retryRunning) retry.mutate(); }}
+                    onFocus={() => { retryFocused.current = true; }}
+                    onBlur={() => { retryFocused.current = false; }}
                     style={{ flex: "none" }}
                   >
                     Retry
                   </Button>
                 )}
               </Group>
-            </Alert>
+            </Alert>}
             {retry.isError && <Text size="xs" c="red">{retry.error.message}</Text>}
             {/* One fixed-height list area in every state, so the dialog never
                 changes height while a Retry updates it. */}
             <ScrollArea h={360} offsetScrollbars>
-              {total === 0 ? (
-                allClear ? null : <Text size="sm" c="dimmed" p="sm">No files here.</Text>
+              {allClear ? (
+                <Stack align="center" justify="center" gap="xs" h={340}>
+                  <IconCircleCheck size={28} color="var(--mantine-color-teal-6)" />
+                  <Text size="sm">Every file in this location is indexed.</Text>
+                </Stack>
+              ) : total === 0 ? (
+                <Text size="sm" c="dimmed" p="sm">No files here.</Text>
+              ) : !viewFiles ? (
+                <Group gap="xs" px="xs" py="sm"><Loader size="xs" /><Text size="sm" c="dimmed">Checking again…</Text></Group>
               ) : (
                   <Table highlightOnHover verticalSpacing={4} fz="sm" layout="fixed">
                     <Table.Thead>
@@ -278,7 +318,7 @@ export function SearchAttentionModal({
                         <Table.Th w="22%">Modified</Table.Th>
                       </Table.Tr>
                     </Table.Thead>
-                    <Table.Tbody style={{ opacity: !frozen && files.isPlaceholderData ? 0.55 : 1 }}>
+                    <Table.Tbody style={{ opacity: !snapshotUse.files && files.isPlaceholderData ? 0.55 : 1 }}>
                       {(viewFiles?.files ?? []).map((file) => (
                         <Table.Tr key={file.path}>
                           <Table.Td style={{ overflowWrap: "anywhere" }}>{file.name}</Table.Td>
@@ -302,11 +342,11 @@ export function SearchAttentionModal({
             {/* The Retry status shares the footer line with the count, so it
                 never changes the dialog's height. */}
             <Group justify="space-between">
-              <Text size="xs" c="dimmed" role="status">
-                {total <= PAGE_SIZE
+              <Text ref={statusRef} tabIndex={-1} size="xs" c="dimmed" role="status" style={{ outline: "none" }}>
+                {allClear ? statusText : total <= PAGE_SIZE
                   ? `${total.toLocaleString()} file${total === 1 ? "" : "s"}`
                   : `${((page - 1) * PAGE_SIZE + 1).toLocaleString()}–${Math.min(page * PAGE_SIZE, total).toLocaleString()} of ${total.toLocaleString()} files`}
-                {statusText && ` · ${statusText}`}
+                {!allClear && statusText && ` · ${statusText}`}
               </Text>
               {pages > 1 && <Pagination size="sm" total={pages} value={page} onChange={setPage} />}
             </Group>
