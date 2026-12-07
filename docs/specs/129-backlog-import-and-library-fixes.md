@@ -304,3 +304,20 @@ dev server ran with a disposable data root.
 - **Offline behaviour** (OneDrive signed out or no network) was not tested: it would have meant
   disconnecting the owner's machine. Reading an online-only file offline fails with an I/O
   error, which import and preview already report as an unreadable file.
+
+### F. The attention list while a location is checked
+
+A scan first moves every file it reads again to **Waiting**, so a reason the scan has not finished
+looks resolved for the whole scan: its count drops to 0 and its files disappear. Rounds 4 to 8 of
+the review held the list on a snapshot from before the scan (counts, rows, tabs) and released it
+once the lists were read again. Each round found another way into that state: switching reason or
+page during the hold, a scan the list did not start, opening the list during a scan, a failed
+re-read, keyboard focus when a held control disappeared. On 2026-12-07 the owner chose to drop the
+snapshot and stop the review rounds:
+
+- While a location is checked (a scan, a Retry, or files still waiting after one), the counts in
+  the reason tabs are live and may change; the list area says "These files are being checked. The
+  list updates when the check ends." An actionable reason stays orange with Retry spinning.
+- When the check ends, both lists are read again; a reason that emptied moves on to the next one
+  by itself, unless the user picked it.
+- The list draws only totals read since it opened, never cached ones a scan may have changed.

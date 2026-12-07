@@ -2,7 +2,7 @@ import { ActionIcon, Alert, Anchor, Badge, Button, Checkbox, Collapse, Group, Mo
 import { notifications } from "@mantine/notifications";
 import { IconChevronDown, IconFolderPlus, IconInfoCircle, IconRefresh, IconTrash } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { lazy, Suspense, useEffect, useId, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import { get, post, put } from "../api";
 import type { FileSearchConfig, FileSearchSettings as Settings } from "../importSearch";
 import { searchLocationName, searchRootStatus, searchMonitorStatus } from "../importSearch";
@@ -36,14 +36,18 @@ export function FileSearchSettings({ initialPath, onDialogChange, compact = fals
   const [refreshRoot, setRefreshRoot] = useState<string | null>(null);
   const [attentionRoot, setAttentionRoot] = useState<string | null>(null);
   // The dialog returns focus to the View files link that opened it; when the
-  // list emptied, that link is gone, so focus goes to the location's Rescan.
+  // list emptied, that link is gone, so once the dialog has closed focus goes
+  // to the location's Rescan instead of the page.
+  const lastAttentionRoot = useRef<string | null>(null);
   const closeAttention = () => {
-    const id = attentionRoot;
+    lastAttentionRoot.current = attentionRoot;
     setAttentionRoot(null);
-    window.setTimeout(() => {
-      if (id === null || document.activeElement !== document.body) return;
-      document.querySelector<HTMLElement>(`[data-rescan-root="${CSS.escape(id)}"]`)?.focus();
-    }, 300);
+  };
+  const attentionClosed = () => {
+    const id = lastAttentionRoot.current;
+    lastAttentionRoot.current = null;
+    if (id === null || document.activeElement !== document.body) return;
+    document.querySelector<HTMLElement>(`[data-rescan-root="${CSS.escape(id)}"]`)?.focus();
   };
   useEffect(() => { onDialogChange?.(rebuilding || browse || attentionRoot !== null); return () => onDialogChange?.(false); }, [rebuilding, browse, attentionRoot, onDialogChange]);
   const mutation = useMutation({
@@ -103,7 +107,7 @@ export function FileSearchSettings({ initialPath, onDialogChange, compact = fals
       <Modal opened={rebuilding} onClose={() => setRebuilding(false)} title="Rebuild search catalog"><Stack><Text size="sm">Recreate indexed file information from enabled search locations? Search results will return as scanning progresses.</Text><Group justify="flex-end"><Button variant="default" onClick={() => setRebuilding(false)}>Cancel</Button><Button loading={operation.isPending} onClick={() => operation.mutate({ url: "/api/import-search/rebuild" })}>Rebuild</Button></Group></Stack></Modal>
       {(() => {
         const attentionState = query.data?.roots.find((item) => item.id === attentionRoot);
-        return <SearchAttentionModal rootId={attentionRoot} rootPath={attentionState?.path ?? config.roots.find((r) => r.id === attentionRoot)?.path ?? ""} scanning={["queued", "scanning"].includes(attentionState?.status ?? "")} paused={config.paused || attentionState?.status === "paused"} onClose={() => closeAttention()} />;
+        return <SearchAttentionModal rootId={attentionRoot} rootPath={attentionState?.path ?? config.roots.find((r) => r.id === attentionRoot)?.path ?? ""} scanning={["queued", "scanning"].includes(attentionState?.status ?? "")} paused={config.paused || attentionState?.status === "paused"} onClose={closeAttention} onExited={attentionClosed} />;
       })()}
       {browse && <Suspense fallback={<Text size="sm">Opening folder chooser…</Text>}><FolderPicker opened loading={mutation.isPending} mode="folder" folderPurpose="search" initialPath={path || initialPath} onClose={() => setBrowse(false)} onFolderConfirm={(folder) => save({ roots: [...config.roots, { id: crypto.randomUUID(), path: folder, enabled: true }] })} /></Suspense>}
     </>}

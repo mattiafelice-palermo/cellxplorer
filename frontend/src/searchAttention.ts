@@ -122,21 +122,11 @@ export function formatAttentionSize(bytes: number): string {
 }
 
 /**
- * Spec 129 F: a Retry scan first moves the files it reads again to "Waiting",
- * which made an unresolved reason look resolved for the whole scan. While the
- * list is held (a Retry, or a scan that started while it was open), until both
- * lists have been read again after it, the list shows the counts from when the
- * hold began, and the rows from then only on the same reason and page and only
- * if they were that view's own rows (not placeholder rows of another view).
+ * Spec 129 F: totals cached from an earlier opening may predate a scan or a
+ * repair, so the list draws only totals read since it opened.
  */
-export function attentionSnapshotUse(state: {
-  retryActive: boolean;
-  hasSnapshot: boolean;
-  hasSnapshotFiles: boolean;
-  sameView: boolean;
-}): { totals: boolean; files: boolean } {
-  const totals = state.retryActive && state.hasSnapshot;
-  return { totals, files: totals && state.hasSnapshotFiles && state.sameView };
+export function attentionTotalsUsable(dataUpdatedAt: number, openedAt: number): boolean {
+  return dataUpdatedAt > 0 && dataUpdatedAt >= openedAt;
 }
 
 /** How many unchanged polls of the waiting count end the waiting-files poll. */
@@ -149,27 +139,4 @@ export const ATTENTION_WAITING_POLLS = 5;
  */
 export function attentionKeepsWaiting(seen: { count: number; unchanged: number }): boolean {
   return seen.count > 0 && seen.unchanged < ATTENTION_WAITING_POLLS;
-}
-
-interface QueryTimes {
-  dataUpdatedAt: number;
-  errorUpdatedAt: number;
-}
-
-/**
- * A hold is over once polling stopped and both lists were read again since;
- * a failed read counts, so a list that cannot be read never stays held.
- * `resuming` is true when the waiting-files poll is about to start again in
- * the same commit, before `polling` reflects it.
- */
-export function attentionRetrySettled(state: {
-  polling: boolean;
-  resuming: boolean;
-  pollingEndedAt: number;
-  totals: QueryTimes;
-  files: QueryTimes;
-}): boolean {
-  const readAt = (times: QueryTimes) => Math.max(times.dataUpdatedAt, times.errorUpdatedAt);
-  return !state.polling && !state.resuming && state.pollingEndedAt > 0
-    && readAt(state.totals) > state.pollingEndedAt && readAt(state.files) > state.pollingEndedAt;
 }

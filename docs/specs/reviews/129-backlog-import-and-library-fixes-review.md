@@ -421,3 +421,43 @@ Reviewed at `e8a8527b` in light and dark at 1440×900 and 1366×768. Not clean: 
 | 3 | Nit | F's Retry spinner was teal while other loading buttons use the text colour. | Fixed: text colour. D keeps Mantine's own loading button, as the app's other buttons do. |
 | 4 | Nit | In dark mode the gray alert titles were dimmer than their text. | Fixed: the bright text colour. |
 | 5 | Nit | The dialog shrinks at all-clear. | Declined: the end state, like the shorter dialog with one reason left (round 4, step 2 #6); the height holds while the Retry runs. |
+
+## Round 8
+
+### Step 1: code review
+
+Reviewed `e8a8527b..d80180e9`. Not clean: 1 low, 3 nits.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | Low | Reopening the list during a scan brought back stray "(0)" tabs: the tabs, reason and all-clear test still used totals cached from before the list opened. | Fixed: the list draws only totals read since it opened (`attentionTotalsUsable`, tested); the opening is known from the first render. |
+| 2 | Nit | The Rescan focus after closing from the all-clear state ran on a 300 ms timer. | Fixed: it runs when the dialog's exit transition ends. |
+| 3 | Nit | A Retry's error and pending state carried over to the next location, and a late answer acted on it. | Fixed: the Retry resets per location and carries its location; a late answer is ignored. |
+| 4 | Nit | Test cases combined two conditions; freshness rules were untested. | Fixed with the simplification below. |
+
+### Step 2: browser exercise
+
+Stopped when the owner chose to simplify F (below); its findings were about the hold that was
+removed.
+
+### Step 3: UI/UX quality and fit
+
+Reviewed at `d80180e9`. Not clean: 1 medium, 4 nits.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | Medium | Opening the list just after a scan started showed the gray "resolved" view, empty "(0)" tabs and tab jumps for the whole scan. | Fixed by the simplification: during a check an actionable reason stays orange with Retry spinning and the list area says the files are being checked. |
+| 2 | Nit | Two "Loading files…" rows at different heights on open. | Fixed: one loader in the list area. |
+| 3 | Nit | "The list could not be read again." looked like success. | Fixed: red. |
+| 4 | Nit | The all-clear state said the result three times. | Fixed: no footer in that state. |
+| 5 | Nit | The step-2 preview pane showed the file size twice. | Fixed: the sentence no longer repeats it. |
+
+### Owner decision: simplify F and stop the rounds
+
+After eight rounds the remaining findings were almost all in one place: the snapshot that held the
+attention list while a location was checked, and the paths into and out of it. On 2026-12-07 the
+owner chose to drop the snapshot and end the review cycle here. While a location is checked the
+counts are live and the list area says the files are being checked; the rows return when the
+check ends. The spec records the behaviour under Measurements and findings. The simplified list
+was checked in the browser: a Retry kept focus and the dialog height, the alert stayed orange,
+and the rows came back with "Checked again." when the scan ended.

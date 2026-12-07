@@ -3,7 +3,7 @@ import test from "node:test";
 
 import {
   actionableAttentionCount, attentionFileFolder, attentionRelativeFolder, defaultAttentionReason, formatAttentionSize,
-  attentionKeepsWaiting, attentionRetrySettled, attentionSnapshotUse, SEARCH_ATTENTION_INFO, searchRootHasAttentionFiles, visibleAttentionReasons,
+  attentionKeepsWaiting, attentionTotalsUsable, SEARCH_ATTENTION_INFO, searchRootHasAttentionFiles, visibleAttentionReasons,
 } from "../src/searchAttention.ts";
 
 test("only unreadable files and missing headers are actionable", () => {
@@ -48,26 +48,10 @@ test("folders are shown inside the search location", () => {
   assert.equal(attentionRelativeFolder(["c:", "DATA", "runs2", "a.ndax"].join(sep), root), ["c:", "DATA", "runs2"].join(sep));
 });
 
-test("a held view keeps its counts, and its rows only on its own reason and page", () => {
-  const base = { retryActive: true, hasSnapshot: true, hasSnapshotFiles: true, sameView: true };
-  assert.deepEqual(attentionSnapshotUse(base), { totals: true, files: true });
-  assert.deepEqual(attentionSnapshotUse({ ...base, sameView: false }), { totals: true, files: false });
-  // Rows saved while another view's placeholder rows were drawn are not kept.
-  assert.deepEqual(attentionSnapshotUse({ ...base, hasSnapshotFiles: false }), { totals: true, files: false });
-  // Once the hold ends the list is live again.
-  assert.deepEqual(attentionSnapshotUse({ ...base, retryActive: false }), { totals: false, files: false });
-});
-
-test("a hold settles only when both lists were read after polling stopped", () => {
-  const read = (dataUpdatedAt: number, errorUpdatedAt = 0) => ({ dataUpdatedAt, errorUpdatedAt });
-  const base = { polling: false, resuming: false, pollingEndedAt: 10, totals: read(12), files: read(11) };
-  assert.equal(attentionRetrySettled(base), true);
-  assert.equal(attentionRetrySettled({ ...base, polling: true, pollingEndedAt: 0 }), false);
-  assert.equal(attentionRetrySettled({ ...base, files: read(9) }), false);
-  // A failed read after polling ended settles it too.
-  assert.equal(attentionRetrySettled({ ...base, files: read(9, 13) }), true);
-  // Not while the waiting-files poll is about to start again.
-  assert.equal(attentionRetrySettled({ ...base, resuming: true }), false);
+test("cached totals from before the list opened are not drawn", () => {
+  assert.equal(attentionTotalsUsable(5, 10), false);
+  assert.equal(attentionTotalsUsable(10, 10), true);
+  assert.equal(attentionTotalsUsable(0, 0), false);
 });
 
 test("the waiting-files poll stops once the waiting count stays the same", () => {
