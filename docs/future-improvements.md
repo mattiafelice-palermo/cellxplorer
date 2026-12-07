@@ -862,6 +862,32 @@ every analysis that uses those Cells.
 Found in the analysis editor's `BadgeBar` (`AnalysisEditor.tsx`), fed by the
 `source_offline` badges from `analysis_engine.py`.
 
+**The warning is often false.** In the reported case the network drive holding the files
+was connected. Cause, found in the code on 2026-12-07 (not yet checked against the
+affected library):
+
+1. A full analysis calculation checks `Path(f.path).exists()` for each source
+   (`analysis_engine.py`, the source-status loop after stitching). When the drive is
+   briefly unreachable, for example just after Windows starts or wakes and before a mapped
+   drive reconnects, it saves `location_status = "offline"` on the `SourceFile`.
+2. When the same check later finds the file, it adds no badge for that calculation but
+   never sets the stored status back to `"online"`.
+3. Cached analysis responses rebuild their badges from the stored status
+   (`availability_badges`), so every later view shows the stale "offline" badge again.
+4. Nothing rechecks the file: the background source monitor (`source_monitor.py`) uses
+   `include_complete=False` and only tracked tails, and the frontend never sends
+   `include_complete` to the Cell Database source checks. Cells marked complete, which is
+   typical once a test has ended, are therefore never rechecked.
+
+Proposed fix, backend only, to do before or with the header redesign:
+
+- When the calculation's existence check finds the file, clear a stored `"offline"` back
+  to `"online"`, without touching `"changed"`.
+- Let source checks include complete Cells whose sources are marked offline, so a
+  manual or background check can clear the mark.
+- Add focused tests: a source marked offline while unreachable returns to online and
+  loses its badge on the next cached view once the path exists again.
+
 Acceptance details to clarify later:
 
 - One summary badge or notice per analysis ("6 Cells use sources that can't be found;
