@@ -572,3 +572,31 @@ The owner's further reports from the test build, and the decisions taken on them
   the check slowed to 4 s, a page observer recorded no workbook row at any time; the footer read
   "Checking 6 Excel files for cycling data…" with a loader, then "6 Excel files aren't cycling
   data".
+
+### Spec 129.2: second test build follow-ups
+
+The owner's reports from the second test build are
+[Spec 129.2](../129.2-load-cells-second-test-build-follow-ups.md). Results:
+
+- **A. A large selection stays fast.** Profiled in Vite dev (React's development build) on a
+  disposable folder of 12,000 placeholder `.ndax` files in 100 subfolders, after a Review of the
+  whole folder. Before: typing four characters in the search cost about **3.1 s** of long tasks,
+  1.7 s of it in path normalization, because every row scanned the whole selection. After: **1.75 s**,
+  against **1.19 s** for the same typing with nothing selected; clicking a folder row costs 0.34 s.
+  The remaining cost is spread over ordinary rendering. The full frontend suite then caught a
+  regression in the first version: a selection Map changed directly kept its old index, so a
+  folder still read as fully selected. The index now counts its keys and is rebuilt when the Map's
+  size no longer matches; a test covers a direct delete followed by a helper's add.
+- **B. Continue reuses the inspection.** Browser check with a folder of five files, two of which
+  were moved away after step 2 listed them: the first Continue inspected 5 paths and showed "2 files
+  were not readable … the remaining 3 files"; the second Continue sent **no** inspection request
+  and step 3 listed the three readable files.
+- **C. Scrollbars.** Screenshots at 1,100 px and 1,600 px: step 3's cell panel scrolls vertically
+  only, its field pairs stack when narrow and nothing sits under the scrollbar; step 1's table rows
+  and header stop at an opaque track. Not fixed here: step 3's preview column is clipped at the
+  dialog's right edge at about 1,100 px (it predates this branch).
+- **D. Fade before the pinned column.** At 900 px with the Status column under Actions, light and
+  dark: the second status chip fades out over 28 px on a plain, a hovered and a selected row, and in
+  the header. The fade is not drawn once the table is scrolled to its right end. A 1 px gap was
+  tried to keep the column's divider visible while fading; content showed through it, so the fade
+  covers the divider instead.

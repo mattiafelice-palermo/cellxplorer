@@ -2,7 +2,8 @@
 
 **Status:** Implemented (A–J), in review. Part H was replaced by owner decision on 2026-12-06.
 **Review document:** [129 review](reviews/129-backlog-import-and-library-fixes-review.md)
-**Child:** [129.1 — Load cells follow-ups from the installed test build](129.1-load-cells-test-build-follow-ups.md)
+**Children:** [129.1 — Load cells follow-ups from the installed test build](129.1-load-cells-test-build-follow-ups.md);
+[129.2 — Load cells and Cell Database follow-ups from the second test build](129.2-load-cells-second-test-build-follow-ups.md)
 **Branch:** `feature/backlog-import-library-fixes`, from `main` after the `0.29.0-alpha.69` release
 commit.
 **Source:** the owner picked the ten highest-scoring ideas in the priority ranking of

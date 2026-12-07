@@ -189,6 +189,9 @@ table end so totals remain readable; do not move the scientific rows into a
 second independently scrolling vertical viewport. Pin the Cell Actions header
 and cells to the right of that horizontal viewport with opaque theme-aware
 backgrounds; preserve selected and hovered row colors behind the buttons.
+While content is hidden on the right, fade columns out over about 28 px
+before a pinned column, in that cell's own color, instead of cutting them at
+its edge (`StickyTableScrollArea` marks the viewport `data-content-hidden-right`).
 
 Replicate-table names and member lists must wrap even unbroken source names within
 their column. Clamp long member lists to three lines with the complete list in a

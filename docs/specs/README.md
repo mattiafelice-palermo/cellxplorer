@@ -13,6 +13,10 @@
     **In progress.** No red error for the folder Load cells opens by itself, a Review panel that
     only finds files with the check run once at Continue, remembered check results, Stop and a
     startup-only What's new, Mantine in its cascade layer, and no flashing Excel files.
+  - [129.2 — Load cells and Cell Database follow-ups from the second test build](129.2-load-cells-second-test-build-follow-ups.md).
+    **Implemented, in review.** A large selection stays fast, Continue after exclusions reuses the
+    inspection, scrollbars never cover content, and Cell Database rows fade before the pinned
+    Actions column.
 - [128 — Faster imports from network locations](128-faster-network-import.md).
   **Implemented, merged** (single-read header kept). Baseline profile on synthetic data, then parallel registration checks with the
   final hash moved out of the write transaction, one sequential copy-and-hash per network source

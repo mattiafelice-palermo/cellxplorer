@@ -50,6 +50,10 @@ summarizes their accumulated changes since published Alpha.3.
 - In Load cells, Excel, CSV and text files no longer appear and then vanish when they turn out not to be cycling data: they appear once checked, and the list says how many it is checking and how many were left out.
 - While Load cells is busy, its button reads **Stop**; stopping keeps the dialog open. What's new now appears only at startup, never after you close another dialog.
 - Fixed layout differences in the installed app caused by the order of its stylesheets, including the What's new header's missing padding.
+- Load cells stays responsive after selecting a folder of thousands of files; before, it became sluggish until it was closed and reopened.
+- When some files are excluded as unreadable, **Continue** with the remaining files no longer checks them all again.
+- Scrollbars in Load cells no longer cover table rows, fields or buttons; the cell details panel wraps its fields instead of scrolling sideways.
+- In the Cell Database, row content fades out before the pinned Actions column instead of being cut off under it.
 
 ## 0.29.0-alpha.69 - 2026-12-06
 
