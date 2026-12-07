@@ -1,4 +1,5 @@
 import type { ImportBrowseEntry, MprReadMode } from "./api";
+import { describeCheckFiles } from "./importReviewPolicy.ts";
 
 export type ImportHeaderHint = {
   path: string;
@@ -104,6 +105,44 @@ export function prioritizeImportHeaderHintPaths(
   return pending;
 }
 
+/**
+ * Spec 129.1 F: Excel, CSV, text and Maccor numbered files are listed only
+ * once their header check says they are cycling data, so a workbook that is
+ * not never appears and then vanishes. `.ndax`, `.nda` and `.mpr` show at once.
+ */
+export function importEntryAwaitsCheck(entry: ImportBrowseEntry): boolean {
+  if (entry.kind !== "file") return false;
+  const suffix = importEntryExtension(entry);
+  return [".xlsx", ".txt", ".csv"].includes(suffix) || isMaccorChannel(suffix);
+}
+
+/** Files held back until their check answers; a failed check request releases them. */
+export function heldImportEntries(
+  entries: readonly ImportBrowseEntry[],
+  hints: ReadonlyMap<string, ImportHeaderHint>,
+  failedPaths: ReadonlySet<string>,
+): ImportBrowseEntry[] {
+  return entries.filter(entry => importEntryAwaitsCheck(entry) && !hints.has(entry.path) && !failedPaths.has(entry.path));
+}
+
+/** "Checking 6 Excel files for cycling data…", or null when nothing is held. */
+export function importCheckingText(held: readonly ImportBrowseEntry[]): string | null {
+  const { phrase, total } = describeCheckFiles(held.map(entry => entry.name));
+  return total ? `Checking ${phrase} for cycling data…` : null;
+}
+
+/** "6 Excel files aren't cycling data", for the files the check left out. */
+export function importLeftOutText(
+  entries: readonly ImportBrowseEntry[],
+  hints: ReadonlyMap<string, ImportHeaderHint>,
+): string | null {
+  const { phrase, total } = describeCheckFiles(entries
+    .filter(entry => importEntryAwaitsCheck(entry) && hints.get(entry.path)?.compatible === false)
+    .map(entry => entry.name));
+  if (!total) return null;
+  return `${phrase} ${total === 1 ? "isn't" : "aren't"} cycling data`;
+}
+
 export function filterAndSortImportEntries(
   entries: readonly ImportBrowseEntry[],
   hints: ReadonlyMap<string, ImportHeaderHint>,
@@ -111,6 +150,7 @@ export function filterAndSortImportEntries(
   filters: ImportBrowserFilters,
   sort: ImportBrowserSort,
   showFolders = true,
+  heldPaths: ReadonlySet<string> = new Set(),
 ): ImportBrowseEntry[] {
   const query = search.trim().toLocaleLowerCase();
   const minSize = filters.minSize.trim() === "" ? null : Number(filters.minSize);
@@ -126,6 +166,7 @@ export function filterAndSortImportEntries(
     const hint = hints.get(entry.path);
     const suffix = importEntryExtension(entry);
     if (([".xlsx", ".txt", ".csv"].includes(suffix) || isMaccorChannel(suffix)) && hint?.compatible === false) return false;
+    if (heldPaths.has(entry.path)) return false;
     const supplier = importEntrySupplier(entry, hint);
     const size = entry.size === null ? null : entry.size / (1024 * 1024);
     const modified = entry.modified_at ? Date.parse(entry.modified_at) : null;

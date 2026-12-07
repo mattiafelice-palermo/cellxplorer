@@ -5,6 +5,9 @@ import type { ImportBrowseEntry } from "../src/api.ts";
 import {
   EMPTY_IMPORT_BROWSER_FILTERS,
   filterAndSortImportEntries,
+  heldImportEntries,
+  importCheckingText,
+  importLeftOutText,
   importEntryExtension,
   importEntryFormat,
   importHeaderError,
@@ -147,4 +150,39 @@ test("both modes block a structural rejection, while a Safe-only rejection permi
   assert.equal(importHeaderError(safeOnly, "permissive"), undefined);
   assert.equal(importHeaderError(safeOnly, "safe"), safeOnly.error);
   assert.equal(importHeaderError({ ...safeOnly, compatible: null, technique: null }, "safe"), undefined);
+});
+
+test("workbooks and text exports are held until their check answers; Neware and BioLogic files show at once", () => {
+  const folder: ImportBrowseEntry[] = [
+    { path: "a.ndax", name: "a.ndax", kind: "file", size: 1, modified_at: null },
+    { path: "r.mpr", name: "r.mpr", kind: "file", size: 1, modified_at: null },
+    { path: "x1.xlsx", name: "x1.xlsx", kind: "file", size: 1, modified_at: null },
+    { path: "x2.xlsx", name: "x2.xlsx", kind: "file", size: 1, modified_at: null },
+    { path: "x3.xlsx", name: "x3.xlsx", kind: "file", size: 1, modified_at: null },
+    { path: "e.csv", name: "e.csv", kind: "file", size: 1, modified_at: null },
+    { path: "Cell.012", name: "Cell.012", kind: "file", size: 1, modified_at: null },
+  ];
+  const none = new Map<string, ImportHeaderHint>();
+  const held = heldImportEntries(folder, none, new Set());
+  assert.deepEqual(held.map((entry) => entry.path), ["x1.xlsx", "x2.xlsx", "x3.xlsx", "e.csv", "Cell.012"]);
+  assert.equal(importCheckingText(held), "Checking 3 Excel files, 1 CSV file and 1 Maccor channel file for cycling data…");
+  const shown = filterAndSortImportEntries(folder, none, "", EMPTY_IMPORT_BROWSER_FILTERS, sort, true, new Set(held.map((entry) => entry.path)));
+  assert.deepEqual(shown.map((entry) => entry.path), ["a.ndax", "r.mpr"]);
+
+  // Answers arrive: a workbook appears once confirmed, the others are left out,
+  // and a file whose check request failed is released and listed as before.
+  const answered = new Map<string, ImportHeaderHint>([
+    ["x1.xlsx", { path: "x1.xlsx", source_format: "Neware Excel", supplier: "Neware", technique: null, cycle_count: null, compatible: true, error: null }],
+    ["x2.xlsx", { path: "x2.xlsx", source_format: null, supplier: null, technique: null, cycle_count: null, compatible: false, error: "Not a Neware export." }],
+    ["x3.xlsx", { path: "x3.xlsx", source_format: null, supplier: null, technique: null, cycle_count: null, compatible: false, error: "Not a Neware export." }],
+    ["Cell.012", { path: "Cell.012", source_format: null, supplier: null, technique: null, cycle_count: null, compatible: null, error: "Permission denied" }],
+  ]);
+  const stillHeld = heldImportEntries(folder, answered, new Set(["e.csv"]));
+  assert.deepEqual(stillHeld, []);
+  assert.equal(importCheckingText(stillHeld), null);
+  const listed = filterAndSortImportEntries(folder, answered, "", EMPTY_IMPORT_BROWSER_FILTERS, sort, true, new Set());
+  assert.deepEqual(listed.map((entry) => entry.path), ["a.ndax", "Cell.012", "e.csv", "r.mpr", "x1.xlsx"]);
+  assert.equal(importLeftOutText(folder, answered), "2 Excel files aren't cycling data");
+  assert.equal(importLeftOutText(folder.slice(0, 3), answered), null);
+  assert.equal(importLeftOutText(folder.slice(0, 4), new Map([...answered].filter(([path]) => path !== "x3.xlsx"))), "1 Excel file isn't cycling data");
 });

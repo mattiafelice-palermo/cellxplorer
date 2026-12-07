@@ -134,6 +134,9 @@ import { OnlineOnlyFileIcon, useOnlineOnlyAutoDownload } from "./OnlineOnlyDownl
 import {
   EMPTY_IMPORT_BROWSER_FILTERS,
   filterAndSortImportEntries,
+  heldImportEntries,
+  importCheckingText,
+  importLeftOutText,
   importEntryExtension,
   importHeaderError,
   importEntrySupplier,
@@ -327,6 +330,8 @@ export function ImportFilesystemPickerModal({
   const [headerFilterSearch, setHeaderFilterSearch] = useState("");
   const headerHintInFlight = useRef(new Set<string>());
   const headerHintFailed = useRef(new Set<string>());
+  // Bumped when a check request fails, so files held for it are released.
+  const [headerHintFailures, setHeaderHintFailures] = useState(0);
   const headerHintDirectory = useRef<string | null>(null);
   const headerHintGeneration = useRef(0);
   const tableRootRef = useRef<HTMLDivElement>(null);
@@ -763,9 +768,18 @@ export function ImportFilesystemPickerModal({
   for (const entry of [...selections.folder.values(), ...selections.indexed.values(), ...directoryEntries, ...(indexedScope && indexedPreviewEntry ? [indexedPreviewEntry] : [])]) {
     knownSourceEntries.current.set(importSourcePathKey(entry.path), entry);
   }
+  // Spec 129.1 F: Excel, CSV, text and Maccor files wait for their check.
+  const heldEntries = useMemo(
+    () => indexedScope ? NO_ENTRIES : heldImportEntries(directoryEntries, headerHints, headerHintFailed.current),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- headerHintFailures versions the failed-path ref
+    [directoryEntries, headerHints, headerHintFailures, indexedScope],
+  );
+  const heldPaths = useMemo(() => new Set(heldEntries.map((entry) => entry.path)), [heldEntries]);
+  const checkingText = importCheckingText(heldEntries);
+  const leftOutText = indexedScope ? null : importLeftOutText(directoryEntries, headerHints);
   const visibleEntries = useMemo(
-    () => filterAndSortImportEntries(directoryEntries, headerHints, search, fileFilters, fileSort, showFolders),
-    [directoryEntries, fileFilters, fileSort, headerHints, search, showFolders],
+    () => filterAndSortImportEntries(directoryEntries, headerHints, search, fileFilters, fileSort, showFolders, heldPaths),
+    [directoryEntries, fileFilters, fileSort, headerHints, search, showFolders, heldPaths],
   );
   const headerScanPending = (entry: ImportBrowseEntry) => {
     if (entry.kind !== "file") return false;
@@ -1308,7 +1322,8 @@ export function ImportFilesystemPickerModal({
     // the active filter/sort order. Unshown directory files remain the tail of
     // the queue so they are eventually scanned without delaying visible rows.
     const directoryBatch = canScanDirectory ? prioritizeImportHeaderHintPaths(
-      renderedEntries,
+      // Held files are invisible until checked: check them right after the rows on screen.
+      [...renderedEntries, ...heldEntries],
       displayedEntries,
       filesInDirectory,
       new Set(headerHints.keys()),
@@ -1335,6 +1350,7 @@ export function ImportFilesystemPickerModal({
           headerHintInFlight.current.delete(path);
           if (error) headerHintFailed.current.add(path);
         });
+        if (error) setHeaderHintFailures((count) => count + 1);
       },
     });
   }, [
@@ -1348,6 +1364,7 @@ export function ImportFilesystemPickerModal({
     opened,
     indexedScope,
     renderedEntries,
+    heldEntries,
     submitHeaderHints,
     displayedEntries,
     selectedEntries,
@@ -1864,7 +1881,7 @@ export function ImportFilesystemPickerModal({
                   <Checkbox aria-label="Select all visible importable files" checked={allVisibleSelected} indeterminate={someVisibleSelected && !allVisibleSelected} disabled={shownSelection.disabled} onChange={toggleShownSelection} style={{ position: "sticky", left: "var(--mantine-spacing-sm)", zIndex: 5, background: "light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6))" }} />
                   {(["name", "extension", "supplier", "protocol", "size", "modified"] as const).map(renderHeaderCell)}
                 </Box>
-                {listingStale ? <Box h={300} data-import-listing-loading>{showOpeningFolder && <Box px="sm" py="sm" role="status" style={{ position: "sticky", left: 0, width: "fit-content", display: "grid", gridTemplateColumns: "40px auto", gap: 8, alignItems: "center" }}><Loader size="xs" /><Text size="sm" c="dimmed">{openingFolderText(requestedPath)}</Text></Box>}</Box> : displayedEntries.length === 0 ? <Center h={300}><Text size="sm" c="dimmed">No folders or supported cycler files here.</Text></Center> : <>
+                {listingStale ? <Box h={300} data-import-listing-loading>{showOpeningFolder && <Box px="sm" py="sm" role="status" style={{ position: "sticky", left: 0, width: "fit-content", display: "grid", gridTemplateColumns: "40px auto", gap: 8, alignItems: "center" }}><Loader size="xs" /><Text size="sm" c="dimmed">{openingFolderText(requestedPath)}</Text></Box>}</Box> : displayedEntries.length === 0 ? <Center h={300}>{checkingText ? <Group gap="xs" wrap="nowrap" role="status"><Loader size="xs" /><Text size="sm">{checkingText}</Text></Group> : <Text size="sm" c="dimmed">No folders or supported cycler files here.</Text>}</Center> : <>
                   <Box h={leadingSpacerHeight} aria-hidden="true" />
                   {renderedEntries.map((entry, renderedIndex) => {
                   const isFolder = entry.kind === "folder";
@@ -1988,6 +2005,12 @@ export function ImportFilesystemPickerModal({
                   <Text size="sm" c="dimmed" role="status">{selectionSummary} selected</Text>
                   <Button ref={reviewButton} size="compact-sm" variant="default" aria-haspopup="dialog"
                     disabled={!selectedEntries.length} onClick={() => setReviewOpen(true)}>Review selection</Button>
+                  {/* Spec 129.1 F: held files are announced here, where the footer is always in view. */}
+                  {!indexedScope && !listingStale && checkingText && displayedEntries.length > 0
+                    ? <Group gap="xs" wrap="nowrap" ml="auto" role="status" style={{ minWidth: 0 }}><Loader size="xs" /><Text size="sm" truncate>{checkingText}</Text></Group>
+                    : !indexedScope && !listingStale && !checkingText && leftOutText
+                      ? <Text size="sm" c="dimmed" ml="auto" truncate>{leftOutText}</Text>
+                      : null}
                 </Group>
               )}
             </Paper>

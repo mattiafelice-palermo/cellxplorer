@@ -34,23 +34,30 @@ function joinNames(parts: string[]): string {
   return parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1];
 }
 
-/** "385 Excel files are checked when you continue. …", or null when none need it. */
-export function reviewCheckNote(files: Iterable<ReviewFoundFile>): string | null {
+/** "385 Excel files and 1 CSV file", with the total, for files that need a look inside. */
+export function describeCheckFiles(filenames: Iterable<string>): { phrase: string; total: number } {
   const counts = new Map<CheckKind, number>();
-  for (const file of files) {
-    if (!file.needs_check) continue;
-    const kind = checkKind(file.filename);
+  for (const filename of filenames) {
+    const kind = checkKind(filename);
     counts.set(kind, (counts.get(kind) ?? 0) + 1);
   }
   const total = [...counts.values()].reduce((sum, count) => sum + count, 0);
-  if (!total) return null;
   const parts = KIND_ORDER.filter(kind => counts.has(kind)).map(kind => {
     const count = counts.get(kind)!;
     return `${count.toLocaleString("en-US")} ${KIND_NAMES[kind][count === 1 ? 0 : 1]}`;
   });
+  return { phrase: joinNames(parts), total };
+}
+
+/** "385 Excel files are checked when you continue. …", or null when none need it. */
+export function reviewCheckNote(files: Iterable<ReviewFoundFile>): string | null {
+  const { phrase, total } = describeCheckFiles(
+    [...files].filter(file => file.needs_check).map(file => file.filename),
+  );
+  if (!total) return null;
   return total === 1
-    ? `${joinNames(parts)} is checked when you continue. It is left out then if it isn't supported cycling data.`
-    : `${joinNames(parts)} are checked when you continue. Those that aren't supported cycling data are left out then.`;
+    ? `${phrase} is checked when you continue. It is left out then if it isn't supported cycling data.`
+    : `${phrase} are checked when you continue. Those that aren't supported cycling data are left out then.`;
 }
 
 /** "Finding files… 1,234 found" while the walk runs. */
