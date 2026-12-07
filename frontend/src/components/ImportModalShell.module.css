@@ -77,3 +77,14 @@
   align-items: center;
   gap: var(--mantine-spacing-xs);
 }
+
+/* Spec 129.2 C: Mantine draws its scrollbars over the content. Inside the
+   import dialogs their track takes the surface color, so rows and fields pass
+   under the bar, as with a native scrollbar, instead of showing through it.
+   Hover keeps Mantine's own track color. */
+.work :global(.mantine-ScrollArea-scrollbar):not(:hover),
+.workFill :global(.mantine-ScrollArea-scrollbar):not(:hover),
+.work :global(.mantine-ScrollArea-corner),
+.workFill :global(.mantine-ScrollArea-corner) {
+  background-color: var(--mantine-color-body);
+}

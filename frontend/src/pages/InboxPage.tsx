@@ -164,6 +164,14 @@ import {
   type ImportInspectionFailure,
 } from "../importInspectionPolicy";
 
+/** Two fields side by side that stack when the panel is narrow (Spec 129.2 C). */
+const IMPORT_FIELD_PAIR_STYLE: React.CSSProperties = {
+  display: "grid",
+  gridTemplateColumns: "repeat(auto-fit, minmax(10.5rem, 1fr))",
+  gap: "var(--mantine-spacing-md)",
+  alignItems: "start",
+};
+
 export type ImportDraft = ImportPreview & {
   cell_name: string;
   description: string;
@@ -2527,8 +2535,10 @@ function ImportModal({
                 p="xs"
                 style={{ flex: "1 1 0", minWidth: 300, maxWidth: 470, display: "flex", flexDirection: "column", minHeight: 0 }}
               >
-              <ScrollArea style={{ flex: 1, minHeight: 0 }} type="auto" offsetScrollbars>
-              <Stack gap="md" pr="xs">
+              {/* Spec 129.2 C: vertical only; the fields below wrap instead of
+                  pushing the panel sideways under a horizontal scrollbar. */}
+              <ScrollArea style={{ flex: 1, minHeight: 0 }} type="auto" scrollbars="y" offsetScrollbars="y">
+              <Stack gap="md" pr="xs" style={{ minWidth: 0 }}>
               <Group justify="space-between" align="start">
                 <div>
                   <Text fw={700}>{draft.cell_name || draft.filename}</Text>
@@ -2620,7 +2630,7 @@ function ImportModal({
                 }
                 labelPosition="left"
               />
-              <Group grow align="start">
+              <Box style={IMPORT_FIELD_PAIR_STYLE}>
                 <CellMassInput sources={[draft]} defaultMassMg={draft.active_mass_mg}
                   label="Active material mass (mg)"
                   description={
@@ -2696,7 +2706,7 @@ function ImportModal({
                     });
                   }}
                 />
-              </Group>
+              </Box>
               <AddScientificPresetButton kind="material" disabled={save.isPending} onCreated={(preset) => {
                 const mass = draft.active_mass_mg_override ?? draft.active_mass_mg;
                 onChange(active, { ...draft, active_material_selection: preset.id,
@@ -2726,7 +2736,7 @@ function ImportModal({
                     })
                   }
                 />
-              <Group grow align="end">
+              <Box style={{ ...IMPORT_FIELD_PAIR_STYLE, alignItems: "end" }}>
                 <Select
                   label="Electrode-area preset"
                   data={[{ value: "custom", label: "Custom" }, ...areaPresetData]}
@@ -2772,7 +2782,7 @@ function ImportModal({
                     })
                   }
                 />
-              </Group>
+              </Box>
               <AddScientificPresetButton kind="area" disabled={save.isPending} onCreated={(preset) => onChange(active, {
                 ...draft, electrode_area_selection: preset.id, electrode_area_preset_id: preset.id,
                 electrode_area_preset_name: preset.name, electrode_area_cm2_override: preset.area_cm2,
