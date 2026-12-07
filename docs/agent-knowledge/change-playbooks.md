@@ -182,14 +182,20 @@ Starting the isolated backend through the preview tool also opens a tab on its b
 at once.
 
 **Vite dev does not show the production stylesheet order.** In dev, styles are injected in import
-order, so `@mantine/core/styles.css` (first in `main.tsx`) always comes first. The production build
+order, so Mantine's stylesheet (first in `main.tsx`) always comes first. The production build
 links the CSS of shared chunks the entry imports eagerly *before* the entry's own CSS, which holds
-Mantine's. A CSS module whose rule has the same specificity as a Mantine rule then loses in the
-installed app only. Spec 129 G made `LibraryPage` import `ImportModalShell` eagerly, so its
-`.content` rule lost to Paper's `display: block` and the modal's `height: auto`, and Load cell files
-opened as an empty dialog in the installed build while every dev-server check looked right. Where a
-module overrides a property Mantine sets on the same element, double the class (`.content.content`,
-pinned by `frontend/tests/importModalShellCascade.test.ts`). To check a built bundle against an
+Mantine's. While Mantine was unlayered, a CSS module whose rule had the same specificity as a
+Mantine rule lost in the installed app only: Spec 129 G's eager `ImportModalShell` opened Load cell
+files as an empty dialog, and What's new's header lost its padding, while every dev-server check
+looked right. Since Spec 129.1 E, `main.tsx` imports `@mantine/core/styles.layer.css` and
+`@mantine/notifications/styles.layer.css`: Mantine sits in its `mantine` cascade layer, and any
+unlayered app or module rule beats it whatever the link order or specificity
+(`frontend/tests/mantineCascadeLayer.test.ts` fails if an unlayered Mantine stylesheet returns).
+Two consequences: an app rule that was dead because a Mantine rule had higher specificity now
+applies, so delete such rules rather than leave them (the switch removed one from the Projects
+toolbar after a computed-style comparison of the main screens); and do not put app CSS in a layer of
+its own, or it loses to Mantine again. The doubled `.content.content` in `ImportModalShell` predates
+the layer and stays harmless. To check a built bundle against an
 isolated backend, load it in Playwright with `page.route` serving `frontend/dist` and rewriting
 every `127.0.0.1:8642` request to the isolated port, aborting anything else.
 

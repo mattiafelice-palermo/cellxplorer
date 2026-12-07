@@ -1500,7 +1500,6 @@ export function ProjectsPage() {
         .project-tree-toolbar-group > .mantine-Button-root:last-of-type {
           border-top-left-radius: 0;
           border-bottom-left-radius: 0;
-          border-left-width: 0;
         }
       `}</style>
       <Group justify="space-between" align="center">

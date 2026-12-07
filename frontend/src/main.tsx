@@ -1,5 +1,9 @@
-import "@mantine/core/styles.css";
-import "@mantine/notifications/styles.css";
+// Spec 129.1 E: Mantine in its cascade layer. The production build links lazy
+// chunks' CSS before the entry CSS, so unlayered Mantine beat our module rules
+// of equal specificity in the installed app while Vite dev showed them
+// winning. Unlayered app and module CSS now wins over Mantine in both.
+import "@mantine/core/styles.layer.css";
+import "@mantine/notifications/styles.layer.css";
 import "./app.css";
 
 import { ColorSchemeScript, MantineProvider, createTheme } from "@mantine/core";
