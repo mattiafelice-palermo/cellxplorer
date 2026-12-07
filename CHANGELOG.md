@@ -44,6 +44,12 @@ summarizes their accumulated changes since published Alpha.3.
 - A name conflict during import says which staged file collides with which existing Cell.
 - In Load cells, **This folder** and **Search indexed locations** keep separate selections, and **Continue** imports the selection of the tab you are on.
 - The Load cells preview of an older-format Neware `.ndax` (NDC version 2) appears at once instead of waiting until the file has been prepared, and a file still being prepared no longer shows "Voltage preview unavailable" first.
+- Load cells never opens on a red "This folder couldn't be opened": if the folder it opens by itself cannot be listed, it shows the default folder with a notice and **Retry**, and if the app's backend does not answer at first, it tries again.
+- **Review selection** only finds the files in the selected folders, with a running count, and says how many Excel and other files are checked when you continue; the check then runs once. On a network folder of about 2,000 files the panel took over 2 minutes and Continue checked everything again.
+- A file whose size and modification time have not changed is not checked again while the app runs.
+- In Load cells, Excel, CSV and text files no longer appear and then vanish when they turn out not to be cycling data: they appear once checked, and the list says how many it is checking and how many were left out.
+- While Load cells is busy, its button reads **Stop**; stopping keeps the dialog open. What's new now appears only at startup, never after you close another dialog.
+- Fixed layout differences in the installed app caused by the order of its stylesheets, including the What's new header's missing padding.
 
 ## 0.29.0-alpha.69 - 2026-12-06
 

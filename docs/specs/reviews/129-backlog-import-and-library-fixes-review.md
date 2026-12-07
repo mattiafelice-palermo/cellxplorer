@@ -531,3 +531,44 @@ tall with `display: block` before and 810 px with `display: flex` and the full b
   full parser; the reader took 0.33 s median over the share, read included. Against the isolated
   backend, `quick-voltage-preview` now returns a plot for the profiled file in 0.56 to 0.78 s,
   where it returned none after about 0.5 s before and the plot waited about 3 s more.
+
+### Spec 129.1: Load cells follow-ups
+
+The owner's further reports from the test build, and the decisions taken on them, are
+[Spec 129.1](../129.1-load-cells-test-build-follow-ups.md). Results:
+
+- **A. No red error for the folder Load cells opens by itself.** A remembered folder that cannot be
+  listed falls back to the default folder with the orange notice and **Retry**; a default folder
+  whose backend does not answer is tried twice more, a second apart. The browser check found a bug
+  in the first version: the retry count went up when a retry was scheduled, so the render during
+  the wait already saw the last retry spent and cancelled the pending one, and two refused
+  connections left the dialog on "Opening folder…" for good. The count now goes up when the retry
+  runs, and each failure's time keys the next attempt. Checked in the browser with the browse
+  request answered 500 for the remembered folder (no red panel, notice and Retry shown), with two
+  refused connections (three attempts, folder listed) and with three (red panel).
+- **B. The Review panel only finds files.** It walks the folders without opening a file and says
+  how many files are checked at Continue ("6 Excel files are checked when you continue. …").
+  Continue sends the Review's records (path, size, online-only flag) and the backend uses them
+  instead of looking each file up again. Read-only, on the same network folder as the
+  measurements (1,678 candidates, 385 workbooks), from an isolated backend: the Review took
+  **4.2 s** instead of 147 s, and Continue's single check **128 s** instead of 14.5 s of lookups
+  plus 122 s of checks; 11 workbooks were left out, as before. Browser check: the Review request
+  carries `check_contents: false`, Continue carries the 8 records of the test folder, and step 2
+  lists "Skipped 6 unsupported files" with the reason for each.
+- **C. Results are remembered.** A second Continue over the same unchanged files took **0.45 s**.
+- **D. Stop and What's new.** The footer button read **Stop** while discovery ran (held in the
+  browser check); Stop kept the dialog open and the button read **Cancel** again. What's new's
+  startup-only timing is covered by `frontend/tests/whatsNewStartup.test.ts`; it shows only in the
+  packaged app, so it has no browser check.
+- **E. Mantine in its cascade layer.** Computed styles of every element on 12 screens (Cell
+  Database, a Cell, Settings with File search, Updates, Plots, AI connection and Cache, Projects,
+  Analyses, Import and Load cells), light and dark, were compared in dev before and after the
+  switch. The only difference was a Projects toolbar rule that had been dead under Mantine's higher
+  specificity and would now have thinned a divider; it was removed, and the comparison then showed
+  no difference. In the production bundle, What's new's header had **0 px** padding and
+  `display: block` before and **14 px 22 px** with `display: flex` after; Load cells keeps its full
+  height.
+- **F. Workbooks never flash.** In a test folder of two `.ndax` files and six plain workbooks, with
+  the check slowed to 4 s, a page observer recorded no workbook row at any time; the footer read
+  "Checking 6 Excel files for cycling data…" with a loader, then "6 Excel files aren't cycling
+  data".

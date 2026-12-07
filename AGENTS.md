@@ -405,7 +405,8 @@ Cellxplorer/
 │   │   ├── importBrowserSelection.ts Pure folder/file row and range-selection policy (Spec 035.1)
 │   │   ├── importPathBreadcrumbs.ts  Windows path parsing and edit-mode policy (Spec 035.2)
 │   │   ├── importFolderHistory.ts  Successful-folder Back navigation for the import picker (Spec 088)
-│   │   ├── importRememberedFolder.ts  Unreachable remembered-folder notice wording (Spec 129)
+│   │   ├── importRememberedFolder.ts  Unreachable remembered-folder notice wording; start-folder fall-back/retry (Specs 129/129.1)
+│   │   ├── importReviewPolicy.ts     Review panel's running count and files-checked-at-Continue note (Spec 129.1)
 │   │   ├── importListingPolicy.ts    Draws only the requested folder's listing while the next loads (Spec 129)
 │   │   ├── importReviewConflicts.ts  Import-review duplicate/conflict labels and one-click removal (Spec 129)
 │   │   ├── cloudFiles.ts           Online-only file labels and download-size confirmation (Spec 129)
@@ -427,7 +428,8 @@ Cellxplorer/
 │   │   ├── destructiveImpact.ts    Stable callbacks for deferred destructive confirmations
 │   │   ├── folderPlacement.ts      Pure placement-picker state (additive folder dialog)
 │   │   └── pages/                  Inbox, Library, Projects, Analysis, Settings views
-│   └── tests/                      TypeScript policy, trace-renderer and Plot visibility-lifecycle regressions
+│   └── tests/                      TypeScript policy, trace-renderer and Plot visibility-lifecycle regressions;
+│                                   mantineCascadeLayer.test.ts keeps Mantine in its cascade layer (Spec 129.1)
 ├── tests/                          Python backend and domain tests
 │   ├── biologic_mpr_fixture.py     Synthetic BioLogic MPR/GCPL byte fixtures (Specs 041.1/041.2)
 │   ├── golden_analysis_support.py  Golden corpus harness, comparator, fixture installer
