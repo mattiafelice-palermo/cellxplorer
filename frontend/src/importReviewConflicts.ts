@@ -121,7 +121,7 @@ export function reviewNameConflicts<T extends ReviewDraftLike>(
   const groups: NameConflictGroup[] = [];
   const removable: string[] = [];
   for (const [name, members] of grouped) {
-    const files = members.map((draft) => ({ staged_name: draft.staged_name, filename: draft.filename }));
+    const files = members.map((draft) => ({ staged_name: draft.staged_name, filename: draft.filename, source_path: draft.source_path ?? null }));
     const owner = known.get(name);
     if (owner) {
       groups.push({ name, kind: "existing", cellId: owner.id, files });
@@ -145,10 +145,26 @@ export function reviewNameConflicts<T extends ReviewDraftLike>(
 }
 
 // Card labels lead with the name they exist to show, so a narrow card keeps it.
-export function draftConflictLabel(conflict: DraftNameConflict): string {
+export function draftConflictLabel(conflict: DraftNameConflict, ownFilename = ""): string {
   return conflict.kind === "existing"
     ? `Name in use: “${conflict.cellName}”`
-    : `Same name as ${conflict.others.map((file) => file.filename).join(", ")}`;
+    : `Same name as ${conflict.others.map((file) => stagedFileDisplayName(file, ownFilename)).join(", ")}`;
+}
+
+/**
+ * Link text for files in the conflict banner: the file name, plus its folder
+ * when another listed file has the same name, so two links never look alike.
+ */
+export function conflictFileLabels(files: readonly StagedFileRef[]): Map<string, string> {
+  const counts = new Map<string, number>();
+  for (const file of files) {
+    const key = file.filename.toLocaleLowerCase();
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return new Map(files.map((file) => [
+    file.staged_name,
+    (counts.get(file.filename.toLocaleLowerCase()) ?? 0) > 1 ? stagedFileDisplayName(file, file.filename) : file.filename,
+  ]));
 }
 
 /**

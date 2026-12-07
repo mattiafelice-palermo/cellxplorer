@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   batchDuplicateOf,
+  conflictFileLabels,
   draftConflictLabel,
   stagedFileDisplayName,
   duplicateRemovalPlan,
@@ -92,4 +93,14 @@ test("a duplicate label names the kept file's folder when the file names match",
   assert.equal(stagedFileDisplayName(kept, "new_cell_01.ndax"), "batch" + String.fromCharCode(92) + "New_cell_01.ndax");
   assert.equal(stagedFileDisplayName(kept, "Other.ndax"), "New_cell_01.ndax");
   assert.equal(stagedFileDisplayName({ staged_name: "b", filename: "x.ndax" }, "x.ndax"), "x.ndax");
+});
+
+test("files with the same file name are told apart by their folder", () => {
+  const a = { ...draft("a", "1", { cell_name: "Echo" }), filename: "Echo.ndax", source_path: "C:/runs/batch/Echo.ndax" };
+  const b = { ...draft("b", "2", { cell_name: "Echo" }), filename: "Echo.ndax", source_path: "C:/runs/batch/same/Echo.ndax" };
+  const c = draft("c", "3", { cell_name: "Taken" });
+  const conflicts = reviewNameConflicts([a, b, c], existingCellNameIndex([{ id: 1, name: "Taken" }]));
+  assert.equal(draftConflictLabel(conflicts.byStagedName.get("b")!, "Echo.ndax"), "Same name as batch\\Echo.ndax");
+  const files = conflicts.groups.flatMap((group) => group.files);
+  assert.deepEqual([...conflictFileLabels(files).values()], ["batch\\Echo.ndax", "same\\Echo.ndax", "c.ndax"]);
 });

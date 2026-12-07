@@ -69,6 +69,7 @@ import { useSearchParams } from "react-router-dom";
 import { importedCellHighlightKey, queueImportedCells, type ImportedCellHighlight } from "../importedCellHighlight";
 import {
   batchDuplicateOf,
+  conflictFileLabels,
   draftConflictLabel,
   duplicateRemovalPlan,
   duplicateRemovalTooltip,
@@ -1457,6 +1458,7 @@ function ImportModal({
   );
   const hasCellNameConflicts = nameConflicts.groups.length > 0;
   const conflictFiles = useMemo(() => nameConflicts.groups.flatMap((group) => group.files), [nameConflicts]);
+  const conflictLabels = useMemo(() => conflictFileLabels(conflictFiles), [conflictFiles]);
   const duplicatePlan = useMemo(() => duplicateRemovalPlan(drafts), [drafts]);
   const duplicateCount = duplicatePlan.alreadyImported.length;
   const removableDuplicateCount = duplicatePlan.all.length;
@@ -1705,13 +1707,17 @@ function ImportModal({
       qc.invalidateQueries({ queryKey: ["activity"] });
     },
     onError: (e: Error, variables) => {
-      if (e instanceof ApiError) {
-        const reported = serverNameConflicts(e.detail);
-        if (reported.length) setServerConflicts(reported);
-      }
+      const reported = e instanceof ApiError ? serverNameConflicts(e.detail) : [];
       if (variables?.mode === "continued") {
         continuedSubmissionLocked.current = false;
         void qc.invalidateQueries({ queryKey: ["continued-import-inspection"] });
+      }
+      if (reported.length) {
+        // The cards and the name banner say what to fix; a failure panel and
+        // a toast would repeat it three times.
+        setServerConflicts(reported);
+        setRegisterToken(null);
+        return;
       }
       notifications.show({ message: e.message, color: "red" });
     },
@@ -1945,8 +1951,8 @@ function ImportModal({
                   <Group justify="space-between" align="center" wrap="nowrap" gap="sm">
                     <Text size="sm">
                       {conflictFiles.length === 1
-                        ? "Cell name already in use: "
-                        : `${conflictFiles.length} Cell names already in use: `}
+                        ? "1 file needs another Cell name: "
+                        : `${conflictFiles.length} files need another Cell name: `}
                       {conflictFiles.slice(0, 4).map((file, index) => (
                         <span key={file.staged_name}>
                           {index > 0 && ", "}
@@ -1958,12 +1964,12 @@ function ImportModal({
                             underline="always"
                             onClick={() => revealDraft(file.staged_name)}
                           >
-                            {file.filename}
+                            {conflictLabels.get(file.staged_name) ?? file.filename}
                           </Anchor>
                         </span>
                       ))}
                       {conflictFiles.length > 4 && ` and ${conflictFiles.length - 4} more`}
-                      {conflictFiles.length === 1 ? ". Rename it before importing." : ". Rename them before importing."}
+                      .
                     </Text>
                     <Tooltip
                       label="Takes out every file whose name is already a Cell, and all but the first file of names used twice in this batch. You can undo it."
@@ -2452,7 +2458,7 @@ function ImportModal({
                                           duplicate ? "This exact file is already in the Cell Database. It will be skipped."
                                           : copyOf ? `Same contents as ${stagedFileDisplayName(copyOf, item.filename)}, which stays in the import. This copy will be skipped.`
                                           : nameConflict?.kind === "existing" ? `A Cell named “${nameConflict.cellName}” already exists. Rename this file's Cell before importing.`
-                                          : nameConflict ? `${draftConflictLabel(nameConflict)}. Give each file its own Cell name before importing.`
+                                          : nameConflict ? `${draftConflictLabel(nameConflict, item.filename)}. Give each file its own Cell name before importing.`
                                           : previewError ? `The capacity preview could not be prepared: ${previewError}. Review the source before importing; import may also fail.` : item.import_match?.kind === "possible_update" ? "A library file has a similar name or path. Its checksum differs; importing this file will not replace the existing cell." : stateLabel} multiline w={360} withArrow styles={{ tooltip: { overflowWrap: "anywhere" } }}>
                                           <Text size="xs" truncate c={checked && (nameConflict || flagged || item.metadata_only) ? undefined : nameConflict ? "red" : duplicate || copyOf || item.metadata_only ? "orange" : "dimmed"}>
                                             {stateLabel}
@@ -2567,7 +2573,7 @@ function ImportModal({
                   if (!conflict) return undefined;
                   return conflict.kind === "existing"
                     ? `A Cell named “${conflict.cellName}” already exists. Choose another name.`
-                    : `${draftConflictLabel(conflict)}. Give each file its own name.`;
+                    : `${draftConflictLabel(conflict, draft.filename)}. Give each file its own name.`;
                 })()}
                 onChange={(e) =>
                   onChange(active, { ...draft, cell_name: e.currentTarget.value })

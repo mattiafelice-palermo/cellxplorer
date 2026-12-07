@@ -1629,6 +1629,9 @@ export function ImportFilesystemPickerModal({
                           setPathEditError(null);
                         }}
                         onKeyDown={handlePathEditKeyDown}
+                        // Mantine's modal listens for Escape on the window in the capture
+                        // phase; this attribute leaves Escape to the path editor.
+                        data-mantine-stop-propagation="true"
                         onBlur={() => { if (!pendingPathEditTarget) cancelPathEdit(); }}
                         aria-label="Current folder path"
                         aria-invalid={Boolean(pathEditError)}

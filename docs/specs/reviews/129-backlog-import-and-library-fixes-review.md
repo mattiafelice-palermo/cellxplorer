@@ -202,3 +202,44 @@ Reviewed at `81ec911e`. Not clean: 1 medium, 4 low, 2 nits.
 | 6 | Nit | The clamped conflict banner hid focusable links and its "and N more". | Fixed: at most four names, no clamp. |
 | 7 | Nit | A failed probe-thread start would have held a probe slot. | Fixed: the probe is registered only after its thread starts. |
 
+### Step 2: browser exercise
+
+Exercised on disposable data at `6fc37812`, then `9736c1fd`. Not clean: 1 medium, 4 low, 1 nit.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | Medium | After Retry in the attention list, the view could move to another reason: the last poll during the scan showed the reason empty, and the switch ran on that before the post-scan refresh landed. | Fixed: the list moves only on totals fetched after the scan ended. |
+| 2 | Low | A "Waiting" tab could stay after polling stopped, because the location reported complete while a file was still pending. | Fixed: after a Retry the list keeps polling while files are waiting (not while paused). |
+| 3 | Low | A server name-conflict 409 showed the banner, a failure panel and a red toast, which covered the footer buttons. | Fixed: a name conflict shows only on the cards and the banner. |
+| 4 | Low | Escape in the Load cells path editor closed the whole dialog (Mantine listens in the capture phase). Predates 129. | Fixed: the path input keeps Escape to itself. |
+| 5 | Low | Show imported Cells left the imported rows at the bottom edge. | Fixed: the first imported row is centred. |
+| 6 | Nit | Two files with the same file name gave identical banner links and "Same name as" their own name; the banner counted files as names. | Fixed: their folder is added when names repeat, and the banner says how many files need another Cell name. |
+
+Outside Spec 129: a React "update while rendering" warning on any Analysis tab load predates this branch.
+
+### Step 3: UI/UX quality and fit
+
+Reviewed at `81ec911e` in light and dark at 1440×900 and 1366×768. Not clean: 5 medium, several low.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | Medium | The Cell Database selection row appeared with the first selection and moved the table. | Fixed in step 1 (always present, disabled without a selection). |
+| 2 | Medium | An already-imported file was orange on its card but red in the detail pane, and "duplicate" meant two things. | Fixed: orange "already imported" everywhere; red only for name conflicts. |
+| 3 | Medium | The duplicate and name-conflict banners stacked, with links on a second row and different weights. | Fixed: one line each, links inline, same weight, buttons centred. |
+| 4 | Medium | Retrying an unreachable remembered folder showed four loaders. | Fixed: only the Retry button spins. |
+| 5 | Medium | View files made the search-location actions wrap and mixed variants. | Fixed: View files is a link in the counts; the actions keep their row on the right (also when the counts wrap, which predated 129). |
+| 6 | Low | During a Retry the attention list changed height, tabs and alert icon. | Fixed: fixed-height list area and footer, tabs held during the scan, icon follows the colour, fixed columns, left-aligned "—". |
+| 7 | Low | Red or orange labels on a checked (tinted) card fell to 2.2:1 contrast. | Fixed: a checked card draws them in its text colour; the inset bar still marks a conflict. |
+| 8 | Low | A skipped copy also showed a blue similar-file note. | Fixed: hidden for skipped files. |
+| 9 | Low | Three dismiss styles (text button, orange X, gray X). | Fixed: the same gray close button everywhere, centred with its neighbours. |
+| 10 | Low | Three loader styles in the Load cells list; "Opening" text off the Name column; empty path while checking. | Fixed: one inline loader row aligned to the Name column; the path shows the folder being opened. |
+| 11 | Low | Breadcrumb and footer disagreed while a folder opened; double-click selected text. | Fixed: both name the folder asked for; no text selection in the folder list. |
+| 12 | Low | The imported notice used the same icon as the select-all prompt. | Fixed: a check icon and a close button. Stacking of the two at 1366 is left: each is one line. |
+| 13 | Low | The Settings online-only section used a standing paragraph. | Fixed: an info button, like File search. |
+| 14 | Low | The failed cloud-check alert had a different layout from the online-only alert. | Fixed: same layout. |
+| 15 | Low | The footer still said "Review N files" while saving; Undo dropped focus. | Fixed: "Saving N files…"; focus returns to the restored card. |
+| 16 | Low | The disabled dialog X shows only a native tooltip. | Declined: a disabled button takes no focus; the reason is in its description and on the footer Close. |
+| 17 | Low | Settings counts "metadata unavailable" in one figure while the list splits it by cause. | Declined: the counts line is the indexing summary; the list explains each cause. |
+| 18 | Nit | The replicate-group name kept a removed file's name. | Fixed: it follows the first file until the user edits it. |
+| 19 | Nit | The Cell Database New analysis dialog differs from the Analysis Database one; "Previewing" chip on a not-yet-downloaded cloud file; teal Remove in Settings. | Declined: different flow (creates and opens with the selection); the chip marks the file in the pane; Remove predates 129. |
+

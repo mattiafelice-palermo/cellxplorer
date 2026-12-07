@@ -43,7 +43,7 @@ export function useImportedCellHighlight(
   useEffect(() => {
     if (!batch || batch.expiresAt <= Date.now() || !body.current) return;
     if (decisionKind === "here" && decisionId !== null) {
-      body.current.querySelector(`[data-cell-row-id="${decisionId}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      body.current.querySelector(`[data-cell-row-id="${decisionId}"]`)?.scrollIntoView({ block: "center", inline: "nearest" });
       qc.setQueryData<ImportedCellHighlight | null>(importedCellHighlightKey, current => current && { ...current, reveal: [] });
     } else if (decisionKind === "none" && batch.reveal.length && listReady) {
       // The refreshed list does not hold the imported Cells (a search or

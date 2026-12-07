@@ -37,10 +37,17 @@ export function SearchAttentionModal({
   // list keeps polling for a while after Retry even if no scan is seen, and
   // refreshes once more when a seen scan ends.
   const [awaitingScan, setAwaitingScan] = useState(false);
-  const polling = scanning || awaitingScan;
+  // Files still waiting for their header after a Retry keep the list polling,
+  // even once the location no longer reports a scan.
+  const [waitingAfterRetry, setWaitingAfterRetry] = useState(false);
+  const polling = scanning || awaitingScan || (waitingAfterRetry && !paused);
   const wasScanning = useRef(scanning);
+  // When the last scan ended: totals fetched before then may still be the
+  // scan's half-done counts and must not move the list to another reason.
+  const scanEndedAt = useRef(0);
   useEffect(() => {
     if (wasScanning.current && !scanning) {
+      scanEndedAt.current = Date.now();
       setAwaitingScan(false);
       void queryClient.invalidateQueries({ queryKey: ["search-attention", rootId] });
     }
@@ -58,6 +65,8 @@ export function SearchAttentionModal({
     setPage(1);
     setRetried(false);
     setAwaitingScan(false);
+    setWaitingAfterRetry(false);
+    scanEndedAt.current = 0;
   }, [rootId]);
 
   const totals = useQuery({
@@ -72,6 +81,7 @@ export function SearchAttentionModal({
   // pick it.
   useEffect(() => {
     if (!totals.data || reasonChosen || (reason !== null && polling)) return;
+    if (reason !== null && totals.dataUpdatedAt <= scanEndedAt.current) return;
     if (reason === null || totals.data.totals[reason] === 0) {
       const next = defaultAttentionReason(totals.data.totals);
       if (next !== reason) {
@@ -79,7 +89,11 @@ export function SearchAttentionModal({
         setPage(1);
       }
     }
-  }, [polling, reason, reasonChosen, totals.data]);
+  }, [polling, reason, reasonChosen, totals.data, totals.dataUpdatedAt]);
+  useEffect(() => {
+    if (!retried || !totals.data || totals.dataUpdatedAt <= scanEndedAt.current) return;
+    setWaitingAfterRetry(totals.data.totals.pending > 0);
+  }, [retried, totals.data, totals.dataUpdatedAt]);
   const files = useQuery({
     queryKey: ["search-attention", rootId, shown, page],
     queryFn: () => get<SearchAttentionResult>(
