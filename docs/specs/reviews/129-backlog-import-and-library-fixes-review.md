@@ -506,5 +506,16 @@ tall with `display: block` before and 810 px with `display: flex` and the full b
 - **Why 5 s for a 0.22 MB file.** Locally the quick reader draws a 1.87 MB NDAX in about 30 ms and
   the inspection takes about 55 ms. The slow case is the fallback: the quick reader returned no
   preview for that file, so the preview waited for hashing, copying, the full parse and the cache
-  over the network. Which of those costs the time, and why the quick reader declines the file,
-  needs that file; not yet measured.
+  over the network. Profiled with the owner's permission on the file from the report, read only,
+  against an isolated backend:
+  - Its `data.ndc` is NDC version 2 (`01 00 02 00`, not page-aligned). The quick reader
+    (`fast_neware.read_recent_ndax_raw_for_preview`) handles only version 5 and split
+    version 11, so it inflates the whole member and then returns nothing. In a sample of 300 NDAX
+    files from the same search location, 230 were version 2, 67 version 5 and 3 split version 14.
+  - Warm backend, three uncached version-2 files: quick reader 0.52 to 0.55 s for no preview,
+    `inspect-paths` about 0.1 s, the inspection 0.6 to 0.7 s (two polls), the preview 0.03 to
+    0.05 s: about 1.3 s in all. Cold backend (first preview after start): quick reader 3.5 s
+    (dependency warm-up), inspection 7.4 s, 11.7 s in all. Reading the 0.24 MB file over the
+    share takes 0.3 s; NewareNDA alone parses it in 1.2 s.
+  - The owner's 5 s therefore came from the fallback, likely partly cold, while the same location
+    was being scanned.
