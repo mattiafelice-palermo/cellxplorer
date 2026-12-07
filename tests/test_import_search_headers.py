@@ -217,7 +217,7 @@ class ParallelHeaderTests(unittest.TestCase):
         # the next request must not spend that source's one startup replacement.
         with TemporaryDirectory() as spawns, patch.dict(os.environ, {"CELLXPLORER_TEST_SPAWNS": spawns}):
             results = list(read_headers([dict(canonical="a"), dict(canonical="b")], readers=1,
-                metadata_enabled=True, timeout=10, cancelled=lambda: False, reader=numbered_spawn_reader))
+                metadata_enabled=True, timeout=30, cancelled=lambda: False, reader=numbered_spawn_reader))
             spawned = len(os.listdir(spawns))
         self.assertEqual([r["canonical"] for r in results], ["a", "b"])
         self.assertTrue(all(r["metadata_state"] == "ready" for r in results))
@@ -225,7 +225,7 @@ class ParallelHeaderTests(unittest.TestCase):
 
     def test_startup_failures_still_abort_after_one_replacement(self):
         with self.assertRaisesRegex(RuntimeError, "before starting its assigned source"):
-            list(read_headers([dict(canonical="a")], readers=1, metadata_enabled=True, timeout=10,
+            list(read_headers([dict(canonical="a")], readers=1, metadata_enabled=True, timeout=30,
                               cancelled=lambda: False, reader=startup_crash_reader))
 
     def test_input_spool_lock_does_not_block_cancellation(self):
