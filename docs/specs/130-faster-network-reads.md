@@ -190,3 +190,58 @@ Decisions made in this spec (the owner may override them in review):
   fixtures; identical results, exception types and messages for the synthetic layouts (stored and
   deflated, comment, ZIP64), a namespaced member (still the NewareNDA fallback), garbage, empty,
   2-byte, truncated, CRC-damaged, bad-local-header and missing-`config` archives, and a missing file.
+
+### Part C — done, one open of the file plus calamine's own
+
+- `parsing.index_workbook(path, *, metadata)` runs exactly the pre-130 calls, `workbook_format(path)`
+  and then (with metadata) `read_header_metadata(path, fast_excel_hint=True)`, inside
+  `neware_excel.shared_workbook(path)`. Every reader that used to open the workbook with
+  `zipfile.ZipFile(path)` (`validate_supported_workbook`, the fast metadata reader's record-header
+  check, `maccor_records.workbook_fields`) now gets it from `neware_excel.workbook_archive(path)`,
+  which inside that block hands out one shared archive over `range_reads.ReadThroughFile`, opened
+  lazily by the first reader that needs it, and outside opens by path as before. No signature or
+  call changed, so tests that mock these readers keep passing unchanged, and an open failure is
+  raised inside the same reader, wrapped the same way, as before (a failed open is not remembered,
+  so the next reader tries again as it used to). The registry is a `ContextVar`, so concurrent
+  header threads never share an archive. `import_search_worker.inspect_fact` calls `index_workbook`
+  for `.xlsx`. Import, registration and cache building never enter the block and read exactly as
+  before.
+- **Why calamine keeps its own open.** python-calamine 0.8.2 reads a file object wholly into memory
+  before parsing (checked: it read all 379,343 bytes of a test workbook through the object), which
+  the spec forbids for workbooks of up to about 60 MB. Reading the `test` and `unit` sheets through
+  `zipfile` instead would have to reproduce calamine's typed cell values (dates from number formats,
+  numbers, booleans, empty cells, the sheet's used range). No real Neware Excel export is committed,
+  so identical results could not be shown for real exports; the gate rules it out. Neware workbooks
+  therefore take one Python open plus calamine's.
+- **Maccor workbooks keep the calamine load, for parity.** With metadata enabled, the pre-130 header
+  read tried the Neware fast reader first, which loads the workbook in calamine before finding no
+  `record` sheet. If calamine cannot load the workbook, the result is a metadata error instead of
+  Maccor metadata. Skipping that load would save calamine's open for every Maccor workbook but would
+  change the result for such a workbook, so it stays. **Owner decision for review:** drop it, and
+  accept Maccor metadata (as import already gives, through its openpyxl fallback) where indexing
+  showed an error.
+- **C-1 counts** through `inspect_fact` (`tests/test_workbook_index.py`): Python opens of the file,
+  python-calamine loads (each opens the file itself; its reads happen in Rust and are not counted),
+  and read requests on the OS file object.
+
+  | Workbook | Metadata | Before: opens / calamine / requests | After |
+  |---|---|---|---|
+  | Neware Excel (parity corpus) | on | 2 / 1 / 10 | 1 / 1 / 1 |
+  | Neware Excel (parity corpus) | off | 1 / 0 / 5 | 1 / 0 / 1 |
+  | Neware Excel, 2.7 MB record sheet | on | 2 / 1 / 14 | 1 / 1 / 3 |
+  | Neware Excel, 2.7 MB record sheet | off | 1 / 0 / 7 | 1 / 0 / 3 |
+  | Maccor workbook | on | 4 / 1 / 18 | 1 / 1 / 1 |
+  | Maccor workbook | off | 2 / 0 / 9 | 1 / 0 / 1 |
+  | Unsupported workbook | on or off | 2 / 0 / 8 | 1 / 0 / 1 |
+
+  The small corpus workbooks fit in the first 64 KiB fetch, hence one request.
+- **Gate.** For 16 workbooks (the parity corpus's four, including a non-ZIP file; the
+  `test_neware_excel` metadata, cycle-sheet, record, shared-string and duration-dialect builders;
+  Maccor workbooks with and without Statistics, with serial dates and with a wrong header; a record
+  sheet that is empty or missing columns; a truncated workbook; a damaged central CRC; a ZIP with
+  no workbook) and a missing file: `index_workbook` gives the same kind, header, exception type and
+  message as the pre-130 calls, `inspect_fact` gives the same fact with metadata on and off, and
+  `read_header_metadata(path)` (import) is unchanged and never uses the indexing open. Every
+  read-through file is closed.
+  `test_neware_excel`, `test_maccor_record_formats`, `test_import_file_hints`, `test_golden_analysis`,
+  `test_import_search`, `test_import_search_filters` and the parity snapshot pass unchanged.

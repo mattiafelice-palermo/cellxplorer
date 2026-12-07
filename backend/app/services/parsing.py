@@ -281,6 +281,20 @@ def workbook_format(path: str | Path) -> str:
     return FORMAT_NEWARE_EXCEL
 
 
+def index_workbook(path: str | Path, *, metadata: bool) -> tuple[str, dict | None]:
+    """Recognize an `.xlsx` and read its indexing header with one open of the file.
+
+    Spec 130 C. Exactly ``workbook_format(path)`` followed, when ``metadata``,
+    by ``read_header_metadata(path, fast_excel_hint=True)``, with the same
+    results and exceptions; inside ``neware_excel.shared_workbook`` their
+    readers share one archive instead of each opening the file. Raises
+    ``UnsupportedNewareExcelError`` for a workbook neither reader recognizes.
+    """
+    with neware_excel.shared_workbook(path):
+        kind = workbook_format(path)
+        return kind, (read_header_metadata(path, fast_excel_hint=True) if metadata else None)
+
+
 def recognize_source(path: str | Path) -> str | None:
     """Return the recognized `format_id` for `path`, or `None` if unrecognized.
 

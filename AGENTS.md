@@ -489,6 +489,7 @@ Cellxplorer/
 │   ├── test_import_search_headers.py Bounded reader deadlines, crash isolation and cancellation
 │   ├── test_header_io.py Header I/O fallbacks, source-change guards and resource ownership
 │   ├── test_range_reads.py         Read-through reader, `.ndax` header parity and read-request counts (Spec 130 B)
+│   ├── test_workbook_index.py      One open per indexed workbook: opens/requests before and after, parity gate (Spec 130 C)
 │   ├── test_network_import.py      Network registration pool, hash-before-write, staged cache builds, inspection reuse (Spec 128);
 │   │                               folder resolver, parse workers, inspection copy pool and trust (Spec 128.2)
 │   ├── test_library_database.py    Cell-list query parity, covering-index plans, migrations 0008/0009, picker tail mtimes, freelist maintenance (Specs 128/128.1)

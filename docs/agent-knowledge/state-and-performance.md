@@ -234,6 +234,16 @@ request is a round trip; counting requests on the OS file object (`tests/test_ra
 the reliable local check. Keep its minimum miss at 128 KiB or more: Python 3.14's buffered file
 already reads 128 KiB per request (`io.DEFAULT_BUFFER_SIZE`), so a smaller minimum turns one
 buffered read into several. It opens by path like `zipfile` does, not through `header_io`.
+Indexing an `.xlsx` (Spec 130 C) goes through `parsing.index_workbook`, which runs the same reader
+calls inside `neware_excel.shared_workbook(path)`. Readers get their ZIP archive from
+`neware_excel.workbook_archive(path)`: inside the block, one lazily opened archive over the
+read-through file (a per-context registry, so header threads never share one); outside, an open by
+path, so import is unchanged. Keep new workbook readers on `workbook_archive`, not
+`zipfile.ZipFile(path)`, or indexing opens the file again. Signatures stayed unchanged on purpose:
+tests mock these readers and assert their calls. python-calamine still opens the file itself: it
+copies a file object wholly into memory, so never give it the read-through object. To count opens
+and requests, patch `io.open` and `builtins.open` with a counting `FileIO` and count
+`python_calamine.load_workbook` calls (`tests/test_workbook_index.py`).
 
 Header-only MPR reads use `header_io.py` on Windows: a buffered raw descriptor
 avoids FileIO's implicit full-stat query, and FileBasicInfo/FileStandardInfo supply
