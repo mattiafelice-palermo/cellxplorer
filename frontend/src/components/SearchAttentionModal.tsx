@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { get, post } from "../api";
 import {
   attentionFileFolder, attentionRelativeFolder, defaultAttentionReason, formatAttentionSize,
-  attentionSnapshotUse, SEARCH_ATTENTION_INFO, visibleAttentionReasons, type SearchAttentionReason, type SearchAttentionResult,
+  attentionRetrySettled, attentionSnapshotUse, SEARCH_ATTENTION_INFO, visibleAttentionReasons, type SearchAttentionReason, type SearchAttentionResult,
 } from "../searchAttention";
 import { ONLINE_ONLY_ICON_COLOR } from "../cloudFiles";
 
@@ -129,14 +129,19 @@ export function SearchAttentionModal({
   const [snapshot, setSnapshot] = useState<{
     totals?: SearchAttentionResult; files?: SearchAttentionResult; shown: SearchAttentionReason; page: number;
   } | null>(null);
-  // The user's own Retry: from its success until the polling it started ends.
+  // The user's own Retry: from its success until polling has stopped and
+  // both lists were read again since (polling's end asks for that read).
   const [retryActive, setRetryActive] = useState(false);
+  const pollingEndedAt = useRef(0);
+  const wasPolling = useRef(polling);
   useEffect(() => {
-    if (retryActive && !polling) {
-      setRetryActive(false);
-      setSnapshot(null);
+    if (wasPolling.current && !polling) {
+      pollingEndedAt.current = Date.now();
+      void queryClient.invalidateQueries({ queryKey: ["search-attention", rootId] });
     }
-  }, [polling, retryActive]);
+    if (polling) pollingEndedAt.current = 0;
+    wasPolling.current = polling;
+  }, [polling, queryClient, rootId]);
   const retry = useMutation({
     mutationFn: () => post("/api/import-search/refresh", { root_id: rootId }),
     onMutate: () => setSnapshot({ totals: totals.data, files: files.data, shown, page }),
@@ -151,10 +156,21 @@ export function SearchAttentionModal({
     },
   });
 
+  useEffect(() => {
+    if (!retryActive) return;
+    if (attentionRetrySettled({
+      polling,
+      pollingEndedAt: pollingEndedAt.current,
+      totalsUpdatedAt: totals.dataUpdatedAt,
+      filesUpdatedAt: files.dataUpdatedAt,
+    })) {
+      setRetryActive(false);
+      setSnapshot(null);
+    }
+  }, [files.dataUpdatedAt, polling, retryActive, totals.dataUpdatedAt]);
   const snapshotUse = attentionSnapshotUse({
     retryActive,
-    livePending: totals.data?.totals.pending,
-    snapshotPending: snapshot?.totals?.totals.pending,
+    hasSnapshot: Boolean(snapshot?.totals),
     sameView: snapshot?.shown === shown && snapshot?.page === page,
   });
   const frozen = snapshotUse.files;

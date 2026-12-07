@@ -120,7 +120,7 @@ import {
 } from "../importPathBreadcrumbs";
 import { previousImportFolder, recordImportFolderVisit } from "../importFolderHistory";
 import { importStillUnreachableText, importUnreachableFolderText } from "../importRememberedFolder";
-import { isOnlineOnlyEntry, ONLINE_ONLY_EXPLANATION, ONLINE_ONLY_LABEL, formatDownloadSize, previewNeedsFreshCloudCheck } from "../cloudFiles";
+import { isOnlineOnlyEntry, ONLINE_ONLY_EXPLANATION, ONLINE_ONLY_LABEL, previewNeedsFreshCloudCheck } from "../cloudFiles";
 import { ONLINE_ONLY_ICON_COLOR } from "../cloudFiles";
 import { OnlineOnlyFileIcon, useOnlineOnlyAutoDownload } from "./OnlineOnlyDownload";
 import {
@@ -478,7 +478,9 @@ export function ImportFilesystemPickerModal({
   // A Retry of an unreachable remembered folder shows only its own button
   // spinner.
   const showRefreshLoading = useDelayedFlag(isNavigatingFolder && !listingStale && !unreachableNotice, 180, 280);
-  const showFirstOpening = useDelayedFlag(opened && browseQuery.isPending && !browseData, 150, 0);
+  // No delay: it takes over from the launcher's own loader, so a delay would
+  // leave an empty dialog between the two.
+  const showFirstOpening = opened && browseQuery.isPending && !browseData;
   const selectedPreviewEntry = selectedPreviewPath
     ? selected.get(selectedPreviewPath)
       ?? (indexedPreviewEntry?.path === selectedPreviewPath ? indexedPreviewEntry : null)
@@ -1917,10 +1919,10 @@ export function ImportFilesystemPickerModal({
                             </Group>
                           </Group>}
                         {selectedPreviewOnlineOnly ? (
-                          <Alert color="gray" variant="light" icon={<IconCloud size={16} color={ONLINE_ONLY_ICON_COLOR} />} title={ONLINE_ONLY_LABEL}>
+                          <Alert color="gray" variant="light" icon={<IconCloud size={16} color={ONLINE_ONLY_ICON_COLOR} />} title={ONLINE_ONLY_LABEL} styles={{ title: { color: "var(--mantine-color-text)" } }}>
                             <Stack gap="xs" align="flex-start">
                               <Text size="sm">
-                                {`This file is stored online only. A preview downloads it to this computer${selectedPreviewEntry.size !== null && selectedPreviewEntry.size !== undefined ? ` (${formatDownloadSize(selectedPreviewEntry.size)})` : ""}.`}
+                                {`This file is stored online only. A preview downloads it to this computer${selectedPreviewEntry.size !== null && selectedPreviewEntry.size !== undefined ? ` (${formatMegabytes(selectedPreviewEntry.size)})` : ""}.`}
                               </Text>
                               <Button size="compact-sm" variant="default" onClick={() => setPreviewDownloadAllowed((current) => new Set([...current, selectedPreviewEntry.path]))}>
                                 Download and preview
@@ -1936,7 +1938,7 @@ export function ImportFilesystemPickerModal({
                         ) : previewCloudCheckFailed ? (
                           // Same layout as the online-only alert above: the user
                           // makes the same choice.
-                          <Alert color="gray" variant="light" icon={<IconCloud size={16} />} title="Could not check this file">
+                          <Alert color="gray" variant="light" icon={<IconCloud size={16} />} title="Could not check this file" styles={{ title: { color: "var(--mantine-color-text)" } }}>
                             <Stack gap="xs" align="flex-start">
                               <Text size="sm">If it is stored online only, a preview downloads it to this computer.</Text>
                               <Button size="compact-sm" variant="default" onClick={() => setPreviewDownloadAllowed((current) => new Set([...current, selectedPreviewEntry.path]))}>

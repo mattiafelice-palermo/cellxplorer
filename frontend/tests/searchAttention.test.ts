@@ -3,7 +3,7 @@ import test from "node:test";
 
 import {
   actionableAttentionCount, attentionFileFolder, attentionRelativeFolder, defaultAttentionReason, formatAttentionSize,
-  attentionSnapshotUse, SEARCH_ATTENTION_INFO, searchRootHasAttentionFiles, visibleAttentionReasons,
+  attentionRetrySettled, attentionSnapshotUse, SEARCH_ATTENTION_INFO, searchRootHasAttentionFiles, visibleAttentionReasons,
 } from "../src/searchAttention.ts";
 
 test("only unreadable files and missing headers are actionable", () => {
@@ -48,10 +48,15 @@ test("folders are shown inside the search location", () => {
   assert.equal(attentionRelativeFolder(["c:", "DATA", "runs2", "a.ndax"].join(sep), root), ["c:", "DATA", "runs2"].join(sep));
 });
 
-test("the pre-Retry view holds only during the user's own Retry, on the same reason and page", () => {
-  assert.deepEqual(attentionSnapshotUse({ retryActive: true, livePending: 4, snapshotPending: 0, sameView: true }), { totals: true, files: true });
-  assert.deepEqual(attentionSnapshotUse({ retryActive: true, livePending: 4, snapshotPending: 0, sameView: false }), { totals: true, files: false });
-  assert.deepEqual(attentionSnapshotUse({ retryActive: true, livePending: 0, snapshotPending: 0, sameView: true }), { totals: false, files: false });
+test("the pre-Retry view holds for the user's own Retry, its rows on the same reason and page", () => {
+  assert.deepEqual(attentionSnapshotUse({ retryActive: true, hasSnapshot: true, sameView: true }), { totals: true, files: true });
+  assert.deepEqual(attentionSnapshotUse({ retryActive: true, hasSnapshot: true, sameView: false }), { totals: true, files: false });
   // A later scan the user did not start shows live counts.
-  assert.deepEqual(attentionSnapshotUse({ retryActive: false, livePending: 4, snapshotPending: 0, sameView: true }), { totals: false, files: false });
+  assert.deepEqual(attentionSnapshotUse({ retryActive: false, hasSnapshot: true, sameView: true }), { totals: false, files: false });
+});
+
+test("a Retry is settled only when both lists were read after polling stopped", () => {
+  assert.equal(attentionRetrySettled({ polling: true, pollingEndedAt: 0, totalsUpdatedAt: 5, filesUpdatedAt: 5 }), false);
+  assert.equal(attentionRetrySettled({ polling: false, pollingEndedAt: 10, totalsUpdatedAt: 12, filesUpdatedAt: 9 }), false);
+  assert.equal(attentionRetrySettled({ polling: false, pollingEndedAt: 10, totalsUpdatedAt: 12, filesUpdatedAt: 11 }), true);
 });

@@ -1249,7 +1249,9 @@ function ImportModal({
   const groupNameEdited = useRef(false);
   useEffect(() => {
     if (!opened || groupNameEdited.current) return;
-    setNewGroupName(drafts.length > 1 ? `${drafts[0]?.cell_name ?? "Imported"} replicates` : "");
+    // Named after the first file that will be imported, never a skipped one.
+    const included = includedReviewDrafts(drafts);
+    setNewGroupName(included.length > 1 ? `${included[0]?.cell_name ?? "Imported"} replicates` : "");
   }, [drafts, opened]);
   useEffect(() => {
     if (opened) {
@@ -1257,7 +1259,6 @@ function ImportModal({
       setSelectedStagedNames(new Set());
       setReplicateGroups([]);
       groupNameEdited.current = false;
-      setNewGroupName(drafts.length > 1 ? `${drafts[0]?.cell_name ?? "Imported"} replicates` : "");
       setModeOverride(null);
       setFolderWatch(null);
       setFolderTrackingSettingsOpen(false);
@@ -2528,7 +2529,7 @@ function ImportModal({
                   </Text>
                 </div>
                 <Group gap="xs">
-                  {draft.import_match && !(draft.import_match.kind === "possible_update" && (batchDuplicates.has(draft.staged_name) || nameConflicts.byStagedName.has(draft.staged_name))) && (
+                  {draft.import_match && !(draft.import_match.kind === "exact_duplicate" && draft.import_match.registered) && !(draft.import_match.kind === "possible_update" && (batchDuplicates.has(draft.staged_name) || nameConflicts.byStagedName.has(draft.staged_name))) && (
                     <Badge
                       color={draft.import_match.kind === "possible_update" ? "blue" : "orange"}
                       variant="light"
@@ -2572,11 +2573,16 @@ function ImportModal({
                 </Alert>
               )}
 
-              {batchDuplicates.get(draft.staged_name) && (
+              {/* Both kinds of skipped file get the same alert in the same place. */}
+              {draft.import_match?.kind === "exact_duplicate" && draft.import_match.registered ? (
+                <Alert color="orange" icon={<IconAlertTriangle size={16} />} p="xs">
+                  Already in the Cell Database as <strong>{draft.import_match.cell_name || draft.import_match.filename}</strong>. This file will be skipped.
+                </Alert>
+              ) : batchDuplicates.get(draft.staged_name) ? (
                 <Alert color="orange" icon={<IconAlertTriangle size={16} />} p="xs">
                   Duplicate of {stagedFileDisplayName(batchDuplicates.get(draft.staged_name)!, draft.filename)}. This copy has the same contents and will be skipped.
                 </Alert>
-              )}
+              ) : null}
               <TextInput
                 label="Cell name"
                 value={draft.cell_name}
@@ -2768,7 +2774,7 @@ function ImportModal({
                 electrode_area_preset_name: preset.name, electrode_area_cm2_override: preset.area_cm2,
               })} />
 
-              {draft.import_match && !(draft.import_match.kind === "possible_update" && (batchDuplicates.has(draft.staged_name) || nameConflicts.byStagedName.has(draft.staged_name))) && (
+              {draft.import_match && !(draft.import_match.kind === "exact_duplicate" && draft.import_match.registered) && !(draft.import_match.kind === "possible_update" && (batchDuplicates.has(draft.staged_name) || nameConflicts.byStagedName.has(draft.staged_name))) && (
                 <Alert
                   color={draft.import_match.kind === "possible_update" ? "blue" : "orange"}
                   icon={draft.import_match.kind === "possible_update" ? <IconInfoCircle size={16} /> : <IconAlertTriangle size={16} />}
