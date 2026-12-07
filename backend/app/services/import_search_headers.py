@@ -135,7 +135,10 @@ def read_headers(facts, *, readers, metadata_enabled, timeout, cancelled, reader
 
     Blame stays per file. A single-flight process that times out or dies after
     announcing its source makes only that source unavailable; one that dies
-    before announcing gets one replacement within the original deadline. When a
+    before announcing gets one replacement within the original deadline. A
+    source whose request a process never read, after that process had already
+    delivered a result, played no part in the exit: it is re-queued with a fresh
+    deadline and keeps its replacement. When a
     multi-flight process times out or dies, it is terminated and every unfinished
     source it held is retried alone, in a single-flight process with its own
     fresh deadline, so only the source that fails alone is made unavailable.
@@ -171,7 +174,8 @@ def read_headers(facts, *, readers, metadata_enabled, timeout, cancelled, reader
                 process.close()
                 raise
             return dict(process=process, requests=BatchSpool(str(incoming)), results=BatchSpool(str(outgoing)),
-                        resources=owned.pop_all(), capacity=capacity, inflight={}, isolating=capacity == 1 and threads > 1)
+                        resources=owned.pop_all(), capacity=capacity, inflight={}, delivered=0,
+                        isolating=capacity == 1 and threads > 1)
 
     def assign(lane, item):
         fact, started, retries = item
@@ -209,14 +213,31 @@ def read_headers(facts, *, readers, metadata_enabled, timeout, cancelled, reader
             isolation.append((entry["fact"], None, 0))
         lane["inflight"].clear()
 
+    def never_accepted(lane, entry):
+        """A dead single-flight process left its request unread (checked before retire removes the spool)."""
+        if not entry["sent"]:
+            return True
+        try:
+            return lane["requests"].holds_frames()
+        except OSError:
+            return False  # Unknown: keep the bounded legacy rule.
+
     def fail_single(lane, entry, dead):
         """Legacy per-source blame for a single-flight process."""
         fact = entry["fact"]
+        unread = dead and not entry["announced"] and lane["delivered"] > 0 and never_accepted(lane, entry)
         trace("header_reader_failed", canonical=fact["canonical"], reader_pid=lane["process"].pid,
-              reason="exit" if dead else "timeout", exitcode=lane["process"].exitcode)
+              reason="exit" if dead else "timeout", exitcode=lane["process"].exitcode, unread=unread or None)
         retire(lane)
         lane["inflight"].clear()
         if not entry["announced"]:
+            if unread:
+                # A process that already delivered a result exited without ever
+                # reading this request: the source played no part. Re-queue it
+                # with a fresh deadline and without spending its one retry. Each
+                # such re-queue needs a delivered result, so this cannot loop.
+                (isolation if lane["isolating"] else pending).appendleft((fact, None, entry["retries"]))
+                return None
             # A process may exit after its last result but before
             # accepting another request. Do not blame the next file.
             if dead and entry["retries"] == 0 and not expired(entry):
@@ -363,6 +384,7 @@ def read_headers(facts, *, readers, metadata_enabled, timeout, cancelled, reader
                         progressed = True
                         break
                     del lane["inflight"][canonical]
+                    lane["delivered"] += 1
                     yield message["fact"]
                     progressed = True
                     if lane not in lanes or not lane["inflight"]:

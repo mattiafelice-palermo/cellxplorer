@@ -188,7 +188,11 @@ Results may publish out of order; completion counts advance once per applied fac
 against the fixed snapshot total. A stalled/crashed active reader clears only its
 identified fact's metadata, while other lanes continue. Exit before acknowledging
 a source gets one replacement within the original deadline; repeated startup
-failure interrupts visibly rather than blaming an unread source. Final results
+failure interrupts visibly rather than blaming an unread source. A process that
+already delivered a result and exits with the next request still unread in its
+input spool does not spend that source's replacement: the source is re-queued with
+a fresh deadline (check the spool before `retire` removes it). Spending it there
+let two exiting readers in a row abort a whole header pass. Final results
 are drained after exit, including temporary access-lock retries under that deadline.
 Cancellation closes all lanes before their disposable spools are removed; no nested
 process pool or shared parser state is used. Incremental watcher deltas retain the

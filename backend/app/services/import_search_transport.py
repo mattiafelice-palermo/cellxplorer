@@ -63,6 +63,10 @@ class BatchSpool:
         # Access denial must remain distinct from an actually empty spool.
         return sorted(path for path in self.directory.iterdir() if path.suffix == ".json")
 
+    def holds_frames(self) -> bool:
+        """Whether any published frame is still unread; raises OSError when unknown."""
+        return bool(self._frames())
+
     def put(self, message: dict, *, retry_seconds=PUBLISH_RETRY_SECONDS):
         publish_deadline = time.monotonic() + retry_seconds
         while len(_retry_access(self._frames, publish_deadline)) >= 8:
