@@ -15,6 +15,13 @@ export interface ListingState {
   hasEarlierListing: boolean;
 }
 
+/**
+ * How long a folder may take to open before "Opening X…" and its spinner appear.
+ * The list is empty meanwhile, and the new rows are drawn the moment they arrive:
+ * a folder that opens faster never shows a spinner, and nothing waits for this delay.
+ */
+export const OPENING_FOLDER_NOTICE_DELAY_MS = 500;
+
 /** True while the listing on hand belongs to an earlier folder than the one requested. */
 export function listingIsStale(state: ListingState): boolean {
   if (state.isError) return false;

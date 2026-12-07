@@ -475,3 +475,20 @@ Fixed: the content rule uses a doubled class and outranks Mantine whatever the o
 `frontend/tests/importModalShellCascade.test.ts`. Checked on the production bundle in Playwright
 against an isolated, empty library (every call to port 8642 rewritten to it): the dialog was 137 px
 tall with `display: block` before and 810 px with `display: flex` and the full browser after.
+
+### Owner requests from the installed test build
+
+- **Opening a folder felt slower.** Part H empties the list at once and showed "Opening X…" with
+  a spinner after 150 ms, so a local folder flashed a spinner on every click. The spinner now
+  waits 500 ms (`OPENING_FOLDER_NOTICE_DELAY_MS`); the new rows are still drawn the moment they
+  arrive. Measured on the production bundle: a folder answered at once shows no spinner; with each
+  listing held 1.2 s the spinner appears about 0.5 s after the list empties (0.18 s before).
+- **The two tabs shared one selection.** Files chosen under **This folder** stayed selected in
+  **Search indexed locations**, where Continue imported them too. Each tab now keeps its own
+  selection, Continue imports only the selection of the tab shown, and Back from step 2 or 3
+  returns to that tab. Checked in the browser: six files under This folder and one search result
+  stayed apart across tab switches, Continue from Search took only the search result, and Back
+  reopened Search with it selected.
+- **Indexing status beside the results.** The location chips ("BV - electrolyte: Scanning") moved
+  from their own row to the right of "N results · Click to preview, Space to include", and a
+  scanning location shows a small spinner in its chip.

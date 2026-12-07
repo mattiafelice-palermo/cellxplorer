@@ -28,7 +28,7 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useDelayedFlag } from "../useDelayedFlag";
-import { listingIsStale, openingFolderText } from "../importListingPolicy";
+import { listingIsStale, OPENING_FOLDER_NOTICE_DELAY_MS, openingFolderText } from "../importListingPolicy";
 import {
   importSourceVersion, importSourcePathKey, importSourceRejection,
   recordImportSourceRejection, pruneRejectedImportSelection, ImportSourceRejectedError,
@@ -139,7 +139,12 @@ import {
 
 import { canTryPermissiveMpr, mprReadModeForPath, withMprReadMode, type MprReadModes } from "../mprReadMode";
 
+/** Spec 129: each tab of Load cells keeps its own selection. */
+export type ImportSelectionScope = "folder" | "indexed";
+
 export type ImportSourceSelection = {
+  /** The tab the selection was made in; Back returns to it. */
+  scope?: ImportSelectionScope;
   reviewedFiles?: ImportFolderFile[];
   readModes?: MprReadModes;
   filePaths: string[];
@@ -245,7 +250,11 @@ export function ImportFilesystemPickerModal({
   const knownSourceEntries = useRef(new Map<string, ImportBrowseEntry>());
   const [readabilityRefreshEpoch, setReadabilityRefreshEpoch] = useState(0);
   const readabilityRefreshEpochRef = useRef(0);
-  const [indexedScope, setIndexedScope] = useState(initialScope === "indexed");
+  const startScope: ImportSelectionScope = initialSelection?.scope ?? initialScope;
+  const [indexedScope, setIndexedScope] = useState(startScope === "indexed");
+  const scopeKey: ImportSelectionScope = indexedScope ? "indexed" : "folder";
+  const scopeRef = useRef(scopeKey);
+  scopeRef.current = scopeKey;
   const [searchDialogOpen, setSearchDialogOpen] = useState(false);
   const [searchPopupOpen, setSearchPopupOpen] = useState(false);
   const [indexedPreviewEntry, setIndexedPreviewEntry] = useState<IndexedFile | null>(null);
@@ -310,7 +319,9 @@ export function ImportFilesystemPickerModal({
   const entryViewportRef = useRef<HTMLDivElement>(null);
   const pendingRevealRef = useRef<{ path: string; folder: string } | null>(null);
   const [entryScrollTop, setEntryScrollTop] = useState(0);
-  const [selected, setRawSelected] = useState<Map<string, ImportBrowseEntry>>(() => {
+  // Spec 129: "This folder" and "Search indexed locations" are separate ways in. Each
+  // keeps its own selection, and Continue imports only the selection of the tab shown.
+  const [selections, setSelections] = useState<Record<ImportSelectionScope, Map<string, ImportBrowseEntry>>>(() => {
     const entries = [
       ...(initialSelection?.filePaths ?? []).map((path) => ({
         path,
@@ -327,14 +338,29 @@ export function ImportFilesystemPickerModal({
         modified_at: null,
       })),
     ];
-    return new Map(entries.map((entry) => [entry.path, entry]));
+    const restored = new Map(entries.map((entry) => [entry.path, entry]));
+    return startScope === "indexed" ? { folder: new Map(), indexed: restored } : { folder: restored, indexed: new Map() };
   });
-  const setSelected = useCallback((update: SetStateAction<Map<string, ImportBrowseEntry>>) => {
+  const selected = selections[scopeKey];
+  /** Updates one tab's selection: the tab shown unless `scope` names another. */
+  const setRawSelected = useCallback((update: SetStateAction<Map<string, ImportBrowseEntry>>, scope?: ImportSelectionScope) => {
+    const target = scope ?? scopeRef.current;
+    setSelections((current) => {
+      const next = typeof update === "function" ? update(current[target]) : update;
+      return next === current[target] ? current : { ...current, [target]: next };
+    });
+  }, []);
+  const setSelected = useCallback((update: SetStateAction<Map<string, ImportBrowseEntry>>, scope?: ImportSelectionScope) => {
     setRawSelected((current) => pruneRejectedImportSelection(
       new Map([...mergeIndexedSelection(new Map(), typeof update === "function" ? update(current) : update)].map(([path, entry]) => [path, withMprReadMode(entry, readModesRef.current)])),
       sourceRejectionsRef.current,
-    ));
-  }, []);
+    ), scope);
+  }, [setRawSelected]);
+  /** Applies a change that holds whichever tab a file was selected in. */
+  const setEverySelected = useCallback((update: (current: Map<string, ImportBrowseEntry>) => Map<string, ImportBrowseEntry>) => {
+    setSelected(update, "folder");
+    setSelected(update, "indexed");
+  }, [setSelected]);
   const rejectSource = useCallback((rejection: ImportSourceRejection) => {
     const observed = knownSourceEntries.current.get(importSourcePathKey(rejection.path));
     const entry = observed ? withMprReadMode(observed, readModesRef.current) : undefined;
@@ -344,8 +370,8 @@ export function ImportFilesystemPickerModal({
     setSourceRejections(next);
   }, [readabilityRefreshEpoch]);
   useEffect(() => {
-    setSelected((current) => pruneRejectedImportSelection(current, sourceRejections));
-  }, [sourceRejections, setSelected]);
+    setEverySelected((current) => pruneRejectedImportSelection(current, sourceRejections));
+  }, [sourceRejections, setEverySelected]);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [reviewOrigins, setReviewOrigins] = useState(() => new Map(
     (initialSelection?.reviewedFiles ?? []).map(file => [importSourcePathKey(file.path!), file]),
@@ -467,7 +493,7 @@ export function ImportFilesystemPickerModal({
     isError: browseQuery.isError,
     hasEarlierListing: Boolean(lastSuccessfulBrowseRef.current),
   });
-  const showOpeningFolder = useDelayedFlag(listingStale, 150, 0);
+  const showOpeningFolder = useDelayedFlag(listingStale, OPENING_FOLDER_NOTICE_DELAY_MS, 0);
   // A reachable folder answers in a moment; name the check only when it lasts.
   const unreachableNotice = browseQuery.data?.unreachable_path
     && browseQuery.data.unreachable_path !== dismissedUnreachable
@@ -659,7 +685,7 @@ export function ImportFilesystemPickerModal({
       return next;
       });
       const unavailable = new Set(files.filter((hint) => hint.registered || importHeaderError(hint, mprReadModeForPath(hint.path, readModesRef.current))).map((hint) => hint.path));
-      if (unavailable.size) setSelected((current) => {
+      if (unavailable.size) setEverySelected((current) => {
         const next = new Map(current);
         unavailable.forEach((path) => next.delete(path));
         return next;
@@ -675,7 +701,7 @@ export function ImportFilesystemPickerModal({
   const submitHeaderHints = headerHintMutation.mutate;
   const directoryEntries = listingStale ? NO_ENTRIES : browseData?.entries ?? NO_ENTRIES;
   // Browsed identities override older staged/indexed observations of this path.
-  for (const entry of [...selected.values(), ...directoryEntries, ...(indexedScope && indexedPreviewEntry ? [indexedPreviewEntry] : [])]) {
+  for (const entry of [...selections.folder.values(), ...selections.indexed.values(), ...directoryEntries, ...(indexedScope && indexedPreviewEntry ? [indexedPreviewEntry] : [])]) {
     knownSourceEntries.current.set(importSourcePathKey(entry.path), entry);
   }
   const visibleEntries = useMemo(
@@ -800,7 +826,7 @@ export function ImportFilesystemPickerModal({
     setPendingPathEditTarget(null);
     setPathEditError(null);
     setSearch("");
-    setIndexedScope(initialScope === "indexed");
+    setIndexedScope((initialSelection?.scope ?? initialScope) === "indexed");
     setSearchPanelTab("filters");
     setIndexedPreviewEntry(null);
     setShowFolders(true);
@@ -812,7 +838,7 @@ export function ImportFilesystemPickerModal({
     setReadModes(initialSelection?.readModes ?? {});
     setEntryScrollTop(0);
     if (selectionKey === undefined) {
-      setSelected(new Map());
+      setEverySelected(() => new Map());
       setReviewOrigins(new Map());
       setScanNote(null);
       setLastSelectedPath(null);
@@ -1116,7 +1142,9 @@ export function ImportFilesystemPickerModal({
     const next = { ...readModesRef.current, [importSourcePathKey(entry.path)]: mode };
     readModesRef.current = next;
     setReadModes(next);
-    setRawSelected((current) => new Map([...current].map(([path, source]) => [path, withMprReadMode(source, next)])));
+    for (const scope of ["folder", "indexed"] as const) {
+      setRawSelected((current) => new Map([...current].map(([path, source]) => [path, withMprReadMode(source, next)])), scope);
+    }
   };
   const tryPermissive = (entry: ImportBrowseEntry) => {
     changeReadMode(entry, "permissive");
@@ -1500,6 +1528,7 @@ export function ImportFilesystemPickerModal({
                   const current = selectedEntries.filter((entry) => !importSourceRejection(withMprReadMode(entry, readModesRef.current), sourceRejectionsRef.current));
                   if (!current.length || selectedFileResolutionPending) return;
                   onConfirm?.({
+                    scope: scopeKey,
                     readModes,
                     reviewedFiles: current.flatMap(entry => reviewOrigins.get(importSourcePathKey(entry.path)) ?? []),
                     filePaths: current.filter((entry) => entry.kind === "file").map((entry) => entry.path),
@@ -1753,9 +1782,9 @@ export function ImportFilesystemPickerModal({
                 />
               )}
               {mode === "files" && <Box p="xs" style={{ flex: 1, minHeight: 0, display: indexedScope ? "flex" : "none", flexDirection: "column" }}><IndexedSourceSearch sourceRejections={sourceRejections} onlineOnlyPaths={freshOnlineOnlyPaths}
-                  headerHints={headerHints} readModes={readModes} onTryPermissive={(file) => { setIndexedPreviewEntry(file); tryPermissive(file); }} onOpenEntity={onClose} filterContainer={searchFilterHost} onFilterCount={setSearchFilterCount} onOpenFilters={() => { setPreviewCollapsed(false); setSearchPanelTab("filters"); }} active={indexedScope && opened} onReveal={(file) => { const folder = file.path.slice(0, Math.max(file.path.lastIndexOf("/"), file.path.lastIndexOf("\\")) + 1); navigate(folder); pendingRevealRef.current = { path: file.path, folder }; setHideUnavailable(false); setFocusedEntryPath(file.path); setIndexedPreviewEntry(file); setSelectedPreviewPath(file.path); }} onDialogChange={setSearchDialogOpen} onPopupChange={setSearchPopupOpen} selected={selected} currentPath={browseData?.current_path} onPreview={(file) => { setIndexedPreviewEntry(file); setSelectedPreviewPath(file.path); setSearchPanelTab("preview"); setPreviewCollapsed(false); }} onSelection={(next, files) => {
+                  headerHints={headerHints} readModes={readModes} onTryPermissive={(file) => { setIndexedPreviewEntry(file); tryPermissive(file); }} onOpenEntity={onClose} filterContainer={searchFilterHost} onFilterCount={setSearchFilterCount} onOpenFilters={() => { setPreviewCollapsed(false); setSearchPanelTab("filters"); }} active={indexedScope && opened} onReveal={(file) => { const folder = file.path.slice(0, Math.max(file.path.lastIndexOf("/"), file.path.lastIndexOf("\\")) + 1); navigate(folder); pendingRevealRef.current = { path: file.path, folder }; setHideUnavailable(false); setFocusedEntryPath(file.path); setIndexedPreviewEntry(file); setSelectedPreviewPath(file.path); }} onDialogChange={setSearchDialogOpen} onPopupChange={setSearchPopupOpen} selected={selections.indexed} currentPath={browseData?.current_path} onPreview={(file) => { setIndexedPreviewEntry(file); setSelectedPreviewPath(file.path); setSearchPanelTab("preview"); setPreviewCollapsed(false); }} onSelection={(next, files) => {
                 setHeaderHints((current) => { const hints = new Map(current); for (const file of files) if (!hints.has(file.path) && next.has(file.path) && file.recognition === "recognized" && !/\.mpr$/i.test(file.path)) hints.set(file.path, { path: file.path, supplier: file.supplier, technique: file.metadata.technique ?? null, source_format: file.extension, cycle_count: null, registered: file.registered, cells: file.cells, compatible: file.recognition === "recognized", error: null, from_index: true }); return hints; });
-                setSelected(next);
+                setSelected(next, "indexed");
               }} /></Box>}
               {!indexedScope && (browseQuery.isPending && !browseData ? <Box style={{ height: mode === "files" ? "100%" : IMPORT_BROWSER_VIEWPORT_HEIGHT }} data-import-listing-loading>{showFirstOpening && <Group gap="xs" px="md" py="sm" wrap="nowrap" role="status"><Loader size="xs" /><Text size="sm" c="dimmed">{probeRemembered && requestedPath ? "Checking the last folder you used…" : openingFolderText(requestedPath)}</Text></Group>}</Box> : browseQuery.isError && !browseData ? <Center style={{ height: mode === "files" ? "100%" : IMPORT_BROWSER_VIEWPORT_HEIGHT }} px="lg"><Alert color="red" w="100%" maw={520} icon={<IconAlertTriangle size={16} />} title="This folder couldn't be opened"><Stack gap="xs"><Text size="sm">{browseQuery.error instanceof Error ? browseQuery.error.message : "This folder could not be opened."}</Text>{requestedPath && <Text size="xs" c="dimmed" truncate title={requestedPath}>{requestedPath}</Text>}<Group gap="xs"><Button size="compact-sm" variant="default" leftSection={<IconHome size={14} />} onClick={() => navigate(navigationQuery.data?.default_path ?? null)}>Open default folder</Button><Button size="compact-sm" variant="subtle" leftSection={<IconRefresh size={14} />} onClick={() => void browseQuery.refetch()}>Retry</Button></Group></Stack></Alert></Center> : mode === "folder" ? <ScrollArea h={IMPORT_BROWSER_VIEWPORT_HEIGHT} offsetScrollbars style={{ opacity: showRefreshLoading ? 0.55 : 1, transition: "opacity 150ms ease", userSelect: "none" }}><Stack gap={2} p="xs">{listingStale ? <Box h={160} data-import-listing-loading>{showOpeningFolder && <Group gap="xs" px="xs" py="xs" wrap="nowrap" role="status"><Loader size="xs" /><Text size="sm" c="dimmed">{openingFolderText(requestedPath)}</Text></Group>}</Box> : <>{displayedEntries.filter((entry) => entry.kind === "folder").map((entry) => <Button key={entry.path} variant="subtle" justify="flex-start" leftSection={<IconFolder size={16} />} onClick={() => navigate(entry.path)}><Text size="sm" truncate title={entry.path}>{entry.name}</Text></Button>)}{!displayedEntries.some((entry) => entry.kind === "folder") && <Text size="sm" c="dimmed" p="sm">{folderPurpose === "search" ? "No subfolders here. You can index the current folder." : "No subfolders here. You can use the current folder."}</Text>}</>}</Stack></ScrollArea> : <ScrollArea viewportRef={entryViewportRef} viewportProps={{ style: { boxSizing: "border-box" } }} h={mode === "files" ? "100%" : IMPORT_BROWSER_VIEWPORT_HEIGHT} style={mode === "files" ? { height: "100%", opacity: showRefreshLoading ? 0.55 : 1, transition: "opacity 150ms ease" } : { opacity: showRefreshLoading ? 0.55 : 1, transition: "opacity 150ms ease" }} scrollbarSize={IMPORT_BROWSER_SCROLLBAR_SIZE} type="auto" offsetScrollbars onScrollPositionChange={({ y }) => setEntryScrollTop(y)}><Box ref={tableRootRef} style={{ minWidth: "calc(40px + 64px + var(--import-name-width) + var(--import-extension-width) + var(--import-supplier-width) + var(--import-protocol-width) + var(--import-size-width) + var(--import-modified-width))", boxSizing: "border-box", paddingBottom: IMPORT_BROWSER_SCROLLBAR_SIZE + 8, ...browserGridStyle }}><Stack gap={0}>
                 <Box px="sm" py={8} bg="light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6))" style={{ minHeight: IMPORT_BROWSER_HEADER_HEIGHT, boxSizing: "border-box", borderBottom: "1px solid var(--mantine-color-default-border)", display: "grid", alignItems: "center", gap: 8, gridTemplateColumns, position: "sticky", top: 0, zIndex: 3 }}>

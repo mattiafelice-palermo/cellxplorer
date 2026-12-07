@@ -3321,6 +3321,7 @@ export function ImportCellsLauncher({
       folderPaths: [],
       reviewedFiles: selected.filter(file => file.selection_root?.kind === "folder"),
       readModes: current?.readModes,
+      scope: current?.scope,
     }));
     const jobToken = newImportJobToken();
     inspectionStartedAt.current = Date.now();
@@ -3386,6 +3387,7 @@ export function ImportCellsLauncher({
             folderPaths: [],
             reviewedFiles: selected.filter(file => file.selection_root?.kind === "folder"),
             readModes: current?.readModes,
+            scope: current?.scope,
           }));
           setSourcePickerKey((current) => current + 1);
           setFolderModalOpen(false);
@@ -3661,6 +3663,7 @@ export function InboxPage() {
       folderPaths: [],
       reviewedFiles: selected.filter(file => file.selection_root?.kind === "folder"),
       readModes: current?.readModes,
+      scope: current?.scope,
     }));
     const jobToken = newImportJobToken();
     inspectionStartedAt.current = Date.now();
@@ -3735,6 +3738,7 @@ export function InboxPage() {
             folderPaths: [],
             reviewedFiles: selected.filter(file => file.selection_root?.kind === "folder"),
             readModes: current?.readModes,
+            scope: current?.scope,
           }));
           setSourcePickerKey((current) => current + 1);
           setFolderModalOpen(false);
