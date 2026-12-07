@@ -519,3 +519,15 @@ tall with `display: block` before and 810 px with `display: flex` and the full b
     share takes 0.3 s; NewareNDA alone parses it in 1.2 s.
   - The owner's 5 s therefore came from the fallback, likely partly cold, while the same location
     was being scanned.
+- **Version-2 reader (owner: "Yes, add v2 reader").** The quick reader now takes single-member NDC
+  version-2 files for both the voltage window and the full-range capacity/CE preview. It finds the
+  records the way NewareNDA does (every occurrence of the 8-byte marker at bytes 517:525, searching
+  again from the end of each 94-byte record) and reads their fields at the version-5 offsets. It
+  also peeks the NDC type and version from the first compressed block, so an unknown version is
+  refused before the whole member is read and inflated. Committed synthetic fixtures match the full
+  parser exactly, including a marker inside a record's own bytes. Read-only, uncommitted check on
+  80 real version-2 files from the same search location (16 to 148,643 rows): every raw column,
+  the cycle count, the time origin and every per-cycle charge, discharge and CE value matched the
+  full parser; the reader took 0.33 s median over the share, read included. Against the isolated
+  backend, `quick-voltage-preview` now returns a plot for the profiled file in 0.56 to 0.78 s,
+  where it returned none after about 0.5 s before and the plot waited about 3 s more.
