@@ -93,6 +93,16 @@ class BenchmarkNetworkReadsTests(unittest.TestCase):
             self.assertEqual(json.loads(report_path.read_text(encoding="utf-8"))["corpus"]["files"], 2)
             self.assertNotEqual(run_script(str(folder), "--paths-file", str(listing)).returncode, 0)
 
+    def test_a_failure_never_prints_a_path(self):
+        with TemporaryDirectory() as directory:
+            listing = Path(directory) / "sources.txt"
+            missing = Path(directory) / "secret_missing_cell.ndax"
+            listing.write_text(f"{missing}\n", encoding="utf-8")
+            completed = run_script("--paths-file", str(listing), "--modes", "ceiling")
+            self.assertEqual(completed.returncode, 2)
+            self.assertIn("Benchmark stopped: FileNotFoundError", completed.stderr)
+            self.assertNotIn("secret", completed.stderr + completed.stdout)
+
     def test_refuses_a_real_data_root(self):
         real = Path.home() / ".cellxplorer" / "never-created"
         completed = run_script(str(real), "--modes", "ceiling")

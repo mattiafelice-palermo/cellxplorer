@@ -223,7 +223,7 @@ def _timed(module, name: str, sink: list, label: str):
         setattr(module, name, original)
 
 
-def run_inspection(paths: list[Path], treat_as_network: Path | None) -> dict:
+def run_inspection(paths: list[Path], sizes: list[int], treat_as_network: Path | None) -> dict:
     from backend.app.services import cache, import_inspection, network_paths, parsing
 
     calls: list = []
@@ -251,7 +251,7 @@ def run_inspection(paths: list[Path], treat_as_network: Path | None) -> dict:
     by_label: dict[str, list[float]] = {}
     for label, _thread, seconds in calls:
         by_label.setdefault(label, []).append(seconds)
-    size = sum(path.stat().st_size for path in paths)
+    size = sum(sizes)  # measured before the run; never stat the share again here
     report = {
         "files": len(paths),
         "bytes": size,
@@ -262,8 +262,8 @@ def run_inspection(paths: list[Path], treat_as_network: Path | None) -> dict:
         "sample_s": round(sample_seconds, 3) if sample_seconds is not None else None,
         "threaded_phase_s": round(started + total - sample_end, 3),
         "worker_count": import_inspection.NETWORK_INSPECTION_MAX_THREADS,
-        "over_single_read_limit": sum(1 for path in paths
-                                      if path.stat().st_size > import_inspection.SINGLE_READ_HEADER_MAX_BYTES),
+        "over_single_read_limit": sum(1 for value in sizes
+                                      if value > import_inspection.SINGLE_READ_HEADER_MAX_BYTES),
         "per_file": {label: summary(values) for label, values in sorted(by_label.items())},
     }
     print(f"  inspection: {total:.2f} s ({report['mb_per_s']} MB/s), sample {report['sample_s']} s, "
@@ -455,7 +455,7 @@ def main(argv: list[str] | None = None) -> dict:
             if mode == "ceiling":
                 result = run_ceiling(paths, args.threads, args.chunks_mib, args.cached_ceiling)
             elif mode == "inspection":
-                result = run_inspection(paths, folder if args.treat_as_network else None)
+                result = run_inspection(paths, sizes, folder if args.treat_as_network else None)
             elif mode == "ndax-headers":
                 result = run_ndax_headers(paths, args.rounds)
             else:
@@ -468,5 +468,18 @@ def main(argv: list[str] | None = None) -> dict:
         shutil.rmtree(temporary, ignore_errors=True)
 
 
+def _private_failure(exc: BaseException) -> str:
+    """An error summary with no message: messages carry source paths."""
+    codes = [f"{name} {value}" for name in ("errno", "winerror")
+             if (value := getattr(exc, name, None)) is not None]
+    return type(exc).__name__ + (f" ({', '.join(codes)})" if codes else "")
+
+
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit:
+        raise
+    except BaseException as failure:  # noqa: BLE001 - never print a traceback with a path
+        print(f"Benchmark stopped: {_private_failure(failure)}", file=sys.stderr)
+        raise SystemExit(2) from None
