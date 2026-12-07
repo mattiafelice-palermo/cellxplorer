@@ -58,8 +58,10 @@ function ancestorFolders(normalized: string): string[] {
   return ancestors;
 }
 
-type SelectionIndex = { paths: Map<string, number>; under: Map<string, number>; version: number };
+type SelectionIndex = { paths: Map<string, number>; under: Map<string, number>; version: number; keys: number };
 const selectionIndexes = new WeakMap<ImportSelection, SelectionIndex>();
+// Unique across rebuilt indexes, so a cached folder state never matches a newer index.
+let indexVersions = 0;
 
 function countIn(map: Map<string, number>, key: string, step: number) {
   const next = (map.get(key) ?? 0) + step;
@@ -67,31 +69,44 @@ function countIn(map: Map<string, number>, key: string, step: number) {
 }
 
 function indexPath(index: SelectionIndex, key: string, step: number) {
-  index.version += 1;
+  index.version = ++indexVersions;
+  index.keys += step;
   const normalized = normalizedPath(key);
   countIn(index.paths, normalized, step);
   for (const folder of ancestorFolders(normalized)) countIn(index.under, folder, step);
 }
 
-/** Built once per selection; the helpers below keep it current as they change a selection. */
+/**
+ * Built once per selection; the helpers below keep it current as they change a
+ * selection. A Map changed directly is noticed by its size and indexed again.
+ */
 function selectionIndex(selected: ImportSelection): SelectionIndex {
   let index = selectionIndexes.get(selected);
-  if (!index) {
-    index = { paths: new Map(), under: new Map(), version: 0 };
+  if (!index || index.keys !== selected.size) {
+    index = { paths: new Map(), under: new Map(), version: ++indexVersions, keys: 0 };
     for (const key of selected.keys()) indexPath(index, key, 1);
     selectionIndexes.set(selected, index);
   }
   return index;
 }
 
-function setSelectedEntry(selected: Map<string, ImportBrowseEntry>, entry: ImportBrowseEntry, key = entry.path) {
+/** The selection's index only while it still matches; a stale one is rebuilt when next read. */
+function currentIndex(selected: ImportSelection): SelectionIndex | undefined {
   const index = selectionIndexes.get(selected);
+  if (index && index.keys === selected.size) return index;
+  // Forget a stale index now, so later changes cannot bring its count back into line.
+  selectionIndexes.delete(selected);
+  return undefined;
+}
+
+function setSelectedEntry(selected: Map<string, ImportBrowseEntry>, entry: ImportBrowseEntry, key = entry.path) {
+  const index = currentIndex(selected);
   if (index && !selected.has(key)) indexPath(index, key, 1);
   selected.set(key, entry);
 }
 
 function removeSelectedKey(selected: Map<string, ImportBrowseEntry>, key: string) {
-  const index = selectionIndexes.get(selected);
+  const index = currentIndex(selected);
   if (index && selected.has(key)) indexPath(index, key, -1);
   selected.delete(key);
 }

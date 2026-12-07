@@ -174,3 +174,21 @@ test("a large reviewed selection answers rows from its index and stays correct a
   assert.equal(isImportFileSelected(selected, batch0.path), true);
   assert.equal(folderSelectionState(batch0, selected, memberPaths), "all");
 });
+
+test("a selection changed directly, outside the helpers, is indexed again", () => {
+  const dir = folder("C:/data");
+  const one = file("C:/data/one.ndax");
+  const two = file("C:/data/two.ndax");
+  const three = file("C:/data/three.ndax");
+  const all = [one.path, two.path, three.path];
+  const selected = new Map([[one.path, one], [two.path, two], [three.path, three]]);
+  assert.equal(folderSelectionState(dir, selected, all), "all");
+  selected.delete(two.path);
+  assert.equal(folderSelectionState(dir, selected, all), "some");
+  // A delete then an add through a helper must not leave the old index looking current.
+  selected.set(two.path, two);
+  selected.delete(one.path);
+  assert.equal(folderSelectionState(dir, selected, all), "some");
+  const next = toggleImportFileSelection(one, [one, two, three], selected, null).selected;
+  assert.equal(folderSelectionState(dir, next, all), "all");
+});
