@@ -631,7 +631,8 @@ function FolderImportSelectionModal({
               }
             }}
           >
-            Cancel
+            {/* Spec 129.1 D: stops the work and keeps the dialog open. */}
+            {loading && onCancelLoading ? "Stop" : "Cancel"}
           </Button>
           <ImportModalPrimaryActions>
             <Button

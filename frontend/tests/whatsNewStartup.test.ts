@@ -6,7 +6,7 @@ import ts from "typescript";
 
 /** Run the production coordinator with native IO isolated, not a second policy. */
 function harness() {
-  let blocking = true, seen = false, dialog = false, opens = 0;
+  let blocking = true, seen = false, dialog = false, opens = 0, clock = 0;
   let status: any = { setupState: "complete", needsChoice: false, blockingReason: null };
   let callback: (() => void) | undefined;
   let cleanup: (() => void) | undefined;
@@ -40,12 +40,14 @@ function harness() {
     document: { body: {}, querySelector: () => dialog ? {} : null },
     window: { localStorage: {}, setTimeout: (fn: () => void) => { callback = fn; return 1; }, clearTimeout: () => { callback = undefined; } },
     MutationObserver: class { constructor(fn: () => void) { callback = fn; } observe() {} disconnect() {} },
+    Date: { now: () => clock },
   });
   const render = () => {
     cleanup?.(); cleanup = undefined;
     return exports.WhatsNewCoordinator({ opened: false, onOpen: () => opens++, onClose() {}, onTrySearch() {}, ready: true, version: "0.29.0-alpha.2", bootstrapBlocking: blocking });
   };
-  return { render, tick: () => callback?.(), opens: () => opens,
+  return { render, tick: () => callback?.(), opens: () => opens, seen: () => seen,
+    advance: (ms: number) => { clock += ms; },
     blocking: (value: boolean) => { blocking = value; }, dialog: (value: boolean) => { dialog = value; },
     status: (value: any) => { status = value; } };
 }
@@ -69,4 +71,13 @@ test("choice, loading and recovery remain blocked even if UI gate releases", () 
 test("closing persists dismissal across coordinator remounts", () => {
   const app = harness(); app.blocking(false);
   app.render().props.onClose(); app.render(); app.tick(); assert.equal(app.opens(), 0);
+});
+
+test("Spec 129.1 D: a dialog still open after the startup wait skips this launch, unseen", () => {
+  const app = harness(); app.blocking(false); app.dialog(true);
+  app.render(); app.tick(); assert.equal(app.opens(), 0);
+  app.advance(3000); app.tick();
+  app.dialog(false); app.tick(); app.render(); app.tick();
+  assert.equal(app.opens(), 0, "not shown when the user's dialog closes later");
+  assert.equal(app.seen(), false, "still shows at the next launch");
 });
