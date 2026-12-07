@@ -26,10 +26,78 @@ export const IMPORT_BROWSER_LEFT_PANE_MAX = 400;
 export const IMPORT_BROWSER_RIGHT_PANE_MIN = 560;
 export const IMPORT_BROWSER_RESIZE_HANDLE_WIDTH = 12;
 
-function normalizedPath(path: string): string {
+function computeNormalizedPath(path: string): string {
   const normalized = path.replaceAll("\\", "/").replace(/\/{2,}/g, "/");
   if (normalized.length > 1 && /:\/$/.test(normalized)) return normalized.toLocaleLowerCase();
   return normalized.replace(/\/$/, "").toLocaleLowerCase();
+}
+
+// Spec 129.2 A: a Review can put tens of thousands of files in the selection,
+// and every rendered row asked about all of them, normalizing each path again.
+// Normalized paths are remembered, and each selection gets one index.
+const MAX_NORMALIZED_PATHS = 200_000;
+const normalizedPaths = new Map<string, string>();
+
+function normalizedPath(path: string): string {
+  let normalized = normalizedPaths.get(path);
+  if (normalized === undefined) {
+    normalized = computeNormalizedPath(path);
+    if (normalizedPaths.size >= MAX_NORMALIZED_PATHS) normalizedPaths.clear();
+    normalizedPaths.set(path, normalized);
+  }
+  return normalized;
+}
+
+/** Each strict ancestor folder of a normalized path, as `isImportPathDescendant` sees them. */
+function ancestorFolders(normalized: string): string[] {
+  const ancestors: string[] = [];
+  for (let index = normalized.indexOf("/", 1); index > 0; index = normalized.indexOf("/", index + 1)) {
+    ancestors.push(normalized.slice(0, index));
+    if (normalized[index - 1] === ":") ancestors.push(normalized.slice(0, index + 1));
+  }
+  return ancestors;
+}
+
+type SelectionIndex = { paths: Map<string, number>; under: Map<string, number>; version: number };
+const selectionIndexes = new WeakMap<ImportSelection, SelectionIndex>();
+
+function countIn(map: Map<string, number>, key: string, step: number) {
+  const next = (map.get(key) ?? 0) + step;
+  if (next > 0) map.set(key, next); else map.delete(key);
+}
+
+function indexPath(index: SelectionIndex, key: string, step: number) {
+  index.version += 1;
+  const normalized = normalizedPath(key);
+  countIn(index.paths, normalized, step);
+  for (const folder of ancestorFolders(normalized)) countIn(index.under, folder, step);
+}
+
+/** Built once per selection; the helpers below keep it current as they change a selection. */
+function selectionIndex(selected: ImportSelection): SelectionIndex {
+  let index = selectionIndexes.get(selected);
+  if (!index) {
+    index = { paths: new Map(), under: new Map(), version: 0 };
+    for (const key of selected.keys()) indexPath(index, key, 1);
+    selectionIndexes.set(selected, index);
+  }
+  return index;
+}
+
+function setSelectedEntry(selected: Map<string, ImportBrowseEntry>, entry: ImportBrowseEntry, key = entry.path) {
+  const index = selectionIndexes.get(selected);
+  if (index && !selected.has(key)) indexPath(index, key, 1);
+  selected.set(key, entry);
+}
+
+function removeSelectedKey(selected: Map<string, ImportBrowseEntry>, key: string) {
+  const index = selectionIndexes.get(selected);
+  if (index && selected.has(key)) indexPath(index, key, -1);
+  selected.delete(key);
+}
+
+function hasSelectedDescendant(selected: ImportSelection, folderPath: string): boolean {
+  return selectionIndex(selected).under.has(normalizedPath(folderPath));
 }
 
 export function isImportPathDescendant(folderPath: string, candidatePath: string): boolean {
@@ -40,21 +108,24 @@ export function isImportPathDescendant(folderPath: string, candidatePath: string
   return candidate.startsWith(`${folder}/`);
 }
 
-function selectedPaths(selected: ImportSelection): Set<string> {
-  return new Set([...selected.keys()].map(normalizedPath));
-}
-
 export function isImportFileSelected(selected: ImportSelection, path: string): boolean {
-  return [...selected.keys()].some((key) => normalizedPath(key) === normalizedPath(path));
+  return selectionIndex(selected).paths.has(normalizedPath(path));
 }
 
 function deleteSelectedPath(selected: Map<string, ImportBrowseEntry>, path: string) {
-  for (const key of selected.keys()) if (normalizedPath(key) === normalizedPath(path)) selected.delete(key);
+  const normalized = normalizedPath(path);
+  if (!selectionIndex(selected).paths.has(normalized)) return;
+  for (const key of [...selected.keys()]) if (normalizedPath(key) === normalized) removeSelectedKey(selected, key);
 }
 
 function includeSelectedPath(selected: Map<string, ImportBrowseEntry>, entry: ImportBrowseEntry) {
-  for (const key of selected.keys()) if (key !== entry.path && normalizedPath(key) === normalizedPath(entry.path)) selected.delete(key);
-  selected.set(entry.path, entry);
+  const normalized = normalizedPath(entry.path);
+  const spelled = selectionIndex(selected).paths.get(normalized) ?? 0;
+  // Another spelling of the same path is replaced; the common case has none.
+  if (spelled > (selected.has(entry.path) ? 1 : 0)) {
+    for (const key of [...selected.keys()]) if (key !== entry.path && normalizedPath(key) === normalized) removeSelectedKey(selected, key);
+  }
+  setSelectedEntry(selected, entry);
 }
 
 export function folderSelectionState(
@@ -64,19 +135,37 @@ export function folderSelectionState(
 ): FolderSelectionState {
   if (folder.kind !== "folder") return "none";
 
-  const selectedPathSet = selectedPaths(selected);
-  const folderSelected = selectedPathSet.has(normalizedPath(folder.path));
+  const index = selectionIndex(selected);
+  const folderSelected = index.paths.has(normalizedPath(folder.path));
+  if (folderSelected) return "all";
+  // Nothing selected under the folder: no descendant check is needed.
+  if (!hasSelectedDescendant(selected, folder.path)) return "none";
+  // A Review folder can list thousands of members; answer each row once per selection.
+  const cached = folderStates.get(knownDescendantPaths)?.get(selected);
+  if (cached && cached.version === index.version && cached.folder === folder.path) return cached.state;
+  const state = descendantSelectionState(folder, selected, index, knownDescendantPaths);
+  let bySelection = folderStates.get(knownDescendantPaths);
+  if (!bySelection) folderStates.set(knownDescendantPaths, bySelection = new WeakMap());
+  bySelection.set(selected, { folder: folder.path, version: index.version, state });
+  return state;
+}
+
+const folderStates = new WeakMap<readonly string[], WeakMap<ImportSelection, { folder: string; version: number; state: FolderSelectionState }>>();
+
+function descendantSelectionState(
+  folder: ImportBrowseEntry,
+  selected: ImportSelection,
+  index: SelectionIndex,
+  knownDescendantPaths: readonly string[],
+): FolderSelectionState {
   const descendants = knownDescendantPaths.filter((path) =>
     isImportPathDescendant(folder.path, path),
   );
-  const selectedDescendants = descendants.filter((path) => selectedPathSet.has(normalizedPath(path)));
-  if (folderSelected || (descendants.length > 0 && selectedDescendants.length === descendants.length)) {
+  const selectedDescendants = descendants.filter((path) => index.paths.has(normalizedPath(path)));
+  if (descendants.length > 0 && selectedDescendants.length === descendants.length) {
     return "all";
   }
-  if (
-    selectedDescendants.length > 0 ||
-    [...selectedPathSet].some((path) => isImportPathDescendant(folder.path, path))
-  ) {
+  if (selectedDescendants.length > 0 || hasSelectedDescendant(selected, folder.path)) {
     return "some";
   }
   return "none";
@@ -100,13 +189,23 @@ export function importSelectableEntries(
   );
 }
 
+const memberPathLists = new WeakMap<readonly ImportBrowseEntry[], string[]>();
+
+/** The same path list for the same members, so a folder row's state is cached between renders. */
+export function importMemberPaths(members: readonly ImportBrowseEntry[] | undefined): string[] | undefined {
+  if (!members) return undefined;
+  let paths = memberPathLists.get(members);
+  if (!paths) memberPathLists.set(members, paths = members.map(file => file.path));
+  return paths;
+}
+
 function isShownEntrySelected(
   entry: ImportBrowseEntry,
   selected: ImportSelection,
   members?: readonly ImportBrowseEntry[],
 ): boolean {
   return entry.kind === "folder"
-    ? folderSelectionState(entry, selected, members?.map(file => file.path)) === "all"
+    ? folderSelectionState(entry, selected, importMemberPaths(members)) === "all"
     : isImportFileSelected(selected, entry.path);
 }
 
@@ -151,8 +250,8 @@ export function toggleImportShownSelection(
     if (entry.kind === "folder") {
       if (isShownEntrySelected(entry, next, members?.get(importSourcePathKey(entry.path)))) return;
       const selectedFolder = toggleImportFolderSelection(next, entry);
-      next.clear();
-      selectedFolder.forEach((value, key) => next.set(key, value));
+      for (const key of [...next.keys()]) if (!selectedFolder.has(key)) removeSelectedKey(next, key);
+      selectedFolder.forEach((value, key) => setSelectedEntry(next, value, key));
     } else {
       includeSelectedPath(next, entry);
     }
@@ -199,7 +298,7 @@ export function toggleImportFolderSelection(
     deleteSelectedPath(next, folder.path);
     [...next.keys()]
       .filter((path) => isImportPathDescendant(folder.path, path))
-      .forEach((path) => next.delete(path));
+      .forEach((path) => removeSelectedKey(next, path));
   } else {
     includeSelectedPath(next, folder);
   }

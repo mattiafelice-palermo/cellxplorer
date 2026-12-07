@@ -100,6 +100,7 @@ import {
 } from "./ImportSourcePreview";
 import {
   folderSelectionState,
+  importMemberPaths,
   clampImportBrowserLeftPaneWidth,
   importShownSelectionState,
   importKeyboardAction,
@@ -259,6 +260,7 @@ export function ImportFilesystemPickerModal({
   const sourceRejectionsRef = useRef(sourceRejections);
   sourceRejectionsRef.current = sourceRejections;
   const knownSourceEntries = useRef(new Map<string, ImportBrowseEntry>());
+  const knownSourceInputsRef = useRef<readonly unknown[]>([]);
   const [readabilityRefreshEpoch, setReadabilityRefreshEpoch] = useState(0);
   const readabilityRefreshEpochRef = useRef(0);
   const startScope: ImportSelectionScope = initialSelection?.scope ?? initialScope;
@@ -770,8 +772,14 @@ export function ImportFilesystemPickerModal({
   const submitHeaderHints = headerHintMutation.mutate;
   const directoryEntries = listingStale ? NO_ENTRIES : browseData?.entries ?? NO_ENTRIES;
   // Browsed identities override older staged/indexed observations of this path.
-  for (const entry of [...selections.folder.values(), ...selections.indexed.values(), ...directoryEntries, ...(indexedScope && indexedPreviewEntry ? [indexedPreviewEntry] : [])]) {
-    knownSourceEntries.current.set(importSourcePathKey(entry.path), entry);
+  // Spec 129.2 A: only when one of the sources changed; a Review can put tens
+  // of thousands of files in the selection, and this ran on every render.
+  const knownSourceInputs = [selections.folder, selections.indexed, directoryEntries, indexedScope ? indexedPreviewEntry : null];
+  if (knownSourceInputs.some((value, index) => value !== knownSourceInputsRef.current[index])) {
+    knownSourceInputsRef.current = knownSourceInputs;
+    for (const entry of [...selections.folder.values(), ...selections.indexed.values(), ...directoryEntries, ...(indexedScope && indexedPreviewEntry ? [indexedPreviewEntry] : [])]) {
+      knownSourceEntries.current.set(importSourcePathKey(entry.path), entry);
+    }
   }
   // Spec 129.1 F: Excel, CSV, text and Maccor files wait for their check.
   const heldEntries = useMemo(
@@ -1279,8 +1287,11 @@ export function ImportFilesystemPickerModal({
     else toggleFile(entry);
   };
 
-  const selectedEntries = [...selected.values()].filter((entry) => !importSourceRejection(sourceEntry(entry), sourceRejections)
-    && (entry.kind !== "file" || (!importHeaderError(headerHints.get(entry.path), mprReadModeForPath(entry.path, readModes)) && !headerHints.get(entry.path)?.registered)));
+  // Spec 129.2 A: once per change of its inputs, not on every render; a Review
+  // can select tens of thousands of files.
+  const selectedEntries = useMemo(() => [...selected.values()].filter((entry) => !importSourceRejection(withMprReadMode(entry, readModes), sourceRejections)
+    && (entry.kind !== "file" || (!importHeaderError(headerHints.get(entry.path), mprReadModeForPath(entry.path, readModes)) && !headerHints.get(entry.path)?.registered))),
+  [selected, sourceRejections, headerHints, readModes]);
   useEffect(() => {
     if (!selectedPreviewPath || selected.has(selectedPreviewPath)) return;
     if (indexedPreviewEntry?.path === selectedPreviewPath) return;
@@ -1891,7 +1902,7 @@ export function ImportFilesystemPickerModal({
                   {renderedEntries.map((entry, renderedIndex) => {
                   const isFolder = entry.kind === "folder";
                   const hint = headerHints.get(entry.path);
-                  const folderState = isFolder ? folderSelectionState(entry, selected, reviewMembers.get(importSourcePathKey(entry.path))?.map(file => file.path)) : "none";
+                  const folderState = isFolder ? folderSelectionState(entry, selected, importMemberPaths(reviewMembers.get(importSourcePathKey(entry.path)))) : "none";
                   const rowSelected = isImportFileSelected(selected, entry.path) || folderState !== "none";
                   const previewActive = selectedPreviewPath === entry.path;
                   const rowFocused = focusedEntryPath === entry.path;

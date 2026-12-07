@@ -139,3 +139,38 @@ test("production row, range and shown selection use normalized identity across s
   assert.equal(range.size, 3);
   assert.deepEqual([...range.keys()], [hidden.path, a.path, b.path]);
 });
+
+test("a large reviewed selection answers rows from its index and stays correct as it changes", async () => {
+  const { isImportFileSelected } = await import("../src/importBrowserSelection.ts");
+  // Spec 129.2 A: 12,000 reviewed files, as after reviewing a big folder.
+  const root = folder(String.raw`C:\Data\Big`);
+  const members = Array.from({ length: 12_000 }, (_, index) => file(String.raw`C:\Data\Big\Batch_` + Math.floor(index / 120) + String.raw`\Cell_` + index + ".ndax"));
+  const batch0 = folder(String.raw`C:\Data\Big\Batch_0`);
+  let selected = new Map(members.map(entry => [entry.path, entry]));
+  const memberPaths = members.map(entry => entry.path);
+  assert.equal(folderSelectionState(root, selected, memberPaths), "all");
+  assert.equal(folderSelectionState(folder("c:/data"), selected), "some");
+  assert.equal(folderSelectionState(folder("C:/Other"), selected), "none");
+  // Another spelling of a selected file is the same file.
+  assert.equal(isImportFileSelected(selected, "c:/data/big/batch_0/cell_5.ndax"), true);
+
+  // Deselect one file: the folder becomes partial, the batch too.
+  selected = toggleImportFileSelection(members[5], members, selected, null).selected;
+  assert.equal(isImportFileSelected(selected, members[5].path), false);
+  assert.equal(folderSelectionState(root, selected, memberPaths), "some");
+  assert.equal(folderSelectionState(batch0, selected, memberPaths), "some");
+  // Shift-clicking it from an earlier file reselects the range, through the same index.
+  selected = toggleImportFileSelection(members[5], members, selected, members[3].path, { shiftKey: true }).selected;
+  assert.equal(isImportFileSelected(selected, members[5].path), true);
+  assert.equal(folderSelectionState(root, selected, memberPaths), "all");
+
+  // Toggling the batch folder off removes all 120 of its files.
+  selected = toggleImportFolderSelection(selected, batch0, members.slice(0, 120));
+  assert.equal(selected.size, 12_000 - 120);
+  assert.equal(folderSelectionState(batch0, selected, memberPaths), "none");
+  assert.equal(folderSelectionState(root, selected, memberPaths), "some");
+  // And on again, as the folder's own path.
+  selected = toggleImportFolderSelection(selected, batch0, members.slice(0, 120));
+  assert.equal(isImportFileSelected(selected, batch0.path), true);
+  assert.equal(folderSelectionState(batch0, selected, memberPaths), "all");
+});
