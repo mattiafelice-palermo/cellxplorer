@@ -1,5 +1,10 @@
 # Feature specs
 
+- [130 — Faster network reads: file check, `.ndax` details and Excel workbooks](130-faster-network-reads.md).
+  **Planned** (starts after Spec 129 merges). Measure the pre-import file check over VPN against
+  what the link can deliver and change it only where that shows a gain; read `.ndax` details in a
+  few large reads instead of many small ones; open each Excel workbook once when indexing, with
+  reader changes allowed under an identical-results gate. Branch `feature/faster-network-reads`.
 - [129 — Import and library fixes from the backlog top ten](129-backlog-import-and-library-fixes.md).
   **Planned.** Lock the import footer while registering, fix the Cell database showing 2 Cells
   after an import, create an analysis from the Cell database, keep Load cells usable when the

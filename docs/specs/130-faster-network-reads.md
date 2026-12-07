@@ -1,0 +1,156 @@
+# 130 — Faster network reads: file check, `.ndax` details and Excel workbooks
+
+**Status:** Planned.
+**Branch:** `feature/faster-network-reads`, from `main` after Spec 129 and the
+`fix/header-reader-exit-race` branch are merged (both touch the same import and indexing code).
+**Depends on:** 127 and 127.1 (header indexing), 128.2 (single-transfer network imports), 098
+(header I/O). Read `docs/agent-knowledge/state-and-performance.md` (indexing, header readers,
+network import) before changing any of the readers below.
+
+## Problem
+
+Specs 127 and 128 left three network costs in place. Each was confirmed on `main` at `b75e207b`.
+
+| # | Cost (confirmed in code) | Effect |
+|---|---|---|
+| C1 | Before an import, `import_inspection.inspect_files` reads every byte of each network source: up to 16 threads (`NETWORK_INSPECTION_MAX_THREADS`) after one file sampled alone, each source hashed while copied to a local staging file in 1 MiB unbuffered reads (`cache.copy_source_to_staging`, `_STAGING_COPY_CHUNK_BYTES`). Sources over 64 MB (`SINGLE_READ_HEADER_MAX_BYTES`) are hashed from the share and their header is then read from the share again. | Spec 128.2's real-share run (283 files, 179 MB, 157–245 ms round trip over VPN): the check took 296.7 s of 342.3 s end to end, about 87%. On the fast link (7–17 ms) it took 11.5 s. Whether the VPN time is the link's bandwidth or waiting on requests was never measured. |
+| C2 | `parsing._read_ndax_metadata_flat` opens the `.ndax` with `zipfile.ZipFile(str(path))` and reads every `.xml` member through Python's default buffered file: the end-of-archive record, the central directory, then each member's local header and data in small reads. Each small read is a network round trip. | A single `.ndax` header read over SMB took 250–330 ms in Spec 127's profile. Spec 127.1 hides this by reading several files at once, but each file still costs the same. `.ndax` files are most of the indexed files. |
+| C3 | For an `.xlsx`, `import_search_worker.inspect_fact` calls `parsing.workbook_format()` (`neware_excel.validate_supported_workbook` opens the archive; on failure `maccor_records.workbook_fields` opens it again) and then, with metadata enabled, `parsing.read_header_metadata(..., fast_excel_hint=True)` (`neware_excel.read_metadata_fast` opens it by path through python-calamine and through `zipfile`; for a Maccor workbook `maccor_records.workbook_fields(..., include_statistics=True)` opens it again). | Each extra open costs about 310–690 ms per workbook over SMB (Spec 127 C5). Excel files were about 4% of the folder in Spec 127's report. |
+
+C1 affects importing. C2 affects indexing, import-browser hints and any header read straight from
+the share. C3 affects indexing.
+
+## Owner decisions (2026-12-07)
+
+1. **Part C may change the Excel readers.** Spec 127's decision 1 ("no parser changes") is lifted
+   for Part C only: the internals and signatures of `neware_excel`, `maccor_records` and the
+   `parsing` facade may change. The results must stay identical for indexing *and* for import,
+   registration and cache building (see Part C's gate).
+2. **Part A may end with no code change.** Part A measures first. If the file check is already
+   close to what the link can deliver, the outcome is the measurement, recorded in this spec.
+3. One spec, one branch, three parts. Parts are independent and may land in any order. Each gets
+   its own commit and pushed review checkpoint.
+
+Decisions made in this spec (the owner may override them in review):
+
+4. **Identity is unchanged.** Every imported source is still identified by a hash of every byte.
+   No partial or sampled hashes, no trusting of file names or index facts for identity. Spec 128.2's
+   inspection copy pool keeps its contract (keyed, bounded, 5-minute settle window, re-hash
+   fallbacks).
+5. **Parts B and C are parity changes.** For the same files, the header metadata (the flattened
+   `raw` map and every normalized field), recognition, supplier, `metadata_state`, errors and error
+   kinds are identical to today. `tests/test_import_search_parity.py` passes against its existing
+   snapshot unchanged.
+6. No schema or migration changes. No change to `.nda`, MPR, Maccor text or numbered-file readers.
+
+## Design
+
+### Part A — File check over slow links (C1)
+
+**A1 — Measure before changing anything.**
+- Add a disposable benchmark (a mode of `scripts/profile_network_import.py`, or a new
+  `scripts/benchmark_network_reads.py`) that, for a folder given on the command line:
+  - **ceiling:** reads every byte of every supported source with no hashing and no writes, at 1, 4,
+    8, 16 and 32 threads, with 1, 4 and 8 MiB reads;
+  - **inspection:** runs `inspect_files(..., network_io=True, keep_copies=True)` on the same files
+    in a fresh temporary `CELLXPLORER_DATA`, and reports the sample file's time, the threaded
+    phase, and per file the copy-and-hash time and the header-read-from-copy time;
+  - prints totals, MB/s and per-file medians. It never writes to the source folder and refuses a
+    real CellXplorer data root.
+- Run it on the owner's share over the VPN and over the fast link, in that order of priority. This
+  needs the owner to be on the VPN at the time. Repeat each run once to see the SMB client cache's
+  effect, and report the first (cold) run as the result.
+- Record the results in this spec as counts and timings only. Never commit share paths, folder or
+  file names, or the researcher's name.
+- **Decision rule:** if inspection's total is within 15% of the best ceiling on the same link,
+  Part A ends here with the measurement recorded. Otherwise implement only the A2 changes the
+  measurement points to.
+
+**A2 — Candidate changes (only those A1 supports):**
+- **Read size:** raise `_STAGING_COPY_CHUNK_BYTES` (or give inspection its own read size) if larger
+  reads beat 1 MiB at the ceiling. Cancellation must still be observed within one read.
+- **Thread count:** change `NETWORK_INSPECTION_MAX_THREADS` if another count is clearly better on
+  both links. It must not starve the UI on a fast link.
+- **Sample file:** if the serial first-file sample costs significant time on the slow link, start
+  the threaded phase without waiting for it. The sample still produces the first result and the
+  estimate, and results still come back in input order.
+- **Files over 64 MB:** if the corpus has them and they are a measurable cost, read the header from
+  the local copy instead of reading the share again. Keep the staging-room reservation and the
+  1 GiB pool / 2 GiB registration budgets.
+- Unchanged: whole-file hashing (decision 4), outcome order, progress percentages and phases,
+  `keep_copies` opt-in rules, the copy pool, and every rejection message.
+
+### Part B — `.ndax` details in fewer round trips (C2)
+
+- Read `.ndax` headers through a small read-through file object: on open it reads the file's
+  tail in one request (size chosen from measurement; for example 256 KiB, or the whole file when
+  smaller), and serves later reads from bytes already fetched. A miss fetches at least a minimum
+  read size (for example 64 KiB) and merges with adjacent fetched ranges.
+- Give that object to `zipfile.ZipFile` so archive parsing, ZIP64 handling, CRC checks and
+  decompression stay Python's own. `_read_ndax_metadata_flat`'s walk and its `_NdaxXmlFallback` to
+  `NewareNDA.read_metadata` are unchanged.
+- Open the file exactly as today (a plain open by path). Moving to `header_io.open_header` would add
+  its reparse-point refusal, which is a behaviour change outside this spec.
+- The object is read-only, owns its handle, closes it on every path, and never holds more than the
+  file's size in memory. Put it in a small module (for example `backend/app/services/range_reads.py`)
+  so Part C can reuse it.
+- **Target:** a typical `.ndax` header in at most 3 read requests (tail, central directory if it
+  starts before the tail, one coalesced read for members outside it). Report the real counts.
+
+### Part C — Open each Excel workbook once when indexing (C3)
+
+- **C-1, count first:** add an I/O-counting test that records today's opens and read requests per
+  workbook kind (Neware Excel, Maccor workbook, unsupported workbook) for the `inspect_fact` path
+  with metadata enabled and disabled. Record the counts here.
+- **C-2, one open:** with metadata enabled, recognition, supplier and header metadata come from one
+  open of the share per workbook. The readers may accept an opened archive or Part B's
+  read-through object instead of a path (decision 1). Options, in order of preference:
+  - share one `ZipFile` (over Part B's object) between `validate_supported_workbook`,
+    `workbook_fields` and the metadata reader;
+  - if python-calamine cannot read from that object without loading the whole workbook, read the
+    small `test` and `unit` sheets through `zipfile` in the fast metadata path instead, under the
+    parity gate below.
+  - Not allowed: reading the whole workbook into memory (workbooks reach about 60 MB).
+- With metadata disabled, `workbook_format()` may use the same single open; it must not get slower.
+- Import, registration and cache building may use the changed readers, but their results must not
+  change.
+- **Gate:** for every `.xlsx` in the test fixtures (Neware Excel, Maccor workbook and unsupported
+  workbooks, including those built by `tests/import_search_parity_support.py`), indexing and import
+  give the same recognition, supplier, `metadata_state`, metadata fields, `raw` map, errors and
+  error kinds as before. `tests/test_neware_excel.py`, `tests/test_maccor_record_formats.py`,
+  `tests/test_import_file_hints.py`, the golden analysis tests and the
+  parity snapshot pass unchanged. If one open cannot meet the gate, reduce the opens as far as the
+  gate allows and record why here.
+
+### Out of scope
+
+- Batched publication of import results (Spec 128.2 P3): not chosen on 2026-12-07; Cells keep
+  appearing one by one as their caches finish.
+- `.nda` headers (read by the NewareNDA library), BioLogic MPR (already buffered by Spec 098) and
+  Maccor text or numbered files.
+- Cache building, registration, the indexing coordinator, progress or ETA UI, the "Reconnecting"
+  loop and the daily-check folder walk (separate backlog ideas).
+
+## Verification
+
+- **Part A:**
+  - the A1 results, with link round trip, file count, total size, ceiling and inspection times;
+  - for each A2 change: a unit test of the new constant or behaviour, and the existing inspection,
+    copy-pool and import-flow tests unchanged;
+  - an A1 re-run after the changes on the same link, reported beside the first.
+- **Part B:**
+  - flat-map parity for every committed `.ndax` fixture (golden corpus included) against the
+    current reader;
+  - synthetic archives: XML members before and after `data.ndc`, an archive comment, ZIP64, stored
+    and deflated members, namespaced XML (still falls back to NewareNDA), and a truncated or corrupt
+    archive (same exception type as today);
+  - an I/O-counting test of read requests per header, and that the handle is closed after success,
+    fallback and error;
+  - `scripts/benchmark_index_headers.py` on a real network folder in disposable data, before and
+    after (headers/s and per-file read time), if the owner's share is reachable; otherwise
+    `scripts/benchmark_header_pass.py` with the latency model, and say the real run was not done.
+- **Part C:** the C-1 counts before and after, and the gate above.
+- `tests/test_import_search_parity.py` against its existing snapshot, unchanged.
+- Full `python scripts\preflight.py` with the exact result reported. No test removed or weakened.
+- Update `docs/agent-knowledge/state-and-performance.md` with the read-through reader and the
+  Part A outcome, and the AGENTS.md tree for any new module or script.
