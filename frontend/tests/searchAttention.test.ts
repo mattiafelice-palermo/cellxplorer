@@ -3,7 +3,7 @@ import test from "node:test";
 
 import {
   actionableAttentionCount, attentionFileFolder, attentionRelativeFolder, defaultAttentionReason, formatAttentionSize,
-  attentionRetrySettled, attentionSnapshotUse, SEARCH_ATTENTION_INFO, searchRootHasAttentionFiles, visibleAttentionReasons,
+  attentionKeepsWaiting, attentionRetrySettled, attentionSnapshotUse, SEARCH_ATTENTION_INFO, searchRootHasAttentionFiles, visibleAttentionReasons,
 } from "../src/searchAttention.ts";
 
 test("only unreadable files and missing headers are actionable", () => {
@@ -58,8 +58,22 @@ test("a held view keeps its counts, and its rows only on its own reason and page
   assert.deepEqual(attentionSnapshotUse({ ...base, retryActive: false }), { totals: false, files: false });
 });
 
-test("a Retry is settled only when both lists were read after polling stopped", () => {
-  assert.equal(attentionRetrySettled({ polling: true, pollingEndedAt: 0, totalsUpdatedAt: 5, filesUpdatedAt: 5 }), false);
-  assert.equal(attentionRetrySettled({ polling: false, pollingEndedAt: 10, totalsUpdatedAt: 12, filesUpdatedAt: 9 }), false);
-  assert.equal(attentionRetrySettled({ polling: false, pollingEndedAt: 10, totalsUpdatedAt: 12, filesUpdatedAt: 11 }), true);
+test("a hold settles only when both lists were read after polling stopped", () => {
+  const read = (dataUpdatedAt: number, errorUpdatedAt = 0) => ({ dataUpdatedAt, errorUpdatedAt });
+  const base = { polling: false, resuming: false, pollingEndedAt: 10, totals: read(12), files: read(11) };
+  assert.equal(attentionRetrySettled(base), true);
+  assert.equal(attentionRetrySettled({ ...base, polling: true, pollingEndedAt: 0 }), false);
+  assert.equal(attentionRetrySettled({ ...base, files: read(9) }), false);
+  // A failed read after polling ended settles it too.
+  assert.equal(attentionRetrySettled({ ...base, files: read(9, 13) }), true);
+  // Not while the waiting-files poll is about to start again.
+  assert.equal(attentionRetrySettled({ ...base, resuming: true }), false);
+});
+
+test("the waiting-files poll stops once the waiting count stays the same", () => {
+  assert.equal(attentionKeepsWaiting({ count: 3, unchanged: 0 }), true);
+  assert.equal(attentionKeepsWaiting({ count: 3, unchanged: 4 }), true);
+  assert.equal(attentionKeepsWaiting({ count: 3, unchanged: 5 }), false);
+  assert.equal(attentionKeepsWaiting({ count: 0, unchanged: 0 }), false);
+  assert.equal(attentionKeepsWaiting({ count: -1, unchanged: 0 }), false);
 });

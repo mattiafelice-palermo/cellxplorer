@@ -379,3 +379,45 @@ Reviewed at `3a584349` in light and dark at 1440×900 and 1366×768. Not clean: 
 | 4 | Nit | The already-imported alert bolds its Cell name; the duplicate alert did not bold its kept file. | Fixed: both bold. |
 
 Outside Spec 129: the Quick access panel of Load cells is an empty box for about a second on a cold first open.
+
+## Round 7
+
+### Step 1: code review
+
+Reviewed `3a584349..e8a8527b`. Not clean: 3 low, 3 nits.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | Low | A list opened during a scan never polled for files still waiting after it. | Fixed: any scan end the list sees, and any Retry, turns on the waiting-files poll; it no longer depends on the user's Retry. |
+| 2 | Low | A stray "Unreadable (0)" tab when the list opened during a scan (the fall-back reason was kept before counts loaded). | Fixed: tabs are kept only once counts exist, and reset for each location. |
+| 3 | Low | Focus fell to the page when the reason tabs disappeared while focused. | Fixed with step 2 #1. |
+| 4 | Nit | "Checking again…" showed when the list was not held (first load, a failed rows request). | Fixed: held views show a quiet placeholder; otherwise "Loading files…" or the error. |
+| 5 | Nit | Another location's rows could show dimmed under the next location (predates this round). | Fixed: placeholder rows only within one location. |
+| 6 | Nit | The new release rules were computed inline and untested. | Fixed: `attentionRetrySettled` and `attentionKeepsWaiting` take them, with tests. |
+
+### Step 2: browser exercise
+
+Exercised at `e8a8527b`. Not clean: 4 low, 4 nits. The round-6 repros pass.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | Low | After a Retry removed the button, focus went to the status line, from where Tab left the dialog (the focus trap only wraps from its last tabbable element). | Fixed: when an update removes the focused element (Retry or the tabs), focus goes to the dialog's close button. |
+| 2 | Low | Reopening the list after closing it during a Retry put focus on the status line. | Fixed with #1: the status line no longer takes focus, and focus is only moved when it fell to the page. |
+| 3 | Low | A list opened during a scan kept a stale "Waiting (1)" tab after it. | Fixed with step 1 #1. |
+| 4 | Low | A list reopened during a scan chose its reason from cached totals from before the scan and kept it. | Fixed: the first reason comes from totals read since the list opened. |
+| 5 | Nit | The status line lagged the spinning Retry while its request was in flight. | Fixed. |
+| 6 | Nit | A failed re-read ended the hold with "Checked again.". | Fixed: "The list could not be read again." |
+| 7 | Nit | Closing from the all-clear state dropped focus (its View files link is gone). | Fixed: focus goes to the location's Rescan. |
+| 8 | Nit | The all-clear state kept the title "Files not fully indexed". | Fixed: "All files indexed", with "Nothing in this location needs attention." |
+
+### Step 3: UI/UX quality and fit
+
+Reviewed at `e8a8527b` in light and dark at 1440×900 and 1366×768. Not clean: 2 low, 3 nits.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | Low | Three busy signals for one Retry on a view without held rows (two spinners and "Checking again…" twice). | Fixed: that view shows "Files show when the check ends." without a spinner. |
+| 2 | Low | An empty "Unreadable (0)" tab when the list opened during a scan. | Fixed with step 1 #2. Opening on Excluded while files wait follows the fixed reason order; kept. |
+| 3 | Nit | F's Retry spinner was teal while other loading buttons use the text colour. | Fixed: text colour. D keeps Mantine's own loading button, as the app's other buttons do. |
+| 4 | Nit | In dark mode the gray alert titles were dimmer than their text. | Fixed: the bright text colour. |
+| 5 | Nit | The dialog shrinks at all-clear. | Declined: the end state, like the shorter dialog with one reason left (round 4, step 2 #6); the height holds while the Retry runs. |

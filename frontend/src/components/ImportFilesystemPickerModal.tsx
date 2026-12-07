@@ -1925,7 +1925,7 @@ export function ImportFilesystemPickerModal({
                             </Group>
                           </Group>}
                         {selectedPreviewOnlineOnly ? (
-                          <Alert color="gray" variant="light" icon={<IconCloud size={16} color={ONLINE_ONLY_ICON_COLOR} />} title={ONLINE_ONLY_LABEL} styles={{ title: { color: "var(--mantine-color-text)" } }}>
+                          <Alert color="gray" variant="light" icon={<IconCloud size={16} color={ONLINE_ONLY_ICON_COLOR} />} title={ONLINE_ONLY_LABEL} styles={{ title: { color: "var(--mantine-color-bright)" } }}>
                             <Stack gap="xs" align="flex-start">
                               <Text size="sm">
                                 {`This file is stored online only. A preview downloads it to this computer${selectedPreviewEntry.size !== null && selectedPreviewEntry.size !== undefined ? ` (${formatMegabytes(selectedPreviewEntry.size)})` : ""}.`}
@@ -1944,7 +1944,7 @@ export function ImportFilesystemPickerModal({
                         ) : previewCloudCheckFailed ? (
                           // Same layout as the online-only alert above: the user
                           // makes the same choice.
-                          <Alert color="gray" variant="light" icon={<IconCloud size={16} />} title="Could not check this file" styles={{ title: { color: "var(--mantine-color-text)" } }}>
+                          <Alert color="gray" variant="light" icon={<IconCloud size={16} />} title="Could not check this file" styles={{ title: { color: "var(--mantine-color-bright)" } }}>
                             <Stack gap="xs" align="flex-start">
                               <Text size="sm">If it is stored online only, a preview downloads it to this computer.</Text>
                               <Button size="compact-sm" variant="default" onClick={() => setPreviewDownloadAllowed((current) => new Set([...current, selectedPreviewEntry.path]))}>

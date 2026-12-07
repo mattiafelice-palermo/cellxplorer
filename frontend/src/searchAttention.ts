@@ -139,17 +139,37 @@ export function attentionSnapshotUse(state: {
   return { totals, files: totals && state.hasSnapshotFiles && state.sameView };
 }
 
+/** How many unchanged polls of the waiting count end the waiting-files poll. */
+export const ATTENTION_WAITING_POLLS = 5;
+
 /**
- * A hold is over once polling stopped and both lists were read again since.
- * Pass each list's latest data or error time, so a failed read ends it too, and
- * pass `polling` true when polling is about to resume.
+ * After a scan, the list keeps polling while files still wait for their
+ * header, until the waiting count stays the same for a few polls (a scan that
+ * stopped early, such as an offline location, leaves files waiting).
+ */
+export function attentionKeepsWaiting(seen: { count: number; unchanged: number }): boolean {
+  return seen.count > 0 && seen.unchanged < ATTENTION_WAITING_POLLS;
+}
+
+interface QueryTimes {
+  dataUpdatedAt: number;
+  errorUpdatedAt: number;
+}
+
+/**
+ * A hold is over once polling stopped and both lists were read again since;
+ * a failed read counts, so a list that cannot be read never stays held.
+ * `resuming` is true when the waiting-files poll is about to start again in
+ * the same commit, before `polling` reflects it.
  */
 export function attentionRetrySettled(state: {
   polling: boolean;
+  resuming: boolean;
   pollingEndedAt: number;
-  totalsUpdatedAt: number;
-  filesUpdatedAt: number;
+  totals: QueryTimes;
+  files: QueryTimes;
 }): boolean {
-  return !state.polling && state.pollingEndedAt > 0
-    && state.totalsUpdatedAt > state.pollingEndedAt && state.filesUpdatedAt > state.pollingEndedAt;
+  const readAt = (times: QueryTimes) => Math.max(times.dataUpdatedAt, times.errorUpdatedAt);
+  return !state.polling && !state.resuming && state.pollingEndedAt > 0
+    && readAt(state.totals) > state.pollingEndedAt && readAt(state.files) > state.pollingEndedAt;
 }

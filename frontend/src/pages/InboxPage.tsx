@@ -937,7 +937,7 @@ function FolderImportSelectionModal({
                 </div>
                 {focusedOnlineOnly ? (
                   <Alert color="gray" variant="light" icon={<IconCloud size={16} color={ONLINE_ONLY_ICON_COLOR} />} title={ONLINE_ONLY_LABEL}
-                    styles={{ title: { color: "var(--mantine-color-text)" } }}>
+                    styles={{ title: { color: "var(--mantine-color-bright)" } }}>
                     <Stack gap="xs" align="flex-start">
                       <Text size="sm">{`This file is stored online only. A preview downloads it to this computer (${formatBytes(focusedCandidate.size)}).`}</Text>
                       <Button size="compact-sm" variant="default" onClick={() => setPreviewDownloadAllowed((current) => new Set([...current, focusedCandidate.path ?? ""]))}>
