@@ -7,6 +7,14 @@ export function StickyTableScrollArea({ children }: { children: ReactNode }) {
   const content = useRef<HTMLDivElement>(null);
   const scrollbar = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, overflowing: false });
+  // Spec 129.2 D: pinned columns fade the content passing under them, only
+  // while some of it is actually hidden on the right.
+  const markHiddenRight = () => {
+    const view = viewport.current;
+    if (!view) return;
+    if (view.scrollWidth - view.clientWidth - view.scrollLeft > 1) view.dataset.contentHiddenRight = "";
+    else delete view.dataset.contentHiddenRight;
+  };
 
   useLayoutEffect(() => {
     const measure = () => {
@@ -16,6 +24,7 @@ export function StickyTableScrollArea({ children }: { children: ReactNode }) {
       const overflowing = width > view.clientWidth + 1;
       setSize(current => current.width === width && current.overflowing === overflowing
         ? current : { width, overflowing });
+      markHiddenRight();
     };
     const observer = new ResizeObserver(measure);
     if (viewport.current) observer.observe(viewport.current);
@@ -27,6 +36,7 @@ export function StickyTableScrollArea({ children }: { children: ReactNode }) {
   return <>
     <div ref={viewport} className={classes.viewport} style={{ paddingBottom: size.overflowing ? 32 : 0 }} onScroll={() => {
       if (scrollbar.current && viewport.current) scrollbar.current.scrollLeft = viewport.current.scrollLeft;
+      markHiddenRight();
     }}>
       <div ref={content} className={classes.content}>{children}</div>
     </div>

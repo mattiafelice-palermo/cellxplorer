@@ -744,8 +744,9 @@ const LibraryCellRow = memo(function LibraryCellRow({
         </Text>
       </Table.Td>
       <Table.Td><Text size="xs" c="dimmed">{cell.last_data_update_at ? new Date(cell.last_data_update_at + (/Z$|[+-]\d\d:\d\d$/.test(cell.last_data_update_at) ? "" : "Z")).toLocaleString() : "—"}</Text></Table.Td>
-      <Table.Td className={cellTableClasses.actions} style={{ backgroundColor: selected
-        ? "light-dark(var(--mantine-primary-color-0), var(--mantine-primary-color-9))" : undefined }}>
+      <Table.Td className={cellTableClasses.actions} style={selected
+        ? { "--cell-actions-bg": "light-dark(var(--mantine-primary-color-0), var(--mantine-primary-color-9))" } as React.CSSProperties
+        : undefined}>
         <Group
           gap="xs"
           justify="end"

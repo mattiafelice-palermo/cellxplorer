@@ -1,14 +1,35 @@
 .actions,
 .actionsHeader {
+  /* The pinned cell's own color, also used by its fade (Spec 129.2 D). */
+  --cell-actions-bg: var(--mantine-color-body);
   position: sticky;
   right: 0;
   z-index: 2;
-  background: var(--mantine-color-body);
+  background: var(--cell-actions-bg);
   box-shadow: -1px 0 0 var(--mantine-color-default-border);
 }
 .actionsHeader { z-index: 3; }
 .row:hover .actions {
-  background: var(--table-highlight-on-hover-color, light-dark(var(--mantine-color-gray-1), var(--mantine-color-dark-5)));
+  --cell-actions-bg: var(--table-highlight-on-hover-color, light-dark(var(--mantine-color-gray-1), var(--mantine-color-dark-5)));
+}
+
+/* Spec 129.2 D: while columns run under the pinned Actions column, their
+   content fades out just before it instead of being cut at its edge. */
+.actions::before,
+.actionsHeader::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 100%;
+  width: 28px;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(to right, transparent, var(--cell-actions-bg));
+}
+:global([data-content-hidden-right]) .actions::before,
+:global([data-content-hidden-right]) .actionsHeader::before {
+  opacity: 1;
 }
 
 .row[data-import-highlight] > td:not(.actions) { position: relative; }
