@@ -181,6 +181,18 @@ isolated library, run Vite on another port with `VITE_BACKEND_PORT` set to the i
 Starting the isolated backend through the preview tool also opens a tab on its built page: close it
 at once.
 
+**Vite dev does not show the production stylesheet order.** In dev, styles are injected in import
+order, so `@mantine/core/styles.css` (first in `main.tsx`) always comes first. The production build
+links the CSS of shared chunks the entry imports eagerly *before* the entry's own CSS, which holds
+Mantine's. A CSS module whose rule has the same specificity as a Mantine rule then loses in the
+installed app only. Spec 129 G made `LibraryPage` import `ImportModalShell` eagerly, so its
+`.content` rule lost to Paper's `display: block` and the modal's `height: auto`, and Load cell files
+opened as an empty dialog in the installed build while every dev-server check looked right. Where a
+module overrides a property Mantine sets on the same element, double the class (`.content.content`,
+pinned by `frontend/tests/importModalShellCascade.test.ts`). To check a built bundle against an
+isolated backend, load it in Playwright with `page.route` serving `frontend/dist` and rewriting
+every `127.0.0.1:8642` request to the isolated port, aborting anything else.
+
 **Keep an isolated data root's path short.** Cache files sit about 150 characters below the data
 root (`cache/<hash prefix>/<hash>/raw__...parquet.candidate-<uuid>` and
 `cache/analysis/results/<family>/...json.gz.tmp-<uuid>`), so a root under a long temporary folder

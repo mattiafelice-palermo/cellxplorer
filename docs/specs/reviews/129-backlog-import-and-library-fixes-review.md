@@ -461,3 +461,17 @@ counts are live and the list area says the files are being checked; the rows ret
 check ends. The spec records the behaviour under Measurements and findings. The simplified list
 was checked in the browser: a Retry kept focus and the dialog height, the alert stayed orange,
 and the rows came back with "Checked again." when the scan ended.
+
+## After the rounds: the installed test build
+
+The owner installed the Spec129 Test build and found **Load cell files** open with an empty body:
+only the title and the Cancel and Continue buttons. Spec 129 G made the Library page import the
+dialog frame eagerly, so the production build links `ImportModalShell`'s stylesheet before
+Mantine's; its single-class `.content` rule then lost to Paper's `display: block` and the modal's
+`height: auto`, and the dialog collapsed. The Vite dev server injects Mantine's styles first, so
+no browser check in the review rounds could see it.
+
+Fixed: the content rule uses a doubled class and outranks Mantine whatever the order, pinned by
+`frontend/tests/importModalShellCascade.test.ts`. Checked on the production bundle in Playwright
+against an isolated, empty library (every call to port 8642 rewritten to it): the dialog was 137 px
+tall with `display: block` before and 810 px with `display: flex` and the full browser after.

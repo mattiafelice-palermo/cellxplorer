@@ -1,7 +1,12 @@
 /* One fixed geometry for every import step. The dialog must not resize or
    reposition as the user advances, so the height is pinned rather than derived
-   from content. */
-.content {
+   from content.
+   The doubled class outranks Mantine's own content rules (Paper's
+   display: block, the modal's height: auto) whatever order the stylesheets
+   load in. The production build links this file before Mantine's since the
+   Library page imports the shell (Spec 129 G); with a single class the dialog
+   collapsed to its title and footer in the installed app. */
+.content.content {
   position: relative;
   height: min(54rem, calc(98dvh / var(--cellxplorer-ui-zoom, 1)));
   display: flex;
