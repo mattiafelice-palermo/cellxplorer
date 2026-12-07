@@ -3,7 +3,7 @@ import test from "node:test";
 
 import {
   actionableAttentionCount, attentionFileFolder, attentionRelativeFolder, defaultAttentionReason, formatAttentionSize,
-  SEARCH_ATTENTION_INFO, searchRootHasAttentionFiles, visibleAttentionReasons,
+  attentionSnapshotUse, SEARCH_ATTENTION_INFO, searchRootHasAttentionFiles, visibleAttentionReasons,
 } from "../src/searchAttention.ts";
 
 test("only unreadable files and missing headers are actionable", () => {
@@ -46,4 +46,12 @@ test("folders are shown inside the search location", () => {
   assert.equal(attentionRelativeFolder([root, "a.ndax"].join(sep), root), "");
   assert.equal(attentionRelativeFolder([root, "batch", "b", "a.ndax"].join(sep), root + sep), ["batch", "b"].join(sep));
   assert.equal(attentionRelativeFolder(["c:", "DATA", "runs2", "a.ndax"].join(sep), root), ["c:", "DATA", "runs2"].join(sep));
+});
+
+test("the pre-Retry view holds only during the user's own Retry, on the same reason and page", () => {
+  assert.deepEqual(attentionSnapshotUse({ retryActive: true, livePending: 4, snapshotPending: 0, sameView: true }), { totals: true, files: true });
+  assert.deepEqual(attentionSnapshotUse({ retryActive: true, livePending: 4, snapshotPending: 0, sameView: false }), { totals: true, files: false });
+  assert.deepEqual(attentionSnapshotUse({ retryActive: true, livePending: 0, snapshotPending: 0, sameView: true }), { totals: false, files: false });
+  // A later scan the user did not start shows live counts.
+  assert.deepEqual(attentionSnapshotUse({ retryActive: false, livePending: 4, snapshotPending: 0, sameView: true }), { totals: false, files: false });
 });

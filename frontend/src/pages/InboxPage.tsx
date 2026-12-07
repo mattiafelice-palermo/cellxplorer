@@ -71,7 +71,7 @@ import {
   batchDuplicateOf,
   conflictFileLabels,
   draftConflictLabel,
-  withSkippedCopies,
+  skippedCopiesWithSameName,
   duplicateRemovalPlan,
   duplicateRemovalTooltip,
   existingCellNameIndex,
@@ -1520,7 +1520,11 @@ function ImportModal({
   };
   const removeConflictingFiles = () => {
     const count = nameConflicts.removable.length;
-    bulkRemove(withSkippedCopies(drafts, nameConflicts.removable), `Removed ${count} conflicting file${count === 1 ? "" : "s"} from this import.`);
+    const copies = skippedCopiesWithSameName(drafts, nameConflicts.removable);
+    bulkRemove(
+      [...nameConflicts.removable, ...copies],
+      `Removed ${count} conflicting file${count === 1 ? "" : "s"}${copies.length ? ` and ${copies.length} skipped cop${copies.length === 1 ? "y" : "ies"}` : ""} from this import.`,
+    );
   };
   const revealDraft = (stagedName: string) => {
     const index = drafts.findIndex((item) => item.staged_name === stagedName);

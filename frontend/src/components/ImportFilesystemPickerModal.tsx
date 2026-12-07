@@ -786,6 +786,7 @@ export function ImportFilesystemPickerModal({
     setDismissedUnreachable(null);
     setUnreachableRetried(false);
     setPreviewDownloadAllowed(new Set());
+    setFreshOnlineOnlyPaths(new Set());
     setPathInput("");
     setPathEditing(false);
     setPendingPathEditTarget(null);

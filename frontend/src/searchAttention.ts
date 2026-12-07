@@ -120,3 +120,23 @@ export function attentionRelativeFolder(path: string, rootPath: string): string 
 export function formatAttentionSize(bytes: number): string {
   return formatImportBytes(bytes);
 }
+
+/**
+ * Spec 129 F: a Retry scan first moves the files it reads again to "Waiting",
+ * which made an unresolved reason look resolved for the whole scan. While the
+ * user's own Retry runs and more files wait than when it was pressed, the list
+ * shows the counts from then, and the rows from then only on the same reason
+ * and page.
+ */
+export function attentionSnapshotUse(state: {
+  retryActive: boolean;
+  livePending: number | undefined;
+  snapshotPending: number | undefined;
+  sameView: boolean;
+}): { totals: boolean; files: boolean } {
+  const totals = state.retryActive
+    && state.livePending !== undefined
+    && state.snapshotPending !== undefined
+    && state.livePending > state.snapshotPending;
+  return { totals, files: totals && state.sameView };
+}

@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { get, post } from "../api";
 import {
   attentionFileFolder, attentionRelativeFolder, defaultAttentionReason, formatAttentionSize,
-  SEARCH_ATTENTION_INFO, visibleAttentionReasons, type SearchAttentionReason, type SearchAttentionResult,
+  attentionSnapshotUse, SEARCH_ATTENTION_INFO, visibleAttentionReasons, type SearchAttentionReason, type SearchAttentionResult,
 } from "../searchAttention";
 import { ONLINE_ONLY_ICON_COLOR } from "../cloudFiles";
 
@@ -70,6 +70,7 @@ export function SearchAttentionModal({
     scanEndedAt.current = 0;
     pendingSeen.current = { count: -1, unchanged: 0 };
     setSnapshot(null);
+    setRetryActive(false);
   }, [rootId]);
 
   const totals = useQuery({
@@ -80,7 +81,10 @@ export function SearchAttentionModal({
   });
   // The fall-back to the next reason is worked out here as well as in the
   // effect below, so an emptied reason is never drawn for a frame.
-  const emptiedAfterScan = reason !== null && !reasonChosen && !polling && Boolean(totals.data)
+  // A scan that ended this render has not reached the effect below yet:
+  // its totals are still the scan's half-done counts.
+  const scanJustEnded = wasScanning.current && !scanning;
+  const emptiedAfterScan = reason !== null && !reasonChosen && !polling && !scanJustEnded && Boolean(totals.data)
     && totals.data!.totals[reason] === 0 && totals.dataUpdatedAt > scanEndedAt.current;
   const shown = reason === null || emptiedAfterScan ? defaultAttentionReason(totals.data?.totals) : reason;
   // Keep the reason shown while a scan runs; once it ends, move on by itself
@@ -122,13 +126,24 @@ export function SearchAttentionModal({
   // made an unresolved reason look resolved for the whole scan. While more
   // files wait than before the Retry, the list keeps showing what it showed
   // when Retry was pressed; the Retry button spins meanwhile.
-  const [snapshot, setSnapshot] = useState<{ totals?: SearchAttentionResult; files?: SearchAttentionResult } | null>(null);
+  const [snapshot, setSnapshot] = useState<{
+    totals?: SearchAttentionResult; files?: SearchAttentionResult; shown: SearchAttentionReason; page: number;
+  } | null>(null);
+  // The user's own Retry: from its success until the polling it started ends.
+  const [retryActive, setRetryActive] = useState(false);
+  useEffect(() => {
+    if (retryActive && !polling) {
+      setRetryActive(false);
+      setSnapshot(null);
+    }
+  }, [polling, retryActive]);
   const retry = useMutation({
     mutationFn: () => post("/api/import-search/refresh", { root_id: rootId }),
-    onMutate: () => setSnapshot({ totals: totals.data, files: files.data }),
+    onMutate: () => setSnapshot({ totals: totals.data, files: files.data, shown, page }),
     onError: () => setSnapshot(null),
     onSuccess: () => {
       setRetried(true);
+      setRetryActive(true);
       setAwaitingScan(true);
       pendingSeen.current = { count: -1, unchanged: 0 };
       void queryClient.invalidateQueries({ queryKey: ["file-search-settings"] });
@@ -136,12 +151,15 @@ export function SearchAttentionModal({
     },
   });
 
-  const frozen = Boolean(
-    snapshot?.totals && polling && totals.data
-      && totals.data.totals.pending > snapshot.totals.totals.pending,
-  );
-  const viewTotals = frozen ? snapshot!.totals : totals.data;
-  const viewFiles = frozen ? snapshot!.files : files.data;
+  const snapshotUse = attentionSnapshotUse({
+    retryActive,
+    livePending: totals.data?.totals.pending,
+    snapshotPending: snapshot?.totals?.totals.pending,
+    sameView: snapshot?.shown === shown && snapshot?.page === page,
+  });
+  const frozen = snapshotUse.files;
+  const viewTotals = snapshotUse.totals ? snapshot!.totals : totals.data;
+  const viewFiles = snapshotUse.files ? snapshot!.files : files.data;
   const info = SEARCH_ATTENTION_INFO[shown];
   const total = viewFiles?.reason === shown ? viewFiles.total : viewTotals?.totals[shown] ?? 0;
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
@@ -159,9 +177,9 @@ export function SearchAttentionModal({
   const tabReasons = (Object.keys(SEARCH_ATTENTION_INFO) as SearchAttentionReason[])
     .filter((item) => heldReasons.current.has(item));
   const orange = info.actionable && total > 0;
-  const retryRunning = retry.isPending || (retried && polling);
+  const retryRunning = retry.isPending || (retryActive && !paused);
   const statusText = !(retried || scanning) ? null
-    : scanning || (retried && polling && !paused) ? "Checking again…"
+    : scanning || (retryActive && !paused) ? "Checking again…"
     : paused ? "Indexing is paused. Retry runs when it resumes."
     : "Checked again.";
 

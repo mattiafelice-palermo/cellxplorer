@@ -38,16 +38,17 @@ export function batchDuplicateOf<T extends ReviewDraftLike>(drafts: readonly T[]
 }
 
 /**
- * The files to remove plus every skipped copy of them: removing a file whose
- * copy was being skipped would otherwise promote that copy into the import,
- * with the same problem.
+ * Skipped copies that would take a removed file's place with the same Cell
+ * name, and so the same conflict. A copy with its own name stays: once its
+ * first copy is gone it imports normally.
  */
-export function withSkippedCopies<T extends ReviewDraftLike>(drafts: readonly T[], names: readonly string[]): string[] {
+export function skippedCopiesWithSameName<T extends ReviewDraftLike>(drafts: readonly T[], names: readonly string[]): string[] {
   const removing = new Set(names);
-  const copies = [...batchDuplicateOf(drafts)]
-    .filter(([, first]) => removing.has(first.staged_name))
+  const nameOf = new Map(drafts.map((draft) => [draft.staged_name, draft.cell_name.trim()]));
+  return [...batchDuplicateOf(drafts)]
+    .filter(([copy, first]) => removing.has(first.staged_name) && !removing.has(copy)
+      && nameOf.get(copy) === nameOf.get(first.staged_name))
     .map(([copy]) => copy);
-  return [...names, ...copies.filter((copy) => !removing.has(copy))];
 }
 
 /** Drafts that become Cells: not already imported and not an extra in-batch copy. */
