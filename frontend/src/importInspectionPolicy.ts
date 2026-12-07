@@ -102,3 +102,51 @@ export function formatSkippedFolderSourcesSummary(
   }
   return `Skipped ${registered} already-imported file${registered === 1 ? "" : "s"}`;
 }
+
+/**
+ * Spec 129.2 B: when an inspection leaves some files out, the files it read
+ * are kept, so Continue on the remaining selection does not read them again.
+ * Returns the kept results for the selected paths, in selection order, and
+ * the paths that still need an inspection.
+ */
+export function reuseImportInspection<T extends Pick<ImportPreview, "source_path">>(
+  paths: readonly string[],
+  kept: readonly T[],
+): { reused: T[]; toInspect: string[] } {
+  const byPath = new Map<string, T>();
+  for (const file of kept) {
+    const path = file.source_path?.trim();
+    if (path) byPath.set(normalizeInspectionPath(path), file);
+  }
+  const reused: T[] = [];
+  const toInspect: string[] = [];
+  const seen = new Set<string>();
+  for (const path of paths) {
+    const key = normalizeInspectionPath(path.trim());
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const file = byPath.get(key);
+    if (file) reused.push(file);
+    else toInspect.push(path);
+  }
+  return { reused, toInspect };
+}
+
+/** Inspected files in the order their paths were selected; unmatched files keep their place at the end. */
+export function orderInspectedFiles<T extends Pick<ImportPreview, "source_path">>(
+  paths: readonly string[],
+  files: readonly T[],
+): T[] {
+  const rank = new Map<string, number>();
+  paths.forEach((path, index) => {
+    const key = normalizeInspectionPath(path.trim());
+    if (!rank.has(key)) rank.set(key, index);
+  });
+  const position = (file: T) => {
+    const path = file.source_path?.trim();
+    return path ? rank.get(normalizeInspectionPath(path)) ?? paths.length : paths.length;
+  };
+  return files.map((file, index) => ({ file, index }))
+    .sort((left, right) => position(left.file) - position(right.file) || left.index - right.index)
+    .map(({ file }) => file);
+}

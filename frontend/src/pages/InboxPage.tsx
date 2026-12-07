@@ -159,6 +159,8 @@ import {
   importInspectionFailurePathSet,
   importSelectableInspectionPaths,
   mergeImportInspectionFailures,
+  orderInspectedFiles,
+  reuseImportInspection,
   type ImportInspectionFailure,
 } from "../importInspectionPolicy";
 
@@ -3012,6 +3014,14 @@ function useImportRequestControl(
 ) {
   const abortControllerRef = useRef<AbortController | null>(null);
   const cancelTokenRef = useRef<string | null>(null);
+  // Spec 129.2 B: the files an inspection read when it also left some out.
+  const keptInspectionRef = useRef<ImportPreview[]>([]);
+  const keepInspection = useCallback((files: readonly ImportPreview[]) => {
+    keptInspectionRef.current = [...files];
+  }, []);
+  const forgetInspection = useCallback(() => {
+    keptInspectionRef.current = [];
+  }, []);
 
   const beginRequest = useCallback((token: string) => {
     abortControllerRef.current?.abort();
@@ -3052,15 +3062,24 @@ function useImportRequestControl(
     jobToken,
     readModes = {},
     knownSizes,
+    reuse = false,
   }: {
     paths: string[];
     append: boolean;
     jobToken: string;
     readModes?: MprReadModes;
     knownSizes?: Record<string, number>;
+    /** Use the files kept from the previous inspection instead of reading them again. */
+    reuse?: boolean;
   }) => {
+    const { reused, toInspect } = reuse
+      ? reuseImportInspection(paths, keptInspectionRef.current)
+      : { reused: [] as ImportPreview[], toInspect: paths };
+    if (toInspect.length === 0) {
+      return Promise.resolve({ result: { files: reused, failures: [] } as ImportInspectResult, append });
+    }
     const controller = beginRequest(jobToken);
-    return inspectPathsWithReadModes(paths, readModes, (group, read_mode) => {
+    return inspectPathsWithReadModes(toInspect, readModes, (group, read_mode) => {
       if (controller.signal.aborted) {
         return Promise.reject(new DOMException("Import inspection cancelled", "AbortError"));
       }
@@ -3080,7 +3099,10 @@ function useImportRequestControl(
         { signal: controller.signal },
       );
     })
-      .then((result) => ({ result, append }))
+      .then((result) => ({
+        result: reused.length ? { ...result, files: orderInspectedFiles(paths, [...reused, ...result.files]) } : result,
+        append,
+      }))
       .finally(() => clearRequest(controller));
   }, [beginRequest, clearRequest, onSetProgressToken, updateCancelToken]);
 
@@ -3129,6 +3151,8 @@ function useImportRequestControl(
 
   return {
     cancelActive,
+    forgetInspection,
+    keepInspection,
     runInspect,
     runList,
   };
@@ -3221,8 +3245,11 @@ export function ImportCellsLauncher({
         return;
       }
       if (result.failures.length > 0) {
+        // Continue on the remaining files uses these results (Spec 129.2 B).
+        requestControl.keepInspection(result.files);
         setFolderModalOpen(true);
       } else {
+        requestControl.forgetInspection();
         setFolderModalOpen(false);
         hydrateInspection(result, append);
       }
@@ -3297,6 +3324,7 @@ export function ImportCellsLauncher({
   };
 
   const startSourceSelection = (append: boolean) => {
+    requestControl.forgetInspection();
     setNoImportableCounts(null);
     setSourceAppend(append);
     setSourceSelection(null);
@@ -3339,6 +3367,7 @@ export function ImportCellsLauncher({
       jobToken,
       readModes: sourceSelection?.readModes,
       knownSizes: buildKnownSizesMap(selected),
+      reuse: true,
     });
   };
 
@@ -3563,8 +3592,11 @@ export function InboxPage() {
         return;
       }
       if (result.failures.length > 0) {
+        // Continue on the remaining files uses these results (Spec 129.2 B).
+        requestControl.keepInspection(result.files);
         setFolderModalOpen(true);
       } else {
+        requestControl.forgetInspection();
         setFolderModalOpen(false);
         hydrateInspection(result, append);
       }
@@ -3639,6 +3671,7 @@ export function InboxPage() {
   };
 
   const startSourceSelection = (append: boolean) => {
+    requestControl.forgetInspection();
     setNoImportableCounts(null);
     setSourceAppend(append);
     setSourceSelection(null);
@@ -3681,6 +3714,7 @@ export function InboxPage() {
       jobToken,
       readModes: sourceSelection?.readModes,
       knownSizes: buildKnownSizesMap(selected),
+      reuse: true,
     });
   };
 

@@ -79,3 +79,25 @@ test("skipped folder screening summary formats zero, single, and mixed skip coun
     "Skipped 5 files (3 unsupported, 2 already imported)",
   );
 });
+
+test("Continue after excluded files reuses the files already inspected", async () => {
+  const { reuseImportInspection, orderInspectedFiles } = await import("../src/importInspectionPolicy.ts");
+  const a = String.raw`C:\Data\a.ndax`;
+  const b = String.raw`C:\Data\b.ndax`;
+  const c = String.raw`C:\Data\c.ndax`;
+  const bad = String.raw`C:\Data\bad.xlsx`;
+  const kept = [
+    { source_path: a, id: "a" },
+    { source_path: b, id: "b" },
+    { source_path: null, id: "orphan" },
+  ];
+  // Same remaining selection, spelled differently: nothing is read again.
+  assert.deepEqual(reuseImportInspection(["c:/data/b.ndax", a], kept),
+    { reused: [kept[1], kept[0]], toInspect: [] });
+  // A file selected again after the banner, or one never inspected, is read.
+  assert.deepEqual(reuseImportInspection([a, bad, a], kept), { reused: [kept[0]], toInspect: [bad] });
+  assert.deepEqual(reuseImportInspection([a], []), { reused: [], toInspect: [a] });
+  // Reused and new results come back in selection order.
+  const fresh = { source_path: c, id: "c" };
+  assert.deepEqual(orderInspectedFiles([c, a, b], [kept[0], kept[1], fresh]).map(file => file.id), ["c", "a", "b"]);
+});
