@@ -45,3 +45,10 @@ against the code before it was fixed.
 | L3 | Low | A renamed or deleted waiting file kept blocking Append on the real one. | Fixed. Waiting entries missing from a complete listing are removed; an incomplete listing removes nothing. |
 | L4 | Low | An update-after-check job could adopt a changed tail that had become online only (silent download). | Fixed. Skipped with reason `online_only` unless Download without asking is on. |
 | L5 | Low | The in-app browser checks, before/after page and Part A screenshots were not made. | Pending (decision 28): starting the disposable dev servers needs an interactive approval that an unattended run cannot give. The real-file landmarks and EC-Lab parity are also pending. |
+
+## Round 4 (reviewed up to 7de34c9a; fixes in c4a225c1)
+
+| ID | Severity | Finding | Resolution |
+|---|---|---|---|
+| H1 | High | With the default start-time ordering, two or more online-only files in a tracked folder could never be appended: each Append moved the hold to the other file. | Fixed. An appended file is always read before any hold; if other online-only files are still unread it waits as `read_waiting_for_order` with its approval kept, and Append moves to the next file. Once all are read they attach in start-time order in one check. 16-case test over 2–3 files, both orders, monitoring on and off. Decisions 50 (amends 46). |
+| L1 | Low | An Append held the folder-tracking lock for the whole download, stalling scheduled source checks. | Fixed. The scheduled pass skips its round while an Append holds the lock. Decision 51. |
