@@ -66,6 +66,17 @@ including preserving `null` when a dialog has closed. The save/rename modal
 regressions in `frontend/tests/analysisSaveInputEvents.test.ts` execute production
 handlers after dispatch cleanup, with intervening state changes and cancellation.
 
+Keep a text field's draft out of a large component's state. Before Spec 131 C the Load cells
+path draft was state of `ImportFilesystemPickerModal.tsx`, so every key press (typing,
+Backspace, Delete) re-ran that whole ~2,170-line component: every hook and memo dependency
+check, the unmemoised derived values, the visible window of folder rows, the mounted (even
+when hidden) `IndexedSourceSearch`, Quick access, the review panel and the preview. That was
+the visible per-key lag. `ImportPathEditor` (`components/ImportAddressBar.tsx`) now owns the
+draft and calls the picker only on Enter, Escape, blur, or to clear a shown error;
+`frontend/tests/importAddressBar.test.ts` runs the production editor under a minimal hook
+runtime and asserts no key press reaches a picker setter. Apply the same split to any other
+search or filter field inside a big modal whose value is only needed on commit.
+
 ## Import readability and source identity
 
 Import discovery checks Cell ownership before disabling a source. Removing a Cell can

@@ -42,6 +42,7 @@ import { useElementSize } from "@mantine/hooks";
 import {
   IconArrowDown,
   IconArrowLeft,
+  IconArrowRight,
   IconArrowUp,
   IconAlertTriangle,
   IconChevronDown,
@@ -116,12 +117,19 @@ import {
   IMPORT_BROWSER_LEFT_PANE_MIN,
 } from "../importBrowserSelection";
 import {
-  importPathEditAction,
   importPathsEqual,
-  parseImportPathBreadcrumbs,
   shouldEnterImportPathEdit,
 } from "../importPathBreadcrumbs";
-import { previousImportFolder, recordImportFolderVisit } from "../importFolderHistory";
+import {
+  EMPTY_IMPORT_FOLDER_HISTORY,
+  nextImportFolder,
+  previousImportFolder,
+  recordImportFolderNavigation,
+  type ImportFolderHistory,
+  type ImportFolderHistoryMove,
+} from "../importFolderHistory";
+import { placeImportPathCaretAtEnd } from "../importPathDisplay";
+import { ImportPathBreadcrumbBar, ImportPathEditor } from "./ImportAddressBar";
 import {
   importStillUnreachableText,
   importUnreachableFolderText,
@@ -302,6 +310,7 @@ export function ImportFilesystemPickerModal({
   // Importing them asks in the caller, after list-sources (useOnlineOnlyImportGate).
   const [previewDownloadAllowed, setPreviewDownloadAllowed] = useState<ReadonlySet<string>>(new Set());
   const [onlineOnlyAutoDownload] = useOnlineOnlyAutoDownload();
+  // Spec 131 C: the committed path only; the typing draft lives in ImportPathEditor.
   const [pathInput, setPathInput] = useState("");
   const [pathEditing, setPathEditing] = useState(false);
   const [pendingPathEditTarget, setPendingPathEditTarget] = useState<string | null>(null);
@@ -309,8 +318,8 @@ export function ImportFilesystemPickerModal({
   const pathInputRef = useRef<HTMLInputElement>(null);
   const lastValidPathRef = useRef<string | null>(null);
   const lastSuccessfulBrowseRef = useRef<ImportBrowseResult | null>(null);
-  const [folderHistory, setFolderHistory] = useState<readonly string[]>([]);
-  const backTargetRef = useRef<string | null>(null);
+  const [folderHistory, setFolderHistory] = useState<ImportFolderHistory>(EMPTY_IMPORT_FOLDER_HISTORY);
+  const historyMoveRef = useRef<ImportFolderHistoryMove | null>(null);
   const historyInitialRequestRef = useRef<{ path: string | null } | null>(null);
   const [search, setSearch] = useState("");
   const [fileFilters, setFileFilters] = useState<ImportBrowserFilters>(EMPTY_IMPORT_BROWSER_FILTERS);
@@ -896,8 +905,8 @@ export function ImportFilesystemPickerModal({
       ? null
       : window.localStorage.getItem(IMPORT_LAST_FOLDER_STORAGE_KEY);
     const startingPath = mode === "folder" ? initialPath ?? null : initialPath ?? lastFolder;
-    setFolderHistory([]);
-    backTargetRef.current = null;
+    setFolderHistory(EMPTY_IMPORT_FOLDER_HISTORY);
+    historyMoveRef.current = null;
     historyInitialRequestRef.current = { path: startingPath };
     lastValidPathRef.current = null;
     lastSuccessfulBrowseRef.current = null;
@@ -966,9 +975,9 @@ export function ImportFilesystemPickerModal({
       historyInitialRequestRef.current = null;
       lastValidPathRef.current = path;
       lastSuccessfulBrowseRef.current = data;
-      const backTarget = backTargetRef.current;
-      backTargetRef.current = null;
-      if (!indexedScope) setFolderHistory(current => recordImportFolderVisit(current, path, backTarget));
+      const move = historyMoveRef.current;
+      historyMoveRef.current = null;
+      if (!indexedScope) setFolderHistory(current => recordImportFolderNavigation(current, path, move));
     }
   }, [opened, indexedScope, requestedPath, browseQuery.data, browseQuery.isError, browseQuery.isPlaceholderData, browseQuery.isFetching]);
 
@@ -1019,8 +1028,7 @@ export function ImportFilesystemPickerModal({
     if (!pathEditing) return;
     const input = pathInputRef.current;
     if (!input) return;
-    input.focus();
-    input.select();
+    placeImportPathCaretAtEnd(input);
   }, [pathEditing]);
 
   useEffect(() => {
@@ -1079,7 +1087,7 @@ export function ImportFilesystemPickerModal({
   const navigate = (path: string | null) => {
     historyInitialRequestRef.current = null;
     setStartFailure(null);
-    backTargetRef.current = null;
+    historyMoveRef.current = null;
     pendingRevealRef.current = null;
     setIndexedScope(false);
     headerHintGeneration.current += 1;
@@ -1102,17 +1110,21 @@ export function ImportFilesystemPickerModal({
     setPendingPathEditTarget(null);
   };
 
-  const previousFolder = previousImportFolder(folderHistory);
-  const goBack = () => {
-    if (!previousFolder || browseQuery.isFetching) return;
-    const retryFailedBack = browseQuery.isError && requestedPath
-      && importPathsEqual(requestedPath, previousFolder);
-    navigate(previousFolder);
-    backTargetRef.current = previousFolder;
+  const previousFolder = previousImportFolder(folderHistory.visits);
+  const forwardFolder = nextImportFolder(folderHistory);
+  const moveThroughHistory = (kind: ImportFolderHistoryMove["kind"]) => {
+    const target = kind === "back" ? previousFolder : forwardFolder;
+    if (!target || browseQuery.isFetching) return;
+    const retryFailedMove = browseQuery.isError && requestedPath
+      && importPathsEqual(requestedPath, target);
+    navigate(target);
+    historyMoveRef.current = { kind, target };
     // A disconnected folder keeps the same failed query key. Retry it when
     // the user presses Back again after reconnecting, without losing history.
-    if (retryFailedBack) void browseQuery.refetch();
+    if (retryFailedMove) void browseQuery.refetch();
   };
+  const goBack = () => moveThroughHistory("back");
+  const goForward = () => moveThroughHistory("forward");
 
   const refreshFolder = () => {
     readabilityRefreshEpochRef.current += 1;
@@ -1137,7 +1149,7 @@ export function ImportFilesystemPickerModal({
 
   const cancelPathEdit = () => {
     historyInitialRequestRef.current = null;
-    backTargetRef.current = null;
+    historyMoveRef.current = null;
     setPendingPathEditTarget(null);
     setPathEditError(null);
     setPathEditing(false);
@@ -1149,30 +1161,23 @@ export function ImportFilesystemPickerModal({
     setPathInput(currentPath ?? "");
   };
 
-  const handlePathEditKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    const action = importPathEditAction(event.key, pathInput);
-    if (!action) return;
-    event.preventDefault();
-    if (action === "cancel") {
-      // Escape belongs to the inline path editor first; don't let the modal
-      // also receive it and close while the user is discarding a bad path.
-      event.stopPropagation();
-      cancelPathEdit();
-      // Focus returns to the path bar instead of falling to the page.
-      window.requestAnimationFrame(() => {
-        breadcrumbNavRef.current?.querySelector<HTMLElement>('[aria-current="location"]')?.focus();
-      });
-    } else {
-      const targetPath = pathInput.trim();
-      historyInitialRequestRef.current = null;
-      backTargetRef.current = null;
-      setPathEditError(null);
-      setPendingPathEditTarget(targetPath);
-      setRequestedPath(targetPath);
-      // A typed path is opened by the user, so it is never probed; this also
-      // retries the remembered folder at full patience when it is typed again.
-      setRememberedProbePath(null);
-    }
+  const escapePathEdit = () => {
+    cancelPathEdit();
+    // Focus returns to the path bar instead of falling to the page.
+    window.requestAnimationFrame(() => {
+      breadcrumbNavRef.current?.querySelector<HTMLElement>('[aria-current="location"]')?.focus();
+    });
+  };
+
+  const submitPathEdit = (targetPath: string) => {
+    historyInitialRequestRef.current = null;
+    historyMoveRef.current = null;
+    setPathEditError(null);
+    setPendingPathEditTarget(targetPath);
+    setRequestedPath(targetPath);
+    // A typed path is opened by the user, so it is never probed; this also
+    // retries the remembered folder at full patience when it is typed again.
+    setRememberedProbePath(null);
   };
 
   const constrainPaneWidth = (width: number) =>
@@ -1390,7 +1395,6 @@ export function ImportFilesystemPickerModal({
   // The path shown is the folder asked for: while it loads (or while the
   // remembered folder is checked) the breadcrumb and footer already name it.
   const shownPath = (listingStale || !browseData ? requestedPath : browseData.current_path) ?? browseData?.current_path ?? pathInput;
-  const breadcrumbs = parseImportPathBreadcrumbs(shownPath);
   const pinnedPaths = quickAccess.filter((item) => item.pinned).map((item) => item.path);
   const shortcutIcon = (item: ImportQuickAccessItem) => {
     if (item.label === "Home") return <IconHome size={16} />;
@@ -1750,6 +1754,9 @@ export function ImportFilesystemPickerModal({
               <Tooltip label="Back to previous folder" withArrow>
                 <ActionIcon variant="default" size="lg" aria-label="Back to previous folder" disabled={!previousFolder || browseQuery.isFetching} onClick={goBack}><IconArrowLeft size={18} /></ActionIcon>
               </Tooltip>
+              <Tooltip label="Forward to next folder" withArrow>
+                <ActionIcon variant="default" size="lg" aria-label="Forward to next folder" disabled={!forwardFolder || browseQuery.isFetching} onClick={goForward}><IconArrowRight size={18} /></ActionIcon>
+              </Tooltip>
               <ActionIcon variant="default" size="lg" aria-label="Go to parent folder" disabled={!browseData?.parent_path || listingStale} onClick={() => navigate(browseData?.parent_path ?? null)}><IconArrowUp size={18} /></ActionIcon>
               <Paper
                 withBorder
@@ -1762,54 +1769,17 @@ export function ImportFilesystemPickerModal({
                 }}
               >
                 {pathEditing ? (
-                  <Popover
-                    opened={Boolean(pathEditError)}
-                    onClose={() => setPathEditError(null)}
-                    position="bottom-start"
-                    withArrow
-                    shadow="md"
-                    withinPortal
-                  >
-                    <Popover.Target>
-                      <TextInput
-                        ref={pathInputRef}
-                        variant="unstyled"
-                        value={pathInput}
-                        onChange={(event) => {
-                          setPathInput(event.currentTarget.value);
-                          setPathEditError(null);
-                        }}
-                        onKeyDown={handlePathEditKeyDown}
-                        // Mantine's modal listens for Escape on the window in the capture
-                        // phase; this attribute leaves Escape to the path editor.
-                        data-mantine-stop-propagation="true"
-                        onBlur={() => { if (!pendingPathEditTarget) cancelPathEdit(); }}
-                        aria-label="Current folder path"
-                        aria-invalid={Boolean(pathEditError)}
-                        style={{ flex: 1, minWidth: 0 }}
-                      />
-                    </Popover.Target>
-                    <Popover.Dropdown maw={360}>
-                      <Group align="flex-start" gap="xs" wrap="nowrap">
-                        <IconAlertTriangle size={16} color="var(--mantine-color-red-6)" />
-                        <Stack gap={2}>
-                          <Text size="sm" fw={600}>Couldn't open this folder</Text>
-                          <Text size="xs" c="dimmed" role="alert">{pathEditError}</Text>
-                        </Stack>
-                      </Group>
-                    </Popover.Dropdown>
-                  </Popover>
+                  <ImportPathEditor
+                    initialPath={pathInput}
+                    inputRef={pathInputRef}
+                    error={pathEditError}
+                    onClearError={() => setPathEditError(null)}
+                    onSubmit={submitPathEdit}
+                    onCancel={escapePathEdit}
+                    onBlur={() => { if (!pendingPathEditTarget) cancelPathEdit(); }}
+                  />
                 ) : (
-                  <Box ref={breadcrumbNavRef} component="nav" aria-label="Current folder path" style={{ flex: 1, minWidth: 0, overflowX: "auto", overflowY: "hidden", whiteSpace: "nowrap" }}>
-                    <Group gap={3} wrap="nowrap" style={{ minWidth: "max-content", minHeight: 36 }}>
-                      {breadcrumbs.map((breadcrumb, index) => <Group key={breadcrumb.targetPath} gap={3} wrap="nowrap">
-                        {index > 0 && <Text size="sm" c="dimmed" aria-hidden="true">›</Text>}
-                        <Tooltip label={breadcrumb.targetPath} withArrow>
-                          <UnstyledButton type="button" onClick={() => navigate(breadcrumb.targetPath)} aria-current={index === breadcrumbs.length - 1 ? "location" : undefined} style={{ maxWidth: 240, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", borderRadius: 4, padding: "5px 6px", color: index === breadcrumbs.length - 1 ? "var(--mantine-color-text)" : "var(--mantine-primary-color-7)" }}>{breadcrumb.label}</UnstyledButton>
-                        </Tooltip>
-                      </Group>)}
-                    </Group>
-                  </Box>
+                  <ImportPathBreadcrumbBar path={shownPath} navRef={breadcrumbNavRef} onNavigate={navigate} onEdit={enterPathEdit} />
                 )}
                 {showRefreshLoading && (
                   <Group gap={6} wrap="nowrap" ml="xs" style={{ flexShrink: 0 }} role="status" aria-live="polite">
