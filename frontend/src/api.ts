@@ -875,7 +875,7 @@ export interface SourceCheckJob {
   skipped_detached_source_ids?: number[];
   skipped_adoption_sources?: {
     file_id: number;
-    reason: "detached" | "became_historical" | "registered_identity_changed" | "source_changed_again";
+    reason: "detached" | "became_historical" | "registered_identity_changed" | "source_changed_again" | "online_only";
     message: string;
   }[];
   retry_count?: number;

@@ -363,6 +363,32 @@ class OnlineOnlyIdentityBringForwardTests(unittest.TestCase):
                 db.commit()
                 self.assertEqual(analysis_engine.usable_parser_identity(row), current)
 
+    def test_request_paths_never_stat_an_offline_or_network_source(self):
+        """Review round 3 (M1): an offline source keeps the earlier reading and
+        a network source is decided from its stored status, both without a stat;
+        repeated requests give the same identity until the status changes."""
+        from app.services import network_paths
+
+        source, current, previous, _cycles = self.seed_registered_predecessor()
+        no_stat = patch.object(analysis_engine.source_location, "stat_or_none",
+                               side_effect=AssertionError("source stat on a request path"))
+        source.location_status = "offline"
+        with no_stat:
+            for _ in range(3):
+                self.assertEqual(analysis_engine.usable_parser_identity(source), previous)
+                versions = analysis_engine.resolve_source_parser_versions([source], None, 1, True)
+                self.assertEqual(versions[source.hash], previous)
+                self.assertEqual(analysis_engine.current_source_refs([source])[0].parser_version, previous)
+        with network_paths.treat_as_network(self.root), no_stat:
+            for status, expected in (("offline", previous), ("changed", previous), ("online", current)):
+                source.location_status = status
+                for _ in range(3):
+                    self.assertEqual(analysis_engine.usable_parser_identity(source), expected, status)
+        # A local, online source still pays its one stat (round 2, L6).
+        source.location_status = "online"
+        with patch.object(scanner.cloud_files, "stat_cloud_only", return_value=True):
+            self.assertEqual(analysis_engine.usable_parser_identity(source), previous)
+
     def test_no_fallback_for_other_identities_or_without_a_registered_cache(self):
         source, current, previous, _cycles = self.seed_registered_predecessor()
         source.parser_version = current.replace("gcpl23", "gcpl21", 1)

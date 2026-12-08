@@ -1969,6 +1969,37 @@ class SourceAndReplicateTests(unittest.TestCase):
         source_location.set_location_status(source, "offline")
         self.assertEqual((source.observed_size, source.observed_mtime_ns), (4, 7))
 
+    def test_update_after_check_never_adopts_a_tail_that_became_online_only(self):
+        """Spec 131 review round 3 (L4): adopting would hash and parse the
+        placeholder, so it is skipped (left "changed") unless Download without
+        asking is on."""
+        db = self.make_session()
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "active.ndax"
+            path.write_bytes(b"new bytes")
+            cell = Cell(name="Active", cycling_status="active")
+            source = SourceFile(hash="old-hash", path=str(path), filename=path.name, size=3, ext="ndax",
+                                location_status="changed", parse_status="parsed")
+            db.add_all([cell, source])
+            db.flush()
+            test = Test(cell_id=cell.id, name="Imported file")
+            db.add(test)
+            db.flush()
+            db.add(TestFile(test_id=test.id, file_id=source.id, position=0))
+            db.commit()
+            stat = path.stat()
+            job = {"cell_id": cell.id, "hash": "old-hash", "path": str(path)}
+            signature = {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+            with patch.object(library, "stat_cloud_only", return_value=False):
+                self.assertIsNone(library._source_adoption_skip_reason(db, job, source, signature))
+            with patch.object(library, "stat_cloud_only", return_value=True):
+                reason = library._source_adoption_skip_reason(db, job, source, signature)
+                self.assertEqual(reason[0], "online_only")
+                self.assertIn("stored online only", reason[1])
+                library.cloud_files.set_auto_download(db, True)
+                db.commit()
+                self.assertIsNone(library._source_adoption_skip_reason(db, job, source, signature))
+
     def test_download_without_asking_lets_source_checks_read_online_only_files(self):
         db = self.make_session()
         with TemporaryDirectory() as tmp_name:

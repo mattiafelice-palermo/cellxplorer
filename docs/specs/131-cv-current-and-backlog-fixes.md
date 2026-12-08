@@ -373,3 +373,25 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
 43. MCP Time/Capacity values keep each current panel's derived values independently; hold ends
     come from whichever panel has them.
 44. A figure or export window spends the hold-row share on the holds inside it.
+
+**Review round 3** (findings in the review document)
+45. Amends 40: the choice between `gcpl22` and `gcpl23` runs on request paths, so it never stats
+    a share. A source stored as `offline` keeps `gcpl22` with no stat. A network path is decided
+    from its stored status alone: `online` renders at `gcpl23` (the compute path rebuilds the
+    cache from the share, as before Spec 131), anything else keeps `gcpl22`. Only a local path
+    pays one stat (online-only placeholders are local). The identity changes only when the stored
+    status, the caches or the local file change, so result-cache keys do not flip between requests.
+46. Folder tracking decides the hold before reading a file: a file held behind an earlier waiting
+    file is not hashed, opened or copied until it can follow. A held file therefore has no hash,
+    and a duplicate among held files is found only when it is read.
+47. Each folder check that read the whole listing drops waiting entries (online only, appending,
+    waiting) whose file is no longer in the folder, so a deleted or renamed file stops blocking
+    Append. An incomplete listing drops nothing. An Append's check lists the whole folder too, so
+    appending a file that has gone drops it and the next file offers Append.
+48. At startup an Append left unfinished (`download_approved`) goes back to waiting with "Append
+    again to retry"; an approved file can be appended again. The panel stops checking an Append
+    that shows no outcome after 10 minutes and shows it as **Not appended** with Append (a long
+    download that is still running finishes on its own; Append again only queues a second check).
+49. An update-after-check job skips a changed tail that is now an online-only placeholder unless
+    Download without asking is on: it stays `changed`, the job reports it skipped (reason
+    `online_only`, the size in the message). The per-file "Update from source" action is unchanged.

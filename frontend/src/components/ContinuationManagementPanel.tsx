@@ -41,9 +41,12 @@ import {
 import { findingSummary, moveSource } from "../continuationPolicy";
 import {
   finishedFolderAppends,
+  folderAppendStalled,
   folderCandidateView,
   folderTrackingInlineSummary,
   folderWatchAppendPending,
+  nextFolderAppendStallAt,
+  trackFolderAppendsSince,
 } from "../folderTrackingPolicy";
 import {
   invalidateAnalysisQueries,
@@ -165,15 +168,32 @@ export function ContinuationManagementPanel({
     refetchInterval: (query) => query.state.status === "success" && !query.state.data?.inspection_complete ? 1000 : false,
   });
 
+  // Review round 3 (L2): when each Append started, so one that never finishes
+  // stops the checking and offers Append again.
+  const folderAppendsSinceRef = useRef<ReadonlyMap<number, number>>(new Map());
+  const [folderAppendClock, setFolderAppendClock] = useState(() => Date.now());
   const folderWatchQuery = useQuery<CellFolderWatchResponse>({
     queryKey: ["cell-folder-watch", cell.id],
     queryFn: () => getCellFolderWatch(cell.id),
     enabled: cell.id > 0,
     // Spec 131 E: while an Append downloads and appends, look again until it ends.
-    refetchInterval: (query) => (folderWatchAppendPending(query.state.data?.watch?.candidates) ? 3000 : false),
+    refetchInterval: (query) => (
+      folderWatchAppendPending(query.state.data?.watch?.candidates, folderAppendsSinceRef.current, Date.now()) ? 3000 : false
+    ),
   });
   const folderWatch = folderWatchQuery.data?.watch ?? null;
   const folderWatchCandidatesRef = useRef(folderWatch?.candidates ?? []);
+  useEffect(() => {
+    const now = Date.now();
+    folderAppendsSinceRef.current = trackFolderAppendsSince(folderAppendsSinceRef.current, folderWatch?.candidates, now);
+    setFolderAppendClock(now);
+  }, [folderWatch?.candidates]);
+  useEffect(() => {
+    const at = nextFolderAppendStallAt(folderAppendsSinceRef.current, folderAppendClock);
+    if (at === null) return;
+    const timer = window.setTimeout(() => setFolderAppendClock(Date.now()), at - Date.now() + 50);
+    return () => window.clearTimeout(timer);
+  }, [folderAppendClock]);
   useEffect(() => {
     const candidates = folderWatch?.candidates ?? [];
     const finished = finishedFolderAppends(folderWatchCandidatesRef.current, candidates);
@@ -218,6 +238,12 @@ export function ContinuationManagementPanel({
   });
   const folderWatchAppendMutation = useMutation({
     mutationFn: (candidateId: number) => appendCellFolderWatchCandidate(cell.id, candidateId),
+    onMutate: (candidateId: number) => {
+      // A new Append starts its own wait.
+      const since = new Map(folderAppendsSinceRef.current);
+      since.delete(candidateId);
+      folderAppendsSinceRef.current = since;
+    },
     onSuccess: setFolderWatchResponse,
     onError: (error: Error) => notifications.show({ message: error.message, color: "red" }),
   });
@@ -445,7 +471,11 @@ export function ContinuationManagementPanel({
             <Stack gap={4} mt="xs">
               <Text size="xs" fw={700}>Files needing attention</Text>
               {folderWatch.candidates.map((candidate) => {
-                const view = folderCandidateView(candidate.status, candidate.can_append === true);
+                const view = folderCandidateView(
+                  candidate.status,
+                  candidate.can_append === true,
+                  folderAppendStalled(candidate.id, folderAppendsSinceRef.current, folderAppendClock),
+                );
                 const busy = folderWatchRetryMutation.isPending || folderWatchIgnoreMutation.isPending || folderWatchAppendMutation.isPending;
                 return (
                   <Group key={candidate.id} justify="space-between" gap="xs" wrap="nowrap">

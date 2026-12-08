@@ -214,11 +214,13 @@ export const FOLDER_CANDIDATE_WAITING_FOR_EARLIER = "waiting_for_earlier";
  * `canAppend` is the backend's `can_append`: files are appended in order, so
  * only the earliest waiting online-only file offers Append (review round 2, M2).
  */
-export function folderCandidateView(status: string, canAppend = false): FolderCandidateView {
+export function folderCandidateView(status: string, canAppend = false, stalled = false): FolderCandidateView {
   if (status === FOLDER_CANDIDATE_ONLINE_ONLY) {
     return { label: "Online only", onlineOnly: true, canAppend, canRetry: false };
   }
   if (status === FOLDER_CANDIDATE_DOWNLOAD_APPROVED) {
+    // Review round 3 (L2): an Append that made no progress for a while offers Append again.
+    if (stalled) return { label: "Not appended", onlineOnly: true, canAppend, canRetry: false };
     return { label: "Appending", onlineOnly: true, canAppend: false, canRetry: false };
   }
   if (status === FOLDER_CANDIDATE_WAITING_FOR_EARLIER) {
@@ -227,9 +229,62 @@ export function folderCandidateView(status: string, canAppend = false): FolderCa
   return { label: status, onlineOnly: false, canAppend: false, canRetry: true };
 }
 
-/** Whether an Append is under way, so the panel keeps checking until it ends. */
-export function folderWatchAppendPending(candidates: readonly { status: string }[] | null | undefined): boolean {
-  return Boolean(candidates?.some((candidate) => candidate.status === FOLDER_CANDIDATE_DOWNLOAD_APPROVED));
+/**
+ * Review round 3 (L2): how long an Append may show "Appending" without
+ * finishing before the panel stops checking and offers Append again. The
+ * backend also puts unfinished Appends back to waiting when it starts.
+ */
+export const FOLDER_APPEND_STALL_MS = 10 * 60 * 1000;
+
+/** When each approved candidate was first seen approved; others are dropped. */
+export function trackFolderAppendsSince(
+  previous: ReadonlyMap<number, number>,
+  candidates: readonly { id: number; status: string }[] | null | undefined,
+  now: number,
+): Map<number, number> {
+  const next = new Map<number, number>();
+  for (const candidate of candidates ?? []) {
+    if (candidate.status !== FOLDER_CANDIDATE_DOWNLOAD_APPROVED) continue;
+    next.set(candidate.id, previous.get(candidate.id) ?? now);
+  }
+  return next;
+}
+
+export function folderAppendStalled(
+  id: number,
+  since: ReadonlyMap<number, number>,
+  now: number,
+  limitMs = FOLDER_APPEND_STALL_MS,
+): boolean {
+  const started = since.get(id);
+  return started !== undefined && now - started >= limitMs;
+}
+
+/** The next moment an Append still running would count as stalled, or null. */
+export function nextFolderAppendStallAt(
+  since: ReadonlyMap<number, number>,
+  now: number,
+  limitMs = FOLDER_APPEND_STALL_MS,
+): number | null {
+  let next: number | null = null;
+  for (const started of since.values()) {
+    const at = started + limitMs;
+    if (at > now && (next === null || at < next)) next = at;
+  }
+  return next;
+}
+
+/** Whether an Append is under way, so the panel keeps checking until it ends or stalls. */
+export function folderWatchAppendPending(
+  candidates: readonly { id?: number; status: string }[] | null | undefined,
+  since?: ReadonlyMap<number, number>,
+  now = Date.now(),
+  limitMs = FOLDER_APPEND_STALL_MS,
+): boolean {
+  return Boolean(candidates?.some((candidate) => (
+    candidate.status === FOLDER_CANDIDATE_DOWNLOAD_APPROVED
+    && !(since && candidate.id !== undefined && folderAppendStalled(candidate.id, since, now, limitMs))
+  )));
 }
 
 /** Approved candidates that are gone from the list: appended (or no longer in the folder). */

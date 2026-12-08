@@ -3,8 +3,12 @@ import test from "node:test";
 
 import type { ImportPreview } from "../src/api.ts";
 import {
+  FOLDER_APPEND_STALL_MS,
   finishedFolderAppends,
+  folderAppendStalled,
   folderCandidateView,
+  nextFolderAppendStallAt,
+  trackFolderAppendsSince,
   folderWatchAppendPending,
   folderTrackingEligibility,
   compareFolderTrackingCandidates,
@@ -157,4 +161,24 @@ test("the panel keeps checking while an Append runs and notices when it ends (Sp
   const before = [{ id: 1, status: "download_approved" }, { id: 2, status: "online_only" }, { id: 3, status: "download_approved" }];
   assert.deepEqual(finishedFolderAppends(before, [{ id: 2 }, { id: 3 }]), [1]);
   assert.deepEqual(finishedFolderAppends(before, before), []);
+});
+
+test("an Append that never finishes stops the checking and offers Append again (review round 3, L2)", () => {
+  const candidates = [{ id: 1, status: "download_approved" }, { id: 2, status: "online_only" }];
+  const since = trackFolderAppendsSince(new Map(), candidates, 1_000);
+  assert.deepEqual([...since], [[1, 1_000]]);
+  // Later polls keep the first moment; a candidate no longer approved is dropped.
+  assert.deepEqual([...trackFolderAppendsSince(since, candidates, 5_000)], [[1, 1_000]]);
+  assert.deepEqual([...trackFolderAppendsSince(since, [{ id: 1, status: "online_only" }], 5_000)], []);
+  const limit = FOLDER_APPEND_STALL_MS;
+  assert.equal(folderWatchAppendPending(candidates, since, 1_000 + limit - 1), true);
+  assert.equal(folderAppendStalled(1, since, 1_000 + limit - 1), false);
+  assert.equal(folderWatchAppendPending(candidates, since, 1_000 + limit), false);
+  assert.equal(folderAppendStalled(1, since, 1_000 + limit), true);
+  assert.equal(folderAppendStalled(2, since, 1_000 + limit), false);
+  assert.equal(nextFolderAppendStallAt(since, 1_000), 1_000 + limit);
+  assert.equal(nextFolderAppendStallAt(since, 1_000 + limit), null);
+  assert.deepEqual(folderCandidateView("download_approved", true, false), { label: "Appending", onlineOnly: true, canAppend: false, canRetry: false });
+  assert.deepEqual(folderCandidateView("download_approved", true, true), { label: "Not appended", onlineOnly: true, canAppend: true, canRetry: false });
+  assert.deepEqual(folderCandidateView("download_approved", false, true), { label: "Not appended", onlineOnly: true, canAppend: false, canRetry: false });
 });

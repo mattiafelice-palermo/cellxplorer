@@ -2864,6 +2864,13 @@ def _source_adoption_skip_reason(
         checked_signature.get("mtime_ns"),
     ):
         return "source_changed_again", "Source changed again after the monitored stable state"
+    if stat_cloud_only(current_stat) and not cloud_files.auto_download_enabled(db):
+        # Spec 131 review round 3 (L4): the changed file is now an online-only
+        # placeholder; adopting it would hash and parse it, a silent download.
+        # It stays "changed" until it is downloaded or Download without asking is on.
+        return "online_only", cloud_files.online_only_refusal_text(
+            source_file.filename or Path(source_file.path).name, current_stat.st_size,
+        )
     return None
 
 

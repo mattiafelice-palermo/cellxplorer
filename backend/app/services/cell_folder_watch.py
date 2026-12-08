@@ -50,6 +50,13 @@ DOWNLOAD_APPROVED_MESSAGE = "Waiting to download and append."
 # earliest waiting file, so sources are never appended out of order.
 WAITING_FOR_EARLIER_STATUS = "waiting_for_earlier"
 UNREAD_WAITING_STATUSES = frozenset({ONLINE_ONLY_STATUS, DOWNLOAD_APPROVED_STATUS})
+# Review round 3 (L3): waiting entries whose file a complete folder listing no
+# longer shows (deleted or renamed) are dropped, so they hold nothing back. An
+# Append's check lists the whole folder too, so appending a vanished file drops
+# it and Append moves on to the next file.
+PRUNABLE_WAITING_STATUSES = frozenset(
+    {ONLINE_ONLY_STATUS, DOWNLOAD_APPROVED_STATUS, WAITING_FOR_EARLIER_STATUS}
+)
 logger = logging.getLogger(__name__)
 # One folder pass at a time: the scheduler's and an Append's.
 _pass_lock = threading.Lock()
@@ -241,7 +248,8 @@ def candidate_order_key(
     )
 
 
-def _iter_files(watch: CellFolderWatch) -> Iterable[Path]:
+def _iter_files(watch: CellFolderWatch, listing: dict[str, bool] | None = None) -> Iterable[Path]:
+    """The folder's files; ``listing["complete"]`` is set once the whole listing was read."""
     root = source_io_path(watch.folder_path)
     try:
         for entry in root.iterdir():
@@ -250,6 +258,8 @@ def _iter_files(watch: CellFolderWatch) -> Iterable[Path]:
                 yield path
     except OSError:
         return
+    if listing is not None:
+        listing["complete"] = True
 
 
 def preview_watch_files(config: dict[str, Any], *, limit: int = 200) -> dict[str, Any]:
@@ -319,8 +329,10 @@ def _candidate_payload(
         "attempt_count": candidate.attempt_count,
         "size": candidate.observed_size,
         # Review round 2 (M2): Append only on the earliest waiting file.
+        # Review round 3 (L2): an approved file is offered again too; the
+        # panel shows it only once its Append has stalled.
         "can_append": (
-            candidate.status == ONLINE_ONLY_STATUS
+            candidate.status in UNREAD_WAITING_STATUSES
             and earliest_waiting is not None
             and earliest_waiting.id == candidate.id
         ),
@@ -559,10 +571,12 @@ def _scan_one_watch(
     waiting_unread: list[CellFolderWatchCandidate] = []
     listed_paths: set[str] = set()
     checked_paths: set[str] = set()
+    to_inspect: list[tuple[Path, str, CellFolderWatchCandidate]] = []
+    listing = {"complete": False}
     pending = 0
     unresolved = 0
 
-    for path in _iter_files(watch):
+    for path in _iter_files(watch, listing):
         normalized = str(path.resolve())
         listed_paths.add(normalized)
         if only_paths is not None and normalized not in only_paths:
@@ -620,6 +634,52 @@ def _scan_one_watch(
             _mark_candidate(candidate, status=ONLINE_ONLY_STATUS, message=online_only_candidate_message(refusal.size))
             waiting_unread.append(candidate)
             unresolved += 1
+            continue
+        to_inspect.append((path, normalized, candidate))
+
+    # Review round 2 (M2): files of the folder still waiting unread (also the
+    # ones an Append's narrow check skipped) hold back every later new file.
+    listed_waiting = [
+        candidate
+        for candidate in db.query(CellFolderWatchCandidate)
+        .filter(
+            CellFolderWatchCandidate.watch_id == watch.id,
+            CellFolderWatchCandidate.status.in_(sorted(UNREAD_WAITING_STATUSES)),
+        )
+        .all()
+        if candidate.path in listed_paths and candidate.path not in checked_paths
+    ]
+    waiting_unread.extend(listed_waiting)
+    if listing["complete"]:
+        # Review round 3 (L3): a waiting entry whose file is gone from the
+        # folder (deleted or renamed) no longer holds anything back.
+        for candidate in (
+            db.query(CellFolderWatchCandidate)
+            .filter(
+                CellFolderWatchCandidate.watch_id == watch.id,
+                CellFolderWatchCandidate.status.in_(sorted(PRUNABLE_WAITING_STATUSES)),
+            )
+            .all()
+        ):
+            if candidate.path not in listed_paths:
+                db.delete(candidate)
+    # Review round 3 (L1): the hold is decided before a file is read, so a held
+    # file is not hashed, opened or copied until it can follow. Filename order
+    # needs names only; with the start-time order every other new file waits.
+    earliest = min(waiting_unread, key=_waiting_order_key) if waiting_unread else None
+    earliest_key = _natural_filename_key(earliest.filename or "") if earliest is not None else None
+    for path, normalized, candidate in to_inspect:
+        if earliest is not None and (
+            watch.ordering_rule != "filename"
+            or _natural_filename_key(candidate.filename or "") > earliest_key
+        ):
+            candidate.hash = None
+            _mark_candidate(
+                candidate,
+                status=WAITING_FOR_EARLIER_STATUS,
+                message=waiting_for_earlier_message(earliest.filename, watch.ordering_rule),
+            )
+            pending += 1
             continue
         try:
             inspection = import_inspection.inspect_file(normalized)
@@ -687,38 +747,6 @@ def _scan_one_watch(
             unresolved += 1
             continue
         candidates.append((candidate, inspection))
-
-    # Review round 2 (M2): files of the folder still waiting unread (also the
-    # ones an Append's narrow check skipped) hold back every later new file.
-    waiting_unread.extend(
-        candidate
-        for candidate in db.query(CellFolderWatchCandidate)
-        .filter(
-            CellFolderWatchCandidate.watch_id == watch.id,
-            CellFolderWatchCandidate.status.in_(sorted(UNREAD_WAITING_STATUSES)),
-        )
-        .all()
-        if candidate.path in listed_paths and candidate.path not in checked_paths
-    )
-    if waiting_unread and candidates:
-        earliest = min(waiting_unread, key=_waiting_order_key)
-        earliest_key = _natural_filename_key(earliest.filename or "")
-        held: list[tuple[CellFolderWatchCandidate, Any]] = []
-        kept: list[tuple[CellFolderWatchCandidate, Any]] = []
-        for item in candidates:
-            later = (
-                watch.ordering_rule != "filename"
-                or _natural_filename_key(item[0].filename or "") > earliest_key
-            )
-            (held if later else kept).append(item)
-        for candidate, _inspection in held:
-            _mark_candidate(
-                candidate,
-                status=WAITING_FOR_EARLIER_STATUS,
-                message=waiting_for_earlier_message(earliest.filename, watch.ordering_rule),
-            )
-        pending += len(held)
-        candidates = kept
 
     ordered = sorted(
         candidates,
@@ -967,7 +995,9 @@ def approve_candidate_download(db: Session, cell_id: int, candidate_id: int) -> 
     )
     if candidate is None:
         raise ValueError("Folder-tracking candidate was not found.")
-    if candidate.status != ONLINE_ONLY_STATUS:
+    # Review round 3 (L2): an approved file can be appended again, for an
+    # Append that stalled; a second check waits for the first one.
+    if candidate.status not in UNREAD_WAITING_STATUSES:
         raise PermissionError("Only a file waiting because it is stored online only can be appended this way.")
     earliest = earliest_waiting_candidate(
         db.query(CellFolderWatchCandidate)
@@ -985,6 +1015,26 @@ def approve_candidate_download(db: Session, cell_id: int, candidate_id: int) -> 
     candidate.message = DOWNLOAD_APPROVED_MESSAGE
     candidate.attempt_count = 0
     return candidate
+
+
+INTERRUPTED_APPEND_MESSAGE = "The Append did not finish before CellXplorer closed. Append again to retry."
+
+
+def reset_interrupted_appends(db: Session) -> int:
+    """At startup, an approved file goes back to waiting (review round 3, L2).
+
+    An Append's check runs in this process only, so an approval left by a run
+    that closed or crashed mid-Append would otherwise show "Appending" for
+    ever while monitoring is off. Nothing is read; Append is offered again.
+    """
+    rows = (
+        db.query(CellFolderWatchCandidate)
+        .filter(CellFolderWatchCandidate.status == DOWNLOAD_APPROVED_STATUS)
+        .all()
+    )
+    for candidate in rows:
+        _mark_candidate(candidate, status=ONLINE_ONLY_STATUS, message=INTERRUPTED_APPEND_MESSAGE)
+    return len(rows)
 
 
 def _approved_candidates(db: Session, watch_id: int) -> list[CellFolderWatchCandidate]:

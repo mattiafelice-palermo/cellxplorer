@@ -998,6 +998,16 @@ its space changes only these attributes and the pinned/unpinned bits, never size
   `waiting_for_earlier`, and only the earliest waiting file by natural filename order is
   appendable (`can_append` in the payload; `approve_candidate_download` raises for another, 409).
   An Append's narrow check also takes the held files, so they follow in the same check.
+  The hold is decided before inspection (names only), so a held file is never hashed, opened or
+  copied until it can follow. Every check lists the whole folder; when the listing completed
+  (`_iter_files(watch, listing)`), waiting entries (`online_only`, `download_approved`,
+  `waiting_for_earlier`) whose file is gone are deleted, so a renamed file never blocks Append.
+  Startup puts `download_approved` back to `online_only` (`reset_interrupted_appends`, an Append
+  runs only in the process that took it), an approved file may be appended again, and the panel
+  stops polling and offers Append after `FOLDER_APPEND_STALL_MS` without an outcome.
+- An update-after-check job never adopts a changed tail that is now online only unless Download
+  without asking is on (`library._source_adoption_skip_reason`, reason `online_only`); it stays
+  `changed`.
 - The AI tools `check_files`, `import_cells` and the continuation tools refuse online-only files
   (`mcp_file_inspect.refuse_online_only` before the approval; the route guard after), naming the
   size and the file only by its label while names are hidden.
@@ -1019,7 +1029,11 @@ its space changes only these attributes and the pinned/unpinned bits, never size
   `resolve_source_parser_versions` and `current_source_refs`), so online-only and unreachable
   sources stay in new analyses, recompute and the Cell Database preview with a newer-parser
   notice. Only a file that cannot be read now without a download keeps the predecessor; a local
-  file renders at the current identity and is read again. Other bumps (Spec 123's MB column, for example) still drop such sources until their
+  file renders at the current identity and is read again. These are request paths (result-cache
+  keys, previews, navigation), so the decision never waits on a share: an `offline` source keeps
+  the predecessor without a stat, and a network path is decided by its stored `location_status`
+  alone (`online` → current, else predecessor); only a local path is stat'ed
+  (`source_readable_without_download_on_request`). Other bumps (Spec 123's MB column, for example) still drop such sources until their
   cache is rebuilt.
 - The live search watcher subscribes to name and last-write changes only, so hydration and
   "Free up space" raise no events. Do not add `FILE_NOTIFY_CHANGE_ATTRIBUTES` without handling

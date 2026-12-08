@@ -499,6 +499,14 @@ def usable_parser_identity(source_file: SourceFile) -> str:
     download keeps the earlier reading; a local, readable one is rendered at
     the current identity, so the render (and Recompute) reads it again as
     before.
+
+    Review round 3 (M1): these are request paths (result-cache keys, previews,
+    navigation), so the decision never waits on a share. A source whose stored
+    `location_status` is ``offline`` keeps the earlier reading without a stat,
+    and a network path is never stat'ed here: it is decided from its stored
+    status alone (``online`` reads at the current identity, anything else keeps
+    the earlier reading). Only a local path pays the one stat. The answer
+    changes only when the stored status, the caches or the local file change.
     """
     current = current_parser_identity(source_file)
     registered = getattr(source_file, "parser_version", None)
@@ -510,9 +518,29 @@ def usable_parser_identity(source_file: SourceFile) -> str:
         return current
     if not cache.raw_path(source_file.hash, registered).is_file():
         return current
-    if source_readable_without_download(source_file):
+    if source_readable_without_download_on_request(source_file):
         return current
     return registered
+
+
+def source_readable_without_download_on_request(source_file: SourceFile) -> bool:
+    """`source_readable_without_download` without touching a share (review round 3, M1).
+
+    An ``offline`` source is unreadable and a network path is judged by its
+    stored location status, both without file-system I/O; a local path gets
+    the one stat (online-only placeholders are local files).
+    """
+    from . import network_paths
+
+    status = getattr(source_file, "location_status", None)
+    if status == "offline":
+        return False
+    path = getattr(source_file, "path", None)
+    if not path:
+        return False
+    if network_paths.is_network_path(path):
+        return status == "online"
+    return source_readable_without_download(source_file)
 
 
 def source_readable_without_download(source_file: SourceFile) -> bool:
