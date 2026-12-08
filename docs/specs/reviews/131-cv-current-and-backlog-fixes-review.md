@@ -94,3 +94,16 @@ against the code before it was fixed.
 | L3 | Low | The per-file CP preview route re-read files after the bump without the guard. | Fixed. It uses the registered cache or reads only a local, online, unchanged, not-online-only file; otherwise 409. Decision 70. |
 
 Also noted outside this diff (pre-existing on main): the Cycles worker can fail with `'WorkerCell' object has no attribute 'tests'` for Cells without mass/capacity rows; flagged as a separate task.
+
+## Round 9 (reviewed up to 2af9c320; fixes in 11839510)
+
+| ID | Severity | Finding | Resolution |
+|---|---|---|---|
+| M1 | Medium | With monitoring off, an Append downloaded the file but left it "still preparing" for good, because nothing re-ran the inspection after its cache build. | Fixed. The Append's check waits (up to 3 minutes, ends at shutdown) for the builds it started; if still not ready the file shows "Preparing" with Retry, which re-runs the check even with monitoring off. The panel refreshes the Cell when the attach finishes. Decision 71. |
+| M2 | Medium | Large Cycles cache misses stat'ed every source sequentially on the request thread (an unreachable share could wait an SMB timeout per source). | Fixed. Offline network sources are not stat'ed; other network stats run on 4 threads within a 2-second budget, and unanswered sources keep their stored status. Serial and worker paths match. Decision 72. |
+| L1 | Low | Steps and DCIR read nothing for a BioLogic source before its newer cache existed, and cached the empty result. | Fixed. These families read the registered earlier cache until the newer one exists; the result key names the reading used. Decision 73. |
+| L2 | Low | The CP preview refused with "isn't prepared yet" although the newer cache existed. | Fixed (narrowly): it previews from the prepared cache. Decision 74. |
+| L3 | Low | Scheduled checks never cleared stale offline marks on earlier sources of running Cells. | Fixed, with the same daily and per-round limits as complete Cells. Decision 75. |
+| L4 | Low | Rechecked offline sources were always fully hashed. | Fixed. A stat equal to the registered stat clears the mark without hashing. Decision 76. |
+
+Also noted outside this diff (pre-existing): portable-report import hashes every registered source, which downloads online-only files; flagged as a separate task.
