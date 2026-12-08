@@ -972,7 +972,7 @@ export function ImportSourcePreview({
       <Stack ref={previewContentRef} gap="xs">
         {source?.exploratory && <MprReadStatus source={source} />}
       {parserNotices.map((notice, index) => (
-        <Alert key={`${notice.code}-${index}`} color="blue" title="Import note" p="xs">
+        <Alert key={`${notice.code}-${index}`} color="gray" title="Import note" p="xs">
           {notice.message}
         </Alert>
       ))}
@@ -993,7 +993,7 @@ export function ImportSourcePreview({
             <Button
               size="compact-sm"
               variant="light"
-              color={parserNoticesOnly ? "blue" : "orange"}
+              color={parserNoticesOnly ? "gray" : "orange"}
               leftSection={parserNoticesOnly ? <IconInfoCircle size={15} /> : <IconAlertTriangle size={15} />}
               onClick={() => setWarningsOpen(true)}
             >
@@ -1122,7 +1122,7 @@ export function ImportSourcePreview({
             return (
               <Alert
                 key={`${warning.code}-${warning.scope}-${index}`}
-                color={warning.severity === "info" ? "blue" : "orange"}
+                color={warning.severity === "info" ? "gray" : "orange"}
                 title={`${warning.message} (${warning.count})`}
               >
                 {examples.length > 0 && (

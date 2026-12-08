@@ -64,6 +64,25 @@ export function removeStagedDraft<T extends ImportDraftLike, G extends ImportRep
   };
 }
 
+/** Where keyboard focus goes after a review card is removed with its X. */
+export type DraftRemovalFocus = { kind: "card"; stagedName: string } | { kind: "heading" };
+
+/**
+ * Spec 131 F2: the card that takes the removed one's place (the next card), the
+ * previous card when the last one was removed, or the list heading when no card
+ * is left, so focus never falls to the page.
+ */
+export function focusAfterDraftRemoval(
+  stagedNames: readonly string[],
+  removedStagedName: string,
+): DraftRemovalFocus {
+  const removedIndex = stagedNames.indexOf(removedStagedName);
+  const remaining = stagedNames.filter((name) => name !== removedStagedName);
+  if (!remaining.length) return { kind: "heading" };
+  const index = removedIndex < 0 ? 0 : Math.min(removedIndex, remaining.length - 1);
+  return { kind: "card", stagedName: remaining[index] };
+}
+
 export function removeAllRegisteredDuplicates<T extends ImportDraftLike, G extends ImportReplicateGroupLike>(
   drafts: readonly T[],
   groups: readonly G[],

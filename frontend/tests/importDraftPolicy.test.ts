@@ -5,6 +5,7 @@ import {
   cleanupStagedReplicateGroups,
   continuedImportIsBlocked,
   exactDuplicateCount,
+  focusAfterDraftRemoval,
   includedSeparateCellDrafts,
   latePreviewBelongsToStagedDraft,
   removeAllRegisteredDuplicates,
@@ -77,4 +78,17 @@ test("an unowned source can be reused in either import mode", () => {
   const sources = [{ ...draft("retained"), import_match: { kind: "exact_duplicate" as const, registered: false } }];
   assert.equal(continuedImportIsBlocked(sources), false);
   assert.deepEqual(includedSeparateCellDrafts(sources), sources);
+});
+
+test("removing a review card moves focus to the next card, the previous one, or the heading", () => {
+  const names = ["a.ndax", "b.ndax", "c.ndax"];
+  assert.deepEqual(focusAfterDraftRemoval(names, "a.ndax"), { kind: "card", stagedName: "b.ndax" });
+  assert.deepEqual(focusAfterDraftRemoval(names, "b.ndax"), { kind: "card", stagedName: "c.ndax" });
+  // The last card has no next one: its neighbour above takes focus.
+  assert.deepEqual(focusAfterDraftRemoval(names, "c.ndax"), { kind: "card", stagedName: "b.ndax" });
+  // No card left: the list heading.
+  assert.deepEqual(focusAfterDraftRemoval(["a.ndax"], "a.ndax"), { kind: "heading" });
+  assert.deepEqual(focusAfterDraftRemoval([], "a.ndax"), { kind: "heading" });
+  // A name no longer in the list still lands on a card.
+  assert.deepEqual(focusAfterDraftRemoval(names, "gone.ndax"), { kind: "card", stagedName: "a.ndax" });
 });

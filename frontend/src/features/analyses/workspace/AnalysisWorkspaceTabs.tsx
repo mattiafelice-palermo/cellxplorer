@@ -51,7 +51,24 @@ export function AnalysisWorkspaceTabs() {
     queryKey: ["analyses", ""],
     queryFn: () => get<AnalysisSummary[]>("/api/analyses"),
   });
-  const [workspace, setWorkspace] = useState<AnalysisWorkspaceSnapshot>(loadAnalysisWorkspace);
+  const [workspace, setWorkspaceState] = useState<AnalysisWorkspaceSnapshot>(loadAnalysisWorkspace);
+  // Spec 131 F1: the latest snapshot, read outside React's update queue. Saving the tabs notifies
+  // the hidden Analysis Database, so it must happen here in effects and handlers: inside a state
+  // updater it ran while this component rendered and React warned about updating another one.
+  const workspaceRef = useRef(workspace);
+  const setWorkspace = (next: AnalysisWorkspaceSnapshot) => {
+    workspaceRef.current = next;
+    setWorkspaceState(next);
+  };
+  const updateWorkspace = (
+    compute: (current: AnalysisWorkspaceSnapshot) => AnalysisWorkspaceSnapshot,
+  ) => {
+    const current = workspaceRef.current;
+    const next = compute(current);
+    if (next === current) return;
+    setWorkspace(next);
+    saveAnalysisWorkspace(next.tabs, next.closedTabs);
+  };
   const [draggedId, setDraggedId] = useState<number | null>(null);
   const [dragTargetId, setDragTargetId] = useState<number | null>(null);
   const [dragOffsetX, setDragOffsetX] = useState(0);
@@ -141,7 +158,7 @@ export function AnalysisWorkspaceTabs() {
   useEffect(() => {
     if (activeId === null) return;
     const path = `${location.pathname}${location.search}`;
-    setWorkspace((currentWorkspace) => {
+    updateWorkspace((currentWorkspace) => {
       const current = currentWorkspace.tabs;
       const existing = current.find((tab) => tab.id === activeId);
       const title =
@@ -153,8 +170,11 @@ export function AnalysisWorkspaceTabs() {
       const next = existing
         ? current.map((tab) => (tab.id === activeId ? { ...tab, title, path } : tab))
         : [...current, { id: activeId, title, path }];
-      saveAnalysisWorkspace(next, currentWorkspace.closedTabs.filter((tab) => tab.id !== activeId));
-      return { ...currentWorkspace, tabs: next };
+      return {
+        ...currentWorkspace,
+        tabs: next,
+        closedTabs: currentWorkspace.closedTabs.filter((tab) => tab.id !== activeId),
+      };
     });
     markAnalysisWorkspaceMounted(activeId);
   }, [activeId, location.pathname, location.search, summaries]);
@@ -162,7 +182,7 @@ export function AnalysisWorkspaceTabs() {
   useEffect(() => {
     if (!analyses.data) return;
     const validIds = new Set(analyses.data.map((analysis) => analysis.id));
-    setWorkspace((currentWorkspace) => {
+    updateWorkspace((currentWorkspace) => {
       const next = currentWorkspace.tabs
         .filter((tab) => validIds.has(tab.id))
         .map((tab) => ({ ...tab, title: summaries.get(tab.id)?.title ?? tab.title }));
@@ -176,7 +196,6 @@ export function AnalysisWorkspaceTabs() {
       ) {
         return currentWorkspace;
       }
-      saveAnalysisWorkspace(next, nextClosed);
       return { version: 1, tabs: next, closedTabs: nextClosed };
     });
   }, [analyses.data, summaries]);
@@ -195,11 +214,10 @@ export function AnalysisWorkspaceTabs() {
         return next;
       });
       if (detail.title) {
-        setWorkspace((currentWorkspace) => {
+        updateWorkspace((currentWorkspace) => {
           const next = currentWorkspace.tabs.map((tab) =>
             tab.id === detail.analysisId ? { ...tab, title: detail.title! } : tab,
           );
-          saveAnalysisWorkspace(next, currentWorkspace.closedTabs);
           return { ...currentWorkspace, tabs: next };
         });
       }
@@ -265,7 +283,7 @@ export function AnalysisWorkspaceTabs() {
   };
 
   const reorderTabToIndex = (sourceId: number, insertionIndex: number) => {
-    setWorkspace((currentWorkspace) => {
+    updateWorkspace((currentWorkspace) => {
       const moved = currentWorkspace.tabs.find((tab) => tab.id === sourceId);
       if (!moved) return currentWorkspace;
       const remaining = currentWorkspace.tabs.filter((tab) => tab.id !== sourceId);
@@ -275,7 +293,6 @@ export function AnalysisWorkspaceTabs() {
       if (next.every((tab, index) => tab.id === currentWorkspace.tabs[index]?.id)) {
         return currentWorkspace;
       }
-      saveAnalysisWorkspace(next, currentWorkspace.closedTabs);
       return { ...currentWorkspace, tabs: next };
     });
   };

@@ -130,8 +130,10 @@ import {
 import { estimateImportTiming, readImportTimingHistory } from "../importTiming";
 import {
   cleanupStagedReplicateGroups,
+  focusAfterDraftRemoval,
   isRegisteredExactDuplicate,
   removeStagedDraft,
+  type DraftRemovalFocus,
 } from "../importDraftPolicy";
 import {
   importRegistrationSuccessMessage,
@@ -672,7 +674,7 @@ function FolderImportSelectionModal({
           <Paper withBorder p="xs" style={{ flex: "none" }}>
             <Group justify="space-between" align="center" gap="xs" wrap="nowrap">
               <Group gap="xs" wrap="nowrap" style={{ flex: 1, minWidth: 0 }}>
-                <IconInfoCircle size={15} color="var(--mantine-color-blue-6)" style={{ flex: "none" }} />
+                <IconInfoCircle size={15} color="var(--mantine-color-dimmed)" style={{ flex: "none" }} />
                 <Text size="xs" fw={600} truncate>
                   {skippedSummaryText}
                 </Text>
@@ -835,6 +837,7 @@ function FolderImportSelectionModal({
                         onClick={() => toggleFolder(row.node)}
                       >
                         <Checkbox
+                          aria-label={`Folder ${row.node.name}`}
                           checked={nodeKeys.length > 0 && selectedCount === nodeKeys.length}
                           indeterminate={selectedCount > 0 && selectedCount < nodeKeys.length}
                           readOnly
@@ -876,6 +879,7 @@ function FolderImportSelectionModal({
                       }}
                     >
                       <Checkbox
+                        aria-label={candidate.filename}
                         checked={selected.has(key)}
                         disabled={failed}
                         readOnly
@@ -1424,6 +1428,33 @@ function ImportModal({
     setReplicateGroups(next.groups);
     onRemoveSource(stagedName);
   };
+  // Spec 131 F2: after a card's X, focus moves to the card that takes its place,
+  // or to the list heading when none is left, instead of falling to the page.
+  const loadedFilesHeadingRef = useRef<HTMLParagraphElement | null>(null);
+  const focusAfterRemoval = useRef<{ removed: string; target: DraftRemovalFocus } | null>(null);
+  const removeCard = (stagedName: string) => {
+    focusAfterRemoval.current = {
+      removed: stagedName,
+      target: focusAfterDraftRemoval(drafts.map((item) => item.staged_name), stagedName),
+    };
+    removeSource(stagedName);
+  };
+  useEffect(() => {
+    const pending = focusAfterRemoval.current;
+    // Wait until the removed card has left the list.
+    if (!pending || drafts.some((item) => item.staged_name === pending.removed)) return;
+    focusAfterRemoval.current = null;
+    const { target } = pending;
+    const frame = window.requestAnimationFrame(() => {
+      const card = target.kind === "card"
+        ? loadedFilesViewportRef.current?.querySelector<HTMLElement>(
+          `[data-staged-name="${CSS.escape(target.stagedName)}"]`,
+        )
+        : null;
+      (card ?? loadedFilesHeadingRef.current)?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [drafts]);
 
   const selectedNames = useMemo(() => Array.from(selectedStagedNames), [selectedStagedNames]);
   const stagedNameToDraft = useMemo(
@@ -2376,7 +2407,7 @@ function ImportModal({
               >
                 <Stack gap="xs" style={{ flex: 1, minHeight: 0 }}>
                   <Group justify="space-between" wrap="nowrap" style={{ flex: "none" }}>
-                    <Text size="sm" fw={700}>
+                    <Text ref={loadedFilesHeadingRef} size="sm" fw={700} tabIndex={-1}>
                       Loaded files
                     </Text>
                    <Badge size="xs" variant="light">
@@ -2459,6 +2490,7 @@ function ImportModal({
                                  <Group align="start" wrap="nowrap">
                                    <Checkbox
                                      mt={2}
+                                     aria-label={`Select ${item.filename}`}
                                      checked={checked}
                                      onClick={(event) => event.stopPropagation()}
                                      onChange={() => toggleSelectedStagedName(item.staged_name)}
@@ -2514,7 +2546,7 @@ function ImportModal({
                                      disabled={save.isPending}
                                      onClick={(event) => {
                                        event.stopPropagation();
-                                       removeSource(item.staged_name);
+                                       removeCard(item.staged_name);
                                      }}
                                    >
                                      <IconX size={14} />
@@ -2551,7 +2583,7 @@ function ImportModal({
                 <Group gap="xs">
                   {draft.import_match && !(draft.import_match.kind === "exact_duplicate" && draft.import_match.registered) && !(draft.import_match.kind === "possible_update" && (batchDuplicates.has(draft.staged_name) || nameConflicts.byStagedName.has(draft.staged_name))) && (
                     <Badge
-                      color={draft.import_match.kind === "possible_update" ? "blue" : "orange"}
+                      color={draft.import_match.kind === "possible_update" ? "gray" : "orange"}
                       variant="light"
                     >
                       {draft.import_match.kind === "exact_duplicate" ? "indexed" : "similar file"}
@@ -2792,7 +2824,7 @@ function ImportModal({
 
               {draft.import_match && !(draft.import_match.kind === "exact_duplicate" && draft.import_match.registered) && !(draft.import_match.kind === "possible_update" && (batchDuplicates.has(draft.staged_name) || nameConflicts.byStagedName.has(draft.staged_name))) && (
                 <Alert
-                  color={draft.import_match.kind === "possible_update" ? "blue" : "orange"}
+                  color={draft.import_match.kind === "possible_update" ? "gray" : "orange"}
                   icon={draft.import_match.kind === "possible_update" ? <IconInfoCircle size={16} /> : <IconAlertTriangle size={16} />}
                 >
                   {draft.import_match.kind === "exact_duplicate" ? (

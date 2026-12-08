@@ -22,6 +22,7 @@ import {
   RangeSlider,
   ScrollArea,
   SegmentedControl,
+  Skeleton,
   Stack,
   Text,
   TextInput,
@@ -1667,6 +1668,19 @@ export function ImportFilesystemPickerModal({
             <ScrollArea h={mode === "files" ? "100%" : 560} style={mode === "files" ? { flex: 1, minHeight: 0 } : undefined} type="auto">
               <Box pr={8}>
                 <Stack gap="md">
+                {/* Spec 131 F5: on a cold first open, a placeholder the size of the
+                    four standard shortcuts holds their place, so the panel is not an
+                    empty box and nothing jumps when they arrive. */}
+                {!browseData && !navigationQuery.data && (
+                  <Stack gap={3} aria-busy="true">
+                    <Text size="sm" fw={700} c="dimmed">Quick access</Text>
+                    {[0, 1, 2, 3].map((row) => (
+                      <Box key={row} px="xs" py={6} aria-hidden="true">
+                        <Skeleton h={26} radius="sm" />
+                      </Box>
+                    ))}
+                  </Stack>
+                )}
                 {(["quick", "pinned", "recent"] as const).map((section) => {
                   const items = quickAccess.filter((item) => item.section === section);
                   if (!items.length) return null;

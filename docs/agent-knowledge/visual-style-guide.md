@@ -77,6 +77,11 @@ Use colors by meaning:
 Do not assign a new hue to a state when one of these meanings already fits. Never rely on color
 alone: pair it with a label, icon, pattern, weight, or disabled state.
 
+Light blue (`ONLINE_ONLY_ICON_COLOR` in `cloudFiles.ts`) marks online-only cloud files, an owner
+decision (Spec 129). Information notices in the import dialogs (similar-file notice, import and
+source notes, the folder-selection summary) are therefore neutral `gray` with an info icon, never
+blue; `frontend/tests/importNoticeColors.test.ts` guards this (Spec 131 F4).
+
 ### Theme-safe surface recipes
 
 Use semantic tokens for ordinary chrome:
