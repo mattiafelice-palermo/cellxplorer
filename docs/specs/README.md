@@ -7,7 +7,7 @@
   no change supported. Review: [130 review](reviews/130-faster-network-reads-review.md).
 - [129 — Import and library fixes from the backlog top ten](129-backlog-import-and-library-fixes.md).
   Review: [129 review](reviews/129-backlog-import-and-library-fixes-review.md).
-  **Implemented, in review.** Lock the import footer while registering, fix the Cell database
+  **Implemented** (merged 2026-12-08, 0.29.0-alpha.71). Lock the import footer while registering, fix the Cell database
   showing 2 Cells after an import, create an analysis from the Cell database, keep Load cells
   usable when the remembered path is unreachable, remove duplicates in one click, make "Some
   files need attention" actionable, fix the lost first click on Load cells, stop another folder
@@ -15,11 +15,11 @@
   files, and name import name conflicts. Branch
   `feature/backlog-import-library-fixes`.
   - [129.1 — Load cells follow-ups from the installed test build](129.1-load-cells-test-build-follow-ups.md).
-    **In progress.** No red error for the folder Load cells opens by itself, a Review panel that
+    **Implemented** (merged 2026-12-08, 0.29.0-alpha.71). No red error for the folder Load cells opens by itself, a Review panel that
     only finds files with the check run once at Continue, remembered check results, Stop and a
     startup-only What's new, Mantine in its cascade layer, and no flashing Excel files.
   - [129.2 — Load cells and Cell Database follow-ups from the second test build](129.2-load-cells-second-test-build-follow-ups.md).
-    **Implemented, in review.** A large selection stays fast, Continue after exclusions reuses the
+    **Implemented** (merged 2026-12-08, 0.29.0-alpha.71). A large selection stays fast, Continue after exclusions reuses the
     inspection, scrollbars never cover content, and Cell Database rows fade before the pinned
     Actions column.
 - [128 — Faster imports from network locations](128-faster-network-import.md).

@@ -1,6 +1,6 @@
 # 129 — Import and library fixes from the backlog top ten
 
-**Status:** Implemented (A–J), in review. Part H was replaced by owner decision on 2026-12-06.
+**Status:** Implemented (A–J), merged to `main` on 2026-12-08 as 0.29.0-alpha.71. Part H was replaced by owner decision on 2026-12-06.
 **Review document:** [129 review](reviews/129-backlog-import-and-library-fixes-review.md)
 **Children:** [129.1 — Load cells follow-ups from the installed test build](129.1-load-cells-test-build-follow-ups.md);
 [129.2 — Load cells and Cell Database follow-ups from the second test build](129.2-load-cells-second-test-build-follow-ups.md)
