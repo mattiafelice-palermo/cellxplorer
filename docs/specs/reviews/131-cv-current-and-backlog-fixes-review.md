@@ -19,3 +19,18 @@ against the code before it was fixed.
 | L3 | Low | The "…" path button was labelled "Show full path" but opened the editor. | Fixed. "Edit path (hidden start: …)". |
 | L4 | Low | `skipped_complete` counted rechecked Cells; complete Cells' `changing` sources were never rechecked. | Fixed, with a test. Decision 34. |
 | L5 | Low | F1, F3 and F5 had no test; the review document was missing. | Fixed: source-level tests for F1 and F3, a policy test for F5; this document. Browser checks remain pending (decision 28). |
+
+## Round 2 (reviewed up to 2f99ab0c; fixes in dc1e16fa)
+
+| ID | Severity | Finding | Resolution |
+|---|---|---|---|
+| M1 | Medium | A `changed` source that went missing and came back was flipped to `online` by a calculation, and the stored stat of the changed file then hid the change from later checks. | Fixed. `source_location.set_location_status` forgets the stored stat when a source leaves `changed`; a calculation clears `offline` only when size and time match the registered file; the online-only rule matches. Test of the exact scenario. Part B's own test now reappears with the registered stat. |
+| M2 | Medium | An online-only file waiting for **Append** no longer held back later files, so the chain could be appended out of order. | Fixed. Later new files wait (`waiting_for_earlier`); only the earliest waiting file offers Append (others get 409); held-back files follow in the same check. |
+| L1 | Low | The startup online-only pre-filter stat'ed network paths serially. | Fixed. Network paths are skipped (placeholders are local). |
+| L2 | Low | Image-export windows chose hold ends from the whole Cell before filtering to the window. | Fixed. Window first, then the cap. |
+| L3 | Low | Every interactive inspection sent download permission, so the guard never applied there. | Fixed. Permission only after the user agreed or with the setting on; a server refusal opens the Spec 129 dialog with its size and retries only those files. |
+| L4 | Low | MCP dropped the right panel's derived current when the left conversion was empty. | Fixed. Panels handled independently. |
+| L5 | Low | The online-only skip left an `error` summary as `pending`. | Fixed. The previous state is restored. |
+| L6 | Low | Recompute never rebuilt a local readable source still on the older cache; the notice text was untrue. | Fixed. The older cache is used only when the file can't be read without a download; the notice says so. |
+| L7 | Low | The derived series ignored the sample's Series appearance (always markers). | Fixed. It follows the resolved current appearance; markers hidden by default. |
+| L8 | Low | Decision 4 (no other family reads the derived column) had no direct test. | Fixed. Steps, DCIR, Chargeability and Rate capability give identical results with and without the column. |
