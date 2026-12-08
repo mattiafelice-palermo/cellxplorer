@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from ..models import Cell, SourceFile, Test, TestFile
 from .lazy_module import LazyModule
 from .process_priority import process_pool_executor
-from . import network_paths
+from . import cloud_files, network_paths
 from .source_extensions import source_suffix
 from .source_paths import display_source_path, rename_paths_in_exception, rename_paths_in_value, source_io_path
 
@@ -60,6 +60,44 @@ class SourceInspectionRejection(ValueError):
     def __init__(self, message: str, *, kind: str | None = None):
         super().__init__(message)
         self.kind = kind
+
+
+class OnlineOnlyDownloadRefused(SourceInspectionRejection):
+    """Spec 131 E: an online-only file was not read, because reading it downloads it."""
+
+    def __init__(self, filename: str, size: int):
+        super().__init__(
+            cloud_files.online_only_refusal_text(filename, size), kind=cloud_files.ONLINE_ONLY_ERROR_KIND,
+        )
+        self.filename = filename
+        self.size = size
+
+
+def online_only_refusal(
+    path_string: str,
+    *,
+    allow_download: bool,
+    stat: os.stat_result | None = None,
+    db: Session | None = None,
+) -> OnlineOnlyDownloadRefused | None:
+    """The shared guard (Spec 131 E): an online-only path is refused unless allowed.
+
+    Allowed means the request allows the download (the user agreed in Load cells, or approved
+    it in a Cell's folder tracking) or **Download without asking** is on. An allowed request
+    costs nothing; otherwise one stat (or the caller's ``stat`` of the file), which never
+    downloads. A missing file is left to the inspection, which reports it as before.
+    """
+    if allow_download:
+        return None
+    path = source_io_path(path_string)
+    if stat is None:
+        try:
+            stat = os.stat(path)
+        except OSError:
+            return None
+    if not cloud_files.stat_cloud_only(stat) or cloud_files.auto_download_enabled(db):
+        return None
+    return OnlineOnlyDownloadRefused(path.name, stat.st_size)
 
 
 class ImportInspectionCancelled(Exception):
@@ -509,8 +547,13 @@ def inspect_file(
     read_mode: str = "safe",
     is_cancelled: Callable[[], bool] | None = None,
     keep_copy: bool = False,
+    allow_online_only: bool = True,
 ) -> FileInspection:
     """Inspect one file using filesystem/parser work only; no DB/session.
+
+    With ``allow_online_only=False`` an online-only (OneDrive/SharePoint) file is
+    refused with ``OnlineOnlyDownloadRefused`` before anything reads it, unless
+    **Download without asking** is on (Spec 131 E).
 
     A network NDAX, Excel or MPR source up to 64 MB is read once (Spec 128):
     hashed while copied to a local staging file, with the header (and an MPR's
@@ -522,6 +565,9 @@ def inspect_file(
         raise ImportInspectionCancelled("Import inspection cancelled.")
     path = source_io_path(path_string)
     filename = path.name
+    refusal = online_only_refusal(path_string, allow_download=allow_online_only)
+    if refusal is not None:
+        raise refusal
     if not parsing.source_filename_allowed(filename):
         raise SourceInspectionRejection(
             f"{parsing.SUPPORTED_SOURCE_DESCRIPTION}; unsupported file: {filename}"
@@ -679,6 +725,7 @@ def _inspect_file_outcome(
     read_mode: str = "safe",
     is_cancelled: Callable[[], bool] | None = None,
     keep_copy: bool = False,
+    allow_online_only: bool = True,
 ) -> FileInspectionOutcome:
     """Convert source-level inspection errors into a picklable batch outcome."""
 
@@ -690,6 +737,8 @@ def _inspect_file_outcome(
             kwargs["is_cancelled"] = is_cancelled
         if keep_copy:
             kwargs["keep_copy"] = True
+        if not allow_online_only:
+            kwargs["allow_online_only"] = False
         inspection = inspect_file(path_string, **kwargs)
         return FileInspectionOutcome(
             path=path_string,
@@ -730,6 +779,7 @@ def inspect_files(
     is_cancelled: Callable[[], bool] | None = None,
     network_io: bool = False,
     keep_copies: bool = False,
+    allow_online_only: bool = True,
 ) -> list[FileInspectionOutcome]:
     """Inspect paths with an adaptive strategy, restoring input order before returning.
 
@@ -780,7 +830,7 @@ def inspect_files(
         progress_percent=0.0,
     )
     sample_started = perf_counter()
-    sampled = _inspect_file_outcome(paths[0], read_mode, is_cancelled, keep_copies)
+    sampled = _inspect_file_outcome(paths[0], read_mode, is_cancelled, keep_copies, allow_online_only)
     sample_seconds = perf_counter() - sample_started
     results[0] = sampled
     if on_outcome is not None:
@@ -901,7 +951,7 @@ def inspect_files(
     if strategy == "serial" and executor_cls is None:
         for index, path in enumerate(remaining, start=1):
             check_cancelled()
-            store_result(index, _inspect_file_outcome(path, read_mode, is_cancelled, keep_copies))
+            store_result(index, _inspect_file_outcome(path, read_mode, is_cancelled, keep_copies, allow_online_only))
     else:
         if use_network_threads:
             executor = ThreadPoolExecutor(max_workers=worker_count)
@@ -913,7 +963,7 @@ def inspect_files(
             executor = executor_cls(max_workers=worker_count)
             pass_cancel = is_cancelled if not isinstance(executor, ProcessPoolExecutor) else None
         futures: dict[Future[FileInspectionOutcome], int] = {
-            executor.submit(_inspect_file_outcome, path, read_mode, pass_cancel, keep_copies): index
+            executor.submit(_inspect_file_outcome, path, read_mode, pass_cancel, keep_copies, allow_online_only): index
             for index, path in enumerate(remaining, start=1)
         }
         shut_down = False

@@ -3075,6 +3075,8 @@ export interface CellFolderWatchCandidate {
   status: string;
   message: string | null;
   attempt_count: number;
+  /** Last observed size in bytes (Spec 131 E: shown for files waiting because they are online only). */
+  size?: number | null;
 }
 
 export interface CellFolderWatch {
@@ -3269,6 +3271,23 @@ export function retryCellFolderWatchCandidate(cellId: number, candidateId: numbe
     {},
   );
 }
+
+/** Spec 131 E: download and append a file that waits because it is stored online only. */
+export function appendCellFolderWatchCandidate(cellId: number, candidateId: number) {
+  return post<CellFolderWatchResponse>(
+    `/api/cells/${cellId}/folder-watch/candidates/${candidateId}/append`,
+    {},
+  );
+}
+
+/** Spec 131 E: Settings → File search → Download without asking, kept on the server. */
+export interface OnlineOnlyFileSettings {
+  auto_download: boolean;
+}
+
+export const getOnlineOnlyFileSettings = () => get<OnlineOnlyFileSettings>("/api/settings/online-only-files");
+export const updateOnlineOnlyFileSettings = (body: OnlineOnlyFileSettings) =>
+  put<OnlineOnlyFileSettings>("/api/settings/online-only-files", body);
 
 export function ignoreCellFolderWatchCandidate(cellId: number, candidateId: number) {
   return del<CellFolderWatchResponse>(

@@ -7,7 +7,9 @@ hands those endpoints a stable, inspected source batch.
 from __future__ import annotations
 
 import fnmatch
+import logging
 import re
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
@@ -15,7 +17,7 @@ from typing import Any, Iterable
 from sqlalchemy.orm import Session
 
 from ..models import CellFolderWatch, CellFolderWatchCandidate, SourceFile, Test, TestFile
-from . import import_inspection, parsing
+from . import cloud_files, import_inspection, parsing
 from .source_extensions import MACCOR_CHANNEL_FORMAT, extension_key, source_suffix
 from .source_paths import display_source_path, resolved_source_io_path, source_io_path
 
@@ -33,6 +35,26 @@ TERMINAL_CANDIDATE_STATUSES = {
     "attach_failed",
     "ignored",
 }
+# Spec 131 E: a new online-only (OneDrive/SharePoint) file waits for the user's
+# Append, because inspecting it downloads it. Append marks it approved; the next
+# folder check downloads, inspects and appends it. Download without asking skips
+# the wait. Neither status is terminal: a waiting file is looked at (by stat
+# only) on every pass, so one the user downloads goes ahead on its own.
+ONLINE_ONLY_STATUS = "online_only"
+DOWNLOAD_APPROVED_STATUS = "download_approved"
+DOWNLOAD_APPROVED_MESSAGE = "Waiting to download and append."
+logger = logging.getLogger(__name__)
+# One folder pass at a time: the scheduler's and an Append's.
+_pass_lock = threading.Lock()
+
+
+def online_only_candidate_message(size: int | None) -> str:
+    return (
+        f"Stored online only (OneDrive or SharePoint, {cloud_files.format_download_size(size)}). "
+        "Append downloads it to this computer and adds it to this Cell."
+    )
+
+
 BASELINE_CANDIDATE_MESSAGE = (
     "Already present when folder tracking was enabled and not selected for this Cell. "
     "Retry to include it deliberately."
@@ -261,6 +283,7 @@ def _candidate_payload(candidate: CellFolderWatchCandidate) -> dict[str, Any]:
         "status": candidate.status,
         "message": candidate.message,
         "attempt_count": candidate.attempt_count,
+        "size": candidate.observed_size,
     }
 
 
@@ -537,6 +560,16 @@ def _scan_one_watch(
             _mark_candidate(candidate, status="pending_stability", message="Waiting for the file to stop changing.")
             pending += 1
             continue
+        # Spec 131 E: the shared guard, on the listing's stat: an online-only
+        # file is not opened, hashed or downloaded until the user appends it.
+        download_approved = candidate.status == DOWNLOAD_APPROVED_STATUS
+        refusal = import_inspection.online_only_refusal(
+            normalized, allow_download=download_approved, stat=stat, db=db,
+        )
+        if refusal is not None:
+            _mark_candidate(candidate, status=ONLINE_ONLY_STATUS, message=online_only_candidate_message(refusal.size))
+            unresolved += 1
+            continue
         try:
             inspection = import_inspection.inspect_file(normalized)
         except import_inspection.SourceInspectionRejection as exc:
@@ -771,6 +804,19 @@ def run_folder_watch_pass(
     """Run one pass from the existing source-monitor scheduler thread."""
     if not monitor_enabled or automation_paused:
         return []
+    with _pass_lock:
+        return _run_folder_watch_pass(
+            db, stability_seconds=stability_seconds, retry_count=retry_count, now=now,
+        )
+
+
+def _run_folder_watch_pass(
+    db: Session,
+    *,
+    stability_seconds: float,
+    retry_count: int,
+    now: datetime | None,
+) -> list[dict[str, Any]]:
     current = now or utcnow()
     watches = db.query(CellFolderWatch).filter(CellFolderWatch.enabled == True).all()  # noqa: E712
     results: list[dict[str, Any]] = []
@@ -819,6 +865,86 @@ def reset_candidate(db: Session, cell_id: int, candidate_id: int) -> CellFolderW
     candidate.first_seen_at = now
     candidate.last_seen_at = now
     return candidate
+
+
+def approve_candidate_download(db: Session, cell_id: int, candidate_id: int) -> CellFolderWatchCandidate:
+    """Spec 131 E: the user's Append of a waiting online-only file.
+
+    Only the approval is stored here; nothing is read. The next folder check
+    downloads, inspects and appends it like any other new file.
+    """
+    candidate = (
+        db.query(CellFolderWatchCandidate)
+        .join(CellFolderWatch)
+        .filter(
+            CellFolderWatch.cell_id == cell_id,
+            CellFolderWatchCandidate.id == candidate_id,
+        )
+        .one_or_none()
+    )
+    if candidate is None:
+        raise ValueError("Folder-tracking candidate was not found.")
+    if candidate.status != ONLINE_ONLY_STATUS:
+        raise PermissionError("Only a file waiting because it is stored online only can be appended this way.")
+    candidate.status = DOWNLOAD_APPROVED_STATUS
+    candidate.stability_state = "stable"
+    candidate.message = DOWNLOAD_APPROVED_MESSAGE
+    candidate.attempt_count = 0
+    return candidate
+
+
+def run_watch_now(watch_id: int, *, now: datetime | None = None) -> dict[str, Any] | None:
+    """Spec 131 E: check one Cell's folder at once after the user's Append.
+
+    Runs only while that tracking is active (enabled, source monitoring on,
+    automation not paused); otherwise the approval waits for the scheduler.
+    """
+    from ..db import SessionLocal
+    from . import automation, source_monitor
+
+    with _pass_lock:
+        db = SessionLocal()
+        try:
+            watch = db.get(CellFolderWatch, watch_id)
+            if watch is None or not watch.enabled:
+                return None
+            config = source_monitor.load_config(db)
+            if not config["enabled"] or automation.is_paused(db):
+                return None
+            try:
+                result = _scan_one_watch(
+                    db,
+                    watch,
+                    now=now or utcnow(),
+                    stability_seconds=source_monitor.stability_seconds(config),
+                    retry_count=max(1, int(config["retry_count"])),
+                )
+            except Exception as exc:
+                db.rollback()
+                watch = db.get(CellFolderWatch, watch_id)
+                if watch is None:
+                    return None
+                watch.last_scan_at = now or utcnow()
+                watch.last_status = "failed"
+                watch.last_error = str(exc)
+                watch.consecutive_failures += 1
+                result = {"status": "failed", "attached": 0, "pending": 0}
+            db.commit()
+            return {"watch_id": watch_id, **result}
+        finally:
+            db.close()
+
+
+def start_watch_now(watch_id: int) -> None:
+    """Run ``run_watch_now`` off the request thread: the download can take a while."""
+
+    def run() -> None:
+        try:
+            run_watch_now(watch_id)
+        except Exception:
+            logger.exception("folder tracking Append failed")
+
+    threading.Thread(target=run, name=f"folder-watch-append-{watch_id}", daemon=True).start()
 
 
 def delete_candidate(db: Session, cell_id: int, candidate_id: int) -> bool:

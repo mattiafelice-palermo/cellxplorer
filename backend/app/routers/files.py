@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Callable, Literal
 
 from ..services.process_priority import apply_background_thread_priority, process_pool_executor
+from ..services import cloud_files
 from ..services.cloud_files import path_cloud_only, stat_cloud_only
 from ..services.source_registration import cell_owned_sources
 from ..services import import_inspection
@@ -1835,6 +1836,10 @@ class ImportPathInspectRequest(BaseModel):
     # follows. Only import flows set it; previews and continuation checks
     # never register, so they would only fill the pool.
     keep_copies: bool = False
+    # Spec 131 E: online-only (OneDrive/SharePoint) files are refused unless the
+    # request allows the download or Download without asking is on. Load cells
+    # sends it only after its ask-first dialog (or for files it knows are local).
+    allow_online_only_download: bool = False
 
 
 class ImportHeaderHintsRequest(BaseModel):
@@ -3094,6 +3099,9 @@ def inspect_import_paths(req: ImportPathInspectRequest, db: Session = Depends(ge
             "network_io": network_io,
             "keep_copies": req.keep_copies,
         }
+        # Spec 131 E: the setting is read once here, not in every worker.
+        if not req.allow_online_only_download and not cloud_files.auto_download_enabled(db):
+            inspect_kwargs["allow_online_only"] = False
         if req.read_mode != "safe":
             inspect_kwargs["read_mode"] = req.read_mode
         inspections = import_inspection.inspect_files(req.paths, **inspect_kwargs)
@@ -7931,6 +7939,35 @@ def retry_cell_folder_watch_candidate(
         entity_id=cell_id,
     )
     db.commit()
+    return _folder_watch_response(db, cell_id)
+
+
+@router.post("/cells/{cell_id}/folder-watch/candidates/{candidate_id}/append")
+def append_cell_folder_watch_candidate(
+    cell_id: int,
+    candidate_id: int,
+    db: Session = Depends(get_db),
+):
+    """Spec 131 E: download and append a file that waits because it is online only."""
+    cell, _test = _load_cell_single_test_or_404(db, cell_id)
+    try:
+        candidate = cell_folder_watch.approve_candidate_download(db, cell_id, candidate_id)
+    except PermissionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    record_activity(
+        db,
+        category="cell",
+        action="append_folder_watch_candidate",
+        message=f"Asked to download and append an online-only file for Cell {cell.name}",
+        entity_type="cell",
+        entity_id=cell_id,
+    )
+    watch_id = candidate.watch_id
+    db.commit()
+    # Checked at once rather than at the next scheduled folder check.
+    cell_folder_watch.start_watch_now(watch_id)
     return _folder_watch_response(db, cell_id)
 
 

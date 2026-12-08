@@ -188,3 +188,44 @@ export function formatFolderTrackingCadence(
   }
   return `every ${cadenceText(settings.interval_value, settings.interval_unit)}`;
 }
+
+/**
+ * Spec 131 E: a tracked folder's new online-only file waits for the user's
+ * Append, because reading it downloads it. Append marks it approved; the
+ * backend then downloads and appends it.
+ */
+export const FOLDER_CANDIDATE_ONLINE_ONLY = "online_only";
+export const FOLDER_CANDIDATE_DOWNLOAD_APPROVED = "download_approved";
+
+export type FolderCandidateView = {
+  label: string;
+  onlineOnly: boolean;
+  canAppend: boolean;
+  canRetry: boolean;
+};
+
+export function folderCandidateView(status: string): FolderCandidateView {
+  if (status === FOLDER_CANDIDATE_ONLINE_ONLY) {
+    return { label: "Online only", onlineOnly: true, canAppend: true, canRetry: false };
+  }
+  if (status === FOLDER_CANDIDATE_DOWNLOAD_APPROVED) {
+    return { label: "Appending", onlineOnly: true, canAppend: false, canRetry: false };
+  }
+  return { label: status, onlineOnly: false, canAppend: false, canRetry: true };
+}
+
+/** Whether an Append is under way, so the panel keeps checking until it ends. */
+export function folderWatchAppendPending(candidates: readonly { status: string }[] | null | undefined): boolean {
+  return Boolean(candidates?.some((candidate) => candidate.status === FOLDER_CANDIDATE_DOWNLOAD_APPROVED));
+}
+
+/** Approved candidates that are gone from the list: appended (or no longer in the folder). */
+export function finishedFolderAppends(
+  before: readonly { id: number; status: string }[],
+  after: readonly { id: number }[],
+): number[] {
+  const remaining = new Set(after.map((candidate) => candidate.id));
+  return before
+    .filter((candidate) => candidate.status === FOLDER_CANDIDATE_DOWNLOAD_APPROVED && !remaining.has(candidate.id))
+    .map((candidate) => candidate.id);
+}

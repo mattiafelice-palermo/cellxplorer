@@ -3,6 +3,9 @@ import test from "node:test";
 
 import type { ImportPreview } from "../src/api.ts";
 import {
+  finishedFolderAppends,
+  folderCandidateView,
+  folderWatchAppendPending,
   folderTrackingEligibility,
   compareFolderTrackingCandidates,
   formatFolderTrackingCadence,
@@ -135,4 +138,19 @@ test("formatFolderTrackingCadence uses singular units for one interval", () => {
     }),
     "on the global schedule (every week)",
   );
+});
+
+test("an online-only folder candidate offers Append instead of Retry (Spec 131 E)", () => {
+  assert.deepEqual(folderCandidateView("online_only"), { label: "Online only", onlineOnly: true, canAppend: true, canRetry: false });
+  assert.deepEqual(folderCandidateView("download_approved"), { label: "Appending", onlineOnly: true, canAppend: false, canRetry: false });
+  assert.deepEqual(folderCandidateView("malformed"), { label: "malformed", onlineOnly: false, canAppend: false, canRetry: true });
+});
+
+test("the panel keeps checking while an Append runs and notices when it ends (Spec 131 E)", () => {
+  assert.equal(folderWatchAppendPending([{ status: "online_only" }]), false);
+  assert.equal(folderWatchAppendPending([{ status: "download_approved" }]), true);
+  assert.equal(folderWatchAppendPending(null), false);
+  const before = [{ id: 1, status: "download_approved" }, { id: 2, status: "online_only" }, { id: 3, status: "download_approved" }];
+  assert.deepEqual(finishedFolderAppends(before, [{ id: 2 }, { id: 3 }]), [1]);
+  assert.deepEqual(finishedFolderAppends(before, before), []);
 });

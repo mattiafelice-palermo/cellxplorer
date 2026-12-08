@@ -46,9 +46,12 @@ export function onlineOnlyImportText(download: { count: number; bytes: number })
   return `${files} stored online only. Importing downloads ${download.count === 1 ? "it" : "them"} to this computer: ${formatDownloadSize(download.bytes)} in total.`;
 }
 
-/** Settings → File search: download online-only files in Load cells without asking. */
+/**
+ * Settings → File search: download online-only files without asking. The
+ * server holds the setting (Spec 131 E); this browser copy of its last value
+ * only answers until the server has.
+ */
 export const ONLINE_ONLY_AUTO_DOWNLOAD_KEY = "cellxplorer-online-only-auto-download";
-export const ONLINE_ONLY_PREFERENCE_CHANGED = "cellxplorer-online-only-preference-changed";
 type StorageLike = Pick<Storage, "getItem" | "setItem">;
 
 export function loadOnlineOnlyAutoDownload(storage: StorageLike | null | undefined): boolean {

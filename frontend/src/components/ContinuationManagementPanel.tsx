@@ -12,7 +12,7 @@ import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconAlertTriangle, IconArrowUp, IconDeviceFloppy, IconPlus, IconStack2, IconTrash } from "@tabler/icons-react";
 import { useNavigate } from "react-router-dom";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   ApiError,
@@ -29,6 +29,7 @@ import {
   updateCellFolderWatch,
   retryCellFolderWatchCandidate,
   ignoreCellFolderWatchCandidate,
+  appendCellFolderWatchCandidate,
   SourceChangeImpactPreview,
   attachCellContinuations,
   detachCellSource,
@@ -38,13 +39,18 @@ import {
   reorderCellSources,
 } from "../api";
 import { findingSummary, moveSource } from "../continuationPolicy";
-import { folderTrackingInlineSummary } from "../folderTrackingPolicy";
+import {
+  finishedFolderAppends,
+  folderCandidateView,
+  folderTrackingInlineSummary,
+  folderWatchAppendPending,
+} from "../folderTrackingPolicy";
 import {
   invalidateAnalysisQueries,
   invalidateSourceScientificQueries,
 } from "../features/analyses/workspace/analysisQueryCache";
 import { ImportFilesystemPickerModal, ImportSourceSelection } from "./ImportFilesystemPickerModal";
-import { useOnlineOnlyImportGate } from "./OnlineOnlyDownload";
+import { OnlineOnlyFileIcon, useOnlineOnlyImportGate } from "./OnlineOnlyDownload";
 import { ContinuationSourceList } from "./ContinuationSourceList";
 import { FolderTrackingSettingsModal } from "./FolderTrackingSettingsModal";
 import { MergeCellModal } from "./MergeCellModal";
@@ -161,8 +167,23 @@ export function ContinuationManagementPanel({
     queryKey: ["cell-folder-watch", cell.id],
     queryFn: () => getCellFolderWatch(cell.id),
     enabled: cell.id > 0,
+    // Spec 131 E: while an Append downloads and appends, look again until it ends.
+    refetchInterval: (query) => (folderWatchAppendPending(query.state.data?.watch?.candidates) ? 3000 : false),
   });
   const folderWatch = folderWatchQuery.data?.watch ?? null;
+  const folderWatchCandidatesRef = useRef(folderWatch?.candidates ?? []);
+  useEffect(() => {
+    const candidates = folderWatch?.candidates ?? [];
+    const finished = finishedFolderAppends(folderWatchCandidatesRef.current, candidates);
+    folderWatchCandidatesRef.current = candidates;
+    if (finished.length === 0) return;
+    // An appended file changes the Cell's sources and everything drawn from them.
+    for (const key of ["cell", "cells", "files", "analyses", "activity"]) {
+      void queryClient.invalidateQueries({ queryKey: key === "cell" ? [key, cell.id] : [key] });
+    }
+    void invalidateAnalysisQueries(queryClient);
+    void invalidateSourceScientificQueries(queryClient, { cellIds: [cell.id] });
+  }, [cell.id, folderWatch?.candidates, queryClient]);
   const folderWatchDraft = useMemo<ImportFolderWatchDraft | null>(() => {
     if (!folderWatch) return null;
     return {
@@ -190,6 +211,11 @@ export function ContinuationManagementPanel({
   });
   const folderWatchRetryMutation = useMutation({
     mutationFn: (candidateId: number) => retryCellFolderWatchCandidate(cell.id, candidateId),
+    onSuccess: setFolderWatchResponse,
+    onError: (error: Error) => notifications.show({ message: error.message, color: "red" }),
+  });
+  const folderWatchAppendMutation = useMutation({
+    mutationFn: (candidateId: number) => appendCellFolderWatchCandidate(cell.id, candidateId),
     onSuccess: setFolderWatchResponse,
     onError: (error: Error) => notifications.show({ message: error.message, color: "red" }),
   });
@@ -328,7 +354,12 @@ export function ContinuationManagementPanel({
         ? listed.files.map((file) => file.path).filter((path): path is string => Boolean(path))
         : filePaths;
       if (!(await onlineOnlyGate.ask(listed.files))) return;
-      const inspected = await inspectPathsWithReadModes(paths, readModes, (group, read_mode) => post<ImportInspectResult>("/api/imports/inspect-paths", { paths: group, read_mode }));
+      const inspected = await inspectPathsWithReadModes(paths, readModes, (group, read_mode) => post<ImportInspectResult>("/api/imports/inspect-paths", {
+        paths: group,
+        read_mode,
+        // Spec 131 E: reached only after the online-only question above allowed it.
+        allow_online_only_download: true,
+      }));
       if (inspected.failures.length > 0) {
         const details = inspected.failures
           .map((failure) => `${failure.filename}: ${failure.error}`)
@@ -397,36 +428,54 @@ export function ContinuationManagementPanel({
           {folderWatch.candidates.length > 0 && (
             <Stack gap={4} mt="xs">
               <Text size="xs" fw={700}>Files needing attention</Text>
-              {folderWatch.candidates.map((candidate) => (
-                <Group key={candidate.id} justify="space-between" gap="xs" wrap="nowrap">
-                  <div style={{ minWidth: 0, flex: 1 }}>
+              {folderWatch.candidates.map((candidate) => {
+                const view = folderCandidateView(candidate.status);
+                const busy = folderWatchRetryMutation.isPending || folderWatchIgnoreMutation.isPending || folderWatchAppendMutation.isPending;
+                return (
+                  <Group key={candidate.id} justify="space-between" gap="xs" wrap="nowrap">
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <Group gap={4} wrap="nowrap">
+                        {view.onlineOnly && <OnlineOnlyFileIcon size={14} />}
+                        <Text size="xs" fw={600} truncate title={candidate.filename}>{candidate.filename}</Text>
+                        <Badge size="xs" variant="light" color={view.onlineOnly ? "gray" : undefined}>{view.label}</Badge>
+                      </Group>
+                      {candidate.message && <Text size="xs" c="dimmed">{candidate.message}</Text>}
+                    </div>
                     <Group gap={4} wrap="nowrap">
-                      <Text size="xs" fw={600} truncate title={candidate.filename}>{candidate.filename}</Text>
-                      <Badge size="xs" variant="light">{candidate.status}</Badge>
+                      {view.canAppend && (
+                        <Button
+                          size="compact-xs"
+                          variant="default"
+                          disabled={busy}
+                          aria-label={`Append ${candidate.filename}, downloading it to this computer`}
+                          onClick={() => folderWatchAppendMutation.mutate(candidate.id)}
+                        >
+                          Append
+                        </Button>
+                      )}
+                      {view.canRetry && (
+                        <Button
+                          size="compact-xs"
+                          variant="default"
+                          disabled={busy}
+                          onClick={() => folderWatchRetryMutation.mutate(candidate.id)}
+                        >
+                          Retry
+                        </Button>
+                      )}
+                      <Button
+                        size="compact-xs"
+                        variant="subtle"
+                        color="red"
+                        disabled={busy}
+                        onClick={() => folderWatchIgnoreMutation.mutate(candidate.id)}
+                      >
+                        Ignore
+                      </Button>
                     </Group>
-                    {candidate.message && <Text size="xs" c="dimmed">{candidate.message}</Text>}
-                  </div>
-                  <Group gap={4} wrap="nowrap">
-                    <Button
-                      size="compact-xs"
-                      variant="default"
-                      disabled={folderWatchRetryMutation.isPending || folderWatchIgnoreMutation.isPending}
-                      onClick={() => folderWatchRetryMutation.mutate(candidate.id)}
-                    >
-                      Retry
-                    </Button>
-                    <Button
-                      size="compact-xs"
-                      variant="subtle"
-                      color="red"
-                      disabled={folderWatchRetryMutation.isPending || folderWatchIgnoreMutation.isPending}
-                      onClick={() => folderWatchIgnoreMutation.mutate(candidate.id)}
-                    >
-                      Ignore
-                    </Button>
                   </Group>
-                </Group>
-              ))}
+                );
+              })}
             </Stack>
           )}
         </Alert>

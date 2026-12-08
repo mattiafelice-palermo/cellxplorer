@@ -440,6 +440,8 @@ function FolderImportSelectionModal({
       const result = await post<ImportInspectResult>("/api/imports/inspect-paths", {
         paths: [focusedCandidate?.path],
         read_mode: focusedReadMode,
+        // Spec 131 E: runs only for a local file or one the user allowed to download.
+        allow_online_only_download: true,
       }, { signal });
       if (result.files[0]) return result.files[0];
       throw new Error(result.failures[0]?.error ?? "This file could not be inspected for preview.");
@@ -3105,6 +3107,9 @@ function useImportRequestControl(
           known_sizes: filterKnownSizesForGroup(group, knownSizes),
           // The import's registration reuses network inspection copies.
           keep_copies: true,
+          // Spec 131 E: every caller asked first (useOnlineOnlyImportGate or
+          // the folder review's download question) before inspecting.
+          allow_online_only_download: true,
         },
         { signal: controller.signal },
       );

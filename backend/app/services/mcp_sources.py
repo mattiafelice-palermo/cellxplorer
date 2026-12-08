@@ -401,6 +401,8 @@ def _inspect_files(
     db: Session, items: list[str], read_mode: str, *, before_approval: bool = False
 ) -> tuple[list[str], dict[str, dict]]:
     paths = mcp_file_inspect.to_paths(db, items, before_approval=before_approval)
+    # Spec 131 E: never download an online-only file without the scientist's say.
+    mcp_file_inspect.refuse_online_only(db, paths, before_approval=before_approval, action="reading")
     previews, failures = mcp_file_inspect.inspect(db, paths, read_mode, memo_only=before_approval)
     if failures:
         first = next(iter(failures.values()))

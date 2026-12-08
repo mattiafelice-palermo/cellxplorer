@@ -708,6 +708,9 @@ export function ImportFilesystemPickerModal({
       const result = await post<ImportInspectResult>("/api/imports/inspect-paths", {
         paths: [path],
         read_mode: selectedReadMode,
+        // Spec 131 E: this query only runs once the file is known to be local,
+        // the user chose Download and preview, or Download without asking is on.
+        allow_online_only_download: true,
       }, { signal });
       const preview = result.files[0];
       if (!preview) {

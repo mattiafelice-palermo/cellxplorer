@@ -971,7 +971,23 @@ its space changes only these attributes and the pinned/unpinned bits, never size
 - Never read a cloud-only file without the user asking: search indexing stores it as
   `metadata_state = "online_only"`, header hints return `online_only` without reading, and the
   Load cells preview and Continue ask before downloading. The user's **Download without asking**
-  setting (`cloudFiles.ts`, local storage) lifts only those two prompts, never indexing or hints.
+  setting lifts those prompts, never indexing or hints. Since Spec 131 E the server holds it
+  (`AppSetting` `online_only_auto_download`, `/api/settings/online-only-files`; the browser keeps
+  only a copy of its last value), because folder tracking and the AI connection follow it too.
+- Spec 131 E: the shared server guard is `import_inspection.online_only_refusal` (one stat, or the
+  caller's stat; nothing when the request allows the download). `/imports/inspect-paths` refuses
+  online-only paths (`source_error_kind = "online_only"`, the size in the message) unless
+  `allow_online_only_download` is true or the setting is on. Load cells sends the flag on every
+  inspect-paths call, each of which is reached only after its ask-first dialog or for a file known
+  to be local; any new caller must ask first or leave the flag off. Low-level `inspect_file`
+  defaults to allowing (its I/O counts are pinned by the Spec 128 tests).
+- Continued-Cell folder tracking marks a new online-only file `online_only` from the listing's
+  stat (no open or hash) and waits for **Append**, which stores `download_approved` and checks
+  that one watch at once in a thread (`run_watch_now`, serialized with the scheduler pass by
+  `_pass_lock`). Neither status is terminal, so a file the user downloads goes ahead on its own.
+- The AI tools `check_files`, `import_cells` and the continuation tools refuse online-only files
+  (`mcp_file_inspect.refuse_online_only` before the approval; the route guard after), naming the
+  size and the file only by its label while names are hidden.
 - Anything that hashes or parses an existing source must stat first. Checksum source checks
   report an online-only source with unchanged size and mtime as online without hashing it
   (`_source_check_worker`); metadata checks already hash only on a size or mtime change.
