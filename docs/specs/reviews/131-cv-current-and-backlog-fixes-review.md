@@ -83,3 +83,14 @@ against the code before it was fixed.
 | L1 | Low | One download permission covered every file in a request, including files the user was not asked about. | Fixed. The app sends the exact paths the user agreed to; others are refused and asked about again. Decision 64. |
 | L2 | Low | Sources with derived CV current lose the Spec 058 fast navigation arrays, more widely than decision 8 said. | Not changed (needs a format bump); decision 8 now states the reach plainly for the owner. Decision 66. |
 | L3 | Low | Cache cleanup could evict the only cache of an online-only source. | Fixed. Online-only sources are protected like offline ones; Storage shows an "Online only" badge. Decision 65. |
+
+## Round 8 (reviewed up to f63b5542; fixes in 4c7d6a19)
+
+| ID | Severity | Finding | Resolution |
+|---|---|---|---|
+| H1 | High | Cycles analyses of 4+ Cells computed in the shared worker marked every source "can't be found" (the worker's sources carry no path, and round 2 replaced an existence check with a stat), and the offline→online reset never ran for them. | Fixed. The worker makes no source check; the owner process applies the source-status rule after the merge. Serial and worker notices match (parity test). Decision 67. |
+| L1 | Low | One online-only source with no cache produced three notices, one of them ("Recompute prepares it") untrue. | Fixed. An online-only source gets only its own notice; a missing source no longer gets the gray notice but keeps the red "left out" notice, which is the only one saying the Cell is left out. Decision 68. |
+| L2 | Low | The AI `list_sources` tool reported earlier-reader BioLogic sources as "not prepared". | Fixed. Same reader resolution as continuation inspection. Decision 69. |
+| L3 | Low | The per-file CP preview route re-read files after the bump without the guard. | Fixed. It uses the registered cache or reads only a local, online, unchanged, not-online-only file; otherwise 409. Decision 70. |
+
+Also noted outside this diff (pre-existing on main): the Cycles worker can fail with `'WorkerCell' object has no attribute 'tests'` for Cells without mass/capacity rows; flagged as a separate task.
