@@ -402,11 +402,92 @@ class TimeCapacityTraceTests(unittest.TestCase):
         values = np.full(1000, np.nan)
         values[100:300] = np.linspace(10, 4, 200)
         values[500:900] = np.linspace(9, 3, 400)
-        take = np.arange(0, 1000, 50)
-        kept = mcp_time_capacity._with_hold_ends(take, values, 20)
+        voltage = np.linspace(3.0, 4.2, 1000)
+        kept, ends_kept, ends_total = mcp_time_capacity.downsample_with_hold_ends(
+            [voltage, values], 20, voltage, values)
         self.assertLessEqual(len(kept), 20)
         self.assertIn(299, kept)
         self.assertIn(899, kept)
+        self.assertEqual((ends_kept, ends_total), (2, 2))
+
+    def test_mcp_many_holds_leave_half_the_points_to_the_envelope(self) -> None:
+        """Review M3: 300 holds in one zero-cycle group must not crowd out voltage and CC rows."""
+        trace = _many_holds_trace(holds=300)
+        shaped = mcp_time_capacity._shape({"cell_traces": [trace]}, {"selection": {}, "presentation": {}},
+                                          mcp_time_capacity_settings(), 200, None, 15000)
+        series = shaped["cells"][0]["series"]
+        self.assertEqual(len(series), 1)
+        entry = series[0]
+        self.assertLessEqual(entry["n_points"], 200)
+        derived = np.array([np.nan if v is None else v for v in entry["derived_cv_current"]])
+        current = np.array([np.nan if v is None else v for v in entry["current"]])
+        voltage = np.array([np.nan if v is None else v for v in entry["voltage_v"]])
+        # At most half of the points are hold ends; the rest is the envelope with its CC rows
+        # and the full voltage swing.
+        self.assertEqual(shaped["cv_hold_ends"], {"kept": 100, "total": 300})
+        finals = {run[-1][1] for run in _runs(trace[COLUMN])}
+        self.assertGreaterEqual(sum(1 for value in derived if value in finals), 100)
+        self.assertGreaterEqual(int(np.isfinite(current).sum()), 50)
+        self.assertAlmostEqual(float(np.nanmin(voltage)), float(np.nanmin(trace["voltage_v"])))
+        self.assertAlmostEqual(float(np.nanmax(voltage)), float(np.nanmax(trace["voltage_v"])))
+        self.assertIn("Only 100 of the 300 CV holds keep their final current value", shaped["note"])
+
+    def test_mcp_few_holds_keep_every_final_value_without_a_note(self) -> None:
+        trace = _many_holds_trace(holds=5)
+        shaped = mcp_time_capacity._shape({"cell_traces": [trace]}, {"selection": {}, "presentation": {}},
+                                          mcp_time_capacity_settings(), 30, None, 15000)
+        entry = shaped["cells"][0]["series"][0]
+        self.assertTrue(entry["downsampled"])
+        self.assertLessEqual(entry["n_points"], 30)
+        finals = [run[-1][1] for run in _runs(trace[COLUMN])]
+        returned = [value for value in entry["derived_cv_current"] if value is not None]
+        for final in finals:
+            self.assertIn(final, returned)
+        self.assertNotIn("cv_hold_ends", shaped)
+        self.assertNotIn("CV holds keep their final", shaped["note"])
+
+    def test_display_hold_rows_take_a_bounded_share_of_the_budget(self) -> None:
+        """Review M4: 1000 holds add at most budget // 8 rows, evenly spread; few holds keep every end."""
+        derived = np.full(10_000, np.nan)
+        for hold in range(1000):
+            derived[hold * 10 + 2: hold * 10 + 6] = 1.0 + hold
+        rows = analysis_engine.time_capacity_cv_hold_rows(derived, 2000)
+        self.assertLessEqual(len(rows), 2000 // 8)
+        ends = rows[np.isfinite(derived[rows]) & ~np.isfinite(derived[np.minimum(rows + 1, len(derived) - 1)])]
+        self.assertGreaterEqual(len(ends), 100)
+        self.assertIn(5, ends)            # first hold
+        self.assertIn(9995, ends)         # last hold
+        gaps = np.diff(ends)
+        self.assertLessEqual(int(gaps.max()) - int(gaps.min()), 10, "hold ends are evenly spread")
+        for end in ends:
+            self.assertIn(end + 1, rows, "each kept end keeps its gap row")
+
+        few = np.full(200, np.nan)
+        few[10:20] = 1.0
+        few[50:60] = 2.0
+        few[120:125] = 3.0
+        rows = analysis_engine.time_capacity_cv_hold_rows(few, 2000)
+        for end in (19, 59, 124):
+            self.assertIn(end, rows)
+            self.assertIn(end + 1, rows)
+
+    def test_display_separators_never_join_two_holds(self) -> None:
+        derived = np.full(10_000, np.nan)
+        for hold in range(1000):
+            derived[hold * 10 + 2: hold * 10 + 9] = 1.0 + hold
+        # A decimated sample that lands only on hold rows (no gap row between holds).
+        take = np.union1d(np.arange(3, 10_000, 30), analysis_engine.time_capacity_cv_hold_rows(derived, 400))
+        separators = analysis_engine.time_capacity_cv_hold_separators(derived, take)
+        kept_holds = len(np.unique(np.cumsum(np.isfinite(derived) & ~np.r_[False, np.isfinite(derived)[:-1]])[take]))
+        self.assertGreater(len(separators), 0)
+        self.assertLessEqual(len(separators), kept_holds, "at most one separator per kept hold")
+        take = np.union1d(take, separators)
+        finite = np.isfinite(derived)
+        run_id = np.cumsum(finite & ~np.r_[False, finite[:-1]])
+        for a, b in zip(take[:-1], take[1:]):
+            if finite[a] and finite[b]:
+                self.assertEqual(run_id[a], run_id[b], f"rows {a} and {b} join two holds")
+        self.assertEqual(len(analysis_engine.time_capacity_cv_hold_separators(derived, take)), 0)
 
     def test_reusable_navigation_arrays_leave_derived_sources_on_the_indexed_path(self) -> None:
         class Ref:
@@ -433,6 +514,28 @@ class TimeCapacityTraceTests(unittest.TestCase):
             precision, compact, refinement = "standard", True, False
 
         self.assertIsNone(time_capacity_reusable.artifact_key(Job(), Request()))
+
+
+def _many_holds_trace(*, holds: int) -> dict:
+    """One zero-cycle Cell: CC charge rows (recorded current) and short CV holds (derived current)."""
+    rows_per_hold = 8
+    length = holds * rows_per_hold
+    voltage = np.empty(length)
+    current = np.full(length, np.nan)
+    derived = np.full(length, np.nan)
+    for hold in range(holds):
+        base = hold * rows_per_hold
+        voltage[base:base + 5] = np.linspace(3.0, 4.2, 5) - 0.001 * hold
+        current[base:base + 5] = 1.5
+        voltage[base + 5:base + 8] = 4.2
+        derived[base + 5:base + 8] = [0.9, 0.6, 0.3 + 0.0001 * hold]
+    as_list = lambda values: [None if not np.isfinite(v) else float(v) for v in values]  # noqa: E731
+    return {
+        "cell_id": 1, "cell_name": "Many holds", "label": "Many holds", "group_id": None,
+        "cycle": [None] * length, "phase": [None] * length,
+        "display_x": [float(i) for i in range(length)],
+        "voltage_v": as_list(voltage), "current_ma": as_list(current), COLUMN: as_list(derived),
+    }
 
 
 def mcp_time_capacity_settings():

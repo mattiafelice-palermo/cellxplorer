@@ -481,6 +481,32 @@ def current_parser_identity(source_file: SourceFile) -> str:
     return parsing.current_parser_identity_for_source(source_file) or parsing.PARSER_VERSION
 
 
+def usable_parser_identity(source_file: SourceFile) -> str:
+    """The identity an unpinned render reads a source at (Spec 131 review H1).
+
+    The current identity, except while a source has no cache there yet but its
+    registered cache is at a science-equivalent predecessor
+    (`parsing.science_equivalent_predecessor_identity`): then the registered
+    cache keeps the source in new analyses, recompute and the Cell Database
+    preview instead of the source dropping out or being re-read (an online-only
+    file would download; an unreachable one cannot be read). The mismatch with
+    the current identity still raises the newer-parser notice. Costs no I/O for
+    a source already at its current identity; otherwise two cache-file checks,
+    never a read of the source file.
+    """
+    current = current_parser_identity(source_file)
+    registered = getattr(source_file, "parser_version", None)
+    if not registered or registered == current:
+        return current
+    if registered != parsing.science_equivalent_predecessor_identity(current):
+        return current
+    if cache.raw_path(source_file.hash, current).is_file():
+        return current
+    if not cache.raw_path(source_file.hash, registered).is_file():
+        return current
+    return registered
+
+
 def resolve_source_parser_versions(
     files: list[SourceFile],
     provenance: dict | None,
@@ -504,6 +530,9 @@ def resolve_source_parser_versions(
     resolves to the CURRENT identity for its own extension/format, never
     another source's pinned identity. This is what makes a mixed-format
     Cell chain resolve correctly: each source's identity is independent.
+    While such a source has no cache at its current identity yet, a registered
+    cache at a science-equivalent predecessor is used instead
+    (`usable_parser_identity`, Spec 131 review H1).
     """
     pinned: dict[str, str] = {}
     if provenance and not use_current_versions:
@@ -523,7 +552,7 @@ def resolve_source_parser_versions(
             elif legacy_value:
                 for file_hash in source_entry.get("file_hashes") or []:
                     pinned.setdefault(file_hash, legacy_value)
-    return {f.hash: pinned.get(f.hash) or current_parser_identity(f) for f in files}
+    return {f.hash: pinned.get(f.hash) or usable_parser_identity(f) for f in files}
 
 
 def cell_source_refs(
@@ -542,9 +571,10 @@ def current_source_refs(files: list[SourceFile]) -> list["stitch.CachedSourceRef
 
     For callers that always render "as of now" with no pinned provenance
     (e.g. the Cell Database's live cycle preview) rather than a saved
-    analysis render.
+    analysis render. A source without a cache at its current identity yet reads
+    its science-equivalent registered cache (`usable_parser_identity`).
     """
-    return [stitch.CachedSourceRef(f.hash, current_parser_identity(f)) for f in files]
+    return [stitch.CachedSourceRef(f.hash, usable_parser_identity(f)) for f in files]
 
 
 def source_file_entries(
@@ -1314,13 +1344,16 @@ def time_capacity_derived_cv_current(raw: pd.DataFrame) -> np.ndarray | None:
 
 
 def time_capacity_cv_hold_rows(derived: np.ndarray | None, point_budget: int) -> np.ndarray:
-    """Rows that keep every derived CV hold findable after display decimation.
+    """Rows that keep derived CV holds findable after display decimation.
 
-    Each uninterrupted run of derived values always keeps its final row (the
-    hold's last interval average) and the gap row after it, so two holds are
-    never joined across the omitted rows between them. Run starts and the gap
-    row before them are added while they fit the point budget, so a short hold
-    keeps both ends at any zoom.
+    Each kept uninterrupted run of derived values keeps its final row (the
+    hold's last interval average) and the gap row after it. These extra rows
+    take at most an eighth of the point budget, like
+    ``time_capacity_overlap_endpoints`` (Spec 131 review M4): while every hold
+    fits, every hold's final value is kept, and run starts with the gap row
+    before them are added if they fit too; with more holds, an even spread of
+    hold ends is kept and zooming in (a narrower window) refines to all of them.
+    ``time_capacity_cv_hold_separators`` keeps holds from being joined.
     """
     if derived is None:
         return np.array([], dtype="int64")
@@ -1330,11 +1363,43 @@ def time_capacity_cv_hold_rows(derived: np.ndarray | None, point_budget: int) ->
     breaks = np.flatnonzero(np.diff(rows) != 1) + 1
     first = rows[np.r_[0, breaks]]
     last = rows[np.r_[breaks - 1, len(rows) - 1]]
+    share = max(2, int(point_budget) // 8)
+    max_holds = max(1, share // 2)
+    if len(last) > max_holds:
+        keep = np.unique(np.linspace(0, len(last) - 1, max_holds).astype("int64"))
+        first, last = first[keep], last[keep]
     limit = len(derived) - 1
     kept = np.union1d(last, np.minimum(last + 1, limit))
-    if len(kept) + 2 * len(first) <= max(1, int(point_budget)):
+    if len(kept) + 2 * len(first) <= share:
         kept = np.union1d(kept, np.union1d(first, np.maximum(first - 1, 0)))
     return kept.astype("int64")
+
+
+def time_capacity_cv_hold_separators(derived: np.ndarray | None, take: np.ndarray) -> np.ndarray:
+    """Gap rows that stop a decimated line from joining two different CV holds.
+
+    For each pair of consecutive kept rows that hold derived values from two
+    different uninterrupted runs, returns the (valueless) row right after the
+    first run, so the drawn line breaks there. Only rows already kept can need
+    one, so this adds at most one row per kept hold.
+    """
+    take = np.asarray(take, dtype="int64")
+    if derived is None or len(take) < 2:
+        return np.array([], dtype="int64")
+    finite = np.isfinite(derived)
+    if not finite.any():
+        return np.array([], dtype="int64")
+    starts = finite & ~np.r_[False, finite[:-1]]
+    run_id = np.cumsum(starts)
+    ends = np.flatnonzero(finite & ~np.r_[finite[1:], False])
+    take = np.unique(take)
+    in_run = finite[take]
+    a, b = take[:-1], take[1:]
+    split = in_run[:-1] & in_run[1:] & (run_id[a] != run_id[b])
+    if not split.any():
+        return np.array([], dtype="int64")
+    gaps = ends[run_id[a[split]] - 1] + 1
+    return np.unique(gaps[gaps < len(derived)]).astype("int64")
 
 
 def time_capacity_overlap_endpoints(cycles, phases, display_x, visible, point_budget):
@@ -5225,6 +5290,10 @@ def compute_time_capacity(
                 if export_rows is not None:
                     extra = extra[export_rows[extra]]
                 take = np.union1d(take, extra).astype("int64")
+                separators = time_capacity_cv_hold_separators(derived_cv_current, take)
+                if export_rows is not None:
+                    separators = separators[export_rows[separators]]
+                take = np.union1d(take, separators).astype("int64")
                 if shade_quantities:
                     shade_unknown_before = time_capacity_shades.unknown_intervals(raw, shade_columns, take)
                 raw = raw.iloc[take]

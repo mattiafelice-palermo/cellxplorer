@@ -5,44 +5,30 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconCloud, IconInfoCircle } from "@tabler/icons-react";
 import { getOnlineOnlyFileSettings, updateOnlineOnlyFileSettings, type OnlineOnlyFileSettings } from "../api";
 import {
-  loadOnlineOnlyAutoDownload,
   ONLINE_ONLY_EXPLANATION,
   ONLINE_ONLY_ICON_COLOR,
   ONLINE_ONLY_LABEL,
+  onlineOnlyAutoDownloadValue,
   onlineOnlyDownload,
   onlineOnlyImportText,
-  saveOnlineOnlyAutoDownload,
 } from "../cloudFiles";
-
-function browserStorage(): Storage | null {
-  try {
-    return typeof window === "undefined" ? null : window.localStorage;
-  } catch {
-    return null;
-  }
-}
 
 const ONLINE_ONLY_SETTINGS_QUERY = ["settings", "online-only-files"] as const;
 
 /**
  * The "download online-only files without asking" preference. Spec 131 E: the
  * server holds it, because folder tracking and the AI connection follow it too;
- * React Query keeps every view in step. The browser copy only answers until the
- * server has, so Load cells behaves as the user last saw it meanwhile.
+ * React Query keeps every view in step. Until the server answers it is off, so
+ * Load cells asks first (Spec 131 review L2).
  */
 export function useOnlineOnlyAutoDownload(): [boolean, (value: boolean) => void] {
   const queryClient = useQueryClient();
-  const [cached] = useState(() => loadOnlineOnlyAutoDownload(browserStorage()));
   const query = useQuery({
     queryKey: ONLINE_ONLY_SETTINGS_QUERY,
     queryFn: getOnlineOnlyFileSettings,
     staleTime: 60_000,
   });
   const serverValue = query.data?.auto_download;
-  useEffect(() => {
-    const storage = browserStorage();
-    if (storage && serverValue !== undefined) saveOnlineOnlyAutoDownload(storage, serverValue);
-  }, [serverValue]);
   const mutation = useMutation({
     mutationFn: (next: boolean) => updateOnlineOnlyFileSettings({ auto_download: next }),
     onMutate: async (next: boolean) => {
@@ -59,7 +45,7 @@ export function useOnlineOnlyAutoDownload(): [boolean, (value: boolean) => void]
   });
   const { mutate } = mutation;
   const update = useCallback((next: boolean) => mutate(next), [mutate]);
-  return [serverValue ?? cached, update];
+  return [onlineOnlyAutoDownloadValue(serverValue), update];
 }
 
 /** Light blue, an owner decision (Spec 129 I), so online-only files stand out from local ones. */

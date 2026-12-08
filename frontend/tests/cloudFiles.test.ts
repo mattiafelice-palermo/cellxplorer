@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  formatDownloadSize, isOnlineOnlyEntry, loadOnlineOnlyAutoDownload, onlineOnlyDownload, onlineOnlyImportText,
-  saveOnlineOnlyAutoDownload, previewNeedsFreshCloudCheck } from "../src/cloudFiles.ts";
+  formatDownloadSize, isOnlineOnlyEntry, onlineOnlyAutoDownloadValue, onlineOnlyDownload, onlineOnlyImportText,
+  previewNeedsFreshCloudCheck } from "../src/cloudFiles.ts";
+import { readFileSync } from "node:fs";
 
 test("a file is online only from its listing, its hint or its index state", () => {
   assert.equal(isOnlineOnlyEntry({ path: "a.ndax", kind: "file", online_only: true }), true);
@@ -25,17 +26,15 @@ test("the download total adds only online-only files", () => {
   assert.equal(formatDownloadSize(3 * 1024 * 1024 * 1024), "3 GB");
 });
 
-test("downloading without asking is off until the user turns it on", () => {
-  const values = new Map<string, string>();
-  const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => void values.set(key, value) };
-  assert.equal(loadOnlineOnlyAutoDownload(storage), false);
-  assert.equal(loadOnlineOnlyAutoDownload(null), false);
-  saveOnlineOnlyAutoDownload(storage, true);
-  assert.equal(loadOnlineOnlyAutoDownload(storage), true);
-  saveOnlineOnlyAutoDownload(storage, false);
-  assert.equal(loadOnlineOnlyAutoDownload(storage), false);
-  const broken = { getItem: () => { throw new Error("blocked"); }, setItem: () => undefined };
-  assert.equal(loadOnlineOnlyAutoDownload(broken), false);
+test("downloading without asking is off until the server says it is on (review L2)", () => {
+  assert.equal(onlineOnlyAutoDownloadValue(undefined), false, "not answered yet: off");
+  assert.equal(onlineOnlyAutoDownloadValue(null), false);
+  assert.equal(onlineOnlyAutoDownloadValue(false), false);
+  assert.equal(onlineOnlyAutoDownloadValue(true), true);
+  // No browser copy decides it, so an old "on" in this browser cannot download a file unasked.
+  const hook = readFileSync(new URL("../src/components/OnlineOnlyDownload.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(hook, /localStorage/);
+  assert.match(hook, /return \[onlineOnlyAutoDownloadValue\(serverValue\), update\]/);
 });
 
 test("a preview checks the file freshly unless the listing or a header hint just looked at it", () => {

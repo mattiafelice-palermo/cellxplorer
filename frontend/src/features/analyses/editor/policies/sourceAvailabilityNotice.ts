@@ -1,22 +1,35 @@
 // Spec 131 B: one plain notice per kind of per-Cell header badge instead of one badge per source.
 // Pure policy: groups the analysis result's badges by kind and Cell and words each notice.
+// Review round 1 (M2): the per-source "newer parser" and per-Cell "continuation source missing"
+// badges repeat the same way and are grouped too.
 import type { Badge } from "../../../../api";
 
-export type SourceNoticeKind = "source_offline" | "source_changed" | "cache_missing" | "cell_archived";
+export type SourceNoticeKind =
+  | "source_offline"
+  | "continuation_source_missing"
+  | "source_changed"
+  | "cache_missing"
+  | "newer_parser"
+  | "cell_archived";
 
-/** Header order: what can't be found first, then what changed, then preparation and archive state. */
+/** Header order: what can't be found or is left out first, then what changed, then preparation,
+ * reader version and archive state. */
 export const SOURCE_NOTICE_KINDS: readonly SourceNoticeKind[] = [
   "source_offline",
+  "continuation_source_missing",
   "source_changed",
   "cache_missing",
+  "newer_parser",
   "cell_archived",
 ];
 
 /** Colours by meaning (visual style guide): unavailable data red, changed orange, cached/inactive gray. */
 export const SOURCE_NOTICE_COLORS: Readonly<Record<SourceNoticeKind, string>> = {
   source_offline: "red",
+  continuation_source_missing: "red",
   source_changed: "orange",
   cache_missing: "gray",
+  newer_parser: "gray",
   cell_archived: "gray",
 };
 
@@ -48,7 +61,7 @@ function cellKey(badge: Badge): string {
 
 function badgeItem(badge: Badge): string | null {
   if (badge.kind === "source_offline") return badge.path || badge.file || null;
-  if (badge.kind === "source_changed") return badge.file || null;
+  if (badge.kind === "source_changed" || badge.kind === "newer_parser") return badge.file || null;
   return null;
 }
 
@@ -67,6 +80,10 @@ export function sourceNoticeLabel(kind: SourceNoticeKind, cellCount: number, ite
       return `${cells} ${one ? "has" : "have"} ${itemCount === 1 ? "a source file" : "source files"} that changed since ${itemCount === 1 ? "it was" : "they were"} read. Plots use saved data.`;
     case "cache_missing":
       return `${cells} ${one ? "has" : "have"} data that isn't prepared for this analysis yet.`;
+    case "continuation_source_missing":
+      return `${cells} ${one ? "is" : "are"} left out: a source in ${one ? "its" : "their"} chain has no prepared data.`;
+    case "newer_parser":
+      return `${cells} ${one ? "was" : "were"} read with an earlier file reader. Recompute to update.`;
     case "cell_archived":
       return `${cells} ${one ? "is" : "are"} archived. Plots use saved data.`;
   }
@@ -82,6 +99,10 @@ export function sourceNoticeExplanation(kind: SourceNoticeKind, itemCount: numbe
       return "The source changed on disk after it was read. The plots remain correct for the data that was read.";
     case "cache_missing":
       return "A Cell whose data isn't prepared is left out of the plots until it is. Recompute prepares it.";
+    case "continuation_source_missing":
+      return "Every source of a Cell is needed to draw it, so these Cells are left out of the plots until their sources are prepared.";
+    case "newer_parser":
+      return `${these} shown as read by an earlier version of the file reader; the plots remain correct for that reading. Recompute reads ${itemCount === 1 ? "it" : "them"} again with the newer version. A file that is online only or can't be found keeps the earlier reading until it is available.`;
     case "cell_archived":
       return "Archived Cells stay in this analysis. The plots remain correct: they use the saved data.";
   }

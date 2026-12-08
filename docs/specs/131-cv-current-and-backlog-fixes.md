@@ -242,8 +242,10 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
    current.
 8. Reusable navigation arrays (Spec 058) skip sources with the column rather than extending their
    format; the AI raw-data file (Spec 126.16) keeps its recorded columns only.
-9. Downsampling always keeps each hold's final row and the gap row after it; hold starts are kept
-   while they fit the point budget.
+9. Downsampling keeps each hold's final row and the gap row after it, and hold starts while they
+   fit, within an eighth of the point budget (amended in review round 1, see 33). "Each hold's
+   final value" is guaranteed while the holds fit that share and, beyond it, in any zoomed window
+   narrow enough to hold them; two holds are never joined.
 10. The real cell 217/219 files were not found by a bounded 14-minute filename search of the one
     reachable network drive. The landmarks are checked on synthetic equivalents; the real-file
     check and EC-Lab parity are pending (export described in `scripts/compare_eclab_cv_current.py`).
@@ -278,13 +280,17 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
 **Part E — online-only files**
 21. **Download without asking** is now stored on the server (it must govern folder tracking and the
     AI connection). An existing browser value of "on" is not copied over, because the setting's
-    meaning widened; it starts off.
+    meaning widened; it starts off. Review round 1: the browser keeps no copy at all, and the
+    setting counts as off until the server answers.
 22. The guard is enforced at the entry points that could download silently: the inspect-paths
     route (refuses unless the request carries the user's agreement or the setting is on), folder
     tracking and the AI tools. The interactive previews and continuation reads, already behind
     Spec 129's question, are unchanged so nothing that worked after the user agreed is refused.
 23. **Append** records the approval and checks that one tracked folder at once in a background
     thread; a waiting file is not a failed attempt and goes ahead on its own once downloaded.
+    Review round 1: Append runs even with source monitoring off, automation paused or the watch
+    turned off; then it checks only the approved file. An approval the check could not reach
+    returns to waiting with the reason, so the panel stops polling.
 24. `check_files` returns online-only files as failed rows (the rest are still checked);
     `import_cells` refuses the whole call before asking the user.
 
@@ -299,3 +305,32 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
     disposable dev servers needs an interactive approval, and the run was unattended. They are
     pending for the owner (see the review document for the exact checks).
 
+**Review round 1** (findings in the review document)
+29. The GCPL bump re-reads every BioLogic source at startup. Background preparation and the startup
+    identity bring-forward never read an online-only file (unless Download without asking is on);
+    such a source keeps its identity and cache, and the job lists it as skipped.
+30. Because `gcpl23` changes no science of `gcpl22` (it only adds the display column), an unpinned
+    render of a source with no `gcpl23` cache yet reads its registered `gcpl22` cache
+    (`analysis_engine.usable_parser_identity`): new analyses, recompute and the Cell Database
+    preview keep online-only, unreachable and not-yet-prepared BioLogic sources, with the grouped
+    newer-parser notice. The rule is limited to an explicit list of science-equivalent bumps
+    (only this one). Known limitation: other parser bumps, such as Spec 123's, still leave a
+    source that cannot be re-read out of new analyses until its cache is rebuilt.
+31. Source checks never hash an online-only file unless Download without asking is on. A
+    placeholder whose size and modified time equal the recorded ones is the registered file and
+    becomes online (a `changed` mark stays) whatever its earlier status; one whose stat moved
+    keeps its status and recorded stat unread. This tightens Spec 129, which read such a
+    placeholder; a change in the cloud is found once the file is local. The Spec 129 tests that
+    expected the read now expect no read.
+32. `newer_parser` (per source) and `continuation_source_missing` (per Cell) join the grouped header
+    notices: the earlier file reader in neutral gray, Cells left out in red. `newer_calc` is a
+    single analysis-wide badge and stays one badge. Steps/DCIR "no match" badges keep their own
+    card summaries.
+33. MCP Time/Capacity values give CV hold ends at most half of each series' points; the rest is the
+    unchanged envelope sample. When not every hold end fits, an even spread is kept and the
+    response says how many (`cv_hold_ends` and a note). In the app's display decimation, hold rows
+    take at most an eighth of the budget, like the overlap endpoints.
+34. Complete Cells' sources stuck in `changing` are rechecked like offline ones, and
+    `skipped_complete` counts only complete Cells with nothing rechecked.
+35. The "…" button of the Load cells path bar is named "Edit path" (it opens the editor); its
+    tooltip shows the hidden start of the path.

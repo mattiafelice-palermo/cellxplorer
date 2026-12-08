@@ -34,3 +34,14 @@ export function openingFolderText(path: string | null | undefined): string {
   const name = (path ?? "").replace(/[\\/]+$/, "").split(/[\\/]/).pop();
   return name ? `Opening ${name}…` : "Opening folder…";
 }
+
+/**
+ * Spec 131 F5: on a cold first open neither the listing nor the navigation shortcuts
+ * have arrived, and Quick access would be an empty box. A placeholder of the four
+ * standard shortcuts holds its place until either answers.
+ */
+export const QUICK_ACCESS_PLACEHOLDER_ROWS = 4;
+
+export function showQuickAccessPlaceholder(listingLoaded: boolean, navigationLoaded: boolean): boolean {
+  return !listingLoaded && !navigationLoaded;
+}

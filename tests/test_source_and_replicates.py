@@ -1874,6 +1874,108 @@ class SourceAndReplicateTests(unittest.TestCase):
             db.expire_all()
             self.assertEqual(db.get(SourceFile, source.id).location_status, "changed")
 
+    def _run_source_check_now(self, db, **kwargs):
+        class ImmediateThread:
+            def __init__(self, *, target, args=(), kwargs=None, **_):
+                self.target, self.args, self.kwargs = target, args, kwargs or {}
+
+            def start(self):
+                self.target(*self.args, **self.kwargs)
+
+        factory = sessionmaker(bind=db.get_bind(), autoflush=False, expire_on_commit=False)
+        original_thread = library._JobThread
+        original_session_local = library.SessionLocal
+        original_sleep = library._sleep
+        try:
+            background_jobs.clear_jobs()
+            with library._source_check_job_lock:
+                library._source_check_jobs.clear()
+                library._latest_source_check_job_id = None
+                library._next_source_check_job_id = 1
+            library._JobThread = ImmediateThread
+            library.SessionLocal = factory
+            library._sleep = lambda _seconds: None
+            return library.start_source_check_job(db, **kwargs)
+        finally:
+            library._JobThread = original_thread
+            library.SessionLocal = original_session_local
+            library._sleep = original_sleep
+            with library._source_check_job_lock:
+                library._source_check_jobs.clear()
+                library._latest_source_check_job_id = None
+            background_jobs.clear_jobs()
+
+    def test_offline_online_only_source_is_never_hashed_by_source_checks(self):
+        """Spec 131 review M1: a complete Cell's offline source that is now an
+        online-only placeholder is decided from its stat alone, never hashed."""
+        for scan_mode in ("metadata", "checksum"):
+            with self.subTest(scan_mode=scan_mode):
+                db = self.make_session()
+                with TemporaryDirectory() as tmp_name:
+                    tmp = Path(tmp_name)
+                    _cell, same = self._add_complete_case(db, tmp, "same", status="offline", exists=True)
+                    _cell2, moved = self._add_complete_case(db, tmp, "moved", status="offline", exists=True)
+                    stat = Path(same.path).stat()
+                    same.observed_size, same.observed_mtime_ns = stat.st_size, stat.st_mtime_ns
+                    moved.observed_size, moved.observed_mtime_ns = 999, 123
+                    db.commit()
+
+                    def refuse_hash(path):
+                        raise AssertionError(f"online-only file read: {path}")
+
+                    with (
+                        patch.object(library, "stat_cloud_only", return_value=True),
+                        patch.object(library.parsing, "compute_hash", side_effect=refuse_hash),
+                    ):
+                        if scan_mode == "metadata":
+                            job = self._run_source_check_now(db, scan_mode="metadata", stability_seconds=0)
+                            self.assertEqual(job["status"], "completed")
+                            self.assertEqual(job["hashed"], 0)
+                            self.assertEqual(job["online_only"], 1)
+                        else:
+                            library.check_cell_sources(db, max_workers=1)
+                            db.commit()
+                    db.expire_all()
+                    # Same size and time as registered: the registered file, online again.
+                    self.assertEqual(db.get(SourceFile, same.id).location_status, "online")
+                    # Moved: not read, status and recorded stat left as they were.
+                    unchanged = db.get(SourceFile, moved.id)
+                    self.assertEqual(unchanged.location_status, "offline")
+                    self.assertEqual((unchanged.observed_size, unchanged.observed_mtime_ns), (999, 123))
+
+    def test_download_without_asking_lets_source_checks_read_online_only_files(self):
+        db = self.make_session()
+        with TemporaryDirectory() as tmp_name:
+            _cell, moved = self._add_complete_case(db, Path(tmp_name), "moved", status="offline", exists=True)
+            moved.observed_size, moved.observed_mtime_ns = 999, 123
+            library.cloud_files.set_auto_download(db, True)
+            db.commit()
+            with (
+                patch.object(library, "stat_cloud_only", return_value=True),
+                patch.object(library.parsing, "compute_hash", return_value="hash-moved") as hashed,
+            ):
+                job = self._run_source_check_now(db, scan_mode="metadata", stability_seconds=0)
+            hashed.assert_called_once()
+            self.assertEqual(job["online"], 1)
+
+    def test_complete_cell_recheck_includes_changing_and_counts_skipped_truthfully(self):
+        """Spec 131 review L4."""
+        db = self.make_session()
+        with TemporaryDirectory() as tmp_name:
+            tmp = Path(tmp_name)
+            offline_cell, offline = self._add_complete_case(db, tmp, "offline", status="offline", exists=True)
+            changing_cell, changing = self._add_complete_case(db, tmp, "changing", status="changing", exists=True)
+            quiet_cell, _quiet = self._add_complete_case(db, tmp, "quiet", status="online", exists=True)
+            db.commit()
+            files, skipped = library._cell_source_files(
+                db, cell_ids=[offline_cell.id, changing_cell.id, quiet_cell.id]
+            )
+            self.assertEqual({f.id for f in files}, {offline.id, changing.id})
+            # Only the complete Cell with nothing to recheck was skipped.
+            self.assertEqual(skipped, 1)
+            files, skipped = library._cell_source_files(db, cell_ids=[quiet_cell.id])
+            self.assertEqual((files, skipped), ([], 1))
+
     def test_tracked_tail_adoption_revalidates_current_chain_and_identity(self):
         def run_case(case):
             db = self.make_session()

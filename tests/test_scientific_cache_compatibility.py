@@ -205,3 +205,107 @@ class ScientificCacheCompatibilityTests(unittest.TestCase):
                 result = scanner.start_capacity_summary_backfill()
                 self.assertEqual(result["total"], 1)
                 self.assertEqual([item["id"] for item in background_jobs.get_job(result["id"])["items"]], [str(mpr.id)])
+
+
+class OnlineOnlyIdentityBringForwardTests(unittest.TestCase):
+    """Spec 131 review H1: the gcpl22 -> gcpl23 bump never downloads an online-only
+    BioLogic source, and such a source (or one on an offline share) keeps rendering
+    from its registered, science-equivalent cache."""
+
+    setUp = ScientificCacheCompatibilityTests.setUp
+
+    def seed_registered_predecessor(self, *, exists: bool = True):
+        current = parsing.current_parser_identity_for_extension("mpr")
+        previous = parsing.science_equivalent_predecessor_identity(current)
+        self.assertIsNotNone(previous)
+        self.sequence += 1
+        path = self.root / f"cv-source-{self.sequence}.mpr"
+        if exists:
+            path.write_bytes(path.name.encode())
+        file_hash = hashlib.sha256(path.name.encode()).hexdigest()
+        raw = derived_frame()
+        cache._publish_optimized_raw(raw, cache.raw_path(file_hash, previous), previous)
+        cycles = calc.per_cycle(raw)
+        cycles.to_parquet(cache.cycles_path(file_hash, previous, cache.CALC_VERSION), index=False)
+        source = SourceFile(hash=file_hash, path=str(path), filename=path.name, size=len(path.name),
+                            ext="mpr", parser_version=previous, parse_status="parsed",
+                            capacity_summary_status="ready", location_status="online")
+        with self.factory() as db:
+            db.add(source)
+            db.commit()
+        return source, current, previous, cycles
+
+    def test_predecessor_is_only_the_display_only_gcpl_bump(self):
+        current = parsing.current_parser_identity_for_extension("mpr")
+        self.assertIn("gcpl23", current)
+        self.assertEqual(parsing.science_equivalent_predecessor_identity(current),
+                         current.replace("gcpl23", "gcpl22", 1))
+        self.assertEqual(parsing.science_equivalent_predecessor_identity(current + ":p1"),
+                         current.replace("gcpl23", "gcpl22", 1) + ":p1")
+        for other in ("bm:gcpl22cpocv1:r1", "bm:gcpl999cpocv1:r1", "nb:1:r1", "legacy", None):
+            self.assertIsNone(parsing.science_equivalent_predecessor_identity(other))
+
+    def test_startup_never_brings_an_online_only_source_forward(self):
+        source, _current, previous, _cycles = self.seed_registered_predecessor()
+        self.assertTrue(scanner._needs_identity_bring_forward(source))
+        with (patch.object(scanner, "SessionLocal", self.factory),
+              patch.object(scanner.cloud_files, "path_cloud_only", return_value=True),
+              patch.object(scanner.threading, "Thread") as thread):
+            result = scanner.start_capacity_summary_backfill()
+        self.assertEqual(result["total"], 0)
+        thread.assert_not_called()
+        # A local source still is.
+        scanner._capacity_backfill_running = False
+        with (patch.object(scanner, "SessionLocal", self.factory),
+              patch.object(scanner.cloud_files, "path_cloud_only", return_value=False),
+              patch.object(scanner.threading, "Thread")):
+            self.assertEqual(scanner.start_capacity_summary_backfill()["total"], 1)
+        with self.factory() as db:
+            self.assertEqual(db.get(SourceFile, source.id).parser_version, previous)
+
+    def test_preparation_worker_skips_an_online_only_file_without_reading_it(self):
+        source, _current, previous, _cycles = self.seed_registered_predecessor()
+        background_jobs.clear_jobs()
+        job_id = background_jobs.create_job(kind="scientific_preparation", title="t", description="d",
+                                            total=1, items=[{"id": source.id, "label": source.filename}])
+        with self.factory() as db:
+            source_job = scanner._load_capacity_source_job(db, source.id, job_id, False)
+            self.assertFalse(source_job["allow_online_only"])
+            with (patch.object(scanner.cloud_files, "stat_cloud_only", return_value=True),
+                  patch.object(cache, "build", side_effect=AssertionError("online-only file read")),
+                  patch.object(parsing, "compute_hash", side_effect=AssertionError("online-only file read"))):
+                result = scanner._prepare_capacity_source_worker(source_job)
+            self.assertTrue(result["online_only"])
+            self.assertIn("online only", result["error"])
+            self.assertEqual(scanner._apply_capacity_source_result(db, job_id, source_job, result), (0, 0))
+            row = db.get(SourceFile, source.id)
+            self.assertEqual((row.parser_version, row.location_status, row.capacity_summary_status, row.parse_error),
+                             (previous, "online", "ready", None))
+        item = background_jobs.get_job(job_id)["items"][0]
+        self.assertEqual(item["status"], "skipped")
+
+    def test_unpinned_renders_keep_using_the_registered_equivalent_cache(self):
+        for exists in (True, False):  # online-only placeholder, or a source on an offline share
+            with self.subTest(exists=exists):
+                source, current, previous, cycles = self.seed_registered_predecessor(exists=exists)
+                self.assertEqual(analysis_engine.usable_parser_identity(source), previous)
+                versions = analysis_engine.resolve_source_parser_versions([source], None, 1, True)
+                self.assertEqual(versions[source.hash], previous)
+                refs = analysis_engine.current_source_refs([source])
+                self.assertEqual(refs[0].parser_version, previous)
+                stitched, _segments, missing = analysis_engine.stitch.stitch_cycles(refs, cache.CALC_VERSION)
+                self.assertEqual(missing, [])
+                self.assertEqual(len(stitched), len(cycles))
+                # Once the current cache exists, the current identity wins.
+                raw = derived_frame()
+                cache._publish_optimized_raw(raw, cache.raw_path(source.hash, current), current)
+                self.assertEqual(analysis_engine.usable_parser_identity(source), current)
+
+    def test_no_fallback_for_other_identities_or_without_a_registered_cache(self):
+        source, current, previous, _cycles = self.seed_registered_predecessor()
+        source.parser_version = current.replace("gcpl23", "gcpl21", 1)
+        self.assertEqual(analysis_engine.usable_parser_identity(source), current)
+        source.parser_version = previous
+        cache.raw_path(source.hash, previous).unlink()
+        self.assertEqual(analysis_engine.usable_parser_identity(source), current)
+

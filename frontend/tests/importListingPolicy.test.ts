@@ -27,3 +27,23 @@ test("the loading text names the folder being opened", () => {
 test("a folder that opens within half a second never shows the opening spinner", () => {
   assert.equal(OPENING_FOLDER_NOTICE_DELAY_MS, 500);
 });
+
+test("review L5 / Spec 131 F5: Quick access shows a placeholder of the final size while loading", async () => {
+  const { QUICK_ACCESS_PLACEHOLDER_ROWS, showQuickAccessPlaceholder } = await import("../src/importListingPolicy.ts");
+  // Cold open: nothing has arrived yet.
+  assert.equal(showQuickAccessPlaceholder(false, false), true);
+  // Either answer brings the real entries, and the placeholder goes.
+  assert.equal(showQuickAccessPlaceholder(true, false), false);
+  assert.equal(showQuickAccessPlaceholder(false, true), false);
+  assert.equal(QUICK_ACCESS_PLACEHOLDER_ROWS, 4, "the four standard shortcuts");
+  const { readFileSync } = await import("node:fs");
+  const picker = readFileSync(new URL("../src/components/ImportFilesystemPickerModal.tsx", import.meta.url), "utf8");
+  const placeholder = picker.slice(picker.indexOf("showQuickAccessPlaceholder(Boolean(browseData)"));
+  assert.ok(placeholder.length > 0, "the picker renders the placeholder from this policy");
+  const end = placeholder.indexOf("{([\"quick\", \"pinned\", \"recent\"]");
+  assert.ok(end > 0, "the placeholder comes before the real sections");
+  const block = placeholder.slice(0, end);
+  assert.match(block, /Quick access/);
+  assert.match(block, /QUICK_ACCESS_PLACEHOLDER_ROWS/);
+  assert.match(block, /<Skeleton h=\{26\}/, "each row is the height of a shortcut");
+});

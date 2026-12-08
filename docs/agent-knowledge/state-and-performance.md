@@ -972,8 +972,9 @@ its space changes only these attributes and the pinned/unpinned bits, never size
   `metadata_state = "online_only"`, header hints return `online_only` without reading, and the
   Load cells preview and Continue ask before downloading. The user's **Download without asking**
   setting lifts those prompts, never indexing or hints. Since Spec 131 E the server holds it
-  (`AppSetting` `online_only_auto_download`, `/api/settings/online-only-files`; the browser keeps
-  only a copy of its last value), because folder tracking and the AI connection follow it too.
+  (`AppSetting` `online_only_auto_download`, `/api/settings/online-only-files`), because folder
+  tracking and the AI connection follow it too. The browser keeps no copy: until the server
+  answers the setting is off (`onlineOnlyAutoDownloadValue`).
 - Spec 131 E: the shared server guard is `import_inspection.online_only_refusal` (one stat, or the
   caller's stat; nothing when the request allows the download). `/imports/inspect-paths` refuses
   online-only paths (`source_error_kind = "online_only"`, the size in the message) unless
@@ -985,12 +986,27 @@ its space changes only these attributes and the pinned/unpinned bits, never size
   stat (no open or hash) and waits for **Append**, which stores `download_approved` and checks
   that one watch at once in a thread (`run_watch_now`, serialized with the scheduler pass by
   `_pass_lock`). Neither status is terminal, so a file the user downloads goes ahead on its own.
+  Append runs even with monitoring off, automation paused or the watch disabled, then limited to
+  the approved files (`_scan_one_watch(only_paths=...)`); an approval the check could not reach
+  goes back to `online_only` with the reason, so the panel never polls "Appending" for ever.
 - The AI tools `check_files`, `import_cells` and the continuation tools refuse online-only files
   (`mcp_file_inspect.refuse_online_only` before the approval; the route guard after), naming the
   size and the file only by its label while names are hidden.
-- Anything that hashes or parses an existing source must stat first. Checksum source checks
-  report an online-only source with unchanged size and mtime as online without hashing it
-  (`_source_check_worker`); metadata checks already hash only on a size or mtime change.
+- Anything that hashes or parses an existing source must stat first. Source checks (checksum,
+  metadata, retries) never hash an online-only file unless Download without asking is on
+  (`library._online_only_unread_result`): size and mtime equal to the recorded ones mean the
+  registered file, so it is online (a `changed` mark stays) whatever its earlier status;
+  otherwise the result is `online_only`, which leaves the source's status and recorded stat
+  untouched. Background scientific preparation (`scanner._prepare_capacity_source_worker`) skips
+  an online-only file the same way, and the startup identity bring-forward leaves it out.
+- A parser-identity bump re-reads every source of that format. When the bump changes no science
+  (`parsing.SCIENCE_EQUIVALENT_PREDECESSOR_REVISIONS`, today only `gcpl22` → `gcpl23`), an
+  unpinned render of a source with no cache at the current identity reads its registered cache
+  at the predecessor (`analysis_engine.usable_parser_identity`, used by
+  `resolve_source_parser_versions` and `current_source_refs`), so online-only and unreachable
+  sources stay in new analyses, recompute and the Cell Database preview with a newer-parser
+  notice. Other bumps (Spec 123's MB column, for example) still drop such sources until their
+  cache is rebuilt.
 - The live search watcher subscribes to name and last-write changes only, so hydration and
   "Free up space" raise no events. Do not add `FILE_NOTIFY_CHANGE_ATTRIBUTES` without handling
   that.

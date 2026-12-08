@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 
 from ..db import SessionLocal
 from ..models import SourceFile
-from . import background_jobs, cache, maccor_metadata, parsing
+from . import background_jobs, cache, cloud_files, maccor_metadata, parsing
 from . import scientific_preparation
 
 logger = logging.getLogger(__name__)
@@ -396,6 +396,18 @@ def start_capacity_summary_backfill(
         identity_bring_forward_ids = {
             sf.id for sf in parsed_sources if _needs_identity_bring_forward(sf)
         }
+        # Spec 131 review H1: bringing an identity forward re-reads the whole
+        # source, which downloads an online-only OneDrive/SharePoint file. Such
+        # a source keeps its registered cache (still used by analyses, see
+        # `analysis_engine.usable_parser_identity`) until the user downloads it
+        # or turns on Download without asking. A stat only; nothing is read.
+        if identity_bring_forward_ids and not cloud_files.auto_download_enabled(db):
+            identity_bring_forward_ids = {
+                sf.id
+                for sf in parsed_sources
+                if sf.id in identity_bring_forward_ids
+                and not cloud_files.path_cloud_only(sf.path)
+            }
         sources = [
             sf
             for sf in parsed_sources
@@ -621,6 +633,20 @@ def _prepare_capacity_source_worker(job: dict[str, Any]) -> dict[str, Any]:
             except OSError as exc:
                 location_status = "offline"
                 raise FileNotFoundError("Original source file is unavailable") from exc
+            if cloud_files.stat_cloud_only(source_stat) and not job.get("allow_online_only"):
+                # Spec 131 review H1: background preparation never downloads an
+                # online-only file. Nothing about the source changes; its
+                # existing cache stays in use.
+                return {
+                    "ok": False,
+                    "online_only": True,
+                    "error": cloud_files.online_only_refusal_text(
+                        job.get("filename") or source_path.name, source_stat.st_size
+                    ),
+                    "layout_only": False,
+                    "location_status": None,
+                    "source_fingerprint": source_fingerprint,
+                }
             if expected_fingerprint is None:
                 expected_fingerprint = parsing.SourceFingerprint(
                     expected_hash,
@@ -744,6 +770,7 @@ def _load_capacity_source_job(
         return None
     background_jobs.update_item(job_id, sf.id, status="processing")
     source_job = _capacity_source_job(sf, prepare_all_missing=prepare_all_missing)
+    source_job["allow_online_only"] = cloud_files.auto_download_enabled(db)
     # Persist a legacy row's newly established stat half before the worker is
     # dispatched. Otherwise the publication session quite correctly sees the
     # old NULL snapshot and classifies every result as stale.
@@ -786,6 +813,22 @@ def _apply_capacity_source_result(
         return 0, 0
     if result.get("location_status"):
         sf.location_status = result["location_status"]
+    if result.get("online_only"):
+        # Spec 131 review H1: skipped, not failed: the file is stored online
+        # only and was not downloaded. Its lifecycle, summary and registered
+        # cache are left exactly as they were.
+        background_jobs.record_result(
+            job_id,
+            sf.id,
+            status="skipped",
+            detail=(
+                "Stored online only (OneDrive or SharePoint); not downloaded. "
+                "Its existing data stays in use."
+            ),
+            counter="online_only",
+        )
+        db.commit()
+        return 0, 0
     if parsing.source_uses_retired_biologic_parser(sf):
         parsing.reclassify_retired_biologic_source(sf)
         warning = parsing.RETIRED_BIOLOGIC_MPR_WARNING

@@ -993,6 +993,9 @@ def _cell_result(
         take = np.union1d(take, analysis_engine.time_capacity_cv_hold_rows(
             derived_cv_current, request.display_max_points_per_cell,
         )).astype("int64")
+        take = np.union1d(take, analysis_engine.time_capacity_cv_hold_separators(
+            derived_cv_current, take,
+        )).astype("int64")
         raw = raw.iloc[take]
         display_row_indices = take if display_row_indices is None else display_row_indices[take]
         display_x = display_x[take]

@@ -1265,7 +1265,6 @@ function BadgeBar({ badges }: { badges: ApiBadge[] }) {
   if (badges.length === 0) return null;
   const colors: Record<string, string> = {
     exploratory_mpr: "orange",
-    newer_parser: "blue",
     newer_calc: "blue",
     selection_drift: "grape",
     new_data: "cyan",

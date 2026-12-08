@@ -1,8 +1,9 @@
-// Spec 131 B: one quiet notice per kind (offline, changed, not prepared, archived) in the analysis
+// Spec 131 B: one quiet notice per kind (offline, left out, changed, not prepared, earlier reader,
+// archived) in the analysis
 // header. A click opens a popover below the notice listing the affected Cells; it never flips up
 // over the analysis title.
 import { Button, Group, Popover, ScrollArea, Stack, Text } from "@mantine/core";
-import { IconDatabase, IconEdit, IconFileSearch, IconInfoCircle } from "@tabler/icons-react";
+import { IconDatabase, IconEdit, IconFileSearch, IconInfoCircle, IconUnlink, IconRefresh } from "@tabler/icons-react";
 import type { Badge } from "../../../api";
 import {
   SOURCE_NOTICE_COLORS,
@@ -13,8 +14,10 @@ import {
 
 const ICONS: Record<SourceNoticeKind, typeof IconFileSearch> = {
   source_offline: IconFileSearch,
+  continuation_source_missing: IconUnlink,
   source_changed: IconEdit,
   cache_missing: IconDatabase,
+  newer_parser: IconRefresh,
   cell_archived: IconInfoCircle,
 };
 

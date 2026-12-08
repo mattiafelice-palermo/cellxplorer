@@ -92,3 +92,25 @@ test("removing a review card moves focus to the next card, the previous one, or 
   // A name no longer in the list still lands on a card.
   assert.deepEqual(focusAfterDraftRemoval(names, "gone.ndax"), { kind: "card", stagedName: "a.ndax" });
 });
+
+test("review L5 / Spec 131 F3: every import checkbox has an accessible name, files named after the file", async () => {
+  const { readFileSync } = await import("node:fs");
+  const ts = (await import("typescript")).default;
+  const path = new URL("../src/pages/InboxPage.tsx", import.meta.url);
+  const source = ts.createSourceFile("InboxPage.tsx", readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const names: string[] = [];
+  const visit = (node: any) => {
+    if ((ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) && node.tagName.getText(source) === "Checkbox") {
+      const named = node.attributes.properties.find((attribute: any) =>
+        ts.isJsxAttribute(attribute) && ["aria-label", "label", "aria-labelledby"].includes(attribute.name.getText(source)));
+      assert.ok(named, `Checkbox at line ${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1} has no accessible name`);
+      names.push(named.initializer?.getText(source) ?? "");
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  assert.ok(names.length >= 3);
+  // The step-2 file rows are named after their file, and folders say they are folders.
+  assert.ok(names.includes("{candidate.filename}"), names.join(", "));
+  assert.ok(names.some((name) => name.includes("Folder ${row.node.name}")), names.join(", "));
+});

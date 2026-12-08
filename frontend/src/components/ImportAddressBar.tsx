@@ -115,8 +115,10 @@ export function ImportPathBreadcrumbBar({
     <Box ref={measureRef as RefObject<HTMLDivElement>} style={{ flex: 1, minWidth: 0 }}>
       <Box ref={navRef} component="nav" aria-label="Current folder path" style={{ minWidth: 0, overflowX: "auto", overflowY: "hidden", whiteSpace: "nowrap" }}>
         <Group gap={3} wrap="nowrap" style={{ minWidth: "max-content", minHeight: 36 }}>
-          {hiddenPath && <Tooltip label={hiddenPath} withArrow>
-            <UnstyledButton type="button" aria-label={`Show full path (${hiddenPath})`} onClick={onEdit} style={{ borderRadius: 4, padding: "5px 6px", color: "var(--mantine-color-dimmed)" }}>…</UnstyledButton>
+          {/* Spec 131 review L3: the button opens the path editor, so it says so; the tooltip also
+              shows the folded start of the path. */}
+          {hiddenPath && <Tooltip label={`Edit path. Hidden start: ${hiddenPath}`} withArrow>
+            <UnstyledButton type="button" aria-label={`Edit path (hidden start: ${hiddenPath})`} onClick={onEdit} style={{ borderRadius: 4, padding: "5px 6px", color: "var(--mantine-color-dimmed)" }}>…</UnstyledButton>
           </Tooltip>}
           {shown.map((breadcrumb, index) => <Group key={breadcrumb.targetPath} gap={3} wrap="nowrap">
             {(index > 0 || hiddenPath) && <Text size="sm" c="dimmed" aria-hidden="true">›</Text>}

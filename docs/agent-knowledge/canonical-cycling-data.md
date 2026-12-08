@@ -305,9 +305,14 @@ origin, and a note) → `mcp_exports`. Zero-cycle Cells work because GCPL rows w
 are display-only cycle-0 rows that every Time/Capacity read keeps. A zoomed window inside one hold
 carries only derived values (all recorded current is NaN), so the frontend's current-series check
 accepts derived values too. Display decimation adds `analysis_engine.time_capacity_cv_hold_rows`:
-every hold's final row and the gap row after it (so two holds are never joined), plus run starts
-while they fit the budget; the derived array is also an envelope series, which keeps a rebound
-after the taper. The reusable navigation arrays (`time_capacity_reusable`) do not carry the column,
+each hold's final row and the gap row after it, plus run starts while they fit, all within an
+eighth of the point budget (review M4); with more holds than fit, an even spread of hold ends is
+kept and a zoomed window refines to all of them. `time_capacity_cv_hold_separators` then adds the
+gap row after any kept hold whose next kept row is in another hold, so two holds are never joined.
+The derived array is also an envelope series, which keeps a rebound after the taper. The MCP
+values (`mcp_time_capacity.downsample_with_hold_ends`) give hold ends at most half of a series'
+points, the rest to the unchanged envelope, and report `cv_hold_ends` with a note when not every
+hold end fits (review M3). The reusable navigation arrays (`time_capacity_reusable`) do not carry the column,
 so sources with it stay on the indexed reader. Refinement merges pad the optional array with nulls.
 
 Cache invalidation is a parser-identity bump (`gcpl22` → `gcpl23`), not `CALC_VERSION`: the raw

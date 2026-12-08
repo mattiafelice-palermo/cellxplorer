@@ -48,22 +48,12 @@ export function onlineOnlyImportText(download: { count: number; bytes: number })
 
 /**
  * Settings → File search: download online-only files without asking. The
- * server holds the setting (Spec 131 E); this browser copy of its last value
- * only answers until the server has.
+ * server holds the setting (Spec 131 E). Until the server has answered it is
+ * off (Spec 131 review L2): an old browser copy of "on" must never let a file
+ * download unasked, so no browser copy is kept or read.
  */
-export const ONLINE_ONLY_AUTO_DOWNLOAD_KEY = "cellxplorer-online-only-auto-download";
-type StorageLike = Pick<Storage, "getItem" | "setItem">;
-
-export function loadOnlineOnlyAutoDownload(storage: StorageLike | null | undefined): boolean {
-  try {
-    return storage?.getItem(ONLINE_ONLY_AUTO_DOWNLOAD_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-export function saveOnlineOnlyAutoDownload(storage: StorageLike, value: boolean): void {
-  storage.setItem(ONLINE_ONLY_AUTO_DOWNLOAD_KEY, value ? "1" : "0");
+export function onlineOnlyAutoDownloadValue(serverValue: boolean | null | undefined): boolean {
+  return serverValue === true;
 }
 
 export const ONLINE_ONLY_LABEL = "Online only";

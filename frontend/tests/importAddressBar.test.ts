@@ -162,3 +162,41 @@ test("the picker keeps no per-key-press state for the address bar", () => {
   assert.doesNotMatch(source, /setPathInput\(event/, "the draft must not be picker state");
   assert.doesNotMatch(source, /value=\{pathInput\}/);
 });
+
+test("review L3: the folded start is an Edit path button that says so and shows the hidden part", () => {
+  const jsx = (type: any, props: any) => ({ type, props });
+  const modules: Record<string, any> = {
+    "react/jsx-runtime": { jsx, jsxs: jsx },
+    "react": { useState: (initial: any) => [initial, () => {}], useEffect: () => {}, useLayoutEffect: () => {} },
+    "@mantine/core": new Proxy({}, { get: (_, key) => key }),
+    "@mantine/hooks": { useElementSize: () => ({ ref: { current: null }, width: 120 }) },
+    "@tabler/icons-react": new Proxy({}, { get: (_, key) => key }),
+    "../importPathBreadcrumbs": breadcrumbPolicy,
+    "../importPathDisplay": displayPolicy,
+  };
+  const source = readFileSync(new URL("../src/components/ImportAddressBar.tsx", import.meta.url), "utf8");
+  const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const exports: any = {};
+  runInNewContext(compiled, { exports, require: (name: string) => modules[name] });
+  const edits: string[] = [];
+  const tree = exports.ImportPathBreadcrumbBar({
+    path: "D:/someone/Documents/projects/2026/batch-07/cell-012".replaceAll("/", String.fromCharCode(92)),
+    navRef: { current: null },
+    onNavigate: () => {},
+    onEdit: () => edits.push("edit"),
+  });
+  const find = (node: any): any => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) { for (const child of node) { const hit = find(child); if (hit) return hit; } return; }
+    if (node.type === "Tooltip" && String(node.props?.children?.props?.["aria-label"] ?? "").startsWith("Edit path")) return node;
+    return find(node.props?.children);
+  };
+  const tooltip = find(tree);
+  assert.ok(tooltip, "the folded start renders an Edit path button");
+  const button = tooltip.props.children;
+  assert.match(button.props["aria-label"], /^Edit path \(hidden start: D:.someone/);
+  assert.doesNotMatch(button.props["aria-label"], /Show full path/);
+  assert.match(tooltip.props.label, /^Edit path\. Hidden start: D:.someone/);
+  button.props.onClick();
+  assert.deepEqual(edits, ["edit"]);
+});

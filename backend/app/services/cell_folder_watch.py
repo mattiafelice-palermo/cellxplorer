@@ -494,7 +494,9 @@ def _scan_one_watch(
     now: datetime,
     stability_seconds: float,
     retry_count: int,
+    only_paths: set[str] | None = None,
 ) -> dict[str, int | str]:
+    """Check one tracked folder; ``only_paths`` limits it to those candidates (an Append)."""
     root = source_io_path(watch.folder_path)
     if not root.is_dir():
         watch.last_scan_at = now
@@ -518,6 +520,8 @@ def _scan_one_watch(
 
     for path in _iter_files(watch):
         normalized = str(path.resolve())
+        if only_paths is not None and normalized not in only_paths:
+            continue
         if normalized in existing_paths:
             db.query(CellFolderWatchCandidate).filter(
                 CellFolderWatchCandidate.watch_id == watch.id,
@@ -893,11 +897,34 @@ def approve_candidate_download(db: Session, cell_id: int, candidate_id: int) -> 
     return candidate
 
 
+def _approved_candidates(db: Session, watch_id: int) -> list[CellFolderWatchCandidate]:
+    return (
+        db.query(CellFolderWatchCandidate)
+        .filter(
+            CellFolderWatchCandidate.watch_id == watch_id,
+            CellFolderWatchCandidate.status == DOWNLOAD_APPROVED_STATUS,
+        )
+        .all()
+    )
+
+
+def _append_not_reached_message(result: dict[str, Any], error: str | None) -> str:
+    if result.get("status") == "folder_missing":
+        return "The folder is not available, so the file was not appended. Append again when it is."
+    if error:
+        return f"The file was not appended: {error} Append again to retry."
+    return "The file was not found in the folder, so it was not appended. Append again to retry."
+
+
 def run_watch_now(watch_id: int, *, now: datetime | None = None) -> dict[str, Any] | None:
     """Spec 131 E: check one Cell's folder at once after the user's Append.
 
-    Runs only while that tracking is active (enabled, source monitoring on,
-    automation not paused); otherwise the approval waits for the scheduler.
+    The Append is the user's explicit request, so it runs even while source
+    monitoring is off, automation is paused or this tracking is turned off
+    (Spec 131 review L1). Then only the approved files are checked: no other
+    file of the folder is inspected, appended or downloaded. An approved file
+    the check could not reach goes back to waiting with the reason, so the
+    panel never shows "Appending" for ever.
     """
     from ..db import SessionLocal
     from . import automation, source_monitor
@@ -906,11 +933,15 @@ def run_watch_now(watch_id: int, *, now: datetime | None = None) -> dict[str, An
         db = SessionLocal()
         try:
             watch = db.get(CellFolderWatch, watch_id)
-            if watch is None or not watch.enabled:
+            if watch is None:
                 return None
             config = source_monitor.load_config(db)
-            if not config["enabled"] or automation.is_paused(db):
+            active = watch.enabled and config["enabled"] and not automation.is_paused(db)
+            approved = _approved_candidates(db, watch_id)
+            if not active and not approved:
                 return None
+            only_paths = None if active else {candidate.path for candidate in approved}
+            error: str | None = None
             try:
                 result = _scan_one_watch(
                     db,
@@ -918,17 +949,26 @@ def run_watch_now(watch_id: int, *, now: datetime | None = None) -> dict[str, An
                     now=now or utcnow(),
                     stability_seconds=source_monitor.stability_seconds(config),
                     retry_count=max(1, int(config["retry_count"])),
+                    only_paths=only_paths,
                 )
             except Exception as exc:
                 db.rollback()
                 watch = db.get(CellFolderWatch, watch_id)
                 if watch is None:
                     return None
+                error = str(exc)
                 watch.last_scan_at = now or utcnow()
                 watch.last_status = "failed"
-                watch.last_error = str(exc)
+                watch.last_error = error
                 watch.consecutive_failures += 1
                 result = {"status": "failed", "attached": 0, "pending": 0}
+            db.flush()
+            for candidate in _approved_candidates(db, watch_id):
+                _mark_candidate(
+                    candidate,
+                    status=ONLINE_ONLY_STATUS,
+                    message=_append_not_reached_message(result, error),
+                )
             db.commit()
             return {"watch_id": watch_id, **result}
         finally:

@@ -31,7 +31,13 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useDelayedFlag } from "../useDelayedFlag";
-import { listingIsStale, OPENING_FOLDER_NOTICE_DELAY_MS, openingFolderText } from "../importListingPolicy";
+import {
+  listingIsStale,
+  OPENING_FOLDER_NOTICE_DELAY_MS,
+  openingFolderText,
+  QUICK_ACCESS_PLACEHOLDER_ROWS,
+  showQuickAccessPlaceholder,
+} from "../importListingPolicy";
 import {
   importSourceVersion, importSourcePathKey, importSourceRejection,
   recordImportSourceRejection, pruneRejectedImportSelection, ImportSourceRejectedError,
@@ -1671,10 +1677,10 @@ export function ImportFilesystemPickerModal({
                 {/* Spec 131 F5: on a cold first open, a placeholder the size of the
                     four standard shortcuts holds their place, so the panel is not an
                     empty box and nothing jumps when they arrive. */}
-                {!browseData && !navigationQuery.data && (
-                  <Stack gap={3} aria-busy="true">
+                {showQuickAccessPlaceholder(Boolean(browseData), Boolean(navigationQuery.data)) && (
+                  <Stack gap={3} aria-busy="true" data-quick-access-placeholder>
                     <Text size="sm" fw={700} c="dimmed">Quick access</Text>
-                    {[0, 1, 2, 3].map((row) => (
+                    {Array.from({ length: QUICK_ACCESS_PLACEHOLDER_ROWS }, (_, row) => row).map((row) => (
                       <Box key={row} px="xs" py={6} aria-hidden="true">
                         <Skeleton h={26} radius="sm" />
                       </Box>

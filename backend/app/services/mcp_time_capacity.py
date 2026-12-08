@@ -176,26 +176,42 @@ def _thin(take: np.ndarray, max_points: int, primary: np.ndarray | None = None) 
     return take[keep_rows]
 
 
-def _with_hold_ends(take: np.ndarray, derived: np.ndarray | None, max_points: int) -> np.ndarray:
-    """Add each derived CV hold's final row to ``take`` and keep the ``max_points`` cap.
-
-    Hold ends are kept first (evenly thinned only if they alone exceed the cap); the rest of the
-    sample shares what is left.
-    """
-    if derived is None or len(take) >= len(derived):
-        return take
+def _hold_end_rows(derived: np.ndarray | None) -> np.ndarray:
+    """The final row of each uninterrupted run of derived CV current values."""
+    if derived is None:
+        return np.array([], dtype="int64")
     rows = np.flatnonzero(np.isfinite(derived))
     if not rows.size:
-        return take
-    ends = rows[np.r_[np.flatnonzero(np.diff(rows) != 1), len(rows) - 1]]
-    if len(ends) >= max_points:
-        return ends[np.unique(np.linspace(0, len(ends) - 1, max_points).astype("int64"))]
-    merged = np.union1d(take, ends).astype("int64")
-    if len(merged) <= max_points:
-        return merged
-    others = np.setdiff1d(take, ends)
-    keep = np.unique(np.linspace(0, len(others) - 1, max_points - len(ends)).astype("int64"))
-    return np.union1d(others[keep], ends).astype("int64")
+        return rows.astype("int64")
+    return rows[np.r_[np.flatnonzero(np.diff(rows) != 1), len(rows) - 1]].astype("int64")
+
+
+def downsample_with_hold_ends(
+    columns: list[np.ndarray],
+    max_points: int,
+    primary: np.ndarray,
+    derived: np.ndarray | None,
+) -> tuple[np.ndarray, int, int]:
+    """``downsample`` that also keeps each derived CV hold's final row (Spec 131 A, review M3).
+
+    Hold ends take at most half of ``max_points``; when more holds than that exist, an
+    even spread of them is kept. The rest of the allowance is the unchanged min/max envelope
+    sample, so voltage and constant-current rows are never crowded out. Returns the rows to
+    keep, the hold ends kept and the hold ends there are.
+    """
+    take = downsample(columns, max_points, primary)
+    ends = _hold_end_rows(derived)
+    if not ends.size or len(take) >= len(primary):
+        return take, int(ends.size), int(ends.size)
+    share = max(1, max_points // 2)
+    kept = ends
+    if len(ends) > share:
+        kept = ends[np.unique(np.linspace(0, len(ends) - 1, share).astype("int64"))]
+    merged = np.union1d(take, kept).astype("int64")
+    if len(merged) > max_points:
+        envelope = downsample(columns, max(1, max_points - len(kept)), primary)
+        merged = np.union1d(envelope, kept).astype("int64")
+    return merged, int(len(kept)), int(ends.size)
 
 
 def downsample(columns: list[np.ndarray], max_points: int, primary: np.ndarray) -> np.ndarray:
@@ -432,6 +448,8 @@ def _shape(result: dict, spec: dict, settings: Any, max_points: int, db: Any, to
     total = 0
     any_downsampled = False
     derived_used = False
+    hold_ends_kept = 0
+    hold_ends_total = 0
     soc = settings.balance.unit == "soc"
 
     def arrays(trace: dict, length: int) -> dict[str, Any]:
@@ -573,8 +591,11 @@ def _shape(result: dict, spec: dict, settings: Any, max_points: int, db: Any, to
                 if not any(np.isfinite(values).any() for values in v.values()):
                     continue
                 primary_voltage = next(iter(v.values()))
-                take = downsample([*v.values(), *c.values()], series_points, primary_voltage)
-                take = _with_hold_ends(take, c.get("derived_cv_current"), series_points)
+                take, ends_kept, ends_total = downsample_with_hold_ends(
+                    [*v.values(), *c.values()], series_points, primary_voltage, c.get("derived_cv_current"),
+                )
+                hold_ends_kept += ends_kept
+                hold_ends_total += ends_total
                 if "derived_cv_current" in c and not np.isfinite(c["derived_cv_current"]).any():
                     c = {name: values for name, values in c.items() if not name.startswith("derived_cv_current")}
                 derived_used |= "derived_cv_current" in c
@@ -699,6 +720,13 @@ def _shape(result: dict, spec: dict, settings: Any, max_points: int, db: Any, to
         )
     if derived_used:
         notes.append(DERIVED_CV_CURRENT_NOTE)
+        if hold_ends_kept < hold_ends_total:
+            out["cv_hold_ends"] = {"kept": hold_ends_kept, "total": hold_ends_total}
+            notes.append(
+                f"Only {hold_ends_kept} of the {hold_ends_total} CV holds keep their final current value "
+                "here: hold ends may take at most half of each series' points, so an even spread of them "
+                "is kept (cv_hold_ends). For every hold's final value raise max_points or ask for fewer cycles."
+            )
     if missing:
         notes.append("Some values are empty: " + "; ".join(sorted(missing)) + ".")
     if exact_unavailable:

@@ -158,11 +158,17 @@ class CloudFileSourceMonitoringTests(unittest.TestCase):
             self.assertEqual(result["location_status"], "online")
             self.assertEqual(result["hash"], "abc")
             self.assertNotIn("hashed", result)
-            # A placeholder whose size or time moved is read as before, and a
-            # local file is always hashed.
-            for changed, cloud in (({"observed_size": stat.st_size + 1}, True), ({}, False)):
+            # Spec 131 review M1: a placeholder whose size or time moved is not
+            # read either (that would download it); its status is left alone.
+            with patch.object(library, "stat_cloud_only", return_value=True), unread:
+                result = library._source_check_worker({**job, "observed_size": stat.st_size + 1})
+            self.assertEqual(result["location_status"], library.ONLINE_ONLY_CHECK_STATUS)
+            self.assertNotIn("hashed", result)
+            # With Download without asking on it is read, and a local file is
+            # always hashed.
+            for extra, cloud in (({"observed_size": stat.st_size + 1, "allow_online_only": True}, True), ({}, False)):
                 with patch.object(library, "stat_cloud_only", return_value=cloud),                         patch.object(library.parsing, "compute_hash", return_value="new") as hashed:
-                    result = library._source_check_worker({**job, **changed})
+                    result = library._source_check_worker({**job, **extra})
                 hashed.assert_called_once()
                 self.assertEqual(result["location_status"], "changed")
 
@@ -180,13 +186,19 @@ class CloudFileSourceMonitoringTests(unittest.TestCase):
                 result = library._source_check_worker(job)
             self.assertEqual(result["location_status"], "changed")
             self.assertNotIn("hashed", result)
-            # Any other earlier state (offline, changing, never checked) is not
-            # trusted: the placeholder is read, as on main.
+            # Spec 131 review M1: any other earlier state (offline, changing,
+            # never checked) is decided from the stat alone: a placeholder whose
+            # size and time match the registered file is that file, so it is
+            # online again, unread.
             for prior in ("offline", "changing", None):
-                with patch.object(library, "stat_cloud_only", return_value=True),                         patch.object(library.parsing, "compute_hash", return_value="registered") as hashed:
+                with (
+                    patch.object(library, "stat_cloud_only", return_value=True),
+                    patch.object(library.parsing, "compute_hash", side_effect=AssertionError("content read")),
+                ):
                     result = library._source_check_worker({**job, "location_status": prior})
-                hashed.assert_called_once()
                 self.assertEqual(result["location_status"], "online")
+                self.assertEqual(result["hash"], "registered")
+                self.assertNotIn("hashed", result)
 
 
 if __name__ == "__main__":

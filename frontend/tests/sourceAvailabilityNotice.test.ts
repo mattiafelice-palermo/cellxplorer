@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  SOURCE_NOTICE_COLORS,
   groupSourceNotices,
   isSourceNoticeKind,
   sourceNoticeLabel,
@@ -44,7 +45,7 @@ test("mixed kinds give one notice per kind in a fixed order; other badges are le
     offline(6, "D:/gone.ndax"),
     { kind: "cache_missing", detail: "", cell_id: 7, cell_name: "Raw" },
     { kind: "cache_missing", detail: "", cell_id: 8, cell_name: "Raw 2" },
-    { kind: "newer_parser", detail: "" },
+    { kind: "newer_calc", detail: "" },
   ]);
   assert.deepEqual(notices.map((n) => n.kind), ["source_offline", "source_changed", "cache_missing", "cell_archived"]);
   assert.equal(notices[1].label, "1 Cell has a source file that changed since it was read. Plots use saved data.");
@@ -52,7 +53,7 @@ test("mixed kinds give one notice per kind in a fixed order; other badges are le
   assert.equal(notices[2].label, "2 Cells have data that isn't prepared for this analysis yet.");
   assert.equal(notices[3].label, "1 Cell is archived. Plots use saved data.");
   assert.deepEqual(notices[3].cells[0].items, []);
-  assert.equal(isSourceNoticeKind("newer_parser"), false);
+  assert.equal(isSourceNoticeKind("newer_calc"), false, "a single analysis-wide badge stays a badge");
 });
 
 test("wording is singular and plural by Cell count and by file count", () => {
@@ -66,4 +67,45 @@ test("no badges, no notices; an old badge without a path falls back to the file 
   assert.deepEqual(groupSourceNotices(undefined), []);
   const [notice] = groupSourceNotices([{ kind: "source_offline", detail: "", cell_id: 9, cell_name: "C", file: "c.ndax" }]);
   assert.deepEqual(notice.cells[0].items, ["c.ndax"]);
+});
+
+test("review M2: a parser bump's per-source newer-parser badges become one notice counting Cells", () => {
+  const badges = [];
+  for (let cell = 1; cell <= 3; cell += 1) {
+    for (let source = 1; source <= 5; source += 1) {
+      badges.push({
+        kind: "newer_parser",
+        detail: `run-${cell}-${source}.mpr computed with parser bm:gcpl22; bm:gcpl23 available — recompute?`,
+        cell_id: cell,
+        cell_name: `Cell ${cell}`,
+        file: `run-${cell}-${source}.mpr`,
+      });
+    }
+  }
+  const notices = groupSourceNotices(badges);
+  assert.equal(notices.length, 1);
+  const [notice] = notices;
+  assert.equal(notice.kind, "newer_parser");
+  assert.equal(notice.cells.length, 3);
+  assert.equal(notice.cells[0].items.length, 5);
+  assert.equal(notice.label, "3 Cells were read with an earlier file reader. Recompute to update.");
+  assert.match(notice.explanation, /plots remain correct/);
+  assert.match(notice.explanation, /online only or can't be found keeps the earlier reading/);
+  assert.equal(SOURCE_NOTICE_COLORS.newer_parser, "gray", "neutral: cached data, nothing wrong");
+  assert.equal(sourceNoticeLabel("newer_parser", 1), "1 Cell was read with an earlier file reader. Recompute to update.");
+});
+
+test("review M2: Cells left out for a missing continuation source are one red notice", () => {
+  const notices = groupSourceNotices([
+    { kind: "newer_parser", detail: "", cell_id: 2, cell_name: "B", file: "b.mpr" },
+    { kind: "continuation_source_missing", detail: "", cell_id: 1, cell_name: "A" },
+    { kind: "continuation_source_missing", detail: "", cell_id: 1, cell_name: "A" },
+    { kind: "continuation_source_missing", detail: "", cell_id: 3, cell_name: "C" },
+    { kind: "source_offline", detail: "", cell_id: 4, cell_name: "D", path: "D:/d.ndax" },
+  ]);
+  assert.deepEqual(notices.map((n) => n.kind), ["source_offline", "continuation_source_missing", "newer_parser"]);
+  assert.equal(notices[1].label, "2 Cells are left out: a source in their chain has no prepared data.");
+  assert.deepEqual(notices[1].cells.map((cell) => cell.items), [[], []]);
+  assert.equal(SOURCE_NOTICE_COLORS.continuation_source_missing, "red");
+  assert.equal(sourceNoticeLabel("continuation_source_missing", 1), "1 Cell is left out: a source in its chain has no prepared data.");
 });

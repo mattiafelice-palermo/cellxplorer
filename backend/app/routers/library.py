@@ -43,6 +43,7 @@ from ..services import background_jobs
 from ..services import database_maintenance, network_paths
 from ..services.activity_log import record_activity
 from ..services import maccor_metadata
+from ..services import cloud_files
 from ..services.cloud_files import stat_cloud_only
 from ..services.source_extensions import MACCOR_CHANNEL_FORMAT, extension_key
 from ..services.lazy_module import LazyModule
@@ -1759,6 +1760,10 @@ def _ordered_cell_file_links(cell: Cell) -> list[TestFile]:
     return analysis_svc.ordered_cell_source_links(cell)
 
 
+# Spec 131 B / review L4: the only sources of a complete Cell a check revisits.
+COMPLETE_CELL_RECHECK_STATUSES = ("offline", "changing")
+
+
 def _cell_source_files(
     db: Session,
     cell_ids: list[int] | None = None,
@@ -1779,9 +1784,10 @@ def _cell_source_files(
         q = q.filter(Cell.cycling_status != "complete")
     cells = q.all()
     # Spec 131 B: a complete Cell is not rechecked, except the sources a
-    # calculation or an earlier check marked offline. Those alone are checked,
-    # so a file that is reachable again loses its stale mark without hashing
-    # every complete Cell's sources.
+    # calculation or an earlier check marked offline, or left changing (Spec 131
+    # review L4). Those alone are checked, so a file that is reachable or
+    # settled again loses its stale mark without hashing every complete Cell's
+    # sources.
     offline_complete_cells: list[Cell] = []
     if not include_complete and not changed_only:
         offline_q = (
@@ -1789,7 +1795,9 @@ def _cell_source_files(
             .filter(Cell.archived == False, Cell.cycling_status == "complete")  # noqa: E712
             .filter(
                 Cell.tests.any(
-                    Test.file_links.any(TestFile.file.has(SourceFile.location_status == "offline"))
+                    Test.file_links.any(
+                        TestFile.file.has(SourceFile.location_status.in_(COMPLETE_CELL_RECHECK_STATUSES))
+                    )
                 )
             )
             .options(selectinload(Cell.tests).selectinload(Test.file_links).selectinload(TestFile.file))
@@ -1799,10 +1807,15 @@ def _cell_source_files(
         offline_complete_cells = offline_q.all()
     skipped_complete = 0
     if cell_ids is not None and not include_complete:
-        skipped_complete = (
-            db.query(Cell)
+        # Complete Cells left out entirely; one whose stale sources are
+        # rechecked below is not skipped (Spec 131 review L4).
+        rechecked_ids = {cell.id for cell in offline_complete_cells}
+        skipped_complete = sum(
+            1
+            for (complete_id,) in db.query(Cell.id)
             .filter(Cell.id.in_(list(dict.fromkeys(cell_ids))), Cell.cycling_status == "complete")
-            .count()
+            .all()
+            if complete_id not in rechecked_ids
         )
     files_by_id: dict[int, SourceFile] = {}
     for cell in cells:
@@ -1818,18 +1831,53 @@ def _cell_source_files(
             files_by_id[sf.id] = sf
     for cell in offline_complete_cells:
         for link in _ordered_cell_file_links(cell):
-            if link.file.location_status == "offline":
+            if link.file.location_status in COMPLETE_CELL_RECHECK_STATUSES:
                 files_by_id.setdefault(link.file.id, link.file)
     return list(files_by_id.values()), skipped_complete
 
 
 def _is_complete_cell_recheck(source_file: SourceFile, include_complete: bool) -> bool:
-    """True when a source is checked only because its complete Cell has it marked offline."""
+    """True when a source is checked only because its complete Cell has it marked offline or changing."""
     if include_complete:
         return False
     link = source_file.test_link
     cell = link.test.cell if link is not None and link.test is not None else None
     return cell is not None and cell.cycling_status == "complete"
+
+
+ONLINE_ONLY_CHECK_STATUS = "online_only"
+ONLINE_ONLY_CHECK_DETAIL = (
+    "Stored online only (OneDrive or SharePoint); checking it would download it, so it was "
+    "not read and its status is unchanged."
+)
+
+
+def _online_only_unread_result(source_job: dict, size: int, mtime_ns: int) -> dict:
+    """The check result for an online-only placeholder, which is never read.
+
+    Spec 129 I / Spec 131 review M1: hashing a placeholder downloads the whole
+    file. OneDrive changes the size and modified time when the cloud copy
+    changes, and hydrating or freeing up space never does, so a placeholder
+    whose stat matches the recorded one is the registered file: it is online
+    (a ``changed`` mark stays ``changed``), whatever its earlier status. One
+    whose stat moved is not read and keeps its status
+    (``ONLINE_ONLY_CHECK_STATUS``); the change is found once the file is local.
+    """
+    prior_status = source_job.get("location_status")
+    if (
+        source_job.get("hash")
+        and source_job.get("observed_size") == size
+        and source_job.get("observed_mtime_ns") == mtime_ns
+    ):
+        status = "changed" if prior_status == "changed" else "online"
+        return {
+            "id": source_job["id"],
+            "location_status": status,
+            "hash": source_job["hash"] if status == "online" else None,
+            "size": size,
+            "mtime_ns": mtime_ns,
+        }
+    return {"id": source_job["id"], "location_status": ONLINE_ONLY_CHECK_STATUS, "hash": None}
 
 
 def _source_check_worker(job: dict) -> dict:
@@ -1840,25 +1888,15 @@ def _source_check_worker(job: dict) -> dict:
         stat = path.stat()
     except OSError:
         return {"id": job["id"], "location_status": "offline", "hash": None}
-    prior_status = job.get("location_status")
-    if (
-        stat_cloud_only(stat)
-        and job.get("hash")
-        and prior_status in {"online", "changed"}
-        and job.get("observed_size") == stat.st_size
-        and job.get("observed_mtime_ns") == stat.st_mtime_ns
-    ):
-        # Spec 129 I: hashing a cloud-only placeholder downloads the whole file.
-        # OneDrive changes the size and modified time when the cloud copy
-        # changes, so a placeholder unchanged since its last check keeps that
-        # check's result unread: online stays online and changed stays changed.
-        return {
-            "id": job["id"],
-            "location_status": prior_status,
-            "hash": job["hash"] if prior_status == "online" else None,
-            "size": stat.st_size,
-            "mtime_ns": stat.st_mtime_ns,
-        }
+    if stat_cloud_only(stat):
+        unread = _online_only_unread_result(job, stat.st_size, stat.st_mtime_ns)
+        # Read only with Download without asking on, and even then a
+        # placeholder already confirmed unchanged stays unread.
+        if not job.get("allow_online_only") or (
+            unread["location_status"] != ONLINE_ONLY_CHECK_STATUS
+            and job.get("location_status") in {"online", "changed"}
+        ):
+            return unread
     try:
         current_hash = parsing.compute_hash(path)
         stat = path.stat()
@@ -2001,6 +2039,8 @@ def _record_source_check_result(job_id: int, db: Session, source_job: dict, resu
         job["completed"] += 1
         if status in {"online", "changed", "offline", "deferred"}:
             job[status] += 1
+        elif status == ONLINE_ONLY_CHECK_STATUS:
+            job["online_only"] = job.get("online_only", 0) + 1
         else:
             job["errors"] += 1
         if status == "changed":
@@ -2021,7 +2061,12 @@ def _record_source_check_result(job_id: int, db: Session, source_job: dict, resu
                     row["error"] = result["error"]
                 break
     if background_job_id is not None:
-        display_status = "ready" if status == "online" else "failed" if status == "error" else status
+        display_status = (
+            "ready" if status == "online"
+            else "failed" if status == "error"
+            else "skipped" if status == ONLINE_ONLY_CHECK_STATUS
+            else status
+        )
         background_jobs.record_result(
             background_job_id,
             source_job["id"],
@@ -2031,6 +2076,8 @@ def _record_source_check_result(job_id: int, db: Session, source_job: dict, resu
                 if status == "online"
                 else "Source was still changing and will be checked again"
                 if status == "deferred"
+                else ONLINE_ONLY_CHECK_DETAIL
+                if status == ONLINE_ONLY_CHECK_STATUS
                 else None
             ),
             error=result.get("error"),
@@ -2070,6 +2117,8 @@ def _record_source_retry_result(
             ]
             if status in {"online", "changed", "offline"}:
                 job[status] += 1
+            elif status == ONLINE_ONLY_CHECK_STATUS:
+                job["online_only"] = job.get("online_only", 0) + 1
             else:
                 job["errors"] += 1
         if status == "changed" and source_job["id"] not in job["changed_file_ids"]:
@@ -2091,12 +2140,19 @@ def _record_source_retry_result(
         background_jobs.record_result(
             background_job_id,
             source_job["id"],
-            status=("ready" if status == "online" else "failed" if status == "error" else status),
+            status=(
+                "ready" if status == "online"
+                else "failed" if status == "error"
+                else "skipped" if status == ONLINE_ONLY_CHECK_STATUS
+                else status
+            ),
             detail=(
                 "Source is stable and matches the registered checksum"
                 if status == "online"
                 else "Source is still changing"
                 if status == "deferred"
+                else ONLINE_ONLY_CHECK_DETAIL
+                if status == ONLINE_ONLY_CHECK_STATUS
                 else None
             ),
             error=result.get("error"),
@@ -2147,6 +2203,14 @@ def _run_metadata_source_checks(
             _record_source_check_result(
                 job_id, db, source_job, {**result, "location_status": "changed"}
             )
+        elif result.get("cloud_only") and not source_job.get("allow_online_only"):
+            # Spec 131 review M1: an online-only placeholder in any other state
+            # (offline, changing, never checked, or with a moved stat) is never
+            # hashed; that would download it.
+            _record_source_check_result(
+                job_id, db, source_job,
+                _online_only_unread_result(source_job, result["size"], result["mtime_ns"]),
+            )
         else:
             candidates.append(source_job)
 
@@ -2192,6 +2256,12 @@ def _run_metadata_source_checks(
                     "id": source_job["id"],
                     "location_status": "deferred",
                 },
+            )
+            continue
+        if second.get("cloud_only") and not source_job.get("allow_online_only"):
+            _record_source_check_result(
+                job_id, db, source_job,
+                _online_only_unread_result(source_job, second["size"], second["mtime_ns"]),
             )
             continue
         try:
@@ -2269,6 +2339,12 @@ def _retry_deferred_sources_once(
                 db,
                 source_job,
                 {"id": source_job["id"], "location_status": "deferred"},
+            )
+            continue
+        if second.get("cloud_only") and not source_job.get("allow_online_only"):
+            _record_source_retry_result(
+                job_id, db, source_job,
+                _online_only_unread_result(source_job, second["size"], second["mtime_ns"]),
             )
             continue
         try:
@@ -2856,11 +2932,13 @@ def start_source_check_job(
             if source_file.test_link is not None and source_file.test_link.test is not None
         }
     )
+    allow_online_only = cloud_files.auto_download_enabled(db)
     jobs = [
         {
             "id": sf.id,
             "path": sf.path,
             "hash": sf.hash,
+            "allow_online_only": allow_online_only,
             "captured_registered_hash": sf.hash,
             "filename": sf.filename,
             "observed_size": sf.observed_size,
@@ -2908,6 +2986,7 @@ def start_source_check_job(
             "offline": 0,
             "deferred": 0,
             "errors": 0,
+            "online_only": 0,
             "hashed": 0,
             "skipped_complete": skipped_complete,
             "changed_file_ids": [],
@@ -2995,7 +3074,19 @@ def check_cell_sources(
         cell_ids=cell_ids,
         include_complete=include_complete,
     )
-    jobs = [{"id": sf.id, "path": sf.path, "hash": sf.hash} for sf in source_files]
+    allow_online_only = cloud_files.auto_download_enabled(db)
+    jobs = [
+        {
+            "id": sf.id,
+            "path": sf.path,
+            "hash": sf.hash,
+            "observed_size": sf.observed_size,
+            "observed_mtime_ns": sf.observed_mtime_ns,
+            "location_status": sf.location_status,
+            "allow_online_only": allow_online_only,
+        }
+        for sf in source_files
+    ]
     worker_count = cell_source_check_worker_count(len(jobs), max_workers=max_workers)
     if worker_count == 1:
         results = [_source_check_worker(job) for job in jobs]
@@ -3011,6 +3102,9 @@ def check_cell_sources(
         if sf is None:
             continue
         status = result["location_status"]
+        if status == ONLINE_ONLY_CHECK_STATUS:
+            # Spec 131 review M1: not read, so its status is left as it was.
+            continue
         sf.location_status = status
         if status in counts:
             counts[status] += 1
