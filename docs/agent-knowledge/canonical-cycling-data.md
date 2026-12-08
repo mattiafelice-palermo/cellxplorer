@@ -322,9 +322,13 @@ so sources with it stay on the indexed reader. Refinement merges pad the optiona
 Cache invalidation is a parser-identity bump (`gcpl22` → `gcpl23`), not `CALC_VERSION`: the raw
 Parquet is keyed by parser identity only, and a `CALC_VERSION` bump reuses the cached raw file
 (`cache._build_verified`), so it could never add an adapter column. Saved analyses pinned to the
-older identity keep their old view until recomputed. An unpinned render reads the `gcpl22` cache
-only while the file cannot be read without a download (`analysis_engine.source_readable_without_download`);
-a local file is read again at `gcpl23` by the render, as any missing current cache is. `scripts/compare_eclab_cv_current.py` compares
+older identity keep their old view until recomputed. An unpinned render with no `gcpl23` cache
+yet reads the registered `gcpl22` cache (`analysis_engine.usable_parser_identity`) when the source
+is `offline`, `changed`/`changing`, on a network path (whatever its stored status), stored online
+only (unless Download without asking is on), or a local file whose size or modified time moved
+since its last check; only a local `online` file whose stat equals its recorded one is read again
+at `gcpl23` by the render. The startup identity bring-forward (which checks the fingerprint first)
+or Update from source moves the others forward. Details in `state-and-performance.md`. `scripts/compare_eclab_cv_current.py` compares
 the derived values with an EC-Lab text export per hold and interval; parity with a real EC-Lab export
 is pending the owner's export (its docstring names the variables and precision needed).
 

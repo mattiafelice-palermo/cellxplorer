@@ -489,7 +489,40 @@ def create_or_update_watch(
     db.flush()
     if is_new:
         initialize_watch_baseline(db, watch)
+    else:
+        prune_unmatched_waiting(db, watch)
     return watch
+
+
+def prune_unmatched_waiting(db: Session, watch: CellFolderWatch) -> int:
+    """Drop waiting entries the watch's extensions or filename pattern no longer match.
+
+    Review round 6 (L3): after the watch's settings change, the folder check
+    filters those files out and would never re-mark them, so they would hold
+    real files back (and Append on them would find nothing). Names only; no
+    file is touched.
+    """
+    removed = 0
+    for candidate in (
+        db.query(CellFolderWatchCandidate)
+        .filter(
+            CellFolderWatchCandidate.watch_id == watch.id,
+            CellFolderWatchCandidate.status.in_(sorted({*PRUNABLE_WAITING_STATUSES, "pending_stability"})),
+        )
+        .all()
+    ):
+        if not holds_later_files(candidate):
+            continue
+        path = Path(candidate.path)
+        if _matches_extension(path, watch.extensions) and matches_filename(
+            path.name, watch.pattern_kind, watch.pattern
+        ):
+            continue
+        db.delete(candidate)
+        removed += 1
+    if removed:
+        db.flush()
+    return removed
 
 
 def _candidate_for(db: Session, watch_id: int, path: str) -> CellFolderWatchCandidate:
@@ -591,6 +624,7 @@ def _scan_one_watch(
 
     watch.folder_last_seen_at = now
     watch.last_error = None
+    prune_unmatched_waiting(db, watch)
     _test, links = _source_chain(db, watch.cell_id)
     existing_paths = {
         str(resolved_source_io_path(link.file.path))
@@ -1062,8 +1096,12 @@ def reset_candidate(db: Session, cell_id: int, candidate_id: int) -> CellFolderW
     if candidate is None:
         raise ValueError("Folder-tracking candidate was not found.")
     now = utcnow()
+    # Review round 6 (L2): a Retry on a file that holds later files back (one
+    # waiting to settle after it was waiting) keeps holding them, so a later
+    # file is never appended ahead of it.
+    holds = holds_later_files(candidate)
     candidate.status = "pending_stability"
-    candidate.stability_state = "pending"
+    candidate.stability_state = HOLDING_STABILITY_STATE if holds else "pending"
     candidate.message = None
     candidate.attempt_count = 0
     candidate.first_seen_at = now

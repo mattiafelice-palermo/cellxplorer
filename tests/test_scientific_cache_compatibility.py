@@ -370,8 +370,9 @@ class OnlineOnlyIdentityBringForwardTests(unittest.TestCase):
 
     def test_request_paths_never_stat_an_offline_or_network_source(self):
         """Review round 3 (M1): an offline source keeps the earlier reading and
-        a network source is decided from its stored status, both without a stat;
-        repeated requests give the same identity until the status changes."""
+        a network source is decided without a stat. Review round 6 (M1, a
+        deliberate change of the round-3 decision): a network source keeps the
+        earlier reading whatever its stored status, `online` included."""
         from app.services import network_paths
 
         source, current, previous, _cycles = self.seed_registered_predecessor()
@@ -385,7 +386,7 @@ class OnlineOnlyIdentityBringForwardTests(unittest.TestCase):
                 self.assertEqual(versions[source.hash], previous)
                 self.assertEqual(analysis_engine.current_source_refs([source])[0].parser_version, previous)
         with network_paths.treat_as_network(self.root), no_stat:
-            for status, expected in (("offline", previous), ("changed", previous), ("online", current)):
+            for status, expected in (("offline", previous), ("changed", previous), ("online", previous)):
                 source.location_status = status
                 for _ in range(3):
                     self.assertEqual(analysis_engine.usable_parser_identity(source), expected, status)
@@ -507,6 +508,35 @@ class RequestPathReparseTests(unittest.TestCase):
                 self.assertNotIn("cache_missing", kinds)
                 self.assertIn("newer_parser", kinds)
                 self.assertTrue(result["cell_series"])
+
+    def test_an_online_network_source_that_grew_renders_from_the_registered_cache(self):
+        """Review round 6 (M1): a network source stored as `online` whose file grew
+        since its last check renders from its gcpl22 cache: no reparse on the
+        request thread (which would hash over SMB and mark the source an error)."""
+        from app.services import network_paths
+
+        db, cell, source, path = self.seed_cell()
+        _current, previous = self.registered_at_predecessor(source)
+        source.location_status = "online"
+        db.commit()
+        with open(path, "ab") as handle:
+            handle.write(b"\0" * 16)
+        no_stat = patch.object(analysis_engine.source_location, "stat_or_none",
+                               side_effect=AssertionError("source stat on a request path"))
+        with network_paths.treat_as_network(self.root):
+            with no_stat:
+                self.assertEqual(analysis_engine.usable_parser_identity(source), previous)
+            result, parse_file = self.compute(db, cell)
+        parse_file.assert_not_called()
+        db.refresh(source)
+        self.assertEqual((source.parse_status, source.capacity_summary_status, source.parser_version,
+                          source.location_status),
+                         ("parsed", "ready", previous, "online"))
+        kinds = {badge["kind"] for badge in result["badges"]}
+        self.assertNotIn("continuation_source_missing", kinds)
+        self.assertNotIn("cache_missing", kinds)
+        self.assertIn("newer_parser", kinds)
+        self.assertTrue(result["cell_series"])
 
     def test_a_render_never_downloads_an_online_only_file_to_rebuild_its_cache(self):
         db, cell, source, _path = self.seed_cell()

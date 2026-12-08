@@ -503,9 +503,11 @@ def usable_parser_identity(source_file: SourceFile) -> str:
     Review round 3 (M1): these are request paths (result-cache keys, previews,
     navigation), so the decision never waits on a share. A source whose stored
     `location_status` is ``offline`` keeps the earlier reading without a stat,
-    and a network path is never stat'ed here: it is decided from its stored
-    status alone (``online`` reads at the current identity, anything else keeps
-    the earlier reading). Only a local path pays the one stat. The answer
+    and a network path is never stat'ed here. Review round 6 (M1): a network
+    path keeps the earlier reading whatever its stored status, since only a
+    fingerprint check can say the share file is still the registered one; the
+    background identity bring-forward or an update from source moves it to
+    the current identity. Only a local path pays the one stat. The answer
     changes only when the stored status, the caches or the local file change.
 
     Review round 5 (H1): the current identity is used only for a source whose
@@ -535,9 +537,9 @@ def usable_parser_identity(source_file: SourceFile) -> str:
 def source_readable_without_download_on_request(source_file: SourceFile) -> bool:
     """`source_readable_without_download` without touching a share (review round 3, M1).
 
-    An ``offline`` source is unreadable and a network path is judged by its
-    stored location status, both without file-system I/O; a local path gets
-    the one stat (online-only placeholders are local files).
+    An ``offline`` source is unreadable and a network path always keeps the
+    registered reading (review round 6, M1), both without file-system I/O; a
+    local path gets the one stat (online-only placeholders are local files).
     """
     from . import network_paths
 
@@ -552,7 +554,14 @@ def source_readable_without_download_on_request(source_file: SourceFile) -> bool
     if not path:
         return False
     if network_paths.is_network_path(path):
-        return True
+        # Review round 6 (M1): a network source keeps the registered reading
+        # whatever its stored status. The status says nothing about whether
+        # the file grew since its last check, and a request path may not stat
+        # a share; reparsing it here would hash over SMB on the request
+        # thread and turn a grown file into a parse error. The background
+        # identity bring-forward (which checks the fingerprint first) or an
+        # update from source builds the current-identity cache.
+        return False
     source_stat = source_location.stat_or_none(path)
     if source_stat is None:
         return False

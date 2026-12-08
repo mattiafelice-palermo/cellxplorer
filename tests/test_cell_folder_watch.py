@@ -979,6 +979,102 @@ class OnlineOnlyFolderWatchOrderTests(unittest.TestCase):
                 finally:
                     engine.dispose()
 
+    def test_retry_on_a_settling_waiting_file_keeps_holding_later_files(self):
+        """Review round 6 (L2): Retry on a waiting file that waits to settle again
+        keeps its hold, so the later file is not appended ahead of it."""
+        db, engine = self.make_session()
+        try:
+            with TemporaryDirectory() as directory:
+                folder = Path(directory)
+                cell, watch = self.add_watch(db, folder)
+                watch.ordering_rule = "filename"
+                db.commit()
+                waiting = folder / "part-02.ndax"
+                waiting.write_bytes(b"c" * 2048)
+                later = folder / "part-03.ndax"
+                later.write_bytes(b"d" * 4096)
+                self.cloud_sizes = {2048, 2560}
+                inspections = {
+                    waiting.name: self.inspection(waiting, hash_value="b" * 64),
+                    later.name: self.inspection(later, hash_value="c" * 64),
+                }
+                attach = Mock()
+                with ExitStack() as stack:
+                    for item in self.patches(inspections, attach):
+                        stack.enter_context(item)
+                    self.scan(db, 0)
+                    self.scan(db, 1)
+                    waiting.write_bytes(b"e" * 2560)
+                    self.scan(db, 2)
+                    rows = self.by_name(db)
+                    self.assertTrue(cell_folder_watch.holds_later_files(rows["part-02.ndax"]))
+                    retried = cell_folder_watch.reset_candidate(db, cell.id, rows["part-02.ndax"].id)
+                    db.commit()
+                    self.assertEqual(retried.status, "pending_stability")
+                    self.assertEqual(retried.stability_state, cell_folder_watch.HOLDING_STABILITY_STATE)
+                    self.assertTrue(cell_folder_watch.holds_later_files(retried))
+                    # While it waits to settle after the Retry, the later file stays behind it.
+                    self.scan(db, 3)
+                    rows = self.by_name(db)
+                    self.assertEqual(rows["part-02.ndax"].status, "pending_stability")
+                    self.assertEqual(rows["part-03.ndax"].status, cell_folder_watch.WAITING_FOR_EARLIER_STATUS)
+                    attach.assert_not_called()
+                    # Settled (Retry restarted its wait at the real clock): it waits for its Append.
+                    cell_folder_watch.run_folder_watch_pass(
+                        db, monitor_enabled=True, automation_paused=False, stability_seconds=0, retry_count=3,
+                        now=cell_folder_watch.utcnow() + timedelta(minutes=1),
+                    )
+                    rows = self.by_name(db)
+                    self.assertEqual(rows["part-02.ndax"].status, cell_folder_watch.ONLINE_ONLY_STATUS)
+                    self.assertEqual(rows["part-03.ndax"].status, cell_folder_watch.WAITING_FOR_EARLIER_STATUS)
+                    attach.assert_not_called()
+        finally:
+            engine.dispose()
+
+    def test_waiting_entries_the_watch_no_longer_matches_are_dropped(self):
+        """Review round 6 (L3): after the watch's pattern or extensions change, a
+        waiting entry the check now filters out holds nothing back."""
+        for how in ("settings saved", "watch changed, then checked"):
+            with self.subTest(how=how):
+                db, engine = self.make_session()
+                try:
+                    with TemporaryDirectory() as directory:
+                        folder = Path(directory)
+                        cell, watch = self.add_watch(db, folder)
+                        watch.ordering_rule = "filename"
+                        db.commit()
+                        waiting = folder / "part-02.ndax"
+                        waiting.write_bytes(b"c" * 2048)
+                        later = folder / "part-03.ndax"
+                        later.write_bytes(b"d" * 4096)
+                        self.cloud_sizes = {2048}
+                        inspections = {later.name: self.inspection(later, hash_value="c" * 64)}
+                        attach = Mock()
+                        with ExitStack() as stack:
+                            for item in self.patches(inspections, attach):
+                                stack.enter_context(item)
+                            self.scan(db, 0)
+                            self.scan(db, 1)
+                            rows = self.by_name(db)
+                            self.assertEqual(rows["part-02.ndax"].status, cell_folder_watch.ONLINE_ONLY_STATUS)
+                            self.assertEqual(rows["part-03.ndax"].status, cell_folder_watch.WAITING_FOR_EARLIER_STATUS)
+                            if how == "settings saved":
+                                cell_folder_watch.create_or_update_watch(db, cell.id, {
+                                    "folder_path": str(folder), "pattern_kind": "glob", "pattern": "part-03*",
+                                    "extensions": ["ndax"], "ordering_rule": "filename",
+                                })
+                                db.commit()
+                                self.assertNotIn("part-02.ndax", self.by_name(db))
+                            else:
+                                watch.pattern = "part-03*"
+                                db.commit()
+                            result = self.scan(db, 2)
+                        self.assertEqual(result[0]["status"], "attached")
+                        self.assertEqual(self.attached_names(attach), [["part-03.ndax"]])
+                        self.assertNotIn("part-02.ndax", self.by_name(db))
+                finally:
+                    engine.dispose()
+
     def test_a_file_held_by_a_settling_waiting_file_is_held_in_a_narrow_check_too(self):
         """Review round 5 (L1): an Append's narrow check counts a waiting file now
         settling (not in the check) among the files that hold the others."""

@@ -58,6 +58,16 @@ def canonical_root(path: str) -> str:
     return path
 
 
+def _changed_since_listing(fact: dict) -> bool:
+    """Whether the file's size or modified time moved since it was listed; a stat only."""
+    if fact["extension"] == ".mpr":
+        from .header_io import path_fingerprint
+        after = path_fingerprint(fact["path"])
+    else:
+        after = os.stat(fact["path"])
+    return (after.st_size, after.st_mtime_ns) != (fact["size"], fact["mtime_ns"])
+
+
 def inspect_fact(fact: dict, metadata_enabled: bool) -> dict:
     started = time.monotonic()
     trace("header_start", path=fact["path"])
@@ -113,12 +123,7 @@ def inspect_fact(fact: dict, metadata_enabled: bool) -> dict:
                 fact["metadata_version"] = METADATA_VERSION
         elif fact["recognition"] != "unsupported":
             fact["metadata_state"] = "disabled"
-        if fact["extension"] == ".mpr":
-            from .header_io import path_fingerprint
-            after = path_fingerprint(fact["path"])
-        else:
-            after = os.stat(fact["path"])
-        if (after.st_size, after.st_mtime_ns) != (fact["size"], fact["mtime_ns"]):
+        if _changed_since_listing(fact):
             # Live source changes must end in a visible retry state, not pending.
             fact.update(recognition=_initial_recognition(fact["extension"]),
                         metadata_state="unavailable", metadata={}, metadata_version=0, failure_kind=FAILURE_IO)
@@ -126,6 +131,15 @@ def inspect_fact(fact: dict, metadata_enabled: bool) -> dict:
         trace("header_exception", path=fact["path"], error=repr(exc))
         # A transient I/O error must not label a workbook unsupported.
         damaged = isinstance(exc, _DamagedHeader) or source_format_damage(exc)
+        # Review round 6 (L1): a file written while it was read (a workbook
+        # half-saved raises BadZipFile) is not damaged; as on the normal path,
+        # a size or modified time that moved since the listing makes it a
+        # retryable read failure.
+        if damaged:
+            try:
+                damaged = not _changed_since_listing(fact)
+            except OSError:
+                damaged = False
         fact.update(recognition=_initial_recognition(fact["extension"]),
                     metadata_state="unavailable", metadata={}, metadata_version=0,
                     failure_kind=FAILURE_FORMAT if damaged else FAILURE_IO)

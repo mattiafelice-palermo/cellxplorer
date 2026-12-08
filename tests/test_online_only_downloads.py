@@ -107,6 +107,20 @@ class InspectionGuardTests(unittest.TestCase):
             self.assertIsNone(import_inspection.online_only_refusal(str(self.path), allow_download=False))
         self.assertIsNone(import_inspection.online_only_refusal(str(self.path) + ".missing", allow_download=False))
 
+    def test_a_network_path_is_not_stated_by_the_guard(self):
+        """Review round 6 (L4): placeholders are local, so the guard makes no stat
+        of a network path (in the inspection and in the AI tools' refusal)."""
+        from app.services import network_paths
+
+        no_stat = AssertionError("network path stat'ed by the online-only guard")
+        with network_paths.treat_as_network(self.tmp.name),                 mock.patch.object(import_inspection.os, "stat", side_effect=no_stat),                 mock.patch.object(mcp_file_inspect.os, "stat", side_effect=no_stat),                 mock.patch.object(cloud_files, "stat_cloud_only", return_value=True),                 mock.patch.object(cloud_files, "auto_download_enabled", return_value=False):
+            self.assertIsNone(import_inspection.online_only_refusal(str(self.path), allow_download=False))
+            for before_approval in (False, True):
+                mcp_file_inspect.refuse_online_only(None, [str(self.path)], before_approval=before_approval)
+        # A local path still gets its one stat and is refused.
+        with mock.patch.object(cloud_files, "stat_cloud_only", return_value=True),                 mock.patch.object(cloud_files, "auto_download_enabled", return_value=False):
+            self.assertIsNotNone(import_inspection.online_only_refusal(str(self.path), allow_download=False))
+
     def test_batch_inspection_reports_the_refusal_as_a_failure(self):
         sentinel = import_inspection.FileInspection(str(self.path), "run.ndax", 2048, 1, "ndax", "a" * 64, {})
         with mock.patch.object(cloud_files, "stat_cloud_only", return_value=True), \

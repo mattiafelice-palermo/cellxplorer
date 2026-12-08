@@ -1039,9 +1039,11 @@ its space changes only these attributes and the pinned/unpinned bits, never size
   notice. Only a file that cannot be read now without a download keeps the predecessor; a local
   file renders at the current identity and is read again. These are request paths (result-cache
   keys, previews, navigation), so the decision never waits on a share: an `offline` source keeps
-  the predecessor without a stat, and a network path is decided by its stored `location_status`
-  alone (`online` → current, else predecessor); only a local path is stat'ed
-  (`source_readable_without_download_on_request`). The current identity also needs the stored
+  the predecessor without a stat, and a network path always keeps the predecessor whatever its
+  stored `location_status` (a stored `online` says nothing about whether the share file grew, and
+  the request-thread reparse would hash it over SMB); the startup identity bring-forward, which
+  checks each source's fingerprint before reading, or Update from source moves it to the current
+  identity. Only a local path is stat'ed (`source_readable_without_download_on_request`). The current identity also needs the stored
   status `online` and, on a local path, a stat equal to the recorded registered one
   (`source_location.stat_matches_registered`): a `changed`/`changing` source, or one whose bytes
   moved since its last check, keeps the predecessor, because the request-path reparse

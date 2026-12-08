@@ -154,6 +154,9 @@ test("an online-only folder candidate offers Append instead of Retry (Spec 131 E
   assert.deepEqual(folderCandidateView("read_waiting_for_order", true), { label: "Waiting", onlineOnly: false, canAppend: false, canRetry: false });
   assert.deepEqual(folderCandidateView("download_approved"), { label: "Appending", onlineOnly: true, canAppend: false, canRetry: false });
   assert.deepEqual(folderCandidateView("malformed"), { label: "malformed", onlineOnly: false, canAppend: false, canRetry: true });
+  // Review round 6 (L2): a file waiting to settle (also one holding later files) keeps Retry;
+  // the server keeps its hold on Retry.
+  assert.equal(folderCandidateView("pending_stability").canRetry, true);
 });
 
 test("the panel keeps checking while an Append runs and notices when it ends (Spec 131 E)", () => {

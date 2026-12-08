@@ -364,7 +364,8 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
 40. The `gcpl22` reading is kept only for a file that cannot be read now without a download
     (missing, or online only with Download without asking off); a local file is rendered at
     `gcpl23` and read again by the render, as before Spec 131. The newer-reader notice says so.
-    (Amended in review round 5, 52: only an `online` file whose stat is the registered one.)
+    (Amended in review round 5, 52: only an `online` file whose stat is the registered one;
+    in review round 6, 57: never a network file.)
 41. Interactive inspections (Load cells import, folder review, both previews, Add continuation)
     send the download permission only after the user agreed in the Spec 129 question or with
     Download without asking on. A file the listing thought local but the server refused as online
@@ -383,6 +384,7 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
     cache from the share, as before Spec 131), anything else keeps `gcpl22`. Only a local path
     pays one stat (online-only placeholders are local). The identity changes only when the stored
     status, the caches or the local file change, so result-cache keys do not flip between requests.
+    (Amended in review round 6, 57: a network path keeps `gcpl22` whatever its stored status.)
 46. Folder tracking decides the hold before reading a file: a file held behind an earlier waiting
     file is not hashed, opened or copied until it can follow. (Amended by 50: an appended file is read
     before it is held.) A held file therefore has no hash,
@@ -422,6 +424,7 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
     decides; a render therefore never re-reads (and never marks as a parse error) a changed
     file because of the bump. A network path is still decided from its stored status alone. The
     newer-reader notice says changed files keep the earlier reading until updated from source.
+    (Amended in review round 6, 57: a network path always keeps `gcpl22`.)
 53. Amends 37 and 50: a waiting folder-tracking file (online only, approved, read and waiting,
     or waiting for an earlier file) whose size or modified time changes waits to settle again
     and still holds every later file, also in an Append's narrow check and when it changes while
@@ -443,3 +446,29 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
     Network paths keep the earlier existence check (placeholders are local). A result computed
     while the file was not read stays cached under the same key, so after downloading the file
     the user recomputes, as the notice says.
+
+**Review round 6** (findings in the review document)
+57. Amends 40, 45 and 52 (a deliberate change of the round-3 decision): for a science-equivalent
+    bump (`gcpl22` → `gcpl23`), a source on a network path keeps its registered `gcpl22` reading
+    whenever that cache exists, whatever its stored status, `online` included; request paths make
+    no stat of it. A stored `online` does not say the share file is unchanged, and the
+    request-thread reparse would hash it over SMB and, if it grew, mark it a parse error. The
+    startup identity bring-forward (whose worker checks the file before reading) or Update from
+    source builds `gcpl23`. The newer-reader notice says a network file keeps the earlier reading
+    until the app checks and reads it again in the background at startup, or it is updated from
+    source.
+58. File search: a header read that fails with a format error is listed as damaged only if the
+    file's size and modified time still equal the listing's; a file that changed during the read
+    (a workbook half saved) is a read failure with Retry, as on the normal path.
+59. Folder tracking: Retry on a file that holds later files back while it waits to settle keeps
+    the hold (`pending_holds_order`), so a later file is not appended ahead of it. The panel keeps
+    offering Retry on such a file.
+60. Folder tracking: saving a watch's settings, and each folder check, drop waiting entries
+    (online only, appending, read and waiting, waiting, or settling while holding) that the
+    watch's extensions or filename pattern no longer match, so they hold nothing back. Names
+    only; no file is touched. Other entries (failed, ignored) are left as they are.
+61. The online-only guard of inspections (`import_inspection.online_only_refusal` without a
+    caller's stat) and of the AI tools (`refuse_online_only`) makes no stat of a network path
+    (UNC or mapped drive); placeholders are local OneDrive/SharePoint files. The inspection then
+    reads a network file as before. `refuse_online_only` keeps its `before_approval` argument for
+    its callers; it no longer changes anything.

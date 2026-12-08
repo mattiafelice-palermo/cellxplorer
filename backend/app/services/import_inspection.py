@@ -86,11 +86,16 @@ def online_only_refusal(
     it in a Cell's folder tracking) or **Download without asking** is on. An allowed request
     costs nothing; otherwise one stat (or the caller's ``stat`` of the file), which never
     downloads. A missing file is left to the inspection, which reports it as before.
+
+    Review round 6 (L4): a network path is not stat'ed for this guard (online-only
+    placeholders are local OneDrive/SharePoint files); the inspection reads it as before.
     """
     if allow_download:
         return None
     path = source_io_path(path_string)
     if stat is None:
+        if network_paths.is_network_path(path_string):
+            return None
         try:
             stat = os.stat(path)
         except OSError:

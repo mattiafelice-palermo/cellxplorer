@@ -128,6 +128,26 @@ class InspectFactTests(unittest.TestCase):
         result = self.inspect(garbage, size=1)
         self.assertEqual((result["metadata_state"], result["failure_kind"]), ("unavailable", worker.FAILURE_IO))
 
+    def test_a_workbook_written_during_its_read_is_retryable_not_damaged(self):
+        """Review round 6 (L1): the exception path makes the same after-read
+        stat comparison as the normal path; a changed file is a read failure."""
+        workbook = self.root / "saving.xlsx"
+        workbook.write_bytes(b"PK half written")
+        listed = _fact(workbook)
+
+        def half_saved(path, metadata=True):
+            Path(path).write_bytes(b"PK half written, now longer")
+            raise zipfile.BadZipFile("File is not a zip file")
+
+        with patch.object(worker, "path_cloud_only", return_value=False),                 patch.object(parsing, "index_workbook", side_effect=half_saved):
+            result = worker.inspect_fact(listed, True)
+        self.assertEqual((result["metadata_state"], result["failure_kind"]), ("unavailable", worker.FAILURE_IO))
+        self.assertTrue(worker.counts_as_warning(result))
+        # Unchanged, the same exception is damage, as before.
+        with patch.object(parsing, "index_workbook", side_effect=zipfile.BadZipFile("File is not a zip file")):
+            result = self.inspect(workbook)
+        self.assertEqual(result["failure_kind"], worker.FAILURE_FORMAT)
+
     def test_success_and_exclusion_clear_an_earlier_failure(self):
         source = self.root / "cell.ndax"
         shutil.copyfile(SOURCES / "cycles_time_steps.ndax", source)

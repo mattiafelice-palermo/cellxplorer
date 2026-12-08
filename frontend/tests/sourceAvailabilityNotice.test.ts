@@ -93,6 +93,8 @@ test("review M2: a parser bump's per-source newer-parser badges become one notic
   // Review round 2 (L6): Recompute re-reads a file on this computer; the others keep the earlier reading.
   assert.match(notice.explanation, /again with the newer version where the file is on this computer/);
   assert.match(notice.explanation, /online only keeps the earlier reading until it is downloaded or Download without asking is on/);
+  // Review round 6 (M1): a network file is never read again on a render; the startup check or an update does it.
+  assert.match(notice.explanation, /network share keeps the earlier reading until the app checks it and reads it again in the background/);
   assert.match(notice.explanation, /can't be found until it is back/);
   assert.equal(SOURCE_NOTICE_COLORS.newer_parser, "gray", "neutral: cached data, nothing wrong");
   assert.equal(sourceNoticeLabel("newer_parser", 1), "1 Cell was read with an earlier file reader. Recompute to update.");

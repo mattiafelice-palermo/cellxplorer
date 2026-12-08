@@ -219,13 +219,14 @@ def refuse_online_only(db: Session, paths: list[str], *, before_approval: bool =
     """Spec 131 E: refuse online-only (OneDrive/SharePoint) files before anything reads them.
 
     Reading such a file downloads it, so unless **Download without asking** is on the call is refused
-    with the total size to download. Only a stat is made (it never downloads); before an approval a
-    network file is not looked at, as in ``to_paths`` (the inspection after the approval refuses it).
+    with the total size to download. Only a stat is made (it never downloads). A network file is not
+    looked at (review round 6, L4): placeholders are local OneDrive/SharePoint files, and a stat of a
+    share could wait on it.
     The first file is named as the assistant may see it.
     """
     waiting: list[tuple[str, int]] = []
     for path in paths:
-        if before_approval and is_network_path(path):
+        if is_network_path(path) or network_paths.is_network_path(path):
             continue
         try:
             info = os.stat(path)
