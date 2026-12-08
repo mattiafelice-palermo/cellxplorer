@@ -1,5 +1,10 @@
 # Feature specs
 
+- [130 — Faster network reads: file check, `.ndax` details and Excel workbooks](130-faster-network-reads.md).
+  **Implemented** (merged 2026-12-08, 0.29.0-alpha.70). `.ndax` details in 2 read requests instead
+  of 4 and each Excel workbook opened once (plus calamine's own load) when indexing, both with
+  identical results; the file check measured against the link on the office network and the VPN,
+  no change supported. Review: [130 review](reviews/130-faster-network-reads-review.md).
 - [129 — Import and library fixes from the backlog top ten](129-backlog-import-and-library-fixes.md).
   Review: [129 review](reviews/129-backlog-import-and-library-fixes-review.md).
   **Implemented, in review.** Lock the import footer while registering, fix the Cell database

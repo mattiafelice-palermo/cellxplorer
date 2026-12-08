@@ -7,7 +7,9 @@ cycle-summary validation.  Dispatch and normalized compatibility fields remain i
 """
 from __future__ import annotations
 
+import contextvars
 import math
+import os
 import posixpath
 import re
 import struct
@@ -16,7 +18,7 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from html import unescape as _html_unescape
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import time as datetime_time
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
@@ -927,6 +929,86 @@ def _load(path: Path):
         raise InvalidNewareExcelError(
             "Could not read the Neware Excel workbook."
         ) from exc
+
+
+# Spec 130 C: workbooks the indexer has asked to share, keyed by path, per
+# thread of execution. Each holds one archive over a read-through file, opened
+# by the first reader that needs it.
+_shared_workbooks: contextvars.ContextVar[dict[str, "_SharedWorkbook"] | None] = contextvars.ContextVar(
+    "cellxplorer_shared_workbooks", default=None,
+)
+
+
+def _workbook_key(path: str | Path) -> str:
+    return os.path.normcase(os.path.abspath(os.fspath(path)))
+
+
+class _SharedWorkbook:
+    def __init__(self, path: Path):
+        self._path = path
+        self._stack: ExitStack | None = None
+        self._archive: zipfile.ZipFile | None = None
+
+    def archive(self) -> zipfile.ZipFile:
+        if self._archive is None:
+            from . import range_reads
+
+            # A failed open is not remembered: like the separate opens this
+            # replaces, the next reader tries again and raises its own error.
+            stack = ExitStack()
+            try:
+                # Bounded: a shared-string table read whole streams through
+                # rather than staying in memory for the whole block.
+                source = stack.enter_context(range_reads.open_read_through(
+                    self._path, max_held_bytes=range_reads.WORKBOOK_MAX_HELD_BYTES))
+                self._archive = stack.enter_context(zipfile.ZipFile(source))
+            except BaseException:
+                stack.close()
+                raise
+            self._stack = stack
+        return self._archive
+
+    def close(self) -> None:
+        if self._stack is not None:
+            self._stack.close()
+        self._stack = None
+        self._archive = None
+
+
+@contextmanager
+def shared_workbook(path: str | Path) -> Iterator[None]:
+    """Let every reader of ``path`` in this block share one open archive (Spec 130 C).
+
+    The readers keep their signatures and call order; ``workbook_archive``
+    hands them the shared archive instead of opening the file again. The file
+    is opened, through ``range_reads.ReadThroughFile``, only when a reader
+    first needs it, so an open failure surfaces in the same reader as before.
+    python-calamine is unaffected: it copies a file object wholly into memory,
+    so it keeps its own open by path.
+    """
+    current = _shared_workbooks.get()
+    key = _workbook_key(path)
+    if current is not None and key in current:
+        yield
+        return
+    shared = _SharedWorkbook(Path(path))
+    token = _shared_workbooks.set({**(current or {}), key: shared})
+    try:
+        yield
+    finally:
+        _shared_workbooks.reset(token)
+        shared.close()
+
+
+@contextmanager
+def workbook_archive(path: str | Path) -> Iterator[zipfile.ZipFile]:
+    """The workbook's ZIP archive: the shared one inside ``shared_workbook``, else opened by path."""
+    shared = (_shared_workbooks.get() or {}).get(_workbook_key(path))
+    if shared is not None:
+        yield shared.archive()  # stays open for the next reader
+        return
+    with zipfile.ZipFile(path) as archive:
+        yield archive
 
 
 @contextmanager
@@ -3761,7 +3843,7 @@ def validate_supported_workbook(path: str | Path) -> None:
             "Not a recognized Neware Excel export: only .xlsx is supported."
         )
     try:
-        with zipfile.ZipFile(candidate) as archive:
+        with workbook_archive(candidate) as archive:
             sheet_paths = _xlsx_sheet_paths(archive)
             record_path = sheet_paths.get(_normalize_text("record"))
             if record_path is None:
@@ -3936,7 +4018,7 @@ def _read_calamine_metadata_inputs(
     workbook = None
     try:
         workbook = _python_calamine.load_workbook(str(candidate))
-        with zipfile.ZipFile(candidate) as archive:
+        with workbook_archive(candidate) as archive:
             sheet_paths = _xlsx_sheet_paths(archive)
             record_path = sheet_paths.get(_normalize_text("record"))
             if record_path is None:

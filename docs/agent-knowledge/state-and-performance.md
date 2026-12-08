@@ -231,6 +231,39 @@ single-flight process with a fresh deadline (an isolation queue that takes the f
 Only a source that fails alone becomes unavailable, so a hung source costs at most two deadlines.
 Lanes carry an `inflight` dict, not one `fact`; a paused lane is one with nothing in flight.
 
+`.ndax` headers (Spec 130 B) are read through `range_reads.ReadThroughFile`: one request for the
+file's last 64 KiB + 22 bytes (end record and central directory), then one `prefetch` of every
+`.xml` member's extent, so a typical header costs 2 read requests instead of 4. On an SMB share each
+request is a round trip; counting requests on the OS file object (`tests/test_range_reads.py`) is
+the reliable local check. Keep its minimum miss at 128 KiB or more: Python 3.14's buffered file
+already reads 128 KiB per request (`io.DEFAULT_BUFFER_SIZE`), so a smaller minimum turns one
+buffered read into several. It opens by path like `zipfile` does, not through `header_io`.
+**What a file costs on the owner's SMB share (Spec 130 A1, 30–36 ms round trip, office network
+and VPN).** Measured with `scripts/benchmark_network_reads.py --modes file-costs` (141 files, VPN):
+a path `stat` 160 ms, a file's first open 211 ms, an `os.fstat` of the open handle 63 ms, closing
+0.1 ms, and a second open of the same file after closing 64 ms; a 64–128 KiB read is one round
+trip. So per-file work on the share is bound by opens and stats, not reads: halving a header's read
+requests (Spec 130 B) changed nothing measurable, while removing a first open saves about 0.2 s and
+removing a reopen about 0.06 s (an earlier uncommitted probe's 0.1 ms reopen was not reproduced). Count opens and path stats first when optimizing a per-file
+network path. The server's own cache also matters: a top-speed read of files the server had not
+just read took twice as long. Measure with `scripts/benchmark_network_reads.py` (its `file-costs`
+mode times the stat, first open, `fstat` and reopen per file), splitting the files with
+`--select even|odd` so each run starts on files the computer has not just read. The benchmark
+turns logging off: library warnings name the file they failed on, and its output must never.
+
+Indexing an `.xlsx` (Spec 130 C) goes through `parsing.index_workbook`, which runs the same reader
+calls inside `neware_excel.shared_workbook(path)`. Readers get their ZIP archive from
+`neware_excel.workbook_archive(path)`: inside the block, one lazily opened archive over the
+read-through file (a per-context registry, so header threads never share one); outside, an open by
+path, so import is unchanged. Keep new workbook readers on `workbook_archive`, not
+`zipfile.ZipFile(path)`, or indexing opens the file again. Signatures stayed unchanged on purpose:
+tests mock these readers and assert their calls. python-calamine still opens the file itself: it
+copies a file object wholly into memory, so never give it the read-through object. To count opens
+and requests, patch `io.open` and `builtins.open` with a counting `FileIO` and count
+`python_calamine.load_workbook` calls (`tests/test_workbook_index.py`). The shared archive's
+read-through file is capped at about `range_reads.WORKBOOK_MAX_HELD_BYTES` (4 MiB; the tail and the chunk being read are kept): a reader that reads a
+whole shared-string table would otherwise keep it in memory until the block ends.
+
 Header-only MPR reads use `header_io.py` on Windows: a buffered raw descriptor
 avoids FileIO's implicit full-stat query, and FileBasicInfo/FileStandardInfo supply
 the size/mtime fingerprint. All three MPR checkpoints remain; full scientific record

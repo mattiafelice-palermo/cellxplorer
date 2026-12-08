@@ -290,6 +290,7 @@ Cellxplorer/
 │           ├── import_search_index.py Search preferences and cancellable scan coordination
 │           ├── import_search_headers.py Bounded, independently killable header readers; threads per reader (Specs 097/127.1)
 │           ├── header_io.py Header-only Windows fingerprint queries and buffered opening with portable fallbacks (Spec 098)
+│           ├── range_reads.py      Read-through file object: tail in one request, merged prefetch, for ZIP headers over SMB (Spec 130)
 │           ├── import_search_live.py Bounded live roots, recovery and fallback scheduling (Spec 063)
 │           ├── import_search_watch.py Stoppable recursive Windows change subscriptions (Spec 063)
 │           ├── import_search_worker.py Spawned source discovery and header enrichment
@@ -499,6 +500,9 @@ Cellxplorer/
 │   ├── test_import_search_diagnostics.py Local trace isolation and metadata omission
 │   ├── test_import_search_headers.py Bounded reader deadlines, crash isolation and cancellation
 │   ├── test_header_io.py Header I/O fallbacks, source-change guards and resource ownership
+│   ├── test_range_reads.py         Read-through reader, `.ndax` header parity and read-request counts (Spec 130 B)
+│   ├── test_workbook_index.py      One open per indexed workbook: opens/requests before and after, parity gate (Spec 130 C)
+│   ├── test_benchmark_network_reads.py The network-read benchmark stays read-only, private and disposable (Spec 130 A1)
 │   ├── test_network_import.py      Network registration pool, hash-before-write, staged cache builds, inspection reuse (Spec 128);
 │   │                               folder resolver, parse workers, inspection copy pool and trust (Spec 128.2)
 │   ├── test_library_database.py    Cell-list query parity, covering-index plans, migrations 0008/0009, picker tail mtimes, freelist maintenance (Specs 128/128.1)
@@ -580,6 +584,7 @@ Cellxplorer/
 │   ├── benchmark_index_headers.py   Read-only real-folder serial/parallel parity and rescan benchmark
 │   ├── benchmark_header_pass.py     Disposable local header pass with a simulated search refresh (Spec 127)
 │   ├── profile_network_import.py    Disposable whole-import I/O accounting and SMB latency model (Spec 128)
+│   ├── benchmark_network_reads.py   Link ceiling vs import inspection, .ndax header, workbook reads and per-file open/stat costs on a real folder (Spec 130)
 │   ├── capture_import_search_parity.py Captures the indexing parity snapshot on a reference commit (Spec 127)
 │   ├── profile_import_search_filters.py Disposable whole-catalog filter/relationship benchmark (Spec 064)
 │   ├── smoke_import_search.py       Frozen-backend indexing/recovery smoke in disposable data

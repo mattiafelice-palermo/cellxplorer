@@ -86,7 +86,7 @@ def _workbook_start(value, archive: ZipFile) -> str | None:
 def workbook_fields(path: Path, *, include_statistics: bool = False) -> dict | None:
     """Recognize Data from two header rows. Read optional startup facts for import."""
     try:
-        with ZipFile(path) as archive:
+        with neware_excel.workbook_archive(path) as archive:  # shared while indexing (Spec 130 C)
             sheets = neware_excel._xlsx_sheet_paths(archive)
             if "data" not in sheets or "statistics" not in sheets or "record" in sheets:
                 return None

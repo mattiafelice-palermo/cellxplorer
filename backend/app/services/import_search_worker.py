@@ -67,7 +67,9 @@ def inspect_fact(fact: dict, metadata_enabled: bool) -> dict:
                 raise OSError(header["error"])
         elif fact["extension"] == ".xlsx":
             try:
-                if parsing.workbook_format(fact["path"]) == parsing.FORMAT_MACCOR_EXCEL:
+                # Spec 130 C: recognition and the header share one open.
+                kind, header = parsing.index_workbook(fact["path"], metadata=metadata_enabled)
+                if kind == parsing.FORMAT_MACCOR_EXCEL:
                     fact["supplier"] = "Maccor"
             except neware_excel.UnsupportedNewareExcelError:
                 fact.update(recognition="unsupported", metadata_state="unavailable")

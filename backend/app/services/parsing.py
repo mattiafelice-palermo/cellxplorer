@@ -87,7 +87,7 @@ import numpy as np
 import pandas as pd
 from sqlalchemy import inspect as sqlalchemy_inspect
 
-from . import biologic_cp_ocv, biologic_gcpl, biologic_mpr, canonical_cycling, fast_neware, maccor_binary, maccor_records, maccor_text, neware_excel
+from . import biologic_cp_ocv, biologic_gcpl, biologic_mpr, canonical_cycling, fast_neware, maccor_binary, maccor_records, maccor_text, neware_excel, range_reads
 from .source_extensions import MACCOR_CHANNEL_FORMAT, extension_key, source_suffix
 from .source_paths import rename_paths_in_exception
 from .source_format_errors import (
@@ -279,6 +279,20 @@ def workbook_format(path: str | Path) -> str:
             return FORMAT_MACCOR_EXCEL
         raise
     return FORMAT_NEWARE_EXCEL
+
+
+def index_workbook(path: str | Path, *, metadata: bool) -> tuple[str, dict | None]:
+    """Recognize an `.xlsx` and read its indexing header with one open of the file.
+
+    Spec 130 C. Exactly ``workbook_format(path)`` followed, when ``metadata``,
+    by ``read_header_metadata(path, fast_excel_hint=True)``, with the same
+    results and exceptions; inside ``neware_excel.shared_workbook`` their
+    readers share one archive instead of each opening the file. Raises
+    ``UnsupportedNewareExcelError`` for a workbook neither reader recognizes.
+    """
+    with neware_excel.shared_workbook(path):
+        kind = workbook_format(path)
+        return kind, (read_header_metadata(path, fast_excel_hint=True) if metadata else None)
 
 
 def recognize_source(path: str | Path) -> str | None:
@@ -1885,7 +1899,11 @@ def _read_ndax_metadata_flat(path: str | Path) -> dict[str, str]:
                 seen[child.tag] += 1
             visit(child, f"{prefix}{child.tag}{suffix}.")
 
-    with zipfile.ZipFile(str(path)) as archive:
+    # Spec 130 B: the tail fetch brings the end record and central directory;
+    # one prefetch brings every XML member, so a typical header is 2 requests.
+    with range_reads.open_read_through(path) as source, zipfile.ZipFile(source) as archive:
+        source.prefetch(range_reads.zip_member_extents(
+            archive, [name for name in archive.namelist() if name.endswith(".xml")]))
         for xml_file in archive.namelist():
             if not xml_file.endswith(".xml"):
                 continue

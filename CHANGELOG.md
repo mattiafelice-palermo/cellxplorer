@@ -25,7 +25,7 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
-## 0.29.0-alpha.70 - 2026-12-06
+## 0.29.0-alpha.71 - 2026-12-08
 
 ### New features
 
@@ -54,6 +54,14 @@ summarizes their accumulated changes since published Alpha.3.
 - When some files are excluded as unreadable, **Continue** with the remaining files no longer checks them all again.
 - Scrollbars in Load cells no longer cover table rows, fields or buttons; the cell details panel wraps its fields instead of scrolling sideways.
 - In the Cell Database, row content fades out before the pinned Actions column instead of being cut off under it.
+- File search indexing no longer occasionally stops when a header reader exits right after finishing a file.
+
+## 0.29.0-alpha.70 - 2026-12-08
+
+### Bug fixes
+
+- File search indexing opens each Excel workbook at most twice instead of up to five times; on the measured network share each avoided open saved about 60 ms. The results are unchanged.
+- Reading the details of a Neware .ndax file takes two read requests instead of four; the details are unchanged.
 
 ## 0.29.0-alpha.69 - 2026-12-06
 
