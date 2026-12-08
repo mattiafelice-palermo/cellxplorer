@@ -878,6 +878,11 @@ def _cell_result(
         if "current_ma" in raw.columns
         else np.full(len(raw), np.nan)
     )
+    derived_cv_current = (
+        analysis_engine.time_capacity_derived_cv_current(raw)
+        if settings["view"] == "voltage_current"
+        else None
+    )
     with time_capacity_path.timed_stage(diagnostics, "transform_plot_array_materialization"):
         capacity = capacity.copy() if capacity is not None else None
         capacity_g = capacity_g.copy() if capacity_g is not None else None
@@ -888,6 +893,7 @@ def _cell_result(
             *voltage_by_channel.values(),
             voltage,
             current,
+            derived_cv_current,
             capacity,
             capacity_g,
             capacity_area,
@@ -946,6 +952,7 @@ def _cell_result(
         }
         voltage = voltage[take]
         current = current[take]
+        derived_cv_current = derived_cv_current[take] if derived_cv_current is not None else None
         capacity = capacity[take] if capacity is not None else None
         capacity_g = capacity_g[take] if capacity_g is not None else None
         capacity_area = capacity_area[take] if capacity_area is not None else None
@@ -964,6 +971,8 @@ def _cell_result(
             if settings["view"] != "voltage_current"
             else [*(list(voltage_by_channel.values()) or [voltage]), current]
         )
+        if derived_cv_current is not None:
+            envelope_series.append(derived_cv_current)
         primary_values = derivative_y if settings["view"] != "voltage_current" else voltage
         if settings["view"] == "voltage_current" and voltage_by_channel:
             visible_voltage_values = np.zeros(len(raw), dtype=bool)
@@ -981,6 +990,9 @@ def _cell_result(
             take = np.union1d(take, analysis_engine.time_capacity_overlap_endpoints(
                 raw["cycle"], phases, display_x, visible_values, request.display_max_points_per_cell,
             ))
+        take = np.union1d(take, analysis_engine.time_capacity_cv_hold_rows(
+            derived_cv_current, request.display_max_points_per_cell,
+        )).astype("int64")
         raw = raw.iloc[take]
         display_row_indices = take if display_row_indices is None else display_row_indices[take]
         display_x = display_x[take]
@@ -991,6 +1003,7 @@ def _cell_result(
         }
         voltage = voltage[take]
         current = current[take]
+        derived_cv_current = derived_cv_current[take] if derived_cv_current is not None else None
         capacity = capacity[take] if capacity is not None else None
         capacity_g = capacity_g[take] if capacity_g is not None else None
         capacity_area = capacity_area[take] if capacity_area is not None else None
@@ -1081,6 +1094,13 @@ def _cell_result(
         "current_ma": analysis_engine._jsonsafe_plot(current, None if full_response else 5)
         if not request.compact or not is_derivative
         else [],
+        **(
+            {"derived_cv_current_ma": analysis_engine._jsonsafe_plot(
+                derived_cv_current, None if full_response else 5,
+            )}
+            if derived_cv_current is not None
+            else {}
+        ),
         "phase": phases,
         "status": analysis_engine._textsafe(raw["status"])
         if not request.compact and "status" in raw.columns
@@ -1684,6 +1704,14 @@ def _export_current_axis_label(quantity: str) -> str:
     return "Current (mA)"
 
 
+def derived_cv_current_export_label(quantity: str) -> str:
+    """Column title for the display-only CV current, naming its origin and unit."""
+    from .canonical_cycling import DERIVED_CV_CURRENT_LABEL
+
+    unit = {"current_density": "mA/cm2", "c_rate": "C"}.get(quantity, "mA")
+    return f"{DERIVED_CV_CURRENT_LABEL} ({unit})"
+
+
 def _export_decimal_places(header: str) -> int:
     value = header.lower()
     if "cycle" in value:
@@ -1818,6 +1846,11 @@ def _time_capacity_export_columns(
         if not settings.get("stacked"):
             continue
         current = _export_take(trace.get("current_ma"), indices, count)
+        derived_cv = (
+            _export_take(trace.get("derived_cv_current_ma"), indices, count)
+            if isinstance(trace.get("derived_cv_current_ma"), list)
+            else None
+        )
         current_name = str(planned.get("current_name") or trace.get("label") or "series")
         area = settings.get("electrode_area_cm2") or trace.get("electrode_area_cm2")
         nominal = trace.get("nominal_capacity_mah")
@@ -1828,34 +1861,41 @@ def _time_capacity_export_columns(
             if current_series is not None
             else ((quantity, None) for quantity in panel_quantities.values())
         )
-        for quantity, name in series:
-            if not quantity or quantity == "none":
-                continue
+        def converted(raw_values: list[Any], quantity: str, area: Any = area, nominal: Any = nominal) -> list[Any]:
             if quantity == "current_density":
-                values = [
+                return [
                     value / area
                     if isinstance(value, (int, float)) and math.isfinite(value) and area and area > 0
                     else None
-                    for value in current
+                    for value in raw_values
                 ]
-            elif quantity == "c_rate":
-                values = [
+            if quantity == "c_rate":
+                return [
                     value / nominal
                     if isinstance(value, (int, float)) and math.isfinite(value) and nominal and nominal > 0
                     else None
-                    for value in current
+                    for value in raw_values
                 ]
-            else:
-                values = current
-            if not any(
-                isinstance(value, (int, float)) and math.isfinite(value)
-                for value in values
-            ):
+            return raw_values
+
+        def has_finite(values: list[Any]) -> bool:
+            return any(isinstance(value, (int, float)) and math.isfinite(value) for value in values)
+
+        for quantity, name in series:
+            if not quantity or quantity == "none":
+                continue
+            values = converted(current, str(quantity))
+            derived_values = converted(derived_cv, str(quantity)) if derived_cv is not None else None
+            has_derived = derived_values is not None and has_finite(derived_values)
+            if not has_finite(values) and not has_derived:
                 continue
             axis_label = _export_current_axis_label(str(quantity))
             label = name or f"{current_name} {axis_label}"
             columns.append((f"{label} | {x_title}", selected_x))
             columns.append((f"{label} | {axis_label}", values))
+            if has_derived:
+                # Spec 131 Part A: the origin travels in the header, beside the recorded column.
+                columns.append((f"{label} | {derived_cv_current_export_label(str(quantity))}", derived_values))
     return columns
 
 

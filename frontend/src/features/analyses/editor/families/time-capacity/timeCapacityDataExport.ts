@@ -14,6 +14,11 @@ import {
 } from "../../plotting/seriesStyling.ts";
 import { timeCapacitySourceAt } from "./timeCapacityProvenance.ts";
 import {
+  derivedCvCurrentLabel,
+  derivedCvCurrentValues,
+  traceHasDerivedCvCurrent,
+} from "./timeCapacityDerivedCurrent.ts";
+import {
   timeCapacityTraceIsHidden,
   timeCapacityVisibilityKey,
   timeCapacityVisibleVoltageChannels,
@@ -280,11 +285,19 @@ export function consecutiveTimeCapacityExportColumns(
       const quantity = current.panel === "left" ? config.current_left : config.current_right;
       if (quantity === "none") continue;
       const values = currentValues(trace, quantity, config, indices);
-      if (!hasFinite(values)) continue;
+      // Spec 131 Part A: the display-only CV current sits beside the recorded
+      // column, with its origin in the header; it never fills recorded gaps.
+      const derived = traceHasDerivedCvCurrent(trace, indices)
+        ? derivedCvCurrentValues(trace, quantity, config.electrode_area_cm2 ?? trace.electrode_area_cm2 ?? null, indices)
+        : null;
+      if (!hasFinite(values) && !(derived && hasFinite(derived))) continue;
       columns.push(
         { header: `${current.name} | ${plan.x_title}`, values: selectedX },
         { header: `${current.name} | ${currentAxisLabel(quantity)}`, values },
       );
+      if (derived && hasFinite(derived)) {
+        columns.push({ header: `${current.name} | ${derivedCvCurrentLabel(quantity)}`, values: derived });
+      }
     }
   }
   return columns;

@@ -1302,6 +1302,41 @@ def time_capacity_boundary_sample_rows(raw: pd.DataFrame, source_boundaries: np.
     return np.union1d(boundaries - 1, boundaries).astype("int64")
 
 
+def time_capacity_derived_cv_current(raw: pd.DataFrame) -> np.ndarray | None:
+    """The display-only CV interval-average current column, or None (Spec 131 Part A).
+
+    Kept apart from the recorded ``current_ma``; only the voltage/current view reads it.
+    """
+    column = canonical_cycling.DERIVED_CV_CURRENT_COLUMN
+    if column not in raw.columns:
+        return None
+    return pd.to_numeric(raw[column], errors="coerce").to_numpy(dtype="float64").copy()
+
+
+def time_capacity_cv_hold_rows(derived: np.ndarray | None, point_budget: int) -> np.ndarray:
+    """Rows that keep every derived CV hold findable after display decimation.
+
+    Each uninterrupted run of derived values always keeps its final row (the
+    hold's last interval average) and the gap row after it, so two holds are
+    never joined across the omitted rows between them. Run starts and the gap
+    row before them are added while they fit the point budget, so a short hold
+    keeps both ends at any zoom.
+    """
+    if derived is None:
+        return np.array([], dtype="int64")
+    rows = np.flatnonzero(np.isfinite(derived))
+    if not rows.size:
+        return rows.astype("int64")
+    breaks = np.flatnonzero(np.diff(rows) != 1) + 1
+    first = rows[np.r_[0, breaks]]
+    last = rows[np.r_[breaks - 1, len(rows) - 1]]
+    limit = len(derived) - 1
+    kept = np.union1d(last, np.minimum(last + 1, limit))
+    if len(kept) + 2 * len(first) <= max(1, int(point_budget)):
+        kept = np.union1d(kept, np.union1d(first, np.maximum(first - 1, 0)))
+    return kept.astype("int64")
+
+
 def time_capacity_overlap_endpoints(cycles, phases, display_x, visible, point_budget):
     """Keep the two real endpoints of each half together, including on short final cycles."""
     phases = np.asarray(phases, dtype=object)
@@ -4984,6 +5019,11 @@ def compute_time_capacity(
             if "current_ma" in raw.columns
             else np.full(len(raw), np.nan)
         )
+        derived_cv_current = (
+            time_capacity_derived_cv_current(raw)
+            if settings["view"] == "voltage_current"
+            else None
+        )
         # Hidden protocol steps still establish the physical end of their charge.
         # The arrays below are copied before exclusions are applied for presentation.
         overlap_capacities = (capacity, capacity_g, capacity_area)
@@ -4999,6 +5039,7 @@ def compute_time_capacity(
                 *voltage_by_channel.values(),
                 voltage,
                 current,
+                derived_cv_current,
                 capacity,
                 capacity_g,
                 capacity_area,
@@ -5079,6 +5120,7 @@ def compute_time_capacity(
             }
             voltage = voltage[take]
             current = current[take]
+            derived_cv_current = derived_cv_current[take] if derived_cv_current is not None else None
             capacity = capacity[take] if capacity is not None else None
             capacity_g = capacity_g[take] if capacity_g is not None else None
             capacity_area = capacity_area[take] if capacity_area is not None else None
@@ -5120,6 +5162,8 @@ def compute_time_capacity(
                 if settings["view"] != "voltage_current"
                 else [*(list(voltage_by_channel.values()) or [voltage]), current]
             )
+            if derived_cv_current is not None:
+                envelope_series.append(derived_cv_current)
             primary_values = derivative_y if settings["view"] != "voltage_current" else voltage
             if balance_view:
                 primary_values = raw["charge_balance_mah"].to_numpy(dtype=float)
@@ -5161,6 +5205,7 @@ def compute_time_capacity(
                     extra = np.union1d(extra, time_capacity_overlap_endpoints(
                         raw["cycle"], phases, display_x, visible_values, display_max,
                     ))
+                extra = np.union1d(extra, time_capacity_cv_hold_rows(derived_cv_current, display_max))
                 if export_rows is not None:
                     extra = extra[export_rows[extra]]
                 take = np.union1d(take, extra).astype("int64")
@@ -5176,6 +5221,7 @@ def compute_time_capacity(
                 }
                 voltage = voltage[take]
                 current = current[take]
+                derived_cv_current = derived_cv_current[take] if derived_cv_current is not None else None
                 capacity = capacity[take] if capacity is not None else None
                 capacity_g = capacity_g[take] if capacity_g is not None else None
                 capacity_area = capacity_area[take] if capacity_area is not None else None
@@ -5293,6 +5339,11 @@ def compute_time_capacity(
                     else {}
                 ),
                 "current_ma": _jsonsafe_plot(current, None if full_precision else 5) if not compact or not is_derivative else [],
+                **(
+                    {"derived_cv_current_ma": _jsonsafe_plot(derived_cv_current, None if full_precision else 5)}
+                    if derived_cv_current is not None
+                    else {}
+                ),
                 "phase": phases,
                 "status": _textsafe(raw["status"]) if not compact and "status" in raw.columns else [],
                 "derivative_x": _jsonsafe_plot(derivative_x, None if full_precision else 7) if not compact or is_derivative else [],

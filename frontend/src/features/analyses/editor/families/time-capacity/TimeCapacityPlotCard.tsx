@@ -239,6 +239,12 @@ import {
 } from "../../plotting/PlotHeader";
 import { PlotStylePanel } from "../../plotting/PlotStylePanel";
 import {
+  DERIVED_CV_CURRENT_LABEL,
+  convertDerivedCvCurrent,
+  derivedCvCurrentLabel,
+  derivedCvCurrentUnit,
+} from "./timeCapacityDerivedCurrent";
+import {
   newTimeCapacityProfileRequestId,
   timeCapacityPerformanceNow,
   timeCapacityPerformanceProfiler,
@@ -472,6 +478,8 @@ type TimeCapacitySegment = {
   voltage: (number | null)[];
   voltageByChannel: Partial<Record<VoltageChannel, (number | null)[]>>;
   current: (number | null)[];
+  /** Display-only CV interval-average current, row-aligned with `current` (Spec 131 Part A). */
+  derivedCurrent: (number | null)[];
 };
 
 function traceVoltageValues(
@@ -587,6 +595,7 @@ function timeCapacitySegments(
           selectedChannels.map((channel) => [channel, []]),
         ) as Partial<Record<VoltageChannel, (number | null)[]>>,
         current: [],
+        derivedCurrent: [],
       };
     }
     const previousRun = selectedCycleRuns.get(current.cycle[current.cycle.length - 1] ?? NaN);
@@ -602,6 +611,7 @@ function timeCapacitySegments(
       current.voltage.push(null);
       for (const channel of selectedChannels) current.voltageByChannel[channel]?.push(null);
       current.current.push(null);
+      current.derivedCurrent.push(null);
     }
     current.x.push(x[index]);
     current.rows?.push(index);
@@ -617,6 +627,7 @@ function timeCapacitySegments(
       current.voltageByChannel[channel]?.push(voltageValues.get(channel)?.[index] ?? null);
     }
     current.current.push(trace.current_ma[index] ?? null);
+    current.derivedCurrent.push(trace.derived_cv_current_ma?.[index] ?? null);
   }
   flush();
   return segments;
@@ -672,8 +683,12 @@ function hasRightCurrentValues(result: TimeCapacityResult | undefined, spec: Ana
     if (timeCapacityTraceIsHidden(trace, spec)) return false;
     const area = cfg.electrode_area_cm2 ?? trace.electrode_area_cm2 ?? null;
     const nominal = trace.nominal_capacity_mah ?? null;
-    return trace.current_ma.some((value, index) => {
-      if (value === null || !Number.isFinite(value)) return false;
+    const hasValue = (index: number) => {
+      const value = trace.current_ma[index] ?? trace.derived_cv_current_ma?.[index] ?? null;
+      return value !== null && Number.isFinite(value);
+    };
+    return trace.cycle.some((_, index) => {
+      if (!hasValue(index)) return false;
       if (
         cfg.display_mode !== "consecutive" &&
         trace.phase[index] !== "charge" &&
@@ -934,6 +949,40 @@ export function timeCapacityTracesForResult(
       }
       for (const { descriptor: current, resolved: appearance } of currentStyles) {
         const quantity = current.measure as CurrentQuantity;
+        const area = cfg.electrode_area_cm2 ?? trace.electrode_area_cm2 ?? null;
+        const derived = segment.derivedCurrent.map((value) =>
+          convertDerivedCvCurrent(value, quantity, area, trace.nominal_capacity_mah ?? null));
+        if (hasFinitePoint(derived)) {
+          // Spec 131 Part A: the CV interval average is its own series, named by its origin,
+          // in the recorded current's colour with markers so a short hold stays findable.
+          const derivedKey = `${current.key}|derived_cv`;
+          const showDerivedLegend = !legendShown.has(derivedKey) && appearance.showInLegend;
+          legendShown.add(derivedKey);
+          const derivedName = `${appearance.name} · ${DERIVED_CV_CURRENT_LABEL}`;
+          shades.add({
+            x: segment.x,
+            y: derived,
+            name: derivedName,
+            xaxis: "x2",
+            yaxis: current.axis,
+            legendgroup: current.key,
+            legendrank: legendRanks.get(current.key),
+            line: { color: appearance.color, width: appearance.lineWidth, dash: "solid" },
+            marker: { color: appearance.color, size: Math.max(5, appearance.markerSize), symbol: "circle-open" },
+            mode: "lines+markers",
+            type: traceType,
+            connectgaps: false,
+            cellxplorer_analysis_sample: analysisSample,
+            cellxplorer_export_axis_labels: { y: derivedCvCurrentLabel(quantity) },
+            showlegend: showDerivedLegend,
+            opacity: appearance.opacity,
+            meta: `cycle ${segment.cycle.find((cycle) => cycle !== null) ?? "?"}`,
+            hovertemplate:
+              `<b>${compactHoverName(appearance.name)}</b><br>` +
+              `${plotlySafeText(DERIVED_CV_CURRENT_LABEL)}: %{y:.4f} ${plotlySafeText(derivedCvCurrentUnit(quantity))}<br>` +
+              "time: %{x:.4f}<br>%{meta}<extra></extra>",
+          } as Plotly.Data, trace, current.key, segment.rows ?? 0);
+        }
         const values = currentAxisValues(segment, trace, quantity, cfg);
         if (!hasFinitePoint(values)) continue;
         const showlegend = !legendShown.has(current.key) && appearance.showInLegend;

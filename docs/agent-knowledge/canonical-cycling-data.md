@@ -266,7 +266,8 @@ Time/Capacity trace uses the recorded elapsed clock. The combined preview must r
 verdict even if the current changes sign several times.
 
 GCPL validates current, step-local capacity and cycle assignment separately after shared layout,
-settings, clock and instrument checks. A missing CV current stays null. Agreeing signed capacity
+settings, clock and instrument checks. A missing CV current stays null in `current_ma`; its
+display-only reconstruction lives in a separate column (see the next subsection). Agreeing signed capacity
 increments and counter changes can establish polarity without estimating current. Unverified
 step attribution withholds step capacity and splits the trace at ambiguous execution boundaries.
 A failed capacity check sets both capacity columns to null and `capacity_verified=False`. The
@@ -274,6 +275,47 @@ cycle summary can still report a verified cycle, with null capacities and effici
 reasons travel with the raw frame and the cache's parser diagnostics. Test both directions of
 independence through registration, cached summaries and the actual Time/Capacity trace in
 `tests/test_biologic_closure.py`.
+
+### Derived CV current (Spec 131 Part A)
+
+In a GCPL constant-voltage hold the MPR has no current column: ID-5 holds the voltage set point, so
+`current_ma` stays NaN. Adapter `gcpl23` adds `derived_cv_current_ma`
+(`canonical_cycling.DERIVED_CV_CURRENT_COLUMN`) only when at least one value exists:
+`3600 * raw_dq_mAh[i] / (total_time_s[i] - total_time_s[i-1])`, assigned to the interval's ending
+record, at the f8 clock's own precision (real holds end with ~0.0002 s intervals; they are kept).
+`biologic_gcpl.derived_cv_current_ma` emits a value only when both endpoints are potentiostatic rows
+of one executed block whose status is a verified `CV_Chg`/`CCCV_Chg`/`CCCV_DChg`, the ending row has
+no recorded current, `dq` is finite and agrees with the block's direction, and elapsed time is
+positive. The CC-to-CV transition record, rests, step changes, a source's first record, ambiguous
+acquisition breaks and records next to a replay omission get no value. A block whose CV increments
+fail `_phase_direction`'s counter check is `Unverified`, so it derives nothing (conservative).
+
+The value is display and export only. Nothing but the Time/Capacity voltage/current view reads the
+column: `calc`, step blocks, DCIR, Chargeability, Rate capability, charge balance, cycle detection and
+`mcp_raw_data` (explicit column list) ignore it, and the golden results are unchanged. It travels as:
+raw Parquet (keyed by parser identity) → `time_capacity_path` projection (`TIME_CAPACITY_OPTIONAL_COLUMNS`
+and the compact voltage/current request list) → `stitch_raw` (per-source NaN outside) → both trace
+builders (`analysis_engine.compute_time_capacity` serial/figure path and
+`time_capacity_workers` compact/refinement path) as the optional row-aligned trace key
+`derived_cv_current_ma` → `TimeCapacityPlotCard.tsx` (its own series on the current panel, named
+"… · CV current, interval average from ΔQ/Δt", markers on, same colour) → `timeCapacityDataExport.ts`
+and `time_capacity_workers._time_capacity_export_columns` (a separate column beside recorded current)
+→ `mcp_time_capacity` (`derived_cv_current` per series plus `y.derived_cv_current` with label and
+origin, and a note) → `mcp_exports`. Zero-cycle Cells work because GCPL rows with unresolved cycles
+are display-only cycle-0 rows that every Time/Capacity read keeps. A zoomed window inside one hold
+carries only derived values (all recorded current is NaN), so the frontend's current-series check
+accepts derived values too. Display decimation adds `analysis_engine.time_capacity_cv_hold_rows`:
+every hold's final row and the gap row after it (so two holds are never joined), plus run starts
+while they fit the budget; the derived array is also an envelope series, which keeps a rebound
+after the taper. The reusable navigation arrays (`time_capacity_reusable`) do not carry the column,
+so sources with it stay on the indexed reader. Refinement merges pad the optional array with nulls.
+
+Cache invalidation is a parser-identity bump (`gcpl22` → `gcpl23`), not `CALC_VERSION`: the raw
+Parquet is keyed by parser identity only, and a `CALC_VERSION` bump reuses the cached raw file
+(`cache._build_verified`), so it could never add an adapter column. Saved analyses pinned to the
+older identity keep their old view until recomputed. `scripts/compare_eclab_cv_current.py` compares
+the derived values with an EC-Lab text export per hold and interval; parity with a real EC-Lab export
+is pending the owner's export (its docstring names the variables and precision needed).
 
 CP and MB share the same quantity diagnostics and unavailable-capacity representation.
 CP resolves cycles from current polarity. MB excludes whole EIS executions before validating

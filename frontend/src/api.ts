@@ -2330,6 +2330,13 @@ export interface TimeCapacityTrace {
     >
   >;
   current_ma: (number | null)[];
+  /**
+   * Display-only BioLogic CV current (Spec 131 Part A): the interval average
+   * 3600 × ΔQ/Δt inside a constant-voltage hold with no recorded current.
+   * Row-aligned with `current_ma`, never merged into it, absent for sources
+   * that have none.
+   */
+  derived_cv_current_ma?: (number | null)[];
   phase: string[];
   status: (string | null)[];
   derivative_x: (number | null)[];

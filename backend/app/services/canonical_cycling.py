@@ -119,6 +119,16 @@ STANDARD_OPTIONAL_COLUMNS: tuple[str, ...] = (
     "counter_potential_v",
 )
 
+# Display-only current reconstructed by an adapter where no current was
+# recorded (Spec 131 Part A: BioLogic GCPL constant-voltage holds). It is kept
+# apart from the recorded `current_ma`, which it never overwrites, and only the
+# Time/Capacity voltage/current plot, its data export and the MCP Time/Capacity
+# values read it. Cycles, Steps, DCIR, Chargeability, Rate capability, cycle
+# detection and every stored summary ignore it.
+DERIVED_CV_CURRENT_COLUMN = "derived_cv_current_ma"
+DERIVED_CV_CURRENT_ORIGIN = "cv_interval_average_dq_dt"
+DERIVED_CV_CURRENT_LABEL = "CV current, interval average from ΔQ/Δt"
+
 # Status vocabulary actually verified to exist in current production code as
 # of this child (binary NewareNDA output across the four golden-corpus
 # sources, and `neware_excel._STATUS_ALIASES`). This is documentation only —
@@ -558,4 +568,5 @@ def validate_raw_timeseries(
     # DataFrame cannot hold columns of different lengths.
     _check_numeric_column(df, "working_potential_v")
     _check_numeric_column(df, "counter_potential_v")
+    _check_numeric_column(df, DERIVED_CV_CURRENT_COLUMN)
     _check_timestamp(df)

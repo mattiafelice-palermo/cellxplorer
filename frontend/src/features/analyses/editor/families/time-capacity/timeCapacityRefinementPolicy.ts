@@ -88,6 +88,13 @@ export function mergeTimeCapacityRefinementChunks(
               ...((right as Record<string, (number | null)[]>)[channel] ?? []),
             ]]),
           ) as TimeCapacityTrace["voltage_v_by_channel"];
+        } else if (field === "derived_cv_current_ma") {
+          // Optional per batch (Spec 131 Part A): pad an omitted side with nulls so it stays row-aligned.
+          const currentValues = (current as Record<string, unknown>).derived_cv_current_ma;
+          (merged as Record<string, unknown>).derived_cv_current_ma = [
+            ...(Array.isArray(currentValues) ? currentValues : Array.from({ length: rowOffset }, () => null)),
+            ...(Array.isArray(value) ? value : Array.from({ length: incoming.cycle.length }, () => null)),
+          ];
         } else if (field === "display_only_cycle") {
           const currentValues = (current as Record<string, unknown>).display_only_cycle;
           const incomingValues = value;
@@ -133,6 +140,15 @@ export function mergeTimeCapacityRefinementChunks(
           (merged as Record<string, unknown>).display_only_cycle = [
             ...currentValues,
             ...Array.from({ length: incoming.cycle.length }, () => false),
+          ];
+        }
+      }
+      if (!Object.prototype.hasOwnProperty.call(incoming, "derived_cv_current_ma")) {
+        const currentValues = (current as Record<string, unknown>).derived_cv_current_ma;
+        if (Array.isArray(currentValues)) {
+          (merged as Record<string, unknown>).derived_cv_current_ma = [
+            ...currentValues,
+            ...Array.from({ length: incoming.cycle.length }, () => null),
           ];
         }
       }
@@ -525,7 +541,7 @@ export class TimeCapacityDetailCache {
 // these more compactly. Channel arrays use the same rule as the primary voltage.
 const DETAIL_NUMERIC_ARRAY_FIELDS = new Set([
   "cycle", "cycles", "display_x", "display_only_cycle", "time_s",
-  "capacity_mah", "capacity_mah_g", "capacity_mah_cm2", "voltage_v", "current_ma",
+  "capacity_mah", "capacity_mah_g", "capacity_mah_cm2", "voltage_v", "current_ma", "derived_cv_current_ma",
   "voltage", "working_potential", "counter_potential", "derivative_x", "derivative_y",
   "source_cycle", "source_index", "source_position", "source_boundary_indices",
   "display_break_before",

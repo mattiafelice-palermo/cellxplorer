@@ -65,6 +65,10 @@ def artifact_key(job, request) -> str | None:
     # and exploratory recordings on the indexed path that preserves gaps.
     if {"mpr_acquisition_segment", "acquisition_segment"}.intersection(index.get("raw_column_names", ())):
         return None
+    # Nor does it carry the display-only CV current (Spec 131 Part A); keep
+    # those sources on the indexed reader, which returns it.
+    if "derived_cv_current_ma" in index.get("raw_column_names", ()):
+        return None
     # The reusable artifact predates display-only curve rows. Keep those sources
     # on the indexed reader, which preserves their uncounted row markers.
     if set(index.get("complete_source_cycles", ())) != set(index.get("observed_source_cycles", ())):

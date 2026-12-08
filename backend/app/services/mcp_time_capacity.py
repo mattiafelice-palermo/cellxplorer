@@ -61,6 +61,15 @@ _CURRENT_UNITS = {
     "current_density": ("Current density", "mA/cm²"),
     "c_rate": ("C-rate", "C"),
 }
+# Spec 131 Part A: display-only BioLogic CV current, kept apart from recorded current.
+DERIVED_CV_CURRENT_KEY = "derived_cv_current_ma"
+DERIVED_CV_CURRENT_LABEL = "CV current, interval average from ΔQ/Δt"
+DERIVED_CV_CURRENT_ORIGIN = "cv_interval_average_dq_dt"
+DERIVED_CV_CURRENT_NOTE = (
+    "derived_cv_current is not recorded by the instrument: inside a BioLogic constant-voltage hold "
+    "with no recorded current it is 3600 x dq (mAh) / elapsed time (s) of each record interval, "
+    "assigned to the interval's ending record. It is shown on the plot only; no other analysis uses it."
+)
 _VOLTAGE_LABEL = {
     "voltage": "Voltage",
     "working_potential": "Working-electrode potential",
@@ -165,6 +174,28 @@ def _thin(take: np.ndarray, max_points: int, primary: np.ndarray | None = None) 
             return take[np.array(sorted(keep), dtype="int64")]
     keep_rows = np.unique(np.linspace(0, len(take) - 1, max_points).astype("int64"))
     return take[keep_rows]
+
+
+def _with_hold_ends(take: np.ndarray, derived: np.ndarray | None, max_points: int) -> np.ndarray:
+    """Add each derived CV hold's final row to ``take`` and keep the ``max_points`` cap.
+
+    Hold ends are kept first (evenly thinned only if they alone exceed the cap); the rest of the
+    sample shares what is left.
+    """
+    if derived is None or len(take) >= len(derived):
+        return take
+    rows = np.flatnonzero(np.isfinite(derived))
+    if not rows.size:
+        return take
+    ends = rows[np.r_[np.flatnonzero(np.diff(rows) != 1), len(rows) - 1]]
+    if len(ends) >= max_points:
+        return ends[np.unique(np.linspace(0, len(ends) - 1, max_points).astype("int64"))]
+    merged = np.union1d(take, ends).astype("int64")
+    if len(merged) <= max_points:
+        return merged
+    others = np.setdiff1d(take, ends)
+    keep = np.unique(np.linspace(0, len(others) - 1, max_points - len(ends)).astype("int64"))
+    return np.union1d(others[keep], ends).astype("int64")
 
 
 def downsample(columns: list[np.ndarray], max_points: int, primary: np.ndarray) -> np.ndarray:
@@ -400,6 +431,7 @@ def _shape(result: dict, spec: dict, settings: Any, max_points: int, db: Any, to
     missing: set[str] = set()
     total = 0
     any_downsampled = False
+    derived_used = False
     soc = settings.balance.unit == "soc"
 
     def arrays(trace: dict, length: int) -> dict[str, Any]:
@@ -428,6 +460,15 @@ def _shape(result: dict, spec: dict, settings: Any, max_points: int, db: Any, to
             out["current_right"] = _current(
                 _array(trace.get("current_ma"), length), settings.current_right, trace, settings, missing
             )
+        derived = trace.get(DERIVED_CV_CURRENT_KEY)
+        if isinstance(derived, list):
+            derived_raw = _array(derived, length)
+            if np.isfinite(derived_raw).any():
+                out["derived_cv_current"] = _current(derived_raw, settings.current_left, trace, settings, missing)
+                if settings.current_right != "none":
+                    out["derived_cv_current_right"] = _current(
+                        derived_raw, settings.current_right, trace, settings, missing
+                    )
         return out
 
     def returned_size(cols: dict[str, Any], rows: Any) -> int | None:
@@ -533,6 +574,10 @@ def _shape(result: dict, spec: dict, settings: Any, max_points: int, db: Any, to
                     continue
                 primary_voltage = next(iter(v.values()))
                 take = downsample([*v.values(), *c.values()], series_points, primary_voltage)
+                take = _with_hold_ends(take, c.get("derived_cv_current"), series_points)
+                if "derived_cv_current" in c and not np.isfinite(c["derived_cv_current"]).any():
+                    c = {name: values for name, values in c.items() if not name.startswith("derived_cv_current")}
+                derived_used |= "derived_cv_current" in c
                 entry.update(n_source_points=int(len(rows)), x=_out(x[take]))
                 if len(channels) > 1:
                     entry["voltage_v_by_channel"] = {channel: _out(values[take]) for channel, values in v.items()}
@@ -579,6 +624,18 @@ def _shape(result: dict, spec: dict, settings: Any, max_points: int, db: Any, to
         }
         if settings.current_right != "none":
             y_meta["current_right"] = dict(zip(("label", "unit"), _CURRENT_UNITS[settings.current_right]))
+        if derived_used:
+            y_meta["derived_cv_current"] = {
+                "label": DERIVED_CV_CURRENT_LABEL,
+                "unit": _CURRENT_UNITS[settings.current_left][1],
+                "origin": DERIVED_CV_CURRENT_ORIGIN,
+            }
+            if settings.current_right != "none":
+                y_meta["derived_cv_current_right"] = {
+                    "label": DERIVED_CV_CURRENT_LABEL,
+                    "unit": _CURRENT_UNITS[settings.current_right][1],
+                    "origin": DERIVED_CV_CURRENT_ORIGIN,
+                }
     elif view == "dqdv":
         y_meta = {"label": "dQ/dV", "unit": "mAh/g/V" if settings.derivative_specific else "mAh/V"}
     elif view == "dvdq":
@@ -640,6 +697,8 @@ def _shape(result: dict, spec: dict, settings: Any, max_points: int, db: Any, to
             f"Only the first {MAX_SERIES} of {returnable} series are returned (series_capped). "
             + out["series_cap_advice"]
         )
+    if derived_used:
+        notes.append(DERIVED_CV_CURRENT_NOTE)
     if missing:
         notes.append("Some values are empty: " + "; ".join(sorted(missing)) + ".")
     if exact_unavailable:
