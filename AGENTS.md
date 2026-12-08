@@ -274,7 +274,7 @@ Cellxplorer/
 │           ├── time_capacity_reusable.py Bounded immutable per-Cell navigation arrays (Spec 058)
 │           ├── source_format_errors.py Format-neutral source-rejection error taxonomy (Spec 040.2)
 │           ├── biologic_mpr.py    Independent BioLogic MPR reader with verified GCPL/CP/OCV layouts (Spec 041.1)
-│           ├── biologic_gcpl.py   Direct BioLogic GCPL canonical mapper (Spec 041.2)
+│           ├── biologic_gcpl.py   Direct BioLogic GCPL canonical mapper (Spec 041.2); gcpl23 adds display-only derived CV current (Spec 131)
 │           ├── biologic_mpr_exploratory.py Per-source permissive measurement-only fallback (Spec 084)
 │           ├── exploratory_plotting.py Native exploratory clocks and acquisition discontinuities
 │           ├── biologic_cp_ocv.py BioLogic CP/OCV voltage curves and polarity cycle inference
@@ -296,7 +296,7 @@ Cellxplorer/
 │           ├── import_search_worker.py Spawned source discovery and header enrichment
 │           ├── filesystem_cleanup.py Bounded strict cleanup for owned disposable trees
 │           ├── network_paths.py    Network-location classification (UNC, mapped drives) and its test seam (Spec 128)
-│           ├── cloud_files.py      OneDrive/SharePoint online-only placeholder detection from stat attributes (Spec 129)
+│           ├── cloud_files.py      OneDrive/SharePoint online-only placeholder detection from stat attributes; Download without asking setting (Specs 129/131)
 │           ├── database_maintenance.py SQLite freelist VACUUM/incremental vacuum and list-index statistics (Spec 128)
 │           ├── data_path_length.py Startup/Settings check that the data folder leaves room for the longest cache path (Spec 128)
 │           ├── import_search_diagnostics.py Opt-in local JSONL scan tracing
@@ -346,7 +346,8 @@ Cellxplorer/
 │   │   │   ├── MergeCellModal.tsx   Merge another Cell into this one: preview, findings, uses (Spec 126.17)
 │   │   │   ├── NewAnalysisFromCellsModal.tsx  Cell Database New analysis: name, create and open (Spec 129)
 │   │   │   ├── SearchAttentionModal.tsx  Files a search location has not fully indexed, by reason (Spec 129)
-│   │   │   ├── OnlineOnlyDownload.tsx  Online-only cloud icon, download confirmation and its Settings switch (Spec 129)
+│   │   │   ├── OnlineOnlyDownload.tsx  Online-only cloud icon, download confirmation and its server-held Settings switch (Specs 129/131)
+│   │   │   ├── ImportAddressBar.tsx  Load cells path editor (local draft) and end-keeping breadcrumb bar (Spec 131)
 │   │   │   ├── FolderTrackingSettingsModal.tsx  Continued-Cell folder tracking settings (Spec 047.4)
 │   │   │   └── ImportProgressPanel.tsx  Staged import scan, inspection, and registration progress (Spec 035.6)
 │   │   ├── features/               Feature-owned frontend modules
@@ -373,6 +374,7 @@ Cellxplorer/
 │   │   │       │   │   │                   timeCapacityDefaultWindow.ts (one-request default window, Spec 122)
 │   │   │       │   │   │                   timeCapacityBalanceStop.ts and BalanceEndNotice.tsx (balance end, Spec 123)
 │   │   │       │   │   │                   timeCapacityZoomScope.ts (samples that reset zoom memory, Spec 123)
+│   │   │       │   │   │                   timeCapacityDerivedCurrent.ts (CV current origin label and units, Spec 131)
 │   │   │       │   │   └── dcir/  DCIR card and policies, including dcirUnitPolicy.ts (mΩ/Ω display, Spec 123)
 │   │   │       │   ├── plotting/   Shared plot presentation, export, runtime, and style modules,
 │   │   │       │   │               including plotEntrance.ts (first-draw entrance, Spec 122)
@@ -385,7 +387,9 @@ Cellxplorer/
 │   │   │       │   │                plotStyleGroups.ts and PlotStyleGroupPicker.tsx (style groups),
 │   │   │       │   │                ImageExportControls.tsx (shared export controls), imageSizeLimits.ts
 │   │   │       │   │                (canvas limits) and storedZip.ts (in-app ZIP writer) (Spec 125)
-│   │   │       │   ├── policies/   Analysis draft, plot, visibility, multi-source, and sample-picker policies
+│   │   │       │   ├── SourceAvailabilityNotices.tsx  One header notice per kind for offline, changed, not-prepared and archived Cells (Spec 131)
+│   │   │       │   ├── policies/   Analysis draft, plot, visibility, multi-source, and sample-picker policies;
+│   │   │       │   │                sourceAvailabilityNotice.ts (groups those badges by kind and Cell, Spec 131),
 │   │   │       │   │                analysisPersistGuard.ts (expected_modified_at save guard and reload decision, Spec 126.11),
 │   │   │       │   │                analysisSpecLifecycle.ts (editor edits, saves and dead-group cleanup) (Spec 120),
 │   │   │       │   │                savedPlotSelection.ts and savedPlotStyleBatch.ts (Spec 125)
@@ -405,7 +409,8 @@ Cellxplorer/
 │   │   ├── importSearch.ts          Indexed search result contract and staging policy
 │   │   ├── importBrowserSelection.ts Pure folder/file row and range-selection policy (Spec 035.1)
 │   │   ├── importPathBreadcrumbs.ts  Windows path parsing and edit-mode policy (Spec 035.2)
-│   │   ├── importFolderHistory.ts  Successful-folder Back navigation for the import picker (Spec 088)
+│   │   ├── importFolderHistory.ts  Successful-folder Back/Forward navigation for the import picker (Specs 088/131)
+│   │   ├── importPathDisplay.ts    End-of-path folding, character budget and caret-at-end policy (Spec 131)
 │   │   ├── importRememberedFolder.ts  Unreachable remembered-folder notice wording; start-folder fall-back/retry (Specs 129/129.1)
 │   │   ├── importReviewPolicy.ts     Review panel's running count and files-checked-at-Continue note (Spec 129.1)
 │   │   ├── importListingPolicy.ts    Draws only the requested folder's listing while the next loads (Spec 129)
@@ -430,7 +435,9 @@ Cellxplorer/
 │   │   ├── folderPlacement.ts      Pure placement-picker state (additive folder dialog)
 │   │   └── pages/                  Inbox, Library, Projects, Analysis, Settings views
 │   └── tests/                      TypeScript policy, trace-renderer and Plot visibility-lifecycle regressions;
-│                                   mantineCascadeLayer.test.ts keeps Mantine in its cascade layer (Spec 129.1)
+│                                   mantineCascadeLayer.test.ts keeps Mantine in its cascade layer (Spec 129.1);
+│                                   importAddressBar.test.ts (key presses never re-render the picker), sourceAvailabilityNotice.test.ts,
+│                                   timeCapacityDerivedCurrent.test.ts and importNoticeColors.test.ts (Spec 131)
 ├── tests/                          Python backend and domain tests
 │   ├── biologic_mpr_fixture.py     Synthetic BioLogic MPR/GCPL byte fixtures (Specs 041.1/041.2)
 │   ├── golden_analysis_support.py  Golden corpus harness, comparator, fixture installer
@@ -508,6 +515,10 @@ Cellxplorer/
 │   ├── test_library_database.py    Cell-list query parity, covering-index plans, migrations 0008/0009, picker tail mtimes, freelist maintenance (Specs 128/128.1)
 │   ├── test_data_path_length.py    Data-folder path-length check and the test runner's short data root (Spec 128)
 │   ├── test_cloud_files.py         Online-only placeholders: no reads in indexing, hints, listing or source checks (Spec 129)
+│   ├── test_online_only_downloads.py No silent downloads of online-only files: shared guard, server setting, MCP refusals (Spec 131)
+│   ├── test_import_search_damaged.py Damaged versus unreadable search files: failure kinds, catalog groups, attention count (Spec 131)
+│   ├── test_biologic_cv_current.py  Derived CV current rule, 217/219-like landmarks, trace, export and MCP origin (Spec 131)
+│   ├── test_compare_eclab_cv_current.py EC-Lab comparison script against a synthetic export (Spec 131)
 │   ├── test_import_search_live.py   Native changes, safe deltas, fallback and interval gates (Spec 063)
 │   ├── test_biologic_mpr.py          Independent BioLogic MPR reader tests (Spec 041.1)
 │   ├── test_biologic_gcpl.py         BioLogic GCPL canonical mapping tests (Spec 041.2)
@@ -597,6 +608,7 @@ Cellxplorer/
 │   ├── rust_time_capacity_display/ Benchmark-only coarse native display boundary (Spec 050.13)
 │   ├── release_notes.py            Extract exact-version notes from CHANGELOG.md (Spec 019)
 │   ├── release_tag.py              Exact Stable/Beta/Alpha SemVer tag validation
+│   ├── compare_eclab_cv_current.py EC-Lab text export vs derived CV current, per hold and interval (Spec 131)
 │   ├── release_channel_policy.py   Future-Stable Beta/Alpha release gate (Specs 023/053.2)
 │   ├── release_channels.py         Manifest-only three-channel branch contract gate (Specs 023/053.2)
 │   ├── verify_updater_manifest.py  Channel-aware latest.json validation

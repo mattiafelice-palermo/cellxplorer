@@ -223,6 +223,8 @@ Acceptance details to clarify later:
 
 ### Show BioLogic charge-CV current reconstructed from ΔQ/Δt, checked against EC-Lab — 2026-12-06 (W49)
 
+**Promoted to [Spec 131](specs/131-cv-current-and-backlog-fixes.md), Part A, on 2026-12-08** (implemented on its branch, awaiting review).
+
 The owner has a short spec for this, kept here in condensed form. Goal: make the
 BioLogic charge-CV current visible in the voltage/current stacked plot, verify it against
 EC-Lab for cells 217 and 219, and test it through the plot a researcher actually opens.
@@ -460,6 +462,8 @@ Acceptance details to clarify later:
 
 ### Fix slow character deletion in the Load cells address bar — 2026-12-06 (W49)
 
+**Promoted to [Spec 131](specs/131-cv-current-and-backlog-fixes.md), Part C, on 2026-12-08** (implemented on its branch, awaiting review).
+
 Bug. In the **Load cells** window, editing the folder path in the address bar and deleting
 characters with the **Delete** key is extremely slow: each key press lags visibly, so
 clearing part of a path takes much longer than it should.
@@ -480,6 +484,8 @@ To check when this is picked up:
 
 ### Tell damaged files apart from unreadable ones in "Files not fully indexed" — 2026-12-06 (W49)
 
+**Promoted to [Spec 131](specs/131-cv-current-and-backlog-fixes.md), Part D, on 2026-12-08** (implemented on its branch, awaiting review).
+
 Found while building Spec 129 (part F). The list groups a file under **Could not be read**
 when its header read failed. A damaged or truncated file (for example a broken `.xlsx`)
 lands there too, next to files that failed only because a network share was briefly
@@ -496,6 +502,8 @@ Acceptance details to clarify later:
 - Whether a damaged file should still count toward "Some files need attention".
 
 ### Ask before continued-Cell folder tracking downloads online-only files — 2026-12-06 (W49)
+
+**Promoted to [Spec 131](specs/131-cv-current-and-backlog-fixes.md), Part E, on 2026-12-08** (implemented on its branch, awaiting review).
 
 Found while checking OneDrive in Spec 129 (part I). Folder tracking (Spec 047.4) only stats
 the files already in a tracked folder, so freeing up space or downloading them causes no
@@ -534,6 +542,8 @@ Acceptance details to clarify later:
 
 ### Small interface defects found in the Spec 129 review — 2026-12-07 (W49)
 
+**Promoted to [Spec 131](specs/131-cv-current-and-backlog-fixes.md), Part F, on 2026-12-08** (implemented on its branch, awaiting review).
+
 The Spec 129 review rounds noted these outside that spec's scope. Each predates the branch.
 
 - Opening an analysis logs a React "update while rendering" warning.
@@ -564,6 +574,8 @@ Acceptance details to clarify later:
   dense.
 
 ### Improve Cell-loading path navigation — by 2026-11-22 (W47)
+
+**Promoted to [Spec 131](specs/131-cv-current-and-backlog-fixes.md), Part C, on 2026-12-08** (implemented on its branch, awaiting review).
 
 Improve the Cell-loading browser so the visible path preserves the end of the path,
 truncating the beginning with `...` when space is limited. When the path is edited
@@ -724,6 +736,8 @@ Acceptance details to clarify later:
 - Tooltip width and placement so tooltips do not cover the content they describe.
 
 ### Replace the flood of "source offline" badges in the analysis header — 2026-12-07 (W50)
+
+**Promoted to [Spec 131](specs/131-cv-current-and-backlog-fixes.md), Part B, on 2026-12-08** (implemented on its branch, awaiting review).
 
 When the sources of an analysis cannot be found, the analysis header shows one orange
 "SOURCE OFFLINE: <Cell name>" badge per offline source file. An analysis of six Cells
@@ -907,3 +921,9 @@ locations") was dropped as outdated by owner decision on 2026-12-06: Specs 100, 
 already changed how indexing and header reading share the machine. In its place, Spec 129
 part H fixed "Stop another folder flashing when opening a network folder" (the old folder's
 listing was drawn while the next one loaded), so both entries are removed from this file.
+
+Promoted to [Spec 131](specs/131-cv-current-and-backlog-fixes.md) on 2026-12-08 (owner's choice): charge-CV current from ΔQ/Δt (Part A),
+the "source offline" badges (Part B), the Load cells address bar together with Cell-loading path
+navigation (Part C), damaged versus unreadable files (Part D), folder tracking and online-only
+files (Part E), and the small Spec 129 review defects (Part F). They stay here, marked, until the
+branch is merged; EC-Lab parity for Part A is pending an owner export.

@@ -1,6 +1,7 @@
 # 131 — BioLogic CV current, honest source warnings and import fixes
 
-**Status:** Planned.
+**Status:** Implemented on the feature branch; awaiting owner review (not merged).
+**Review document:** [131 review](reviews/131-cv-current-and-backlog-fixes-review.md).
 **Branch:** `feature/cv-current-and-backlog-fixes`, from `main` at the commit that adds this spec.
 **Version on completion:** `0.29.0-alpha.72` (do not tag or publish).
 **Source ideas:** `docs/future-improvements.md`, chosen by the owner on 2026-12-08:
@@ -220,4 +221,81 @@ asking. The AI tools `check_files` and `import_cells` (`mcp_import_tools.py`) do
 
 ## Decisions taken during implementation
 
-(Filled in by the implementer, per owner decision 3.)
+Recorded per owner decision 3 (the more conservative option where the spec left a choice open).
+
+**Part A — CV current**
+1. The cache refresh uses the GCPL **parser identity** (`gcpl22` → `gcpl23`) instead of
+   `CALC_VERSION`. The raw Parquet is keyed by parser identity, and a `CALC_VERSION` change reuses
+   the cached raw file, so it could never add the new column; it would also recompute every
+   format. Spec 123 used the same mechanism for its MB column. Saved analyses pinned to the old
+   identity keep their old view until recomputed.
+2. The derived values live in a separate column, `derived_cv_current_ma`, written only when at least
+   one value exists, so every other source's responses stay byte-identical. `current_ma` is never
+   written.
+3. The record at the CC-to-CV transition gets no value: its interval crosses the transition.
+4. A block whose charge increments disagree with its capacity counter derives nothing (CV identity
+   is then uncertain).
+5. A verified CV discharge hold (`CCCV_DChg`) is included, with a negative value; the rule is the
+   same signed interval average.
+6. Wrong-sign increments, acquisition breaks and replay omissions inside a hold leave a gap.
+7. Current-density and C-rate panels convert the derived value exactly as they convert recorded
+   current.
+8. Reusable navigation arrays (Spec 058) skip sources with the column rather than extending their
+   format; the AI raw-data file (Spec 126.16) keeps its recorded columns only.
+9. Downsampling always keeps each hold's final row and the gap row after it; hold starts are kept
+   while they fit the point budget.
+10. The real cell 217/219 files were not found by a bounded 14-minute filename search of the one
+    reachable network drive. The landmarks are checked on synthetic equivalents; the real-file
+    check and EC-Lab parity are pending (export described in `scripts/compare_eclab_cv_current.py`).
+
+**Part B — source notices**
+11. Only the `offline` sources of complete Cells are rechecked, not every source of those Cells.
+12. A rechecked complete-Cell source found changed becomes `changed`, but an update-after-check job
+    never adopts it (complete Cells stayed out of automatic updates before).
+13. Colours follow the guide's meaning table: can't be found = red, changed = orange, not prepared
+    and archived = gray. Only the four kinds the spec names are grouped; other badges keep one
+    badge each, with tooltips opening below the title.
+14. The missing path travels only in the app's own badge; the AI (MCP) badge view keeps its field
+    list, so paths are never sent to an AI client.
+
+**Part C — address bar**
+15. Starting an edit puts the caret at the end instead of selecting the whole path.
+16. The start of the path folds into a "…" button (tooltip with the hidden part; click opens the
+    editor); the middle is never cut. The fold uses a character budget plus scrolling to the end.
+17. A Back or Forward that lands on a different folder than asked counts as a new visit and clears
+    Forward. Refresh and failed requests keep both directions.
+
+**Part D — damaged files**
+18. The failure kind is a separate catalog column (catalog version 7 → 8, in place), not a new
+    `metadata_state` value, so the parity snapshot's fields are unchanged.
+19. Unknown kinds, old rows, reader-process exits and files changing during a read count as
+    unreadable (retryable). Any `OSError` in the cause chain wins over a format error, because
+    adapters wrap access failures in format errors. `struct.error`, `ValueError` and `KeyError` are
+    too ambiguous to call damage.
+20. Damaged files are still re-read on each scan, as all unavailable files are today; only the
+    Retry button is withheld.
+
+**Part E — online-only files**
+21. **Download without asking** is now stored on the server (it must govern folder tracking and the
+    AI connection). An existing browser value of "on" is not copied over, because the setting's
+    meaning widened; it starts off.
+22. The guard is enforced at the entry points that could download silently: the inspect-paths
+    route (refuses unless the request carries the user's agreement or the setting is on), folder
+    tracking and the AI tools. The interactive previews and continuation reads, already behind
+    Spec 129's question, are unchanged so nothing that worked after the user agreed is refused.
+23. **Append** records the approval and checks that one tracked folder at once in a background
+    thread; a waiting file is not a failed attempt and goes ahead on its own once downloaded.
+24. `check_files` returns online-only files as failed rows (the rest are still checked);
+    `import_cells` refuses the whole call before asking the user.
+
+**Part F — interface defects**
+25. The information notices become neutral gray; the online-only light blue stays (a Spec 129
+    owner decision).
+26. Removing the last card moves focus to the card above; only an empty list focuses the heading.
+27. Quick access shows a placeholder of the final size on a cold open.
+
+**Verification**
+28. In-app browser checks and the before/after screenshots could not be made: starting the
+    disposable dev servers needs an interactive approval, and the run was unattended. They are
+    pending for the owner (see the review document for the exact checks).
+
