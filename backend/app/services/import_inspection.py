@@ -202,6 +202,9 @@ class FileInspectionOutcome:
     inspection: FileInspection | None
     error: str | None
     error_kind: str | None = None
+    # Review round 2 (L3): the size of a refused online-only file, for the
+    # ask-first question the app shows when its listing thought it local.
+    size: int | None = None
 
 
 def build_identity_snapshot(db: Session) -> ImportIdentitySnapshot:
@@ -752,6 +755,7 @@ def _inspect_file_outcome(
             inspection=None,
             error=message,
             error_kind=exc.kind,
+            size=exc.size if isinstance(exc, OnlineOnlyDownloadRefused) else None,
         )
 
 

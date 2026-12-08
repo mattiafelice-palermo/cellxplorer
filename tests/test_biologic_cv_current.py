@@ -446,6 +446,27 @@ class TimeCapacityTraceTests(unittest.TestCase):
         self.assertNotIn("cv_hold_ends", shaped)
         self.assertNotIn("CV holds keep their final", shaped["note"])
 
+    def test_mcp_panels_keep_their_derived_values_independently(self) -> None:
+        """Review round 2 (L4): a C-rate left panel without a nominal capacity has no
+        derived values, but the right panel in mA keeps them and their hold ends."""
+        from app.services import mcp_families
+
+        trace = _many_holds_trace(holds=5)
+        settings = mcp_families.TimeCapacitySettings(
+            view="voltage_current", x_axis="time", time_unit="s", display_mode="consecutive",
+            current_left="c_rate", current_right="current_ma",
+        )
+        shaped = mcp_time_capacity._shape({"cell_traces": [trace]}, {"selection": {}, "presentation": {}},
+                                          settings, 30, None, 15000)
+        entry = shaped["cells"][0]["series"][0]
+        self.assertNotIn("derived_cv_current", entry)
+        self.assertNotIn("derived_cv_current", shaped["y"])
+        self.assertEqual(shaped["y"]["derived_cv_current_right"]["unit"], "mA")
+        returned = [value for value in entry["derived_cv_current_right"] if value is not None]
+        for final in [run[-1][1] for run in _runs(trace[COLUMN])]:
+            self.assertIn(final, returned)
+        self.assertIn("not recorded by the instrument", shaped["note"])
+
     def test_display_hold_rows_take_a_bounded_share_of_the_budget(self) -> None:
         """Review M4: 1000 holds add at most budget // 8 rows, evenly spread; few holds keep every end."""
         derived = np.full(10_000, np.nan)
@@ -470,6 +491,27 @@ class TimeCapacityTraceTests(unittest.TestCase):
         for end in (19, 59, 124):
             self.assertIn(end, rows)
             self.assertIn(end + 1, rows)
+
+    def test_window_hold_rows_spend_the_share_on_the_window_holds(self) -> None:
+        """Review round 2 (L2): a figure window keeps its own holds' ends instead of
+        the few that an even spread over the whole Cell happened to land on."""
+        derived = np.full(10_000, np.nan)
+        for hold in range(100):
+            derived[hold * 100 + 20: hold * 100 + 60] = 1.0 + hold
+        window = np.zeros(len(derived), dtype=bool)
+        window[1_000:1_300] = True  # holds 10, 11 and 12
+        ends = (1_059, 1_159, 1_259)
+        whole_cell = analysis_engine.time_capacity_cv_hold_rows(derived, 48)
+        self.assertFalse(any(end in whole_cell for end in ends), "the old order loses them")
+        rows = analysis_engine.time_capacity_window_cv_hold_rows(derived, 48, window)
+        for end in ends:
+            self.assertIn(end, rows)
+            self.assertIn(end + 1, rows)
+        self.assertTrue(window[rows].all())
+        self.assertLessEqual(len(rows), 48 // 8)
+        np.testing.assert_array_equal(
+            analysis_engine.time_capacity_window_cv_hold_rows(derived, 48, None), whole_cell,
+        )
 
     def test_display_separators_never_join_two_holds(self) -> None:
         derived = np.full(10_000, np.nan)
@@ -514,6 +556,103 @@ class TimeCapacityTraceTests(unittest.TestCase):
             precision, compact, refinement = "standard", True, False
 
         self.assertIsNone(time_capacity_reusable.artifact_key(Job(), Request()))
+
+
+class OtherFamiliesIgnoreTheDerivedCurrentTests(unittest.TestCase):
+    """Review round 2 (L8), decision 4: Steps, DCIR, Chargeability and Rate capability give
+    identical results for a GCPL source with CV holds whether or not its raw cache carries
+    the derived CV current column."""
+
+    def _results(self, root: Path, *, derived: bool) -> dict[str, object]:
+        from unittest.mock import patch
+
+        from app.routers.library import get_cell_protocol
+        from app.services import biologic_gcpl, chargeability, rate_capability
+
+        old_cache_dir = cache.CACHE_DIR
+        cache.CACHE_DIR = root / ("cache-with" if derived else "cache-without")
+        time_capacity_reusable.clear_memory()
+        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        Base.metadata.create_all(engine)
+        db = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
+        try:
+            path = write_gcpl_mpr(
+                root / "cv-holds.mpr",
+                gcpl_cv_hold_rows(CELL_217_LIKE_HOLDS, interval_s=CELL_217_LIKE_INTERVALS),
+                settings_payload=gcpl_cv_hold_settings(len(CELL_217_LIKE_HOLDS)),
+                log_payload=encode_gcpl_log(ole_timestamp=45000.0),
+                include_log=True,
+            )
+            if derived:
+                source = scanner.ingest_path(db, path, parse_now=True)
+            else:
+                none = lambda records, mode, current_ma, *args, **kwargs: np.full(len(current_ma), np.nan)  # noqa: E731
+                with patch.object(biologic_gcpl, "derived_cv_current_ma", none):
+                    source = scanner.ingest_path(db, path, parse_now=True)
+            self.assertEqual(source.parse_status, "parsed")
+            raw = cache.load_raw(source.hash, source.parser_version)
+            self.assertEqual(COLUMN in raw.columns, derived)
+            cell = Cell(name="CV holds")
+            test = Test(name="internal", cell=cell)
+            db.add_all([test, TestFile(test=test, file=source, position=0)])
+            db.commit()
+            protocol_info = get_cell_protocol(cell.id, db)["tests"][0]["files"][0]["protocol"]
+            signature = protocol_info["signature"]
+            spec = analysis_engine.default_spec("Other families")
+            spec["selection"]["entries"] = [{"kind": "cell", "ref_id": cell.id}]
+            spec["protocol_segments"] = [
+                {"id": f"step-{step}", "name": f"Step {step}",
+                 "targets": [{"protocol_signature": signature, "step_indices": [step]}]}
+                for step in (2, 3)
+            ]
+            spec["computation"]["steps"] = {
+                "series": [{"id": f"s{step}", "cell_id": cell.id, "segment_id": f"step-{step}"} for step in (2, 3)],
+                "mode": "union",
+            }
+            spec["dcir_segments"] = [{
+                "id": "charge-pulse", "name": "Charge",
+                "targets": [{"protocol_signature": signature, "rest_step_index": 1, "pulse_step_index": 2,
+                             "direction": "charge", "current_ma": 1.0, "c_rate": None}],
+            }]
+            spec["computation"]["dcir"] = {"series": [{"id": "d1", "cell_id": cell.id, "segment_id": "charge-pulse"}]}
+            results = {
+                "steps": analysis_engine.compute_steps(db, spec, None),
+                "dcir": analysis_engine.compute_dcir(db, spec, None),
+                "chargeability": chargeability.compute(db, spec, None),
+                "rate_capability": rate_capability.compute(db, spec, None),
+            }
+            steps_blocks = sum(series.get("n_blocks", 0) for series in results["steps"]["cell_series"])
+            self.assertGreater(steps_blocks, 0, "the CV charge step is measured")
+            return {family: _comparable(result) for family, result in results.items()}
+        finally:
+            db.close()
+            engine.dispose()
+            cache.CACHE_DIR = old_cache_dir
+            time_capacity_reusable.clear_memory()
+            background_jobs.clear_jobs()
+
+    def test_results_are_identical_with_and_without_the_derived_column(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            with_column = self._results(root, derived=True)
+            without_column = self._results(root, derived=False)
+        for family in ("steps", "dcir", "chargeability", "rate_capability"):
+            with self.subTest(family=family):
+                self.assertEqual(with_column[family], without_column[family])
+
+
+def _comparable(result: object) -> object:
+    """A result without its compute time, for comparing two computations."""
+    import json
+
+    def strip(value: object) -> object:
+        if isinstance(value, dict):
+            return {key: strip(item) for key, item in value.items() if key not in {"computed_at", "timings"}}
+        if isinstance(value, list):
+            return [strip(item) for item in value]
+        return value
+
+    return json.loads(json.dumps(strip(result), default=str, allow_nan=True))
 
 
 def _many_holds_trace(*, holds: int) -> dict:

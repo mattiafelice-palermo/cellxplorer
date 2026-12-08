@@ -883,7 +883,13 @@ class AnalysisEngineTests(unittest.TestCase):
             self.assertEqual(offline[0]["path"], str(path))
             self.assertNotIn("relink", offline[0]["detail"])
 
+            # Review round 2 (M1): the file is back with the registered
+            # file's size and modified time, so it is put back online.
             path.write_bytes(b"back")
+            back = path.stat()
+            source.size = back.st_size
+            source.observed_size, source.observed_mtime_ns = back.st_size, back.st_mtime_ns
+            self.db.commit()
             fresh = engine.compute(self.db, spec, None)
             self.assertEqual(source.location_status, "online")
             self.assertFalse(any(b["kind"] == "source_offline" for b in fresh["badges"]))
@@ -891,6 +897,103 @@ class AnalysisEngineTests(unittest.TestCase):
             cached = {"badges": list(result["badges"])}
             engine.refresh_availability_badges(self.db, spec, cached)
             self.assertFalse(any(b["kind"] == "source_offline" for b in cached["badges"]))
+
+    def test_found_source_without_the_registered_stat_stays_offline(self):
+        # Review round 2 (M1): a reappeared file whose stat is not the
+        # registered file's (or with no stored stat) stays offline until a
+        # hashing source check decides.
+        spec = self.spec_with([{"kind": "cell", "ref_id": self.cells["c1"].id}])
+        source = self._source_of("c1")
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "c1.ndax"
+            path.write_bytes(b"back")
+            back = path.stat()
+            source.path = str(path)
+            source.size = back.st_size
+            for observed in ((None, None), (back.st_size, back.st_mtime_ns + 1), (back.st_size + 1, back.st_mtime_ns)):
+                with self.subTest(observed=observed):
+                    source.location_status = "offline"
+                    source.observed_size, source.observed_mtime_ns = observed
+                    self.db.commit()
+                    engine.compute(self.db, spec, None)
+                    self.assertEqual(source.location_status, "offline")
+
+    def test_changed_source_that_goes_missing_and_returns_is_still_found_changed(self):
+        # Review round 2 (M1): changed -> offline -> reappears; the next
+        # metadata check still reports the change instead of trusting the
+        # changed file's stored stat as the registered one.
+        from app.routers import library
+        from app.services import background_jobs
+
+        spec = self.spec_with([{"kind": "cell", "ref_id": self.cells["c1"].id}])
+        source = self._source_of("c1")
+        cell_id = self.cells["c1"].id
+
+        class ImmediateThread:
+            def __init__(self, *, target, args=(), kwargs=None, **_):
+                self.target, self.args, self.kwargs = target, args, kwargs or {}
+
+            def start(self):
+                self.target(*self.args, **self.kwargs)
+
+        factory = sessionmaker(bind=self.db.get_bind(), autoflush=False, expire_on_commit=False)
+
+        def metadata_check():
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(library, "_JobThread", ImmediateThread))
+                stack.enter_context(patch.object(library, "SessionLocal", factory))
+                stack.enter_context(patch.object(library, "_sleep", lambda _seconds: None))
+                stack.enter_context(patch.object(
+                    library.parsing, "compute_hash",
+                    side_effect=lambda p: source.hash if Path(p).read_bytes() == b"same" else "other" * 8,
+                ))
+                background_jobs.clear_jobs()
+                with library._source_check_job_lock:
+                    library._source_check_jobs.clear()
+                    library._latest_source_check_job_id = None
+                    library._next_source_check_job_id = 1
+                try:
+                    return library.start_source_check_job(
+                        self.db, cell_ids=[cell_id], scan_mode="metadata", stability_seconds=0,
+                    )
+                finally:
+                    with library._source_check_job_lock:
+                        library._source_check_jobs.clear()
+                        library._latest_source_check_job_id = None
+                    background_jobs.clear_jobs()
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "c1.ndax"
+            path.write_bytes(b"same")
+            registered = path.stat()
+            source.path = str(path)
+            source.size = registered.st_size
+            source.location_status = "online"
+            source.observed_size, source.observed_mtime_ns = registered.st_size, registered.st_mtime_ns
+            self.db.commit()
+
+            # The file is edited in place: same size, later modified time.
+            path.write_bytes(b"diff")
+            os.utime(path, ns=(registered.st_atime_ns, registered.st_mtime_ns + 5_000_000_000))
+            job = metadata_check()
+            self.assertEqual(job["changed"], 1)
+            self.db.expire_all()
+            source = self.db.get(SourceFile, source.id)
+            self.assertEqual(source.location_status, "changed")
+
+            hidden = Path(tmp) / "away.bin"
+            path.rename(hidden)
+            engine.compute(self.db, spec, None)
+            self.assertEqual(source.location_status, "offline")
+            hidden.rename(path)
+            reappeared = engine.compute(self.db, spec, None)
+            self.assertEqual(source.location_status, "offline")
+            self.assertTrue(any(b["kind"] == "source_offline" for b in reappeared["badges"]))
+
+            job = metadata_check()
+            self.assertEqual(job["changed"], 1)
+            self.db.expire_all()
+            self.assertEqual(self.db.get(SourceFile, source.id).location_status, "changed")
 
     def test_found_source_keeps_a_changed_or_changing_mark(self):
         spec = self.spec_with([{"kind": "cell", "ref_id": self.cells["c1"].id}])

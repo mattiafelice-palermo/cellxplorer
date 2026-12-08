@@ -978,9 +978,13 @@ its space changes only these attributes and the pinned/unpinned bits, never size
 - Spec 131 E: the shared server guard is `import_inspection.online_only_refusal` (one stat, or the
   caller's stat; nothing when the request allows the download). `/imports/inspect-paths` refuses
   online-only paths (`source_error_kind = "online_only"`, the size in the message) unless
-  `allow_online_only_download` is true or the setting is on. Load cells sends the flag on every
-  inspect-paths call, each of which is reached only after its ask-first dialog or for a file known
-  to be local; any new caller must ask first or leave the flag off. Low-level `inspect_file`
+  `allow_online_only_download` is true or the setting is on. The app sends the flag only after the
+  user agreed in the ask-first dialog (the gate's `ask` resolves to `"download"`) or for a preview
+  the user chose to download; a file the listing thought local is sent without it. A refusal
+  carries the file's `size`; Load cells and Add continuation then ask (`askAgain`) and re-read only
+  those files with permission, and previews show the online-only notice
+  (`cloudFiles.onlineOnlyRefusals`, `previewRefusal`). Never hard-code the flag to true
+  (`frontend/tests/cloudFiles.test.ts` checks the three callers). Low-level `inspect_file`
   defaults to allowing (its I/O counts are pinned by the Spec 128 tests).
 - Continued-Cell folder tracking marks a new online-only file `online_only` from the listing's
   stat (no open or hash) and waits for **Append**, which stores `download_approved` and checks
@@ -989,23 +993,33 @@ its space changes only these attributes and the pinned/unpinned bits, never size
   Append runs even with monitoring off, automation paused or the watch disabled, then limited to
   the approved files (`_scan_one_watch(only_paths=...)`); an approval the check could not reach
   goes back to `online_only` with the reason, so the panel never polls "Appending" for ever.
+  A waiting (unread) file keeps its place in the order: later new files (all others under the
+  default start-time ordering, whose key needs the unread start time) are held as
+  `waiting_for_earlier`, and only the earliest waiting file by natural filename order is
+  appendable (`can_append` in the payload; `approve_candidate_download` raises for another, 409).
+  An Append's narrow check also takes the held files, so they follow in the same check.
 - The AI tools `check_files`, `import_cells` and the continuation tools refuse online-only files
   (`mcp_file_inspect.refuse_online_only` before the approval; the route guard after), naming the
   size and the file only by its label while names are hidden.
 - Anything that hashes or parses an existing source must stat first. Source checks (checksum,
   metadata, retries) never hash an online-only file unless Download without asking is on
   (`library._online_only_unread_result`): size and mtime equal to the recorded ones mean the
-  registered file, so it is online (a `changed` mark stays) whatever its earlier status;
+  registered file only when that recorded stat is the registered content's
+  (`source_location.snapshot_matches_registered`), so it is online (a `changed` mark stays);
   otherwise the result is `online_only`, which leaves the source's status and recorded stat
   untouched. Background scientific preparation (`scanner._prepare_capacity_source_worker`) skips
-  an online-only file the same way, and the startup identity bring-forward leaves it out.
+  an online-only file the same way, and the startup identity bring-forward leaves it out (it
+  never stats a network path for that check: it runs on the startup thread and in
+  `POST /api/cache/scientific/prepare`). A skipped source gets back the summary state the job
+  replaced with `pending` (`scanner._capacity_prior_summary_status`).
 - A parser-identity bump re-reads every source of that format. When the bump changes no science
   (`parsing.SCIENCE_EQUIVALENT_PREDECESSOR_REVISIONS`, today only `gcpl22` → `gcpl23`), an
   unpinned render of a source with no cache at the current identity reads its registered cache
   at the predecessor (`analysis_engine.usable_parser_identity`, used by
   `resolve_source_parser_versions` and `current_source_refs`), so online-only and unreachable
   sources stay in new analyses, recompute and the Cell Database preview with a newer-parser
-  notice. Other bumps (Spec 123's MB column, for example) still drop such sources until their
+  notice. Only a file that cannot be read now without a download keeps the predecessor; a local
+  file renders at the current identity and is read again. Other bumps (Spec 123's MB column, for example) still drop such sources until their
   cache is rebuilt.
 - The live search watcher subscribes to name and last-write changes only, so hydration and
   "Free up space" raise no events. Do not add `FILE_NOTIFY_CHANGE_ATTRIBUTES` without handling
@@ -1492,8 +1506,14 @@ renders. Cached Time/Capacity availability badges reuse the current request's re
 context rather than repeating the selection and source queries.
 Source availability (Spec 131 B): cached views rebuild `source_offline`/`source_changed` badges
 from `SourceFile.location_status` only, never by statting files. The stored status is corrected by
-a fresh compute (its existence check sets a missing file `offline` and puts a found `offline` file
-back `online`, never touching `changed`/`changing`) and by source checks. Source checks skip
+a fresh compute (its stat sets a missing file `offline` and puts a found `offline` file back
+`online` only when its size and mtime equal the stored stat of the registered content) and by
+source checks. Invariant (`services/source_location.py`): on a source not marked `changed`, a
+non-null `observed_size`/`observed_mtime_ns` is a stat of the registered content; leaving
+`changed` for `offline`/`changing` clears it (use `set_location_status`), so a changed file that
+goes missing and returns is found changed again by the next hashing check instead of being put
+back online from a stat. The schema has no registered mtime; without a stored stat the source
+stays `offline` until a check hashes it. Source checks skip
 complete Cells except their sources marked `offline`, which are rechecked alone and flagged
 `recheck_only` so an update-after-check job never adopts a complete Cell's source. The header
 groups these badges and `cache_missing`/`cell_archived` into one notice per kind counting Cells

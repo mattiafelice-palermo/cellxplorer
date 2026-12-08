@@ -263,6 +263,25 @@ class OnlineOnlyIdentityBringForwardTests(unittest.TestCase):
         with self.factory() as db:
             self.assertEqual(db.get(SourceFile, source.id).parser_version, previous)
 
+    def test_startup_never_stats_a_network_source_for_the_online_only_check(self):
+        """Review round 2 (L1): the pre-filter runs on the startup thread and in
+        the prepare request; a network path is left to the background worker."""
+        from app.services import network_paths
+
+        source, _current, _previous, _cycles = self.seed_registered_predecessor()
+
+        def refuse_stat(path):
+            raise AssertionError(f"network source stat'ed synchronously: {path}")
+
+        with (network_paths.treat_as_network(self.root),
+              patch.object(scanner, "SessionLocal", self.factory),
+              patch.object(scanner.cloud_files, "path_cloud_only", side_effect=refuse_stat),
+              patch.object(scanner.threading, "Thread")):
+            result = scanner.start_capacity_summary_backfill()
+        # Still brought forward; the worker checks it off the request thread.
+        self.assertEqual(result["total"], 1)
+        self.assertEqual([item["id"] for item in background_jobs.get_job(result["id"])["items"]], [str(source.id)])
+
     def test_preparation_worker_skips_an_online_only_file_without_reading_it(self):
         source, _current, previous, _cycles = self.seed_registered_predecessor()
         background_jobs.clear_jobs()
@@ -284,9 +303,37 @@ class OnlineOnlyIdentityBringForwardTests(unittest.TestCase):
         item = background_jobs.get_job(job_id)["items"][0]
         self.assertEqual(item["status"], "skipped")
 
+    def test_skipped_online_only_source_gets_its_earlier_summary_state_back(self):
+        """Review round 2 (L5): the job's "pending" mark never outlives a skip,
+        so an "error" summary does not turn into a "pending" one for ever."""
+        source, _current, _previous, _cycles = self.seed_registered_predecessor()
+        with self.factory() as db:
+            db.get(SourceFile, source.id).capacity_summary_status = "error"
+            db.commit()
+        background_jobs.clear_jobs()
+        with (patch.object(scanner, "SessionLocal", self.factory),
+              patch.object(scanner.cloud_files, "path_cloud_only", return_value=False),
+              patch.object(scanner.threading, "Thread")):
+            result = scanner.start_capacity_summary_backfill()
+        job_id = result["id"]
+        try:
+            with self.factory() as db:
+                self.assertEqual(db.get(SourceFile, source.id).capacity_summary_status, "pending")
+                source_job = scanner._load_capacity_source_job(db, source.id, job_id, False)
+                with (patch.object(scanner.cloud_files, "stat_cloud_only", return_value=True),
+                      patch.object(cache, "build", side_effect=AssertionError("online-only file read"))):
+                    worker_result = scanner._prepare_capacity_source_worker(source_job)
+                self.assertTrue(worker_result["online_only"])
+                scanner._apply_capacity_source_result(db, job_id, source_job, worker_result)
+                self.assertEqual(db.get(SourceFile, source.id).capacity_summary_status, "error")
+        finally:
+            scanner._capacity_prior_summary_status.clear()
+            scanner._capacity_backfill_running = False
+
     def test_unpinned_renders_keep_using_the_registered_equivalent_cache(self):
         for exists in (True, False):  # online-only placeholder, or a source on an offline share
-            with self.subTest(exists=exists):
+            # Review round 2 (L6): the file that is there is an online-only placeholder.
+            with self.subTest(exists=exists),                     patch.object(scanner.cloud_files, "stat_cloud_only", return_value=exists):
                 source, current, previous, cycles = self.seed_registered_predecessor(exists=exists)
                 self.assertEqual(analysis_engine.usable_parser_identity(source), previous)
                 versions = analysis_engine.resolve_source_parser_versions([source], None, 1, True)
@@ -300,6 +347,21 @@ class OnlineOnlyIdentityBringForwardTests(unittest.TestCase):
                 raw = derived_frame()
                 cache._publish_optimized_raw(raw, cache.raw_path(source.hash, current), current)
                 self.assertEqual(analysis_engine.usable_parser_identity(source), current)
+
+    def test_a_local_readable_source_is_read_again_at_the_current_identity(self):
+        """Review round 2 (L6): the earlier reading is kept only for a file that
+        cannot be read now without a download; a local file is read again, and
+        an online-only one too once Download without asking is on."""
+        source, current, previous, _cycles = self.seed_registered_predecessor()
+        with patch.object(scanner.cloud_files, "stat_cloud_only", return_value=False):
+            self.assertEqual(analysis_engine.usable_parser_identity(source), current)
+        with self.factory() as db:
+            row = db.get(SourceFile, source.id)
+            with patch.object(scanner.cloud_files, "stat_cloud_only", return_value=True):
+                self.assertEqual(analysis_engine.usable_parser_identity(row), previous)
+                scanner.cloud_files.set_auto_download(db, True)
+                db.commit()
+                self.assertEqual(analysis_engine.usable_parser_identity(row), current)
 
     def test_no_fallback_for_other_identities_or_without_a_registered_cache(self):
         source, current, previous, _cycles = self.seed_registered_predecessor()

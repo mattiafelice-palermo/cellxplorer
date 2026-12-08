@@ -43,6 +43,7 @@ from . import (
     time_capacity_shades,
     parsing,
     protocol,
+    source_location,
     stitch,
     time_capacity_derived,
     time_capacity_path,
@@ -491,8 +492,13 @@ def usable_parser_identity(source_file: SourceFile) -> str:
     preview instead of the source dropping out or being re-read (an online-only
     file would download; an unreachable one cannot be read). The mismatch with
     the current identity still raises the newer-parser notice. Costs no I/O for
-    a source already at its current identity; otherwise two cache-file checks,
-    never a read of the source file.
+    a source already at its current identity; otherwise two cache-file checks
+    and one stat, never a read of the source file.
+
+    Review round 2 (L6): only a source that cannot be read now without a
+    download keeps the earlier reading; a local, readable one is rendered at
+    the current identity, so the render (and Recompute) reads it again as
+    before.
     """
     current = current_parser_identity(source_file)
     registered = getattr(source_file, "parser_version", None)
@@ -504,7 +510,25 @@ def usable_parser_identity(source_file: SourceFile) -> str:
         return current
     if not cache.raw_path(source_file.hash, registered).is_file():
         return current
+    if source_readable_without_download(source_file):
+        return current
     return registered
+
+
+def source_readable_without_download(source_file: SourceFile) -> bool:
+    """True when the source's file is here and reading it downloads nothing.
+
+    A stat only. An online-only placeholder counts as readable when Download
+    without asking is on (Spec 131 E).
+    """
+    from . import cloud_files
+
+    source_stat = source_location.stat_or_none(source_file.path)
+    if source_stat is None:
+        return False
+    if not cloud_files.stat_cloud_only(source_stat):
+        return True
+    return cloud_files.auto_download_enabled(object_session(source_file))
 
 
 def resolve_source_parser_versions(
@@ -1373,6 +1397,23 @@ def time_capacity_cv_hold_rows(derived: np.ndarray | None, point_budget: int) ->
     if len(kept) + 2 * len(first) <= share:
         kept = np.union1d(kept, np.union1d(first, np.maximum(first - 1, 0)))
     return kept.astype("int64")
+
+
+def time_capacity_window_cv_hold_rows(
+    derived: np.ndarray | None,
+    point_budget: int,
+    window: np.ndarray | None,
+) -> np.ndarray:
+    """``time_capacity_cv_hold_rows`` for the rows of a window only.
+
+    Review round 2 (L2): a figure or export window spends the hold share on
+    its own holds; spreading it over the whole Cell first and then keeping
+    the rows inside the window could leave a narrow window with none.
+    """
+    if derived is None or window is None:
+        return time_capacity_cv_hold_rows(derived, point_budget)
+    inside = np.asarray(window, dtype=bool)
+    return time_capacity_cv_hold_rows(np.where(inside, derived, np.nan), point_budget)
 
 
 def time_capacity_cv_hold_separators(derived: np.ndarray | None, take: np.ndarray) -> np.ndarray:
@@ -2992,18 +3033,30 @@ def compute(
 
         source_status_started = _cycles_profile_started(profiling)
         for f in files:
-            if not Path(f.path).exists():
+            source_stat = source_location.stat_or_none(f.path)
+            if source_stat is None:
                 if f.location_status != "offline" and db is not None:
-                    f.location_status = "offline"
+                    source_location.set_location_status(f, "offline")
                     db.commit()
                 badges.append(_source_offline_badge(cell, f))
                 continue
-            if f.location_status == "offline" and db is not None:
+            if (
+                f.location_status == "offline"
+                and db is not None
+                and source_location.stat_matches_registered(f, source_stat)
+            ):
                 # Spec 131 B: the file is reachable again, so the stale mark
                 # goes. "changed" and "changing" are a source check's
                 # findings and stay until a check or an update clears them.
+                # Review round 2 (M1): only when its stat is the registered
+                # file's; otherwise a hashing source check decides.
                 f.location_status = "online"
                 db.commit()
+            if f.location_status == "offline":
+                # Found again but not yet confirmed to be the registered file:
+                # the notice stays, as in cached views, until a source check.
+                badges.append(_source_offline_badge(cell, f))
+                continue
             if f.location_status == "changed":
                 badges.append(
                     {"kind": "source_changed", "cell_id": cell.id, "cell_name": cell.name,
@@ -5286,7 +5339,9 @@ def compute_time_capacity(
                     extra = np.union1d(extra, time_capacity_overlap_endpoints(
                         raw["cycle"], phases, display_x, visible_values, display_max,
                     ))
-                extra = np.union1d(extra, time_capacity_cv_hold_rows(derived_cv_current, display_max))
+                extra = np.union1d(extra, time_capacity_window_cv_hold_rows(
+                    derived_cv_current, display_max, export_rows,
+                ))
                 if export_rows is not None:
                     extra = extra[export_rows[extra]]
                 take = np.union1d(take, extra).astype("int64")

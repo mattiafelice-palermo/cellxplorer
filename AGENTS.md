@@ -297,6 +297,7 @@ Cellxplorer/
 │           ├── filesystem_cleanup.py Bounded strict cleanup for owned disposable trees
 │           ├── network_paths.py    Network-location classification (UNC, mapped drives) and its test seam (Spec 128)
 │           ├── cloud_files.py      OneDrive/SharePoint online-only placeholder detection from stat attributes; Download without asking setting (Specs 129/131)
+│           ├── source_location.py  Stored location status and the stored stat that proves the registered file (Spec 131 review round 2)
 │           ├── database_maintenance.py SQLite freelist VACUUM/incremental vacuum and list-index statistics (Spec 128)
 │           ├── data_path_length.py Startup/Settings check that the data folder leaves room for the longest cache path (Spec 128)
 │           ├── import_search_diagnostics.py Opt-in local JSONL scan tracing

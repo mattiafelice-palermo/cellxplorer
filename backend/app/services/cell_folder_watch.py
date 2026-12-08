@@ -43,9 +43,28 @@ TERMINAL_CANDIDATE_STATUSES = {
 ONLINE_ONLY_STATUS = "online_only"
 DOWNLOAD_APPROVED_STATUS = "download_approved"
 DOWNLOAD_APPROVED_MESSAGE = "Waiting to download and append."
+# Spec 131 review round 2 (M2): a file that waits because it is online only
+# keeps its place in the order. Every later new file of the same folder waits
+# for it (with the default timestamp ordering, whose key needs the unread
+# file's start time, every other new file), and Append is offered only on the
+# earliest waiting file, so sources are never appended out of order.
+WAITING_FOR_EARLIER_STATUS = "waiting_for_earlier"
+UNREAD_WAITING_STATUSES = frozenset({ONLINE_ONLY_STATUS, DOWNLOAD_APPROVED_STATUS})
 logger = logging.getLogger(__name__)
 # One folder pass at a time: the scheduler's and an Append's.
 _pass_lock = threading.Lock()
+
+
+def waiting_for_earlier_message(filename: str, ordering_rule: str) -> str:
+    if ordering_rule == "filename":
+        return (
+            f"Waiting for {filename}, which comes first and is stored online only. "
+            "Append it first; this file follows on its own."
+        )
+    return (
+        f"Waiting for {filename}, which is stored online only: its place in the order is "
+        "known only once it is read. Append it first; this file follows on its own."
+    )
 
 
 def online_only_candidate_message(size: int | None) -> str:
@@ -271,7 +290,22 @@ def preview_watch_files(config: dict[str, Any], *, limit: int = 200) -> dict[str
     }
 
 
-def _candidate_payload(candidate: CellFolderWatchCandidate) -> dict[str, Any]:
+def _waiting_order_key(candidate: CellFolderWatchCandidate) -> tuple[Any, ...]:
+    """Order among files not yet read: their names (nothing else is known)."""
+    return _natural_filename_key(candidate.filename or ""), candidate.id or 0
+
+
+def earliest_waiting_candidate(
+    candidates: Iterable[CellFolderWatchCandidate],
+) -> CellFolderWatchCandidate | None:
+    waiting = [candidate for candidate in candidates if candidate.status in UNREAD_WAITING_STATUSES]
+    return min(waiting, key=_waiting_order_key) if waiting else None
+
+
+def _candidate_payload(
+    candidate: CellFolderWatchCandidate,
+    earliest_waiting: CellFolderWatchCandidate | None = None,
+) -> dict[str, Any]:
     return {
         "id": candidate.id,
         "path": candidate.path,
@@ -284,6 +318,12 @@ def _candidate_payload(candidate: CellFolderWatchCandidate) -> dict[str, Any]:
         "message": candidate.message,
         "attempt_count": candidate.attempt_count,
         "size": candidate.observed_size,
+        # Review round 2 (M2): Append only on the earliest waiting file.
+        "can_append": (
+            candidate.status == ONLINE_ONLY_STATUS
+            and earliest_waiting is not None
+            and earliest_waiting.id == candidate.id
+        ),
     }
 
 
@@ -307,6 +347,7 @@ def watch_payload(
     else:
         status = "active"
         status_message = None
+    earliest_waiting = earliest_waiting_candidate(watch.candidates)
     return {
         "id": watch.id,
         "cell_id": watch.cell_id,
@@ -327,7 +368,7 @@ def watch_payload(
         else None,
         "consecutive_failures": watch.consecutive_failures,
         "candidates": [
-            _candidate_payload(candidate)
+            _candidate_payload(candidate, earliest_waiting)
             for candidate in watch.candidates
         ],
     }
@@ -515,13 +556,18 @@ def _scan_one_watch(
     }
     existing_hashes = {link.file.hash for link in links if link.file is not None}
     candidates: list[tuple[CellFolderWatchCandidate, Any]] = []
+    waiting_unread: list[CellFolderWatchCandidate] = []
+    listed_paths: set[str] = set()
+    checked_paths: set[str] = set()
     pending = 0
     unresolved = 0
 
     for path in _iter_files(watch):
         normalized = str(path.resolve())
+        listed_paths.add(normalized)
         if only_paths is not None and normalized not in only_paths:
             continue
+        checked_paths.add(normalized)
         if normalized in existing_paths:
             db.query(CellFolderWatchCandidate).filter(
                 CellFolderWatchCandidate.watch_id == watch.id,
@@ -572,6 +618,7 @@ def _scan_one_watch(
         )
         if refusal is not None:
             _mark_candidate(candidate, status=ONLINE_ONLY_STATUS, message=online_only_candidate_message(refusal.size))
+            waiting_unread.append(candidate)
             unresolved += 1
             continue
         try:
@@ -640,6 +687,38 @@ def _scan_one_watch(
             unresolved += 1
             continue
         candidates.append((candidate, inspection))
+
+    # Review round 2 (M2): files of the folder still waiting unread (also the
+    # ones an Append's narrow check skipped) hold back every later new file.
+    waiting_unread.extend(
+        candidate
+        for candidate in db.query(CellFolderWatchCandidate)
+        .filter(
+            CellFolderWatchCandidate.watch_id == watch.id,
+            CellFolderWatchCandidate.status.in_(sorted(UNREAD_WAITING_STATUSES)),
+        )
+        .all()
+        if candidate.path in listed_paths and candidate.path not in checked_paths
+    )
+    if waiting_unread and candidates:
+        earliest = min(waiting_unread, key=_waiting_order_key)
+        earliest_key = _natural_filename_key(earliest.filename or "")
+        held: list[tuple[CellFolderWatchCandidate, Any]] = []
+        kept: list[tuple[CellFolderWatchCandidate, Any]] = []
+        for item in candidates:
+            later = (
+                watch.ordering_rule != "filename"
+                or _natural_filename_key(item[0].filename or "") > earliest_key
+            )
+            (held if later else kept).append(item)
+        for candidate, _inspection in held:
+            _mark_candidate(
+                candidate,
+                status=WAITING_FOR_EARLIER_STATUS,
+                message=waiting_for_earlier_message(earliest.filename, watch.ordering_rule),
+            )
+        pending += len(held)
+        candidates = kept
 
     ordered = sorted(
         candidates,
@@ -890,6 +969,17 @@ def approve_candidate_download(db: Session, cell_id: int, candidate_id: int) -> 
         raise ValueError("Folder-tracking candidate was not found.")
     if candidate.status != ONLINE_ONLY_STATUS:
         raise PermissionError("Only a file waiting because it is stored online only can be appended this way.")
+    earliest = earliest_waiting_candidate(
+        db.query(CellFolderWatchCandidate)
+        .filter(CellFolderWatchCandidate.watch_id == candidate.watch_id)
+        .all()
+    )
+    if earliest is not None and earliest.id != candidate.id:
+        # Review round 2 (M2): appending it now would put it before a file
+        # that comes earlier.
+        raise PermissionError(
+            f"Append {earliest.filename} first: files from a tracked folder are appended in order."
+        )
     candidate.status = DOWNLOAD_APPROVED_STATUS
     candidate.stability_state = "stable"
     candidate.message = DOWNLOAD_APPROVED_MESSAGE
@@ -940,7 +1030,19 @@ def run_watch_now(watch_id: int, *, now: datetime | None = None) -> dict[str, An
             approved = _approved_candidates(db, watch_id)
             if not active and not approved:
                 return None
-            only_paths = None if active else {candidate.path for candidate in approved}
+            only_paths = None
+            if not active:
+                # The approved files, and the files they held back, which can
+                # follow them in order in this same check (review round 2, M2).
+                held = (
+                    db.query(CellFolderWatchCandidate)
+                    .filter(
+                        CellFolderWatchCandidate.watch_id == watch_id,
+                        CellFolderWatchCandidate.status == WAITING_FOR_EARLIER_STATUS,
+                    )
+                    .all()
+                )
+                only_paths = {candidate.path for candidate in [*approved, *held]}
             error: str | None = None
             try:
                 result = _scan_one_watch(

@@ -11,6 +11,7 @@ import {
   onlineOnlyAutoDownloadValue,
   onlineOnlyDownload,
   onlineOnlyImportText,
+  type OnlineOnlyGateDecision,
 } from "../cloudFiles";
 
 const ONLINE_ONLY_SETTINGS_QUERY = ["settings", "online-only-files"] as const;
@@ -162,25 +163,43 @@ interface ListedFile {
  * Spec 129 I: asks once before an import reads online-only files. Callers pass
  * the list-sources result, whose online-only flags come from a fresh stat, so
  * neither stale search-index facts nor a folder's members are missed.
+ *
+ * Review round 2 (L3): `ask` resolves to the decision, not a plain yes: false
+ * when declined, "local" when nothing needs downloading and "download" when
+ * the user agreed (or Download without asking is on). Only "download" may send
+ * the server's download permission. `askAgain` asks about files an inspection
+ * refused because the listing thought they were local.
  */
-export function useOnlineOnlyImportGate(): { ask: (files: readonly ListedFile[]) => Promise<boolean>; asking: boolean; modal: ReactNode } {
+export function useOnlineOnlyImportGate(): {
+  ask: (files: readonly ListedFile[]) => Promise<OnlineOnlyGateDecision>;
+  askAgain: (download: { count: number; bytes: number }) => Promise<boolean>;
+  asking: boolean;
+  modal: ReactNode;
+} {
   const [autoDownload] = useOnlineOnlyAutoDownload();
   const [pending, setPending] = useState<{ count: number; bytes: number } | null>(null);
   const resolveRef = useRef<((allowed: boolean) => void) | null>(null);
-  const ask = useCallback((files: readonly ListedFile[]) => {
+  const question = useCallback((download: { count: number; bytes: number }) => {
+    resolveRef.current?.(false);
+    return new Promise<boolean>((resolve) => {
+      resolveRef.current = resolve;
+      setPending(download);
+    });
+  }, []);
+  const ask = useCallback((files: readonly ListedFile[]): Promise<OnlineOnlyGateDecision> => {
     const download = onlineOnlyDownload(files.map((file) => ({
       path: file.path ?? file.relative_path ?? "",
       kind: "file" as const,
       size: file.size,
       online_only: file.online_only,
     })));
-    if (download.count === 0 || autoDownload) return Promise.resolve(true);
-    resolveRef.current?.(false);
-    return new Promise<boolean>((resolve) => {
-      resolveRef.current = resolve;
-      setPending(download);
-    });
-  }, [autoDownload]);
+    if (download.count === 0) return Promise.resolve("local");
+    if (autoDownload) return Promise.resolve("download");
+    return question(download).then((allowed) => (allowed ? "download" : false));
+  }, [autoDownload, question]);
+  const askAgain = useCallback((download: { count: number; bytes: number }) => (
+    autoDownload ? Promise.resolve(true) : question(download)
+  ), [autoDownload, question]);
   const settle = (allowed: boolean) => {
     const resolve = resolveRef.current;
     resolveRef.current = null;
@@ -188,5 +207,5 @@ export function useOnlineOnlyImportGate(): { ask: (files: readonly ListedFile[])
     resolve?.(allowed);
   };
   const modal = <OnlineOnlyDownloadModal download={pending} onCancel={() => settle(false)} onConfirm={() => settle(true)} />;
-  return { ask, asking: pending !== null, modal };
+  return { ask, askAgain, asking: pending !== null, modal };
 }

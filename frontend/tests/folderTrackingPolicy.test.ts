@@ -141,7 +141,11 @@ test("formatFolderTrackingCadence uses singular units for one interval", () => {
 });
 
 test("an online-only folder candidate offers Append instead of Retry (Spec 131 E)", () => {
-  assert.deepEqual(folderCandidateView("online_only"), { label: "Online only", onlineOnly: true, canAppend: true, canRetry: false });
+  assert.deepEqual(folderCandidateView("online_only", true), { label: "Online only", onlineOnly: true, canAppend: true, canRetry: false });
+  // Review round 2 (M2): Append only where the backend allows it (the earliest waiting file).
+  assert.deepEqual(folderCandidateView("online_only", false), { label: "Online only", onlineOnly: true, canAppend: false, canRetry: false });
+  assert.deepEqual(folderCandidateView("online_only"), { label: "Online only", onlineOnly: true, canAppend: false, canRetry: false });
+  assert.deepEqual(folderCandidateView("waiting_for_earlier", true), { label: "Waiting", onlineOnly: false, canAppend: false, canRetry: false });
   assert.deepEqual(folderCandidateView("download_approved"), { label: "Appending", onlineOnly: true, canAppend: false, canRetry: false });
   assert.deepEqual(folderCandidateView("malformed"), { label: "malformed", onlineOnly: false, canAppend: false, canRetry: true });
 });

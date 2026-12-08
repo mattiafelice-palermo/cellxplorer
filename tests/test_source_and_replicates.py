@@ -1943,6 +1943,32 @@ class SourceAndReplicateTests(unittest.TestCase):
                     self.assertEqual(unchanged.location_status, "offline")
                     self.assertEqual((unchanged.observed_size, unchanged.observed_mtime_ns), (999, 123))
 
+    def test_online_only_placeholder_needs_the_registered_stat_to_go_online(self):
+        """Review round 2 (M1): a placeholder goes online from its stat only
+        when the stored stat is the registered content's; a changed file's
+        stat, forgotten when it went offline, never counts."""
+        from app.services import source_location
+
+        job = {"id": 1, "hash": "h", "location_status": "offline", "registered_size": 4,
+               "observed_size": 4, "observed_mtime_ns": 7}
+        self.assertEqual(library._online_only_unread_result(job, 4, 7)["location_status"], "online")
+        for override in ({"observed_size": None, "observed_mtime_ns": None},
+                         {"registered_size": 5},
+                         {"observed_mtime_ns": 8}):
+            with self.subTest(override=override):
+                result = library._online_only_unread_result({**job, **override}, 4, 7)
+                self.assertEqual(result["location_status"], library.ONLINE_ONLY_CHECK_STATUS)
+        changed = library._online_only_unread_result({**job, "location_status": "changed"}, 4, 7)
+        self.assertEqual((changed["location_status"], changed["hash"]), ("changed", None))
+
+        source = SourceFile(hash="h", path="x", filename="x", size=4, ext="ndax",
+                            location_status="changed", observed_size=4, observed_mtime_ns=7)
+        source_location.set_location_status(source, "offline")
+        self.assertEqual((source.observed_size, source.observed_mtime_ns), (None, None))
+        source.location_status, source.observed_size, source.observed_mtime_ns = "online", 4, 7
+        source_location.set_location_status(source, "offline")
+        self.assertEqual((source.observed_size, source.observed_mtime_ns), (4, 7))
+
     def test_download_without_asking_lets_source_checks_read_online_only_files(self):
         db = self.make_session()
         with TemporaryDirectory() as tmp_name:

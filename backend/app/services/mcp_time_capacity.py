@@ -448,6 +448,7 @@ def _shape(result: dict, spec: dict, settings: Any, max_points: int, db: Any, to
     total = 0
     any_downsampled = False
     derived_used = False
+    derived_panels_used: set[str] = set()
     hold_ends_kept = 0
     hold_ends_total = 0
     soc = settings.balance.unit == "soc"
@@ -591,14 +592,27 @@ def _shape(result: dict, spec: dict, settings: Any, max_points: int, db: Any, to
                 if not any(np.isfinite(values).any() for values in v.values()):
                     continue
                 primary_voltage = next(iter(v.values()))
+                # Review round 2 (L4): each panel's derived values stand on their
+                # own (a C-rate left panel with no nominal capacity converts to
+                # nothing, while a right panel in mA still has them), and the
+                # hold ends are those of whichever panel has the value.
+                c = {
+                    name: values for name, values in c.items()
+                    if not name.startswith("derived_cv_current") or np.isfinite(values).any()
+                }
+                derived_panels = [c[name] for name in ("derived_cv_current", "derived_cv_current_right") if name in c]
+                hold_values = None
+                if derived_panels:
+                    hold_values = derived_panels[0]
+                    for values in derived_panels[1:]:
+                        hold_values = np.where(np.isfinite(hold_values), hold_values, values)
                 take, ends_kept, ends_total = downsample_with_hold_ends(
-                    [*v.values(), *c.values()], series_points, primary_voltage, c.get("derived_cv_current"),
+                    [*v.values(), *c.values()], series_points, primary_voltage, hold_values,
                 )
                 hold_ends_kept += ends_kept
                 hold_ends_total += ends_total
-                if "derived_cv_current" in c and not np.isfinite(c["derived_cv_current"]).any():
-                    c = {name: values for name, values in c.items() if not name.startswith("derived_cv_current")}
-                derived_used |= "derived_cv_current" in c
+                derived_panels_used.update(name for name in c if name.startswith("derived_cv_current"))
+                derived_used |= bool(derived_panels)
                 entry.update(n_source_points=int(len(rows)), x=_out(x[take]))
                 if len(channels) > 1:
                     entry["voltage_v_by_channel"] = {channel: _out(values[take]) for channel, values in v.items()}
@@ -645,12 +659,13 @@ def _shape(result: dict, spec: dict, settings: Any, max_points: int, db: Any, to
         }
         if settings.current_right != "none":
             y_meta["current_right"] = dict(zip(("label", "unit"), _CURRENT_UNITS[settings.current_right]))
-        if derived_used:
+        if "derived_cv_current" in derived_panels_used:
             y_meta["derived_cv_current"] = {
                 "label": DERIVED_CV_CURRENT_LABEL,
                 "unit": _CURRENT_UNITS[settings.current_left][1],
                 "origin": DERIVED_CV_CURRENT_ORIGIN,
             }
+        if "derived_cv_current_right" in derived_panels_used:
             if settings.current_right != "none":
                 y_meta["derived_cv_current_right"] = {
                     "label": DERIVED_CV_CURRENT_LABEL,

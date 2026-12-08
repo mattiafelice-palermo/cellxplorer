@@ -23,6 +23,7 @@ from typing import Callable, Literal
 
 from ..services.process_priority import apply_background_thread_priority, process_pool_executor
 from ..services import cloud_files
+from ..services import source_location
 from ..services.cloud_files import path_cloud_only, stat_cloud_only
 from ..services.source_registration import cell_owned_sources
 from ..services import import_inspection
@@ -3138,6 +3139,8 @@ def inspect_import_paths(req: ImportPathInspectRequest, db: Session = Depends(ge
                 kind = rejection.kind if rejection is not None else outcome.error_kind
                 if kind is not None:
                     failure["source_error_kind"] = kind
+                if rejection is None and outcome.size is not None:
+                    failure["size"] = outcome.size
                 failures.append(failure)
                 if job_id is not None:
                     background_jobs.update_item(
@@ -7065,7 +7068,7 @@ def parse_file(file_id: int, db: Session = Depends(get_db)):
         raise HTTPException(404, "No such file")
     ensure_source_can_produce_canonical_cycling(sf)
     if not Path(sf.path).exists():
-        sf.location_status = "offline"
+        source_location.set_location_status(sf, "offline")
         db.commit()
         raise HTTPException(409, "Source file is offline; cannot parse")
     return file_dict(scanner.parse_file(db, sf))

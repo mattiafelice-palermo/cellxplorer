@@ -286,11 +286,13 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
     route (refuses unless the request carries the user's agreement or the setting is on), folder
     tracking and the AI tools. The interactive previews and continuation reads, already behind
     Spec 129's question, are unchanged so nothing that worked after the user agreed is refused.
+    Amended in review round 2 (41): the app sends the agreement only when the user agreed.
 23. **Append** records the approval and checks that one tracked folder at once in a background
     thread; a waiting file is not a failed attempt and goes ahead on its own once downloaded.
     Review round 1: Append runs even with source monitoring off, automation paused or the watch
     turned off; then it checks only the approved file. An approval the check could not reach
-    returns to waiting with the reason, so the panel stops polling.
+    returns to waiting with the reason, so the panel stops polling. Amended in review round 2 (37):
+    Append is offered only on the earliest waiting file, and later files wait for it.
 24. `check_files` returns online-only files as failed rows (the rest are still checked);
     `import_cells` refuses the whole call before asking the user.
 
@@ -314,11 +316,13 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
     (`analysis_engine.usable_parser_identity`): new analyses, recompute and the Cell Database
     preview keep online-only, unreachable and not-yet-prepared BioLogic sources, with the grouped
     newer-parser notice. The rule is limited to an explicit list of science-equivalent bumps
-    (only this one). Known limitation: other parser bumps, such as Spec 123's, still leave a
+    (only this one). Amended in review round 2 (40): only while the file cannot be read now
+    without a download. Known limitation: other parser bumps, such as Spec 123's, still leave a
     source that cannot be re-read out of new analyses until its cache is rebuilt.
 31. Source checks never hash an online-only file unless Download without asking is on. A
     placeholder whose size and modified time equal the recorded ones is the registered file and
-    becomes online (a `changed` mark stays) whatever its earlier status; one whose stat moved
+    becomes online (a `changed` mark stays) whatever its earlier status (amended in review round 2,
+    36: only when the recorded stat is the registered file's); one whose stat moved
     keeps its status and recorded stat unread. This tightens Spec 129, which read such a
     placeholder; a change in the cloud is found once the file is local. The Spec 129 tests that
     expected the read now expect no read.
@@ -334,3 +338,38 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
     `skipped_complete` counts only complete Cells with nothing rechecked.
 35. The "…" button of the Load cells path bar is named "Edit path" (it opens the editor); its
     tooltip shows the hidden start of the path.
+
+**Review round 2** (findings in the review document)
+36. A stored stat proves the registered file only while the source is not `changed`
+    (`source_location.py`): leaving `changed` for `offline` or `changing` forgets the stat, and
+    scientific preparation stores a stat only for an online source. A calculation puts an `offline`
+    source back online only when the file's size and modified time equal that stat (and the
+    registered size); the same rule governs an online-only placeholder in a source check. There is
+    no registered modified time in the schema and no migration was added, so a source with no
+    stored stat (never checked, or changed before it went missing) stays `offline`, with its
+    notice, until a source check hashes it; that check finds a change again. A calculation may
+    still mark a `changed` source `offline` while its file is missing (the "can't be found" notice
+    is the truthful one then); the change is found again by the next hashing check.
+37. Folder tracking keeps the order across a waiting online-only file. With filename ordering,
+    every later new file (by the natural filename order) waits, shown as **Waiting** with the
+    earlier file's name; earlier files go ahead. With the default start-time ordering every other
+    new file waits, because the unread file's start time is unknown. Among waiting files the
+    natural filename order decides which is earliest; only that one offers **Append** (the server
+    refuses another with 409). After an Append, the files it held back follow in the same check,
+    also with monitoring off.
+38. Startup and the prepare request never stat a network source for the online-only pre-filter;
+    such a source is left to the background worker, which checks it before reading.
+39. A preparation job restores a skipped online-only source's earlier summary state exactly.
+40. The `gcpl22` reading is kept only for a file that cannot be read now without a download
+    (missing, or online only with Download without asking off); a local file is rendered at
+    `gcpl23` and read again by the render, as before Spec 131. The newer-reader notice says so.
+41. Interactive inspections (Load cells import, folder review, both previews, Add continuation)
+    send the download permission only after the user agreed in the Spec 129 question or with
+    Download without asking on. A file the listing thought local but the server refused as online
+    only is asked about with the size the server reports, then read with permission; declining
+    leaves it listed with the reason. Previews show the Spec 129 notice for it.
+42. The derived CV current series uses the sample's resolved current appearance (dash, width,
+    markers on/off and size), like the recorded current; its origin stays in its name and hover.
+43. MCP Time/Capacity values keep each current panel's derived values independently; hold ends
+    come from whichever panel has them.
+44. A figure or export window spends the hold-row share on the holds inside it.

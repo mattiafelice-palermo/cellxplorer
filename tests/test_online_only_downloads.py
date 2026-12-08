@@ -149,6 +149,8 @@ class InspectRouteTests(unittest.TestCase):
         failure = result["failures"][0]
         self.assertEqual(failure["source_error_kind"], "online_only")
         self.assertIn("2 KB", failure["error"])
+        # Review round 2 (L3): the size travels with the refusal for the app's question.
+        self.assertEqual(failure["size"], 2048)
 
     def test_allowed_by_the_request(self):
         result, read = self.inspect(allow_online_only_download=True)

@@ -953,8 +953,9 @@ export function timeCapacityTracesForResult(
         const derived = segment.derivedCurrent.map((value) =>
           convertDerivedCvCurrent(value, quantity, area, trace.nominal_capacity_mah ?? null));
         if (hasFinitePoint(derived)) {
-          // Spec 131 Part A: the CV interval average is its own series, named by its origin,
-          // in the recorded current's colour with markers so a short hold stays findable.
+          // Spec 131 Part A: the CV interval average is its own series, named by its origin
+          // (legend and hover). Review round 2 (L7): it is drawn with the sample's resolved
+          // current appearance (dash, width, markers), exactly like the recorded current.
           const derivedKey = `${current.key}|derived_cv`;
           const showDerivedLegend = !legendShown.has(derivedKey) && appearance.showInLegend;
           legendShown.add(derivedKey);
@@ -967,9 +968,9 @@ export function timeCapacityTracesForResult(
             yaxis: current.axis,
             legendgroup: current.key,
             legendrank: legendRanks.get(current.key),
-            line: { color: appearance.color, width: appearance.lineWidth, dash: "solid" },
-            marker: { color: appearance.color, size: Math.max(5, appearance.markerSize), symbol: "circle-open" },
-            mode: "lines+markers",
+            line: { color: appearance.color, width: appearance.lineWidth, dash: appearance.lineDash, shape: appearance.lineShape },
+            marker: { color: appearance.color, size: appearance.markerSize, symbol: seriesPlotlySymbol(appearance) },
+            mode: seriesPlotlyMode(appearance),
             type: traceType,
             connectgaps: false,
             cellxplorer_analysis_sample: analysisSample,

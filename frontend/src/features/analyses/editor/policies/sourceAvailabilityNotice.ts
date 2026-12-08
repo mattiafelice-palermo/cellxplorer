@@ -102,7 +102,7 @@ export function sourceNoticeExplanation(kind: SourceNoticeKind, itemCount: numbe
     case "continuation_source_missing":
       return "Every source of a Cell is needed to draw it, so these Cells are left out of the plots until their sources are prepared.";
     case "newer_parser":
-      return `${these} shown as read by an earlier version of the file reader; the plots remain correct for that reading. Recompute reads ${itemCount === 1 ? "it" : "them"} again with the newer version. A file that is online only or can't be found keeps the earlier reading until it is available.`;
+      return `${these} shown as read by an earlier version of the file reader; the plots remain correct for that reading. Recompute reads ${itemCount === 1 ? "it" : "them"} again with the newer version where the file is on this computer. A file stored online only keeps the earlier reading until it is downloaded or Download without asking is on, and a file that can't be found until it is back.`;
     case "cell_archived":
       return "Archived Cells stay in this analysis. The plots remain correct: they use the saved data.";
   }

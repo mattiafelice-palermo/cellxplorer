@@ -159,7 +159,12 @@ test("the current panel draws the derived current as its own labelled series at 
   const [series] = derived;
   assert.equal(series.yaxis, "y2");
   assert.match(String(series.hovertemplate), /CV current, interval average from ΔQ\/Δt: %\{y:\.4f\} mA/);
-  assert.equal(series.mode, "lines+markers");
+  const recordedSeries = traces.find((trace) => trace.yaxis === "y2" && !String(trace.name).includes(DERIVED_CV_CURRENT_LABEL))!;
+  // Review round 2 (L7): the sample's current appearance, not a fixed solid line with markers.
+  assert.equal(series.mode, recordedSeries.mode);
+  assert.equal(series.mode, "lines", "markers hidden by default, as the style guide sets");
+  assert.deepEqual(series.line, recordedSeries.line);
+  assert.deepEqual(series.marker, recordedSeries.marker);
   const points = (series.y as (number | null)[]).map((value, index) => [series.x[index], value]).filter(([, value]) => value !== null);
   assert.deepEqual(points, [[70, 0.733], [76, 0.49], [130, 0.3], [130.0002, 0.187]]);
   // The two holds are separated by a gap, and the recorded series keeps its own rows.
@@ -167,4 +172,22 @@ test("the current panel draws the derived current as its own labelled series at 
   assert.ok(holdGap.some((value) => value === null));
   const recorded = traces.find((trace) => trace.yaxis === "y2" && !String(trace.name).includes(DERIVED_CV_CURRENT_LABEL))!;
   assert.deepEqual((recorded.y as (number | null)[]).filter((value) => value !== null), [1, 1, 0]);
+});
+
+test("review round 2 L7: the derived series follows the sample's Series appearance", async () => {
+  const { timeCapacityTracesForResult } = await loadCard();
+  const plain = timeCapacityTracesForResult(makeResult(), makeSpec()) as (Plotly.Data & Record<string, any>)[];
+  const currentKey = plain.find((trace) => String(trace.name).includes(DERIVED_CV_CURRENT_LABEL))!.legendgroup as string;
+  const spec = makeSpec() as any;
+  spec.presentation.plot_styles.time_capacity.series_overrides = {
+    [currentKey]: { line_dash: "longdash", line_width: 3, marker_mode: "lines_points", marker_size: 9 },
+  };
+  const traces = timeCapacityTracesForResult(makeResult(), spec) as (Plotly.Data & Record<string, any>)[];
+  const derived = traces.find((trace) => String(trace.name).includes(DERIVED_CV_CURRENT_LABEL))!;
+  const recorded = traces.find((trace) => trace.yaxis === "y2" && !String(trace.name).includes(DERIVED_CV_CURRENT_LABEL))!;
+  assert.equal(derived.mode, "lines+markers");
+  assert.equal(derived.line.dash, "longdash");
+  assert.equal(derived.line.width, 3);
+  assert.equal(derived.marker.size, 9);
+  assert.deepEqual([derived.mode, derived.line, derived.marker], [recorded.mode, recorded.line, recorded.marker]);
 });

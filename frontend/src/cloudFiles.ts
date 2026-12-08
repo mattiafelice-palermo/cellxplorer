@@ -77,3 +77,65 @@ export function previewNeedsFreshCloudCheck(
   if (typeof entry.online_only === "boolean") return false;
   return !hint || hint.from_index === true;
 }
+
+/**
+ * Spec 131 review round 2 (L3): an inspection asks the server to download an
+ * online-only file only when the user agreed in the Spec 129 dialog for this
+ * request, or Download without asking is on. A file the listing believed local
+ * is inspected without that permission, so a stale listing is refused, not
+ * downloaded silently.
+ */
+export function inspectionAllowsDownload(userAgreed: boolean, autoDownload: boolean): boolean {
+  return userAgreed || autoDownload;
+}
+
+/** The server's failure kind for an online-only file it did not read. */
+export const ONLINE_ONLY_REFUSAL_KIND = "online_only";
+
+/** What a gate question decided: declined, nothing to download, or the user agreed to download. */
+export type OnlineOnlyGateDecision = false | "local" | "download";
+
+export interface InspectionFailureLike {
+  path: string;
+  source_error_kind?: string | null;
+  size?: number | null;
+}
+
+/**
+ * The online-only files an inspection refused (its listing said they were
+ * local), with the download the Spec 129 question must name; null when none.
+ */
+export function onlineOnlyRefusals(
+  failures: readonly InspectionFailureLike[] | null | undefined,
+): { paths: string[]; count: number; bytes: number } | null {
+  const refused = (failures ?? []).filter((failure) => failure.source_error_kind === ONLINE_ONLY_REFUSAL_KIND);
+  if (refused.length === 0) return null;
+  return {
+    paths: refused.map((failure) => failure.path),
+    count: refused.length,
+    bytes: refused.reduce((total, failure) => total + Math.max(0, failure.size ?? 0), 0),
+  };
+}
+
+/** A preview inspection refused an online-only file: show the ask-first notice, not an error. */
+export class OnlineOnlyRefusedError extends Error {
+  readonly size: number | null;
+
+  constructor(message: string, size: number | null) {
+    super(message);
+    this.name = "OnlineOnlyRefusedError";
+    this.size = size;
+  }
+}
+
+/** The error a single-file preview inspection throws for a refusal, or null when it was not one. */
+export function previewRefusal(failure: InspectionFailureLike & { error?: string } | undefined): OnlineOnlyRefusedError | null {
+  if (!failure || failure.source_error_kind !== ONLINE_ONLY_REFUSAL_KIND) return null;
+  return new OnlineOnlyRefusedError(failure.error ?? "This file is stored online only.", failure.size ?? null);
+}
+
+/** The size a preview's online-only notice names: the listing's, else the refusal's. */
+export function onlineOnlyPreviewSize(listed: number | null | undefined, refused: number | null | undefined): number | null {
+  if (listed !== null && listed !== undefined) return listed;
+  return refused ?? null;
+}

@@ -82,7 +82,7 @@ import {
   reviewNameConflicts,
   serverNameConflicts,
 } from "../importReviewConflicts";
-import { ONLINE_ONLY_LABEL, onlineOnlyDownload } from "../cloudFiles";
+import { ONLINE_ONLY_LABEL, onlineOnlyDownload, onlineOnlyRefusals, previewRefusal, OnlineOnlyRefusedError } from "../cloudFiles";
 import { ONLINE_ONLY_ICON_COLOR } from "../cloudFiles";
 import { OnlineOnlyDownloadModal, OnlineOnlyFileIcon, useOnlineOnlyAutoDownload, useOnlineOnlyImportGate } from "../components/OnlineOnlyDownload";
 
@@ -324,6 +324,15 @@ const FOLDER_IMPORT_ROW_OVERSCAN = 8;
 const IMPORT_DRAFT_ROW_HEIGHT = 104;
 const IMPORT_DRAFT_ROW_OVERSCAN = 6;
 
+function folderSelectionDownload(files: readonly FolderImportCandidate[]) {
+  return onlineOnlyDownload(files.map((file) => ({ path: file.path ?? file.relative_path, kind: "file" as const, size: file.size, online_only: file.online_only })));
+}
+
+/** Review round 2 (L3): the folder review asked (Spec 129 I) exactly when a selected file is online only. */
+function folderSelectionAgreedDownload(files: readonly FolderImportCandidate[]): boolean {
+  return folderSelectionDownload(files).count > 0;
+}
+
 function folderCandidateKey(candidate: FolderImportCandidate) {
   return candidate.path ?? candidate.relative_path;
 }
@@ -429,29 +438,45 @@ function FolderImportSelectionModal({
   const focusedReadMode = focusedCandidate?.path
     ? mprReadModeForPath(focusedCandidate.path)
     : "safe";
-  const focusedOnlineOnly = Boolean(focusedCandidate?.online_only && focusedCandidate.path
+  // Review round 2 (L3): a file the listing thought local but the server
+  // refused as online only asks first like any other online-only file.
+  const [refusedOnlineOnly, setRefusedOnlineOnly] = useState<ReadonlySet<string>>(new Set());
+  const focusedOnlineOnly = Boolean(focusedCandidate?.path
+    && (focusedCandidate.online_only || refusedOnlineOnly.has(focusedCandidate.path))
     && !onlineOnlyAutoDownload && !previewDownloadAllowed.has(focusedCandidate.path));
   const confirmSelection = (files: FolderImportCandidate[]) => {
-    const download = onlineOnlyDownload(files.map((file) => ({ path: file.path ?? file.relative_path, kind: "file" as const, size: file.size, online_only: file.online_only })));
+    const download = folderSelectionDownload(files);
     if (download.count > 0 && !onlineOnlyAutoDownload) setOnlineOnlyConfirm({ ...download, files });
     else onConfirm(files);
   };
   const previewQuery = useQuery({
-    queryKey: ["folder-import-preview", focusedCandidate?.path, focusedReadMode],
+    queryKey: [
+      "folder-import-preview", focusedCandidate?.path, focusedReadMode,
+      onlineOnlyAutoDownload || previewDownloadAllowed.has(focusedCandidate?.path ?? ""),
+    ],
     queryFn: async ({ signal }) => {
+      const path = focusedCandidate?.path ?? "";
       const result = await post<ImportInspectResult>("/api/imports/inspect-paths", {
-        paths: [focusedCandidate?.path],
+        paths: [path],
         read_mode: focusedReadMode,
-        // Spec 131 E: runs only for a local file or one the user allowed to download.
-        allow_online_only_download: true,
+        // Spec 131 E / review round 2 (L3): the download permission only after
+        // the user chose Download and preview, or with Download without asking.
+        allow_online_only_download: onlineOnlyAutoDownload || previewDownloadAllowed.has(path),
       }, { signal });
       if (result.files[0]) return result.files[0];
+      const refusal = previewRefusal(result.failures[0]);
+      if (refusal) throw refusal;
       throw new Error(result.failures[0]?.error ?? "This file could not be inspected for preview.");
     },
     enabled: opened && Boolean(focusedCandidate?.path) && !focusedOnlineOnly,
     staleTime: Infinity,
     placeholderData: (previous) => previous,
   });
+  useEffect(() => {
+    const path = focusedCandidate?.path;
+    if (!path || !(previewQuery.error instanceof OnlineOnlyRefusedError)) return;
+    setRefusedOnlineOnly((current) => (current.has(path) ? current : new Set([...current, path])));
+  }, [focusedCandidate?.path, previewQuery.error]);
 
   useEffect(() => {
     const newSelectionSession = opened && (
@@ -3107,6 +3132,7 @@ function useImportRequestControl(
     readModes = {},
     knownSizes,
     reuse = false,
+    allowOnlineOnlyDownload = false,
   }: {
     paths: string[];
     append: boolean;
@@ -3115,6 +3141,11 @@ function useImportRequestControl(
     knownSizes?: Record<string, number>;
     /** Use the files kept from the previous inspection instead of reading them again. */
     reuse?: boolean;
+    /**
+     * Review round 2 (L3): true only when the user agreed to download the
+     * online-only files of this request (or Download without asking is on).
+     */
+    allowOnlineOnlyDownload?: boolean;
   }) => {
     const { reused, toInspect } = reuse
       ? reuseImportInspection(paths, keptInspectionRef.current)
@@ -3139,9 +3170,8 @@ function useImportRequestControl(
           known_sizes: filterKnownSizesForGroup(group, knownSizes),
           // The import's registration reuses network inspection copies.
           keep_copies: true,
-          // Spec 131 E: every caller asked first (useOnlineOnlyImportGate or
-          // the folder review's download question) before inspecting.
-          allow_online_only_download: true,
+          // Spec 131 E / review round 2 (L3): only after the user agreed.
+          allow_online_only_download: allowOnlineOnlyDownload,
         },
         { signal: controller.signal },
       );
@@ -3267,39 +3297,31 @@ export function ImportCellsLauncher({
     setModalOpen(added.length > 0 || (append && drafts.length > 0));
   };
 
+  const onlineOnlyGate = useOnlineOnlyImportGate();
   const inspectPaths = useMutation({
     mutationFn: requestControl.runInspect,
-    onSuccess: ({ result, append }) => {
-      // Keep the file picker visible throughout single-file inspection, then
-      // switch directly to the review step in the same render.
-      setSourcePickerOpen(false);
-      setBlockingInspectionSeconds((current) => current + Math.max(
-        0,
-        (Date.now() - (inspectionStartedAt.current ?? Date.now())) / 1000,
-      ));
-      setProgressStage(null);
-      setProgressToken(null);
-      const accumulatedFailures = mergeImportInspectionFailures(
-        inspectionFailures,
-        result.failures,
-      );
-      setInspectionFailures(accumulatedFailures);
-      const newImportableCount = countNewImportableInspectionFiles(result.files, drafts, append);
-      if (folderReviewRequired && newImportableCount === 0) {
-        const registered = result.files.filter(isRegisteredExactDuplicate).length;
-        setNoImportableCounts({ registered: registered > 0 ? registered : null, rejected: result.failures.length });
-        setFolderModalOpen(false);
+    onSuccess: ({ result, append }, variables) => {
+      // Review round 2 (L3): files the listing thought local but that are
+      // online only were refused, not downloaded. Ask (Spec 129), then read
+      // them with permission; the files already read are reused.
+      const refused = variables.allowOnlineOnlyDownload ? null : onlineOnlyRefusals(result.failures);
+      if (refused) {
+        requestControl.keepInspection(result.files);
+        setProgressStage(null);
+        setProgressToken(null);
+        void onlineOnlyGate.askAgain(refused).then((agreed) => {
+          if (!agreed) {
+            finishInspection(result, append);
+            return;
+          }
+          const jobToken = newImportJobToken();
+          setProgressStage("inspect");
+          setProgressToken(jobToken);
+          inspectPaths.mutate({ ...variables, jobToken, reuse: true, allowOnlineOnlyDownload: true });
+        });
         return;
       }
-      if (result.failures.length > 0) {
-        // Continue on the remaining files uses these results (Spec 129.2 B).
-        requestControl.keepInspection(result.files);
-        setFolderModalOpen(true);
-      } else {
-        requestControl.forgetInspection();
-        setFolderModalOpen(false);
-        hydrateInspection(result, append);
-      }
+      finishInspection(result, append);
     },
     onError: (e: Error) => {
       clearProgress();
@@ -3307,8 +3329,39 @@ export function ImportCellsLauncher({
       notifications.show({ message: e.message, color: "red" });
     },
   });
+  const finishInspection = (result: ImportInspectResult, append: boolean) => {
+    // Keep the file picker visible throughout single-file inspection, then
+    // switch directly to the review step in the same render.
+    setSourcePickerOpen(false);
+    setBlockingInspectionSeconds((current) => current + Math.max(
+      0,
+      (Date.now() - (inspectionStartedAt.current ?? Date.now())) / 1000,
+    ));
+    setProgressStage(null);
+    setProgressToken(null);
+    const accumulatedFailures = mergeImportInspectionFailures(
+      inspectionFailures,
+      result.failures,
+    );
+    setInspectionFailures(accumulatedFailures);
+    const newImportableCount = countNewImportableInspectionFiles(result.files, drafts, append);
+    if (folderReviewRequired && newImportableCount === 0) {
+      const registered = result.files.filter(isRegisteredExactDuplicate).length;
+      setNoImportableCounts({ registered: registered > 0 ? registered : null, rejected: result.failures.length });
+      setFolderModalOpen(false);
+      return;
+    }
+    if (result.failures.length > 0) {
+      // Continue on the remaining files uses these results (Spec 129.2 B).
+      requestControl.keepInspection(result.files);
+      setFolderModalOpen(true);
+    } else {
+      requestControl.forgetInspection();
+      setFolderModalOpen(false);
+      hydrateInspection(result, append);
+    }
+  };
 
-  const onlineOnlyGate = useOnlineOnlyImportGate();
   const listSources = useMutation({
     mutationFn: requestControl.runList,
     onSuccess: ({ result, append, fromFolders, readModes }) => {
@@ -3346,6 +3399,7 @@ export function ImportCellsLauncher({
             jobToken,
             readModes,
             knownSizes: buildKnownSizesMap(candidates),
+            allowOnlineOnlyDownload: allowed === "download",
           });
         });
         return;
@@ -3415,6 +3469,9 @@ export function ImportCellsLauncher({
       readModes: sourceSelection?.readModes,
       knownSizes: buildKnownSizesMap(selected),
       reuse: true,
+      // The folder review asked before calling this when any selected file is
+      // online only (Spec 129 I); a file it thought local is not allowed.
+      allowOnlineOnlyDownload: folderSelectionAgreedDownload(selected),
     });
   };
 
@@ -3616,37 +3673,31 @@ export function InboxPage() {
     setModalOpen(added.length > 0 || (append && drafts.length > 0));
   };
 
+  const onlineOnlyGate = useOnlineOnlyImportGate();
   const inspectPaths = useMutation({
     mutationFn: requestControl.runInspect,
-    onSuccess: ({ result, append }) => {
-      setSourcePickerOpen(false);
-      setBlockingInspectionSeconds((current) => current + Math.max(
-        0,
-        (Date.now() - (inspectionStartedAt.current ?? Date.now())) / 1000,
-      ));
-      setProgressStage(null);
-      setProgressToken(null);
-      const accumulatedFailures = mergeImportInspectionFailures(
-        inspectionFailures,
-        result.failures,
-      );
-      setInspectionFailures(accumulatedFailures);
-      const newImportableCount = countNewImportableInspectionFiles(result.files, drafts, append);
-      if (folderReviewRequired && newImportableCount === 0) {
-        const registered = result.files.filter(isRegisteredExactDuplicate).length;
-        setNoImportableCounts({ registered: registered > 0 ? registered : null, rejected: result.failures.length });
-        setFolderModalOpen(false);
+    onSuccess: ({ result, append }, variables) => {
+      // Review round 2 (L3): files the listing thought local but that are
+      // online only were refused, not downloaded. Ask (Spec 129), then read
+      // them with permission; the files already read are reused.
+      const refused = variables.allowOnlineOnlyDownload ? null : onlineOnlyRefusals(result.failures);
+      if (refused) {
+        requestControl.keepInspection(result.files);
+        setProgressStage(null);
+        setProgressToken(null);
+        void onlineOnlyGate.askAgain(refused).then((agreed) => {
+          if (!agreed) {
+            finishInspection(result, append);
+            return;
+          }
+          const jobToken = newImportJobToken();
+          setProgressStage("inspect");
+          setProgressToken(jobToken);
+          inspectPaths.mutate({ ...variables, jobToken, reuse: true, allowOnlineOnlyDownload: true });
+        });
         return;
       }
-      if (result.failures.length > 0) {
-        // Continue on the remaining files uses these results (Spec 129.2 B).
-        requestControl.keepInspection(result.files);
-        setFolderModalOpen(true);
-      } else {
-        requestControl.forgetInspection();
-        setFolderModalOpen(false);
-        hydrateInspection(result, append);
-      }
+      finishInspection(result, append);
     },
     onError: (e: Error) => {
       clearProgress();
@@ -3654,8 +3705,37 @@ export function InboxPage() {
       notifications.show({ message: e.message, color: "red" });
     },
   });
+  const finishInspection = (result: ImportInspectResult, append: boolean) => {
+    setSourcePickerOpen(false);
+    setBlockingInspectionSeconds((current) => current + Math.max(
+      0,
+      (Date.now() - (inspectionStartedAt.current ?? Date.now())) / 1000,
+    ));
+    setProgressStage(null);
+    setProgressToken(null);
+    const accumulatedFailures = mergeImportInspectionFailures(
+      inspectionFailures,
+      result.failures,
+    );
+    setInspectionFailures(accumulatedFailures);
+    const newImportableCount = countNewImportableInspectionFiles(result.files, drafts, append);
+    if (folderReviewRequired && newImportableCount === 0) {
+      const registered = result.files.filter(isRegisteredExactDuplicate).length;
+      setNoImportableCounts({ registered: registered > 0 ? registered : null, rejected: result.failures.length });
+      setFolderModalOpen(false);
+      return;
+    }
+    if (result.failures.length > 0) {
+      // Continue on the remaining files uses these results (Spec 129.2 B).
+      requestControl.keepInspection(result.files);
+      setFolderModalOpen(true);
+    } else {
+      requestControl.forgetInspection();
+      setFolderModalOpen(false);
+      hydrateInspection(result, append);
+    }
+  };
 
-  const onlineOnlyGate = useOnlineOnlyImportGate();
   const listSources = useMutation({
     mutationFn: requestControl.runList,
     onSuccess: ({ result, append, fromFolders, readModes }) => {
@@ -3693,6 +3773,7 @@ export function InboxPage() {
             jobToken,
             readModes,
             knownSizes: buildKnownSizesMap(candidates),
+            allowOnlineOnlyDownload: allowed === "download",
           });
         });
         return;
@@ -3762,6 +3843,9 @@ export function InboxPage() {
       readModes: sourceSelection?.readModes,
       knownSizes: buildKnownSizesMap(selected),
       reuse: true,
+      // The folder review asked before calling this when any selected file is
+      // online only (Spec 129 I); a file it thought local is not allowed.
+      allowOnlineOnlyDownload: folderSelectionAgreedDownload(selected),
     });
   };
 

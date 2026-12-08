@@ -44,6 +44,7 @@ from ..services import database_maintenance, network_paths
 from ..services.activity_log import record_activity
 from ..services import maccor_metadata
 from ..services import cloud_files
+from ..services import source_location
 from ..services.cloud_files import stat_cloud_only
 from ..services.source_extensions import MACCOR_CHANNEL_FORMAT, extension_key
 from ..services.lazy_module import LazyModule
@@ -1864,16 +1865,31 @@ def _online_only_unread_result(source_job: dict, size: int, mtime_ns: int) -> di
     (``ONLINE_ONLY_CHECK_STATUS``); the change is found once the file is local.
     """
     prior_status = source_job.get("location_status")
-    if (
-        source_job.get("hash")
-        and source_job.get("observed_size") == size
+    if prior_status == "changed" and (
+        source_job.get("observed_size") == size
         and source_job.get("observed_mtime_ns") == mtime_ns
     ):
-        status = "changed" if prior_status == "changed" else "online"
         return {
             "id": source_job["id"],
-            "location_status": status,
-            "hash": source_job["hash"] if status == "online" else None,
+            "location_status": "changed",
+            "hash": None,
+            "size": size,
+            "mtime_ns": mtime_ns,
+        }
+    if source_job.get("hash") and source_location.snapshot_matches_registered(
+        # Review round 2 (M1): the stored stat counts only when it is the
+        # registered content's (never a changed file's, see source_location).
+        status=prior_status,
+        observed_size=source_job.get("observed_size"),
+        observed_mtime_ns=source_job.get("observed_mtime_ns"),
+        registered_size=source_job.get("registered_size"),
+        size=size,
+        mtime_ns=mtime_ns,
+    ):
+        return {
+            "id": source_job["id"],
+            "location_status": "online",
+            "hash": source_job["hash"],
             "size": size,
             "mtime_ns": mtime_ns,
         }
@@ -2025,7 +2041,7 @@ def _record_source_check_result(job_id: int, db: Session, source_job: dict, resu
     status = result.get("location_status", "error")
     sf = db.get(SourceFile, source_job["id"])
     if sf is not None and status in {"online", "changed", "offline", "deferred"}:
-        sf.location_status = "changing" if status == "deferred" else status
+        source_location.set_location_status(sf, "changing" if status == "deferred" else status)
         sf.last_source_check_at = datetime.now(timezone.utc)
         if result.get("size") is not None:
             sf.observed_size = result["size"]
@@ -2096,13 +2112,13 @@ def _record_source_retry_result(
     sf = db.get(SourceFile, source_job["id"])
     if sf is not None:
         if status in {"online", "changed", "offline"}:
-            sf.location_status = status
+            source_location.set_location_status(sf, status)
             sf.last_source_check_at = datetime.now(timezone.utc)
             if result.get("size") is not None:
                 sf.observed_size = result["size"]
                 sf.observed_mtime_ns = result.get("mtime_ns")
         elif status == "deferred":
-            sf.location_status = "changing"
+            source_location.set_location_status(sf, "changing")
             sf.last_source_check_at = datetime.now(timezone.utc)
         db.commit()
 
@@ -2649,7 +2665,7 @@ def _run_source_check_job(
                             ready_cell_ids.add(source_job["cell_id"])
                 except scanner.SourceChangedDuringRead as exc:
                     error = None
-                    sf.location_status = "changing"
+                    source_location.set_location_status(sf, "changing")
                     sf.last_source_check_at = datetime.now(timezone.utc)
                     db.commit()
                     with _source_check_job_lock:
@@ -2943,6 +2959,7 @@ def start_source_check_job(
             "filename": sf.filename,
             "observed_size": sf.observed_size,
             "observed_mtime_ns": sf.observed_mtime_ns,
+            "registered_size": sf.size,
             "location_status": sf.location_status,
             "cell_id": sf.test_link.test.cell_id if sf.test_link is not None else None,
             # Spec 131 B: rechecked to clear a stale offline mark only; a
@@ -3082,6 +3099,7 @@ def check_cell_sources(
             "hash": sf.hash,
             "observed_size": sf.observed_size,
             "observed_mtime_ns": sf.observed_mtime_ns,
+            "registered_size": sf.size,
             "location_status": sf.location_status,
             "allow_online_only": allow_online_only,
         }
@@ -3105,7 +3123,12 @@ def check_cell_sources(
         if status == ONLINE_ONLY_CHECK_STATUS:
             # Spec 131 review M1: not read, so its status is left as it was.
             continue
-        sf.location_status = status
+        source_location.set_location_status(sf, status)
+        if result.get("size") is not None:
+            # Review round 2 (M1): keep the stored stat with the status it
+            # was observed for, as the background checks do.
+            sf.observed_size = result["size"]
+            sf.observed_mtime_ns = result.get("mtime_ns")
         if status in counts:
             counts[status] += 1
         if status == "changed":

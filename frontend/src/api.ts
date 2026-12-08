@@ -2703,7 +2703,10 @@ export interface ImportInspectResult {
     path: string;
     filename: string;
     error: string;
-    source_error_kind?: "unsupported" | "invalid";
+    /** "online_only": not read, because reading would download it (Spec 131 E). */
+    source_error_kind?: "unsupported" | "invalid" | "online_only";
+    /** Size in bytes of a refused online-only file (review round 2, L3). */
+    size?: number | null;
   }[];
 }
 
@@ -3077,6 +3080,8 @@ export interface CellFolderWatchCandidate {
   attempt_count: number;
   /** Last observed size in bytes (Spec 131 E: shown for files waiting because they are online only). */
   size?: number | null;
+  /** Review round 2 (M2): true only on the earliest file waiting because it is online only. */
+  can_append?: boolean;
 }
 
 export interface CellFolderWatch {

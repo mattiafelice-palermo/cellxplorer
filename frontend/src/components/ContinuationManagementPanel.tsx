@@ -51,6 +51,8 @@ import {
 } from "../features/analyses/workspace/analysisQueryCache";
 import { ImportFilesystemPickerModal, ImportSourceSelection } from "./ImportFilesystemPickerModal";
 import { OnlineOnlyFileIcon, useOnlineOnlyImportGate } from "./OnlineOnlyDownload";
+import { inspectionAllowsDownload, onlineOnlyRefusals } from "../cloudFiles";
+import { orderInspectedFiles } from "../importInspectionPolicy";
 import { ContinuationSourceList } from "./ContinuationSourceList";
 import { FolderTrackingSettingsModal } from "./FolderTrackingSettingsModal";
 import { MergeCellModal } from "./MergeCellModal";
@@ -353,13 +355,27 @@ export function ContinuationManagementPanel({
       const paths = folderPaths.length
         ? listed.files.map((file) => file.path).filter((path): path is string => Boolean(path))
         : filePaths;
-      if (!(await onlineOnlyGate.ask(listed.files))) return;
-      const inspected = await inspectPathsWithReadModes(paths, readModes, (group, read_mode) => post<ImportInspectResult>("/api/imports/inspect-paths", {
+      const decision = await onlineOnlyGate.ask(listed.files);
+      if (!decision) return;
+      const inspect = (targets: string[], allow: boolean) => inspectPathsWithReadModes(targets, readModes, (group, read_mode) => post<ImportInspectResult>("/api/imports/inspect-paths", {
         paths: group,
         read_mode,
-        // Spec 131 E: reached only after the online-only question above allowed it.
-        allow_online_only_download: true,
+        // Spec 131 review round 2 (L3): the download permission only after the
+        // user agreed above (or Download without asking is on, which the
+        // server reads itself).
+        allow_online_only_download: allow || inspectionAllowsDownload(decision === "download", false),
       }));
+      let inspected = await inspect(paths, false);
+      // A file the listing thought local but that is online only: ask, then read it.
+      const refused = onlineOnlyRefusals(inspected.failures);
+      if (refused && await onlineOnlyGate.askAgain(refused)) {
+        const retried = await inspect(refused.paths, true);
+        const retriedPaths = new Set(refused.paths);
+        inspected = {
+          files: orderInspectedFiles(paths, [...inspected.files, ...retried.files]),
+          failures: [...inspected.failures.filter((failure) => !retriedPaths.has(failure.path)), ...retried.failures],
+        };
+      }
       if (inspected.failures.length > 0) {
         const details = inspected.failures
           .map((failure) => `${failure.filename}: ${failure.error}`)
@@ -429,7 +445,7 @@ export function ContinuationManagementPanel({
             <Stack gap={4} mt="xs">
               <Text size="xs" fw={700}>Files needing attention</Text>
               {folderWatch.candidates.map((candidate) => {
-                const view = folderCandidateView(candidate.status);
+                const view = folderCandidateView(candidate.status, candidate.can_append === true);
                 const busy = folderWatchRetryMutation.isPending || folderWatchIgnoreMutation.isPending || folderWatchAppendMutation.isPending;
                 return (
                   <Group key={candidate.id} justify="space-between" gap="xs" wrap="nowrap">

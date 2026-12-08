@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from contextlib import ExitStack
 from unittest.mock import Mock, patch
 
 from sqlalchemy import create_engine
@@ -843,6 +844,191 @@ class OnlineOnlyFolderWatchTests(unittest.TestCase):
                         self.assertIn("Append again", row.message)
         finally:
             engine.dispose()
+
+
+class OnlineOnlyFolderWatchOrderTests(unittest.TestCase):
+    """Spec 131 review round 2 (M2): a waiting online-only file keeps its place in the order."""
+
+    make_session = CellFolderWatchTests.make_session
+    add_watch = CellFolderWatchTests.add_watch
+    inspection = staticmethod(CellFolderWatchTests.inspection)
+    run_twice = CellFolderWatchTests.run_twice
+    online_only = OnlineOnlyFolderWatchTests.online_only
+
+    def scan(self, db, minutes):
+        return cell_folder_watch.run_folder_watch_pass(
+            db, monitor_enabled=True, automation_paused=False, stability_seconds=0, retry_count=3,
+            now=datetime(2026, 8, 20, tzinfo=timezone.utc) + timedelta(minutes=minutes),
+        )
+
+    def patches(self, inspections, attach):
+        return (
+            self.online_only(),
+            patch.object(
+                cell_folder_watch.import_inspection, "inspect_file",
+                side_effect=lambda path: inspections[Path(path).name],
+            ),
+            patch.object(
+                files, "inspect_cell_continuation_sources",
+                return_value={"inspection_complete": True, "findings": [], "can_submit": True},
+            ),
+            patch.object(files, "attach_cell_continuations", attach),
+        )
+
+    @staticmethod
+    def attached_names(attach):
+        return [
+            [Path(source.source_path).name for source in call.args[1].sources]
+            for call in attach.call_args_list
+        ]
+
+    def by_name(self, db):
+        return {row.filename: row for row in db.query(CellFolderWatchCandidate).all()}
+
+    def test_a_later_local_file_waits_for_an_earlier_online_only_file(self):
+        for ordering_rule in ("filename", "timestamp_filename_hash"):
+            with self.subTest(ordering_rule=ordering_rule):
+                db, engine = self.make_session()
+                try:
+                    with TemporaryDirectory() as directory:
+                        folder = Path(directory)
+                        cell, watch = self.add_watch(db, folder)
+                        watch.ordering_rule = ordering_rule
+                        db.commit()
+                        waiting = folder / "part-02.ndax"
+                        waiting.write_bytes(b"c" * 2048)
+                        later = folder / "part-03.ndax"
+                        later.write_bytes(b"d" * 4096)
+                        self.cloud_sizes = {2048}
+                        inspections = {
+                            waiting.name: self.inspection(waiting, hash_value="b" * 64, start_time="2026-08-20T10:00:00"),
+                            later.name: self.inspection(later, hash_value="c" * 64, start_time="2026-08-21T10:00:00"),
+                        }
+                        attach = Mock()
+                        with ExitStack() as stack:
+                            for item in self.patches(inspections, attach):
+                                stack.enter_context(item)
+                            self.scan(db, 0)
+                            self.scan(db, 1)
+                            attach.assert_not_called()
+                            rows = self.by_name(db)
+                            self.assertEqual(rows["part-02.ndax"].status, cell_folder_watch.ONLINE_ONLY_STATUS)
+                            self.assertEqual(rows["part-03.ndax"].status, cell_folder_watch.WAITING_FOR_EARLIER_STATUS)
+                            self.assertIn("part-02.ndax", rows["part-03.ndax"].message)
+                            payload = {
+                                item["filename"]: item
+                                for item in cell_folder_watch.watch_payload(watch, global_monitor_enabled=True)["candidates"]
+                            }
+                            self.assertTrue(payload["part-02.ndax"]["can_append"])
+                            self.assertFalse(payload["part-03.ndax"]["can_append"])
+
+                            cell_folder_watch.approve_candidate_download(db, cell.id, rows["part-02.ndax"].id)
+                            db.commit()
+                            result = self.scan(db, 2)
+                        self.assertEqual(result[0]["status"], "attached")
+                        # Both in one attachment, the waiting file first.
+                        self.assertEqual(self.attached_names(attach), [["part-02.ndax", "part-03.ndax"]])
+                        self.assertEqual(db.query(CellFolderWatchCandidate).count(), 0)
+                finally:
+                    engine.dispose()
+
+    def test_only_the_earliest_waiting_file_can_be_appended(self):
+        db, engine = self.make_session()
+        try:
+            with TemporaryDirectory() as directory:
+                folder = Path(directory)
+                cell, watch = self.add_watch(db, folder)
+                watch.ordering_rule = "filename"
+                db.commit()
+                first = folder / "part-02.ndax"
+                first.write_bytes(b"c" * 2048)
+                second = folder / "part-03.ndax"
+                second.write_bytes(b"d" * 3072)
+                self.cloud_sizes = {2048, 3072}
+                inspections = {
+                    first.name: self.inspection(first, hash_value="b" * 64),
+                    second.name: self.inspection(second, hash_value="c" * 64),
+                }
+                attach = Mock()
+                with ExitStack() as stack:
+                    for item in self.patches(inspections, attach):
+                        stack.enter_context(item)
+                    self.scan(db, 0)
+                    self.scan(db, 1)
+                    rows = self.by_name(db)
+                    self.assertEqual(
+                        {name: row.status for name, row in rows.items()},
+                        {"part-02.ndax": "online_only", "part-03.ndax": "online_only"},
+                    )
+                    payload = {
+                        item["filename"]: item["can_append"]
+                        for item in cell_folder_watch.watch_payload(watch, global_monitor_enabled=True)["candidates"]
+                    }
+                    self.assertEqual(payload, {"part-02.ndax": True, "part-03.ndax": False})
+                    with self.assertRaisesRegex(PermissionError, "Append part-02.ndax first"):
+                        cell_folder_watch.approve_candidate_download(db, cell.id, rows["part-03.ndax"].id)
+                    with patch.object(cell_folder_watch, "start_watch_now") as start:
+                        with self.assertRaises(files.HTTPException) as refused:
+                            files.append_cell_folder_watch_candidate(cell.id, rows["part-03.ndax"].id, db)
+                    self.assertEqual(refused.exception.status_code, 409)
+                    start.assert_not_called()
+                    db.rollback()
+                    self.assertEqual(rows["part-03.ndax"].status, "online_only")
+
+                    cell_folder_watch.approve_candidate_download(db, cell.id, rows["part-02.ndax"].id)
+                    db.commit()
+                    self.scan(db, 2)
+                    self.assertEqual(self.attached_names(attach), [["part-02.ndax"]])
+                    remaining = self.by_name(db)
+                    self.assertEqual(list(remaining), ["part-03.ndax"])
+                    self.assertEqual(remaining["part-03.ndax"].status, "online_only")
+                    payload = cell_folder_watch.watch_payload(watch, global_monitor_enabled=True)["candidates"]
+                    self.assertTrue(payload[0]["can_append"])
+        finally:
+            engine.dispose()
+
+    def test_append_with_monitoring_off_lets_the_held_back_files_follow(self):
+        db, engine = self.make_session()
+        factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+        try:
+            with TemporaryDirectory() as directory:
+                folder = Path(directory)
+                cell, watch = self.add_watch(db, folder)
+                watch.ordering_rule = "filename"
+                db.commit()
+                waiting = folder / "part-02.ndax"
+                waiting.write_bytes(b"c" * 2048)
+                later = folder / "part-03.ndax"
+                later.write_bytes(b"d" * 4096)
+                self.cloud_sizes = {2048}
+                inspections = {
+                    waiting.name: self.inspection(waiting, hash_value="b" * 64),
+                    later.name: self.inspection(later, hash_value="c" * 64),
+                }
+                attach = Mock()
+                from app import db as app_db
+                from app.services import automation, source_monitor
+
+                config = {**source_monitor.DEFAULT_CONFIG, "enabled": False, "stability_value": 0}
+                with ExitStack() as stack:
+                    for item in self.patches(inspections, attach):
+                        stack.enter_context(item)
+                    self.scan(db, 0)
+                    self.scan(db, 1)
+                    self.assertEqual(self.by_name(db)["part-03.ndax"].status, cell_folder_watch.WAITING_FOR_EARLIER_STATUS)
+                    cell_folder_watch.approve_candidate_download(db, cell.id, self.by_name(db)["part-02.ndax"].id)
+                    db.commit()
+                    stack.enter_context(patch.object(app_db, "SessionLocal", factory))
+                    stack.enter_context(patch.object(source_monitor, "load_config", return_value=config))
+                    stack.enter_context(patch.object(automation, "is_paused", return_value=False))
+                    result = cell_folder_watch.run_watch_now(watch.id)
+                self.assertEqual(result["status"], "attached")
+                self.assertEqual(self.attached_names(attach), [["part-02.ndax", "part-03.ndax"]])
+                db.expire_all()
+                self.assertEqual(db.query(CellFolderWatchCandidate).count(), 0)
+        finally:
+            engine.dispose()
+
 
 if __name__ == "__main__":
     unittest.main()

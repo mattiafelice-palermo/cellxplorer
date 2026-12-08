@@ -204,12 +204,25 @@ export type FolderCandidateView = {
   canRetry: boolean;
 };
 
-export function folderCandidateView(status: string): FolderCandidateView {
+/**
+ * Review round 2 (M2): a later file of the folder waits for an earlier one that
+ * is stored online only; it follows on its own once that one is appended.
+ */
+export const FOLDER_CANDIDATE_WAITING_FOR_EARLIER = "waiting_for_earlier";
+
+/**
+ * `canAppend` is the backend's `can_append`: files are appended in order, so
+ * only the earliest waiting online-only file offers Append (review round 2, M2).
+ */
+export function folderCandidateView(status: string, canAppend = false): FolderCandidateView {
   if (status === FOLDER_CANDIDATE_ONLINE_ONLY) {
-    return { label: "Online only", onlineOnly: true, canAppend: true, canRetry: false };
+    return { label: "Online only", onlineOnly: true, canAppend, canRetry: false };
   }
   if (status === FOLDER_CANDIDATE_DOWNLOAD_APPROVED) {
     return { label: "Appending", onlineOnly: true, canAppend: false, canRetry: false };
+  }
+  if (status === FOLDER_CANDIDATE_WAITING_FOR_EARLIER) {
+    return { label: "Waiting", onlineOnly: false, canAppend: false, canRetry: false };
   }
   return { label: status, onlineOnly: false, canAppend: false, canRetry: true };
 }

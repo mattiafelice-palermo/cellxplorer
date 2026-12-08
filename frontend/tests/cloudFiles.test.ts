@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  formatDownloadSize, isOnlineOnlyEntry, onlineOnlyAutoDownloadValue, onlineOnlyDownload, onlineOnlyImportText,
-  previewNeedsFreshCloudCheck } from "../src/cloudFiles.ts";
+  formatDownloadSize, inspectionAllowsDownload, isOnlineOnlyEntry, onlineOnlyAutoDownloadValue, onlineOnlyDownload,
+  onlineOnlyImportText, onlineOnlyPreviewSize, onlineOnlyRefusals, OnlineOnlyRefusedError, previewNeedsFreshCloudCheck,
+  previewRefusal } from "../src/cloudFiles.ts";
 import { readFileSync } from "node:fs";
 
 test("a file is online only from its listing, its hint or its index state", () => {
@@ -47,4 +48,45 @@ test("a preview checks the file freshly unless the listing or a header hint just
   assert.equal(previewNeedsFreshCloudCheck({ kind: "file" }, {}), false);
   assert.equal(previewNeedsFreshCloudCheck({ kind: "folder" }, undefined), false);
   assert.equal(previewNeedsFreshCloudCheck(null, undefined), false);
+});
+
+test("review round 2 L3: an inspection asks to download only after the user agreed or with the setting", () => {
+  assert.equal(inspectionAllowsDownload(false, false), false, "a file the listing thought local is not allowed");
+  assert.equal(inspectionAllowsDownload(true, false), true);
+  assert.equal(inspectionAllowsDownload(false, true), true);
+});
+
+test("review round 2 L3: refused online-only files become one question with their total size", () => {
+  assert.equal(onlineOnlyRefusals([]), null);
+  assert.equal(onlineOnlyRefusals([{ path: "a", source_error_kind: "invalid" }]), null);
+  const refused = onlineOnlyRefusals([
+    { path: "a", source_error_kind: "online_only", size: 2 * 1024 * 1024 },
+    { path: "b", source_error_kind: "unsupported" },
+    { path: "c", source_error_kind: "online_only", size: 1024 * 1024 },
+    { path: "d", source_error_kind: "online_only" },
+  ]);
+  assert.deepEqual(refused, { paths: ["a", "c", "d"], count: 3, bytes: 3 * 1024 * 1024 });
+  assert.match(onlineOnlyImportText(refused!), /^3 selected files are stored online only.*3 MB in total/);
+});
+
+test("review round 2 L3: a refused preview becomes the ask-first notice, never a rejection", () => {
+  assert.equal(previewRefusal(undefined), null);
+  assert.equal(previewRefusal({ path: "a", source_error_kind: "invalid", error: "bad" }), null);
+  const refusal = previewRefusal({ path: "a", source_error_kind: "online_only", error: "a is stored online only", size: 2048 });
+  assert.ok(refusal instanceof OnlineOnlyRefusedError);
+  assert.equal(refusal!.size, 2048);
+  assert.equal(onlineOnlyPreviewSize(4096, 2048), 4096, "the listing's size when known");
+  assert.equal(onlineOnlyPreviewSize(undefined, 2048), 2048);
+  assert.equal(onlineOnlyPreviewSize(null, null), null);
+});
+
+test("review round 2 L3: no interactive inspection hard-codes the download permission", () => {
+  for (const file of [
+    "../src/pages/InboxPage.tsx",
+    "../src/components/ImportFilesystemPickerModal.tsx",
+    "../src/components/ContinuationManagementPanel.tsx",
+  ]) {
+    const source = readFileSync(new URL(file, import.meta.url), "utf8");
+    assert.doesNotMatch(source, /allow_online_only_download:\s*true/, file);
+  }
 });

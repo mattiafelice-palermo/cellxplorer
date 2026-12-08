@@ -144,7 +144,7 @@ import {
   startFolderFailureAction,
   type UnreachableFolderReason,
 } from "../importRememberedFolder";
-import { isOnlineOnlyEntry, ONLINE_ONLY_EXPLANATION, ONLINE_ONLY_LABEL, previewNeedsFreshCloudCheck } from "../cloudFiles";
+import { isOnlineOnlyEntry, ONLINE_ONLY_EXPLANATION, ONLINE_ONLY_LABEL, onlineOnlyPreviewSize, OnlineOnlyRefusedError, previewNeedsFreshCloudCheck, previewRefusal } from "../cloudFiles";
 import { ONLINE_ONLY_ICON_COLOR } from "../cloudFiles";
 import { OnlineOnlyFileIcon, useOnlineOnlyAutoDownload } from "./OnlineOnlyDownload";
 import {
@@ -648,10 +648,17 @@ export function ImportFilesystemPickerModal({
   const previewCloudCheckFailed = previewAwaitingCloudCheck && previewCloudCheck.isError;
   // Local files answer at once; only a slow check shows its loader.
   const showPreviewCloudCheck = useDelayedFlag(previewAwaitingCloudCheck && !previewCloudCheckFailed, 200, 0);
+  // Review round 2 (L3): the server refused a file this listing thought local
+  // (it is online only); the preview asks first, with the size it reported.
+  const [refusedOnlineOnlySizes, setRefusedOnlineOnlySizes] = useState<ReadonlyMap<string, number | null>>(() => new Map());
   const selectedPreviewOnlineOnly = Boolean(selectedPreviewEntry
-    && (isOnlineOnlyEntry(selectedPreviewEntry, selectedHeaderHint) || freshCloudHint?.online_only === true)
+    && (isOnlineOnlyEntry(selectedPreviewEntry, selectedHeaderHint) || freshCloudHint?.online_only === true
+      || refusedOnlineOnlySizes.has(selectedPreviewEntry.path))
     && !onlineOnlyAutoDownload
     && !previewDownloadAllowed.has(selectedPreviewEntry.path));
+  const selectedOnlineOnlySize = selectedPreviewEntry
+    ? onlineOnlyPreviewSize(selectedPreviewEntry.size, refusedOnlineOnlySizes.get(selectedPreviewEntry.path))
+    : null;
   const selectedRecoverableMpr = Boolean(selectedPreviewEntry
     && !headerHints.get(selectedPreviewEntry.path)?.registered
     && !(indexedPreviewEntry?.path === selectedPreviewEntry.path
@@ -708,21 +715,29 @@ export function ImportFilesystemPickerModal({
     }, 180);
   };
   const selectedPreviewQuery = useQuery<ImportPreview>({
-    queryKey: ["import-picker-selected-preview", selectedPreviewEntry?.path, selectedPreviewVersion, readabilityRefreshEpoch, selectedReadMode],
+    queryKey: [
+      "import-picker-selected-preview", selectedPreviewEntry?.path, selectedPreviewVersion, readabilityRefreshEpoch, selectedReadMode,
+      onlineOnlyAutoDownload || previewDownloadAllowed.has(selectedPreviewEntry?.path ?? ""),
+    ],
     queryFn: async ({ signal }) => {
       const path = selectedPreviewEntry?.path;
       if (!path) throw new Error("Select a file to preview it.");
       const result = await post<ImportInspectResult>("/api/imports/inspect-paths", {
         paths: [path],
         read_mode: selectedReadMode,
-        // Spec 131 E: this query only runs once the file is known to be local,
-        // the user chose Download and preview, or Download without asking is on.
-        allow_online_only_download: true,
+        // Spec 131 E / review round 2 (L3): the download permission only after
+        // the user chose Download and preview, or with Download without asking;
+        // a file the listing thought local is refused if it is online only.
+        allow_online_only_download: onlineOnlyAutoDownload || previewDownloadAllowed.has(path),
       }, { signal });
       const preview = result.files[0];
       if (!preview) {
         const failure = result.failures[0];
-        if (failure?.source_error_kind) throw new ImportSourceRejectedError(failure.error, failure.source_error_kind);
+        const refusal = previewRefusal(failure);
+        if (refusal) throw refusal;
+        if (failure?.source_error_kind && failure.source_error_kind !== "online_only") {
+          throw new ImportSourceRejectedError(failure.error, failure.source_error_kind);
+        }
         throw new Error(failure?.error ?? "This file could not be inspected for preview.");
       }
       return preview;
@@ -740,6 +755,12 @@ export function ImportFilesystemPickerModal({
     staleTime: Infinity,
     retry: false,
   });
+  useEffect(() => {
+    const error = selectedPreviewQuery.error;
+    const path = selectedPreviewEntry?.path;
+    if (!path || !(error instanceof OnlineOnlyRefusedError)) return;
+    setRefusedOnlineOnlySizes((current) => (current.has(path) ? current : new Map([...current, [path, error.size]])));
+  }, [selectedPreviewEntry?.path, selectedPreviewQuery.error]);
   useEffect(() => {
     const error = selectedPreviewQuery.error;
     if (selectedPreviewEntry && error instanceof ImportSourceRejectedError && selectedPreviewVersion) {
@@ -930,6 +951,7 @@ export function ImportFilesystemPickerModal({
     setUnreachableRetried(false);
     setPreviewDownloadAllowed(new Set());
     setFreshOnlineOnlyPaths(new Set());
+    setRefusedOnlineOnlySizes(new Map());
     setPathInput("");
     setPathEditing(false);
     setPendingPathEditTarget(null);
@@ -2062,7 +2084,7 @@ export function ImportFilesystemPickerModal({
                           <Alert color="gray" variant="light" icon={<IconCloud size={16} color={ONLINE_ONLY_ICON_COLOR} />} title={ONLINE_ONLY_LABEL} styles={{ title: { color: "var(--mantine-color-bright)" } }}>
                             <Stack gap="xs" align="flex-start">
                               <Text size="sm">
-                                {`This file is stored online only. A preview downloads it to this computer${selectedPreviewEntry.size !== null && selectedPreviewEntry.size !== undefined ? ` (${formatMegabytes(selectedPreviewEntry.size)})` : ""}.`}
+                                {`This file is stored online only. A preview downloads it to this computer${selectedOnlineOnlySize !== null ? ` (${formatMegabytes(selectedOnlineOnlySize)})` : ""}.`}
                               </Text>
                               <Button size="compact-sm" variant="default" onClick={() => setPreviewDownloadAllowed((current) => new Set([...current, selectedPreviewEntry.path]))}>
                                 Download and preview
