@@ -524,7 +524,9 @@ def main(argv: list[str] | None = None) -> dict:
         if not paths:
             raise SystemExit("No supported sources in the folder.")
         if args.json:
-            refuse_real_data_root(args.json, "report location", resolve=False)
+            # Resolved: the report is written locally, so this warms no share,
+            # and resolving catches short-name spellings of a data root.
+            refuse_real_data_root(args.json, "report location")
             refuse_report_beside_sources(args.json, folder, paths)
         sizes = [path.stat().st_size for path in paths]
         counts: dict[str, int] = {}

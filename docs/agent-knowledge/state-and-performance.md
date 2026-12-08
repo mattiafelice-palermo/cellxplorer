@@ -257,7 +257,7 @@ tests mock these readers and assert their calls. python-calamine still opens the
 copies a file object wholly into memory, so never give it the read-through object. To count opens
 and requests, patch `io.open` and `builtins.open` with a counting `FileIO` and count
 `python_calamine.load_workbook` calls (`tests/test_workbook_index.py`). The shared archive's
-read-through file is capped at `range_reads.WORKBOOK_MAX_HELD_BYTES` (4 MiB): a reader that reads a
+read-through file is capped at about `range_reads.WORKBOOK_MAX_HELD_BYTES` (4 MiB; the tail and the chunk being read are kept): a reader that reads a
 whole shared-string table would otherwise keep it in memory until the block ends.
 
 Header-only MPR reads use `header_io.py` on Windows: a buffered raw descriptor

@@ -204,7 +204,8 @@ class ReadThroughFileTests(unittest.TestCase):
                     chunks.append(chunk)
                     peak = max(peak, source.held_bytes())
                 self.assertEqual(b"".join(chunks), payload)
-                self.assertLessEqual(peak, budget + range_reads.MAX_SEQUENTIAL_FETCH_BYTES
+                # The budget, the chunk being read, the next fetch and the tail.
+                self.assertLessEqual(peak, budget + 2 * range_reads.MAX_SEQUENTIAL_FETCH_BYTES
                                      + range_reads.DEFAULT_TAIL_BYTES)
                 requests = source.requests
                 source.seek(len(payload) - 1000)

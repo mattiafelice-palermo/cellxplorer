@@ -286,7 +286,7 @@ class WorkbookIndexParityTests(unittest.TestCase):
         path = self.root / "numeric_header.xlsx"
         rng = random.Random(1)
         table = (b'<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-                 + b"".join(b"<si><t>" + rng.randbytes(24).hex().encode() + b"</t></si>" for _ in range(40_000))
+                 + b"".join(b"<si><t>" + rng.randbytes(24).hex().encode() + b"</t></si>" for _ in range(120_000))
                  + b"</sst>")
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
             archive.writestr("xl/workbook.xml",
@@ -301,7 +301,10 @@ class WorkbookIndexParityTests(unittest.TestCase):
                              '<row r="2"><c r="A2" t="s"><v>0</v></c></row></sheetData></worksheet>')
             archive.writestr("xl/sharedStrings.xml", table)
         budget = 256 << 10
-        self.assertGreater(path.stat().st_size, 4 * budget)
+        # The budget, the chunk being read, the next fetch and the tail.
+        bound = budget + 2 * range_reads.MAX_SEQUENTIAL_FETCH_BYTES + range_reads.DEFAULT_TAIL_BYTES
+        # Larger than the bound, so a reader that kept every byte would fail it.
+        self.assertGreater(path.stat().st_size, bound)
         opened = []
         real = range_reads.open_read_through
 
@@ -324,7 +327,7 @@ class WorkbookIndexParityTests(unittest.TestCase):
                 with mock.patch.object(range_reads, "WORKBOOK_MAX_HELD_BYTES", budget),                         mock.patch.object(parsing.range_reads, "open_read_through", spy),                         mock.patch.object(range_reads.ReadThroughFile, "_read_range", tracking_read_range):
                     self.assertEqual(outcome(new_index, path, metadata), expected)
         self.assertTrue(opened and all(source.closed for source in opened))
-        self.assertLessEqual(peak[0], budget + range_reads.MAX_SEQUENTIAL_FETCH_BYTES + range_reads.DEFAULT_TAIL_BYTES)
+        self.assertLessEqual(peak[0], bound)
 
     def test_file_is_closed_on_every_path(self):
         from backend.app.services import range_reads

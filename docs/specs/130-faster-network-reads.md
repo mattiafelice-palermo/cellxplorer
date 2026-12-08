@@ -174,8 +174,9 @@ Decisions made in this spec (the owner may override them in review):
   stay sequential, and stops at the next byte already held. `prefetch(ranges)` merges ranges less
   than 64 KiB apart into one request each and skips the prefetch above 8 MiB. Held chunks are
   disjoint, so the bytes held never exceed the file size (and `max_held_bytes` bounds them further:
-  the shared workbook of Part C keeps at most 4 MiB, dropping all but the file's tail before a read
-  that would exceed it, so a shared-string table read whole streams through); only overlapping
+  the shared workbook of Part C keeps about 4 MiB: before a read that finds it over budget it drops
+  every chunk but the file's tail and the chunk being read, so a shared-string table read whole
+  streams through); only overlapping
   fetches merge (briefly
   holding one more copy of the merged range), and touching ones stay apart so a long sequential
   read costs linear, not quadratic, copying. The open handle judges every seek target, so a bad

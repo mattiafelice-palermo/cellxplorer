@@ -45,3 +45,20 @@ and off, 0 mismatches). Verdict: nothing above low severity. The low findings we
 | 7 | Nit | `logging.disable` does not silence the `warnings` module (zipfile's overlapped-entries warning names members and local code paths). | Fixed: the benchmark ignores warnings too. |
 
 Nothing above low severity remains after round 2.
+
+## Round 3 (2026-12-08, at `ff7d52a9`, the round-2 code only)
+
+The reviewer confirmed the two new ZIP64 cases fail without the fix, that valid `.ndax` files and
+workbooks never read at or past their end (no extra requests), that eviction never returned wrong
+data (51,232 random reads, seeks and prefetches over 300 files, budgets 0 to 4 MiB) and that workbook
+results match the pre-130 calls under any budget (16 corpus workbooks and synthetic 4.3 MB and
+10.7 MB, 3,000-member workbooks). Verdict: nothing above low severity.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | Low | The workbook memory test could not fail: its workbook was smaller than the asserted bound. | Fixed. The table is larger than the bound; with eviction disabled the test now fails. |
+| 2 | Low, latent | Eviction dropped the chunk being read, so a budget below about one sequential fetch refetched on every read (594 requests for a 4.3 MB table at 64 KiB). Mild at the 4 MiB budget. | Fixed. Eviction keeps the file's tail and the chunk holding the read position; the 64 KiB case now takes 11 requests. Test bounds now count the kept chunk. |
+| 3 | Nit | A read past the end matched the buffered reader's first raw read only up to 128 KiB (`read()` uses `readall()`, larger reads a whole number of blocks). Not reachable through zipfile. | Fixed: the same first raw read as the buffered reader. The reviewer's 1,520 position/size combinations now all match. |
+| 4 | Nit | The report-path guard compared unresolved text, missing short-name spellings of a data root. | Fixed: the report path is resolved (it is local, so this warms no share). |
+
+Nothing above low severity remains after round 3.

@@ -127,14 +127,20 @@ class ReadThroughFile(io.RawIOBase):
         if end <= self._position:
             if size == 0 or self._position <= self.size:
                 return b""
-            # Past the end. A buffered read still asks the OS for a full buffer
-            # there, and the OS refuses a position that cannot hold it (a
-            # corrupt ZIP64 offset just under 2**63): ask the handle the same
-            # way so the same error follows. Reads at the end stay free, and a
-            # valid archive never reads past it.
+            # Past the end. A buffered read still asks the OS there, and the OS
+            # refuses a position that cannot hold the read (a corrupt ZIP64
+            # offset just under 2**63): make the same first raw read the
+            # buffered reader makes, so the same error follows. Reads at the
+            # end stay free, and a valid archive never reads past it.
             self._raw.seek(self._position)
             self.requests += 1
-            self._raw.read(max(io.DEFAULT_BUFFER_SIZE, size if size is not None and size > 0 else 0))
+            block = io.DEFAULT_BUFFER_SIZE
+            if size is None or size < 0:
+                self._raw.readall()
+            elif size >= block:
+                self._raw.read(size - size % block)
+            else:
+                self._raw.read(block)
             return b""
         data = self._read_range(self._position, end)
         self._position += len(data)
@@ -215,7 +221,7 @@ class ReadThroughFile(io.RawIOBase):
         return gaps
 
     def _read_range(self, start: int, end: int) -> bytes:
-        self._evict_if_over_budget()
+        self._evict_if_over_budget(start)
         gaps = self._missing(start, end)
         if gaps:
             gap_start, gap_end = gaps[0][0], gaps[-1][1]
@@ -231,16 +237,18 @@ class ReadThroughFile(io.RawIOBase):
             self._fetch(gap_start, want_end)
         return self._assemble(start, end)
 
-    def _evict_if_over_budget(self) -> None:
-        """Over ``max_held_bytes``, drop every chunk but the one ending the file.
+    def _evict_if_over_budget(self, reading_from: int) -> None:
+        """Over ``max_held_bytes``, drop every chunk but the tail and the one being read.
 
         Runs before a read works out what it is missing, so the read refetches
-        whatever it needs; the tail (end record and central directory) stays.
+        whatever else it needs. The tail (end record and central directory) and
+        the chunk holding ``reading_from`` stay, so a streamed member is not
+        refetched read after read.
         """
         if self._max_held is None or self.held_bytes() <= self._max_held:
             return
         keep = [(start, chunk) for start, chunk in zip(self._starts, self._chunks, strict=True)
-                if start + len(chunk) >= self.size]
+                if start + len(chunk) >= self.size or start <= reading_from < start + len(chunk)]
         self._starts[:] = [start for start, _chunk in keep]
         self._chunks[:] = [chunk for _start, chunk in keep]
 
