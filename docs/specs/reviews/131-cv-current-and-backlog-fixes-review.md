@@ -73,3 +73,13 @@ against the code before it was fixed.
 | L3 | Low | After changing a watch's pattern, stale waiting entries blocked Append on real files. | Fixed. Unmatched waiting entries are dropped on save and on each check. Decision 60. |
 | L4 | Low | The online-only guard stat'ed network paths. | Fixed. No stat of network paths, mapped drives included. Decision 61. |
 | L5 | Low | The canonical-data doc described an older identity rule. | Fixed. |
+
+## Round 7 (reviewed up to a68f6717; fixes in c5088707)
+
+| ID | Severity | Finding | Resolution |
+|---|---|---|---|
+| H1 | High | Continuation inspection (Files tab, folder tracking, MCP continuation tools, Cell merge) treated every older-reader BioLogic source as missing its cache, read its header on the request thread and built it in the background, downloading online-only files and reading network files each poll. | Fixed. An existing chain source is inspected from its registered earlier cache (timing is identical); an online-only file with no cache is never built unless Download without asking is on; builds use the stored identity, so no header is read on the request thread. Decision 62. |
+| M1 | Medium | An Append's download ran inside an open database write transaction, locking out other writes. | Fixed. The write transaction is ended before any read or download. Decision 63. |
+| L1 | Low | One download permission covered every file in a request, including files the user was not asked about. | Fixed. The app sends the exact paths the user agreed to; others are refused and asked about again. Decision 64. |
+| L2 | Low | Sources with derived CV current lose the Spec 058 fast navigation arrays, more widely than decision 8 said. | Not changed (needs a format bump); decision 8 now states the reach plainly for the owner. Decision 66. |
+| L3 | Low | Cache cleanup could evict the only cache of an online-only source. | Fixed. Online-only sources are protected like offline ones; Storage shows an "Online only" badge. Decision 65. |
