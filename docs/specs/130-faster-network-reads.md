@@ -1,13 +1,14 @@
 # 130 — Faster network reads: file check, `.ndax` details and Excel workbooks
 
-**Status:** Implemented 2026-12-08 on the branch: Parts B and C, Part A measured on the office network and the VPN (no A2 change supported), two review rounds closed. Not merged to `main`.
+**Status:** Implemented and merged to `main` 2026-12-08 (owner's go-ahead), as 0.29.0-alpha.70: Parts B and C, Part A measured on the office network and the VPN (no A2 change supported), three review rounds closed.
 **Review document:** [130 review](reviews/130-faster-network-reads-review.md).
 **Branch:** `feature/faster-network-reads`, started from `main` at `046208d8` on 2026-12-07 while
 Spec 129 (`feature/backlog-import-library-fixes`, which already contains the
-`fix/header-reader-exit-race` fix) was still open, by the owner's choice. `main` is merged into this
-branch once Spec 129 lands. Known overlap: Spec 129 adds an early cloud-only return at the top of
+`fix/header-reader-exit-race` fix) was still open, by the owner's choice. Spec 130 reached `main`
+first, so Spec 129 merges `main` when it lands and takes the next version (130 used alpha.70).
+Known overlap: Spec 129 adds an early cloud-only return at the top of
 `import_search_worker.inspect_fact`, which Part C also edits; Part C changes only the `.xlsx` branch
-below it, so the merge keeps both.
+below it, so that merge keeps both.
 **Depends on:** 127 and 127.1 (header indexing), 128.2 (single-transfer network imports), 098
 (header I/O). Read `docs/agent-knowledge/state-and-performance.md` (indexing, header readers,
 network import) before changing any of the readers below.
