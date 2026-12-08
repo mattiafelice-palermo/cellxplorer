@@ -218,10 +218,32 @@ export const FOLDER_CANDIDATE_WAITING_FOR_EARLIER = "waiting_for_earlier";
 export const FOLDER_CANDIDATE_READ_WAITING = "read_waiting_for_order";
 
 /**
+ * Review round 9 (M1): a file an Append read but whose preparation had not
+ * finished when the Append's check ended (`stability_state`). Retry appends it
+ * at once; with monitoring on the watcher may append it on its own, so the
+ * panel keeps checking and refreshes the Cell when it is appended.
+ */
+export const FOLDER_APPEND_PREPARING_STATE = "append_preparing";
+
+type FolderCandidateState = { id?: number; status: string; stability_state?: string | null };
+
+function appendPreparing(candidate: FolderCandidateState): boolean {
+  return candidate.status === "attach_failed" && candidate.stability_state === FOLDER_APPEND_PREPARING_STATE;
+}
+
+/**
  * `canAppend` is the backend's `can_append`: files are appended in order, so
  * only the earliest waiting online-only file offers Append (review round 2, M2).
  */
-export function folderCandidateView(status: string, canAppend = false, stalled = false): FolderCandidateView {
+export function folderCandidateView(
+  status: string,
+  canAppend = false,
+  stalled = false,
+  stabilityState?: string | null,
+): FolderCandidateView {
+  if (appendPreparing({ status, stability_state: stabilityState })) {
+    return { label: "Preparing", onlineOnly: false, canAppend: false, canRetry: true };
+  }
   if (status === FOLDER_CANDIDATE_ONLINE_ONLY) {
     return { label: "Online only", onlineOnly: true, canAppend, canRetry: false };
   }
@@ -243,15 +265,15 @@ export function folderCandidateView(status: string, canAppend = false, stalled =
  */
 export const FOLDER_APPEND_STALL_MS = 10 * 60 * 1000;
 
-/** When each approved candidate was first seen approved; others are dropped. */
+/** When each approved (or still preparing) candidate was first seen so; others are dropped. */
 export function trackFolderAppendsSince(
   previous: ReadonlyMap<number, number>,
-  candidates: readonly { id: number; status: string }[] | null | undefined,
+  candidates: readonly (FolderCandidateState & { id: number })[] | null | undefined,
   now: number,
 ): Map<number, number> {
   const next = new Map<number, number>();
   for (const candidate of candidates ?? []) {
-    if (candidate.status !== FOLDER_CANDIDATE_DOWNLOAD_APPROVED) continue;
+    if (candidate.status !== FOLDER_CANDIDATE_DOWNLOAD_APPROVED && !appendPreparing(candidate)) continue;
     next.set(candidate.id, previous.get(candidate.id) ?? now);
   }
   return next;
@@ -281,26 +303,34 @@ export function nextFolderAppendStallAt(
   return next;
 }
 
-/** Whether an Append is under way, so the panel keeps checking until it ends or stalls. */
+/**
+ * Whether an Append is under way, so the panel keeps checking until it ends or
+ * stalls. A file an Append left preparing counts only while tracking runs
+ * (`trackingActive`): only the watcher can then append it without a Retry.
+ */
 export function folderWatchAppendPending(
-  candidates: readonly { id?: number; status: string }[] | null | undefined,
+  candidates: readonly FolderCandidateState[] | null | undefined,
   since?: ReadonlyMap<number, number>,
   now = Date.now(),
   limitMs = FOLDER_APPEND_STALL_MS,
+  trackingActive = false,
 ): boolean {
   return Boolean(candidates?.some((candidate) => (
-    candidate.status === FOLDER_CANDIDATE_DOWNLOAD_APPROVED
+    (candidate.status === FOLDER_CANDIDATE_DOWNLOAD_APPROVED || (trackingActive && appendPreparing(candidate)))
     && !(since && candidate.id !== undefined && folderAppendStalled(candidate.id, since, now, limitMs))
   )));
 }
 
-/** Approved candidates that are gone from the list: appended (or no longer in the folder). */
+/** Approved (or still preparing) candidates that are gone from the list: appended (or no longer in the folder). */
 export function finishedFolderAppends(
-  before: readonly { id: number; status: string }[],
+  before: readonly (FolderCandidateState & { id: number })[],
   after: readonly { id: number }[],
 ): number[] {
   const remaining = new Set(after.map((candidate) => candidate.id));
   return before
-    .filter((candidate) => candidate.status === FOLDER_CANDIDATE_DOWNLOAD_APPROVED && !remaining.has(candidate.id))
+    .filter((candidate) => (
+      (candidate.status === FOLDER_CANDIDATE_DOWNLOAD_APPROVED || appendPreparing(candidate))
+      && !remaining.has(candidate.id)
+    ))
     .map((candidate) => candidate.id);
 }

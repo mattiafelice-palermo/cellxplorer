@@ -539,3 +539,44 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
     online-only placeholder unless Download without asking is on) and refuses with 409 instead.
     A file on a network share is therefore no longer reparsed by this preview (conservative: no
     SMB hash on the request thread); the background bring-forward prepares it.
+
+**Review round 9** (findings in the review document)
+71. An Append's folder check (`cell_folder_watch.run_watch_now`) waits for the cache builds its
+    own continuation inspection starts, inspecting again every second, up to 3 minutes shared
+    across the check (`APPEND_PREPARE_WAIT_SECONDS`), and ends at once at shutdown; then it
+    attaches as before. It waits only while a build it started is running (a missing or failed
+    source ends it). The candidate stays `download_approved` (panel: "Appending") while it waits.
+    A file still preparing when the wait ends is `attach_failed` with `stability_state`
+    `append_preparing` (no schema change), as are the files ordered after it; the panel labels it
+    **Preparing** with Retry. Retry (or Append) on such a file makes all of them
+    `download_approved` again and runs the Append's check at once, even with monitoring off,
+    paused or the tracking turned off. The scheduled pass does not wait (amends decision 63's
+    scope only in that an Append's check may now hold the folder-pass lock up to the wait).
+    The panel keeps checking a **Preparing** file only while tracking runs (only the watcher can
+    append it without a Retry), within the Append stall limit, and refreshes the Cell's sources,
+    analyses and activity when it is appended.
+72. The request-path source check of a Cycles render (serial and family-worker paths alike) never
+    stats a network source whose stored status is `offline` (it keeps its offline notice until a
+    source check). Other network sources are stat'ed together on a pool of 4 threads, with one
+    2-second budget of waiting per request (`SOURCE_STAT_BUDGET_SECONDS`, shared by every Cell);
+    a source not answered in time keeps its stored status and notice, with no flip either way.
+    A stat stuck on a share is left to finish on its own. Local paths are stat'ed inline as
+    before.
+73. Steps and DCIR, which never reparse, read a source at its registered science-equivalent
+    cache (`gcpl22`) while the current-identity (`gcpl23`) cache does not exist yet, also for a
+    local readable file that Cycles would re-read (`analysis_engine.family_parser_versions`).
+    The identity read is the one in the result-cache key, so the result refreshes once the
+    `gcpl23` cache exists. A pinned identity is kept. Chargeability and Rate capability are
+    unchanged (they may rebuild a missing cache).
+74. The CP electrode preview reads the prepared current-identity cache when the source can't be
+    read here now (online only, network, changed) instead of refusing with 409. A readable file
+    is still reparsed (which also repairs its registered identity, as tested before), and a file
+    that is missing still gets the earlier 409 (conservative: those behaviours are tested and the
+    finding named the "isn't prepared yet" refusal).
+75. A tracked-tails source check (the scheduled one) also rechecks an ongoing Cell's earlier
+    sources marked `offline` or `changing`, with the complete Cells' limits (once a day, 50 per
+    round shared, least recently checked first; manual checks recheck all). Such a source is
+    recheck-only: an automatic update never adopts it.
+76. The metadata source check puts an `offline` source back `online` without hashing when its
+    size and modified time equal its stored stat of the registered content (decisions 31 and 36:
+    not for a `changed` source or one without a stored stat); a moved stat is hashed as before.

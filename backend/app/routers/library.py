@@ -1843,10 +1843,20 @@ def _cell_source_files(
             if complete_id not in rechecked_ids
         )
     files_by_id: dict[int, SourceFile] = {}
+    rechecks: list[SourceFile] = []
     for cell in cells:
         links_in_cell = _ordered_cell_file_links(cell)
         if source_scope == "tracked_tails":
             links = links_in_cell[-1:] if links_in_cell else []
+            if not changed_only:
+                # Spec 131 review round 9 (L3): an ongoing Cell's earlier
+                # sources marked offline or changing are rechecked like a
+                # complete Cell's, with the same limits, so a stale notice
+                # does not persist while the Cell keeps running.
+                rechecks.extend(
+                    link.file for link in links_in_cell[:-1]
+                    if link.file.location_status in COMPLETE_CELL_RECHECK_STATUSES
+                )
         else:
             links = links_in_cell
         for link in links:
@@ -1854,12 +1864,11 @@ def _cell_source_files(
             if changed_only and sf.location_status != "changed":
                 continue
             files_by_id[sf.id] = sf
-    rechecks: list[SourceFile] = []
     for cell in offline_complete_cells:
         for link in _ordered_cell_file_links(cell):
-            if link.file.location_status in COMPLETE_CELL_RECHECK_STATUSES and link.file.id not in files_by_id:
+            if link.file.location_status in COMPLETE_CELL_RECHECK_STATUSES:
                 rechecks.append(link.file)
-    rechecks = list({source.id: source for source in rechecks}.values())
+    rechecks = list({source.id: source for source in rechecks if source.id not in files_by_id}.values())
     if scheduled:
         rechecks = _scheduled_complete_rechecks(rechecks, now or datetime.now(timezone.utc))
     for source in rechecks:
@@ -1867,11 +1876,23 @@ def _cell_source_files(
     return list(files_by_id.values()), skipped_complete
 
 
-def _is_complete_cell_recheck(source_file: SourceFile, include_complete: bool) -> bool:
-    """True when a source is checked only because its complete Cell has it marked offline or changing."""
+def _is_complete_cell_recheck(
+    source_file: SourceFile,
+    include_complete: bool,
+    source_scope: SourceScope = "all_ordered_sources",
+) -> bool:
+    """True when a source is checked only because it is marked offline or changing.
+
+    That is a complete Cell's source, or (review round 9, L3) an earlier, not
+    tracked, source of an ongoing Cell in a tracked-tails check.
+    """
+    link = source_file.test_link
+    if source_scope == "tracked_tails" and link is not None and link.test is not None:
+        positions = [item.position for item in link.test.file_links]
+        if positions and link.position != max(positions):
+            return True
     if include_complete:
         return False
-    link = source_file.test_link
     cell = link.test.cell if link is not None and link.test is not None else None
     return cell is not None and cell.cycling_status == "complete"
 
@@ -2237,6 +2258,18 @@ def _run_metadata_source_checks(
             and source_job.get("location_status") not in {"changed", "offline", "changing"}
         )
         if unchanged_metadata:
+            _record_source_check_result(job_id, db, source_job, result)
+        elif source_job.get("location_status") == "offline" and source_location.snapshot_matches_registered(
+            status="offline",
+            observed_size=source_job.get("observed_size"),
+            observed_mtime_ns=source_job.get("observed_mtime_ns"),
+            registered_size=source_job.get("registered_size"),
+            size=result["size"],
+            mtime_ns=result["mtime_ns"],
+        ):
+            # Spec 131 review round 9 (L4): an offline source found again with
+            # the stored stat of its registered content is online again without
+            # hashing (the rule of decisions 31 and 36); a moved stat is hashed.
             _record_source_check_result(job_id, db, source_job, result)
         elif (
             result.get("cloud_only")
@@ -3002,7 +3035,7 @@ def start_source_check_job(
             "cell_id": sf.test_link.test.cell_id if sf.test_link is not None else None,
             # Spec 131 B: rechecked to clear a stale offline mark only; a
             # complete Cell's source is never adopted by an automatic update.
-            "recheck_only": _is_complete_cell_recheck(sf, include_complete),
+            "recheck_only": _is_complete_cell_recheck(sf, include_complete, source_scope),
         }
         for sf in source_files
     ]

@@ -1020,6 +1020,12 @@ its space changes only these attributes and the pinned/unpinned bits, never size
   each chain inspection: SQLite has one writer, and an Append's read is a download, so an open
   write transaction there made every other writer fail with "database is locked". The sessions
   neither autoflush nor expire on commit, so later marks are written in short transactions.
+  A new file's first continuation inspection only schedules its cache build (status `pending`),
+  so an Append's check waits for the builds it started, bounded and cut short at shutdown
+  (`APPEND_PREPARE_WAIT_SECONDS`, `stop_append_waits`), before attaching; with monitoring off no
+  later pass would retry. A file still preparing after the wait carries `stability_state`
+  `append_preparing`, and Retry/Append on it reruns the Append's check (`reset_candidate`
+  returns it `download_approved`; the retry route then calls `start_watch_now`).
 - An update-after-check job never adopts a changed tail that is now online only unless Download
   without asking is on (`library._source_adoption_skip_reason`, reason `online_only`); it stays
   `changed`.
@@ -1050,7 +1056,10 @@ its space changes only these attributes and the pinned/unpinned bits, never size
   stored `location_status` (a stored `online` says nothing about whether the share file grew, and
   the request-thread reparse would hash it over SMB); the startup identity bring-forward, which
   checks each source's fingerprint before reading, or Update from source moves it to the current
-  identity. Only a local path is stat'ed (`source_readable_without_download_on_request`). The current identity also needs the stored
+  identity. Only a local path is stat'ed (`source_readable_without_download_on_request`). Steps
+  and DCIR never reparse, so they read the predecessor whenever the current-identity cache does
+  not exist yet, even for a local readable file (`family_parser_versions`, applied in
+  `build_analysis_request_context(family=...)`, the result key and their computes). The current identity also needs the stored
   status `online` and, on a local path, a stat equal to the recorded registered one
   (`source_location.stat_matches_registered`): a `changed`/`changing` source, or one whose bytes
   moved since its last check, keeps the predecessor, because the request-path reparse
@@ -1067,6 +1076,11 @@ its space changes only these attributes and the pinned/unpinned bits, never size
 - Cache cleanup and the scientific size limit treat an online-only source like an offline one
   (`cache_maintenance._source_file_state`): rebuilding its cache would download it, and renders
   leave the Cell out rather than download, so its cache is the only usable copy.
+- The Cycles render's source check (`analysis_engine.source_status_badges`, serial and owner-side
+  for family workers) never stats a network source stored `offline`, and stats the other network
+  sources on a small pool within one per-request waiting budget (`SourceStatBudget`); an
+  unanswered source keeps its stored status and badge. Tests use `network_paths.treat_as_network`
+  and a stat that blocks only on threads named `source-stat*`.
 - Request paths that rebuild a missing cache (Cycles, Time/Capacity, Chargeability, Rate
   capability compute; the Cell Database cycle preview and replicate cycle frame) go through
   `analysis_engine.request_reparse_allowed`: a local online-only placeholder is not read unless

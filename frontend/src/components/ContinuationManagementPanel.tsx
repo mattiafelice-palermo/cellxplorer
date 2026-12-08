@@ -177,9 +177,14 @@ export function ContinuationManagementPanel({
     queryFn: () => getCellFolderWatch(cell.id),
     enabled: cell.id > 0,
     // Spec 131 E: while an Append downloads and appends, look again until it ends.
-    refetchInterval: (query) => (
-      folderWatchAppendPending(query.state.data?.watch?.candidates, folderAppendsSinceRef.current, Date.now()) ? 3000 : false
-    ),
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      // Review round 9 (M1): a file an Append left preparing may still be appended by the watcher.
+      const trackingActive = Boolean(data?.watch?.enabled && data.global_monitor_enabled && !data.automation_paused);
+      return folderWatchAppendPending(
+        data?.watch?.candidates, folderAppendsSinceRef.current, Date.now(), undefined, trackingActive,
+      ) ? 3000 : false;
+    },
   });
   const folderWatch = folderWatchQuery.data?.watch ?? null;
   const folderWatchCandidatesRef = useRef(folderWatch?.candidates ?? []);
@@ -476,6 +481,7 @@ export function ContinuationManagementPanel({
                   candidate.status,
                   candidate.can_append === true,
                   folderAppendStalled(candidate.id, folderAppendsSinceRef.current, folderAppendClock),
+                  candidate.stability_state,
                 );
                 const busy = folderWatchRetryMutation.isPending || folderWatchIgnoreMutation.isPending || folderWatchAppendMutation.isPending;
                 return (

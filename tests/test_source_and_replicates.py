@@ -2089,6 +2089,99 @@ class SourceAndReplicateTests(unittest.TestCase):
             self.assertTrue(seen.get("scheduled"))
             self.assertIs(library._cell_source_files, original)
 
+    def _add_ongoing_chain(self, db, tmp: Path, name: str, statuses: list[str]):
+        cell = Cell(name=name, cycling_status="active")
+        db.add(cell)
+        db.flush()
+        test = Test(cell_id=cell.id, name="Imported file")
+        db.add(test)
+        db.flush()
+        sources = []
+        for position, status in enumerate(statuses):
+            path = tmp / f"{name}-{position}.ndax"
+            path.write_bytes(b"same")
+            source = SourceFile(hash=f"hash-{name}-{position}", path=str(path), filename=path.name, size=4,
+                                ext="ndax", location_status=status, parse_status="parsed")
+            db.add(source)
+            db.flush()
+            db.add(TestFile(test_id=test.id, file_id=source.id, position=position))
+            sources.append(source)
+        db.flush()
+        return cell, sources
+
+    def test_scheduled_checks_recheck_an_ongoing_cells_offline_earlier_sources(self):
+        """Spec 131 review round 9 (L3): like a complete Cell's, with the same limits."""
+        from datetime import timedelta, timezone
+
+        db = self.make_session()
+        now = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
+        with TemporaryDirectory() as tmp_name:
+            tmp = Path(tmp_name)
+            _cell, (offline, changing, quiet, tail) = self._add_ongoing_chain(
+                db, tmp, "running", ["offline", "changing", "online", "online"],
+            )
+            _done, complete_offline = self._add_complete_case(db, tmp, "done", status="offline", exists=True)
+            db.commit()
+            files, _skipped = library._cell_source_files(db, source_scope="tracked_tails", scheduled=True, now=now)
+            self.assertEqual({f.id for f in files}, {offline.id, changing.id, tail.id, complete_offline.id})
+            self.assertNotIn(quiet.id, {f.id for f in files})
+            # Once a day: checked an hour ago, not due.
+            offline.last_source_check_at = (now - timedelta(hours=1)).replace(tzinfo=None)
+            db.commit()
+            files, _skipped = library._cell_source_files(db, source_scope="tracked_tails", scheduled=True, now=now)
+            self.assertNotIn(offline.id, {f.id for f in files})
+            # The limit is shared with complete Cells' rechecks.
+            with patch.object(library, "SCHEDULED_COMPLETE_RECHECK_LIMIT", 1):
+                files, _skipped = library._cell_source_files(
+                    db, source_scope="tracked_tails", scheduled=True, now=now,
+                )
+            self.assertEqual(len([f for f in files if f.id != tail.id]), 1)
+            # An earlier source is rechecked only: never adopted by an automatic update.
+            self.assertTrue(library._is_complete_cell_recheck(offline, False, "tracked_tails"))
+            self.assertFalse(library._is_complete_cell_recheck(tail, False, "tracked_tails"))
+            self.assertFalse(library._is_complete_cell_recheck(offline, False, "all_ordered_sources"))
+            # The scheduled job clears the stale mark of a file that is back.
+            offline.last_source_check_at = None
+            stat = Path(offline.path).stat()
+            offline.observed_size, offline.observed_mtime_ns = stat.st_size, stat.st_mtime_ns
+            db.commit()
+            with patch.object(library.parsing, "compute_hash", side_effect=lambda path: f"hash-{Path(path).stem}"):
+                job = self._run_source_check_now(
+                    db, scan_mode="metadata", source_scope="tracked_tails", trigger="scheduled",
+                    stability_seconds=0, update_after_check=True,
+                )
+            self.assertEqual(job["status"], "completed")
+            db.expire_all()
+            self.assertEqual(db.get(SourceFile, offline.id).location_status, "online")
+
+    def test_a_found_offline_source_with_its_registered_stat_is_online_without_hashing(self):
+        """Spec 131 review round 9 (L4): the rule of decisions 31 and 36 in the metadata check."""
+        db = self.make_session()
+        with TemporaryDirectory() as tmp_name:
+            tmp = Path(tmp_name)
+            _cell, same = self._add_complete_case(db, tmp, "same", status="offline", exists=True)
+            _cell2, moved = self._add_complete_case(db, tmp, "moved", status="offline", exists=True)
+            _cell3, unknown = self._add_complete_case(db, tmp, "unknown", status="offline", exists=True)
+            stat = Path(same.path).stat()
+            same.observed_size, same.observed_mtime_ns = stat.st_size, stat.st_mtime_ns
+            moved.observed_size, moved.observed_mtime_ns = stat.st_size, stat.st_mtime_ns + 1
+            db.commit()
+            hashed: list[str] = []
+
+            def fake_hash(path):
+                hashed.append(Path(path).stem)
+                return f"hash-{Path(path).stem}"
+
+            with patch.object(library.parsing, "compute_hash", side_effect=fake_hash):
+                job = self._run_source_check_now(db, scan_mode="metadata", stability_seconds=0)
+            self.assertEqual(job["status"], "completed")
+            self.assertEqual(sorted(hashed), ["moved", "unknown"])
+            db.expire_all()
+            self.assertEqual(
+                [db.get(SourceFile, item.id).location_status for item in (same, moved, unknown)],
+                ["online", "online", "online"],
+            )
+
     def test_tracked_tail_adoption_revalidates_current_chain_and_identity(self):
         def run_case(case):
             db = self.make_session()

@@ -10,6 +10,7 @@ import fnmatch
 import logging
 import re
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
@@ -70,9 +71,45 @@ PRUNABLE_WAITING_STATUSES = frozenset(
 # `stability_state` (no schema change); it ends when the file settles and is
 # either refused as online only again (and waits) or read.
 HOLDING_STABILITY_STATE = "pending_holds_order"
+# Spec 131 review round 9 (M1): an Append's check waits for the cache builds its
+# continuation inspection started (bounded, and cut short at shutdown) instead
+# of leaving the file "still preparing" for a watcher that may never run (with
+# source monitoring off, paused or this tracking turned off). A file still
+# preparing when the wait ends is marked with this `stability_state` (no schema
+# change); Retry or Append on it runs the Append's check again at once.
+APPEND_PREPARE_WAIT_SECONDS = 180.0
+APPEND_PREPARE_POLL_SECONDS = 1.0
+APPEND_PREPARING_STATE = "append_preparing"
 logger = logging.getLogger(__name__)
 # One folder pass at a time: the scheduler's and an Append's.
 _pass_lock = threading.Lock()
+# Set at shutdown: an Append's wait for cache builds ends at once.
+_append_stop = threading.Event()
+
+
+def stop_append_waits() -> None:
+    """Ends any Append's wait for cache preparation (backend shutdown)."""
+    _append_stop.set()
+
+
+def _builds_in_flight(analysis: dict[str, Any]) -> bool:
+    """Whether the inspection is incomplete only because a cache build it started is still running."""
+    return any(
+        source.get("inspection_status") == "pending"
+        and source.get("cache_build_status") in {"started", "building"}
+        for source in analysis.get("sources") or []
+    )
+
+
+def append_preparing_message(minutes: float) -> str:
+    return (
+        f"Still preparing this file for the Cell after {max(1, round(minutes))} minutes. "
+        "Retry to append it."
+    )
+
+
+def append_preparing_follower_message(filename: str) -> str:
+    return f"Waiting for {filename} to finish preparing. Retry appends these files in order."
 
 
 def waiting_for_earlier_message(filename: str, ordering_rule: str) -> str:
@@ -624,8 +661,14 @@ def _scan_one_watch(
     stability_seconds: float,
     retry_count: int,
     only_paths: set[str] | None = None,
+    prepare_wait_seconds: float = 0.0,
 ) -> dict[str, int | str]:
-    """Check one tracked folder; ``only_paths`` limits it to those candidates (an Append)."""
+    """Check one tracked folder; ``only_paths`` limits it to those candidates (an Append).
+
+    ``prepare_wait_seconds`` (an Append's check only) is the shared budget for
+    waiting on the cache builds the continuation inspection starts.
+    """
+    prepare_deadline = time.monotonic() + prepare_wait_seconds if prepare_wait_seconds > 0 else None
     root = source_io_path(watch.folder_path)
     if not root.is_dir():
         watch.last_scan_at = now
@@ -906,6 +949,7 @@ def _scan_one_watch(
     attachable: list[tuple[CellFolderWatchCandidate, Any]] = []
     stop_index: int | None = None
     ambiguous_index: int | None = None
+    preparing_stop: CellFolderWatchCandidate | None = None
     for index in range(len(ordered) - 1):
         first_candidate, first_inspection = ordered[index]
         second_candidate, second_inspection = ordered[index + 1]
@@ -960,23 +1004,53 @@ def _scan_one_watch(
         requests.append(request)
         inspected_candidates.append(item)
         _end_write_transaction(db)
+        was_preparing = candidate.stability_state == APPEND_PREPARING_STATE
         try:
             analysis = files.inspect_cell_continuation_sources(
                 watch.cell_id,
                 files.ContinuationInspectRequest(sources=list(requests)),
                 db,
             )
+            # Review round 9 (M1): an Append's check waits for the builds it
+            # started, then inspects again, rather than ending "still preparing".
+            while (
+                prepare_deadline is not None
+                and not analysis.get("inspection_complete")
+                and _builds_in_flight(analysis)
+            ):
+                remaining = prepare_deadline - time.monotonic()
+                if remaining <= 0 or _append_stop.wait(min(APPEND_PREPARE_POLL_SECONDS, remaining)):
+                    break
+                _end_write_transaction(db)
+                analysis = files.inspect_cell_continuation_sources(
+                    watch.cell_id,
+                    files.ContinuationInspectRequest(sources=list(requests)),
+                    db,
+                )
         except Exception as exc:
             _mark_candidate(candidate, status="attach_failed", message=str(exc), attempt=True)
             stop_index = index
             break
         if not analysis.get("inspection_complete"):
-            _mark_candidate(
-                candidate,
-                status="attach_failed",
-                message="Continuation inspection is still preparing; the watcher will retry.",
-                attempt=True,
-            )
+            if prepare_deadline is not None or was_preparing:
+                # Left for a Retry or Append, which runs this check again at once.
+                _mark_candidate(
+                    candidate,
+                    status="attach_failed",
+                    message=append_preparing_message(prepare_wait_seconds / 60.0)
+                    if prepare_deadline is not None
+                    else "Continuation inspection is still preparing; Retry to append it now.",
+                    attempt=True,
+                )
+                candidate.stability_state = APPEND_PREPARING_STATE
+                preparing_stop = candidate
+            else:
+                _mark_candidate(
+                    candidate,
+                    status="attach_failed",
+                    message="Continuation inspection is still preparing; the watcher will retry.",
+                    attempt=True,
+                )
             stop_index = index
             break
         blocking = _finding_message(analysis, "blocking")
@@ -997,6 +1071,15 @@ def _scan_one_watch(
 
     if stop_index is not None:
         for candidate, _inspection in ordered[stop_index + 1 :]:
+            if preparing_stop is not None:
+                # They follow it in order once a Retry runs the check again.
+                _mark_candidate(
+                    candidate,
+                    status="attach_failed",
+                    message=append_preparing_follower_message(preparing_stop.filename),
+                )
+                candidate.stability_state = APPEND_PREPARING_STATE
+                continue
             if candidate.status != "ambiguous_order":
                 _mark_candidate(
                     candidate,
@@ -1109,6 +1192,12 @@ def reset_candidate(db: Session, cell_id: int, candidate_id: int) -> CellFolderW
     )
     if candidate is None:
         raise ValueError("Folder-tracking candidate was not found.")
+    if _append_preparing(candidate):
+        # Review round 9 (M1): the file (and the ones it stopped) were read in an
+        # Append's check that ended while still preparing: Retry runs that
+        # check again at once (the caller starts it), even with monitoring off.
+        _approve_preparing(db, candidate.watch_id)
+        return candidate
     now = utcnow()
     # Review round 6 (L2): a Retry on a file that holds later files back (one
     # waiting to settle after it was waiting) keeps holding them, so a later
@@ -1140,6 +1229,10 @@ def approve_candidate_download(db: Session, cell_id: int, candidate_id: int) -> 
     )
     if candidate is None:
         raise ValueError("Folder-tracking candidate was not found.")
+    if _append_preparing(candidate):
+        # Review round 9 (M1): an Append that ended while still preparing.
+        _approve_preparing(db, candidate.watch_id)
+        return candidate
     # Review round 3 (L2): an approved file can be appended again, for an
     # Append that stalled; a second check waits for the first one.
     if candidate.status not in UNREAD_WAITING_STATUSES:
@@ -1160,6 +1253,26 @@ def approve_candidate_download(db: Session, cell_id: int, candidate_id: int) -> 
     candidate.message = DOWNLOAD_APPROVED_MESSAGE
     candidate.attempt_count = 0
     return candidate
+
+
+def _append_preparing(candidate: CellFolderWatchCandidate) -> bool:
+    return candidate.status == "attach_failed" and candidate.stability_state == APPEND_PREPARING_STATE
+
+
+def _approve_preparing(db: Session, watch_id: int) -> None:
+    for row in (
+        db.query(CellFolderWatchCandidate)
+        .filter(
+            CellFolderWatchCandidate.watch_id == watch_id,
+            CellFolderWatchCandidate.status == "attach_failed",
+            CellFolderWatchCandidate.stability_state == APPEND_PREPARING_STATE,
+        )
+        .all()
+    ):
+        row.status = DOWNLOAD_APPROVED_STATUS
+        row.stability_state = "stable"
+        row.message = DOWNLOAD_APPROVED_MESSAGE
+        row.attempt_count = 0
 
 
 INTERRUPTED_APPEND_MESSAGE = "The Append did not finish before CellXplorer closed. Append again to retry."
@@ -1249,6 +1362,7 @@ def run_watch_now(watch_id: int, *, now: datetime | None = None) -> dict[str, An
                     stability_seconds=source_monitor.stability_seconds(config),
                     retry_count=max(1, int(config["retry_count"])),
                     only_paths=only_paths,
+                    prepare_wait_seconds=APPEND_PREPARE_WAIT_SECONDS,
                 )
             except Exception as exc:
                 db.rollback()

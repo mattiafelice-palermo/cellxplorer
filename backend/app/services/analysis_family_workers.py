@@ -831,6 +831,7 @@ def try_compute_family(
                 spec,
                 provenance,
                 use_current_versions=use_current_versions,
+                family=family,
             )
         else:
             analysis_engine.ensure_canonical_cycling_available(

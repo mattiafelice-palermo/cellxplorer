@@ -559,6 +559,35 @@ def inspection_parser_identity(source_file: SourceFile) -> str:
     return current
 
 
+# Spec 131 review round 9 (L1): families that read only the prepared caches and
+# never reparse a source on a miss.
+NON_REPARSING_FAMILIES = frozenset({"steps", "dcir"})
+
+
+def non_reparsing_parser_identity(source_file: SourceFile, resolved: str) -> str:
+    """The identity a family that never reparses reads a source at.
+
+    Review round 9 (L1): ``resolved`` is the render identity
+    (`resolve_source_parser_versions`). Where that is the current identity but
+    no cache exists there yet, a registered cache at the science-equivalent
+    predecessor is read instead (`inspection_parser_identity`): Steps and DCIR
+    would otherwise read nothing, since they never rebuild a cache. The
+    identity returned is the one read, so it is also the result-cache key's;
+    the result refreshes once the current-identity cache exists. Two
+    cache-file checks, no source I/O.
+    """
+    if resolved != current_parser_identity(source_file):
+        return resolved
+    return inspection_parser_identity(source_file)
+
+
+def family_parser_versions(family: str | None, files, versions: dict[str, str]) -> dict[str, str]:
+    """``versions`` with the non-reparsing rule applied for Steps and DCIR (review round 9, L1)."""
+    if family not in NON_REPARSING_FAMILIES:
+        return versions
+    return {f.hash: non_reparsing_parser_identity(f, versions[f.hash]) for f in files}
+
+
 def source_readable_without_download_on_request(source_file: SourceFile) -> bool:
     """`source_readable_without_download` without touching a share (review round 3, M1).
 
@@ -1822,8 +1851,12 @@ def build_analysis_request_context(
     provenance: dict | None,
     *,
     use_current_versions: bool,
+    family: str | None = None,
 ) -> AnalysisRequestContext:
     """Resolve owner-side request state once for a family cache miss/hit.
+
+    ``family`` (review round 9, L1): Steps and DCIR resolve each source at the
+    identity they actually read (`family_parser_versions`).
 
     The result-key builder and the four protocol-derived compute services need
     the same selection expansion, source chain, parser identities, and scalar
@@ -1849,12 +1882,12 @@ def build_analysis_request_context(
     labels_by_cell = {unit["cell"].id: unit["label"] for unit in units}
     for cell in cells:
         hashes, files = cell_ordered_hashes(db, cell)
-        versions = resolve_source_parser_versions(
+        versions = family_parser_versions(family, files, resolve_source_parser_versions(
             files,
             provenance,
             cell.id,
             use_current_versions,
-        )
+        ))
         files_by_cell[cell.id] = tuple(files)
         hashes_by_cell[cell.id] = tuple(hashes)
         parser_versions_by_cell[cell.id] = dict(versions)
@@ -2959,18 +2992,82 @@ def _source_offline_badge(cell, source) -> dict:
     }
 
 
-def source_status_badges(db: Session, cell, files) -> tuple[list[dict], set[str]]:
+# Spec 131 review round 9 (M2): the request-path source check never waits long
+# on a network share. A network source already marked offline is not stat'ed
+# (it stays offline until a source check); the other network sources are
+# stat'ed together on a small pool, and the waiting is bounded per request.
+# A source not answered in time keeps its stored status and badge. Local paths
+# are stat'ed inline as before.
+SOURCE_STAT_BUDGET_SECONDS = 2.0
+SOURCE_STAT_WORKERS = 4
+_STAT_UNANSWERED = object()
+
+
+class SourceStatBudget:
+    """The time one request may spend waiting on network source stats, shared by every Cell."""
+
+    def __init__(self, seconds: float | None = None) -> None:
+        self.remaining = SOURCE_STAT_BUDGET_SECONDS if seconds is None else float(seconds)
+
+
+def _bounded_source_stats(files, budget: SourceStatBudget) -> list[Any]:
+    """Each source's stat, ``None`` when it can't be found, or ``_STAT_UNANSWERED``."""
+    from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
+
+    from . import network_paths
+
+    results: list[Any] = [_STAT_UNANSWERED] * len(files)
+    remote: list[int] = []
+    for index, f in enumerate(files):
+        if network_paths.is_network_path(f.path):
+            if f.location_status != "offline":
+                remote.append(index)
+            continue
+        results[index] = source_location.stat_or_none(f.path)
+    if not remote or budget.remaining <= 0:
+        return results
+    pool = ThreadPoolExecutor(
+        max_workers=min(SOURCE_STAT_WORKERS, len(remote)), thread_name_prefix="source-stat",
+    )
+    try:
+        futures = {pool.submit(source_location.stat_or_none, files[index].path): index for index in remote}
+        started = perf_counter()
+        done, _pending = wait_futures(futures, timeout=budget.remaining)
+        budget.remaining = max(0.0, budget.remaining - (perf_counter() - started))
+        for future in done:
+            results[futures[future]] = future.result()
+    finally:
+        # A stat stuck on an unreachable share is left to finish on its own.
+        pool.shutdown(wait=False, cancel_futures=True)
+    return results
+
+
+def source_status_badges(
+    db: Session, cell, files, budget: SourceStatBudget | None = None,
+) -> tuple[list[dict], set[str]]:
     """Check each source's file and return its availability badges.
 
     Needs the owner's session and its real source rows (with their paths): a
     file that can't be found is marked offline, and an offline mark whose file
     is back with its registered stat is cleared (Spec 131 B). Returns the
-    badges and the hashes of the sources that can't be found.
+    badges and the hashes of the sources that can't be found. Review round 9
+    (M2): network stats are bounded by ``budget``; an unanswered source keeps
+    its stored status.
     """
     badges: list[dict] = []
     offline: set[str] = set()
-    for f in files:
-        source_stat = source_location.stat_or_none(f.path)
+    files = list(files)
+    stats = _bounded_source_stats(files, budget if budget is not None else SourceStatBudget())
+    for f, source_stat in zip(files, stats):
+        if source_stat is _STAT_UNANSWERED:
+            # Not answered in time (or a network source already offline): the
+            # stored status stands, with its badge.
+            if f.location_status == "offline":
+                badges.append(_source_offline_badge(cell, f))
+                offline.add(f.hash)
+            elif f.location_status == "changed":
+                badges.append(_source_changed_badge(cell, f))
+            continue
         if source_stat is None:
             if f.location_status != "offline":
                 source_location.set_location_status(f, "offline")
@@ -2996,12 +3093,15 @@ def source_status_badges(db: Session, cell, files) -> tuple[list[dict], set[str]
             offline.add(f.hash)
             continue
         if f.location_status == "changed":
-            badges.append(
-                {"kind": "source_changed", "cell_id": cell.id, "cell_name": cell.name,
-                 "file": f.filename,
-                 "detail": "Source data changed since computed. Showing cached result — "
-                 "recompute explicitly to update."})
+            badges.append(_source_changed_badge(cell, f))
     return badges, offline
+
+
+def _source_changed_badge(cell, source) -> dict:
+    return {"kind": "source_changed", "cell_id": cell.id, "cell_name": cell.name,
+            "file": source.filename,
+            "detail": "Source data changed since computed. Showing cached result — "
+            "recompute explicitly to update."}
 
 
 def apply_source_status(db: Session, request_context: Any, result: dict) -> None:
@@ -3016,13 +3116,14 @@ def apply_source_status(db: Session, request_context: Any, result: dict) -> None
         if badge.get("kind") not in {"source_offline", "source_changed"}
     ]
     seen: set[int] = set()
+    budget = SourceStatBudget()
     for unit in request_context.units:
         cell = unit["cell"]
         if cell.id in seen:
             continue
         seen.add(cell.id)
         status, _offline = source_status_badges(
-            db, cell, list(request_context.files_by_cell[cell.id])
+            db, cell, list(request_context.files_by_cell[cell.id]), budget,
         )
         badges.extend(status)
     result["badges"] = badges
@@ -3125,6 +3226,9 @@ def compute(
     calc_at_current = calc_version == CALC_VERSION
 
     total_units = len(units)
+    # Review round 9 (M2): one bounded wait on network source stats per request,
+    # as in the family-worker path (apply_source_status).
+    stat_budget = SourceStatBudget()
     _cycles_profile_finished(
         profiling,
         "cycles_protocol_and_output_setup",
@@ -3276,7 +3380,7 @@ def compute(
             # Review round 8 (H1): a family worker (no session) holds copies
             # of the sources without their paths, so it cannot check them;
             # the owner checks them after merging (apply_source_status).
-            badges.extend(source_status_badges(db, cell, files)[0])
+            badges.extend(source_status_badges(db, cell, files, stat_budget)[0])
         if not complete and not left_out_only_online(missing, online_only_hashes):
             badges.append(continuation_badge)
         for h in missing_cache_notices(missing, online_only_hashes, unreadable_hashes):
@@ -3720,9 +3824,9 @@ def compute_steps(
             progress(unit_index - 1, total_units, cell.name, "Reading step data")
         if request_context is None:
             hashes, files = cell_ordered_hashes(db, cell)
-            source_versions = resolve_source_parser_versions(
+            source_versions = family_parser_versions("steps", files, resolve_source_parser_versions(
                 files, provenance, cell.id, use_current_versions
-            )
+            ))
         else:
             hashes = list(request_context.hashes_by_cell[cell.id])
             files = list(request_context.files_by_cell[cell.id])
@@ -4011,9 +4115,9 @@ def compute_dcir(
         if context is None:
             if request_context is None:
                 hashes, files = cell_ordered_hashes(db, cell)
-                source_versions = resolve_source_parser_versions(
+                source_versions = family_parser_versions("dcir", files, resolve_source_parser_versions(
                     files, provenance, cell.id, use_current_versions
-                )
+                ))
             else:
                 hashes = list(request_context.hashes_by_cell[cell.id])
                 files = list(request_context.files_by_cell[cell.id])

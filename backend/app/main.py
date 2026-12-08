@@ -128,6 +128,9 @@ async def _lifespan(_app: FastAPI):
 
             time_capacity_workers.shutdown_time_capacity_worker_pool()
             source_monitor.stop_source_monitor()
+            from .services import cell_folder_watch
+
+            cell_folder_watch.stop_append_waits()
             cache_maintenance.stop_cache_maintenance()
             import_search_index.stop_search_index()
             # Spec 128.2 P4: inspection copies are only useful to this process.

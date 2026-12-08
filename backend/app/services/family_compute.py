@@ -130,7 +130,7 @@ def compute_family_result(
 
     engine = _engine()
     request_context = engine.build_analysis_request_context(
-        db, spec, provenance, use_current_versions=recompute
+        db, spec, provenance, use_current_versions=recompute, family=family,
     )
     detail = engine.canonical_cycling_capability(db, spec, request_context=request_context)
     if detail is not None:

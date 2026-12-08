@@ -7162,16 +7162,21 @@ def preview_file(file_id: int, kind: str = "cycles", db: Session = Depends(get_d
         else:
             if not Path(sf.path).is_file():
                 raise HTTPException(409, "The corrected CP voltage cache needs the original source file; restore it and prepare the cache again.")
-            if not analysis_engine.source_readable_without_download_on_request(sf):
+            if analysis_engine.source_readable_without_download_on_request(sf):
+                scanner.parse_file(db, sf)
+                if sf.parse_status == "error":
+                    raise HTTPException(422, f"Parse failed: {sf.parse_error}")
+            elif cache.raw_path(sf.hash, expected).is_file():
+                # Review round 9 (L2): the corrected cache is already prepared,
+                # so the preview reads it; the file is not read here.
+                preview_identity = expected
+            else:
                 raise HTTPException(
                     409,
                     "The corrected CP voltage cache isn't prepared yet, and the source file can't be read "
                     "here now: it is stored online only, on a network share, or changed since it was "
                     "last checked. Update it from source or prepare the cache again.",
                 )
-            scanner.parse_file(db, sf)
-            if sf.parse_status == "error":
-                raise HTTPException(422, f"Parse failed: {sf.parse_error}")
     if sf.parse_status != "parsed":
         if not Path(sf.path).exists():
             raise HTTPException(409, "File is offline and has no cache yet")
@@ -7982,7 +7987,7 @@ def retry_cell_folder_watch_candidate(
 ):
     cell, _test = _load_cell_single_test_or_404(db, cell_id)
     try:
-        cell_folder_watch.reset_candidate(db, cell_id, candidate_id)
+        candidate = cell_folder_watch.reset_candidate(db, cell_id, candidate_id)
     except ValueError as exc:
         raise HTTPException(404, str(exc)) from exc
     record_activity(
@@ -7993,7 +7998,13 @@ def retry_cell_folder_watch_candidate(
         entity_type="cell",
         entity_id=cell_id,
     )
+    watch_id = candidate.watch_id
+    append_again = candidate.status == cell_folder_watch.DOWNLOAD_APPROVED_STATUS
     db.commit()
+    if append_again:
+        # Spec 131 review round 9 (M1): a file an Append left still preparing
+        # is checked again at once, even with source monitoring off.
+        cell_folder_watch.start_watch_now(watch_id)
     return _folder_watch_response(db, cell_id)
 
 

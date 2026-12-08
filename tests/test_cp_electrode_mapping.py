@@ -343,6 +343,31 @@ class CpElectrodeMappingTests(unittest.TestCase):
                 preview_file(sf.id, kind='raw', db=self.db)
         self.assertEqual(refused.exception.status_code, 409)
 
+    def test_preview_reads_the_prepared_corrected_cache_without_the_file(self):
+        """Review round 9 (L2): with the current-identity cache prepared, a source
+        registered by the earlier reader that can't be read here now is previewed
+        from that cache instead of being refused."""
+        sf = self.ingest()
+        current = sf.parser_version
+        previous = parsing.science_equivalent_predecessor_identity(current)
+        self.assertIsNotNone(previous)
+        expected = cache.load_raw(sf.hash, current)
+        cache._publish_optimized_raw(expected, cache.raw_path(sf.hash, previous), previous)
+        self.assertTrue(cache.raw_path(sf.hash, current).is_file())
+        sf.parser_version = previous
+        self.db.commit()
+        unread = patch.object(scanner, 'parse_file', side_effect=AssertionError('source read on the request thread'))
+        for scenario in ('online only', 'changed'):
+            with self.subTest(scenario=scenario):
+                sf.location_status = 'changed' if scenario == 'changed' else 'online'
+                self.db.commit()
+                with patch.object(scanner.cloud_files, 'stat_cloud_only', return_value=scenario == 'online only'), \
+                        patch.object(scanner.cloud_files, 'auto_download_enabled', return_value=False), unread:
+                    data = preview_file(sf.id, kind='raw', db=self.db)
+                self.assertEqual(sf.parser_version, previous)
+                self.assertEqual(len(data['voltage_v']), len(expected))
+                np.testing.assert_allclose(data['voltage_v'], expected['voltage_v'].astype(float))
+
     def test_offline_portable_legacy_cp_keeps_actual_identity_until_repaired(self):
         sources, cell, spec = self.chain(1)
         sf = sources[0]

@@ -3,6 +3,7 @@ import test from "node:test";
 
 import type { ImportPreview } from "../src/api.ts";
 import {
+  FOLDER_APPEND_PREPARING_STATE,
   FOLDER_APPEND_STALL_MS,
   finishedFolderAppends,
   folderAppendStalled,
@@ -186,4 +187,25 @@ test("an Append that never finishes stops the checking and offers Append again (
   assert.deepEqual(folderCandidateView("download_approved", true, false), { label: "Appending", onlineOnly: true, canAppend: false, canRetry: false });
   assert.deepEqual(folderCandidateView("download_approved", true, true), { label: "Not appended", onlineOnly: true, canAppend: true, canRetry: false });
   assert.deepEqual(folderCandidateView("download_approved", false, true), { label: "Not appended", onlineOnly: true, canAppend: false, canRetry: false });
+});
+
+test("a file an Append left preparing offers Retry, keeps the checking while tracking runs and refreshes the Cell when appended (review round 9, M1)", () => {
+  const preparing = { id: 4, status: "attach_failed", stability_state: FOLDER_APPEND_PREPARING_STATE };
+  assert.deepEqual(
+    folderCandidateView("attach_failed", false, false, FOLDER_APPEND_PREPARING_STATE),
+    { label: "Preparing", onlineOnly: false, canAppend: false, canRetry: true },
+  );
+  assert.equal(folderCandidateView("attach_failed", false, false, "stable").label, "attach_failed");
+  // Only the watcher can append it without a Retry, so the panel checks only while tracking runs.
+  assert.equal(folderWatchAppendPending([preparing], new Map(), 0, FOLDER_APPEND_STALL_MS, true), true);
+  assert.equal(folderWatchAppendPending([preparing], new Map(), 0, FOLDER_APPEND_STALL_MS, false), false);
+  assert.equal(folderWatchAppendPending([{ id: 5, status: "attach_failed", stability_state: "stable" }], new Map(), 0, FOLDER_APPEND_STALL_MS, true), false);
+  // The Append's start time carries over, so the checking still stops at the stall limit.
+  const since = trackFolderAppendsSince(new Map(), [{ id: 4, status: "download_approved" }], 1_000);
+  const carried = trackFolderAppendsSince(since, [preparing], 2_000);
+  assert.deepEqual([...carried], [[4, 1_000]]);
+  assert.equal(folderWatchAppendPending([preparing], carried, 1_000 + FOLDER_APPEND_STALL_MS, FOLDER_APPEND_STALL_MS, true), false);
+  // Appended later by the watcher: the Cell's views are refreshed.
+  assert.deepEqual(finishedFolderAppends([preparing], []), [4]);
+  assert.deepEqual(finishedFolderAppends([preparing], [{ id: 4 }]), []);
 });

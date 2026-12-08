@@ -869,3 +869,116 @@ class ReviewRoundEightTests(unittest.TestCase):
         self.assertEqual(analysis_engine.inspection_parser_identity(source), previous)
         self.assertNotEqual(previous, current)
         self.assertEqual(mcp_sources.source_timing(source), ready)
+
+
+class ReviewRoundNineTests(unittest.TestCase):
+    """Review round 9: bounded request-path source stats (M2) and the identity
+    Steps and DCIR read (L1)."""
+
+    setUp = ScientificCacheCompatibilityTests.setUp
+    seed_cell = RequestPathReparseTests.seed_cell
+    registered_at_predecessor = RequestPathReparseTests.registered_at_predecessor
+    seed_cells = ReviewRoundEightTests.seed_cells
+    worker_result = ReviewRoundEightTests.worker_result
+    serial_result = ReviewRoundEightTests.serial_result
+    availability = staticmethod(ReviewRoundEightTests.availability)
+
+    def test_m2_network_source_stats_are_bounded_and_keep_the_stored_status(self):
+        import threading
+        import time
+
+        from app.services import network_paths
+
+        db, cells, sources, spec = self.seed_cells(4)
+        sources[0].location_status = "offline"  # on the share, file present: not stat'ed, stays offline
+        sources[1].location_status = "changed"  # its stat never answers: keeps the changed notice
+        db.commit()
+        blocked = {sources[1].path, sources[2].path}
+        release = threading.Event()
+        self.addCleanup(release.set)
+        real_stat = analysis_engine.source_location.stat_or_none
+        stated: list[str] = []
+
+        def slow_stat(path):
+            stated.append(str(path))
+            if str(path) in blocked and threading.current_thread().name.startswith("source-stat"):
+                release.wait(20)
+                return None  # had it answered, the source would have gone offline
+            return real_stat(path)
+
+        expected = [
+            ("source_changed", cells[1].id, sources[1].filename, None),
+            ("source_offline", cells[0].id, sources[0].filename, sources[0].path),
+        ]
+        with (network_paths.treat_as_network(self.root),
+              patch.object(analysis_engine, "SOURCE_STAT_BUDGET_SECONDS", 0.3),
+              patch.object(analysis_engine.source_location, "stat_or_none", side_effect=slow_stat)):
+            for name, compute in (("worker", self.worker_result), ("serial", self.serial_result)):
+                with self.subTest(path=name):
+                    stated.clear()
+                    started = time.monotonic()
+                    result = compute(db, spec)
+                    self.assertLess(time.monotonic() - started, 15.0, "no request waits on a blocked stat")
+                    self.assertEqual(sorted(self.availability(result)), sorted(expected))
+                    self.assertNotIn(sources[0].path, stated)
+                    db.expire_all()
+                    self.assertEqual([db.get(type(item), item.id).location_status for item in sources],
+                                     ["offline", "changed", "online", "online"])
+
+    def test_m2_local_sources_are_checked_as_before(self):
+        db, cells, sources, spec = self.seed_cells(4)
+        missing = Path(sources[3].path)
+        missing.rename(missing.with_suffix(".away"))
+        for compute in (self.worker_result, self.serial_result):
+            result = compute(db, spec)
+            self.assertIn(("source_offline", cells[3].id, sources[3].filename, sources[3].path),
+                          self.availability(result))
+
+    def test_l1_steps_and_dcir_read_the_registered_cache_until_the_current_one_exists(self):
+        import shutil
+
+        from app.services import analysis_cache
+
+        db, cell, source, path = self.seed_cell()
+        current, previous = self.registered_at_predecessor(source)
+        stat = path.stat()
+        source.location_status = "online"
+        source.observed_size, source.observed_mtime_ns = stat.st_size, stat.st_mtime_ns
+        db.commit()
+        # A local, readable source: a render (Cycles) reads it at the current identity...
+        self.assertEqual(analysis_engine.usable_parser_identity(source), current)
+        spec = analysis_engine.default_spec("probe")
+        spec["selection"]["entries"] = [{"kind": "cell", "ref_id": cell.id}]
+
+        def identities(family):
+            context = analysis_engine.build_analysis_request_context(
+                db, spec, None, use_current_versions=False, family=family,
+            )
+            key = analysis_cache.result_key(db, family, spec, None, use_current_versions=False,
+                                            request_context=context)
+            plain = analysis_cache.result_key(db, family, spec, None, use_current_versions=False)
+            self.assertEqual(key, plain, "the key is the same with or without a request context")
+            return context.parser_versions_by_cell[cell.id][source.hash], key
+
+        self.assertEqual(identities("cycles")[0], current)
+        # ...but Steps and DCIR never reparse, so they read the registered cache.
+        steps_identity, steps_key = identities("steps")
+        dcir_identity, dcir_key = identities("dcir")
+        self.assertEqual((steps_identity, dcir_identity), (previous, previous))
+        files = [source]
+        self.assertEqual(
+            analysis_engine.family_parser_versions("steps", files, {source.hash: current}),
+            {source.hash: previous},
+        )
+        # A pinned identity is kept.
+        self.assertEqual(
+            analysis_engine.family_parser_versions("dcir", files, {source.hash: "pinned"}),
+            {source.hash: "pinned"},
+        )
+        # Once the current-identity cache exists, they read it, under a new key.
+        shutil.copy(cache.raw_path(source.hash, previous), cache.raw_path(source.hash, current))
+        new_steps_identity, new_steps_key = identities("steps")
+        new_dcir_identity, new_dcir_key = identities("dcir")
+        self.assertEqual((new_steps_identity, new_dcir_identity), (current, current))
+        self.assertNotEqual(new_steps_key, steps_key)
+        self.assertNotEqual(new_dcir_key, dcir_key)

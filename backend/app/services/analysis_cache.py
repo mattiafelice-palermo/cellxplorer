@@ -346,9 +346,9 @@ def _result_fingerprint_payload(
             # changes only the units whose cells contain that source; an
             # unrelated format's adapter revision changing does not touch this
             # cell's fingerprint at all (case 13/14).
-            source_versions = engine.resolve_source_parser_versions(
+            source_versions = engine.family_parser_versions(kind, files, engine.resolve_source_parser_versions(
                 files, provenance, cell.id, use_current_versions
-            )
+            ))
         else:
             hashes = list(request_context.hashes_by_cell[cell.id])
             files = list(request_context.files_by_cell[cell.id])
