@@ -1765,6 +1765,115 @@ class SourceAndReplicateTests(unittest.TestCase):
                     library._latest_source_check_job_id = None
                 background_jobs.clear_jobs()
 
+    def _add_complete_case(self, db, tmp: Path, name: str, *, status: str, exists: bool, content: bytes = b"same"):
+        path = tmp / f"{name}.ndax"
+        if exists:
+            path.write_bytes(content)
+        cell = Cell(name=name, cycling_status="complete")
+        source = SourceFile(
+            hash=f"hash-{name}",
+            path=str(path),
+            filename=path.name,
+            size=4,
+            ext="ndax",
+            location_status=status,
+            parse_status="parsed",
+        )
+        db.add_all([cell, source])
+        db.flush()
+        test = Test(cell_id=cell.id, name="Imported file")
+        db.add(test)
+        db.flush()
+        db.add(TestFile(test_id=test.id, file_id=source.id, position=0))
+        db.flush()
+        return cell, source
+
+    def test_source_check_rechecks_only_offline_sources_of_complete_cells(self):
+        # Spec 131 B: a check clears a stale offline mark on a complete Cell
+        # without rechecking every complete Cell.
+        db = self.make_session()
+        with TemporaryDirectory() as tmp_name:
+            tmp = Path(tmp_name)
+            _found_cell, found = self._add_complete_case(db, tmp, "found", status="offline", exists=True)
+            _missing_cell, missing = self._add_complete_case(db, tmp, "missing", status="offline", exists=False)
+            _other_cell, other = self._add_complete_case(db, tmp, "other", status="online", exists=True)
+            db.commit()
+            hashed: list[str] = []
+            original_hash = library.parsing.compute_hash
+
+            def fake_hash(path):
+                hashed.append(Path(path).stem)
+                return f"hash-{Path(path).stem}"
+
+            library.parsing.compute_hash = fake_hash
+            try:
+                result = library.check_cell_sources(db, max_workers=1)
+            finally:
+                library.parsing.compute_hash = original_hash
+
+            self.assertEqual(result["checked"], 2)
+            self.assertEqual(found.location_status, "online")
+            self.assertEqual(missing.location_status, "offline")
+            self.assertEqual(other.location_status, "online")
+            self.assertEqual(hashed, ["found"])
+
+            files, _skipped = library._cell_source_files(db, source_scope="tracked_tails")
+            self.assertEqual({f.id for f in files}, {missing.id})
+            files, _skipped = library._cell_source_files(db, changed_only=True)
+            self.assertEqual(files, [])
+
+    def test_update_job_never_adopts_a_rechecked_complete_cell_source(self):
+        db = self.make_session()
+        with TemporaryDirectory() as tmp_name:
+            _cell, source = self._add_complete_case(
+                db, Path(tmp_name), "edited", status="offline", exists=True, content=b"edited"
+            )
+            db.commit()
+
+            class ImmediateThread:
+                def __init__(self, *, target, args=(), kwargs=None, **_):
+                    self.target, self.args, self.kwargs = target, args, kwargs or {}
+
+                def start(self):
+                    self.target(*self.args, **self.kwargs)
+
+            factory = sessionmaker(bind=db.get_bind(), autoflush=False, expire_on_commit=False)
+            original_thread = library._JobThread
+            original_session_local = library.SessionLocal
+            original_hash = library.parsing.compute_hash
+            original_update = library.scanner.update_source_from_path
+
+            def refuse_update(*_args, **_kwargs):
+                raise AssertionError("a complete Cell's source must not be adopted")
+
+            try:
+                background_jobs.clear_jobs()
+                with library._source_check_job_lock:
+                    library._source_check_jobs.clear()
+                    library._latest_source_check_job_id = None
+                    library._next_source_check_job_id = 1
+                library._JobThread = ImmediateThread
+                library.SessionLocal = factory
+                library.parsing.compute_hash = lambda _: "new-hash"
+                library.scanner.update_source_from_path = refuse_update
+                job = library.start_source_check_job(db, update_after_check=True)
+            finally:
+                library._JobThread = original_thread
+                library.SessionLocal = original_session_local
+                library.parsing.compute_hash = original_hash
+                library.scanner.update_source_from_path = original_update
+                with library._source_check_job_lock:
+                    library._source_check_jobs.clear()
+                    library._latest_source_check_job_id = None
+                background_jobs.clear_jobs()
+
+            self.assertEqual(job["status"], "completed")
+            self.assertEqual(job["total"], 1)
+            self.assertEqual(job["changed"], 1)
+            self.assertEqual(job["updated"], 0)
+            db.expire_all()
+            self.assertEqual(db.get(SourceFile, source.id).location_status, "changed")
+
     def test_tracked_tail_adoption_revalidates_current_chain_and_identity(self):
         def run_case(case):
             db = self.make_session()

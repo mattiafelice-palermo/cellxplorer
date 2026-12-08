@@ -861,6 +861,52 @@ class AnalysisEngineTests(unittest.TestCase):
         self.assertIsNone(lows[-1])
         self.assertIsNotNone(lows[5])
 
+    def _source_of(self, name: str) -> SourceFile:
+        return self.cells[name].tests[0].file_links[0].file
+
+    def test_offline_mark_clears_when_the_source_is_found_again(self):
+        # Spec 131 B: a calculation marks an unreachable source offline and,
+        # once the file exists again, puts it back online, so the next cached
+        # view rebuilds its badges without the stale notice.
+        spec = self.spec_with([{"kind": "cell", "ref_id": self.cells["c1"].id}])
+        source = self._source_of("c1")
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "c1.ndax"
+            source.path = str(path)
+            source.location_status = "online"
+            self.db.commit()
+
+            result = engine.compute(self.db, spec, None)
+            self.assertEqual(source.location_status, "offline")
+            offline = [b for b in result["badges"] if b["kind"] == "source_offline"]
+            self.assertEqual(len(offline), 1)
+            self.assertEqual(offline[0]["path"], str(path))
+            self.assertNotIn("relink", offline[0]["detail"])
+
+            path.write_bytes(b"back")
+            fresh = engine.compute(self.db, spec, None)
+            self.assertEqual(source.location_status, "online")
+            self.assertFalse(any(b["kind"] == "source_offline" for b in fresh["badges"]))
+
+            cached = {"badges": list(result["badges"])}
+            engine.refresh_availability_badges(self.db, spec, cached)
+            self.assertFalse(any(b["kind"] == "source_offline" for b in cached["badges"]))
+
+    def test_found_source_keeps_a_changed_or_changing_mark(self):
+        spec = self.spec_with([{"kind": "cell", "ref_id": self.cells["c1"].id}])
+        source = self._source_of("c1")
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "c1.ndax"
+            path.write_bytes(b"present")
+            source.path = str(path)
+            for status in ("changed", "changing"):
+                with self.subTest(status=status):
+                    source.location_status = status
+                    self.db.commit()
+                    result = engine.compute(self.db, spec, None)
+                    self.assertEqual(source.location_status, status)
+                    self.assertFalse(any(b["kind"] == "source_offline" for b in result["badges"]))
+
     def test_scoped_exclusion_does_not_hide_same_cell_in_other_context(self):
         cell_id = self.cells["c1"].id
         spec = self.spec_with([

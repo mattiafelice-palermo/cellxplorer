@@ -1778,6 +1778,25 @@ def _cell_source_files(
     if not include_complete:
         q = q.filter(Cell.cycling_status != "complete")
     cells = q.all()
+    # Spec 131 B: a complete Cell is not rechecked, except the sources a
+    # calculation or an earlier check marked offline. Those alone are checked,
+    # so a file that is reachable again loses its stale mark without hashing
+    # every complete Cell's sources.
+    offline_complete_cells: list[Cell] = []
+    if not include_complete and not changed_only:
+        offline_q = (
+            db.query(Cell)
+            .filter(Cell.archived == False, Cell.cycling_status == "complete")  # noqa: E712
+            .filter(
+                Cell.tests.any(
+                    Test.file_links.any(TestFile.file.has(SourceFile.location_status == "offline"))
+                )
+            )
+            .options(selectinload(Cell.tests).selectinload(Test.file_links).selectinload(TestFile.file))
+        )
+        if cell_ids is not None:
+            offline_q = offline_q.filter(Cell.id.in_(list(dict.fromkeys(cell_ids))))
+        offline_complete_cells = offline_q.all()
     skipped_complete = 0
     if cell_ids is not None and not include_complete:
         skipped_complete = (
@@ -1797,7 +1816,20 @@ def _cell_source_files(
             if changed_only and sf.location_status != "changed":
                 continue
             files_by_id[sf.id] = sf
+    for cell in offline_complete_cells:
+        for link in _ordered_cell_file_links(cell):
+            if link.file.location_status == "offline":
+                files_by_id.setdefault(link.file.id, link.file)
     return list(files_by_id.values()), skipped_complete
+
+
+def _is_complete_cell_recheck(source_file: SourceFile, include_complete: bool) -> bool:
+    """True when a source is checked only because its complete Cell has it marked offline."""
+    if include_complete:
+        return False
+    link = source_file.test_link
+    cell = link.test.cell if link is not None and link.test is not None else None
+    return cell is not None and cell.cycling_status == "complete"
 
 
 def _source_check_worker(job: dict) -> dict:
@@ -2469,7 +2501,12 @@ def _run_source_check_job(
 
         snapshot = _source_check_job_snapshot(job_id)
         if snapshot and snapshot["status"] == "running" and snapshot.get("update_after_check"):
-            changed_ids = list(dict.fromkeys(snapshot["changed_file_ids"]))
+            recheck_only_ids = {item["id"] for item in jobs if item.get("recheck_only")}
+            changed_ids = [
+                file_id
+                for file_id in dict.fromkeys(snapshot["changed_file_ids"])
+                if file_id not in recheck_only_ids
+            ]
             background_job_id = snapshot.get("background_job_id")
             _update_source_check_job(
                 job_id,
@@ -2830,6 +2867,9 @@ def start_source_check_job(
             "observed_mtime_ns": sf.observed_mtime_ns,
             "location_status": sf.location_status,
             "cell_id": sf.test_link.test.cell_id if sf.test_link is not None else None,
+            # Spec 131 B: rechecked to clear a stale offline mark only; a
+            # complete Cell's source is never adopted by an automatic update.
+            "recheck_only": _is_complete_cell_recheck(sf, include_complete),
         }
         for sf in source_files
     ]

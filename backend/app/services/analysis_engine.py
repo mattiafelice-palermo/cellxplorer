@@ -2671,6 +2671,23 @@ def refresh_availability_badges(
 AVAILABILITY_BADGE_KINDS = {"source_offline", "source_changed", "exploratory_mpr"}
 
 
+def _source_offline_badge(cell, source) -> dict:
+    """The badge for a source file that is not at its last known path.
+
+    ``path`` feeds the analysis header's notice (Spec 131 B); the MCP badge
+    view keeps only names, never a path.
+    """
+    return {
+        "kind": "source_offline",
+        "cell_id": cell.id,
+        "cell_name": cell.name,
+        "file": source.filename,
+        "path": source.path,
+        "detail": "Source file not found at its last known location. Plots use the "
+        "saved data, which is unchanged.",
+    }
+
+
 def availability_badges(
     db: Session,
     spec: dict,
@@ -2711,11 +2728,7 @@ def availability_badges(
                         "scientific_interpretation": interpretation, "detail": detail,
                         "limitations": source_warnings})
             if f.location_status == "offline":
-                fresh.append(
-                    {"kind": "source_offline", "cell_id": cell.id, "cell_name": cell.name,
-                     "file": f.filename,
-                     "detail": "Source file not found at its last known location. Rendering "
-                     "from cache; re-import or update from source to relink."})
+                fresh.append(_source_offline_badge(cell, f))
             elif f.location_status == "changed":
                 fresh.append(
                     {"kind": "source_changed", "cell_id": cell.id, "cell_name": cell.name,
@@ -2918,12 +2931,15 @@ def compute(
                 if f.location_status != "offline" and db is not None:
                     f.location_status = "offline"
                     db.commit()
-                badges.append(
-                    {"kind": "source_offline", "cell_id": cell.id, "cell_name": cell.name,
-                     "file": f.filename,
-                     "detail": "Source file not found at its last known location. Rendering "
-                     "from cache; re-import or update from source to relink."})
-            elif f.location_status == "changed":
+                badges.append(_source_offline_badge(cell, f))
+                continue
+            if f.location_status == "offline" and db is not None:
+                # Spec 131 B: the file is reachable again, so the stale mark
+                # goes. "changed" and "changing" are a source check's
+                # findings and stay until a check or an update clears them.
+                f.location_status = "online"
+                db.commit()
+            if f.location_status == "changed":
                 badges.append(
                     {"kind": "source_changed", "cell_id": cell.id, "cell_name": cell.name,
                      "file": f.filename,

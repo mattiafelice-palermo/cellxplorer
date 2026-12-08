@@ -2172,6 +2172,8 @@ export interface Badge {
   /** The balance is unknown from the Cell's first sample (Spec 123 review 1, F7). */
   unknown_from_start?: boolean;
   file?: string;
+  /** Spec 131 B: last known path of a source that can't be found (source_offline only). */
+  path?: string;
   added_cell_ids?: number[];
   removed_cell_ids?: number[];
 }

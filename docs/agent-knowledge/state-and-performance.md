@@ -1428,6 +1428,15 @@ until the delayed no-result progress surface is eligible. Job-status observation
 while a usable plot remains visible; short navigation requests must not create polling-driven
 renders. Cached Time/Capacity availability badges reuse the current request's resolved owner
 context rather than repeating the selection and source queries.
+Source availability (Spec 131 B): cached views rebuild `source_offline`/`source_changed` badges
+from `SourceFile.location_status` only, never by statting files. The stored status is corrected by
+a fresh compute (its existence check sets a missing file `offline` and puts a found `offline` file
+back `online`, never touching `changed`/`changing`) and by source checks. Source checks skip
+complete Cells except their sources marked `offline`, which are rechecked alone and flagged
+`recheck_only` so an update-after-check job never adopts a complete Cell's source. The header
+groups these badges and `cache_missing`/`cell_archived` into one notice per kind counting Cells
+(`policies/sourceAvailabilityNotice.ts`); `source_offline` badges carry `path` for its popover,
+and the MCP badge view (`mcp_cycles.plain_badges`) never forwards it.
 The Time/Capacity settings sidebar is memoized by its normalized settings, callback identities,
 and voltage-channel availability. Cycle start/end and explicit cycle selection belong to the
 separate navigation component and do not invalidate that sidebar. Its change handlers must keep
