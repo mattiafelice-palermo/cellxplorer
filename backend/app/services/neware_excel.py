@@ -957,7 +957,10 @@ class _SharedWorkbook:
             # replaces, the next reader tries again and raises its own error.
             stack = ExitStack()
             try:
-                source = stack.enter_context(range_reads.open_read_through(self._path))
+                # Bounded: a shared-string table read whole streams through
+                # rather than staying in memory for the whole block.
+                source = stack.enter_context(range_reads.open_read_through(
+                    self._path, max_held_bytes=range_reads.WORKBOOK_MAX_HELD_BYTES))
                 self._archive = stack.enter_context(zipfile.ZipFile(source))
             except BaseException:
                 stack.close()

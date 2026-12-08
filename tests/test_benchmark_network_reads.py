@@ -158,6 +158,12 @@ class BenchmarkNetworkReadsTests(unittest.TestCase):
         self.assertNotEqual(completed.returncode, 0)
         self.assertIn("Refusing", completed.stderr)
         self.assertFalse(real.exists())
+        report = Path.home() / ".cellxplorer-beta" / "never-created" / "report.json"
+        completed = run_script(str(REPOSITORY / "tests" / "fixtures" / "golden_analysis" / "sources"),
+                               "--modes", "file-costs", "--json", str(report))
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("Refusing to use a real CellXplorer data root as the report location", completed.stderr)
+        self.assertFalse(report.exists())
         environment_check = subprocess.run(
             [sys.executable, str(SCRIPT), str(REPOSITORY / "tests"), "--modes", "ceiling"],
             cwd=REPOSITORY, capture_output=True, text=True, timeout=60,

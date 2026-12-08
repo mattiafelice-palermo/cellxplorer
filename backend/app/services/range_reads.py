@@ -10,7 +10,8 @@ serves later reads from bytes it already holds. A miss fetches at least
 ``min_fetch`` bytes, never refetches a byte it holds, and ``prefetch`` lets a
 caller fetch several known ranges with as few requests as their gaps allow.
 It is read-only, owns its handle, closes it on every path and never holds
-more than the file's size. Archive parsing, ZIP64, CRC checks and
+more than the file's size; ``max_held_bytes`` bounds it further for a reader
+that streams long members. Archive parsing, ZIP64, CRC checks and
 decompression stay in :mod:`zipfile`.
 
 The file is opened exactly as ``zipfile.ZipFile(path)`` opens it: a plain open
@@ -39,6 +40,9 @@ MAX_SEQUENTIAL_FETCH_BYTES = 1 << 20
 # most this many bytes in total; a larger request is left to lazy reads.
 PREFETCH_MERGE_GAP_BYTES = 64 << 10
 PREFETCH_MAX_BYTES = 8 << 20
+# What a workbook opened once for indexing may keep (Spec 130 C): a shared-string
+# table read whole streams through instead of staying in memory.
+WORKBOOK_MAX_HELD_BYTES = 4 << 20
 
 
 class ReadThroughFile(io.RawIOBase):
@@ -50,6 +54,7 @@ class ReadThroughFile(io.RawIOBase):
         *,
         tail_bytes: int = DEFAULT_TAIL_BYTES,
         min_fetch_bytes: int = DEFAULT_MIN_FETCH_BYTES,
+        max_held_bytes: int | None = None,
     ) -> None:
         super().__init__()
         self._raw: io.FileIO | None = None
@@ -57,6 +62,7 @@ class ReadThroughFile(io.RawIOBase):
         self.requests = 0
         self.bytes_fetched = 0
         self._min_fetch = max(1, int(min_fetch_bytes))
+        self._max_held = None if max_held_bytes is None else max(0, int(max_held_bytes))
         self._starts: list[int] = []
         self._chunks: list[bytes] = []
         self._position = 0
@@ -119,6 +125,16 @@ class ReadThroughFile(io.RawIOBase):
         else:
             end = min(self.size, self._position + size)
         if end <= self._position:
+            if size == 0 or self._position <= self.size:
+                return b""
+            # Past the end. A buffered read still asks the OS for a full buffer
+            # there, and the OS refuses a position that cannot hold it (a
+            # corrupt ZIP64 offset just under 2**63): ask the handle the same
+            # way so the same error follows. Reads at the end stay free, and a
+            # valid archive never reads past it.
+            self._raw.seek(self._position)
+            self.requests += 1
+            self._raw.read(max(io.DEFAULT_BUFFER_SIZE, size if size is not None and size > 0 else 0))
             return b""
         data = self._read_range(self._position, end)
         self._position += len(data)
@@ -199,6 +215,7 @@ class ReadThroughFile(io.RawIOBase):
         return gaps
 
     def _read_range(self, start: int, end: int) -> bytes:
+        self._evict_if_over_budget()
         gaps = self._missing(start, end)
         if gaps:
             gap_start, gap_end = gaps[0][0], gaps[-1][1]
@@ -213,6 +230,19 @@ class ReadThroughFile(io.RawIOBase):
                 want_end = max(gap_end, min(want_end, self._starts[next_held]))
             self._fetch(gap_start, want_end)
         return self._assemble(start, end)
+
+    def _evict_if_over_budget(self) -> None:
+        """Over ``max_held_bytes``, drop every chunk but the one ending the file.
+
+        Runs before a read works out what it is missing, so the read refetches
+        whatever it needs; the tail (end record and central directory) stays.
+        """
+        if self._max_held is None or self.held_bytes() <= self._max_held:
+            return
+        keep = [(start, chunk) for start, chunk in zip(self._starts, self._chunks, strict=True)
+                if start + len(chunk) >= self.size]
+        self._starts[:] = [start for start, _chunk in keep]
+        self._chunks[:] = [chunk for _start, chunk in keep]
 
     def _fetch(self, start: int, end: int) -> None:
         """Read ``[start, end)`` from the file in one request and keep it."""

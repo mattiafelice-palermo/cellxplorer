@@ -25,6 +25,13 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.71 - 2026-12-08
+
+### Bug fixes
+
+- File search indexing opens each Excel workbook at most twice instead of up to five times; on the measured network share each avoided open saved about 60 ms. The results are unchanged.
+- Reading the details of a Neware .ndax file takes two read requests instead of four; the details are unchanged.
+
 ## 0.29.0-alpha.69 - 2026-12-06
 
 ### New features

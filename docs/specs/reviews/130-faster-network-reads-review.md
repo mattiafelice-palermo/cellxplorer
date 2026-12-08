@@ -26,3 +26,22 @@ finding 3, every handle closed. Verdict: the production reader changes look corr
 | 9 | Nit | `--json` could write into the source folder; the C-1 count test prints its table. | `--json` inside a source folder is refused (new test). The printed table is kept: it is the C-1 evidence the spec asks for. |
 
 Nothing above low severity remains after round 1, apart from finding 1, which is fixed.
+
+## Round 2 (2026-12-08, at `f72a5682`)
+
+The reviewer checked the round-1 fixes and the whole diff again: the four focused modules (28 tests)
+pass, a new `.ndax` fuzzer compared 4,000 mutated archives against a plain `ZipFile(path)` reference
+(only finding 1 differed), and the workbook fuzzer ran with a new seed (400 workbooks, metadata on
+and off, 0 mismatches). Verdict: nothing above low severity. The low findings were fixed anyway.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | Low | Round-1 finding 3 only partly fixed: a read at a position past the end returned `b""` without asking the OS, while the buffered reader's 128 KiB read there fails with `OSError` 22 when the position cannot hold it (a corrupt ZIP64 offset between about 2^63 − 128 KiB and 2^63). In a Maccor-shaped workbook this turned a retried `pending` fact into a sticky `unsupported` one. | Fixed. A read strictly past the end asks the handle as a buffered read would; reads at the end stay free, so valid archives cost no extra request. Two cases (2^63 − 1, 2^63 − 4096) added; they fail without the fix. The reviewer's 12 `.ndax` offsets and 32 workbook cases now all match the pre-130 reader. |
+| 2 | Low | `--json` could write into a real data root. | Fixed: the report path goes through the real-data-root guard; test added. |
+| 3 | Low | The spec said Part C's saving is "about 0.2 s" per avoided first open, but Part C removes reopens, and no workbook run on the share was recorded. | Measured on the VPN run: a reopen costs about 64 ms, and the one workbook among the sources took 165 ms before against 101–103 ms after once warm. Spec reworded. |
+| 4 | Low/nit | The shared workbook kept every fetched byte until the block ended; a `record` header without shared strings reads the whole shared-string table (8.4 MB held for an 8.4 MB workbook). | Fixed. `ReadThroughFile(max_held_bytes=...)` drops all but the file's tail before a read that would exceed the budget; the shared workbook uses 4 MiB (`WORKBOOK_MAX_HELD_BYTES`). The reviewer's workbook now holds 386 KB at close with the same results. Tests for the reader and for the workbook path (results unchanged, peak within the budget). |
+| 5 | Nit | Doc inconsistencies: round-1 row 7 claimed the knowledge doc named the probe; "Windows caches the handle" stated as fact; round-trip ranges differed. | Fixed. The knowledge doc now quotes the committed `file-costs` figures from the VPN run; the uncommitted probe's 0.1 ms reopen was not reproduced (64 ms measured) and is reported as such. |
+| 6 | Nit | `file-costs` always ran stat before open, after `main()` had stat-ed every source. | The mode alternates stat-first and open-first per file and documents the earlier size stats (run it on enough files that they are older than the SMB client's file-information cache). |
+| 7 | Nit | `logging.disable` does not silence the `warnings` module (zipfile's overlapped-entries warning names members and local code paths). | Fixed: the benchmark ignores warnings too. |
+
+Nothing above low severity remains after round 2.

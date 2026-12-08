@@ -190,6 +190,28 @@ class ReadThroughFileTests(unittest.TestCase):
                 source.seek(100_000)
                 self.assertEqual(source.read(3_000_000), payload[100_000:3_100_000])
 
+    def test_max_held_bytes_bounds_a_long_sequential_read_and_keeps_the_tail(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "blob.bin"
+            payload = data_block(6_000_000, seed=5)
+            path.write_bytes(payload)
+            budget = 1 << 20
+            with range_reads.open_read_through(path, max_held_bytes=budget) as source:
+                tail_requests = source.requests
+                chunks = []
+                peak = 0
+                while chunk := source.read(16_384):
+                    chunks.append(chunk)
+                    peak = max(peak, source.held_bytes())
+                self.assertEqual(b"".join(chunks), payload)
+                self.assertLessEqual(peak, budget + range_reads.MAX_SEQUENTIAL_FETCH_BYTES
+                                     + range_reads.DEFAULT_TAIL_BYTES)
+                requests = source.requests
+                source.seek(len(payload) - 1000)
+                self.assertEqual(source.read(), payload[-1000:])
+                self.assertEqual(source.requests, requests)  # the tail was kept
+                self.assertGreaterEqual(tail_requests, 1)
+
     def test_seek_and_close_follow_file_semantics(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "tiny.bin"
@@ -329,6 +351,9 @@ class NdaxHeaderParityTests(unittest.TestCase):
                 "zip64_offset_overflow_first": _zip64_header_offset(good, 2**63 + 5, member=0),
                 "zip64_offset_overflow_second": _zip64_header_offset(good, 2**64 - 2, member=1),
                 "zip64_offset_past_end": _zip64_header_offset(good, 2**62, member=0),
+                # Fits an offset, but a buffered read there cannot: the OS refuses it.
+                "zip64_offset_just_under_limit": _zip64_header_offset(good, 2**63 - 1, member=0),
+                "zip64_offset_a_page_under_limit": _zip64_header_offset(good, 2**63 - 4096, member=1),
             }
             for name, data in cases.items():
                 with self.subTest(name):

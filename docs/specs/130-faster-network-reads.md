@@ -1,6 +1,6 @@
 # 130 — Faster network reads: file check, `.ndax` details and Excel workbooks
 
-**Status:** In progress.
+**Status:** Implemented 2026-12-08 on the branch: Parts B and C, Part A measured on the office network and the VPN (no A2 change supported), two review rounds closed. Not merged to `main`.
 **Review document:** [130 review](reviews/130-faster-network-reads-review.md).
 **Branch:** `feature/faster-network-reads`, started from `main` at `046208d8` on 2026-12-07 while
 Spec 129 (`feature/backlog-import-library-fixes`, which already contains the
@@ -173,11 +173,16 @@ Decisions made in this spec (the owner may override them in review):
   128 KiB per request, so a smaller minimum would be a regression), doubling up to 1 MiB while reads
   stay sequential, and stops at the next byte already held. `prefetch(ranges)` merges ranges less
   than 64 KiB apart into one request each and skips the prefetch above 8 MiB. Held chunks are
-  disjoint, so the bytes held never exceed the file size; only overlapping fetches merge (briefly
+  disjoint, so the bytes held never exceed the file size (and `max_held_bytes` bounds them further:
+  the shared workbook of Part C keeps at most 4 MiB, dropping all but the file's tail before a read
+  that would exceed it, so a shared-string table read whole streams through); only overlapping
+  fetches merge (briefly
   holding one more copy of the merged range), and touching ones stay apart so a long sequential
   read costs linear, not quadratic, copying. The open handle judges every seek target, so a bad
   position raises what a plain file raised (`OSError` 22 when negative, the buffered reader's
-  `ValueError` when it does not fit an offset, as a corrupt ZIP64 header offset does). The handle
+  `ValueError` when it does not fit an offset, as a corrupt ZIP64 header offset does), and a read
+  past the end asks the handle as a buffered read would, so an offset the OS cannot read at raises
+  the same `OSError` 22. The handle
   is closed on success, fallback and error, including a failed first read.
 - `_read_ndax_metadata_flat` opens the archive over it and prefetches every `.xml` member's extent
   (local header to the next member) before the unchanged walk. `_NdaxXmlFallback` and the
@@ -311,8 +316,7 @@ not just read and 11.05 s right after. The computer's cache barely mattered for 
   A2 candidates and touches the identity bracket. **Owner decision (2026-12-08):** not in Spec 130;
   recorded in `docs/future-improvements.md` ("Take the file check's size and date from the open
   file instead of a separate network lookup").
-- **Still to do:** the VPN measurement, the link the 87% figure came from, and a fast-link run if
-  one is available.
+- The VPN run (below) was repeated on 2026-12-08.
 
 **Part B on the real share.** Measured with `scripts/benchmark_network_reads.py --modes
 ndax-headers` rather than `benchmark_index_headers.py`: it alternates the two readers file by file
@@ -331,5 +335,54 @@ matched, but the time is the same within 1–4%. A header read is bound by the f
 (about 217 ms here), not by its reads: Windows' SMB client reads ahead through its own cache, so the
 pre-130 reader's four small requests did not become four network round trips. Part B is kept
 because it is parity-proven and Part C reuses it, but it brings no measured time saving on this
-link. For the same reason, Part C's saving is real where it removes opens: each avoided first open
-is worth about 0.2 s here.
+link. Part C removes reopens of a file the same call has just opened; on the VPN run below a reopen
+cost about 64 ms, and the one workbook measured saved about that much.
+
+### Part A — the VPN run (2026-12-08)
+
+The owner connected through the VPN (GlobalProtect; traffic to the server went through its adapter).
+From where the owner was, the VPN's round trip was 30–32 ms, not the 157–245 ms of Spec 128.2's run
+or the 196–226 ms of the first attempt. So this run measures the VPN at office-like latency; the
+slow-VPN condition the 87% figure came from could not be reproduced on the day. Same 283 sources and
+halves; the run completed without a drop.
+
+**File check against the ceiling**, first half (142 files, 97.5 MB), in the order run:
+
+| Run | Time | MB/s |
+|---|---|---|
+| File check (current: 16 threads, 1 MiB), files not read before | 12.44 s | 7.84 |
+| Ceiling, 1 / 4 / 8 / 16 / 32 threads, 1 MiB | 31.28 / 13.30 / 11.50 / 20.82 / 9.58 s | 3.12 / 7.33 / 8.48 / 4.68 / 10.17 |
+| File check repeated | 13.19 s | 7.39 |
+| Ceiling, 32 threads, 1 / 4 / 8 MiB | 15.20 / 10.66 / 12.50 s | 6.41 / 9.15 / 7.80 |
+
+- **Decision rule.** The file check (12.44 and 13.19 s) is 30–38% over the best single ceiling
+  (9.58 s) and 4–10% over the median of the six ceilings at 8 threads or more (12.00 s). The same
+  ceiling setting (32 threads, 1 MiB) took 9.58 s and 15.20 s twenty minutes apart, so the ceiling
+  itself varies by about ±23%, and the file check lies inside that spread. Per file, the copy and
+  hash took a median 1.12 s and 1.21 s.
+- **No A2 change.** As on the office link, nothing measured here points at the read size, the
+  thread count, the sample file (0.33–0.43 s) or large files (none over 64 MB). The A2 trials on the
+  office link found no setting better than the current one beyond the noise.
+
+**What a file costs** (`--modes file-costs`, second half, 141 files; this run timed each file's
+`stat` before its first open, and the mode has since alternated the order):
+
+| Step | Median | p90 |
+|---|---|---|
+| Path `stat` | 160 ms | 172 ms |
+| First open | 211 ms | 231 ms |
+| `fstat` of the open handle | 63 ms | 68 ms |
+| Close | 0.1 ms | 0.1 ms |
+| Second open of the same file | 64 ms | 70 ms |
+
+These reproduce the office probe's stat, open and `fstat` figures, but not its 0.1 ms reopen: a
+second open after closing costs about two round trips here.
+
+**Part B**, second half, 141 `.ndax` files: first round 243 ms before against 239 ms after (median),
+second round 241 ms against 240 ms; 2 read requests per header (20 checked) and every result matched.
+As on the office link, no measurable time saving.
+
+**Part C**, the one `.xlsx` among the 283 sources, four alternating rounds: 646 ms for the first,
+cold read (pre-130 calls), then 165 ms before against 101–103 ms after once warm. The saving matches
+one avoided reopen (about 64 ms). One workbook is an indication, not a measurement of Part C across
+a folder.

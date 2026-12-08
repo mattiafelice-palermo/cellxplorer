@@ -234,12 +234,13 @@ request is a round trip; counting requests on the OS file object (`tests/test_ra
 the reliable local check. Keep its minimum miss at 128 KiB or more: Python 3.14's buffered file
 already reads 128 KiB per request (`io.DEFAULT_BUFFER_SIZE`), so a smaller minimum turns one
 buffered read into several. It opens by path like `zipfile` does, not through `header_io`.
-**What a file costs on the owner's SMB share (Spec 130 A1, 30–35 ms round trip).** A file's first
-open takes 217–246 ms and a path `stat` 100–178 ms, each separately and in either order; an
-`os.fstat` of an open handle 66 ms; a later reopen of the same file 0.1 ms (Windows caches the
-handle); a 64–128 KiB read one round trip. So per-file work on the share is bound by opens and
-stats, not reads: halving a header's read requests (Spec 130 B) changed nothing measurable, while
-removing an open saves about 0.2 s. Count opens and path stats first when optimizing a per-file
+**What a file costs on the owner's SMB share (Spec 130 A1, 30–36 ms round trip, office network
+and VPN).** Measured with `scripts/benchmark_network_reads.py --modes file-costs` (141 files, VPN):
+a path `stat` 160 ms, a file's first open 211 ms, an `os.fstat` of the open handle 63 ms, closing
+0.1 ms, and a second open of the same file after closing 64 ms; a 64–128 KiB read is one round
+trip. So per-file work on the share is bound by opens and stats, not reads: halving a header's read
+requests (Spec 130 B) changed nothing measurable, while removing a first open saves about 0.2 s and
+removing a reopen about 0.06 s (an earlier uncommitted probe's 0.1 ms reopen was not reproduced). Count opens and path stats first when optimizing a per-file
 network path. The server's own cache also matters: a top-speed read of files the server had not
 just read took twice as long. Measure with `scripts/benchmark_network_reads.py` (its `file-costs`
 mode times the stat, first open, `fstat` and reopen per file), splitting the files with
@@ -255,7 +256,9 @@ path, so import is unchanged. Keep new workbook readers on `workbook_archive`, n
 tests mock these readers and assert their calls. python-calamine still opens the file itself: it
 copies a file object wholly into memory, so never give it the read-through object. To count opens
 and requests, patch `io.open` and `builtins.open` with a counting `FileIO` and count
-`python_calamine.load_workbook` calls (`tests/test_workbook_index.py`).
+`python_calamine.load_workbook` calls (`tests/test_workbook_index.py`). The shared archive's
+read-through file is capped at `range_reads.WORKBOOK_MAX_HELD_BYTES` (4 MiB): a reader that reads a
+whole shared-string table would otherwise keep it in memory until the block ends.
 
 Header-only MPR reads use `header_io.py` on Windows: a buffered raw descriptor
 avoids FileIO's implicit full-stat query, and FileBasicInfo/FileStandardInfo supply

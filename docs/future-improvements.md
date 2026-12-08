@@ -958,7 +958,7 @@ Acceptance details to clarify later:
 Found while measuring Spec 130 on the owner's share. The import file check copies and hashes each
 network file (`cache.copy_source_to_staging`) and brackets the read with a path `stat` before and
 after, so it can tell a file that changed during the check. On the share a path `stat` costs
-100–178 ms at a 31–35 ms round trip, while an `os.fstat` of the handle the copy already opened costs
+100–178 ms at a 30–36 ms round trip, while an `os.fstat` of the handle the copy already opened costs
 about 66 ms. Taking the first size and modification time from the open handle would save about
 0.1 s per file on that link, and more over the VPN, without changing the whole-file hash. The
 owner chose to keep it out of Spec 130 (2026-12-08) because it touches the identity bracket.

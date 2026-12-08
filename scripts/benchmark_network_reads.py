@@ -27,9 +27,13 @@ Modes (run in the order given with ``--modes``):
     ``read_header_metadata(fast_excel_hint=True)``) or through
     ``parsing.index_workbook``, alternating per file, then swapped.
 ``file-costs``
-    Per file, timed one after another: a path ``stat``, the first open,
-    ``fstat`` of the open handle, closing it, and a second open (warm). These
-    are the per-file costs that bound small-file work on an SMB share.
+    Per file, timed one after another: a path ``stat`` and the first open (in
+    alternating order, stat first on even files and open first on odd ones),
+    ``fstat`` of the open handle, closing it, and a second open. These are the
+    per-file costs that bound small-file work on an SMB share. Every source's
+    size is read with one ``stat`` before any mode runs, so run this mode on
+    enough files that those stats are older than the SMB client's
+    file-information cache (about 10 s) when this mode reaches them.
 
 The SMB client cache keeps what a mode read, so a mode that runs after
 another on the same files is warm. ``--select even|odd`` splits the folder so
@@ -45,6 +49,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import warnings
 import mmap
 import os
 import shutil
@@ -425,14 +430,16 @@ def run_file_costs(paths: list[Path]) -> dict:
     steps: dict[str, list[float]] = {"stat": [], "first_open": [], "fstat_open_handle": [],
                                      "close": [], "second_open": []}
     errors = 0
-    for path in paths:
+    for index, path in enumerate(paths):
+        stream = None
         try:
-            started = time.perf_counter()
-            os.stat(path)
-            steps["stat"].append(time.perf_counter() - started)
-            started = time.perf_counter()
-            stream = open(path, "rb", buffering=0)  # noqa: SIM115 - closed below, timed
-            steps["first_open"].append(time.perf_counter() - started)
+            for step in (("stat", "first_open") if index % 2 == 0 else ("first_open", "stat")):
+                started = time.perf_counter()
+                if step == "stat":
+                    os.stat(path)
+                else:
+                    stream = open(path, "rb", buffering=0)  # noqa: SIM115 - closed below, timed
+                steps[step].append(time.perf_counter() - started)
             try:
                 started = time.perf_counter()
                 os.fstat(stream.fileno())
@@ -446,6 +453,8 @@ def run_file_costs(paths: list[Path]) -> dict:
             steps["second_open"].append(time.perf_counter() - started)
         except OSError:
             errors += 1
+            if stream is not None and not stream.closed:
+                stream.close()
     report = {"files": len(paths), "errors": errors,
               "per_file": {name: summary(values) for name, values in steps.items()}}
     medians = ", ".join(f"{name} {report['per_file'][name].get('median_s', 0) * 1000:.1f} ms" for name in steps)
@@ -479,8 +488,10 @@ def main(argv: list[str] | None = None) -> dict:
                         help="local testing: classify the folder as a network location")
     parser.add_argument("--json", type=Path, help="write the report here (counts and timings only)")
     args = parser.parse_args(argv)
-    # Library warnings name the files they failed on; the report never does.
+    # Library warnings name the files they failed on, and zipfile's warnings
+    # name members and local code paths; the report never does.
     logging.disable(logging.CRITICAL)
+    warnings.simplefilter("ignore")
 
     modes = [mode.strip() for mode in args.modes.split(",") if mode.strip()]
     unknown = sorted(set(modes) - set(MODES))
@@ -513,6 +524,7 @@ def main(argv: list[str] | None = None) -> dict:
         if not paths:
             raise SystemExit("No supported sources in the folder.")
         if args.json:
+            refuse_real_data_root(args.json, "report location", resolve=False)
             refuse_report_beside_sources(args.json, folder, paths)
         sizes = [path.stat().st_size for path in paths]
         counts: dict[str, int] = {}

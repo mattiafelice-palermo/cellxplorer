@@ -277,6 +277,55 @@ class WorkbookIndexParityTests(unittest.TestCase):
         self.assertEqual(expected[0], neware_excel.InvalidNewareExcelError)
         self.assertEqual(outcome(new_index, missing, True), expected)
 
+    def test_a_whole_shared_string_read_streams_within_the_budget(self):
+        """A `record` header with no shared strings reads the whole table (Spec 130 C)."""
+        import random
+
+        from backend.app.services import range_reads
+
+        path = self.root / "numeric_header.xlsx"
+        rng = random.Random(1)
+        table = (b'<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                 + b"".join(b"<si><t>" + rng.randbytes(24).hex().encode() + b"</t></si>" for _ in range(40_000))
+                 + b"</sst>")
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("xl/workbook.xml",
+                             '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+                             'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                             '<sheets><sheet name="record" sheetId="1" r:id="rId1"/></sheets></workbook>')
+            archive.writestr("xl/_rels/workbook.xml.rels",
+                             '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                             '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>')
+            archive.writestr("xl/worksheets/sheet1.xml",
+                             '<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row>'
+                             '<row r="2"><c r="A2" t="s"><v>0</v></c></row></sheetData></worksheet>')
+            archive.writestr("xl/sharedStrings.xml", table)
+        budget = 256 << 10
+        self.assertGreater(path.stat().st_size, 4 * budget)
+        opened = []
+        real = range_reads.open_read_through
+
+        def spy(source_path, **options):
+            source = real(source_path, **options)
+            opened.append(source)
+            return source
+
+        peak = [0]
+        real_read_range = range_reads.ReadThroughFile._read_range
+
+        def tracking_read_range(source, start, end):
+            data = real_read_range(source, start, end)
+            peak[0] = max(peak[0], source.held_bytes())
+            return data
+
+        for metadata in (True, False):
+            with self.subTest(metadata=metadata):
+                expected = outcome(reference_index, path, metadata)
+                with mock.patch.object(range_reads, "WORKBOOK_MAX_HELD_BYTES", budget),                         mock.patch.object(parsing.range_reads, "open_read_through", spy),                         mock.patch.object(range_reads.ReadThroughFile, "_read_range", tracking_read_range):
+                    self.assertEqual(outcome(new_index, path, metadata), expected)
+        self.assertTrue(opened and all(source.closed for source in opened))
+        self.assertLessEqual(peak[0], budget + range_reads.MAX_SEQUENTIAL_FETCH_BYTES + range_reads.DEFAULT_TAIL_BYTES)
+
     def test_file_is_closed_on_every_path(self):
         from backend.app.services import range_reads
 
