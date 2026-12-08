@@ -2033,6 +2033,62 @@ class SourceAndReplicateTests(unittest.TestCase):
             files, skipped = library._cell_source_files(db, cell_ids=[quiet_cell.id])
             self.assertEqual((files, skipped), ([], 1))
 
+    def test_scheduled_checks_recheck_complete_cells_sources_daily_and_in_bounded_rounds(self):
+        """Spec 131 review round 5 (L3)."""
+        from datetime import timedelta, timezone
+
+        db = self.make_session()
+        now = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
+        with TemporaryDirectory() as tmp_name:
+            tmp = Path(tmp_name)
+            sources = []
+            for index in range(library.SCHEDULED_COMPLETE_RECHECK_LIMIT + 10):
+                _cell, source = self._add_complete_case(
+                    db, tmp, f"gone-{index:03d}", status="offline" if index % 2 else "changing", exists=False,
+                )
+                sources.append(source)
+            # Checked within the day: not due. Never checked or checked long ago: due, oldest first.
+            recent = sources[0]
+            recent.last_source_check_at = (now - timedelta(hours=2)).replace(tzinfo=None)
+            old = sources[1]
+            old.last_source_check_at = (now - timedelta(days=3)).replace(tzinfo=None)
+            for source in sources[2:]:
+                source.last_source_check_at = (now - timedelta(days=1, minutes=source.id)).replace(tzinfo=None)
+            sources[-1].last_source_check_at = None
+            db.commit()
+
+            files, _skipped = library._cell_source_files(
+                db, source_scope="tracked_tails", scheduled=True, now=now,
+            )
+            ids = {f.id for f in files}
+            self.assertEqual(len(files), library.SCHEDULED_COMPLETE_RECHECK_LIMIT)
+            self.assertNotIn(recent.id, ids)
+            self.assertIn(sources[-1].id, ids, "never checked comes first")
+            self.assertIn(old.id, ids)
+            # Manual checks still recheck every one of them.
+            files, _skipped = library._cell_source_files(db, source_scope="tracked_tails")
+            self.assertEqual({f.id for f in files}, {source.id for source in sources})
+
+            # The scheduled job passes the limit through.
+            seen = {}
+            original = library._cell_source_files
+
+            def recording(*args, **kwargs):
+                seen.update(kwargs)
+                return [], 0
+
+            with patch.object(library, "_cell_source_files", side_effect=recording):
+                try:
+                    library.start_source_check_job(db, scan_mode="metadata", source_scope="tracked_tails",
+                                                   trigger="scheduled")
+                finally:
+                    with library._source_check_job_lock:
+                        library._source_check_jobs.clear()
+                        library._latest_source_check_job_id = None
+                    background_jobs.clear_jobs()
+            self.assertTrue(seen.get("scheduled"))
+            self.assertIs(library._cell_source_files, original)
+
     def test_tracked_tail_adoption_revalidates_current_chain_and_identity(self):
         def run_case(case):
             db = self.make_session()

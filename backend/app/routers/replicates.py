@@ -1,7 +1,6 @@
 """Replicate groups: named references to independent cells plus aggregate preview."""
 from __future__ import annotations
 
-from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -432,7 +431,7 @@ def explode_replicate_groups(req: ReplicateExplodeRequest, db: Session = Depends
 def cell_cycle_frame(db: Session, cell: Cell) -> pd.DataFrame:
     hashes, files = analysis_svc.cell_ordered_hashes(db, cell)
     for sf in files:
-        if sf.parse_status in ("unparsed", "error") and Path(sf.path).exists():
+        if sf.parse_status in ("unparsed", "error") and analysis_svc.request_reparse_allowed(sf):
             scanner.parse_file(db, sf)
     refs = analysis_svc.current_source_refs(files)
     stitched, _segments, _missing = stitch.stitch_cycles(refs, CALC_VERSION)

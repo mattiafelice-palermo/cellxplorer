@@ -507,6 +507,15 @@ def usable_parser_identity(source_file: SourceFile) -> str:
     status alone (``online`` reads at the current identity, anything else keeps
     the earlier reading). Only a local path pays the one stat. The answer
     changes only when the stored status, the caches or the local file change.
+
+    Review round 5 (H1): the current identity is used only for a source whose
+    stored status is ``online`` and, for a local path, whose size and modified
+    time still equal its recorded stat of the registered content
+    (`source_location.stat_matches_registered`). A ``changed`` or ``changing``
+    source, or an online one whose stat moved or was never recorded, keeps the
+    earlier reading until a source check or an update from source decides:
+    reparsing it on the request path would hash bytes that no longer match and
+    turn the source into a parse error.
     """
     current = current_parser_identity(source_file)
     registered = getattr(source_file, "parser_version", None)
@@ -533,14 +542,26 @@ def source_readable_without_download_on_request(source_file: SourceFile) -> bool
     from . import network_paths
 
     status = getattr(source_file, "location_status", None)
-    if status == "offline":
+    if status != "online":
+        # Review round 5 (H1): a `changed` or `changing` source is never
+        # re-read on a request path (its bytes no longer match the hash, so a
+        # reparse would fail and mark the source as a parse error); it keeps
+        # the registered reading until it is updated from source.
         return False
     path = getattr(source_file, "path", None)
     if not path:
         return False
     if network_paths.is_network_path(path):
-        return status == "online"
-    return source_readable_without_download(source_file)
+        return True
+    source_stat = source_location.stat_or_none(path)
+    if source_stat is None:
+        return False
+    # Review round 5 (H1): an online local file whose size or modified time
+    # moved since its last check may have changed; only a source check (which
+    # hashes it) decides, so the render keeps the registered reading.
+    if not source_location.stat_matches_registered(source_file, source_stat):
+        return False
+    return _stat_readable_without_download(source_file, source_stat)
 
 
 def source_readable_without_download(source_file: SourceFile) -> bool:
@@ -549,14 +570,55 @@ def source_readable_without_download(source_file: SourceFile) -> bool:
     A stat only. An online-only placeholder counts as readable when Download
     without asking is on (Spec 131 E).
     """
-    from . import cloud_files
-
     source_stat = source_location.stat_or_none(source_file.path)
     if source_stat is None:
         return False
+    return _stat_readable_without_download(source_file, source_stat)
+
+
+def _stat_readable_without_download(source_file: SourceFile, source_stat) -> bool:
+    from . import cloud_files
+
     if not cloud_files.stat_cloud_only(source_stat):
         return True
     return cloud_files.auto_download_enabled(object_session(source_file))
+
+
+def source_online_only_badge(cell, source) -> dict:
+    """A Cell left out because its source is stored online only and has no cache (review round 5, L4)."""
+    return {
+        "kind": "source_online_only",
+        "cell_id": cell.id,
+        "cell_name": cell.name,
+        "file": source.filename,
+        "detail": "Stored online only (OneDrive or SharePoint); reading it would download it, so it "
+        "was not read. Download it or turn on Download without asking in Settings → File search, then Recompute.",
+    }
+
+
+def request_reparse_allowed(source_file: SourceFile, cell=None, badges: list | None = None) -> bool:
+    """Whether a request path may read a source to rebuild its missing cache.
+
+    Review round 5 (L4): a local online-only placeholder is not read (reading
+    downloads it) unless Download without asking is on; the Cell is left out
+    and, when ``badges`` is given, gets a ``source_online_only`` badge. A
+    network path keeps its earlier existence check (placeholders are local).
+    """
+    from . import network_paths
+
+    path = getattr(source_file, "path", None)
+    if not path:
+        return False
+    if network_paths.is_network_path(path):
+        return Path(path).exists()
+    source_stat = source_location.stat_or_none(path)
+    if source_stat is None:
+        return False
+    if _stat_readable_without_download(source_file, source_stat):
+        return True
+    if badges is not None and cell is not None:
+        badges.append(source_online_only_badge(cell, source_file))
+    return False
 
 
 def resolve_source_parser_versions(
@@ -2972,7 +3034,7 @@ def compute(
                     ref.parser_version == current_parser_identity(f)
                     and not cache.has_cycles(f.hash, ref.parser_version, calc_version)
                     and not cache.raw_path(f.hash, ref.parser_version).exists()
-                    and Path(f.path).exists()
+                    and request_reparse_allowed(f, cell, badges)
                 ):
                     if db is not None:
                         scanner.parse_file(db, f)
@@ -4554,7 +4616,7 @@ def compute_time_capacity(
             if (
                 ref.parser_version == current_parser_identity(f)
                 and not cache.raw_path(f.hash, ref.parser_version).exists()
-                and Path(f.path).exists()
+                and request_reparse_allowed(f, cell, badges)
             ):
                 scanner.parse_file(db, f)
                 reparsed = True

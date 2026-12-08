@@ -60,6 +60,12 @@ export const ONLINE_ONLY_LABEL = "Online only";
 export const ONLINE_ONLY_EXPLANATION =
   "Stored online only (OneDrive or SharePoint). CellXplorer does not read it until you preview or import it, because reading downloads the whole file.";
 
+/** Review round 5 (L2): the download dialog's "Don't ask again" turns on the one server-wide
+ * Download without asking, which folder tracking and the AI connection use too; it says so. */
+export const ONLINE_ONLY_DONT_ASK_LABEL = "Don't ask again";
+export const ONLINE_ONLY_DONT_ASK_DESCRIPTION =
+  "Turns on Download without asking: folder tracking and the AI connection will also download online-only files without asking. You can change this in Settings → File search.";
+
 /** Light blue for the online-only cloud icon (owner choice); blue-5 keeps 3:1 on white. */
 export const ONLINE_ONLY_ICON_COLOR = "light-dark(var(--mantine-color-blue-5), var(--mantine-color-blue-3))";
 

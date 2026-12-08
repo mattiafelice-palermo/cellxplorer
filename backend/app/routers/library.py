@@ -11,7 +11,7 @@ from functools import lru_cache
 from time import monotonic
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from time import sleep as _sleep
 from typing import Literal
@@ -1763,6 +1763,28 @@ def _ordered_cell_file_links(cell: Cell) -> list[TestFile]:
 
 # Spec 131 B / review L4: the only sources of a complete Cell a check revisits.
 COMPLETE_CELL_RECHECK_STATUSES = ("offline", "changing")
+# Review round 5 (L3): a scheduled check rechecks such a source at most once a
+# day, and at most this many per round (least recently checked first), so a
+# decommissioned share does not make every round wait on its timeouts. Manual
+# checks recheck them all.
+SCHEDULED_COMPLETE_RECHECK_INTERVAL = timedelta(hours=24)
+SCHEDULED_COMPLETE_RECHECK_LIMIT = 50
+
+
+def _scheduled_complete_rechecks(sources: list[SourceFile], now: datetime) -> list[SourceFile]:
+    """The complete Cells' offline/changing sources a scheduled check revisits this round."""
+    def last_checked(source: SourceFile) -> datetime | None:
+        value = source.last_source_check_at
+        if value is None:
+            return None
+        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+    due = [
+        source for source in sources
+        if (checked := last_checked(source)) is None or now - checked >= SCHEDULED_COMPLETE_RECHECK_INTERVAL
+    ]
+    due.sort(key=lambda source: (last_checked(source) is not None, last_checked(source) or now, source.id))
+    return due[:SCHEDULED_COMPLETE_RECHECK_LIMIT]
 
 
 def _cell_source_files(
@@ -1771,6 +1793,8 @@ def _cell_source_files(
     include_complete: bool = False,
     changed_only: bool = False,
     source_scope: SourceScope = "all_ordered_sources",
+    scheduled: bool = False,
+    now: datetime | None = None,
 ) -> tuple[list[SourceFile], int]:
     if source_scope not in {"all_ordered_sources", "tracked_tails"}:
         raise ValueError(f"Unsupported source scope: {source_scope}")
@@ -1830,10 +1854,16 @@ def _cell_source_files(
             if changed_only and sf.location_status != "changed":
                 continue
             files_by_id[sf.id] = sf
+    rechecks: list[SourceFile] = []
     for cell in offline_complete_cells:
         for link in _ordered_cell_file_links(cell):
-            if link.file.location_status in COMPLETE_CELL_RECHECK_STATUSES:
-                files_by_id.setdefault(link.file.id, link.file)
+            if link.file.location_status in COMPLETE_CELL_RECHECK_STATUSES and link.file.id not in files_by_id:
+                rechecks.append(link.file)
+    rechecks = list({source.id: source for source in rechecks}.values())
+    if scheduled:
+        rechecks = _scheduled_complete_rechecks(rechecks, now or datetime.now(timezone.utc))
+    for source in rechecks:
+        files_by_id.setdefault(source.id, source)
     return list(files_by_id.values()), skipped_complete
 
 
@@ -2947,6 +2977,7 @@ def start_source_check_job(
         cell_ids=cell_ids,
         include_complete=include_complete,
         source_scope=source_scope,
+        scheduled=trigger == "scheduled",
     )
     source_cell_ids = sorted(
         {
@@ -3449,7 +3480,7 @@ def cell_cycles(cell_id: int, db: Session = Depends(get_db)):
     from ..services import scanner
 
     for f in files:
-        if f.parse_status in ("unparsed", "error") and Path(f.path).exists():
+        if f.parse_status in ("unparsed", "error") and analysis_svc.request_reparse_allowed(f):
             scanner.parse_file(db, f)
     refs = analysis_svc.current_source_refs(files)
     stitched, segments, missing = stitch.stitch_cycles(refs, CALC_VERSION)

@@ -5,6 +5,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconCloud, IconInfoCircle } from "@tabler/icons-react";
 import { getOnlineOnlyFileSettings, updateOnlineOnlyFileSettings, type OnlineOnlyFileSettings } from "../api";
 import {
+  ONLINE_ONLY_DONT_ASK_DESCRIPTION,
+  ONLINE_ONLY_DONT_ASK_LABEL,
   ONLINE_ONLY_EXPLANATION,
   ONLINE_ONLY_ICON_COLOR,
   ONLINE_ONLY_LABEL,
@@ -131,8 +133,8 @@ export function OnlineOnlyDownloadModal({
             size="sm"
             checked={dontAsk}
             onChange={(event) => setDontAsk(event.currentTarget.checked)}
-            label="Don't ask again"
-            description="You can change this in Settings → File search."
+            label={ONLINE_ONLY_DONT_ASK_LABEL}
+            description={ONLINE_ONLY_DONT_ASK_DESCRIPTION}
           />
           <Group justify="flex-end" gap="sm">
             {/* Focus starts on Cancel so Enter never starts a large download. */}

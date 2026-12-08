@@ -335,7 +335,8 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
     response says how many (`cv_hold_ends` and a note). In the app's display decimation, hold rows
     take at most an eighth of the budget, like the overlap endpoints.
 34. Complete Cells' sources stuck in `changing` are rechecked like offline ones, and
-    `skipped_complete` counts only complete Cells with nothing rechecked.
+    `skipped_complete` counts only complete Cells with nothing rechecked. (Amended in review
+    round 5, 54: scheduled checks recheck them at most daily, 50 per round.)
 35. The "…" button of the Load cells path bar is named "Edit path" (it opens the editor); its
     tooltip shows the hidden start of the path.
 
@@ -363,6 +364,7 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
 40. The `gcpl22` reading is kept only for a file that cannot be read now without a download
     (missing, or online only with Download without asking off); a local file is rendered at
     `gcpl23` and read again by the render, as before Spec 131. The newer-reader notice says so.
+    (Amended in review round 5, 52: only an `online` file whose stat is the registered one.)
 41. Interactive inspections (Load cells import, folder review, both previews, Add continuation)
     send the download permission only after the user agreed in the Spec 129 question or with
     Download without asking on. A file the listing thought local but the server refused as online
@@ -406,6 +408,38 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
     moves to the next unread file; once every file is read they attach in start-time order in one
     check. Files the user has not appended are still never read. A read file that changes on disk
     loses its approval (it waits for stability again, then follows as an ordinary local file).
+    (Amended in review round 5, 53: while it waits to settle it still holds the later files.)
 51. The scheduled folder pass takes the folder lock without waiting: while an Append's check (which
     may be downloading) holds it, that round's folder pass is skipped (debug log) so the source
     monitor's scheduled checks are not delayed; the next round checks the folders.
+
+**Review round 5** (findings in the review document)
+52. Amends 40 and 45: an unpinned render uses `gcpl23` for a registered `gcpl22` source only when
+    its stored status is `online` and, on a local path, its size and modified time still equal
+    its recorded stat of the registered content (and reading it downloads nothing). A `changed`
+    or `changing` source, or an `online` one whose bytes moved since its last check or that has
+    no recorded stat, keeps the `gcpl22` reading until a source check or an update from source
+    decides; a render therefore never re-reads (and never marks as a parse error) a changed
+    file because of the bump. A network path is still decided from its stored status alone. The
+    newer-reader notice says changed files keep the earlier reading until updated from source.
+53. Amends 37 and 50: a waiting folder-tracking file (online only, approved, read and waiting,
+    or waiting for an earlier file) whose size or modified time changes waits to settle again
+    and still holds every later file, also in an Append's narrow check and when it changes while
+    being read. The mark is kept in the candidate's `stability_state` (`pending_holds_order`);
+    no schema change.
+54. Amends 34: a scheduled (background) source check rechecks a complete Cell's `offline` or
+    `changing` source at most once per 24 hours, using the stored `last_source_check_at`, and at
+    most 50 such sources per round, least recently checked first. Manual checks recheck them all.
+    A recheck that ends in an error or as online only does not stamp `last_source_check_at`, so
+    such a source stays due (a cheap local stat in the online-only case).
+55. The Load cells download dialog's "Don't ask again" says that it turns on Download without
+    asking and that folder tracking and the AI connection will then also download online-only
+    files without asking.
+56. A render that must rebuild a missing cache (Cycles, Time/Capacity, Chargeability, Rate
+    capability; the Cell Database cycle preview and replicate cycle frame) never reads a local
+    online-only placeholder unless Download without asking is on. The Cell is left out with a
+    `source_online_only` badge, grouped in the header as a light-blue notice naming the files
+    ("stored online only; download it or turn on Download without asking, then Recompute").
+    Network paths keep the earlier existence check (placeholders are local). A result computed
+    while the file was not read stays cached under the same key, so after downloading the file
+    the user recomputes, as the notice says.

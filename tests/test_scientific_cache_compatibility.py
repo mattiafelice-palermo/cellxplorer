@@ -230,6 +230,11 @@ class OnlineOnlyIdentityBringForwardTests(unittest.TestCase):
         source = SourceFile(hash=file_hash, path=str(path), filename=path.name, size=len(path.name),
                             ext="mpr", parser_version=previous, parse_status="parsed",
                             capacity_summary_status="ready", location_status="online")
+        if exists:
+            # Registration records the file's stat (review round 5, H1 relies on it).
+            stat = path.stat()
+            source.observed_size = stat.st_size
+            source.observed_mtime_ns = stat.st_mtime_ns
         with self.factory() as db:
             db.add(source)
             db.commit()
@@ -389,6 +394,31 @@ class OnlineOnlyIdentityBringForwardTests(unittest.TestCase):
         with patch.object(scanner.cloud_files, "stat_cloud_only", return_value=True):
             self.assertEqual(analysis_engine.usable_parser_identity(source), previous)
 
+    def test_a_changed_or_unconfirmed_local_source_keeps_the_registered_reading(self):
+        """Review round 5 (H1): a local file is read again at the current
+        identity only while it is `online` and its stat is the registered one."""
+        source, current, previous, cycles = self.seed_registered_predecessor()
+        path = Path(source.path)
+        with patch.object(scanner.cloud_files, "stat_cloud_only", return_value=False):
+            self.assertEqual(analysis_engine.usable_parser_identity(source), current)
+            for status in ("changed", "changing"):
+                source.location_status = status
+                self.assertEqual(analysis_engine.usable_parser_identity(source), previous, status)
+                refs = analysis_engine.current_source_refs([source])
+                stitched, _segments, missing = analysis_engine.stitch.stitch_cycles(refs, cache.CALC_VERSION)
+                self.assertEqual((missing, len(stitched)), ([], len(cycles)))
+            # Online, but the bytes moved since the last check: a check decides, not the render.
+            source.location_status = "online"
+            path.write_bytes(path.read_bytes() + b"appended")
+            self.assertEqual(analysis_engine.usable_parser_identity(source), previous)
+            # Online with no recorded stat: not known to be the registered file.
+            stat = path.stat()
+            source.observed_size, source.observed_mtime_ns = None, None
+            self.assertEqual(analysis_engine.usable_parser_identity(source), previous)
+            source.size = source.observed_size = stat.st_size
+            source.observed_mtime_ns = stat.st_mtime_ns
+            self.assertEqual(analysis_engine.usable_parser_identity(source), current)
+
     def test_no_fallback_for_other_identities_or_without_a_registered_cache(self):
         source, current, previous, _cycles = self.seed_registered_predecessor()
         source.parser_version = current.replace("gcpl23", "gcpl21", 1)
@@ -397,3 +427,125 @@ class OnlineOnlyIdentityBringForwardTests(unittest.TestCase):
         cache.raw_path(source.hash, previous).unlink()
         self.assertEqual(analysis_engine.usable_parser_identity(source), current)
 
+
+
+class RequestPathReparseTests(unittest.TestCase):
+    """Review round 5: a render never turns a changed source into a parse error
+    (H1) and never downloads an online-only file to rebuild a missing cache (L4)."""
+
+    setUp = ScientificCacheCompatibilityTests.setUp
+
+    def seed_cell(self):
+        from app.models import Cell, Test, TestFile
+        from tests.biologic_mpr_fixture import (
+            CELL_217_LIKE_HOLDS, CELL_217_LIKE_INTERVALS, encode_gcpl_log, gcpl_cv_hold_rows,
+            gcpl_cv_hold_settings, write_gcpl_mpr,
+        )
+
+        self.sequence += 1
+        path = write_gcpl_mpr(
+            self.root / f"cell-{self.sequence}.mpr",
+            gcpl_cv_hold_rows(CELL_217_LIKE_HOLDS, interval_s=CELL_217_LIKE_INTERVALS, discharge_rows=0),
+            settings_payload=gcpl_cv_hold_settings(len(CELL_217_LIKE_HOLDS), discharge=False),
+            log_payload=encode_gcpl_log(ole_timestamp=45000.0 + self.sequence),
+            include_log=True,
+        )
+        db = self.factory()
+        self.addCleanup(db.close)
+        source = scanner.ingest_path(db, path, parse_now=True)
+        cell = Cell(name=f"cell {self.sequence}")
+        test = Test(name="internal", cell=cell)
+        db.add_all([cell, test, TestFile(test=test, file=source, position=0)])
+        db.commit()
+        return db, cell, source, path
+
+    def registered_at_predecessor(self, source):
+        """A library registered before the gcpl22 -> gcpl23 bump: caches and registration at gcpl22."""
+        import shutil
+
+        current = source.parser_version
+        previous = parsing.science_equivalent_predecessor_identity(current)
+        shutil.copy(cache.raw_path(source.hash, current), cache.raw_path(source.hash, previous))
+        shutil.copy(cache.cycles_path(source.hash, current), cache.cycles_path(source.hash, previous))
+        for item in list(cache.raw_path(source.hash, current).parent.iterdir()):
+            if "gcpl23" in item.name:
+                item.unlink()
+        self.assertFalse(cache.raw_path(source.hash, current).exists())
+        self.assertTrue(cache.raw_path(source.hash, previous).exists())
+        source.parser_version = previous
+        return current, previous
+
+    def compute(self, db, cell, *, cloud_only=False):
+        spec = analysis_engine.default_spec("probe")
+        spec["selection"]["entries"] = [{"kind": "cell", "ref_id": cell.id}]
+        with (patch.object(scanner.cloud_files, "stat_cloud_only", return_value=cloud_only),
+              patch.object(scanner, "parse_file", wraps=scanner.parse_file) as parse_file):
+            result = analysis_engine.compute(db, spec, None)
+        return result, parse_file
+
+    def test_a_changed_local_source_renders_from_the_registered_cache(self):
+        for scenario in ("changed", "changing", "online, bytes moved"):
+            with self.subTest(scenario=scenario):
+                db, cell, source, path = self.seed_cell()
+                _current, previous = self.registered_at_predecessor(source)
+                with open(path, "ab") as handle:
+                    handle.write(b"\0" * 16)
+                if scenario == "online, bytes moved":
+                    source.location_status = "online"  # its recorded stat is the registered file's
+                else:
+                    stat = path.stat()
+                    source.location_status = scenario
+                    source.observed_size, source.observed_mtime_ns = stat.st_size, stat.st_mtime_ns
+                db.commit()
+                result, parse_file = self.compute(db, cell)
+                parse_file.assert_not_called()
+                db.refresh(source)
+                self.assertEqual((source.parse_status, source.capacity_summary_status, source.parser_version),
+                                 ("parsed", "ready", previous))
+                kinds = {badge["kind"] for badge in result["badges"]}
+                self.assertNotIn("continuation_source_missing", kinds)
+                self.assertNotIn("cache_missing", kinds)
+                self.assertIn("newer_parser", kinds)
+                self.assertTrue(result["cell_series"])
+
+    def test_a_render_never_downloads_an_online_only_file_to_rebuild_its_cache(self):
+        db, cell, source, _path = self.seed_cell()
+        cache.remove_hash_cache(source.hash)
+        self.assertFalse(cache.raw_path(source.hash, source.parser_version).exists())
+        result, parse_file = self.compute(db, cell, cloud_only=True)
+        parse_file.assert_not_called()
+        badges = [badge for badge in result["badges"] if badge["kind"] == "source_online_only"]
+        self.assertEqual([badge["file"] for badge in badges], [source.filename])
+        self.assertIn("Download without asking", badges[0]["detail"])
+        self.assertNotIn("path", badges[0])
+        db.refresh(source)
+        self.assertEqual(source.parse_status, "parsed")
+        # With Download without asking on, the render reads it as before.
+        scanner.cloud_files.set_auto_download(db, True)
+        db.commit()
+        result, parse_file = self.compute(db, cell, cloud_only=True)
+        parse_file.assert_called_once()
+        self.assertNotIn("source_online_only", {badge["kind"] for badge in result["badges"]})
+        # A local file is read as before.
+        cache.remove_hash_cache(source.hash)
+        scanner.cloud_files.set_auto_download(db, False)
+        db.commit()
+        _result, parse_file = self.compute(db, cell, cloud_only=False)
+        parse_file.assert_called_once()
+
+    def test_chargeability_rate_capability_and_preview_paths_use_the_same_guard(self):
+        from app.routers import library, replicates
+        from app.services import chargeability, rate_capability
+
+        for module in (chargeability, rate_capability):
+            source_text = Path(module.__file__).read_text(encoding="utf-8")
+            self.assertIn("engine.request_reparse_allowed(source, cell, badges)", source_text)
+        for module in (library, replicates):
+            self.assertIn("request_reparse_allowed(", Path(module.__file__).read_text(encoding="utf-8"))
+        db, cell, source, _path = self.seed_cell()
+        source.parse_status = "error"
+        db.commit()
+        cache.remove_hash_cache(source.hash)
+        with (patch.object(scanner.cloud_files, "stat_cloud_only", return_value=True),
+              patch.object(scanner, "parse_file", side_effect=AssertionError("online-only file read"))):
+            replicates.cell_cycle_frame(db, cell)

@@ -1007,6 +1007,9 @@ its space changes only these attributes and the pinned/unpinned bits, never size
   online-only refusal) and the hash, is not re-read while held, and is not appendable. Every check lists the whole folder; when the listing completed
   (`_iter_files(watch, listing)`), waiting entries (`online_only`, `download_approved`,
   `waiting_for_earlier`) whose file is gone are deleted, so a renamed file never blocks Append.
+  A waiting file whose size or mtime moves goes back to `pending_stability` but keeps holding
+  later files: `stability_state` is `pending_holds_order` (`holds_later_files`), counted with the
+  unread waiting files, also in an Append's narrow check and when it changes during inspection.
   Startup puts `download_approved` back to `online_only` (`reset_interrupted_appends`, an Append
   runs only in the process that took it), an approved file may be appended again, and the panel
   stops polling and offers Append after `FOLDER_APPEND_STALL_MS` without an outcome.
@@ -1038,8 +1041,17 @@ its space changes only these attributes and the pinned/unpinned bits, never size
   keys, previews, navigation), so the decision never waits on a share: an `offline` source keeps
   the predecessor without a stat, and a network path is decided by its stored `location_status`
   alone (`online` → current, else predecessor); only a local path is stat'ed
-  (`source_readable_without_download_on_request`). Other bumps (Spec 123's MB column, for example) still drop such sources until their
-  cache is rebuilt.
+  (`source_readable_without_download_on_request`). The current identity also needs the stored
+  status `online` and, on a local path, a stat equal to the recorded registered one
+  (`source_location.stat_matches_registered`): a `changed`/`changing` source, or one whose bytes
+  moved since its last check, keeps the predecessor, because the request-path reparse
+  (`scanner.parse_file`) hashes the file and would turn it into a parse error. Other bumps
+  (Spec 123's MB column, for example) still drop such sources until their cache is rebuilt.
+- Request paths that rebuild a missing cache (Cycles, Time/Capacity, Chargeability, Rate
+  capability compute; the Cell Database cycle preview and replicate cycle frame) go through
+  `analysis_engine.request_reparse_allowed`: a local online-only placeholder is not read unless
+  Download without asking is on; the Cell is left out with a `source_online_only` badge (a grouped
+  light-blue header notice). Network paths keep the plain existence check.
 - The live search watcher subscribes to name and last-write changes only, so hydration and
   "Free up space" raise no events. Do not add `FILE_NOTIFY_CHANGE_ATTRIBUTES` without handling
   that.
@@ -1533,8 +1545,11 @@ non-null `observed_size`/`observed_mtime_ns` is a stat of the registered content
 goes missing and returns is found changed again by the next hashing check instead of being put
 back online from a stat. The schema has no registered mtime; without a stored stat the source
 stays `offline` until a check hashes it. Source checks skip
-complete Cells except their sources marked `offline`, which are rechecked alone and flagged
-`recheck_only` so an update-after-check job never adopts a complete Cell's source. The header
+complete Cells except their sources marked `offline` or `changing`, which are rechecked alone and
+flagged `recheck_only` so an update-after-check job never adopts a complete Cell's source. A
+scheduled check rechecks each such source at most once per 24 hours (`last_source_check_at`) and
+at most `SCHEDULED_COMPLETE_RECHECK_LIMIT` per round, least recently checked first, so a
+decommissioned share does not make every round wait on SMB timeouts; manual checks recheck all. The header
 groups these badges and `cache_missing`/`cell_archived` into one notice per kind counting Cells
 (`policies/sourceAvailabilityNotice.ts`); `source_offline` badges carry `path` for its popover,
 and the MCP badge view (`mcp_cycles.plain_badges`) never forwards it.

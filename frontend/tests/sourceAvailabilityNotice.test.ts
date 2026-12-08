@@ -112,3 +112,26 @@ test("review M2: Cells left out for a missing continuation source are one red no
   assert.equal(SOURCE_NOTICE_COLORS.continuation_source_missing, "red");
   assert.equal(sourceNoticeLabel("continuation_source_missing", 1), "1 Cell is left out: a source in its chain has no prepared data.");
 });
+
+test("review round 5 (H1): the newer-reader notice says changed files keep the earlier reading", () => {
+  const [notice] = groupSourceNotices([{ kind: "newer_parser", detail: "", cell_id: 1, cell_name: "A", file: "a.mpr" }]);
+  assert.match(notice.explanation, /unchanged since it was last checked/);
+  assert.match(notice.explanation, /changed \(or may have changed\) until it is updated from source/);
+});
+
+test("review round 5 (L4): Cells left out because a source is stored online only are one light-blue notice", () => {
+  const notices = groupSourceNotices([
+    { kind: "cache_missing", detail: "", cell_id: 1, cell_name: "A" },
+    { kind: "source_online_only", detail: "", cell_id: 1, cell_name: "A", file: "a.mpr" },
+    { kind: "source_online_only", detail: "", cell_id: 1, cell_name: "A", file: "a.mpr" },
+    { kind: "source_offline", detail: "", cell_id: 2, cell_name: "B", path: "D:/b.ndax" },
+  ]);
+  assert.deepEqual(notices.map((n) => n.kind), ["source_offline", "source_online_only", "cache_missing"]);
+  const online = notices[1];
+  assert.equal(online.label, "1 Cell is left out: a source file is stored online only.");
+  assert.deepEqual(online.cells[0].items, ["a.mpr"]);
+  assert.match(online.explanation, /would download it, so it was not read/);
+  assert.match(online.explanation, /Download without asking in Settings → File search, then Recompute/);
+  assert.equal(SOURCE_NOTICE_COLORS.source_online_only, "blue");
+  assert.equal(sourceNoticeLabel("source_online_only", 2, 3), "2 Cells are left out: source files are stored online only.");
+});

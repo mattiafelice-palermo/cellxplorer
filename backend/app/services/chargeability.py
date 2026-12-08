@@ -16,7 +16,6 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
-from pathlib import Path
 from typing import Any, Callable
 
 import numpy as np
@@ -607,7 +606,7 @@ def compute(
             if (
                 parser_version == engine.current_parser_identity(source)
                 and not cache.raw_path(source.hash, parser_version).exists()
-                and Path(source.path).exists()
+                and engine.request_reparse_allowed(source, cell, badges)
             ):
                 scanner.parse_file(db, source)
             reconstructed = dict(

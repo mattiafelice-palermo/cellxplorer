@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  ONLINE_ONLY_DONT_ASK_DESCRIPTION, ONLINE_ONLY_DONT_ASK_LABEL,
   formatDownloadSize, inspectionAllowsDownload, isOnlineOnlyEntry, onlineOnlyAutoDownloadValue, onlineOnlyDownload,
   onlineOnlyImportText, onlineOnlyPreviewSize, onlineOnlyRefusals, OnlineOnlyRefusedError, previewNeedsFreshCloudCheck,
   previewRefusal } from "../src/cloudFiles.ts";
@@ -89,4 +90,13 @@ test("review round 2 L3: no interactive inspection hard-codes the download permi
     const source = readFileSync(new URL(file, import.meta.url), "utf8");
     assert.doesNotMatch(source, /allow_online_only_download:\s*true/, file);
   }
+});
+
+test("review round 5 (L2): Don't ask again says it also covers folder tracking and the AI connection", () => {
+  assert.equal(ONLINE_ONLY_DONT_ASK_LABEL, "Don't ask again");
+  assert.match(ONLINE_ONLY_DONT_ASK_DESCRIPTION, /Download without asking/);
+  assert.match(ONLINE_ONLY_DONT_ASK_DESCRIPTION, /folder tracking and the AI connection will also download online-only files without asking/);
+  assert.match(ONLINE_ONLY_DONT_ASK_DESCRIPTION, /Settings → File search/);
+  const dialog = readFileSync(new URL("../src/components/OnlineOnlyDownload.tsx", import.meta.url), "utf8");
+  assert.match(dialog, /description=\{ONLINE_ONLY_DONT_ASK_DESCRIPTION\}/);
 });

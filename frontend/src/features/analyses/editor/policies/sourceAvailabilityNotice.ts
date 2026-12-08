@@ -2,10 +2,13 @@
 // Pure policy: groups the analysis result's badges by kind and Cell and words each notice.
 // Review round 1 (M2): the per-source "newer parser" and per-Cell "continuation source missing"
 // badges repeat the same way and are grouped too.
+// Review round 5 (L4): a Cell left out because a source with no prepared data is stored online only
+// gets its own notice.
 import type { Badge } from "../../../../api";
 
 export type SourceNoticeKind =
   | "source_offline"
+  | "source_online_only"
   | "continuation_source_missing"
   | "source_changed"
   | "cache_missing"
@@ -16,6 +19,7 @@ export type SourceNoticeKind =
  * reader version and archive state. */
 export const SOURCE_NOTICE_KINDS: readonly SourceNoticeKind[] = [
   "source_offline",
+  "source_online_only",
   "continuation_source_missing",
   "source_changed",
   "cache_missing",
@@ -26,6 +30,8 @@ export const SOURCE_NOTICE_KINDS: readonly SourceNoticeKind[] = [
 /** Colours by meaning (visual style guide): unavailable data red, changed orange, cached/inactive gray. */
 export const SOURCE_NOTICE_COLORS: Readonly<Record<SourceNoticeKind, string>> = {
   source_offline: "red",
+  // Light blue marks online-only files everywhere (a Spec 129 owner decision).
+  source_online_only: "blue",
   continuation_source_missing: "red",
   source_changed: "orange",
   cache_missing: "gray",
@@ -61,7 +67,9 @@ function cellKey(badge: Badge): string {
 
 function badgeItem(badge: Badge): string | null {
   if (badge.kind === "source_offline") return badge.path || badge.file || null;
-  if (badge.kind === "source_changed" || badge.kind === "newer_parser") return badge.file || null;
+  if (badge.kind === "source_changed" || badge.kind === "newer_parser" || badge.kind === "source_online_only") {
+    return badge.file || null;
+  }
   return null;
 }
 
@@ -76,6 +84,8 @@ export function sourceNoticeLabel(kind: SourceNoticeKind, cellCount: number, ite
   switch (kind) {
     case "source_offline":
       return `${cells} ${one ? "uses" : "use"} ${itemCount === 1 ? "a source file" : "source files"} that can't be found. Plots use saved data.`;
+    case "source_online_only":
+      return `${cells} ${one ? "is" : "are"} left out: ${itemCount === 1 ? "a source file is" : "source files are"} stored online only.`;
     case "source_changed":
       return `${cells} ${one ? "has" : "have"} ${itemCount === 1 ? "a source file" : "source files"} that changed since ${itemCount === 1 ? "it was" : "they were"} read. Plots use saved data.`;
     case "cache_missing":
@@ -95,6 +105,8 @@ export function sourceNoticeExplanation(kind: SourceNoticeKind, itemCount: numbe
   switch (kind) {
     case "source_offline":
       return `${these} not at ${itemCount === 1 ? "its" : "their"} last known location. The plots remain correct: they use the data saved when each file was read.`;
+    case "source_online_only":
+      return `${these} stored online only (OneDrive or SharePoint) and ${itemCount === 1 ? "its" : "their"} data isn't prepared yet. Reading ${itemCount === 1 ? "it" : "them"} would download ${itemCount === 1 ? "it" : "them"}, so ${itemCount === 1 ? "it was" : "they were"} not read. Download ${itemCount === 1 ? "it" : "them"} or turn on Download without asking in Settings → File search, then Recompute.`;
     case "source_changed":
       return "The source changed on disk after it was read. The plots remain correct for the data that was read.";
     case "cache_missing":
@@ -102,7 +114,7 @@ export function sourceNoticeExplanation(kind: SourceNoticeKind, itemCount: numbe
     case "continuation_source_missing":
       return "Every source of a Cell is needed to draw it, so these Cells are left out of the plots until their sources are prepared.";
     case "newer_parser":
-      return `${these} shown as read by an earlier version of the file reader; the plots remain correct for that reading. Recompute reads ${itemCount === 1 ? "it" : "them"} again with the newer version where the file is on this computer. A file stored online only keeps the earlier reading until it is downloaded or Download without asking is on, and a file that can't be found until it is back.`;
+      return `${these} shown as read by an earlier version of the file reader; the plots remain correct for that reading. Recompute reads ${itemCount === 1 ? "it" : "them"} again with the newer version where the file is on this computer and unchanged since it was last checked. A file stored online only keeps the earlier reading until it is downloaded or Download without asking is on, a file that changed (or may have changed) until it is updated from source, and a file that can't be found until it is back.`;
     case "cell_archived":
       return "Archived Cells stay in this analysis. The plots remain correct: they use the saved data.";
   }

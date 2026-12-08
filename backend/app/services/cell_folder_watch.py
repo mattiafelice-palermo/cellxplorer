@@ -64,6 +64,12 @@ APPROVED_STATUSES = frozenset({DOWNLOAD_APPROVED_STATUS, READ_WAITING_STATUS})
 PRUNABLE_WAITING_STATUSES = frozenset(
     {ONLINE_ONLY_STATUS, DOWNLOAD_APPROVED_STATUS, WAITING_FOR_EARLIER_STATUS, READ_WAITING_STATUS}
 )
+# Review round 5 (L1): a waiting file whose size or modified time moves goes
+# back to a stability wait, but it still holds every file it held before, so a
+# later file is never appended ahead of it. The wait is marked in
+# `stability_state` (no schema change); it ends when the file settles and is
+# either refused as online only again (and waits) or read.
+HOLDING_STABILITY_STATE = "pending_holds_order"
 logger = logging.getLogger(__name__)
 # One folder pass at a time: the scheduler's and an Append's.
 _pass_lock = threading.Lock()
@@ -314,6 +320,13 @@ def preview_watch_files(config: dict[str, Any], *, limit: int = 200) -> dict[str
     }
 
 
+def holds_later_files(candidate: CellFolderWatchCandidate) -> bool:
+    """A waiting file, or one that was waiting and now waits to settle (review round 5, L1)."""
+    if candidate.status in PRUNABLE_WAITING_STATUSES:
+        return True
+    return candidate.status == "pending_stability" and candidate.stability_state == HOLDING_STABILITY_STATE
+
+
 def _waiting_order_key(candidate: CellFolderWatchCandidate) -> tuple[Any, ...]:
     """Order among files not yet read: their names (nothing else is known)."""
     return _natural_filename_key(candidate.filename or ""), candidate.id or 0
@@ -509,10 +522,14 @@ def _mark_candidate(
     status: str,
     message: str | None = None,
     attempt: bool = False,
+    holds_order: bool = False,
 ) -> None:
     candidate.status = status
     candidate.message = message
-    candidate.stability_state = "stable" if status not in {"pending_stability"} else "pending"
+    if status == "pending_stability":
+        candidate.stability_state = HOLDING_STABILITY_STATE if holds_order else "pending"
+    else:
+        candidate.stability_state = "stable"
     if attempt:
         candidate.attempt_count += 1
 
@@ -620,13 +637,17 @@ def _scan_one_watch(
             or candidate.observed_mtime_ns != stat.st_mtime_ns
         )
         if signature_changed:
+            holds = holds_later_files(candidate)
             candidate.observed_size = stat.st_size
             candidate.observed_mtime_ns = stat.st_mtime_ns
             candidate.first_seen_at = now
             candidate.last_seen_at = now
             candidate.hash = None
             candidate.attempt_count = 0
-            _mark_candidate(candidate, status="pending_stability", message="Waiting for the file to stop changing.")
+            _mark_candidate(candidate, status="pending_stability", message="Waiting for the file to stop changing.",
+                            holds_order=holds)
+            if holds:
+                waiting_unread.append(candidate)
             pending += 1
             continue
         candidate.last_seen_at = now
@@ -635,7 +656,11 @@ def _scan_one_watch(
             continue
         first_seen = _aware(candidate.first_seen_at) or now
         if (now - first_seen).total_seconds() < max(0.0, stability_seconds):
-            _mark_candidate(candidate, status="pending_stability", message="Waiting for the file to stop changing.")
+            holds = holds_later_files(candidate)
+            _mark_candidate(candidate, status="pending_stability", message="Waiting for the file to stop changing.",
+                            holds_order=holds)
+            if holds:
+                waiting_unread.append(candidate)
             pending += 1
             continue
         # Spec 131 E: the shared guard, on the listing's stat: an online-only
@@ -655,15 +680,18 @@ def _scan_one_watch(
 
     # Review round 2 (M2): files of the folder still waiting unread (also the
     # ones an Append's narrow check skipped) hold back every later new file.
+    # Review round 5 (L1): so does a waiting file now waiting to settle.
     listed_waiting = [
         candidate
         for candidate in db.query(CellFolderWatchCandidate)
         .filter(
             CellFolderWatchCandidate.watch_id == watch.id,
-            CellFolderWatchCandidate.status.in_(sorted(UNREAD_WAITING_STATUSES)),
+            CellFolderWatchCandidate.status.in_(sorted({*UNREAD_WAITING_STATUSES, "pending_stability"})),
         )
         .all()
-        if candidate.path in listed_paths and candidate.path not in checked_paths
+        if candidate.path in listed_paths
+        and candidate.path not in checked_paths
+        and (candidate.status in UNREAD_WAITING_STATUSES or holds_later_files(candidate))
     ]
     waiting_unread.extend(listed_waiting)
     if listing["complete"]:
@@ -686,6 +714,7 @@ def _scan_one_watch(
     # first and held after reading, so its approval is never lost.
     earliest = min(waiting_unread, key=_waiting_order_key) if waiting_unread else None
     earliest_key = _natural_filename_key(earliest.filename or "") if earliest is not None else None
+    late_holders: list[CellFolderWatchCandidate] = []
     for path, normalized, candidate, approved in to_inspect:
         held = earliest is not None and (
             watch.ordering_rule != "filename"
@@ -721,6 +750,7 @@ def _scan_one_watch(
             or post_inspection_stat.st_size != inspection.size
             or post_inspection_stat.st_mtime_ns != inspection.mtime_ns
         ):
+            holds = holds_later_files(candidate)
             candidate.observed_size = post_inspection_stat.st_size if post_inspection_stat else None
             candidate.observed_mtime_ns = post_inspection_stat.st_mtime_ns if post_inspection_stat else None
             candidate.first_seen_at = now
@@ -729,7 +759,10 @@ def _scan_one_watch(
                 candidate,
                 status="pending_stability",
                 message="The file changed during inspection; waiting for it to settle.",
+                holds_order=holds,
             )
+            if holds:
+                late_holders.append(candidate)
             pending += 1
             continue
         candidate.hash = inspection.hash
@@ -775,6 +808,30 @@ def _scan_one_watch(
             pending += 1
             continue
         candidates.append((candidate, inspection))
+
+    if late_holders:
+        # Review round 5 (L1): a waiting file that changed while it was read
+        # in this check holds the files it would have held, here as well.
+        late = min(late_holders, key=_waiting_order_key)
+        late_key = _natural_filename_key(late.filename or "")
+        kept: list[tuple[CellFolderWatchCandidate, Any]] = []
+        for candidate, inspection in candidates:
+            if watch.ordering_rule == "filename" and _natural_filename_key(candidate.filename or "") < late_key:
+                kept.append((candidate, inspection))
+                continue
+            if candidate.status in APPROVED_STATUSES:
+                # Read with the user's approval: it keeps the approval and hash.
+                _mark_candidate(candidate, status=READ_WAITING_STATUS, message=read_waiting_message(late.filename))
+                pending += 1
+                continue
+            candidate.hash = None
+            _mark_candidate(
+                candidate,
+                status=WAITING_FOR_EARLIER_STATUS,
+                message=waiting_for_earlier_message(late.filename, watch.ordering_rule),
+            )
+            pending += 1
+        candidates = kept
 
     ordered = sorted(
         candidates,

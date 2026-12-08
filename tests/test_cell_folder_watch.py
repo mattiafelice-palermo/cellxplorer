@@ -932,6 +932,97 @@ class OnlineOnlyFolderWatchOrderTests(unittest.TestCase):
                 finally:
                     engine.dispose()
 
+    def test_a_waiting_file_that_changes_still_holds_later_files(self):
+        """Review round 5 (L1): a waiting online-only file whose size or modified
+        time moves waits to settle again, and still holds the later files."""
+        for ordering_rule in ("filename", "timestamp_filename_hash"):
+            with self.subTest(ordering_rule=ordering_rule):
+                db, engine = self.make_session()
+                try:
+                    with TemporaryDirectory() as directory:
+                        folder = Path(directory)
+                        cell, watch = self.add_watch(db, folder)
+                        watch.ordering_rule = ordering_rule
+                        db.commit()
+                        waiting = folder / "part-02.ndax"
+                        waiting.write_bytes(b"c" * 2048)
+                        later = folder / "part-03.ndax"
+                        later.write_bytes(b"d" * 4096)
+                        self.cloud_sizes = {2048, 2560}
+                        inspections = {
+                            waiting.name: self.inspection(waiting, hash_value="b" * 64, start_time="2026-08-20T10:00:00"),
+                            later.name: self.inspection(later, hash_value="c" * 64, start_time="2026-08-21T10:00:00"),
+                        }
+                        attach = Mock()
+                        with ExitStack() as stack:
+                            for item in self.patches(inspections, attach):
+                                stack.enter_context(item)
+                            self.scan(db, 0)
+                            self.scan(db, 1)
+                            rows = self.by_name(db)
+                            self.assertEqual(rows["part-02.ndax"].status, cell_folder_watch.ONLINE_ONLY_STATUS)
+                            self.assertEqual(rows["part-03.ndax"].status, cell_folder_watch.WAITING_FOR_EARLIER_STATUS)
+                            # The waiting file changes in the cloud (still online only).
+                            waiting.write_bytes(b"e" * 2560)
+                            self.scan(db, 2)
+                            rows = self.by_name(db)
+                            self.assertEqual(rows["part-02.ndax"].status, "pending_stability")
+                            self.assertTrue(cell_folder_watch.holds_later_files(rows["part-02.ndax"]))
+                            self.assertEqual(rows["part-03.ndax"].status, cell_folder_watch.WAITING_FOR_EARLIER_STATUS)
+                            attach.assert_not_called()
+                            # Settled: it waits for its Append again, the later file still behind it.
+                            self.scan(db, 3)
+                            rows = self.by_name(db)
+                            self.assertEqual(rows["part-02.ndax"].status, cell_folder_watch.ONLINE_ONLY_STATUS)
+                            self.assertEqual(rows["part-03.ndax"].status, cell_folder_watch.WAITING_FOR_EARLIER_STATUS)
+                            attach.assert_not_called()
+                finally:
+                    engine.dispose()
+
+    def test_a_file_held_by_a_settling_waiting_file_is_held_in_a_narrow_check_too(self):
+        """Review round 5 (L1): an Append's narrow check counts a waiting file now
+        settling (not in the check) among the files that hold the others."""
+        db, engine = self.make_session()
+        try:
+            with TemporaryDirectory() as directory:
+                folder = Path(directory)
+                cell, watch = self.add_watch(db, folder)
+                watch.ordering_rule = "filename"
+                db.commit()
+                settling = folder / "part-02.ndax"
+                settling.write_bytes(b"c" * 2048)
+                later = folder / "part-03.ndax"
+                later.write_bytes(b"d" * 3072)
+                self.cloud_sizes = {2048, 3072}
+                inspections = {
+                    settling.name: self.inspection(settling, hash_value="b" * 64),
+                    later.name: self.inspection(later, hash_value="c" * 64),
+                }
+                attach = Mock()
+                with ExitStack() as stack:
+                    for item in self.patches(inspections, attach):
+                        stack.enter_context(item)
+                    self.scan(db, 0)
+                    self.scan(db, 1)
+                    rows = self.by_name(db)
+                    # part-02 was waiting and now waits to settle; part-03 is appended.
+                    cell_folder_watch._mark_candidate(
+                        rows["part-02.ndax"], status="pending_stability", message="settling", holds_order=True,
+                    )
+                    rows["part-03.ndax"].status = cell_folder_watch.DOWNLOAD_APPROVED_STATUS
+                    db.commit()
+                    cell_folder_watch._scan_one_watch(
+                        db, watch, now=datetime(2026, 8, 20, tzinfo=timezone.utc) + timedelta(minutes=2),
+                        stability_seconds=0, retry_count=3, only_paths={rows["part-03.ndax"].path},
+                    )
+                    db.commit()
+                    attach.assert_not_called()
+                    rows = self.by_name(db)
+                    self.assertEqual(rows["part-03.ndax"].status, cell_folder_watch.READ_WAITING_STATUS)
+                    self.assertIn("part-02.ndax", rows["part-03.ndax"].message)
+        finally:
+            engine.dispose()
+
     def test_only_the_earliest_waiting_file_can_be_appended(self):
         db, engine = self.make_session()
         try:
