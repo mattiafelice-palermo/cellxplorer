@@ -18,6 +18,7 @@ Newest first. "by" means the idea already existed on that date; its exact propos
 
 | Proposed (ISO week) | Idea | Section |
 |---|---|---|
+| 2026-12-08 (W50) | Take the file check's size and date from the open file instead of a separate network lookup | Performance and reliability |
 | 2026-12-07 (W50) | Replace the flood of "source offline" badges in the analysis header | User interface and experience |
 | 2026-12-06 (W49) | Check how OneDrive and SharePoint on-demand files are handled | Import, parsing, and data management |
 | 2026-12-06 (W49) | Show BioLogic charge-CV current reconstructed from ΔQ/Δt, checked against EC-Lab | Analysis and scientific capabilities |
@@ -116,10 +117,11 @@ entries and a quick look at the code; rescore an idea when you learn more.
 | 37 | Configurable folder-browser columns and sorting | 2 | 3 | 1 | 1.00 |
 | 38 | Highlight curve points on hover | 2 | 2 | 2 | 1.00 |
 | 39 | Profile the folder walk during the daily index check on network locations | 2 | 2 | 2 | 1.00 |
-| 40 | Isolate updater process shutdown by release channel | 3 | 3 | 4 | 0.86 |
-| 41 | Click a plot element to edit its settings | 3 | 5 | 3 | 0.75 |
-| 42 | Make automatic updates non-interactive | 3 | 4 | 5 | 0.67 |
-| 43 | Recognize an original source that supersedes a portable-report copy: steps 2–3, detect and relink | 3 | 5 | 4 | 0.67 |
+| 40 | Take the file check's size and date from the open file instead of a separate network lookup | 2 | 1 | 3 | 1.00 |
+| 41 | Isolate updater process shutdown by release channel | 3 | 3 | 4 | 0.86 |
+| 42 | Click a plot element to edit its settings | 3 | 5 | 3 | 0.75 |
+| 43 | Make automatic updates non-interactive | 3 | 4 | 5 | 0.67 |
+| 44 | Recognize an original source that supersedes a portable-report copy: steps 2–3, detect and relink | 3 | 5 | 4 | 0.67 |
 
 Notes on the ranking:
 
@@ -950,6 +952,26 @@ Acceptance details to clarify later:
 - Whether files that keep failing their header read should back off instead of being re-read on
   every check (see the "Reconnecting" idea in the import section).
 - How a faster walk interacts with live monitoring and reconciliation, so no change is missed.
+
+### Take the file check's size and date from the open file instead of a separate network lookup — 2026-12-08 (W50)
+
+Found while measuring Spec 130 on the owner's share. The import file check copies and hashes each
+network file (`cache.copy_source_to_staging`) and brackets the read with a path `stat` before and
+after, so it can tell a file that changed during the check. On the share a path `stat` costs
+100–178 ms at a 31–35 ms round trip, while an `os.fstat` of the handle the copy already opened costs
+about 66 ms. Taking the first size and modification time from the open handle would save about
+0.1 s per file on that link, and more over the VPN, without changing the whole-file hash. The
+owner chose to keep it out of Spec 130 (2026-12-08) because it touches the identity bracket.
+
+Acceptance details to clarify later:
+
+- Whether an `fstat` of the open handle reports the same size and modification time as the path
+  `stat` on SMB, local disks and OneDrive placeholders, so the before/after comparison keeps
+  catching a file that changes during the check.
+- Whether the closing `stat` can also move to the handle, or must stay a path `stat` to see a
+  replaced file.
+- The saving measured with `scripts/benchmark_network_reads.py --modes file-costs,inspection` on the
+  fast link and the VPN.
 
 ## Packaging, deployment, and maintenance
 

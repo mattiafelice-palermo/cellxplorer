@@ -222,9 +222,8 @@ Decisions made in this spec (the owner may override them in review):
   read tried the Neware fast reader first, which loads the workbook in calamine before finding no
   `record` sheet. If calamine cannot load the workbook, the result is a metadata error instead of
   Maccor metadata. Skipping that load would save calamine's open for every Maccor workbook but would
-  change the result for such a workbook, so it stays. **Owner decision for review:** drop it, and
-  accept Maccor metadata (as import already gives, through its openpyxl fallback) where indexing
-  showed an error.
+  change the result for such a workbook, so it stays. **Owner decision (2026-12-08):** keep the
+  load as it is, for identical results.
 - **C-1 counts** through `inspect_fact` (`tests/test_workbook_index.py`): Python opens of the file,
   python-calamine loads (each opens the file itself; its reads happen in Rust and are not counted),
   and read requests on the OS file object.
@@ -260,8 +259,9 @@ other file) so a header run and a file-check run could each start on files the c
 read. Top-speed ("ceiling") reads use `FILE_FLAG_NO_BUFFERING`, so they cross the network every
 time.
 
-**The VPN run (196–226 ms round trip) did not complete.** The share became unreachable during the
-first file check, and again later; no VPN figure is recorded. The runs below are on the owner's
+**The first VPN run (196–226 ms round trip) did not complete.** The share became unreachable during
+the first file check, and again later. The owner asked for the VPN run to be repeated when they are
+on the VPN (2026-12-08); it is not recorded as skipped. The runs below are on the owner's
 office network, 30–35 ms round trip (the link of the Spec 128 runs), except the first file check,
 which started while the round trip was still unsettled (45–320 ms).
 
@@ -308,7 +308,9 @@ not just read and 11.05 s right after. The computer's cache barely mattered for 
   copy brackets its read with a path `stat` before and after (`cache.copy_source_to_staging`).
   Replacing the first `stat` with an `fstat` of the handle it then reads would save about 0.1 s per
   file on this link, more on the VPN, without changing the whole-file hash. It is not one of the
-  A2 candidates and touches the identity bracket, so it is left as a finding for the owner.
+  A2 candidates and touches the identity bracket. **Owner decision (2026-12-08):** not in Spec 130;
+  recorded in `docs/future-improvements.md` ("Take the file check's size and date from the open
+  file instead of a separate network lookup").
 - **Still to do:** the VPN measurement, the link the 87% figure came from, and a fast-link run if
   one is available.
 
