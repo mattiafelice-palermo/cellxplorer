@@ -93,7 +93,7 @@ export function sourceNoticeLabel(kind: SourceNoticeKind, cellCount: number, ite
     case "continuation_source_missing":
       return `${cells} ${one ? "is" : "are"} left out: a source in ${one ? "its" : "their"} chain has no prepared data.`;
     case "newer_parser":
-      return `${cells} ${one ? "was" : "were"} read with an earlier file reader. Recompute to update.`;
+      return `${cells} ${one ? "was" : "were"} read with an earlier file reader. Plots use saved data.`;
     case "cell_archived":
       return `${cells} ${one ? "is" : "are"} archived. Plots use saved data.`;
   }

@@ -62,3 +62,14 @@ against the code before it was fixed.
 | L2 | Low | "Don't ask again" silently widened to folder tracking and the AI connection. | Fixed. The checkbox says so. Decision 55. |
 | L3 | Low | Scheduled checks stat'ed every offline source of every complete Cell every round. | Fixed. Scheduled passes recheck each at most once a day, 50 per round, oldest first; manual checks recheck all. Decision 54. |
 | L4 | Low (pre-existing) | A request-path reparse (e.g. after cleaning the cache) downloaded an online-only file silently. | Fixed. Not read unless Download without asking is on; the Cell is left out with an "online only" notice. Decision 56. |
+
+## Round 6 (reviewed up to bf4d6743; fixes in 5c0b412e and the commit recording this round)
+
+| ID | Severity | Finding | Resolution |
+|---|---|---|---|
+| M1 | Medium | A network source marked `online` still resolved to the newer reader, so a render could hash it over the share, fail on a grown file, mark it a parse error and drop the Cell. | Fixed. A network source keeps its registered earlier reading whenever that cache exists, with no stat on request paths; the startup bring-forward or Update from source builds the newer one. Decision 57 (amends 40, 45, 52). The notice's short label no longer says "Recompute to update" (untrue for network files); it says plots use saved data. |
+| L1 | Low | A file written during its header read could be listed as damaged. | Fixed. The after-read stat check also runs on the exception path. Decision 58. |
+| L2 | Low | Retry on a settling waiting file dropped its hold on later files. | Fixed. Retry keeps the hold. Decision 59. |
+| L3 | Low | After changing a watch's pattern, stale waiting entries blocked Append on real files. | Fixed. Unmatched waiting entries are dropped on save and on each check. Decision 60. |
+| L4 | Low | The online-only guard stat'ed network paths. | Fixed. No stat of network paths, mapped drives included. Decision 61. |
+| L5 | Low | The canonical-data doc described an older identity rule. | Fixed. |
