@@ -1559,7 +1559,12 @@ Source availability (Spec 131 B): cached views rebuild `source_offline`/`source_
 from `SourceFile.location_status` only, never by statting files. The stored status is corrected by
 a fresh compute (its stat sets a missing file `offline` and puts a found `offline` file back
 `online` only when its size and mtime equal the stored stat of the registered content) and by
-source checks. Invariant (`services/source_location.py`): on a source not marked `changed`, a
+source checks. Family workers hold path-less `WorkerSource` copies (`path=""`), so a worker never
+checks sources (`compute(None, ...)` skips `source_status_badges`); for a promoted Cycles miss the
+owner runs `analysis_engine.apply_source_status` after the merge with the same rule. A missing
+cache whose source was not read because it is online only or can't be found gets that cause's
+notice only, never `cache_missing` ("Recompute prepares it"); online-only also replaces the
+chain notice (`left_out_only_online`, `missing_cache_notices`). Invariant (`services/source_location.py`): on a source not marked `changed`, a
 non-null `observed_size`/`observed_mtime_ns` is a stat of the registered content; leaving
 `changed` for `offline`/`changing` clears it (use `set_location_status`), so a changed file that
 goes missing and returns is found changed again by the next hashing check instead of being put

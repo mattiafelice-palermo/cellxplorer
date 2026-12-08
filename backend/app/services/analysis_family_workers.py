@@ -926,6 +926,12 @@ def try_compute_family(
             request_context,
             provenance,
         )
+        if family == "cycles" and db is not None:
+            # Review round 8 (H1): the serial Cycles path checks each source
+            # file; workers cannot (their copies carry no path), so the owner
+            # does it here with the same rule and badges.
+            analysis_engine.apply_source_status(db, request_context, result)
+            result["badges"] = _dedupe_badges(result["badges"])
         if diagnostics is not None:
             diagnostics["finalization_ms"] = (perf_counter() - finalize_started) * 1000.0
         return result

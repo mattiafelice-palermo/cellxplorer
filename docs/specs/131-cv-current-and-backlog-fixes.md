@@ -511,3 +511,31 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
     the reusable path, which is not cheap and safe in a review fix. The reach is every GCPL
     source with a verified CV hold; those Cells use the indexed reader for Time navigation (as
     every source did before Spec 058's arrays were prepared).
+
+**Review round 8** (findings in the review document)
+67. Family workers never check source files: their source copies carry no path, and a stat of
+    `""` fails, which flagged every source of a promoted (4+ Cell) Cycles miss offline. `compute`
+    without a session skips the source check and emits no availability badges; the owner runs the
+    same check (`analysis_engine.apply_source_status`, the serial rule: stat, mark `offline`, put a
+    found `offline` file back `online` when its stat is the registered one, `source_changed`)
+    after merging, so serial and worker results carry the same availability badges (order may
+    differ) and the Part B reset works for multi-Cell analyses. Steps, DCIR, Chargeability, Rate
+    and Time/Capacity computes never statted sources (their availability badges come from stored
+    status), so nothing changes there.
+68. One cause, one notice (amends decisions on the online-only notice): a source whose missing
+    cache was not rebuilt because it is online only gets only `source_online_only` (no
+    `cache_missing`, and no `continuation_source_missing` when every missing source of the chain
+    is online only). A source that can't be found gets no `cache_missing`; it keeps
+    `source_offline` and the chain notice, since the offline notice says the plots use saved data
+    and only the chain notice says the Cell is left out. A missing cache at a pinned older identity
+    keeps `cache_missing` as before. Cycles and Time/Capacity both; the `cache_missing`
+    explanation now says Recompute prepares it when its source file can be read.
+69. MCP `list_sources`/`inspect_sample` source times use `inspection_parser_identity` (decision
+    62), so a source registered by the science-equivalent earlier reader reports its times.
+70. The file preview of a CP source with electrodes follows the request-path rules: while
+    `usable_parser_identity` keeps the registered science-equivalent cache (online only, network,
+    changed, offline), the preview uses it and reads nothing; otherwise it reads the file only when
+    `source_readable_without_download_on_request` allows (local, online, unchanged stat, not an
+    online-only placeholder unless Download without asking is on) and refuses with 409 instead.
+    A file on a network share is therefore no longer reparsed by this preview (conservative: no
+    SMB hash on the request thread); the background bring-forward prepares it.

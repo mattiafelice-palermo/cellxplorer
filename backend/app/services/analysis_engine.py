@@ -630,6 +630,47 @@ def source_online_only_badge(cell, source) -> dict:
     }
 
 
+def _reparse_or_record_unreadable(
+    source_file: SourceFile,
+    cell,
+    badges: list,
+    online_only_hashes: set[str],
+    unreadable_hashes: set[str],
+) -> bool:
+    """:func:`request_reparse_allowed`, recording why a source was not read.
+
+    Review round 8 (L1): a source stored online only gets its own notice; one
+    that can't be found has the offline notice. Neither gets a "Recompute
+    prepares it" notice, which would be untrue.
+    """
+    before = len(badges)
+    if request_reparse_allowed(source_file, cell, badges):
+        return True
+    if len(badges) > before:
+        online_only_hashes.add(source_file.hash)
+    else:
+        unreadable_hashes.add(source_file.hash)
+    return False
+
+
+def left_out_only_online(missing, online_only_hashes: set[str]) -> bool:
+    """Whether every missing source of an incomplete chain is online only.
+
+    Review round 8 (L1): the online-only notice already says the Cell is left
+    out, so the chain notice would repeat the same cause.
+    """
+    return bool(missing) and all(h in online_only_hashes for h in missing)
+
+
+def missing_cache_notices(missing, online_only_hashes: set[str], unreadable_hashes: set[str]) -> list[str]:
+    """Missing-cache hashes that get the "Recompute prepares it" notice.
+
+    Review round 8 (L1): not a source Recompute would refuse to read (online
+    only) or can't find; those have their own notices.
+    """
+    return [h for h in missing if h not in online_only_hashes and h not in unreadable_hashes]
+
+
 def request_reparse_allowed(source_file: SourceFile, cell=None, badges: list | None = None) -> bool:
     """Whether a request path may read a source to rebuild its missing cache.
 
@@ -2918,6 +2959,75 @@ def _source_offline_badge(cell, source) -> dict:
     }
 
 
+def source_status_badges(db: Session, cell, files) -> tuple[list[dict], set[str]]:
+    """Check each source's file and return its availability badges.
+
+    Needs the owner's session and its real source rows (with their paths): a
+    file that can't be found is marked offline, and an offline mark whose file
+    is back with its registered stat is cleared (Spec 131 B). Returns the
+    badges and the hashes of the sources that can't be found.
+    """
+    badges: list[dict] = []
+    offline: set[str] = set()
+    for f in files:
+        source_stat = source_location.stat_or_none(f.path)
+        if source_stat is None:
+            if f.location_status != "offline":
+                source_location.set_location_status(f, "offline")
+                db.commit()
+            badges.append(_source_offline_badge(cell, f))
+            offline.add(f.hash)
+            continue
+        if (
+            f.location_status == "offline"
+            and source_location.stat_matches_registered(f, source_stat)
+        ):
+            # Spec 131 B: the file is reachable again, so the stale mark
+            # goes. "changed" and "changing" are a source check's
+            # findings and stay until a check or an update clears them.
+            # Review round 2 (M1): only when its stat is the registered
+            # file's; otherwise a hashing source check decides.
+            f.location_status = "online"
+            db.commit()
+        if f.location_status == "offline":
+            # Found again but not yet confirmed to be the registered file:
+            # the notice stays, as in cached views, until a source check.
+            badges.append(_source_offline_badge(cell, f))
+            offline.add(f.hash)
+            continue
+        if f.location_status == "changed":
+            badges.append(
+                {"kind": "source_changed", "cell_id": cell.id, "cell_name": cell.name,
+                 "file": f.filename,
+                 "detail": "Source data changed since computed. Showing cached result — "
+                 "recompute explicitly to update."})
+    return badges, offline
+
+
+def apply_source_status(db: Session, request_context: Any, result: dict) -> None:
+    """Owner-side source check for a Cycles result merged from family workers.
+
+    Review round 8 (H1): workers hold path-less copies of the sources and
+    never check them, so the owner runs the same check and offline→online
+    rule as the serial path and adds the same badges.
+    """
+    badges = [
+        badge for badge in (result.get("badges") or [])
+        if badge.get("kind") not in {"source_offline", "source_changed"}
+    ]
+    seen: set[int] = set()
+    for unit in request_context.units:
+        cell = unit["cell"]
+        if cell.id in seen:
+            continue
+        seen.add(cell.id)
+        status, _offline = source_status_badges(
+            db, cell, list(request_context.files_by_cell[cell.id])
+        )
+        badges.extend(status)
+    result["badges"] = badges
+
+
 def availability_badges(
     db: Session,
     spec: dict,
@@ -3062,17 +3172,23 @@ def compute(
         # identity and never reparses the current source under it (Spec
         # 040.3: pinned historical caches must not be silently relabeled).
         reparsed = False
+        # Review round 8 (L1): sources whose missing cache could not be
+        # rebuilt because they are online only or can't be found.
+        online_only_hashes: set[str] = set()
+        unreadable_hashes: set[str] = set()
         if calc_at_current:
             for f, ref in zip(files, refs):
                 if (
                     ref.parser_version == current_parser_identity(f)
                     and not cache.has_cycles(f.hash, ref.parser_version, calc_version)
                     and not cache.raw_path(f.hash, ref.parser_version).exists()
-                    and request_reparse_allowed(f, cell, badges)
                 ):
-                    if db is not None:
-                        scanner.parse_file(db, f)
-                    reparsed = True
+                    if _reparse_or_record_unreadable(
+                        f, cell, badges, online_only_hashes, unreadable_hashes
+                    ):
+                        if db is not None:
+                            scanner.parse_file(db, f)
+                        reparsed = True
 
         _cycles_profile_finished(
             profiling,
@@ -3134,7 +3250,7 @@ def compute(
                 )
         else:
             protocol_cycles = {"only": set(), "excluded": set(), "hidden": set()}
-            badges.append(
+            continuation_badge = (
                 {
                     "kind": "continuation_source_missing",
                     "cell_id": cell.id,
@@ -3156,38 +3272,14 @@ def compute(
         )
 
         source_status_started = _cycles_profile_started(profiling)
-        for f in files:
-            source_stat = source_location.stat_or_none(f.path)
-            if source_stat is None:
-                if f.location_status != "offline" and db is not None:
-                    source_location.set_location_status(f, "offline")
-                    db.commit()
-                badges.append(_source_offline_badge(cell, f))
-                continue
-            if (
-                f.location_status == "offline"
-                and db is not None
-                and source_location.stat_matches_registered(f, source_stat)
-            ):
-                # Spec 131 B: the file is reachable again, so the stale mark
-                # goes. "changed" and "changing" are a source check's
-                # findings and stay until a check or an update clears them.
-                # Review round 2 (M1): only when its stat is the registered
-                # file's; otherwise a hashing source check decides.
-                f.location_status = "online"
-                db.commit()
-            if f.location_status == "offline":
-                # Found again but not yet confirmed to be the registered file:
-                # the notice stays, as in cached views, until a source check.
-                badges.append(_source_offline_badge(cell, f))
-                continue
-            if f.location_status == "changed":
-                badges.append(
-                    {"kind": "source_changed", "cell_id": cell.id, "cell_name": cell.name,
-                     "file": f.filename,
-                     "detail": "Source data changed since computed. Showing cached result — "
-                     "recompute explicitly to update."})
-        for h in missing:
+        if db is not None:
+            # Review round 8 (H1): a family worker (no session) holds copies
+            # of the sources without their paths, so it cannot check them;
+            # the owner checks them after merging (apply_source_status).
+            badges.extend(source_status_badges(db, cell, files)[0])
+        if not complete and not left_out_only_online(missing, online_only_hashes):
+            badges.append(continuation_badge)
+        for h in missing_cache_notices(missing, online_only_hashes, unreadable_hashes):
             missing_identity = source_versions.get(h, "unknown")
             badges.append(
                 {"kind": "cache_missing", "cell_id": cell.id, "cell_name": cell.name,
@@ -4646,11 +4738,15 @@ def compute_time_capacity(
         all_pinned_versions.extend(source_versions[f.hash] for f in files)
         all_current_versions.extend(current_parser_identity(f) for f in files)
         reparsed = False
+        online_only_hashes: set[str] = set()
+        unreadable_hashes: set[str] = set()
         for f, ref in zip(files, refs):
             if (
                 ref.parser_version == current_parser_identity(f)
                 and not cache.raw_path(f.hash, ref.parser_version).exists()
-                and request_reparse_allowed(f, cell, badges)
+                and _reparse_or_record_unreadable(
+                    f, cell, badges, online_only_hashes, unreadable_hashes
+                )
             ):
                 scanner.parse_file(db, f)
                 reparsed = True
@@ -4836,7 +4932,7 @@ def compute_time_capacity(
             parser_versions=source_versions,
             source_facts=source_facts,
         )
-        for h in missing:
+        for h in missing_cache_notices(missing, online_only_hashes, unreadable_hashes):
             missing_identity = source_versions.get(h, "unknown")
             badges.append(
                 {
@@ -4847,7 +4943,7 @@ def compute_time_capacity(
                 }
             )
         complete = stitch.stitch_metadata(raw)["complete"]
-        if not complete:
+        if not complete and not left_out_only_online(missing, online_only_hashes):
             badges.append(
                 {
                     "kind": "continuation_source_missing",

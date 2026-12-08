@@ -7148,12 +7148,30 @@ def preview_file(file_id: int, kind: str = "cycles", db: Session = Depends(get_d
         raise HTTPException(404, "No such file")
     ensure_source_can_produce_canonical_cycling(sf)
     expected = parsing.current_parser_identity_for_source(sf)
+    preview_identity = None
     if (parsing._has_cp_electrodes(sf.header_meta) and sf.parser_version != expected):
-        if not Path(sf.path).is_file():
-            raise HTTPException(409, "The corrected CP voltage cache needs the original source file; restore it and prepare the cache again.")
-        scanner.parse_file(db, sf)
-        if sf.parse_status == "error":
-            raise HTTPException(422, f"Parse failed: {sf.parse_error}")
+        from ..services import analysis_engine
+
+        # Review round 8 (L3): the request-path identity rules. A
+        # science-equivalent registered cache is used as it is while the file
+        # can't be read here without a download, a share or a check; the
+        # source is read again only when a render would read it.
+        usable = analysis_engine.usable_parser_identity(sf)
+        if usable != expected:
+            preview_identity = usable
+        else:
+            if not Path(sf.path).is_file():
+                raise HTTPException(409, "The corrected CP voltage cache needs the original source file; restore it and prepare the cache again.")
+            if not analysis_engine.source_readable_without_download_on_request(sf):
+                raise HTTPException(
+                    409,
+                    "The corrected CP voltage cache isn't prepared yet, and the source file can't be read "
+                    "here now: it is stored online only, on a network share, or changed since it was "
+                    "last checked. Update it from source or prepare the cache again.",
+                )
+            scanner.parse_file(db, sf)
+            if sf.parse_status == "error":
+                raise HTTPException(422, f"Parse failed: {sf.parse_error}")
     if sf.parse_status != "parsed":
         if not Path(sf.path).exists():
             raise HTTPException(409, "File is offline and has no cache yet")
@@ -7161,7 +7179,7 @@ def preview_file(file_id: int, kind: str = "cycles", db: Session = Depends(get_d
         if sf.parse_status == "error":
             raise HTTPException(422, f"Parse failed: {sf.parse_error}")
 
-    pv = sf.parser_version or (
+    pv = preview_identity or sf.parser_version or (
         parsing.current_parser_identity_for_source(sf) or parsing.PARSER_VERSION
     )
     if kind == "raw":

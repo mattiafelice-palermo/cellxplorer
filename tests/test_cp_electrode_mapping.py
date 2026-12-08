@@ -310,6 +310,39 @@ class CpElectrodeMappingTests(unittest.TestCase):
             preview_file(sf.id, kind='raw', db=self.db)
         self.assertEqual(context.exception.status_code, 409)
 
+    def test_preview_after_the_reader_bump_keeps_the_registered_cache_when_it_must_not_read(self):
+        """Review round 8 (L3): a CP source registered by the science-equivalent
+        earlier reader is previewed from that cache while its file is stored
+        online only or changed; it is never read on the request thread."""
+        sf = self.ingest()
+        current = sf.parser_version
+        previous = parsing.science_equivalent_predecessor_identity(current)
+        self.assertIsNotNone(previous)
+        expected = cache.load_raw(sf.hash, current)
+        cache._publish_optimized_raw(expected, cache.raw_path(sf.hash, previous), previous)
+        for item in (cache.raw_path(sf.hash, current), cache.raw_index_path(sf.hash, current)):
+            item.unlink(missing_ok=True)
+        self.assertFalse(cache.raw_path(sf.hash, current).exists())
+        sf.parser_version = previous
+        self.db.commit()
+        unread = patch.object(scanner, 'parse_file', side_effect=AssertionError('source read on the request thread'))
+        for scenario in ('online only', 'changed'):
+            with self.subTest(scenario=scenario):
+                sf.location_status = 'changed' if scenario == 'changed' else 'online'
+                self.db.commit()
+                with patch.object(scanner.cloud_files, 'stat_cloud_only', return_value=scenario == 'online only'),                         patch.object(scanner.cloud_files, 'auto_download_enabled', return_value=False), unread:
+                    data = preview_file(sf.id, kind='raw', db=self.db)
+                self.assertEqual(sf.parser_version, previous)
+                self.assertEqual(len(data['voltage_v']), len(expected))
+        # With neither cache, a file it must not read is refused, not read.
+        cache.raw_path(sf.hash, previous).unlink()
+        with patch.object(scanner.cloud_files, 'stat_cloud_only', return_value=True),                 patch.object(scanner.cloud_files, 'auto_download_enabled', return_value=False), unread:
+            sf.location_status = 'online'
+            self.db.commit()
+            with self.assertRaises(HTTPException) as refused:
+                preview_file(sf.id, kind='raw', db=self.db)
+        self.assertEqual(refused.exception.status_code, 409)
+
     def test_offline_portable_legacy_cp_keeps_actual_identity_until_repaired(self):
         sources, cell, spec = self.chain(1)
         sf = sources[0]

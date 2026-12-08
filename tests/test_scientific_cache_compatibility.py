@@ -719,3 +719,153 @@ class ContinuationInspectionBumpTests(unittest.TestCase):
         candidates = db.query(CellFolderWatchCandidate).all()
         self.assertEqual([(c.status, c.message) for c in candidates], [])
         attach.assert_called_once()
+
+
+class ReviewRoundEightTests(unittest.TestCase):
+    """Review round 8: worker results check sources in the owner (H1), one
+    notice per cause (L1) and MCP source times at the inspection identity (L2)."""
+
+    setUp = ScientificCacheCompatibilityTests.setUp
+    seed_cell = RequestPathReparseTests.seed_cell
+    registered_at_predecessor = RequestPathReparseTests.registered_at_predecessor
+
+    def seed_cells(self, count):
+        from app.models import Cell, CellMetadata, Test, TestFile
+        from tests.biologic_mpr_fixture import (
+            CELL_217_LIKE_HOLDS, CELL_217_LIKE_INTERVALS, encode_gcpl_log, gcpl_cv_hold_rows,
+            gcpl_cv_hold_settings, write_gcpl_mpr,
+        )
+
+        db = self.factory()
+        self.addCleanup(db.close)
+        cells, sources = [], []
+        for index in range(count):
+            path = write_gcpl_mpr(
+                self.root / f"multi-{index}.mpr",
+                gcpl_cv_hold_rows(CELL_217_LIKE_HOLDS, interval_s=CELL_217_LIKE_INTERVALS, discharge_rows=0),
+                settings_payload=gcpl_cv_hold_settings(len(CELL_217_LIKE_HOLDS), discharge=False),
+                log_payload=encode_gcpl_log(ole_timestamp=46000.0 + index),
+                include_log=True,
+            )
+            source = scanner.ingest_path(db, path, parse_now=True)
+            cell = Cell(name=f"multi {index}")
+            test = Test(name="internal", cell=cell)
+            db.add_all([cell, test, TestFile(test=test, file=source, position=0),
+                        CellMetadata(cell=cell, key="active_mass_mg", value="10"),
+                        CellMetadata(cell=cell, key="nominal_capacity_mah", value="1")])
+            db.commit()
+            cells.append(cell)
+            sources.append(source)
+        spec = analysis_engine.default_spec("multi")
+        spec["selection"]["entries"] = [{"kind": "cell", "ref_id": cell.id} for cell in cells]
+        return db, cells, sources, spec
+
+    def worker_result(self, db, spec):
+        from types import SimpleNamespace
+        from app.services import analysis_family_workers, time_capacity_workers
+
+        class InProcessPool:
+            def submit(self, function, job):
+                value = function(job)
+                return SimpleNamespace(result=lambda timeout=None: value)
+
+        context = analysis_engine.build_analysis_request_context(db, spec, None, use_current_versions=False)
+        with (patch.object(time_capacity_workers, "_ready_pool", return_value=InProcessPool()),
+              patch.object(scanner.cloud_files, "stat_cloud_only", return_value=False)):
+            result = analysis_family_workers.try_compute_family(
+                db, spec, None, family="cycles", request_context=context,
+            )
+        self.assertIsNotNone(result, "the worker path must run for this many Cells")
+        return result
+
+    def serial_result(self, db, spec):
+        context = analysis_engine.build_analysis_request_context(db, spec, None, use_current_versions=False)
+        with patch.object(scanner.cloud_files, "stat_cloud_only", return_value=False):
+            return analysis_engine.compute(db, spec, None, request_context=context)
+
+    @staticmethod
+    def availability(result):
+        return sorted(
+            (badge["kind"], badge.get("cell_id"), badge.get("file"), badge.get("path"))
+            for badge in result["badges"]
+            if badge["kind"] in {"source_offline", "source_changed"}
+        )
+
+    def test_h1_worker_and_serial_results_agree_on_online_sources(self):
+        db, _cells, _sources, spec = self.seed_cells(4)
+        worker = self.worker_result(db, spec)
+        serial = self.serial_result(db, spec)
+        self.assertEqual(self.availability(worker), [])
+        self.assertEqual(self.availability(worker), self.availability(serial))
+        self.assertEqual(len(worker["cell_series"]), 4)
+
+    def test_h1_worker_path_resets_a_found_offline_source_and_keeps_findings(self):
+        db, cells, sources, spec = self.seed_cells(4)
+        sources[0].location_status = "offline"  # its file is back with its registered stat
+        sources[1].location_status = "changed"
+        db.commit()
+        worker = self.worker_result(db, spec)
+        db.refresh(sources[0])
+        self.assertEqual(sources[0].location_status, "online")
+        self.assertEqual(self.availability(worker),
+                         [("source_changed", cells[1].id, sources[1].filename, None)])
+        serial = self.serial_result(db, spec)
+        self.assertEqual(self.availability(worker), self.availability(serial))
+        # A file that is really gone is marked offline by the owner, with its path.
+        missing = Path(sources[2].path)
+        missing.rename(missing.with_suffix(".away"))
+        worker = self.worker_result(db, spec)
+        db.refresh(sources[2])
+        self.assertEqual(sources[2].location_status, "offline")
+        self.assertIn(("source_offline", cells[2].id, sources[2].filename, sources[2].path),
+                      self.availability(worker))
+        self.assertEqual(self.availability(worker), self.availability(self.serial_result(db, spec)))
+
+    def kinds(self, result):
+        return [badge["kind"] for badge in result["badges"]]
+
+    def test_l1_an_online_only_source_without_cache_has_one_notice(self):
+        db, cell, source, _path = self.seed_cell()
+        cache.remove_hash_cache(source.hash)
+        result, parse_file = RequestPathReparseTests.compute(self, db, cell, cloud_only=True)
+        parse_file.assert_not_called()
+        kinds = self.kinds(result)
+        self.assertEqual(kinds.count("source_online_only"), 1)
+        self.assertNotIn("continuation_source_missing", kinds)
+        self.assertNotIn("cache_missing", kinds)
+        spec = analysis_engine.default_spec("probe")
+        spec["selection"]["entries"] = [{"kind": "cell", "ref_id": cell.id}]
+        with (patch.object(scanner.cloud_files, "stat_cloud_only", return_value=True),
+              patch.object(scanner, "parse_file", side_effect=AssertionError("online-only file read"))):
+            timecap = analysis_engine.compute_time_capacity(db, spec, None)
+        kinds = self.kinds(timecap)
+        self.assertEqual(kinds.count("source_online_only"), 1)
+        self.assertNotIn("continuation_source_missing", kinds)
+        self.assertNotIn("cache_missing", kinds)
+
+    def test_l1_a_missing_source_without_cache_never_promises_recompute(self):
+        db, cell, source, path = self.seed_cell()
+        cache.remove_hash_cache(source.hash)
+        path.rename(path.with_suffix(".away"))
+        result, parse_file = RequestPathReparseTests.compute(self, db, cell)
+        parse_file.assert_not_called()
+        kinds = self.kinds(result)
+        self.assertIn("source_offline", kinds)
+        self.assertEqual(kinds.count("continuation_source_missing"), 1)
+        self.assertNotIn("cache_missing", kinds)
+
+    def test_l2_mcp_source_times_use_the_registered_predecessor_cache(self):
+        from app.services import mcp_sources
+
+        db, _cell, source, _path = self.seed_cell()
+        current = source.parser_version
+        ready = mcp_sources.source_timing(source)
+        self.assertEqual(ready["times"], "ready")
+        raw = cache.load_raw(source.hash, current)
+        _current, previous = self.registered_at_predecessor(source)
+        # A library registered by the earlier reader has that reader's layout index too.
+        cache._publish_optimized_raw(raw, cache.raw_path(source.hash, previous), previous)
+        self.assertIsNotNone(cache.try_load_raw_layout_index(source.hash, previous))
+        self.assertEqual(analysis_engine.inspection_parser_identity(source), previous)
+        self.assertNotEqual(previous, current)
+        self.assertEqual(mcp_sources.source_timing(source), ready)

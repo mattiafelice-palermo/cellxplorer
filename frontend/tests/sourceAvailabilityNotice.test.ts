@@ -137,3 +137,15 @@ test("review round 5 (L4): Cells left out because a source is stored online only
   assert.equal(SOURCE_NOTICE_COLORS.source_online_only, "blue");
   assert.equal(sourceNoticeLabel("source_online_only", 2, 3), "2 Cells are left out: source files are stored online only.");
 });
+
+test("review round 8 L1: the preparation notice promises Recompute only for a file it can read", () => {
+  const [notice] = groupSourceNotices([{ kind: "cache_missing", detail: "", cell_id: 1, cell_name: "Raw" }]);
+  assert.match(notice.explanation, /Recompute prepares it when its source file can be read/);
+  assert.match(notice.explanation, /can't be found or is stored online only has its own notice/);
+  assert.doesNotMatch(notice.explanation, /Recompute prepares it\.$/);
+  // An online-only source with no prepared data is one notice, as the backend sends it.
+  const notices = groupSourceNotices([
+    { kind: "source_online_only", detail: "", cell_id: 2, cell_name: "Cloud", file: "c.mpr" },
+  ]);
+  assert.deepEqual(notices.map((n) => n.kind), ["source_online_only"]);
+});

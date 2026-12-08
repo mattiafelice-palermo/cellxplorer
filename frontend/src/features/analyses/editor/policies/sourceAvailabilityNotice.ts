@@ -4,6 +4,9 @@
 // badges repeat the same way and are grouped too.
 // Review round 5 (L4): a Cell left out because a source with no prepared data is stored online only
 // gets its own notice.
+// Review round 8 (L1): one cause, one notice. The backend leaves out the preparation and chain notices
+// for a source it did not read because it is online only (and the preparation notice for one it can't
+// find), so the preparation notice only promises what Recompute does.
 import type { Badge } from "../../../../api";
 
 export type SourceNoticeKind =
@@ -110,7 +113,7 @@ export function sourceNoticeExplanation(kind: SourceNoticeKind, itemCount: numbe
     case "source_changed":
       return "The source changed on disk after it was read. The plots remain correct for the data that was read.";
     case "cache_missing":
-      return "A Cell whose data isn't prepared is left out of the plots until it is. Recompute prepares it.";
+      return "A Cell whose data isn't prepared is left out of the plots until it is. Recompute prepares it when its source file can be read; a file that can't be found or is stored online only has its own notice.";
     case "continuation_source_missing":
       return "Every source of a Cell is needed to draw it, so these Cells are left out of the plots until their sources are prepared.";
     case "newer_parser":
