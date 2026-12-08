@@ -52,3 +52,13 @@ against the code before it was fixed.
 |---|---|---|---|
 | H1 | High | With the default start-time ordering, two or more online-only files in a tracked folder could never be appended: each Append moved the hold to the other file. | Fixed. An appended file is always read before any hold; if other online-only files are still unread it waits as `read_waiting_for_order` with its approval kept, and Append moves to the next file. Once all are read they attach in start-time order in one check. 16-case test over 2–3 files, both orders, monitoring on and off. Decisions 50 (amends 46). |
 | L1 | Low | An Append held the folder-tracking lock for the whole download, stalling scheduled source checks. | Fixed. The scheduled pass skips its round while an Append holds the lock. Decision 51. |
+
+## Round 5 (reviewed up to 4fb4c16a; fixes in c6a07cb2)
+
+| ID | Severity | Finding | Resolution |
+|---|---|---|---|
+| H1 | High | A render could re-read a changed local BioLogic source under the newer reader, fail the content check, mark it a parse error and drop the Cell. | Fixed. The newer reading is used on request paths only for an `online` source whose stat matches the recorded one; anything else keeps the earlier reading and renders from saved data. Probe scenarios are tests. Decision 52. |
+| L1 | Low | A waiting online-only file whose stat changed stopped holding later files. | Fixed. It keeps holding them while it settles. Decision 53. |
+| L2 | Low | "Don't ask again" silently widened to folder tracking and the AI connection. | Fixed. The checkbox says so. Decision 55. |
+| L3 | Low | Scheduled checks stat'ed every offline source of every complete Cell every round. | Fixed. Scheduled passes recheck each at most once a day, 50 per round, oldest first; manual checks recheck all. Decision 54. |
+| L4 | Low (pre-existing) | A request-path reparse (e.g. after cleaning the cache) downloaded an online-only file silently. | Fixed. Not read unless Download without asking is on; the Cell is left out with an "online only" notice. Decision 56. |
