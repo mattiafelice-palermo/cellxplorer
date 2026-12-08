@@ -382,7 +382,8 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
     pays one stat (online-only placeholders are local). The identity changes only when the stored
     status, the caches or the local file change, so result-cache keys do not flip between requests.
 46. Folder tracking decides the hold before reading a file: a file held behind an earlier waiting
-    file is not hashed, opened or copied until it can follow. A held file therefore has no hash,
+    file is not hashed, opened or copied until it can follow. (Amended by 50: an appended file is read
+    before it is held.) A held file therefore has no hash,
     and a duplicate among held files is found only when it is read.
 47. Each folder check that read the whole listing drops waiting entries (online only, appending,
     waiting) whose file is no longer in the folder, so a deleted or renamed file stops blocking
@@ -395,3 +396,16 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
 49. An update-after-check job skips a changed tail that is now an online-only placeholder unless
     Download without asking is on: it stays `changed`, the job reports it skipped (reason
     `online_only`, the size in the message). The per-file "Update from source" action is unchanged.
+
+**Review round 4** (findings in the review document)
+50. Amends 46: with the default start-time ordering, an appended (approved) online-only file is
+    read (downloaded and inspected) even while other online-only files still wait unread, because
+    only reading it makes its start time known. If others still wait unread it is then held as
+    `read_waiting_for_order` ("Waiting"), keeping its approval and hash: later checks do not read
+    it again, a restart does not undo it, and it is never refused as online only again. Append
+    moves to the next unread file; once every file is read they attach in start-time order in one
+    check. Files the user has not appended are still never read. A read file that changes on disk
+    loses its approval (it waits for stability again, then follows as an ordinary local file).
+51. The scheduled folder pass takes the folder lock without waiting: while an Append's check (which
+    may be downloading) holds it, that round's folder pass is skipped (debug log) so the source
+    monitor's scheduled checks are not delayed; the next round checks the folders.

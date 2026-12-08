@@ -989,7 +989,8 @@ its space changes only these attributes and the pinned/unpinned bits, never size
 - Continued-Cell folder tracking marks a new online-only file `online_only` from the listing's
   stat (no open or hash) and waits for **Append**, which stores `download_approved` and checks
   that one watch at once in a thread (`run_watch_now`, serialized with the scheduler pass by
-  `_pass_lock`). Neither status is terminal, so a file the user downloads goes ahead on its own.
+  `_pass_lock`; the scheduler acquires it non-blocking and skips its folder pass while an Append
+  holds it, so a download never delays source checks). Neither status is terminal, so a file the user downloads goes ahead on its own.
   Append runs even with monitoring off, automation paused or the watch disabled, then limited to
   the approved files (`_scan_one_watch(only_paths=...)`); an approval the check could not reach
   goes back to `online_only` with the reason, so the panel never polls "Appending" for ever.
@@ -999,7 +1000,11 @@ its space changes only these attributes and the pinned/unpinned bits, never size
   appendable (`can_append` in the payload; `approve_candidate_download` raises for another, 409).
   An Append's narrow check also takes the held files, so they follow in the same check.
   The hold is decided before inspection (names only), so a held file is never hashed, opened or
-  copied until it can follow. Every check lists the whole folder; when the listing completed
+  copied until it can follow. Exception: an approved file is always read first (under start-time
+  ordering its key is unknown until read; holding it unread made two waiting files hand the
+  hold back and forth for ever). If others still wait unread it is held after reading as
+  `read_waiting_for_order`, which keeps the approval (`APPROVED_STATUSES` bypasses the
+  online-only refusal) and the hash, is not re-read while held, and is not appendable. Every check lists the whole folder; when the listing completed
   (`_iter_files(watch, listing)`), waiting entries (`online_only`, `download_approved`,
   `waiting_for_earlier`) whose file is gone are deleted, so a renamed file never blocks Append.
   Startup puts `download_approved` back to `online_only` (`reset_interrupted_appends`, an Append

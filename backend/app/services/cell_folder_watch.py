@@ -50,12 +50,19 @@ DOWNLOAD_APPROVED_MESSAGE = "Waiting to download and append."
 # earliest waiting file, so sources are never appended out of order.
 WAITING_FOR_EARLIER_STATUS = "waiting_for_earlier"
 UNREAD_WAITING_STATUSES = frozenset({ONLINE_ONLY_STATUS, DOWNLOAD_APPROVED_STATUS})
+# Review round 4 (H1): with the start-time order, an appended (approved)
+# online-only file is read even while other online-only files still wait
+# unread: only reading it makes its start time known. It then waits, keeping
+# its approval, until every waiting file is read, and they are appended
+# together in start-time order. Append moves on to the next unread file.
+READ_WAITING_STATUS = "read_waiting_for_order"
+APPROVED_STATUSES = frozenset({DOWNLOAD_APPROVED_STATUS, READ_WAITING_STATUS})
 # Review round 3 (L3): waiting entries whose file a complete folder listing no
 # longer shows (deleted or renamed) are dropped, so they hold nothing back. An
 # Append's check lists the whole folder too, so appending a vanished file drops
 # it and Append moves on to the next file.
 PRUNABLE_WAITING_STATUSES = frozenset(
-    {ONLINE_ONLY_STATUS, DOWNLOAD_APPROVED_STATUS, WAITING_FOR_EARLIER_STATUS}
+    {ONLINE_ONLY_STATUS, DOWNLOAD_APPROVED_STATUS, WAITING_FOR_EARLIER_STATUS, READ_WAITING_STATUS}
 )
 logger = logging.getLogger(__name__)
 # One folder pass at a time: the scheduler's and an Append's.
@@ -71,6 +78,13 @@ def waiting_for_earlier_message(filename: str, ordering_rule: str) -> str:
     return (
         f"Waiting for {filename}, which is stored online only: its place in the order is "
         "known only once it is read. Append it first; this file follows on its own."
+    )
+
+
+def read_waiting_message(filename: str) -> str:
+    return (
+        f"Read. Waiting for {filename}, which is stored online only: the order of these files "
+        f"is known only once each is read. Append {filename}; this file follows in order."
     )
 
 
@@ -571,7 +585,7 @@ def _scan_one_watch(
     waiting_unread: list[CellFolderWatchCandidate] = []
     listed_paths: set[str] = set()
     checked_paths: set[str] = set()
-    to_inspect: list[tuple[Path, str, CellFolderWatchCandidate]] = []
+    to_inspect: list[tuple[Path, str, CellFolderWatchCandidate, bool]] = []
     listing = {"complete": False}
     pending = 0
     unresolved = 0
@@ -626,7 +640,9 @@ def _scan_one_watch(
             continue
         # Spec 131 E: the shared guard, on the listing's stat: an online-only
         # file is not opened, hashed or downloaded until the user appends it.
-        download_approved = candidate.status == DOWNLOAD_APPROVED_STATUS
+        # Review round 4 (H1): a file read while waiting for the others keeps
+        # the user's approval, so it is never refused again.
+        download_approved = candidate.status in APPROVED_STATUSES
         refusal = import_inspection.online_only_refusal(
             normalized, allow_download=download_approved, stat=stat, db=db,
         )
@@ -635,7 +651,7 @@ def _scan_one_watch(
             waiting_unread.append(candidate)
             unresolved += 1
             continue
-        to_inspect.append((path, normalized, candidate))
+        to_inspect.append((path, normalized, candidate, download_approved))
 
     # Review round 2 (M2): files of the folder still waiting unread (also the
     # ones an Append's narrow check skipped) hold back every later new file.
@@ -666,13 +682,21 @@ def _scan_one_watch(
     # Review round 3 (L1): the hold is decided before a file is read, so a held
     # file is not hashed, opened or copied until it can follow. Filename order
     # needs names only; with the start-time order every other new file waits.
+    # Review round 4 (H1): except an approved file, which is read (downloaded)
+    # first and held after reading, so its approval is never lost.
     earliest = min(waiting_unread, key=_waiting_order_key) if waiting_unread else None
     earliest_key = _natural_filename_key(earliest.filename or "") if earliest is not None else None
-    for path, normalized, candidate in to_inspect:
-        if earliest is not None and (
+    for path, normalized, candidate, approved in to_inspect:
+        held = earliest is not None and (
             watch.ordering_rule != "filename"
             or _natural_filename_key(candidate.filename or "") > earliest_key
-        ):
+        )
+        if held and approved and candidate.status == READ_WAITING_STATUS and candidate.hash:
+            # Already read in an earlier check: not read again until it can follow.
+            _mark_candidate(candidate, status=READ_WAITING_STATUS, message=read_waiting_message(earliest.filename))
+            pending += 1
+            continue
+        if held and not approved:
             candidate.hash = None
             _mark_candidate(
                 candidate,
@@ -745,6 +769,10 @@ def _scan_one_watch(
                 attempt=True,
             )
             unresolved += 1
+            continue
+        if held:
+            _mark_candidate(candidate, status=READ_WAITING_STATUS, message=read_waiting_message(earliest.filename))
+            pending += 1
             continue
         candidates.append((candidate, inspection))
 
@@ -915,10 +943,18 @@ def run_folder_watch_pass(
     """Run one pass from the existing source-monitor scheduler thread."""
     if not monitor_enabled or automation_paused:
         return []
-    with _pass_lock:
+    # Review round 4 (L1): an Append's check (which may be downloading) holds
+    # the lock; the scheduled pass skips this round rather than delaying the
+    # scheduler's source checks. The Append checks the folder itself.
+    if not _pass_lock.acquire(blocking=False):
+        logger.debug("folder tracking pass skipped: an Append is checking a folder")
+        return []
+    try:
         return _run_folder_watch_pass(
             db, stability_seconds=stability_seconds, retry_count=retry_count, now=now,
         )
+    finally:
+        _pass_lock.release()
 
 
 def _run_folder_watch_pass(
@@ -1088,7 +1124,9 @@ def run_watch_now(watch_id: int, *, now: datetime | None = None) -> dict[str, An
                     db.query(CellFolderWatchCandidate)
                     .filter(
                         CellFolderWatchCandidate.watch_id == watch_id,
-                        CellFolderWatchCandidate.status == WAITING_FOR_EARLIER_STATUS,
+                        CellFolderWatchCandidate.status.in_(
+                            sorted({WAITING_FOR_EARLIER_STATUS, READ_WAITING_STATUS})
+                        ),
                     )
                     .all()
                 )

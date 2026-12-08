@@ -1151,5 +1151,211 @@ class OnlineOnlyFolderWatchOrderTests(unittest.TestCase):
             engine.dispose()
 
 
+class OnlineOnlyStartTimeOrderTests(unittest.TestCase):
+    """Review round 4 (H1): several online-only files with the default start-time order.
+
+    An appended file is read even while others wait unread, keeps its Append,
+    and every file is attached in start-time order once all are read.
+    """
+
+    make_session = CellFolderWatchTests.make_session
+    add_watch = CellFolderWatchTests.add_watch
+    inspection = staticmethod(CellFolderWatchTests.inspection)
+    scan = OnlineOnlyFolderWatchOrderTests.scan
+    attached_names = staticmethod(OnlineOnlyFolderWatchOrderTests.attached_names)
+    by_name = OnlineOnlyFolderWatchOrderTests.by_name
+
+    def online_only(self):
+        real = cloud_files.stat_cloud_only
+        return patch.object(
+            cloud_files,
+            "stat_cloud_only",
+            side_effect=lambda value: getattr(value, "st_size", None) in self.cloud_sizes or real(value),
+        )
+
+    def make_files(self, folder: Path, count: int, *, reverse: bool):
+        """part-02, part-03, ...; start times follow the names, or run against them."""
+        inspections = {}
+        names = []
+        for index in range(count):
+            path = folder / f"part-{index + 2:02d}.ndax"
+            path.write_bytes(bytes([99 + index]) * (2048 + 1024 * index))
+            day = (count - index) if reverse else (index + 1)
+            inspections[path.name] = self.inspection(
+                path, hash_value=chr(98 + index) * 64, start_time=f"2026-08-{10 + day:02d}T10:00:00",
+            )
+            names.append(path.name)
+        self.cloud_sizes = {2048 + 1024 * index for index in range(count)}
+        expected = sorted(names, key=lambda name: inspections[name].metadata["start_time"])
+        return inspections, expected
+
+    def patches(self, inspections, attach, reads, *, hydrate):
+        def inspect(path):
+            name = Path(path).name
+            reads.append(name)
+            if hydrate:
+                # Reading downloads it: the file is local from now on.
+                self.cloud_sizes.discard(Path(path).stat().st_size)
+            return inspections[name]
+
+        return (
+            self.online_only(),
+            patch.object(cell_folder_watch.import_inspection, "inspect_file", side_effect=inspect),
+            patch.object(
+                files, "inspect_cell_continuation_sources",
+                return_value={"inspection_complete": True, "findings": [], "can_submit": True},
+            ),
+            patch.object(files, "attach_cell_continuations", attach),
+        )
+
+    def appendable(self, db, watch):
+        db.expire_all()
+        return [
+            item["filename"]
+            for item in cell_folder_watch.watch_payload(
+                db.get(CellFolderWatch, watch.id), global_monitor_enabled=True,
+            )["candidates"]
+            if item["can_append"]
+        ]
+
+    def run_appends(self, *, count, reverse, hydrate, monitoring):
+        db, engine = self.make_session()
+        factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+        try:
+            with TemporaryDirectory() as directory:
+                folder = Path(directory)
+                cell, watch = self.add_watch(db, folder)
+                self.assertEqual(watch.ordering_rule, cell_folder_watch.DEFAULT_ORDERING)
+                inspections, expected = self.make_files(folder, count, reverse=reverse)
+                attach = Mock()
+                reads: list[str] = []
+                from app import db as app_db
+                from app.services import automation, source_monitor
+
+                config = {**source_monitor.DEFAULT_CONFIG, "enabled": False, "stability_value": 0}
+                with ExitStack() as stack:
+                    for item in self.patches(inspections, attach, reads, hydrate=hydrate):
+                        stack.enter_context(item)
+                    self.scan(db, 0)
+                    self.scan(db, 1)
+                    self.assertEqual(reads, [])
+                    if not monitoring:
+                        stack.enter_context(patch.object(app_db, "SessionLocal", factory))
+                        stack.enter_context(patch.object(source_monitor, "load_config", return_value=config))
+                        stack.enter_context(patch.object(automation, "is_paused", return_value=False))
+                    appended: list[str] = []
+                    for step in range(count + 2):
+                        target = self.appendable(db, watch)
+                        if not target:
+                            break
+                        self.assertEqual(len(target), 1)
+                        name = target[0]
+                        self.assertNotIn(name, appended, "Append offered again on an appended file")
+                        appended.append(name)
+                        cell_folder_watch.approve_candidate_download(db, cell.id, self.by_name(db)[name].id)
+                        db.commit()
+                        if monitoring:
+                            self.scan(db, 2 + step)
+                        else:
+                            cell_folder_watch.run_watch_now(watch.id, now=datetime(2026, 8, 20, 1, step, tzinfo=timezone.utc))
+                        db.expire_all()
+                        if len(appended) < count:
+                            # Only appended files were read; each waits with its approval.
+                            self.assertEqual(sorted(set(reads)), sorted(appended))
+                            rows = self.by_name(db)
+                            for done in appended:
+                                self.assertEqual(rows[done].status, cell_folder_watch.READ_WAITING_STATUS)
+                                self.assertIsNotNone(rows[done].hash)
+                            attach.assert_not_called()
+                self.assertEqual(appended, sorted(expected, key=lambda n: int(n[5:7])))
+                self.assertEqual(self.attached_names(attach), [expected])
+                db.expire_all()
+                self.assertEqual(db.query(CellFolderWatchCandidate).count(), 0)
+                # Read once when appended, once more in the final ordered pass at most.
+                for name in expected:
+                    self.assertLessEqual(reads.count(name), 2)
+        finally:
+            engine.dispose()
+
+    def test_every_online_only_file_is_attached_in_start_time_order(self):
+        for count in (2, 3):
+            for reverse in (False, True):
+                for hydrate in (False, True):
+                    for monitoring in (True, False):
+                        with self.subTest(count=count, reverse=reverse, hydrate=hydrate, monitoring=monitoring):
+                            self.run_appends(count=count, reverse=reverse, hydrate=hydrate, monitoring=monitoring)
+
+    def test_a_read_file_waits_with_a_clear_message_and_is_not_offered_again(self):
+        db, engine = self.make_session()
+        try:
+            with TemporaryDirectory() as directory:
+                folder = Path(directory)
+                cell, watch = self.add_watch(db, folder)
+                inspections, _expected = self.make_files(folder, 2, reverse=True)
+                attach = Mock()
+                reads: list[str] = []
+                with ExitStack() as stack:
+                    for item in self.patches(inspections, attach, reads, hydrate=False):
+                        stack.enter_context(item)
+                    self.scan(db, 0)
+                    self.scan(db, 1)
+                    cell_folder_watch.approve_candidate_download(db, cell.id, self.by_name(db)["part-02.ndax"].id)
+                    db.commit()
+                    self.scan(db, 2)
+                    # Later checks keep it waiting without reading it again.
+                    self.scan(db, 3)
+                    self.scan(db, 4)
+                self.assertEqual(reads, ["part-02.ndax"])
+                rows = self.by_name(db)
+                read = rows["part-02.ndax"]
+                self.assertEqual(read.status, cell_folder_watch.READ_WAITING_STATUS)
+                self.assertIn("part-03.ndax", read.message)
+                self.assertEqual(self.appendable(db, watch), ["part-03.ndax"])
+                with self.assertRaises(PermissionError):
+                    cell_folder_watch.approve_candidate_download(db, cell.id, read.id)
+                db.rollback()
+                # A restart keeps the approval of a file already read.
+                self.assertEqual(cell_folder_watch.reset_interrupted_appends(db), 0)
+                attach.assert_not_called()
+        finally:
+            engine.dispose()
+
+
+class FolderWatchPassLockTests(unittest.TestCase):
+    """Review round 4 (L1): an Append's check never delays the scheduled pass."""
+
+    def test_the_scheduled_pass_skips_while_an_append_holds_the_lock(self):
+        import threading
+
+        with patch.object(cell_folder_watch, "_run_folder_watch_pass", return_value=[{"watch_id": 1}]) as run:
+            self.assertTrue(cell_folder_watch._pass_lock.acquire(timeout=5))
+            results: list = []
+            try:
+                worker = threading.Thread(
+                    target=lambda: results.append(cell_folder_watch.run_folder_watch_pass(
+                        Mock(), monitor_enabled=True, automation_paused=False,
+                        stability_seconds=0, retry_count=1,
+                    )),
+                    daemon=True,
+                )
+                worker.start()
+                worker.join(timeout=5)
+                self.assertFalse(worker.is_alive(), "the scheduled pass waited for the Append")
+            finally:
+                cell_folder_watch._pass_lock.release()
+            worker.join(timeout=5)
+            self.assertEqual(results, [[]])
+            run.assert_not_called()
+            self.assertEqual(
+                cell_folder_watch.run_folder_watch_pass(
+                    Mock(), monitor_enabled=True, automation_paused=False,
+                    stability_seconds=0, retry_count=1,
+                ),
+                [{"watch_id": 1}],
+            )
+            run.assert_called_once()
+            self.assertFalse(cell_folder_watch._pass_lock.locked())
+
+
 if __name__ == "__main__":
     unittest.main()

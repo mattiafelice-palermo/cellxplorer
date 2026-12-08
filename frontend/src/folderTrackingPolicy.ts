@@ -211,6 +211,13 @@ export type FolderCandidateView = {
 export const FOLDER_CANDIDATE_WAITING_FOR_EARLIER = "waiting_for_earlier";
 
 /**
+ * Review round 4 (H1): an appended online-only file that was read while other
+ * online-only files still wait unread; it keeps its Append and follows in
+ * start-time order once those are appended too.
+ */
+export const FOLDER_CANDIDATE_READ_WAITING = "read_waiting_for_order";
+
+/**
  * `canAppend` is the backend's `can_append`: files are appended in order, so
  * only the earliest waiting online-only file offers Append (review round 2, M2).
  */
@@ -223,7 +230,7 @@ export function folderCandidateView(status: string, canAppend = false, stalled =
     if (stalled) return { label: "Not appended", onlineOnly: true, canAppend, canRetry: false };
     return { label: "Appending", onlineOnly: true, canAppend: false, canRetry: false };
   }
-  if (status === FOLDER_CANDIDATE_WAITING_FOR_EARLIER) {
+  if (status === FOLDER_CANDIDATE_WAITING_FOR_EARLIER || status === FOLDER_CANDIDATE_READ_WAITING) {
     return { label: "Waiting", onlineOnly: false, canAppend: false, canRetry: false };
   }
   return { label: status, onlineOnly: false, canAppend: false, canRetry: true };
