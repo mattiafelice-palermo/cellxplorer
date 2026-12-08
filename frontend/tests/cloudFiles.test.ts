@@ -5,7 +5,7 @@ import {
   ONLINE_ONLY_DONT_ASK_DESCRIPTION, ONLINE_ONLY_DONT_ASK_LABEL,
   formatDownloadSize, inspectionAllowsDownload, isOnlineOnlyEntry, onlineOnlyAutoDownloadValue, onlineOnlyDownload,
   onlineOnlyImportText, onlineOnlyPreviewSize, onlineOnlyRefusals, OnlineOnlyRefusedError, previewNeedsFreshCloudCheck,
-  previewRefusal } from "../src/cloudFiles.ts";
+  listedOnlineOnlyPaths, onlineOnlyPaths, previewRefusal, withAgreedPaths } from "../src/cloudFiles.ts";
 import { readFileSync } from "node:fs";
 
 test("a file is online only from its listing, its hint or its index state", () => {
@@ -99,4 +99,36 @@ test("review round 5 (L2): Don't ask again says it also covers folder tracking a
   assert.match(ONLINE_ONLY_DONT_ASK_DESCRIPTION, /Settings → File search/);
   const dialog = readFileSync(new URL("../src/components/OnlineOnlyDownload.tsx", import.meta.url), "utf8");
   assert.match(dialog, /description=\{ONLINE_ONLY_DONT_ASK_DESCRIPTION\}/);
+});
+
+test("review round 7 (L1): the agreement names the online-only files the user agreed to", () => {
+  const listed = [
+    { path: "C:/data/a.ndax", size: 10, online_only: true },
+    { path: "C:/data/b.ndax", size: 20, online_only: false },
+    { path: null, size: 30, online_only: true },
+    { path: "C:/data/c.ndax", size: 30 },
+  ];
+  assert.deepEqual(listedOnlineOnlyPaths(listed), ["C:/data/a.ndax"]);
+  assert.deepEqual(onlineOnlyPaths([{ path: "x", kind: "file" }], () => ({ online_only: true })), ["x"]);
+  assert.deepEqual(withAgreedPaths(["a", "b"], ["b", "c"]), ["a", "b", "c"]);
+  assert.deepEqual(withAgreedPaths(undefined, ["c"]), ["c"]);
+  // A file refused although the user agreed to others is asked about; an agreed one never again.
+  const failures = [
+    { path: "C:/data/a.ndax", source_error_kind: "online_only", size: 10 },
+    { path: "C:/data/b.ndax", source_error_kind: "online_only", size: 20 },
+  ];
+  assert.deepEqual(onlineOnlyRefusals(failures, ["C:/data/a.ndax"]), { paths: ["C:/data/b.ndax"], count: 1, bytes: 20 });
+  assert.equal(onlineOnlyRefusals(failures, ["C:/data/a.ndax", "C:/data/b.ndax"]), null);
+});
+
+test("review round 7 (L1): no app inspection sends the all-files download permission", () => {
+  for (const file of [
+    "../src/pages/InboxPage.tsx",
+    "../src/components/ImportFilesystemPickerModal.tsx",
+    "../src/components/ContinuationManagementPanel.tsx",
+  ]) {
+    const source = readFileSync(new URL(file, import.meta.url), "utf8");
+    assert.doesNotMatch(source, /allow_online_only_download/, file);
+    assert.match(source, /allow_online_only_paths/, file);
+  }
 });

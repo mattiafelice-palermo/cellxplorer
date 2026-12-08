@@ -579,3 +579,143 @@ class RequestPathReparseTests(unittest.TestCase):
         with (patch.object(scanner.cloud_files, "stat_cloud_only", return_value=True),
               patch.object(scanner, "parse_file", side_effect=AssertionError("online-only file read"))):
             replicates.cell_cycle_frame(db, cell)
+
+
+class ContinuationInspectionBumpTests(unittest.TestCase):
+    """Review round 7 (H1): inspecting a Cell's source chain after the gcpl22 -> gcpl23
+    bump uses the registered science-equivalent cache, never schedules a build that
+    would download an online-only file, and never reads a network file's header on
+    the request thread."""
+
+    setUp = ScientificCacheCompatibilityTests.setUp
+    seed_cell = RequestPathReparseTests.seed_cell
+    registered_at_predecessor = RequestPathReparseTests.registered_at_predecessor
+
+    def inspect_chain(self, db, cell, *, cloud_only=False):
+        from app.routers import files
+
+        no_header = patch.object(parsing, "parser_identity",
+                                 side_effect=AssertionError("source header read on the request thread"))
+        with (patch.object(scanner.cloud_files, "stat_cloud_only", return_value=cloud_only),
+              no_header,
+              patch.object(cache, "schedule_build", wraps=cache.schedule_build) as schedule_build,
+              patch.object(cache, "build", side_effect=AssertionError("cache build of the source"))):
+            result = files.inspect_cell_continuation_sources(cell.id, files.ContinuationInspectRequest(sources=[]), db)
+        return result, schedule_build
+
+    def test_an_online_only_or_network_source_at_the_predecessor_is_complete_without_a_build(self):
+        from app.services import network_paths
+
+        for scenario in ("online only", "network", "local", "changed"):
+            with self.subTest(scenario=scenario):
+                db, cell, source, path = self.seed_cell()
+                _current, previous = self.registered_at_predecessor(source)
+                if scenario == "changed":
+                    with open(path, "ab") as handle:
+                        handle.write(b"\0" * 16)
+                    source.location_status = "changed"
+                db.commit()
+                if scenario == "network":
+                    with network_paths.treat_as_network(self.root):
+                        result, schedule_build = self.inspect_chain(db, cell)
+                else:
+                    result, schedule_build = self.inspect_chain(db, cell, cloud_only=scenario == "online only")
+                schedule_build.assert_not_called()
+                self.assertTrue(result["inspection_complete"], result)
+                [entry] = result["sources"]
+                self.assertEqual(entry["inspection_status"], "ready")
+                self.assertIsNotNone(entry["last_measurement"])
+                db.refresh(source)
+                self.assertEqual((source.parse_status, source.parser_version), ("parsed", previous))
+
+    def test_an_online_only_source_with_no_cache_is_not_downloaded(self):
+        db, cell, source, _path = self.seed_cell()
+        cache.remove_hash_cache(source.hash)
+        result, schedule_build = self.inspect_chain(db, cell, cloud_only=True)
+        schedule_build.assert_not_called()
+        [entry] = result["sources"]
+        self.assertEqual(entry["inspection_status"], "error")
+        self.assertEqual(entry["source_error_kind"], "online_only")
+        self.assertIn("Download without asking", entry["inspection_error"])
+        self.assertFalse(result["inspection_complete"])
+        # Download without asking on: the build is scheduled, keyed on the stored identity.
+        scanner.cloud_files.set_auto_download(db, True)
+        db.commit()
+        _result, schedule_build = self.inspect_chain_allowing_build(db, cell, cloud_only=True)
+        schedule_build.assert_called_once()
+        self.assertEqual(schedule_build.call_args.kwargs.get("parser_identity"), source.parser_version)
+
+    def inspect_chain_allowing_build(self, db, cell, *, cloud_only=None):
+        from app.routers import files
+
+        with ExitStack() as stack:
+            if cloud_only is not None:
+                stack.enter_context(patch.object(scanner.cloud_files, "stat_cloud_only", return_value=cloud_only))
+            stack.enter_context(patch.object(parsing, "parser_identity",
+                           side_effect=AssertionError("source header read on the request thread")))
+            schedule_build = stack.enter_context(
+                patch.object(cache, "schedule_build", return_value={"status": "started", "error": None}))
+            result = files.inspect_cell_continuation_sources(cell.id, files.ContinuationInspectRequest(sources=[]), db)
+        return result, schedule_build
+
+    def test_a_network_source_with_no_cache_is_built_in_the_background_without_a_header_read(self):
+        from app.services import network_paths
+
+        db, cell, source, _path = self.seed_cell()
+        cache.remove_hash_cache(source.hash)
+        stat_calls = patch.object(scanner.cloud_files, "stat_cloud_only",
+                                  side_effect=AssertionError("online-only check of a network path"))
+        with network_paths.treat_as_network(self.root), stat_calls:
+            result, schedule_build = self.inspect_chain_allowing_build(db, cell)
+        schedule_build.assert_called_once()
+        self.assertEqual(schedule_build.call_args.kwargs.get("parser_identity"), source.parser_version)
+        self.assertEqual(result["sources"][0]["inspection_status"], "pending")
+
+    def test_folder_tracking_attach_is_not_held_back_by_the_bump(self):
+        """The watcher's chain inspection is complete at once, so a new file is not
+        marked attach_failed ("still preparing") and burns no retry."""
+        from datetime import datetime, timedelta, timezone
+
+        from app.models import CellFolderWatch, CellFolderWatchCandidate
+        from app.routers import files
+        from app.services import cell_folder_watch, import_inspection
+
+        db, cell, source, path = self.seed_cell()
+        self.registered_at_predecessor(source)
+        db.commit()
+        watch = CellFolderWatch(cell=cell, folder_path=str(self.root), enabled=True, pattern_kind="glob",
+                                pattern="*.mpr", extensions=["mpr"], source_formats=[],
+                                ordering_rule="filename")
+        db.add(watch)
+        db.commit()
+        new_path = self.root / "cell-zz-next.mpr"
+        new_path.write_bytes(b"next part")
+        stat = new_path.stat()
+        inspection = import_inspection.FileInspection(
+            path=str(new_path), filename=new_path.name, size=stat.st_size, mtime_ns=stat.st_mtime_ns,
+            ext="mpr", hash="f" * 64, metadata={},
+        )
+        real_existing = files._continuation_existing_source
+
+        def staged(draft, _db, *, existing_test_id, input_order):
+            # A ready staged file after the existing one (its own inspection is not under test).
+            existing = real_existing(source.test_link, existing_test_id=existing_test_id, input_order=0)
+            return {**existing, "key": draft.staged_name, "kind": "staged", "source_file_id": None,
+                    "filename": new_path.name, "source_path": str(new_path), "hash": "f" * 64,
+                    "input_order": input_order, "linked_test_id": None, "inspection_status": "ready"}
+
+        now = datetime(2026, 12, 8, tzinfo=timezone.utc)
+        with (patch.object(scanner.cloud_files, "stat_cloud_only",
+                           side_effect=lambda value: getattr(value, "st_size", None) == source.size),
+              patch.object(cache, "build", side_effect=AssertionError("cache build of the source")),
+              patch.object(import_inspection, "inspect_file", return_value=inspection),
+              patch.object(files, "_continuation_staged_source", side_effect=staged),
+              patch.object(files, "attach_cell_continuations") as attach):
+            for offset in (0, 1):
+                cell_folder_watch.run_folder_watch_pass(
+                    db, monitor_enabled=True, automation_paused=False, stability_seconds=0,
+                    retry_count=3, now=now + timedelta(seconds=offset),
+                )
+        candidates = db.query(CellFolderWatchCandidate).all()
+        self.assertEqual([(c.status, c.message) for c in candidates], [])
+        attach.assert_called_once()

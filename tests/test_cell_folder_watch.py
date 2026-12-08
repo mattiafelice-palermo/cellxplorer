@@ -1544,5 +1544,113 @@ class FolderWatchPassLockTests(unittest.TestCase):
             self.assertFalse(cell_folder_watch._pass_lock.locked())
 
 
+
+class FolderWatchWriteTransactionTests(unittest.TestCase):
+    """Review round 7 (M1): no write transaction is open while a file is read (downloaded)
+    or the chain is inspected, so other writers never get "database is locked"."""
+
+    add_watch = CellFolderWatchTests.add_watch
+    inspection = staticmethod(CellFolderWatchTests.inspection)
+
+    def file_session(self, directory: Path):
+        engine = create_engine(
+            f"sqlite:///{(directory / 'library.db').as_posix()}",
+            connect_args={"check_same_thread": False, "timeout": 0.2},
+        )
+        Base.metadata.create_all(engine)
+        factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+        return factory, engine
+
+    @staticmethod
+    def other_writer_can_write(database: Path, key: str) -> bool:
+        import sqlite3
+
+        connection = sqlite3.connect(str(database), timeout=0.2, isolation_level=None)
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute("CREATE TABLE IF NOT EXISTS other_writer (key TEXT)")
+            connection.execute("INSERT INTO other_writer(key) VALUES (?)", (key,))
+            connection.execute("COMMIT")
+            return True
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc):
+                raise
+            return False
+        finally:
+            connection.close()
+
+    def run_check(self, *, append: bool):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            folder = root / "watched"
+            folder.mkdir()
+            factory, engine = self.file_session(root)
+            try:
+                db = factory()
+                _cell, watch = self.add_watch(db, folder)
+                candidate_path = folder / "part-02.ndax"
+                candidate_path.write_bytes(b"c" * 2048)
+                if append:
+                    db.add(CellFolderWatchCandidate(
+                        watch_id=watch.id, path=str(candidate_path.resolve()), filename=candidate_path.name,
+                        status=cell_folder_watch.DOWNLOAD_APPROVED_STATUS,
+                        observed_size=candidate_path.stat().st_size,
+                        observed_mtime_ns=candidate_path.stat().st_mtime_ns,
+                        first_seen_at=datetime(2026, 8, 19, tzinfo=timezone.utc),
+                    ))
+                    db.commit()
+                inspection = self.inspection(candidate_path, hash_value="b" * 64)
+                writes: list[tuple[str, bool]] = []
+                database = root / "library.db"
+
+                def slow_download(*_args, **_kwargs):
+                    writes.append(("inspect_file", self.other_writer_can_write(database, f"w{len(writes)}")))
+                    return inspection
+
+                def chain_inspection(*_args, **_kwargs):
+                    writes.append(("chain", self.other_writer_can_write(database, f"w{len(writes)}")))
+                    return {"inspection_complete": True, "findings": [], "can_submit": True}
+
+                from app import db as app_db
+                from app.services import automation, source_monitor
+
+                config = {**source_monitor.DEFAULT_CONFIG, "enabled": True, "stability_value": 0}
+                with (
+                    patch.object(import_inspection, "inspect_file", side_effect=slow_download),
+                    patch.object(files, "inspect_cell_continuation_sources", side_effect=chain_inspection),
+                    patch.object(files, "attach_cell_continuations"),
+                    patch.object(app_db, "SessionLocal", factory),
+                    patch.object(source_monitor, "load_config", return_value=config),
+                    patch.object(automation, "is_paused", return_value=False),
+                ):
+                    if append:
+                        with patch.object(cloud_files, "stat_cloud_only", return_value=True):
+                            result = cell_folder_watch.run_watch_now(watch.id)
+                    else:
+                        now = datetime(2026, 8, 20, tzinfo=timezone.utc)
+                        for offset in (0, 1):
+                            [result] = cell_folder_watch.run_folder_watch_pass(
+                                db, monitor_enabled=True, automation_paused=False,
+                                stability_seconds=0, retry_count=3, now=now + timedelta(seconds=offset),
+                            )
+                watch_row = db.get(CellFolderWatch, watch.id)
+                db.refresh(watch_row)
+                result = {**result, "error": watch_row.last_error}
+                db.close()
+            finally:
+                engine.dispose()
+        return result, writes
+
+    def test_the_scheduled_pass_reads_with_no_write_transaction_open(self):
+        result, writes = self.run_check(append=False)
+        self.assertEqual(result["status"], "attached", result)
+        self.assertEqual(writes, [("inspect_file", True), ("chain", True)])
+
+    def test_an_append_downloads_with_no_write_transaction_open(self):
+        result, writes = self.run_check(append=True)
+        self.assertEqual(result["status"], "attached", result)
+        self.assertEqual(writes, [("inspect_file", True), ("chain", True)])
+
+
 if __name__ == "__main__":
     unittest.main()

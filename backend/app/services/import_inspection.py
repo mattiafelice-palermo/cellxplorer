@@ -73,6 +73,11 @@ class OnlineOnlyDownloadRefused(SourceInspectionRejection):
         self.size = size
 
 
+def agreed_download_key(path_string: str) -> str:
+    """How a path the user agreed to download is matched (Spec 131 review round 7, L1)."""
+    return os.path.normcase(os.path.normpath(str(path_string)))
+
+
 def online_only_refusal(
     path_string: str,
     *,
@@ -789,6 +794,7 @@ def inspect_files(
     network_io: bool = False,
     keep_copies: bool = False,
     allow_online_only: bool = True,
+    allow_online_only_paths: list[str] | tuple[str, ...] | set[str] | frozenset[str] | None = None,
 ) -> list[FileInspectionOutcome]:
     """Inspect paths with an adaptive strategy, restoring input order before returning.
 
@@ -798,6 +804,14 @@ def inspect_files(
     remaining work to amortize it. Every path receives an outcome, so one unreadable source does
     not prevent the remaining files from reaching the import review.
     """
+    agreed = frozenset(agreed_download_key(path) for path in (allow_online_only_paths or ()))
+
+    def allowed(path: str) -> bool:
+        # Spec 131 review round 7 (L1): with ``allow_online_only=False`` only the
+        # files the user agreed to download (``allow_online_only_paths``) may be
+        # downloaded; any other online-only file is refused with its size.
+        return allow_online_only or agreed_download_key(path) in agreed
+
     if not paths:
         return []
 
@@ -839,7 +853,7 @@ def inspect_files(
         progress_percent=0.0,
     )
     sample_started = perf_counter()
-    sampled = _inspect_file_outcome(paths[0], read_mode, is_cancelled, keep_copies, allow_online_only)
+    sampled = _inspect_file_outcome(paths[0], read_mode, is_cancelled, keep_copies, allowed(paths[0]))
     sample_seconds = perf_counter() - sample_started
     results[0] = sampled
     if on_outcome is not None:
@@ -960,7 +974,7 @@ def inspect_files(
     if strategy == "serial" and executor_cls is None:
         for index, path in enumerate(remaining, start=1):
             check_cancelled()
-            store_result(index, _inspect_file_outcome(path, read_mode, is_cancelled, keep_copies, allow_online_only))
+            store_result(index, _inspect_file_outcome(path, read_mode, is_cancelled, keep_copies, allowed(path)))
     else:
         if use_network_threads:
             executor = ThreadPoolExecutor(max_workers=worker_count)
@@ -972,7 +986,7 @@ def inspect_files(
             executor = executor_cls(max_workers=worker_count)
             pass_cancel = is_cancelled if not isinstance(executor, ProcessPoolExecutor) else None
         futures: dict[Future[FileInspectionOutcome], int] = {
-            executor.submit(_inspect_file_outcome, path, read_mode, pass_cancel, keep_copies, allow_online_only): index
+            executor.submit(_inspect_file_outcome, path, read_mode, pass_cancel, keep_copies, allowed(path)): index
             for index, path in enumerate(remaining, start=1)
         }
         shut_down = False

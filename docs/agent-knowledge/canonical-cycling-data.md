@@ -317,7 +317,9 @@ values (`mcp_time_capacity.downsample_with_hold_ends`) give hold ends at most ha
 points, the rest to the unchanged envelope, and report `cv_hold_ends` with a note when not every
 hold end fits (review M3); each current panel keeps its derived values on its own (a C-rate
 panel with no nominal capacity has none while an mA panel does). The reusable navigation arrays (`time_capacity_reusable`) do not carry the column,
-so sources with it stay on the indexed reader. Refinement merges pad the optional array with nulls.
+so sources with it stay on the indexed reader: in practice every GCPL source with a verified CV
+hold (nearly every BioLogic GCPL Cell with a CCCV charge). Adding it would need a format bump and
+the hold-row decimation in the reusable path. Refinement merges pad the optional array with nulls.
 
 Cache invalidation is a parser-identity bump (`gcpl22` → `gcpl23`), not `CALC_VERSION`: the raw
 Parquet is keyed by parser identity only, and a `CALC_VERSION` bump reuses the cached raw file

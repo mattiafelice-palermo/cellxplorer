@@ -179,6 +179,60 @@ class InspectRouteTests(unittest.TestCase):
         self.assertEqual(result["failures"], [])
 
 
+class AgreedPathsTests(unittest.TestCase):
+    """Review round 7 (L1): the user's agreement covers the files they agreed to, not every
+    file of the request; a file the listing thought local but that is online only is refused."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.agreed = Path(self.tmp.name) / "agreed.ndax"
+        self.stale = Path(self.tmp.name) / "thought-local.ndax"
+        for path in (self.agreed, self.stale):
+            path.write_bytes(b"x" * 4096)
+        self.db, self.engine = memory_session()
+        self.addCleanup(self.engine.dispose)
+        self.addCleanup(self.db.close)
+
+    def inspect(self, **extra):
+        def read(path_string, *_args, **_kwargs):
+            path = Path(path_string)
+            return import_inspection.FileInspection(str(path), path.name, 4096, 1, "ndax", "a" * 64, {})
+
+        with mock.patch.object(cloud_files, "stat_cloud_only", return_value=True),                 mock.patch.object(import_inspection, "_inspect_file", side_effect=read) as reads,                 mock.patch.object(files_router, "_inspect_import_path",
+                                  side_effect=lambda path, *_a, **_k: {"source_path": str(path), "size": 4096}):
+            result = files_router.inspect_import_paths(
+                files_router.ImportPathInspectRequest(paths=[str(self.agreed), str(self.stale)], **extra), self.db,
+            )
+        return result, [Path(call.args[0]).name for call in reads.call_args_list]
+
+    def test_only_the_agreed_files_are_downloaded(self):
+        result, read = self.inspect(allow_online_only_paths=[str(self.agreed)])
+        self.assertEqual(read, ["agreed.ndax"])
+        self.assertEqual([item["source_path"] for item in result["files"]], [str(self.agreed)])
+        [failure] = result["failures"]
+        self.assertEqual((failure["path"], failure["source_error_kind"], failure["size"]),
+                         (str(self.stale), "online_only", 4096))
+
+    def test_an_agreed_path_matches_whatever_its_case_or_separators(self):
+        variant = str(self.agreed).upper() if os.name == "nt" else str(self.agreed)
+        _result, read = self.inspect(allow_online_only_paths=[variant.replace("\\", "/")])
+        self.assertEqual(read, ["agreed.ndax"])
+
+    def test_the_older_boolean_and_the_setting_still_allow_every_file(self):
+        _result, read = self.inspect(allow_online_only_download=True)
+        self.assertEqual(sorted(read), ["agreed.ndax", "thought-local.ndax"])
+        cloud_files.set_auto_download(self.db, True)
+        self.db.commit()
+        _result, read = self.inspect()
+        self.assertEqual(sorted(read), ["agreed.ndax", "thought-local.ndax"])
+
+    def test_no_agreement_reads_nothing(self):
+        result, read = self.inspect()
+        self.assertEqual(read, [])
+        self.assertEqual(len(result["failures"]), 2)
+
+
 class McpOnlineOnlyTests(sources.SourcesBase):
     """check_files and import_cells refuse online-only files, naming the size, and reveal no hidden name."""
 

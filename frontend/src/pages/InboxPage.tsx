@@ -82,7 +82,7 @@ import {
   reviewNameConflicts,
   serverNameConflicts,
 } from "../importReviewConflicts";
-import { ONLINE_ONLY_LABEL, onlineOnlyDownload, onlineOnlyRefusals, previewRefusal, OnlineOnlyRefusedError } from "../cloudFiles";
+import { ONLINE_ONLY_LABEL, listedOnlineOnlyPaths, onlineOnlyDownload, onlineOnlyRefusals, previewRefusal, OnlineOnlyRefusedError, withAgreedPaths } from "../cloudFiles";
 import { ONLINE_ONLY_ICON_COLOR } from "../cloudFiles";
 import { OnlineOnlyDownloadModal, OnlineOnlyFileIcon, useOnlineOnlyAutoDownload, useOnlineOnlyImportGate } from "../components/OnlineOnlyDownload";
 
@@ -328,9 +328,12 @@ function folderSelectionDownload(files: readonly FolderImportCandidate[]) {
   return onlineOnlyDownload(files.map((file) => ({ path: file.path ?? file.relative_path, kind: "file" as const, size: file.size, online_only: file.online_only })));
 }
 
-/** Review round 2 (L3): the folder review asked (Spec 129 I) exactly when a selected file is online only. */
-function folderSelectionAgreedDownload(files: readonly FolderImportCandidate[]): boolean {
-  return folderSelectionDownload(files).count > 0;
+/**
+ * Review round 2 (L3): the folder review asked (Spec 129 I) exactly when a selected file is online only.
+ * Review round 7 (L1): the agreement covers those files only, named one by one.
+ */
+function folderSelectionAgreedPaths(files: readonly FolderImportCandidate[]): string[] {
+  return listedOnlineOnlyPaths(files);
 }
 
 function folderCandidateKey(candidate: FolderImportCandidate) {
@@ -461,7 +464,8 @@ function FolderImportSelectionModal({
         read_mode: focusedReadMode,
         // Spec 131 E / review round 2 (L3): the download permission only after
         // the user chose Download and preview, or with Download without asking.
-        allow_online_only_download: onlineOnlyAutoDownload || previewDownloadAllowed.has(path),
+        // Review round 7 (L1): named, so only this file may download.
+        allow_online_only_paths: onlineOnlyAutoDownload || previewDownloadAllowed.has(path) ? [path] : [],
       }, { signal });
       if (result.files[0]) return result.files[0];
       const refusal = previewRefusal(result.failures[0]);
@@ -3132,7 +3136,7 @@ function useImportRequestControl(
     readModes = {},
     knownSizes,
     reuse = false,
-    allowOnlineOnlyDownload = false,
+    allowOnlineOnlyPaths = [],
   }: {
     paths: string[];
     append: boolean;
@@ -3142,10 +3146,10 @@ function useImportRequestControl(
     /** Use the files kept from the previous inspection instead of reading them again. */
     reuse?: boolean;
     /**
-     * Review round 2 (L3): true only when the user agreed to download the
-     * online-only files of this request (or Download without asking is on).
+     * Review round 2 (L3) / round 7 (L1): the online-only files of this request
+     * the user agreed to download; any other online-only file is refused.
      */
-    allowOnlineOnlyDownload?: boolean;
+    allowOnlineOnlyPaths?: readonly string[];
   }) => {
     const { reused, toInspect } = reuse
       ? reuseImportInspection(paths, keptInspectionRef.current)
@@ -3170,8 +3174,8 @@ function useImportRequestControl(
           known_sizes: filterKnownSizesForGroup(group, knownSizes),
           // The import's registration reuses network inspection copies.
           keep_copies: true,
-          // Spec 131 E / review round 2 (L3): only after the user agreed.
-          allow_online_only_download: allowOnlineOnlyDownload,
+          // Spec 131 E / review rounds 2 (L3) and 7 (L1): only the files the user agreed to.
+          allow_online_only_paths: allowOnlineOnlyPaths.filter((path) => group.includes(path)),
         },
         { signal: controller.signal },
       );
@@ -3304,7 +3308,7 @@ export function ImportCellsLauncher({
       // Review round 2 (L3): files the listing thought local but that are
       // online only were refused, not downloaded. Ask (Spec 129), then read
       // them with permission; the files already read are reused.
-      const refused = variables.allowOnlineOnlyDownload ? null : onlineOnlyRefusals(result.failures);
+      const refused = onlineOnlyRefusals(result.failures, variables.allowOnlineOnlyPaths);
       if (refused) {
         requestControl.keepInspection(result.files);
         setProgressStage(null);
@@ -3317,7 +3321,10 @@ export function ImportCellsLauncher({
           const jobToken = newImportJobToken();
           setProgressStage("inspect");
           setProgressToken(jobToken);
-          inspectPaths.mutate({ ...variables, jobToken, reuse: true, allowOnlineOnlyDownload: true });
+          inspectPaths.mutate({
+            ...variables, jobToken, reuse: true,
+            allowOnlineOnlyPaths: withAgreedPaths(variables.allowOnlineOnlyPaths, refused.paths),
+          });
         });
         return;
       }
@@ -3399,7 +3406,7 @@ export function ImportCellsLauncher({
             jobToken,
             readModes,
             knownSizes: buildKnownSizesMap(candidates),
-            allowOnlineOnlyDownload: allowed === "download",
+            allowOnlineOnlyPaths: allowed === "download" ? listedOnlineOnlyPaths(candidates) : [],
           });
         });
         return;
@@ -3471,7 +3478,7 @@ export function ImportCellsLauncher({
       reuse: true,
       // The folder review asked before calling this when any selected file is
       // online only (Spec 129 I); a file it thought local is not allowed.
-      allowOnlineOnlyDownload: folderSelectionAgreedDownload(selected),
+      allowOnlineOnlyPaths: folderSelectionAgreedPaths(selected),
     });
   };
 
@@ -3680,7 +3687,7 @@ export function InboxPage() {
       // Review round 2 (L3): files the listing thought local but that are
       // online only were refused, not downloaded. Ask (Spec 129), then read
       // them with permission; the files already read are reused.
-      const refused = variables.allowOnlineOnlyDownload ? null : onlineOnlyRefusals(result.failures);
+      const refused = onlineOnlyRefusals(result.failures, variables.allowOnlineOnlyPaths);
       if (refused) {
         requestControl.keepInspection(result.files);
         setProgressStage(null);
@@ -3693,7 +3700,10 @@ export function InboxPage() {
           const jobToken = newImportJobToken();
           setProgressStage("inspect");
           setProgressToken(jobToken);
-          inspectPaths.mutate({ ...variables, jobToken, reuse: true, allowOnlineOnlyDownload: true });
+          inspectPaths.mutate({
+            ...variables, jobToken, reuse: true,
+            allowOnlineOnlyPaths: withAgreedPaths(variables.allowOnlineOnlyPaths, refused.paths),
+          });
         });
         return;
       }
@@ -3773,7 +3783,7 @@ export function InboxPage() {
             jobToken,
             readModes,
             knownSizes: buildKnownSizesMap(candidates),
-            allowOnlineOnlyDownload: allowed === "download",
+            allowOnlineOnlyPaths: allowed === "download" ? listedOnlineOnlyPaths(candidates) : [],
           });
         });
         return;
@@ -3845,7 +3855,7 @@ export function InboxPage() {
       reuse: true,
       // The folder review asked before calling this when any selected file is
       // online only (Spec 129 I); a file it thought local is not allowed.
-      allowOnlineOnlyDownload: folderSelectionAgreedDownload(selected),
+      allowOnlineOnlyPaths: folderSelectionAgreedPaths(selected),
     });
   };
 

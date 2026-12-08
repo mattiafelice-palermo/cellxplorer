@@ -978,13 +978,16 @@ its space changes only these attributes and the pinned/unpinned bits, never size
 - Spec 131 E: the shared server guard is `import_inspection.online_only_refusal` (one stat, or the
   caller's stat; nothing when the request allows the download). `/imports/inspect-paths` refuses
   online-only paths (`source_error_kind = "online_only"`, the size in the message) unless
-  `allow_online_only_download` is true or the setting is on. The app sends the flag only after the
-  user agreed in the ask-first dialog (the gate's `ask` resolves to `"download"`) or for a preview
-  the user chose to download; a file the listing thought local is sent without it. A refusal
+  the path is in `allow_online_only_paths` or the setting is on. The app names only the files the
+  user agreed to in the ask-first dialog (the gate's `ask` resolves to `"download"`;
+  `cloudFiles.listedOnlineOnlyPaths`) or the one file a preview chose to download, so a file the
+  listing thought local is refused even in a request where the user agreed to others. The older
+  all-files boolean `allow_online_only_download` remains for other callers only; no app caller
+  sends it (`frontend/tests/cloudFiles.test.ts`). A refusal
   carries the file's `size`; Load cells and Add continuation then ask (`askAgain`) and re-read only
   those files with permission, and previews show the online-only notice
-  (`cloudFiles.onlineOnlyRefusals`, `previewRefusal`). Never hard-code the flag to true
-  (`frontend/tests/cloudFiles.test.ts` checks the three callers). Low-level `inspect_file`
+  (`cloudFiles.onlineOnlyRefusals` skips paths already agreed to, so the retry never loops;
+  `previewRefusal`). Low-level `inspect_file`
   defaults to allowing (its I/O counts are pinned by the Spec 128 tests).
 - Continued-Cell folder tracking marks a new online-only file `online_only` from the listing's
   stat (no open or hash) and waits for **Append**, which stores `download_approved` and checks
@@ -1013,6 +1016,10 @@ its space changes only these attributes and the pinned/unpinned bits, never size
   Startup puts `download_approved` back to `online_only` (`reset_interrupted_appends`, an Append
   runs only in the process that took it), an approved file may be appended again, and the panel
   stops polling and offers Append after `FOLDER_APPEND_STALL_MS` without an outcome.
+  A folder check commits (`cell_folder_watch._end_write_transaction`) before each file read and
+  each chain inspection: SQLite has one writer, and an Append's read is a download, so an open
+  write transaction there made every other writer fail with "database is locked". The sessions
+  neither autoflush nor expire on commit, so later marks are written in short transactions.
 - An update-after-check job never adopts a changed tail that is now online only unless Download
   without asking is on (`library._source_adoption_skip_reason`, reason `online_only`); it stays
   `changed`.
@@ -1049,6 +1056,17 @@ its space changes only these attributes and the pinned/unpinned bits, never size
   moved since its last check, keeps the predecessor, because the request-path reparse
   (`scanner.parse_file`) hashes the file and would turn it into a parse error. Other bumps
   (Spec 123's MB column, for example) still drop such sources until their cache is rebuilt.
+- Continuation inspection of a registered chain source (Files tab, folder tracking, Add
+  continuation, the AI continuation tools, Cell merge; `files._continuation_existing_source`)
+  reads its timing from the predecessor cache whenever there is none at the current identity
+  (`analysis_engine.inspection_parser_identity`, no stat), since timing is identical. When a
+  cache is missing, `continuations.enrich_source_timing(build_refusal=...)` ends a local
+  online-only placeholder's inspection with the online-only reason instead of scheduling a build
+  (unless Download without asking is on), and the build is keyed on the stored identity
+  (`cache.schedule_build(parser_identity=...)`) so no header is read on the request thread.
+- Cache cleanup and the scientific size limit treat an online-only source like an offline one
+  (`cache_maintenance._source_file_state`): rebuilding its cache would download it, and renders
+  leave the Cell out rather than download, so its cache is the only usable copy.
 - Request paths that rebuild a missing cache (Cycles, Time/Capacity, Chargeability, Rate
   capability compute; the Cell Database cycle preview and replicate cycle frame) go through
   `analysis_engine.request_reparse_allowed`: a local online-only placeholder is not read unless

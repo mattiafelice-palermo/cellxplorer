@@ -231,6 +231,8 @@ export interface CacheOffender {
   files: number;
   last_used_at: string | null;
   source_available: boolean;
+  /** Spec 131 review round 7 (L3): the source is an online-only placeholder; its cache is kept like an offline one. */
+  source_online_only?: boolean;
   source_path?: string | null;
   cell_id?: number | null;
   analysis_id?: number | null;

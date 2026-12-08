@@ -534,6 +534,31 @@ def usable_parser_identity(source_file: SourceFile) -> str:
     return registered
 
 
+def inspection_parser_identity(source_file: SourceFile) -> str:
+    """The identity a continuation inspection reads a registered chain source at.
+
+    Spec 131 review round 7 (H1). An inspection needs only the source's timing
+    and cycle range, which a science-equivalent predecessor cache gives exactly
+    (`parsing.science_equivalent_predecessor_identity`). So while there is no
+    cache at the current identity, the registered cache there counts as
+    present, whatever the file's state (local, online only, on a share,
+    changed, missing): no stat, no header read, no cache build, no download.
+    Broader than `usable_parser_identity` (which re-reads a local readable
+    file for a render) because nothing is drawn from it but timing.
+    """
+    current = current_parser_identity(source_file)
+    registered = getattr(source_file, "parser_version", None)
+    if not registered or registered == current:
+        return current
+    if registered != parsing.science_equivalent_predecessor_identity(current):
+        return current
+    if cache.raw_path(source_file.hash, current).is_file():
+        return current
+    if cache.raw_path(source_file.hash, registered).is_file():
+        return registered
+    return current
+
+
 def source_readable_without_download_on_request(source_file: SourceFile) -> bool:
     """`source_readable_without_download` without touching a share (review round 3, M1).
 

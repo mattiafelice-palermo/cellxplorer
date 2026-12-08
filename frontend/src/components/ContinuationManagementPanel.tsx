@@ -54,7 +54,7 @@ import {
 } from "../features/analyses/workspace/analysisQueryCache";
 import { ImportFilesystemPickerModal, ImportSourceSelection } from "./ImportFilesystemPickerModal";
 import { OnlineOnlyFileIcon, useOnlineOnlyImportGate } from "./OnlineOnlyDownload";
-import { inspectionAllowsDownload, onlineOnlyRefusals } from "../cloudFiles";
+import { listedOnlineOnlyPaths, onlineOnlyRefusals } from "../cloudFiles";
 import { orderInspectedFiles } from "../importInspectionPolicy";
 import { ContinuationSourceList } from "./ContinuationSourceList";
 import { FolderTrackingSettingsModal } from "./FolderTrackingSettingsModal";
@@ -383,19 +383,20 @@ export function ContinuationManagementPanel({
         : filePaths;
       const decision = await onlineOnlyGate.ask(listed.files);
       if (!decision) return;
-      const inspect = (targets: string[], allow: boolean) => inspectPathsWithReadModes(targets, readModes, (group, read_mode) => post<ImportInspectResult>("/api/imports/inspect-paths", {
+      // Spec 131 review rounds 2 (L3) and 7 (L1): the download permission only
+      // for the files the user agreed to above (Download without asking is read
+      // by the server itself); any other online-only file is refused.
+      const agreed = decision === "download" ? listedOnlineOnlyPaths(listed.files) : [];
+      const inspect = (targets: string[], allowPaths: readonly string[]) => inspectPathsWithReadModes(targets, readModes, (group, read_mode) => post<ImportInspectResult>("/api/imports/inspect-paths", {
         paths: group,
         read_mode,
-        // Spec 131 review round 2 (L3): the download permission only after the
-        // user agreed above (or Download without asking is on, which the
-        // server reads itself).
-        allow_online_only_download: allow || inspectionAllowsDownload(decision === "download", false),
+        allow_online_only_paths: allowPaths.filter((path) => group.includes(path)),
       }));
-      let inspected = await inspect(paths, false);
+      let inspected = await inspect(paths, agreed);
       // A file the listing thought local but that is online only: ask, then read it.
-      const refused = onlineOnlyRefusals(inspected.failures);
+      const refused = onlineOnlyRefusals(inspected.failures, agreed);
       if (refused && await onlineOnlyGate.askAgain(refused)) {
-        const retried = await inspect(refused.paths, true);
+        const retried = await inspect(refused.paths, refused.paths);
         const retriedPaths = new Set(refused.paths);
         inspected = {
           files: orderInspectedFiles(paths, [...inspected.files, ...retried.files]),

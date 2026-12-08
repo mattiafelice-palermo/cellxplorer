@@ -604,6 +604,18 @@ def _finding_message(analysis: dict[str, Any], severity: str) -> str | None:
     return "; ".join(messages) if messages else None
 
 
+def _end_write_transaction(db: Session) -> None:
+    """Commit what this check has written so far (Spec 131 review round 7, M1).
+
+    Called before a file is read (an Append's read is a download) and before the
+    chain is inspected: SQLite holds one writer at a time, so an open write
+    transaction there would make every other writer wait and fail with
+    "database is locked" for the whole download. The session neither autoflushes
+    nor expires on commit, so what follows writes in short transactions only.
+    """
+    db.commit()
+
+
 def _scan_one_watch(
     db: Session,
     watch: CellFolderWatch,
@@ -768,6 +780,7 @@ def _scan_one_watch(
             )
             pending += 1
             continue
+        _end_write_transaction(db)
         try:
             inspection = import_inspection.inspect_file(normalized)
         except import_inspection.SourceInspectionRejection as exc:
@@ -946,6 +959,7 @@ def _scan_one_watch(
         request = _candidate_request(candidate, inspection)
         requests.append(request)
         inspected_candidates.append(item)
+        _end_write_transaction(db)
         try:
             analysis = files.inspect_cell_continuation_sources(
                 watch.cell_id,

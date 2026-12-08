@@ -241,7 +241,9 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
 7. Current-density and C-rate panels convert the derived value exactly as they convert recorded
    current.
 8. Reusable navigation arrays (Spec 058) skip sources with the column rather than extending their
-   format; the AI raw-data file (Spec 126.16) keeps its recorded columns only.
+   format; the AI raw-data file (Spec 126.16) keeps its recorded columns only. (Reach stated in
+   review round 7, 66: every GCPL source with a verified CV hold, which is nearly every BioLogic
+   GCPL Cell with a CCCV charge, uses the indexed reader for Time navigation.)
 9. Downsampling keeps each hold's final row and the gap row after it, and hold starts while they
    fit, within an eighth of the point budget (amended in review round 1, see 33). "Each hold's
    final value" is guaranteed while the holds fit that share and, beyond it, in any zoomed window
@@ -287,6 +289,7 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
     tracking and the AI tools. The interactive previews and continuation reads, already behind
     Spec 129's question, are unchanged so nothing that worked after the user agreed is refused.
     Amended in review round 2 (41): the app sends the agreement only when the user agreed.
+    Amended in review round 7 (64): the agreement names the files the user agreed to.
 23. **Append** records the approval and checks that one tracked folder at once in a background
     thread; a waiting file is not a failed attempt and goes ahead on its own once downloaded.
     Review round 1: Append runs even with source monitoring off, automation paused or the watch
@@ -370,7 +373,8 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
     send the download permission only after the user agreed in the Spec 129 question or with
     Download without asking on. A file the listing thought local but the server refused as online
     only is asked about with the size the server reports, then read with permission; declining
-    leaves it listed with the reason. Previews show the Spec 129 notice for it.
+    leaves it listed with the reason. Previews show the Spec 129 notice for it. (Amended in
+    review round 7, 64: the permission names those files, not the whole request.)
 42. The derived CV current series uses the sample's resolved current appearance (dash, width,
     markers on/off and size), like the recorded current; its origin stays in its name and hover.
 43. MCP Time/Capacity values keep each current panel's derived values independently; hold ends
@@ -472,3 +476,38 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
     (UNC or mapped drive); placeholders are local OneDrive/SharePoint files. The inspection then
     reads a network file as before. `refuse_online_only` keeps its `before_approval` argument for
     its callers; it no longer changes anything.
+
+**Review round 7** (findings in the review document)
+62. Continuation inspection of a registered chain source (Files tab, folder tracking, Add
+    continuation, the AI continuation tools, Cell merge) reads its timing and cycle range from the
+    registered science-equivalent cache (`gcpl22`) whenever there is no `gcpl23` cache, whatever
+    the file's state, local and readable included (`analysis_engine.inspection_parser_identity`,
+    no stat). This is broader than renders (decision 52), which re-read a local readable file:
+    an inspection draws nothing but timing, which is identical, so it never waits for a rebuild,
+    and folder tracking no longer marks a new file `attach_failed` ("still preparing") after the
+    bump. When a registered source has no usable cache at all, a local online-only placeholder
+    is not built (that would download it) unless Download without asking is on: its inspection
+    ends as an error with the online-only reason (terminal, so the Files tab stops polling; the
+    chain cannot be submitted until the file is downloaded). Otherwise the build is scheduled as
+    before, keyed on the stored identity, so no header is read on the request thread; a network
+    file's cache is still built in the background, as before Spec 131. Network paths are not
+    stat'ed for the online-only check (placeholders are local).
+63. Folder tracking commits before each file read (an Append's read is a download) and before
+    each chain inspection, in the scheduled pass and in an Append's check alike, so no SQLite
+    write transaction is open while a file downloads. A check that fails part-way keeps what it
+    had written before the failure (candidate marks), instead of rolling the whole check back.
+64. The inspect-paths route takes `allow_online_only_paths`, the files the user agreed to
+    download; another online-only file in the same request is refused with its size and goes
+    through the ask-again question. Paths match case- and separator-insensitively. The boolean
+    `allow_online_only_download` still allows every file for older callers; no app caller sends
+    it. Download without asking still allows every file.
+65. Cache cleanup, the automatic size limit and a single item's cleanup treat a source whose file
+    is an online-only placeholder like an offline one: never evicted automatically, and a single
+    item's cleanup asks for confirmation. Settings → Storage labels it **Online only** (blue)
+    instead of **Offline**. The check reuses the one stat the availability check already made;
+    it applies even with Download without asking on (eviction would make the next render download).
+66. Decision 8 stays: the reusable navigation arrays still skip sources with the derived CV
+    current. Including the column needs a format bump and the hold-row decimation (decision 9) in
+    the reusable path, which is not cheap and safe in a review fix. The reach is every GCPL
+    source with a verified CV hold; those Cells use the indexed reader for Time navigation (as
+    every source did before Spec 058's arrays were prepared).

@@ -43,7 +43,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, object_session
 
 from ..config import CALC_VERSION, IMPORT_DIR
 from ..db import SessionLocal, get_db
@@ -1840,7 +1840,11 @@ class ImportPathInspectRequest(BaseModel):
     # Spec 131 E: online-only (OneDrive/SharePoint) files are refused unless the
     # request allows the download or Download without asking is on. Load cells
     # sends it only after its ask-first dialog (or for files it knows are local).
+    # Review round 7 (L1): the app sends ``allow_online_only_paths``, the files the
+    # user agreed to download; any other online-only file is refused with its
+    # size. The boolean (every file) is kept for older callers only.
     allow_online_only_download: bool = False
+    allow_online_only_paths: list[str] = Field(default_factory=list)
 
 
 class ImportHeaderHintsRequest(BaseModel):
@@ -3103,6 +3107,8 @@ def inspect_import_paths(req: ImportPathInspectRequest, db: Session = Depends(ge
         # Spec 131 E: the setting is read once here, not in every worker.
         if not req.allow_online_only_download and not cloud_files.auto_download_enabled(db):
             inspect_kwargs["allow_online_only"] = False
+            if req.allow_online_only_paths:
+                inspect_kwargs["allow_online_only_paths"] = list(req.allow_online_only_paths)
         if req.read_mode != "safe":
             inspect_kwargs["read_mode"] = req.read_mode
         inspections = import_inspection.inspect_files(req.paths, **inspect_kwargs)
@@ -3212,6 +3218,8 @@ def _continuation_existing_source(
     existing_test_id: int,
     input_order: int | None = None,
 ) -> dict:
+    from ..services import analysis_engine
+
     sf = link.file
     header_meta = sf.header_meta or {}
     nominal = sf.nominal_capacity_mah
@@ -3220,7 +3228,9 @@ def _continuation_existing_source(
         "key": f"existing-{sf.id}",
         "kind": "existing",
         "read_mode": parsing.source_read_mode(sf),
-        "expected_parser_version": parsing.current_parser_identity_for_source(sf),
+        # Spec 131 review round 7 (H1): a registered science-equivalent cache
+        # (gcpl22 after the gcpl23 bump) counts as present for an inspection.
+        "expected_parser_version": analysis_engine.inspection_parser_identity(sf),
         "source_file_id": sf.id,
         "filename": sf.filename,
         "source_path": sf.path,
@@ -3256,7 +3266,31 @@ def _continuation_existing_source(
         "metadata_only": bool(capability["metadata_only"]),
         "capability_warning": capability["warning"],
     }
-    return continuations.enrich_source_timing(source, source_path=Path(sf.path) if sf.path else None)
+    return continuations.enrich_source_timing(
+        source,
+        source_path=Path(sf.path) if sf.path else None,
+        known_parser_identity=True,
+        build_refusal=lambda: _existing_source_build_refusal(sf),
+    )
+
+
+def _existing_source_build_refusal(sf: SourceFile) -> str | None:
+    """Why no cache build may start for a registered source with no cache (Spec 131 review round 7, H1).
+
+    A build reads the whole file, so an online-only placeholder would download
+    without the user's say: refused unless Download without asking is on. A
+    network path is not stat'ed (placeholders are local OneDrive/SharePoint
+    files); its build runs in the background as before, keyed on the stored
+    identity so no header is read on the request thread.
+    """
+    if not sf.path or network_paths.is_network_path(sf.path):
+        return None
+    source_stat = source_location.stat_or_none(sf.path)
+    if source_stat is None or not cloud_files.stat_cloud_only(source_stat):
+        return None
+    if cloud_files.auto_download_enabled(object_session(sf)):
+        return None
+    return cloud_files.online_only_refusal_text(sf.filename, source_stat.st_size)
 
 
 def metadata_only_capability_detail(sf: SourceFile) -> dict[str, object]:

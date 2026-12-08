@@ -95,6 +95,36 @@ export function inspectionAllowsDownload(userAgreed: boolean, autoDownload: bool
   return userAgreed || autoDownload;
 }
 
+/**
+ * Spec 131 review round 7 (L1): the files an inspection may download are named
+ * one by one (`allow_online_only_paths`), so agreeing to the listed online-only
+ * files never lets the server download another file the listing thought local.
+ * These are the online-only files of a listing the user just agreed to.
+ */
+export function onlineOnlyPaths(
+  entries: readonly OnlineOnlyCandidate[],
+  hintFor: (path: string) => { online_only?: boolean } | undefined = () => undefined,
+): string[] {
+  return entries.filter((entry) => entry.path && isOnlineOnlyEntry(entry, hintFor(entry.path))).map((entry) => entry.path);
+}
+
+/** `onlineOnlyPaths` of a list-sources result (whose online-only flags come from a fresh stat). */
+export function listedOnlineOnlyPaths(
+  files: readonly { path?: string | null; size?: number | null; online_only?: boolean | null }[],
+): string[] {
+  return onlineOnlyPaths(files.map((file) => ({
+    path: file.path ?? "",
+    kind: "file" as const,
+    size: file.size,
+    online_only: file.online_only === true,
+  })));
+}
+
+/** The agreed paths plus newly agreed ones, each once, in order. */
+export function withAgreedPaths(agreed: readonly string[] | undefined, more: readonly string[]): string[] {
+  return [...new Set([...(agreed ?? []), ...more])];
+}
+
 /** The server's failure kind for an online-only file it did not read. */
 export const ONLINE_ONLY_REFUSAL_KIND = "online_only";
 
@@ -113,8 +143,14 @@ export interface InspectionFailureLike {
  */
 export function onlineOnlyRefusals(
   failures: readonly InspectionFailureLike[] | null | undefined,
+  agreedPaths: readonly string[] = [],
 ): { paths: string[]; count: number; bytes: number } | null {
-  const refused = (failures ?? []).filter((failure) => failure.source_error_kind === ONLINE_ONLY_REFUSAL_KIND);
+  // Review round 7 (L1): a file already agreed to is never asked about again,
+  // so a retry that adds the refused paths cannot loop.
+  const agreed = new Set(agreedPaths);
+  const refused = (failures ?? []).filter(
+    (failure) => failure.source_error_kind === ONLINE_ONLY_REFUSAL_KIND && !agreed.has(failure.path),
+  );
   if (refused.length === 0) return null;
   return {
     paths: refused.map((failure) => failure.path),

@@ -728,7 +728,8 @@ export function ImportFilesystemPickerModal({
         // Spec 131 E / review round 2 (L3): the download permission only after
         // the user chose Download and preview, or with Download without asking;
         // a file the listing thought local is refused if it is online only.
-        allow_online_only_download: onlineOnlyAutoDownload || previewDownloadAllowed.has(path),
+        // Review round 7 (L1): named, so only this file may download.
+        allow_online_only_paths: onlineOnlyAutoDownload || previewDownloadAllowed.has(path) ? [path] : [],
       }, { signal });
       const preview = result.files[0];
       if (!preview) {

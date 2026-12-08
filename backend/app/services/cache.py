@@ -389,7 +389,13 @@ def pending_hashes() -> set[str]:
         return {key[0] for key in _pending} | _protected_hashes
 
 
-def schedule_build(file_hash: str, source_path: str | Path, *, read_mode: str = "safe") -> dict[str, str | None]:
+def schedule_build(
+    file_hash: str,
+    source_path: str | Path,
+    *,
+    read_mode: str = "safe",
+    parser_identity: str | None = None,
+) -> dict[str, str | None]:
     """Start at most one current-version cache build for ``file_hash``.
 
     The result status is ``ready``, ``building``, ``started``, or ``failed``.
@@ -401,9 +407,14 @@ def schedule_build(file_hash: str, source_path: str | Path, *, read_mode: str = 
     happen to share a content hash (astronomically unlikely, but not
     forbidden) must not collide on one dedup slot merely because a single
     global version used to be assumed.
+
+    Spec 131 review round 7 (H1): a caller that knows the source's identity
+    (a registered source, from its stored facts) passes ``parser_identity`` so
+    the file's header is not read on the calling (request) thread.
     """
     try:
-        parser_identity = parsing.parser_identity(source_path, read_mode=read_mode)
+        if parser_identity is None:
+            parser_identity = parsing.parser_identity(source_path, read_mode=read_mode)
     except Exception:
         # Unrecognized/unreadable source: fall back to the legacy bundle for
         # the dedup key so behavior degrades to "attempt exactly one build",

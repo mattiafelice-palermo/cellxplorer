@@ -2303,7 +2303,7 @@ export function SettingsPage() {
                           <Table.Td><Badge variant="light">{item.kind === "scientific" ? "Cell data" : "Analysis plots"}</Badge></Table.Td>
                           <Table.Td>{formatBytes(item.bytes)}</Table.Td>
                           <Table.Td>{item.last_used_at ? new Date(item.last_used_at).toLocaleString() : "Unknown"}</Table.Td>
-                          <Table.Td>{item.kind === "scientific" ? <Badge color={item.source_available ? "teal" : "orange"} variant="light">{item.source_available ? "Available" : "Offline"}</Badge> : "Regenerable"}</Table.Td>
+                          <Table.Td>{item.kind === "scientific" ? <Badge color={item.source_available ? "teal" : item.source_online_only ? "blue" : "orange"} variant="light">{item.source_available ? "Available" : item.source_online_only ? "Online only" : "Offline"}</Badge> : "Regenerable"}</Table.Td>
                           <Table.Td><Button size="xs" variant="subtle" color="red" onClick={(event) => { event.stopPropagation(); requestOffenderCleanup(item); }}>Clean</Button></Table.Td>
                         </Table.Tr>
                       ))}
