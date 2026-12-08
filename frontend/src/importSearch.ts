@@ -9,6 +9,8 @@ export interface SearchRootState {
   id: string; path: string; status: string; count: number; pending: number;
   last_success: string | null; message: string | null;
   discovered?: number; excluded?: number; metadata_ready?: number; metadata_unavailable?: number; online_only?: number;
+  /** Spec 131 D: header failed on the file's own bytes; never a warning. */
+  damaged?: number;
   scan_phase?: string; headers_completed?: number; headers_total?: number;
   monitor_state?: string; monitor_message?: string | null; next_refresh?: string | null;
 }

@@ -128,7 +128,7 @@ class CatalogTests(unittest.TestCase):
         self.catalog.apply_batch("root", "one", [*items, header, excluded, waiting, ready, disabled])
 
         result = self.catalog.attention("root")
-        self.assertEqual(result["totals"], {"unreadable": 3, "metadata_unavailable": 1, "excluded": 1, "pending": 1, "online_only": 0})
+        self.assertEqual(result["totals"], {"unreadable": 3, "metadata_unavailable": 1, "damaged": 0, "excluded": 1, "pending": 1, "online_only": 0})
         self.assertEqual(result["files"], [])
         # The location summary counts unreadable files once, not also as pending.
         self.assertEqual(self.catalog.roots()[0]["pending"], 1)

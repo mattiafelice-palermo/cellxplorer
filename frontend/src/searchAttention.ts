@@ -5,7 +5,8 @@
 
 import { formatImportBytes } from "./importSelectionSummary.ts";
 
-export type SearchAttentionReason = "unreadable" | "metadata_unavailable" | "excluded" | "pending" | "online_only";
+export type SearchAttentionReason =
+  "unreadable" | "metadata_unavailable" | "damaged" | "excluded" | "pending" | "online_only";
 
 export interface SearchAttentionFile {
   path: string;
@@ -34,6 +35,7 @@ export interface SearchAttentionReasonInfo {
 export const SEARCH_ATTENTION_REASONS: readonly SearchAttentionReason[] = [
   "unreadable",
   "metadata_unavailable",
+  "damaged",
   "excluded",
   "pending",
   "online_only",
@@ -50,6 +52,12 @@ export const SEARCH_ATTENTION_INFO: Record<SearchAttentionReason, SearchAttentio
     label: "Metadata unavailable",
     explanation: "Searchable by name, but their header could not be read, so metadata filters miss them. Retry reads them again.",
     actionable: true,
+  },
+  // Spec 131 D: the file itself failed to read, so Retry would read the same.
+  damaged: {
+    label: "Damaged",
+    explanation: "Damaged or not a supported file: these could not be read and a retry would read the same. No action needed here.",
+    actionable: false,
   },
   excluded: {
     label: "Excluded",
@@ -96,9 +104,10 @@ export function searchRootHasAttentionFiles(state: {
   excluded?: number;
   metadata_unavailable?: number;
   online_only?: number;
+  damaged?: number;
 } | undefined): boolean {
   return Boolean(state && ((state.pending ?? 0) > 0 || (state.excluded ?? 0) > 0
-    || (state.metadata_unavailable ?? 0) > 0 || (state.online_only ?? 0) > 0));
+    || (state.metadata_unavailable ?? 0) > 0 || (state.online_only ?? 0) > 0 || (state.damaged ?? 0) > 0));
 }
 
 export function attentionFileFolder(path: string): string {

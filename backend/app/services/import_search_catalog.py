@@ -15,7 +15,7 @@ from .source_extensions import MACCOR_CHANNEL_FORMAT
 from .source_paths import display_source_path
 
 CATALOG_PATH = APP_DATA_DIR / "search-index" / "catalog.sqlite"
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 METADATA_VERSION = 2
 
 FORMATS = (".ndax", ".mpr", ".xlsx", ".txt", ".csv", MACCOR_CHANNEL_FORMAT)
@@ -102,13 +102,19 @@ class Catalog:
                 CREATE INDEX IF NOT EXISTS member_path ON memberships(canonical);
                 CREATE INDEX IF NOT EXISTS entry_format ON entries(extension);
                 CREATE INDEX IF NOT EXISTS entry_name ON entries(name_fold,canonical);
-                CREATE INDEX IF NOT EXISTS entry_search_state ON entries(canonical,recognition,metadata_state);
                 CREATE INDEX IF NOT EXISTS entry_technique ON entries(technique);
             """)
             columns = {row[1] for row in db.execute("PRAGMA table_info(entries)")}
-            for column in ("file_created_at", "first_indexed_at", "folder_key"):
+            # Spec 131 D: failure_kind says why an unavailable header failed
+            # (see import_search_worker.FAILURE_*); NULL is unknown and retryable.
+            for column in ("file_created_at", "first_indexed_at", "folder_key", "failure_kind"):
                 if column not in columns:
                     db.execute(f"ALTER TABLE entries ADD COLUMN {column} TEXT")
+            # The state counts read only this covering index, never header JSON.
+            state_index = db.execute("SELECT sql FROM sqlite_master WHERE name='entry_search_state'").fetchone()
+            if state_index and "failure_kind" not in state_index[0]:
+                db.execute("DROP INDEX entry_search_state")
+            db.execute("CREATE INDEX IF NOT EXISTS entry_search_state ON entries(canonical,recognition,metadata_state,failure_kind)")
             db.execute("CREATE INDEX IF NOT EXISTS entry_folder ON entries(folder_key,recognition)")
             db.execute("CREATE INDEX IF NOT EXISTS entry_modified ON entries(modified_at,canonical)")
             try:
@@ -204,24 +210,29 @@ class Catalog:
                 coalesce(s.count,0) AS count, coalesce(s.pending,0) AS pending,
                 coalesce(s.excluded,0) AS excluded, coalesce(s.metadata_ready,0) AS metadata_ready,
                 coalesce(s.metadata_unavailable,0) AS metadata_unavailable,
-                coalesce(s.online_only,0) AS online_only
+                coalesce(s.online_only,0) AS online_only, coalesce(s.damaged,0) AS damaged
                 FROM roots r LEFT JOIN (
                   SELECT m.root_id,
                     sum(e.recognition!='unsupported') AS count,
                     sum(e.recognition!='unsupported' AND e.metadata_state NOT IN ('unavailable','online_only') AND (e.recognition='pending' OR e.metadata_state='pending')) AS pending,
                     sum(e.recognition='unsupported') AS excluded,
                     sum(e.recognition!='unsupported' AND e.metadata_state='ready') AS metadata_ready,
-                    sum(e.recognition!='unsupported' AND e.metadata_state='unavailable') AS metadata_unavailable,
-                    sum(e.recognition!='unsupported' AND e.metadata_state='online_only') AS online_only
+                    sum(e.recognition!='unsupported' AND e.metadata_state='unavailable' AND e.failure_kind IS NOT 'format') AS metadata_unavailable,
+                    sum(e.recognition!='unsupported' AND e.metadata_state='online_only') AS online_only,
+                    sum(e.recognition!='unsupported' AND e.metadata_state='unavailable' AND e.failure_kind IS 'format') AS damaged
                   FROM memberships m JOIN entries e INDEXED BY entry_search_state ON e.canonical=m.canonical
                   GROUP BY m.root_id
                 ) s ON s.root_id=r.id ORDER BY r.path""")]
 
     # Spec 129 F: why a file in a search location is not fully indexed. Each
     # file falls under at most one reason; the order is the display order.
+    # Spec 131 D: a header that failed on the file's own bytes is "damaged",
+    # apart from the retryable reasons; an unknown failure kind stays retryable.
     ATTENTION_REASONS = {
-        "unreadable": "e.recognition='pending' AND e.metadata_state='unavailable'",
-        "metadata_unavailable": "e.recognition='recognized' AND e.metadata_state='unavailable'",
+        "unreadable": "e.recognition='pending' AND e.metadata_state='unavailable' AND e.failure_kind IS NOT 'format'",
+        "metadata_unavailable": "e.recognition='recognized' AND e.metadata_state='unavailable' "
+                                "AND e.failure_kind IS NOT 'format'",
+        "damaged": "e.recognition!='unsupported' AND e.metadata_state='unavailable' AND e.failure_kind IS 'format'",
         "excluded": "e.recognition='unsupported'",
         "pending": "e.recognition!='unsupported' AND e.metadata_state NOT IN ('unavailable','online_only') "
                    "AND (e.recognition='pending' OR e.metadata_state='pending')",
@@ -303,8 +314,9 @@ class Catalog:
                     supplier=excluded.supplier,technique=excluded.technique,search_text=excluded.search_text""", values)
                 db.execute("INSERT INTO memberships VALUES(?,?,?) ON CONFLICT(root_id,canonical) DO UPDATE SET generation=excluded.generation", (root_id, fact["canonical"], generation))
                 folder = ntpath.dirname(fact["canonical"]) if "\\" in fact["canonical"] else os.path.dirname(fact["canonical"])
-                db.execute("UPDATE entries SET file_created_at=?, first_indexed_at=coalesce(first_indexed_at,?), folder_key=? WHERE canonical=?",
-                           (fact.get("file_created_at"), now(), folder, fact["canonical"]))
+                failure = fact.get("failure_kind") if fact["metadata_state"] == "unavailable" else None
+                db.execute("UPDATE entries SET file_created_at=?, first_indexed_at=coalesce(first_indexed_at,?), folder_key=?, failure_kind=? WHERE canonical=?",
+                           (fact.get("file_created_at"), now(), folder, failure, fact["canonical"]))
             return True
 
     def reconcile(self, root_id: str, generation: str):
@@ -411,6 +423,7 @@ class Catalog:
                             metadata=json.loads(item.pop("metadata_json")) if config["metadata_enabled"] else {})
                 item.pop("search_text")
                 item.pop("name_fold")
+                item.pop("failure_kind", None)
                 items.append(item)
             return {"items": items, "total": total, "offset": offset, "limit": limit,
                     "has_more": offset + len(items) < total, "engine": "trigram" if self.fts else "literal"}

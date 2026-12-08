@@ -94,6 +94,7 @@ from .source_format_errors import (
     InvalidSourceFormatError,
     SourceFormatError,
     UnsupportedSourceFormatError,
+    source_format_damage,
     source_rejection_kind,
 )
 
@@ -2126,6 +2127,8 @@ def read_header_metadata(
             "error": str(exc),
             "error_kind": error_kind,
             "error_message": error_message,
+            # Spec 131 D: the file's own bytes failed, not its access.
+            "error_damaged": source_format_damage(exc),
         }
         if suffix == ".mpr":
             result["source_format"] = FORMAT_BIOLOGIC_MPR
@@ -2148,6 +2151,7 @@ def read_header_metadata(
             "error": str(exc),
             "error_kind": None,
             "error_message": str(exc),
+            "error_damaged": source_format_damage(exc),
         }
 
     result: dict[str, Any] = {"raw": flat}

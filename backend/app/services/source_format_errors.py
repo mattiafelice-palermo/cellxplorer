@@ -33,6 +33,10 @@ separate `ValueError` subclass raised only from `canonical_cycling.py`.
 """
 from __future__ import annotations
 
+import zipfile
+import zlib
+from xml.etree.ElementTree import ParseError
+
 
 class SourceFormatError(ValueError):
     """Neutral base: `path` is not a usable source for the format it was routed to.
@@ -61,3 +65,29 @@ def source_rejection_kind(error: BaseException) -> str | None:
     if isinstance(error, InvalidSourceFormatError):
         return "invalid"
     return None
+
+
+# Spec 131 D: failures about the file's own bytes. A broken or truncated archive
+# (`.ndax`, `.xlsx`) or a malformed XML member reads the same on every attempt.
+_FORMAT_DAMAGE_ERRORS: tuple[type[BaseException], ...] = (EOFError, zipfile.BadZipFile, zlib.error, ParseError)
+
+
+def source_format_damage(error: BaseException) -> bool:
+    """Whether a read failed because of the file's contents, not its access.
+
+    True for a concrete format rejection (`source_rejection_kind`) or an
+    archive/XML format exception anywhere in the cause chain, and only when no
+    `OSError` (including a timeout) appears in that chain: adapters wrap
+    temporary open/access failures in format errors, and those stay retryable.
+    Anything else, including unexpected exceptions, is not proven damage.
+    """
+    chain: list[BaseException] = []
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        if isinstance(current, OSError):
+            return False
+        seen.add(id(current))
+        chain.append(current)
+        current = current.__cause__ or current.__context__
+    return any(source_rejection_kind(item) is not None or isinstance(item, _FORMAT_DAMAGE_ERRORS) for item in chain)

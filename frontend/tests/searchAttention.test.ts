@@ -61,3 +61,23 @@ test("the waiting-files poll stops once the waiting count stays the same", () =>
   assert.equal(attentionKeepsWaiting({ count: 0, unchanged: 0 }), false);
   assert.equal(attentionKeepsWaiting({ count: -1, unchanged: 0 }), false);
 });
+
+test("damaged files have their own group without Retry and never count as needing attention", () => {
+  // Spec 131 D.
+  const info = SEARCH_ATTENTION_INFO.damaged;
+  assert.equal(info.actionable, false);
+  assert.match(info.explanation, /^Damaged or not a supported file/);
+  assert.doesNotMatch(info.explanation, /Retry checks/);
+  assert.equal(info.explanation.includes("\n"), false);
+  const totals = { unreadable: 1, metadata_unavailable: 0, damaged: 6, excluded: 0, pending: 0, online_only: 3 };
+  assert.equal(actionableAttentionCount(totals), 1);
+  assert.equal(actionableAttentionCount({ ...totals, unreadable: 0 }), 0);
+  // Retryable reasons first, then damaged, before the no-action groups.
+  assert.equal(defaultAttentionReason({ ...totals, unreadable: 0 }), "damaged");
+  assert.deepEqual(visibleAttentionReasons(totals, "unreadable"), ["unreadable", "damaged", "online_only"]);
+  // Online-only files keep their own group (Spec 129).
+  assert.equal(SEARCH_ATTENTION_INFO.online_only.label, "Online only");
+  assert.equal(SEARCH_ATTENTION_INFO.unreadable.actionable, true);
+  // A location whose only failures are damaged files still offers the list.
+  assert.equal(searchRootHasAttentionFiles({ pending: 0, excluded: 0, metadata_unavailable: 0, damaged: 2 }), true);
+});

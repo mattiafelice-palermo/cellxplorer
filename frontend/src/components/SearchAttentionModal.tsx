@@ -1,7 +1,7 @@
 import {
   Alert, Button, Group, Loader, Modal, Pagination, ScrollArea, SegmentedControl, Stack, Table, Text,
 } from "@mantine/core";
-import { IconAlertTriangle, IconCircleCheck, IconCloud, IconRefresh } from "@tabler/icons-react";
+import { IconAlertTriangle, IconCircleCheck, IconCloud, IconInfoCircle, IconRefresh } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
@@ -16,7 +16,8 @@ const PAGE_SIZE = 50;
 
 /**
  * Spec 129 F: the files of one search location that are not fully indexed,
- * grouped by reason, with Retry where the user can act.
+ * grouped by reason, with Retry where the user can act. Damaged files
+ * (Spec 131 D) are listed in a gray group without Retry.
  *
  * While the location is checked (a scan, or a Retry), the counts are live and
  * the list area says the files are being checked; the rows come back when the
@@ -231,6 +232,7 @@ export function SearchAttentionModal({
               variant="light"
               icon={orange ? <IconAlertTriangle size={16} />
                 : shown === "online_only" ? <IconCloud size={16} color={ONLINE_ONLY_ICON_COLOR} />
+                : shown === "damaged" ? <IconInfoCircle size={16} />
                 : <IconCircleCheck size={16} />}
               p="xs"
             >

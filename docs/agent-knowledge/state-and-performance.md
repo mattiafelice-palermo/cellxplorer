@@ -941,6 +941,25 @@ discharge capacity (mAh/g), resolved with the Cell Database precedence
 have no scientific rollup because summing cycles across unrelated cells and choosing one subtree
 capacity is not a meaningful sample statistic.
 
+## Damaged versus unreadable search files (Spec 131 D)
+
+The search catalog keeps `entries.failure_kind` beside an unavailable header: `format` (the
+file's own bytes failed), `timeout` (the reader's deadline) or `io` (access failure, a change
+during the read, a reader exit, or anything not proven a format error). NULL means unknown and is
+treated as retryable. Only `format` lands in the **Damaged** attention group, which has no Retry,
+is excluded from `metadata_unavailable` in `roots()`, and does not count as a scan warning, so a
+location whose only failures are damaged files is `ready`, not "Some files need attention".
+
+- `source_format_errors.source_format_damage(exc)` is the one rule: a format rejection kind or an
+  archive/XML exception (`BadZipFile`, `zlib.error`, `EOFError`, `ParseError`) in the cause
+  chain, and no `OSError` anywhere in it. `neware_excel._load` wraps `OSError` in
+  `InvalidNewareExcelError`, so the chain check is what keeps a locked workbook retryable.
+- `parsing.read_header_metadata` swallows exceptions into an error dict; its `error_damaged`
+  key carries the same verdict so the indexer need not see the exception.
+- The column is outside the Spec 127 parity snapshot's `ENTRY_COLUMNS`, and `search()` drops it
+  from items; keep failure detail out of `metadata_state` and `metadata_json`, which parity
+  compares.
+
 ## Online-only cloud files (Spec 129)
 
 OneDrive and SharePoint Files On-Demand placeholders list with their real size and modified
