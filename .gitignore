@@ -13,6 +13,10 @@ frontend/dist/
 
 # Local app data and generated caches
 .test-cellxplorer/
+# Short scratch roots agents point TEMP or test data at (.t103/, .tmp-spec0541-matrix/, ...)
+/.t[0-9]*/
+/.t-*/
+/.tmp-*/
 .preflight-cache.json
 .local-regression/
 data/
