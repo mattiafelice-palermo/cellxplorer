@@ -68,6 +68,55 @@ class BenchmarkNetworkReadsTests(unittest.TestCase):
             workbooks = report["modes"]["workbooks"]["result"]
             self.assertEqual((workbooks["files"], workbooks["result_mismatches"], workbooks["errors"]), (1, 0, 0))
 
+    def test_failing_sources_are_counted_and_never_named_on_any_stream(self):
+        import zipfile
+
+        from tests.test_neware_excel import _write_metadata_workbook
+
+        with TemporaryDirectory() as directory:
+            folder = Path(directory) / "Private Folder Name"
+            folder.mkdir()
+            golden = sorted(GOLDEN.glob("*.ndax"))[0]
+            shutil.copyfile(golden, folder / "secret_good.ndax")
+            data = golden.read_bytes()
+            (folder / "secret_truncated.ndax").write_bytes(data[: len(data) // 2])
+            # A workbook that is recognised but whose metadata read fails logs
+            # a warning naming the file.
+            good_book = Path(directory) / "good.xlsx"
+            _write_metadata_workbook(good_book)
+            with zipfile.ZipFile(good_book) as source, \
+                    zipfile.ZipFile(folder / "secret_badstyles.xlsx", "w", zipfile.ZIP_DEFLATED) as target:
+                for info in source.infolist():
+                    payload = source.read(info.filename)
+                    target.writestr(info, b"<styleSheet><<<broken" if info.filename == "xl/styles.xml" else payload)
+            before = snapshot(folder)
+            report_path = Path(directory) / "report.json"
+            completed = run_script(str(folder), "--modes", "inspection,ndax-headers,workbooks,file-costs",
+                                   "--treat-as-network", "--json", str(report_path))
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual(snapshot(folder), before)
+            streams = completed.stdout + completed.stderr + report_path.read_text(encoding="utf-8")
+            for private in ("secret", "Private", directory):
+                self.assertNotIn(private, streams)
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertGreaterEqual(report["modes"]["inspection"]["result"]["failures"], 1)
+            headers = report["modes"]["ndax-headers"]["result"]
+            self.assertEqual((headers["errors"], headers["read_request_errors"]), (2, 1))
+            costs = report["modes"]["file-costs"]["result"]
+            self.assertEqual((costs["files"], costs["errors"]), (3, 0))
+            self.assertEqual(costs["per_file"]["first_open"]["count"], 3)
+
+    def test_refuses_to_write_the_report_into_a_source_folder(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory) / "src"
+            folder.mkdir()
+            shutil.copyfile(sorted(GOLDEN.glob("*.ndax"))[0], folder / "c.ndax")
+            before = snapshot(folder)
+            completed = run_script(str(folder), "--modes", "file-costs", "--json", str(folder / "report.json"))
+            self.assertNotEqual(completed.returncode, 0)
+            self.assertIn("Refusing to write the report into a source folder", completed.stderr)
+            self.assertEqual(snapshot(folder), before)
+
     def test_select_splits_the_folder(self):
         with TemporaryDirectory() as directory:
             folder = Path(directory) / "src"

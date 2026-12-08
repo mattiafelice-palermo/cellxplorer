@@ -100,10 +100,15 @@ class ReadThroughFile(io.RawIOBase):
             target = self.size + offset
         else:
             raise ValueError(f"invalid whence ({whence!r})")
-        if target < 0:
-            # FileIO raises OSError for a negative position; zipfile relies on it
-            # for files shorter than the end-of-archive record.
-            raise OSError(22, "Invalid argument")
+        # The handle judges the position, so a bad one raises exactly what a
+        # plain file raised: OSError 22 when negative (zipfile relies on it for
+        # files shorter than the end-of-archive record), and the buffered
+        # reader's ValueError when it does not fit an offset (a corrupt ZIP64
+        # header offset). Moving the file pointer is local: no request.
+        try:
+            self._raw.seek(target)
+        except OverflowError:
+            raise ValueError("cannot fit 'int' into an offset-sized integer") from None
         self._position = target
         return target
 
@@ -235,12 +240,15 @@ class ReadThroughFile(io.RawIOBase):
 
     def _store(self, start: int, data: bytes) -> None:
         end = start + len(data)
-        # Merge with every held chunk that overlaps or touches [start, end).
+        # Merge only with held chunks that overlap [start, end). Chunks that
+        # merely touch stay separate, so a long sequential read appends rather
+        # than copying everything held so far (linear, not quadratic), and
+        # memory never exceeds the bytes held plus the merged range.
         first = bisect.bisect_left(self._starts, start)
-        if first > 0 and self._starts[first - 1] + len(self._chunks[first - 1]) >= start:
+        if first > 0 and self._starts[first - 1] + len(self._chunks[first - 1]) > start:
             first -= 1
         last = first
-        while last < len(self._starts) and self._starts[last] <= end:
+        while last < len(self._starts) and self._starts[last] < end:
             last += 1
         if first == last:
             self._starts.insert(first, start)
@@ -260,14 +268,25 @@ class ReadThroughFile(io.RawIOBase):
         index = bisect.bisect_right(self._starts, start) - 1
         if index < 0:
             return b""
-        chunk_start = self._starts[index]
-        chunk = self._chunks[index]
-        offset = start - chunk_start
-        if offset >= len(chunk):
-            return b""
-        # Chunks are merged on store, so a covered range lies in one chunk; a
-        # short result only happens when the file shrank after it was opened.
-        return chunk[offset:offset + (end - start)]
+        pieces: list[bytes] = []
+        cursor = start
+        # Held chunks are disjoint and sorted; a covered range may span several
+        # touching chunks. A short result only happens when the file shrank
+        # after it was opened.
+        while cursor < end and index < len(self._starts):
+            chunk_start = self._starts[index]
+            chunk = self._chunks[index]
+            if chunk_start > cursor:
+                break
+            offset = cursor - chunk_start
+            if offset < len(chunk):
+                piece = chunk[offset:offset + (end - cursor)]
+                pieces.append(piece)
+                cursor += len(piece)
+            index += 1
+        if len(pieces) == 1:
+            return pieces[0]
+        return b"".join(pieces)
 
     def held_bytes(self) -> int:
         return sum(len(chunk) for chunk in self._chunks)

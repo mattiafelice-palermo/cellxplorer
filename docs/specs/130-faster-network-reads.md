@@ -1,6 +1,7 @@
 # 130 — Faster network reads: file check, `.ndax` details and Excel workbooks
 
 **Status:** In progress.
+**Review document:** [130 review](reviews/130-faster-network-reads-review.md).
 **Branch:** `feature/faster-network-reads`, started from `main` at `046208d8` on 2026-12-07 while
 Spec 129 (`feature/backlog-import-library-fixes`, which already contains the
 `fix/header-reader-exit-race` fix) was still open, by the owner's choice. `main` is merged into this
@@ -171,9 +172,13 @@ Decisions made in this spec (the owner may override them in review):
   served from it. A miss fetches at least 128 KiB (Python 3.14's buffered file already reads
   128 KiB per request, so a smaller minimum would be a regression), doubling up to 1 MiB while reads
   stay sequential, and stops at the next byte already held. `prefetch(ranges)` merges ranges less
-  than 64 KiB apart into one request each and skips the prefetch above 8 MiB. Chunks merge on store,
-  so memory never exceeds the file size. The handle is closed on success, fallback and error,
-  including a failed first read.
+  than 64 KiB apart into one request each and skips the prefetch above 8 MiB. Held chunks are
+  disjoint, so the bytes held never exceed the file size; only overlapping fetches merge (briefly
+  holding one more copy of the merged range), and touching ones stay apart so a long sequential
+  read costs linear, not quadratic, copying. The open handle judges every seek target, so a bad
+  position raises what a plain file raised (`OSError` 22 when negative, the buffered reader's
+  `ValueError` when it does not fit an offset, as a corrupt ZIP64 header offset does). The handle
+  is closed on success, fallback and error, including a failed first read.
 - `_read_ndax_metadata_flat` opens the archive over it and prefetches every `.xml` member's extent
   (local header to the next member) before the unchanged walk. `_NdaxXmlFallback` and the
   NewareNDA fallback are unchanged.
@@ -289,14 +294,15 @@ not just read and 11.05 s right after. The computer's cache barely mattered for 
 | 24, 1 MiB | 10.99 s | 16.63 s |
 
 - **Decision rule.** The file check's median (12.65 s over three runs) is 46% over the best single
-  ceiling (8.68 s) and 15% over the median of the four warm ceilings (10.8 s), so the 15% rule is
-  not met against the best ceiling.
+  ceiling (8.68 s) and 23% over the median of the four warm ceilings (10.26 s), so the 15% rule is
+  not met.
 - **No A2 change is supported on this link.** None of the trial settings beats the current one
   beyond the run-to-run spread (about ±30% for the same setting). The serial sample file costs
   0.39–0.49 s (3% of the check). No source is over 64 MB. So no read-size, thread-count, sample or
   large-file change was made.
 - **Where the gap is.** Per file, the copy-and-hash took a median 1.47–1.48 s against about 1.25 s
-  per file for a ceiling read at the same 16 threads. A probe of 25–30 files shows a file's first
+  per file for a ceiling read at the same 16 threads. An ad hoc probe of 25–30 files (not
+  committed; the benchmark's `file-costs` mode now times the same steps) shows a file's first
   open costs 217–246 ms and a path `stat` 100–178 ms (independently, in either order), against one
   round trip (32–36 ms) for a 64–128 KiB read; an `os.fstat` of the open handle costs 66 ms. The
   copy brackets its read with a path `stat` before and after (`cache.copy_source_to_staging`).
@@ -306,8 +312,12 @@ not just read and 11.05 s right after. The computer's cache barely mattered for 
 - **Still to do:** the VPN measurement, the link the 87% figure came from, and a fast-link run if
   one is available.
 
-**Part B on the real share.** 141 `.ndax` files (second half), read once each and alternating
-between the pre-130 reader and the read-through reader, then the same files the other way round:
+**Part B on the real share.** Measured with `scripts/benchmark_network_reads.py --modes
+ndax-headers` rather than `benchmark_index_headers.py`: it alternates the two readers file by file
+within one run, so both see the same link state, which a before/after pair of index runs cannot.
+141 `.ndax` files (second half). In the first round each file's timed read is its first read,
+alternating between the pre-130 reader and the read-through reader (the other reader then reads it
+again, untimed, to compare results); the second round swaps the readers:
 
 | | Before: median, p90, total | After: median, p90, total |
 |---|---|---|

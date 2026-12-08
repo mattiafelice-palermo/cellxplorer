@@ -19,12 +19,17 @@ Modes (run in the order given with ``--modes``):
     file the copy-and-hash time and the header-from-copy time.
 ``ndax-headers``
     Spec 130 B: each `.ndax` header read with the pre-130 buffered reader or
-    the read-through reader, alternating per file so each file is read once
-    (cold); then the same files the other way round (warm).
+    the read-through reader, alternating per file. The timed read of round 1
+    is each file's first (cold); the other reader then reads it again, untimed,
+    to check the results match. Later rounds swap the readers (warm).
 ``workbooks``
     Spec 130 C: each `.xlsx` indexed the pre-130 way (``workbook_format`` then
     ``read_header_metadata(fast_excel_hint=True)``) or through
     ``parsing.index_workbook``, alternating per file, then swapped.
+``file-costs``
+    Per file, timed one after another: a path ``stat``, the first open,
+    ``fstat`` of the open handle, closing it, and a second open (warm). These
+    are the per-file costs that bound small-file work on an SMB share.
 
 The SMB client cache keeps what a mode read, so a mode that runs after
 another on the same files is warm. ``--select even|odd`` splits the folder so
@@ -39,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import mmap
 import os
 import shutil
@@ -55,7 +61,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 REAL_DATA_ROOTS = (".cellxplorer", ".cellxplorer-beta", ".cellxplorer-alpha")
 SUPPORTED_SUFFIXES = (".ndax", ".nda", ".xlsx", ".mpr")
-MODES = ("ceiling", "inspection", "ndax-headers", "workbooks")
+MODES = ("ceiling", "inspection", "ndax-headers", "workbooks", "file-costs")
 MIB = 1 << 20
 
 
@@ -64,13 +70,31 @@ MIB = 1 << 20
 # ---------------------------------------------------------------------------
 
 
-def refuse_real_data_root(path: Path, what: str) -> None:
+def refuse_real_data_root(path: Path, what: str, *, resolve: bool = True) -> None:
+    """Refuse ``path`` inside a real data root.
+
+    ``resolve=False`` compares the absolute path as text: resolving opens the
+    path on Windows, which for each source would open every file on the share
+    before the cold runs. A share path never lies under the user's home.
+    """
     home = Path.home().resolve()
-    resolved = path.resolve()
+    candidate = path.resolve() if resolve else Path(os.path.abspath(path))
+    folded = os.path.normcase(str(candidate))
     for name in REAL_DATA_ROOTS:
-        real = home / name
-        if resolved == real or real in resolved.parents:
+        real = os.path.normcase(str(home / name))
+        if folded == real or folded.startswith(real.rstrip("\\/") + os.sep):
             raise SystemExit(f"Refusing to use a real CellXplorer data root as the {what}.")
+
+
+def refuse_report_beside_sources(report: Path, folder: Path | None, paths: list[Path]) -> None:
+    """The source folder is read-only: never write the report into it."""
+    target = os.path.normcase(os.path.abspath(report))
+    roots = {os.path.normcase(os.path.abspath(path.parent)) for path in paths}
+    if folder is not None:
+        roots.add(os.path.normcase(os.path.abspath(folder)))
+    for root in roots:
+        if target.startswith(root.rstrip("\\/") + os.sep):
+            raise SystemExit("Refusing to write the report into a source folder.")
 
 
 def listed_corpus(paths_file: Path, select: str, limit: int | None) -> list[Path]:
@@ -355,15 +379,20 @@ def run_ndax_headers(paths: list[Path], rounds: int) -> dict:
 
     report = _alternating(ndax, before, after, rounds)
     requests = []
+    request_errors = 0
     for path in ndax[: min(len(ndax), 20)]:
-        with range_reads.open_read_through(path) as source, zipfile.ZipFile(source) as archive:
-            source.prefetch(range_reads.zip_member_extents(
-                archive, [name for name in archive.namelist() if name.endswith(".xml")]))
-            for name in archive.namelist():
-                if name.endswith(".xml"):
-                    archive.read(name)
-            requests.append(source.requests)
+        try:
+            with range_reads.open_read_through(path) as source, zipfile.ZipFile(source) as archive:
+                source.prefetch(range_reads.zip_member_extents(
+                    archive, [name for name in archive.namelist() if name.endswith(".xml")]))
+                for name in archive.namelist():
+                    if name.endswith(".xml"):
+                        archive.read(name)
+                requests.append(source.requests)
+        except Exception:  # noqa: BLE001 - an unreadable file is counted, never printed
+            request_errors += 1
     report["read_requests_after"] = summary([float(value) for value in requests])
+    report["read_request_errors"] = request_errors
     print(f"  ndax headers: {report['files']} files, {report['result_mismatches']} mismatches", flush=True)
     return report
 
@@ -389,6 +418,38 @@ def run_workbooks(paths: list[Path], rounds: int) -> dict:
 
     report = _alternating(workbooks, before, after, rounds)
     print(f"  workbooks: {report['files']} files, {report['result_mismatches']} mismatches", flush=True)
+    return report
+
+
+def run_file_costs(paths: list[Path]) -> dict:
+    steps: dict[str, list[float]] = {"stat": [], "first_open": [], "fstat_open_handle": [],
+                                     "close": [], "second_open": []}
+    errors = 0
+    for path in paths:
+        try:
+            started = time.perf_counter()
+            os.stat(path)
+            steps["stat"].append(time.perf_counter() - started)
+            started = time.perf_counter()
+            stream = open(path, "rb", buffering=0)  # noqa: SIM115 - closed below, timed
+            steps["first_open"].append(time.perf_counter() - started)
+            try:
+                started = time.perf_counter()
+                os.fstat(stream.fileno())
+                steps["fstat_open_handle"].append(time.perf_counter() - started)
+            finally:
+                started = time.perf_counter()
+                stream.close()
+                steps["close"].append(time.perf_counter() - started)
+            started = time.perf_counter()
+            open(path, "rb", buffering=0).close()  # noqa: SIM115
+            steps["second_open"].append(time.perf_counter() - started)
+        except OSError:
+            errors += 1
+    report = {"files": len(paths), "errors": errors,
+              "per_file": {name: summary(values) for name, values in steps.items()}}
+    medians = ", ".join(f"{name} {report['per_file'][name].get('median_s', 0) * 1000:.1f} ms" for name in steps)
+    print(f"  file costs (median): {medians}; {errors} errors", flush=True)
     return report
 
 
@@ -418,6 +479,8 @@ def main(argv: list[str] | None = None) -> dict:
                         help="local testing: classify the folder as a network location")
     parser.add_argument("--json", type=Path, help="write the report here (counts and timings only)")
     args = parser.parse_args(argv)
+    # Library warnings name the files they failed on; the report never does.
+    logging.disable(logging.CRITICAL)
 
     modes = [mode.strip() for mode in args.modes.split(",") if mode.strip()]
     unknown = sorted(set(modes) - set(MODES))
@@ -446,9 +509,11 @@ def main(argv: list[str] | None = None) -> dict:
         else:
             paths = listed_corpus(args.paths_file, args.select, args.limit)
         for path in paths:
-            refuse_real_data_root(path, "source")
+            refuse_real_data_root(path, "source", resolve=False)
         if not paths:
             raise SystemExit("No supported sources in the folder.")
+        if args.json:
+            refuse_report_beside_sources(args.json, folder, paths)
         sizes = [path.stat().st_size for path in paths]
         counts: dict[str, int] = {}
         for path in paths:
@@ -470,6 +535,8 @@ def main(argv: list[str] | None = None) -> dict:
                                         args.inspection_threads, args.inspection_chunk_mib)
             elif mode == "ndax-headers":
                 result = run_ndax_headers(paths, args.rounds)
+            elif mode == "file-costs":
+                result = run_file_costs(paths)
             else:
                 result = run_workbooks(paths, args.rounds)
             report["modes"][mode] = {"wall_s": round(time.perf_counter() - mode_started, 3), "result": result}

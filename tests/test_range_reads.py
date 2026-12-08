@@ -184,6 +184,11 @@ class ReadThroughFileTests(unittest.TestCase):
                 self.assertEqual(b"".join(chunks), payload)
                 # 128 KiB, 256 KiB, 512 KiB, then 1 MiB steps: 6 requests.
                 self.assertEqual(source.requests, 6)
+                # Touching fetches are kept apart, not re-copied into one chunk
+                # on every fetch, so a long sequential read stays linear.
+                self.assertEqual(len(source._chunks), source.requests)
+                source.seek(100_000)
+                self.assertEqual(source.read(3_000_000), payload[100_000:3_100_000])
 
     def test_seek_and_close_follow_file_semantics(self):
         with TemporaryDirectory() as directory:
@@ -319,6 +324,11 @@ class NdaxHeaderParityTests(unittest.TestCase):
                 "bad_member_crc": _flip_member_byte(good, "TestInfo.xml"),
                 "bad_local_magic": _break_local_header(good, "Step.xml"),
                 "missing_config": None,
+                # A ZIP64 header offset past what a file offset can hold, then
+                # one that fits but lies past the end of the file.
+                "zip64_offset_overflow_first": _zip64_header_offset(good, 2**63 + 5, member=0),
+                "zip64_offset_overflow_second": _zip64_header_offset(good, 2**64 - 2, member=1),
+                "zip64_offset_past_end": _zip64_header_offset(good, 2**62, member=0),
             }
             for name, data in cases.items():
                 with self.subTest(name):
@@ -358,6 +368,31 @@ def _break_local_header(data: bytes, name: str) -> bytes:
     mutable = bytearray(data)
     mutable[info.header_offset] = 0
     return bytes(mutable)
+
+
+def _zip64_header_offset(data: bytes, offset: int, *, member: int) -> bytes:
+    """Give one central-directory entry a ZIP64 local-header offset."""
+    end = data.rfind(b"PK")
+    signature, disk, cd_disk, disk_entries, entries, cd_size, cd_offset, _ = struct.unpack(
+        "<4s4H2LH", data[end:end + 22])
+    directory = data[cd_offset:cd_offset + cd_size]
+    rebuilt = bytearray()
+    position = index = 0
+    while position < len(directory):
+        header = bytearray(directory[position:position + 46])
+        name_length, extra_length, comment_length = struct.unpack_from("<3H", header, 28)
+        rest = directory[position + 46:position + 46 + name_length + extra_length + comment_length]
+        name, extra, comment = (rest[:name_length], rest[name_length:name_length + extra_length],
+                                rest[name_length + extra_length:])
+        if index == member:
+            struct.pack_into("<L", header, 42, 0xFFFFFFFF)
+            extra += struct.pack("<HHQ", 1, 8, offset)
+            struct.pack_into("<H", header, 30, len(extra))
+        rebuilt += header + name + extra + comment
+        position += 46 + name_length + extra_length + comment_length
+        index += 1
+    record = struct.pack("<4s4H2LH", signature, disk, cd_disk, disk_entries, entries, len(rebuilt), cd_offset, 0)
+    return data[:cd_offset] + bytes(rebuilt) + record
 
 
 if __name__ == "__main__":

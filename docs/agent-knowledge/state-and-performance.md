@@ -241,8 +241,10 @@ handle); a 64–128 KiB read one round trip. So per-file work on the share is bo
 stats, not reads: halving a header's read requests (Spec 130 B) changed nothing measurable, while
 removing an open saves about 0.2 s. Count opens and path stats first when optimizing a per-file
 network path. The server's own cache also matters: a top-speed read of files the server had not
-just read took twice as long. Measure with `scripts/benchmark_network_reads.py`, splitting the
-files with `--select even|odd` so each run starts on files the computer has not just read.
+just read took twice as long. Measure with `scripts/benchmark_network_reads.py` (its `file-costs`
+mode times the stat, first open, `fstat` and reopen per file), splitting the files with
+`--select even|odd` so each run starts on files the computer has not just read. The benchmark
+turns logging off: library warnings name the file they failed on, and its output must never.
 
 Indexing an `.xlsx` (Spec 130 C) goes through `parsing.index_workbook`, which runs the same reader
 calls inside `neware_excel.shared_workbook(path)`. Readers get their ZIP archive from

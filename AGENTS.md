@@ -571,7 +571,7 @@ Cellxplorer/
 │   ├── benchmark_index_headers.py   Read-only real-folder serial/parallel parity and rescan benchmark
 │   ├── benchmark_header_pass.py     Disposable local header pass with a simulated search refresh (Spec 127)
 │   ├── profile_network_import.py    Disposable whole-import I/O accounting and SMB latency model (Spec 128)
-│   ├── benchmark_network_reads.py   Link ceiling vs import inspection, .ndax header and workbook reads on a real folder (Spec 130)
+│   ├── benchmark_network_reads.py   Link ceiling vs import inspection, .ndax header, workbook reads and per-file open/stat costs on a real folder (Spec 130)
 │   ├── capture_import_search_parity.py Captures the indexing parity snapshot on a reference commit (Spec 127)
 │   ├── profile_import_search_filters.py Disposable whole-catalog filter/relationship benchmark (Spec 064)
 │   ├── smoke_import_search.py       Frozen-backend indexing/recovery smoke in disposable data
