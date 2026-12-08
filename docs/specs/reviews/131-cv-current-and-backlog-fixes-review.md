@@ -34,3 +34,14 @@ against the code before it was fixed.
 | L6 | Low | Recompute never rebuilt a local readable source still on the older cache; the notice text was untrue. | Fixed. The older cache is used only when the file can't be read without a download; the notice says so. |
 | L7 | Low | The derived series ignored the sample's Series appearance (always markers). | Fixed. It follows the resolved current appearance; markers hidden by default. |
 | L8 | Low | Decision 4 (no other family reads the derived column) had no direct test. | Fixed. Steps, DCIR, Chargeability and Rate capability give identical results with and without the column. |
+
+## Round 3 (reviewed up to 1fa1c94f; fixes in edd4acf1)
+
+| ID | Severity | Finding | Resolution |
+|---|---|---|---|
+| M1 | Medium | The older-cache fallback stat'ed sources on request paths (previews, result-cache keys, navigation, MCP), including offline network paths (~42 s on an unreachable share). | Fixed. No file-system access for an `offline` source or a network path on request paths; only local paths pay one stat. Answers stay stable for unchanged state. Test fails if a stat is made. Decision 45. |
+| L1 | Low | Held (`waiting_for_earlier`) files were fully read on every tracking pass. | Fixed. The hold is decided from the listing before any file is read. |
+| L2 | Low | An Append interrupted by a restart stayed "Appending" forever and blocked other files. | Fixed. Reset to waiting at startup; the panel stops polling after 10 minutes without progress and offers Append again. |
+| L3 | Low | A renamed or deleted waiting file kept blocking Append on the real one. | Fixed. Waiting entries missing from a complete listing are removed; an incomplete listing removes nothing. |
+| L4 | Low | An update-after-check job could adopt a changed tail that had become online only (silent download). | Fixed. Skipped with reason `online_only` unless Download without asking is on. |
+| L5 | Low | The in-app browser checks, before/after page and Part A screenshots were not made. | Pending (decision 28): starting the disposable dev servers needs an interactive approval that an unattended run cannot give. The real-file landmarks and EC-Lab parity are also pending. |
