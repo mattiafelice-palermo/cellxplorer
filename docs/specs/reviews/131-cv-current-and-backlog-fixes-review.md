@@ -171,3 +171,25 @@ Deferred to the owner (not fixed, per the owner's triage rule):
   universal; for an undeclared older identity it is untrue.
 - **F4** (docs): the spec index and the 131.1 status/size table were out of date; refreshed as bookkeeping in the
   commit that records this round.
+
+## Browser check (2026-12-09, after rounds 10–11)
+
+Done in the in-app browser at 1440×900 against disposable "before" (main) and "after" (branch) copies, with synthetic
+cell 217/219-like BioLogic files. Screenshots: `tmp/spec-131-before-after/index.html` (untracked).
+
+Confirmed: Part A CV current (hold 2 at 0.733 → 0.490 mA under the plateau; 219-like rebound), Part B one notice with
+popover below the title that clears after "Check and update", Part C folding, caret at the end and Forward, Part D
+damaged group without Retry and the location "Ready", Part E online-only waiting file holding the next one, and Part F
+(gray similar-file badge, Quick access placeholder, no "update while rendering" warning, focus to the next card).
+
+Changed during the check at the owner's request (committed separately, preflight passed afterwards):
+
+- the current folder in the Load cells path shortens from the left, and the path has no scrollbar (7a6015c5);
+- Shift+click selects a range of import review cards (16698d00) and of folders in the file list (2399d978);
+- a refresh icon on Quick access looks again for shortcuts and drives (2399d978).
+
+Noticed, not changed (for the owner's end-of-cycle list): the search-location card does not update by itself after a
+scan until the page is reloaded (also on main); the folder-tracking status line shows the raw code
+"candidates_pending"; at a very narrow window the Load cells search box overlaps "Hide folders"; a React style
+warning from the Time/Capacity cycle navigation (also on main). The attach-after-download step of Part E could not be
+exercised with the available test files (all duplicates); the automated tests cover it.
