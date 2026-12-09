@@ -5,6 +5,13 @@
   proves one slowness, fixes it with scientific parity, and shows the gain. Children are added as
   the owner chooses them; the owner decides when the parent closes and merges. Branch
   `feature/performance-improvements`.
+  - [132.1 — Fewer network round trips in the file check](132.1-fewer-round-trips-in-the-file-check.md).
+    **Implemented, review pending.** Continue with 1355 network files took 148 s, almost all
+    waiting on per-file round trips. Sources now open without CPython's extra handle query, the
+    check before the read comes from the open handle, and the file check runs 64 files at a time.
+    The same open serves phase 1/2 header hints, the phase 2 quick preview (one open instead of
+    two) and phase 3 registration and cache builds. On small share files: file check 45–64% less,
+    header hint 30% less, preview 34% less.
 - [131 — BioLogic CV current, honest source warnings and import fixes](131-cv-current-and-backlog-fixes.md).
   **Merged to main as 0.29.0-alpha.72 (2026-12-09).** Show the BioLogic charge-CV current reconstructed from ΔQ/Δt (display and export
   only, EC-Lab parity pending an owner export), one plain notice instead of a "source offline"

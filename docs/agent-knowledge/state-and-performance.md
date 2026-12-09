@@ -805,7 +805,22 @@ Local imports keep the serial, direct-read paths.
   while copied to a staging file and its header (and an MPR's measurement times) read from the
   copy. Otherwise an MPR inspection runs inside `biologic_mpr.shared_header_documents()`, so its
   metadata, read-mode and measurement-time reads share one opened document instead of opening and
-  memory-mapping the file for each. Network inspection uses 16 threads.
+  memory-mapping the file for each. Network inspection uses 64 threads (Spec 132.1).
+- **Lean source opens (Spec 132.1).** On an SMB share CPython's `open()` costs one extra round
+  trip per file: building `io.FileIO` queries the handle (`fstat`), and `os.fstat` always goes to the
+  server. `lean_reads.LeanSourceFile` (`os.open` + `os.readinto`, wrapped in `io.BufferedReader` by
+  `open_source_buffered`) avoids it, and `handle_identity(fd)` reads size, last-write time and the
+  directory flag with `GetFileInformationByHandleEx`, which the client answers from the open
+  response (0 ms; same `st_size`/`st_mtime_ns` as `os.stat`). `cache.copy_source_to_staging` (the
+  inspection copy, the registration copy and the staged build), `range_reads.ReadThroughFile` (phase
+  1/2 header hints) and the quick NDAX preview (`fast_neware`, one handle shared by `ZipFile` and the
+  member read) use it. The identity before a copy comes from the handle, so the bracket starts at the
+  open: a change before the open is read as the new version, a change during the read is refused.
+  Each staging copy reserves its own size (known after the open) instead of 64 MB, so 64 threads fit.
+  Do not reintroduce `open(path)` or a path `stat` before the read on these paths; tests in
+  `tests/test_lean_reads.py` and `tests/test_network_import.py` count opens and stats. Measure with
+  `scripts/benchmark_network_reads.py --modes copy-matrix,phase-reads` on small files only, and
+  `scripts/sample_running_backend.py` to see where a running backend spends its time.
 - **Registration copies (Spec 128.1).** Registration's final hash pass hashes each network source
   that will get a cache job into a staging copy (`files.RegistrationCopies`, at most 2 GiB per
   registration, the same fallbacks as above). Free space must cover the new copy, every copy still

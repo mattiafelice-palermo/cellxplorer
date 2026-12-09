@@ -244,14 +244,15 @@ class ReadThroughFileTests(unittest.TestCase):
             path = Path(directory) / "blob.bin"
             path.write_bytes(b"x" * 1000)
             raw_handles = []
-            real_open = open
+            real_lean = range_reads.LeanSourceFile
 
             def tracking_open(*args, **kwargs):
-                handle = real_open(*args, **kwargs)
+                # Spec 132.1: the raw handle is a LeanSourceFile, not open().
+                handle = real_lean(*args, **kwargs)
                 raw_handles.append(handle)
                 return handle
 
-            with mock.patch.object(range_reads, "open", tracking_open, create=True), \
+            with mock.patch.object(range_reads, "LeanSourceFile", tracking_open), \
                     mock.patch.object(range_reads.ReadThroughFile, "_fetch", side_effect=OSError(5, "gone")):
                 with self.assertRaises(OSError):
                     range_reads.open_read_through(path)

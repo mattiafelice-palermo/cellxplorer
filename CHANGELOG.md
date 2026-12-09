@@ -25,6 +25,12 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.73 - 2026-12-09
+
+### Improvements
+
+- Load cells: checking network files after Continue is faster. Each file now costs one network round trip fewer, and 64 files are checked at a time instead of 16. On small files on a company share, the check took 45–64% less time. Previews and file details in the first two steps, and registering the Cells, use the same faster open; the quick preview opens each file once instead of twice.
+
 ## 0.29.0-alpha.72 - 2026-12-08
 
 ### New features

@@ -21,20 +21,19 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from concurrent.futures import Future, wait
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from stat import S_ISREG
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
 from ..config import CACHE_DIR, CALC_VERSION
-from . import calc, canonical_cycling, parsing, time_capacity_derived
+from . import calc, canonical_cycling, lean_reads, parsing, time_capacity_derived
 from .biologic_quantities import UNRESOLVED_CYCLE_SOURCE
 from .scientific_cache_compatibility import compatible_calculation_versions
 from .source_paths import rename_paths_in_exception, source_io_path
@@ -2928,41 +2927,49 @@ def copy_source_to_staging(
     file_hash: str | None = None,
     cancel_check=None,
     max_bytes: int | None = None,
+    reserve_room: Callable[[int], bool] | None = None,
 ) -> parsing.SourceFingerprint | None:
     """Read the source once, sequentially, into ``staging_file`` while hashing.
 
-    The stat before and after bracket the read the way
-    ``parsing.capture_source_fingerprint`` does, so the bytes a caller parses
-    are the bytes it hashed. With ``expected`` they must also match that
-    fingerprint. A source larger than ``max_bytes`` is not copied: the result
-    is None after one stat.
+    The size and date the open returned and a path stat after the read
+    bracket the read (Spec 132.1), so the bytes a caller parses are the bytes
+    it hashed. The open is lean (``lean_reads.LeanSourceFile``): on a network
+    share it costs only the open, and the identity before the read comes from
+    the open handle with no further request. With ``expected`` the source must
+    also match that fingerprint. A source larger than ``max_bytes``, or one
+    ``reserve_room(size)`` refuses room for, is not copied: the result is None
+    and nothing was read.
     """
     if expected is not None and file_hash is not None and expected.hash.casefold() != file_hash.casefold():
         raise SourceChangedDuringBuild("Cache source identity does not match the supplied content hash.")
     source = Path(source_path)
     try:
-        initial = source.stat()
+        reader = lean_reads.LeanSourceFile(source_io_path(source))
     except OSError as exc:
+        if _is_directory(source):
+            raise SourceChangedDuringBuild(f"Source is not a regular file: {source}") from exc
         raise SourceChangedDuringBuild(f"Source is missing or unreadable: {source}") from exc
-    if not S_ISREG(initial.st_mode):
-        raise SourceChangedDuringBuild(f"Source is not a regular file: {source}")
-    if expected is not None and (initial.st_size, initial.st_mtime_ns) != (expected.size, expected.mtime_ns):
-        raise SourceChangedDuringBuild("Cache source identity changed before the build started.")
-    if max_bytes is not None and initial.st_size > max_bytes:
-        return None
-    digest = hashlib.sha256()
-    buffer = bytearray(_STAGING_COPY_CHUNK_BYTES)
-    view = memoryview(buffer)
-    try:
-        writer = open(staging_file, "xb")
-    except OSError as exc:
-        raise StagingWriteError(str(exc)) from exc
-    try:
+    with reader:
         try:
-            reader = open(source_io_path(source), "rb", buffering=0)
+            initial = reader.identity()
         except OSError as exc:
-            raise SourceChangedDuringBuild(f"Source became unavailable while being read: {source}") from exc
-        with reader:
+            raise SourceChangedDuringBuild(f"Source is missing or unreadable: {source}") from exc
+        if not initial.is_regular:
+            raise SourceChangedDuringBuild(f"Source is not a regular file: {source}")
+        if expected is not None and (initial.st_size, initial.st_mtime_ns) != (expected.size, expected.mtime_ns):
+            raise SourceChangedDuringBuild("Cache source identity changed before the build started.")
+        if max_bytes is not None and initial.st_size > max_bytes:
+            return None
+        if reserve_room is not None and not reserve_room(initial.st_size):
+            return None
+        digest = hashlib.sha256()
+        buffer = bytearray(_STAGING_COPY_CHUNK_BYTES)
+        view = memoryview(buffer)
+        try:
+            writer = open(staging_file, "xb")
+        except OSError as exc:
+            raise StagingWriteError(str(exc)) from exc
+        try:
             while True:
                 if cancel_check is not None and cancel_check():
                     raise parsing.SourceReadCancelled("Source read cancelled")
@@ -2979,15 +2986,15 @@ def copy_source_to_staging(
                     writer.write(view[:count])
                 except OSError as exc:
                     raise StagingWriteError(str(exc)) from exc
-        try:
-            writer.close()  # a full disk can surface only when buffers flush
-        except OSError as exc:
-            raise StagingWriteError(str(exc)) from exc
-    finally:
-        try:
-            writer.close()
-        except OSError:
-            pass  # already reported, or an earlier error is propagating
+            try:
+                writer.close()  # a full disk can surface only when buffers flush
+            except OSError as exc:
+                raise StagingWriteError(str(exc)) from exc
+        finally:
+            try:
+                writer.close()
+            except OSError:
+                pass  # already reported, or an earlier error is propagating
     try:
         final = source.stat()
     except OSError as exc:
@@ -3001,6 +3008,13 @@ def copy_source_to_staging(
         if current != expected:
             raise SourceChangedDuringBuild("Cache source identity changed before the build started.")
     return current
+
+
+def _is_directory(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
 
 
 def registration_copy_owner(copy: str | Path) -> Path | None:

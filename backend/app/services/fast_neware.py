@@ -37,6 +37,8 @@ import NewareNDA.NewareNDAx as _ndax_mod
 import NewareNDA.utils as _utils_mod
 from NewareNDA.dicts import multiplier_dict, state_dict
 
+from .lean_reads import open_source_buffered
+
 logger = logging.getLogger(__name__)
 
 _ORIG_READ_5_1 = _ndax_mod._read_ndc_5_filetype_1
@@ -175,7 +177,9 @@ def _read_simple_ndax_records(
     if path.suffix.casefold() != ".ndax":
         return None
     try:
-        with zipfile.ZipFile(path) as archive:
+        # Spec 132.1: one lean open serves the archive directory and the
+        # member read (the preview opened the file twice before).
+        with open_source_buffered(path) as handle, zipfile.ZipFile(handle) as archive:
             names = archive.namelist()
             if names.count("data.ndc") != 1:
                 return None
@@ -195,41 +199,40 @@ def _read_simple_ndax_records(
                 or info.flag_bits & (0x1 | 0x40)
             ):
                 return None
-            with open(path, "rb") as handle:
-                handle.seek(info.header_offset)
-                local_header = handle.read(30)
-                if (
-                    len(local_header) != 30
-                    or local_header[:4] != b"PK\x03\x04"
-                    or int.from_bytes(local_header[6:8], "little") != info.flag_bits
-                    or int.from_bytes(local_header[8:10], "little") != info.compress_type
-                ):
-                    return None
-                name_length = int.from_bytes(local_header[26:28], "little")
-                extra_length = int.from_bytes(local_header[28:30], "little")
-                local_name = handle.read(name_length)
-                if local_name != b"data.ndc":
-                    return None
-                if len(handle.read(extra_length)) != extra_length:
-                    return None
-                member_offset = handle.tell()
-                member_end = member_offset + info.compress_size
-                if member_end > archive.start_dir:
-                    return None
-                handle.seek(member_offset)
-                # The NDC type and version are bytes 0 and 2 of the member.
-                # Inflate only those from the first compressed block, so a
-                # layout this reader does not know is refused before the
-                # whole member is read (over a network share this is most
-                # of the cost) and inflated.
-                compressed = handle.read(min(info.compress_size, 4096))
-                try:
-                    head = zlib.decompressobj(-15).decompress(compressed, 3)
-                except zlib.error:
-                    return None
-                if len(head) < 3 or head[0] != 1 or head[2] not in _SIMPLE_NDC_VERSIONS:
-                    return None
-                compressed += handle.read(info.compress_size - len(compressed))
+            handle.seek(info.header_offset)
+            local_header = handle.read(30)
+            if (
+                len(local_header) != 30
+                or local_header[:4] != b"PK\x03\x04"
+                or int.from_bytes(local_header[6:8], "little") != info.flag_bits
+                or int.from_bytes(local_header[8:10], "little") != info.compress_type
+            ):
+                return None
+            name_length = int.from_bytes(local_header[26:28], "little")
+            extra_length = int.from_bytes(local_header[28:30], "little")
+            local_name = handle.read(name_length)
+            if local_name != b"data.ndc":
+                return None
+            if len(handle.read(extra_length)) != extra_length:
+                return None
+            member_offset = handle.tell()
+            member_end = member_offset + info.compress_size
+            if member_end > archive.start_dir:
+                return None
+            handle.seek(member_offset)
+            # The NDC type and version are bytes 0 and 2 of the member.
+            # Inflate only those from the first compressed block, so a
+            # layout this reader does not know is refused before the
+            # whole member is read (over a network share this is most
+            # of the cost) and inflated.
+            compressed = handle.read(min(info.compress_size, 4096))
+            try:
+                head = zlib.decompressobj(-15).decompress(compressed, 3)
+            except zlib.error:
+                return None
+            if len(head) < 3 or head[0] != 1 or head[2] not in _SIMPLE_NDC_VERSIONS:
+                return None
+            compressed += handle.read(info.compress_size - len(compressed))
             if len(compressed) != info.compress_size:
                 return None
             inflater = zlib.decompressobj(-15)
@@ -381,7 +384,7 @@ def _read_recent_split_ndax_v11(
     })
     members: list[np.ndarray] = []
     try:
-        with zipfile.ZipFile(path) as archive:
+        with open_source_buffered(path) as handle, zipfile.ZipFile(handle) as archive:
             names = archive.namelist()
             required = ("data.ndc", "data_runInfo.ndc", "data_step.ndc")
             if any(names.count(name) != 1 for name in required):

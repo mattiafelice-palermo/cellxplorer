@@ -35,7 +35,9 @@ _HEADER_CACHE_LIMIT = 1024
 # Spec 128: network inspection threads, and the single-read header. A network
 # NDAX or Excel source up to the cap is hashed while it is copied to a local
 # staging file, and its header is read from the copy instead of the share.
-NETWORK_INSPECTION_MAX_THREADS = 16
+# Spec 132.1: each file mostly waits on a few round trips to the server, so 64
+# files in flight keep the link busy (16 left it waiting on small files).
+NETWORK_INSPECTION_MAX_THREADS = 64
 SINGLE_READ_HEADER_SUFFIXES = frozenset({".ndax", ".xlsx", ".mpr"})
 SINGLE_READ_HEADER_MAX_BYTES = 64 * 1024 * 1024
 INSPECTION_PROCESS_THRESHOLD = 25
@@ -350,14 +352,16 @@ def _load_cache():
 
 
 # Room reserved on the data volume for inspection staging copies in flight.
-# Each copy may take up to SINGLE_READ_HEADER_MAX_BYTES; a copy starts only
-# when the free space covers it, the copies already reserved and the cache
-# build's staging margin (Spec 128 review 1).
+# A copy starts only when the free space covers its size, the copies already
+# reserved and the cache build's staging margin (Spec 128 review 1). Spec
+# 132.1 reserves each copy's own size, known once the source is open, instead
+# of the 64 MB cap, so 64 copies in flight do not need 4 GB free.
 _staging_room_lock = threading.Lock()
 _staging_room_reserved = 0
 
 
-def _reserve_staging_room() -> bool:
+def _reserve_staging_room(size: int, held: dict) -> bool:
+    """Reserve ``size`` bytes; ``held["bytes"]`` records it for the release."""
     global _staging_room_reserved
     import shutil
 
@@ -369,10 +373,11 @@ def _reserve_staging_room() -> bool:
             free = shutil.disk_usage(root).free
         except OSError:
             return False
-        needed = _staging_room_reserved + SINGLE_READ_HEADER_MAX_BYTES + cache.STAGING_FREE_SPACE_MARGIN_BYTES
+        needed = _staging_room_reserved + size + cache.STAGING_FREE_SPACE_MARGIN_BYTES
         if free < needed:
             return False
-        _staging_room_reserved += SINGLE_READ_HEADER_MAX_BYTES
+        _staging_room_reserved += size
+        held["bytes"] = held.get("bytes", 0) + size
         return True
 
 
@@ -523,17 +528,20 @@ def sweep_inspection_copies() -> int:
     return expired + swept
 
 
-def _release_staging_room() -> None:
+def _release_staging_room(held: dict) -> None:
     global _staging_room_reserved
     with _staging_room_lock:
-        _staging_room_reserved = max(0, _staging_room_reserved - SINGLE_READ_HEADER_MAX_BYTES)
+        _staging_room_reserved = max(0, _staging_room_reserved - held.pop("bytes", 0))
 
 
-def _capture_with_staging_copy(path: Path, staging_dir: Path, is_cancelled, copy_state: dict | None = None):
+def _capture_with_staging_copy(
+    path: Path, staging_dir: Path, is_cancelled, copy_state: dict | None = None, room: dict | None = None,
+):
     """Hash a network source while copying it locally (Spec 128 P3).
 
     Returns the fingerprint and the staging copy, or None when the source is
-    over the cap or the copy cannot be written; the caller then reads directly.
+    over the cap, there is no room for it or the copy cannot be written; the
+    caller then reads directly. ``room`` holds the bytes reserved for the copy.
     ``copy_state`` receives the copy, its fingerprint and when it finished,
     for the inspection copy pool (Spec 128.2 P4).
     """
@@ -544,6 +552,7 @@ def _capture_with_staging_copy(path: Path, staging_dir: Path, is_cancelled, copy
             path, staging_file,
             cancel_check=is_cancelled,
             max_bytes=SINGLE_READ_HEADER_MAX_BYTES,
+            reserve_room=lambda size: _reserve_staging_room(size, room if room is not None else {}),
         )
     except cache.StagingWriteError:
         return None
@@ -588,14 +597,14 @@ def inspect_file(
     staging_dir: Path | None = None
     copy_state: dict = {}
     kept = False
-    reserved = (
+    room: dict = {}
+    staged_copy_allowed = (
         source_suffix(path).casefold() in SINGLE_READ_HEADER_SUFFIXES
         and network_paths.is_network_path(path_string)
         and not _load_cache().staging_path_too_long(filename)
-        and _reserve_staging_room()
     )
     try:
-        if reserved:
+        if staged_copy_allowed:
             try:
                 staging_dir = _load_cache().new_staging_dir(INSPECTION_COPY_PREFIX)
             except OSError:
@@ -604,11 +613,11 @@ def inspect_file(
             # Metadata, read mode and measurement times share one opened header.
             with parsing.biologic_mpr.shared_header_documents():
                 inspection = _inspect_file(
-                    path, path_string, filename, read_mode, is_cancelled, staging_dir, copy_state,
+                    path, path_string, filename, read_mode, is_cancelled, staging_dir, copy_state, room,
                 )
         else:
             inspection = _inspect_file(
-                path, path_string, filename, read_mode, is_cancelled, staging_dir, copy_state,
+                path, path_string, filename, read_mode, is_cancelled, staging_dir, copy_state, room,
             )
         # Spec 128.2 P4: keep the copy for registration, when the caller is
         # the import inspection a registration follows. Only this process's
@@ -626,8 +635,7 @@ def inspect_file(
     finally:
         if staging_dir is not None and not kept:
             shutil.rmtree(staging_dir, ignore_errors=True)
-        if reserved:
-            _release_staging_room()
+        _release_staging_room(room)
 
 
 def _inspect_file(
@@ -638,11 +646,12 @@ def _inspect_file(
     is_cancelled: Callable[[], bool] | None,
     staging_dir: Path | None,
     copy_state: dict | None = None,
+    room: dict | None = None,
 ) -> FileInspection:
     staged: tuple | None = None
     try:
         if staging_dir is not None:
-            staged = _capture_with_staging_copy(path, staging_dir, is_cancelled, copy_state)
+            staged = _capture_with_staging_copy(path, staging_dir, is_cancelled, copy_state, room)
         if staged is not None:
             fingerprint, staging_file = staged
         else:

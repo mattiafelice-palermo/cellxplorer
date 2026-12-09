@@ -20,7 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 os.environ.setdefault("CELLXPLORER_DATA", str(Path(__file__).resolve().parents[1] / ".test-cellxplorer"))
-from backend.app.services import import_search_worker, maccor_records, neware_excel, parsing
+from backend.app.services import import_search_worker, lean_reads, maccor_records, neware_excel, parsing
 from backend.app.services.filesystem_cleanup import TemporaryDirectory
 
 
@@ -79,9 +79,27 @@ def count_io(target: Path):
             account.calamine_opens += 1
         return real_load(source, *args, **kwargs)
 
+    # Spec 132.1: the read-through reader opens sources with
+    # ``lean_reads.LeanSourceFile`` (``os.open``), which counts the same way.
+    real_lean_init = lean_reads.LeanSourceFile.__init__
+    real_lean_readinto = lean_reads.LeanSourceFile.readinto
+
+    def counting_lean_init(self, path):
+        real_lean_init(self, path)
+        self._counted = os.path.normcase(os.path.abspath(self.name)) == account.target
+        if self._counted:
+            account.opens += 1
+
+    def counting_lean_readinto(self, buffer):
+        if getattr(self, "_counted", False):
+            account.requests += 1
+        return real_lean_readinto(self, buffer)
+
     with ExitStack() as stack:
         stack.enter_context(mock.patch.object(io, "open", counting_open))
         stack.enter_context(mock.patch.object(builtins, "open", counting_open))
+        stack.enter_context(mock.patch.object(lean_reads.LeanSourceFile, "__init__", counting_lean_init))
+        stack.enter_context(mock.patch.object(lean_reads.LeanSourceFile, "readinto", counting_lean_readinto))
         if calamine is not None:
             stack.enter_context(mock.patch.object(calamine, "load_workbook", counting_load))
         yield account

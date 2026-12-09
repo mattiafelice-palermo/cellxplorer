@@ -1,7 +1,8 @@
 # 132 — Performance improvements (parent)
 
 **Status:** Open. Parent only; it is not implementable on its own.
-**Children:** none yet. Each child is added as `132.N-<name>.md` when the owner chooses the next
+**Children:** [132.1 — Fewer network round trips in the file check](132.1-fewer-round-trips-in-the-file-check.md)
+(draft). Each further child is added as `132.N-<name>.md` when the owner chooses the next
 performance problem to work on.
 **Branch:** `feature/performance-improvements`, from `main` at the commit that adds this spec. All
 children share it.

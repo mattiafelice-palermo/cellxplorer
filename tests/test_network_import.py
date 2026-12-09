@@ -33,7 +33,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 from app.db import Base  # noqa: E402
 from app.models import Cell, SourceFile, Test, TestFile  # noqa: E402
 from app.routers import files  # noqa: E402
-from app.services import cache, cache_maintenance, import_inspection, mcp_file_inspect, network_paths, parsing, source_paths, source_readability  # noqa: E402
+from app.services import cache, cache_maintenance, import_inspection, lean_reads, mcp_file_inspect, network_paths, parsing, source_paths, source_readability  # noqa: E402
 from app.services.source_format_errors import InvalidSourceFormatError  # noqa: E402
 from backend.app.services.filesystem_cleanup import TemporaryDirectory  # noqa: E402
 
@@ -563,6 +563,7 @@ class _SourceIO:
         self.key = os.path.normcase(os.path.abspath(source))
         self.stats = 0
         self.opens = 0
+        self.lean_opens = 0
         self._patches = []
 
     def _matches(self, value) -> bool:
@@ -576,7 +577,7 @@ class _SourceIO:
         return os.path.normcase(os.path.abspath(text)) == self.key
 
     def __enter__(self):
-        real_stat, real_open = os.stat, builtins.open
+        real_stat, real_open, real_os_open = os.stat, builtins.open, os.open
 
         def counting_stat(path, *args, **kwargs):
             if self._matches(path):
@@ -588,10 +589,18 @@ class _SourceIO:
                 self.opens += 1
             return real_open(file, *args, **kwargs)
 
+        def counting_os_open(file, *args, **kwargs):
+            # Spec 132.1: the lean reads open with os.open (no handle query).
+            if self._matches(file):
+                self.opens += 1
+                self.lean_opens += 1
+            return real_os_open(file, *args, **kwargs)
+
         self._patches = [
             patch.object(os, "stat", counting_stat),
             patch.object(builtins, "open", counting_open),
             patch.object(io, "open", counting_open),
+            patch.object(os, "open", counting_os_open),
         ]
         for item in self._patches:
             item.start()
@@ -720,8 +729,10 @@ class StagedCacheBuildTests(_StagedBuildCase):
         # The copy computes the digest; nothing else hashes the original.
         self.assertEqual(digest.call_count, 0)
         self.assertEqual(io_count.opens, 1)
-        # Copy pre/post stat, pre-publish guard and post-write guard.
-        self.assertEqual(io_count.stats, 4)
+        self.assertEqual(io_count.lean_opens, 1)
+        # Copy post stat (Spec 132.1: the pre-read identity comes from the open
+        # handle), pre-publish guard and post-write guard.
+        self.assertEqual(io_count.stats, 3)
         self.assertEqual(cache.staging_statistics(), {"staged": 1})
         self.assertEqual(self.staging_entries(), [])
 
@@ -732,9 +743,11 @@ class StagedCacheBuildTests(_StagedBuildCase):
             info = self.build(path, fingerprint)
         self.assertTrue(info["cached"])
         self.assertEqual(io_count.opens, 1)
-        # Copy pre/post stat, the warm-hit guard, and the check after the
-        # derived preparation that replaces the publication stat.
-        self.assertEqual(io_count.stats, 4)
+        self.assertEqual(io_count.lean_opens, 1)
+        # Copy post stat (Spec 132.1: no pre-read stat), the warm-hit guard,
+        # and the check after the derived preparation that replaces the
+        # publication stat.
+        self.assertEqual(io_count.stats, 3)
 
     def test_change_during_warm_derived_preparation_is_rejected(self):
         # Review 1: the warm-cache branch's last check of the original ran
@@ -1047,7 +1060,8 @@ class InspectionTests(_StagedBuildCase):
                 self.assertEqual((staged.hash, staged.size, staged.mtime_ns), (direct.hash, direct.size, direct.mtime_ns))
                 self.assertEqual(header.call_count, 1)
                 self.assertNotEqual(Path(header.call_args.args[0]), path)
-                self.assertEqual((io_count.opens, io_count.stats), (1, 2))
+                # Spec 132.1: one lean open and one stat (after the read).
+                self.assertEqual((io_count.opens, io_count.lean_opens, io_count.stats), (1, 1, 1))
                 _assert_no_path(self, str(cache.staging_root()), staged.metadata)
                 self.assert_only_the_inspection_copy(path, staged)
 
@@ -1073,6 +1087,30 @@ class InspectionTests(_StagedBuildCase):
 
     def test_network_change_during_the_copy_is_rejected(self):
         ndax, _ = self.source()
+        real_readinto = lean_reads.LeanSourceFile.readinto
+        appended = []
+
+        def read_then_append(reader, buffer):
+            # Spec 132.1: the identity before the read is taken when the file
+            # opens, so the change goes in after the first read.
+            count = real_readinto(reader, buffer)
+            if not appended:
+                with open(ndax, "ab") as handle:
+                    handle.write(b"appended")
+                appended.append(True)
+            return count
+
+        with network_paths.treat_as_network(ndax.parent), \
+                patch.object(lean_reads.LeanSourceFile, "readinto", read_then_append):
+            with self.assertRaisesRegex(import_inspection.SourceInspectionRejection, "changed during inspection"):
+                import_inspection.inspect_file(str(ndax))
+        self.assertEqual(appended, [True])
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_network_change_just_before_the_open_reads_the_new_version(self):
+        # Spec 132.1 D2: a change before the open is read whole, with the new
+        # version's identity, instead of being refused.
+        ndax, _ = self.source()
         real_io_path = cache.source_io_path
 
         def append_then_open(value):
@@ -1082,8 +1120,10 @@ class InspectionTests(_StagedBuildCase):
 
         with network_paths.treat_as_network(ndax.parent), \
                 patch.object(cache, "source_io_path", side_effect=append_then_open):
-            with self.assertRaisesRegex(import_inspection.SourceInspectionRejection, "changed during inspection"):
-                import_inspection.inspect_file(str(ndax))
+            inspected = import_inspection.inspect_file(str(ndax))
+        after = ndax.stat()
+        self.assertEqual((inspected.size, inspected.mtime_ns), (after.st_size, after.st_mtime_ns))
+        self.assertEqual(inspected.hash, parsing.compute_hash(ndax).lower())
         self.assertEqual(self.staging_entries(), [])
 
     def test_network_cancellation_during_the_copy_cleans_up(self):
@@ -1127,7 +1167,8 @@ class InspectionTests(_StagedBuildCase):
                 # The copy is the only read of the original: one open between two
                 # stats. The header, read mode and measurement times use the copy,
                 # opened once.
-                self.assertEqual((io_count.opens, io_count.stats), (1, 2))
+                # Spec 132.1: one lean open and one stat (after the read).
+                self.assertEqual((io_count.opens, io_count.lean_opens, io_count.stats), (1, 1, 1))
                 self.assertEqual(calls, [False])
                 _assert_no_path(self, str(cache.staging_root()), staged.metadata)
                 self.assert_only_the_inspection_copy(path, staged)
