@@ -113,19 +113,25 @@ export function ImportPathBreadcrumbBar({
 
   return (
     <Box ref={measureRef as RefObject<HTMLDivElement>} style={{ flex: 1, minWidth: 0 }}>
-      <Box ref={navRef} component="nav" aria-label="Current folder path" style={{ minWidth: 0, overflowX: "auto", overflowY: "hidden", whiteSpace: "nowrap" }}>
-        <Group gap={3} wrap="nowrap" style={{ minWidth: "max-content", minHeight: 36 }}>
+      <Box ref={navRef} component="nav" aria-label="Current folder path" style={{ minWidth: 0, overflow: "hidden", whiteSpace: "nowrap" }}>
+        <Group gap={3} wrap="nowrap" style={{ minWidth: 0, minHeight: 36 }}>
           {/* Spec 131 review L3: the button opens the path editor, so it says so; the tooltip also
               shows the folded start of the path. */}
           {hiddenPath && <Tooltip label={`Edit path. Hidden start: ${hiddenPath}`} withArrow>
             <UnstyledButton type="button" aria-label={`Edit path (hidden start: ${hiddenPath})`} onClick={onEdit} style={{ borderRadius: 4, padding: "5px 6px", color: "var(--mantine-color-dimmed)" }}>…</UnstyledButton>
           </Tooltip>}
-          {shown.map((breadcrumb, index) => <Group key={breadcrumb.targetPath} gap={3} wrap="nowrap">
-            {(index > 0 || hiddenPath) && <Text size="sm" c="dimmed" aria-hidden="true">›</Text>}
-            <Tooltip label={breadcrumb.targetPath} withArrow>
-              <UnstyledButton type="button" onClick={() => onNavigate(breadcrumb.targetPath)} aria-current={index === shown.length - 1 ? "location" : undefined} style={{ maxWidth: 240, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", borderRadius: 4, padding: "5px 6px", color: index === shown.length - 1 ? "var(--mantine-color-text)" : "var(--mantine-primary-color-7)" }}>{breadcrumb.label}</UnstyledButton>
-            </Tooltip>
-          </Group>)}
+          {shown.map((breadcrumb, index) => {
+            const current = index === shown.length - 1;
+            // The current folder may shrink; it loses its *start* (leading "…"), so the end of the
+            // path always stays visible. The rtl box only places the ellipsis; the isolated span
+            // keeps the name in normal reading order.
+            return <Group key={breadcrumb.targetPath} gap={3} wrap="nowrap" style={current ? { minWidth: 0, flex: "0 1 auto" } : { flexShrink: 0 }}>
+              {(index > 0 || hiddenPath) && <Text size="sm" c="dimmed" aria-hidden="true">›</Text>}
+              <Tooltip label={breadcrumb.targetPath} withArrow>
+                <UnstyledButton type="button" onClick={() => onNavigate(breadcrumb.targetPath)} aria-current={current ? "location" : undefined} style={{ maxWidth: current ? "100%" : 240, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", direction: current ? "rtl" : undefined, textAlign: "left", borderRadius: 4, padding: "5px 6px", color: current ? "var(--mantine-color-text)" : "var(--mantine-primary-color-7)" }}>{current ? <span dir="ltr" style={{ unicodeBidi: "isolate" }}>{breadcrumb.label}</span> : breadcrumb.label}</UnstyledButton>
+              </Tooltip>
+            </Group>;
+          })}
         </Group>
       </Box>
     </Box>
