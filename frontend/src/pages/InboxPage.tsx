@@ -1,4 +1,5 @@
 import { importSourcePathKey } from "../importSourceReadability";
+import { useFocusAfterRemoval } from "../useFocusAfterRemoval";
 import { buildImportFolderTree, flattenImportFolderTree, type FolderImportNode } from "../importFolderTree";
 import { CellMassInput } from "../components/CellMassInput";
 import { inspectPathsWithReadModes, mprReadModeForPath, type MprReadModes } from "../mprReadMode";
@@ -1460,30 +1461,25 @@ function ImportModal({
   // Spec 131 F2: after a card's X, focus moves to the card that takes its place,
   // or to the list heading when none is left, instead of falling to the page.
   const loadedFilesHeadingRef = useRef<HTMLParagraphElement | null>(null);
-  const focusAfterRemoval = useRef<{ removed: string; target: DraftRemovalFocus } | null>(null);
-  const removeCard = (stagedName: string) => {
-    focusAfterRemoval.current = {
-      removed: stagedName,
-      target: focusAfterDraftRemoval(drafts.map((item) => item.staged_name), stagedName),
-    };
-    removeSource(stagedName);
-  };
-  useEffect(() => {
-    const pending = focusAfterRemoval.current;
-    // Wait until the removed card has left the list.
-    if (!pending || drafts.some((item) => item.staged_name === pending.removed)) return;
-    focusAfterRemoval.current = null;
-    const { target } = pending;
-    const frame = window.requestAnimationFrame(() => {
+  const requestFocusAfterRemoval = useFocusAfterRemoval(
+    drafts,
+    (item) => item.staged_name,
+    (target: DraftRemovalFocus) => {
       const card = target.kind === "card"
         ? loadedFilesViewportRef.current?.querySelector<HTMLElement>(
           `[data-staged-name="${CSS.escape(target.stagedName)}"]`,
         )
         : null;
       (card ?? loadedFilesHeadingRef.current)?.focus();
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [drafts]);
+    },
+  );
+  const removeCard = (stagedName: string) => {
+    requestFocusAfterRemoval(
+      stagedName,
+      focusAfterDraftRemoval(drafts.map((item) => item.staged_name), stagedName),
+    );
+    removeSource(stagedName);
+  };
 
   const selectedNames = useMemo(() => Array.from(selectedStagedNames), [selectedStagedNames]);
   const stagedNameToDraft = useMemo(

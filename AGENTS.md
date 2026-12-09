@@ -424,6 +424,7 @@ Cellxplorer/
 │   │   ├── analysisUpdateNotifications.ts  Desktop data-update toast and activation bridge
 │   │   ├── analysisUpdateNoticePolicy.ts  Database-scoped update acknowledgement and counts
 │   │   ├── useImportJobProgress.ts   Tokenized staged import progress polling (Spec 035.6)
+│   │   ├── useFocusAfterRemoval.ts   Focus the next import review card after its X, kept until applied (Spec 131 F2)
 │   │   ├── cellMergePolicy.ts        Merge-cell choices, confirmation state and wording (Spec 126.17)
 │   │   ├── cellAnalysisCreate.ts     New-analysis name and sample order from a Cell selection (Spec 129)
 │   │   ├── continuationPolicy.ts     Continuation ordering, findings, and submission policy
