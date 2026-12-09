@@ -12,6 +12,9 @@
     The same open serves phase 1/2 header hints, the phase 2 quick preview (one open instead of
     two) and phase 3 registration and cache builds. On small share files: file check 45–64% less,
     header hint 30% less, preview 34% less.
+  - [132.2 — Faster Check and update](132.2-faster-check-and-update.md). **Scope agreed.** Check and update of
+    72 grown network sources took 250 s in a simulation (3–4 min reported): changed files are updated
+    one at a time, each read 4 times in full, and every update re-queues every saved plot.
 - [131 — BioLogic CV current, honest source warnings and import fixes](131-cv-current-and-backlog-fixes.md).
   **Merged to main as 0.29.0-alpha.72 (2026-12-09).** Show the BioLogic charge-CV current reconstructed from ΔQ/Δt (display and export
   only, EC-Lab parity pending an owner export), one plain notice instead of a "source offline"
