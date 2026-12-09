@@ -1,6 +1,6 @@
 # 131 — BioLogic CV current, honest source warnings and import fixes
 
-**Status:** Implemented on the feature branch; awaiting owner review (not merged).
+**Status:** Merged to main as 0.29.0-alpha.72 (2026-12-09).
 **Child spec:** [131.1 — simplify](131.1-simplify-cv-current-and-online-only.md).
 **Review document:** [131 review](reviews/131-cv-current-and-backlog-fixes-review.md).
 **Branch:** `feature/cv-current-and-backlog-fixes`, from `main` at the commit that adds this spec.

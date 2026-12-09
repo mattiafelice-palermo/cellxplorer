@@ -1,14 +1,14 @@
 # Feature specs
 
 - [131 — BioLogic CV current, honest source warnings and import fixes](131-cv-current-and-backlog-fixes.md).
-  **Implemented on its branch, awaiting owner review (0.29.0-alpha.72).** Show the BioLogic charge-CV current reconstructed from ΔQ/Δt (display and export
+  **Merged to main as 0.29.0-alpha.72 (2026-12-09).** Show the BioLogic charge-CV current reconstructed from ΔQ/Δt (display and export
   only, EC-Lab parity pending an owner export), one plain notice instead of a "source offline"
   badge per source (and no false offline marks), a responsive Load cells address bar with
   Forward, damaged files apart from unreadable ones, no silent downloads of online-only files,
   and five small interface fixes. Branch `feature/cv-current-and-backlog-fixes`.
   Review: [131 review](reviews/131-cv-current-and-backlog-fixes-review.md).
 - [131.1 — Simplify Spec 131: CV current without a reader bump, folder tracking without Append](131.1-simplify-cv-current-and-online-only.md).
-  **Implemented on its branch, awaiting owner review.** Child of 131, same branch.
+  **Merged to main (2026-12-09).** Child of 131.
 - [130 — Faster network reads: file check, `.ndax` details and Excel workbooks](130-faster-network-reads.md).
   **Implemented** (merged 2026-12-08, 0.29.0-alpha.70). `.ndax` details in 2 read requests instead
   of 4 and each Excel workbook opened once (plus calamine's own load) when indexing, both with
