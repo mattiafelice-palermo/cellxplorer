@@ -20,7 +20,7 @@ os.environ.setdefault('CELLXPLORER_DATA', str(ROOT / '.test-cellxplorer'))
 sys.path.insert(0, str(ROOT / 'backend'))
 from app.db import Base
 from app.models import Analysis, Cell, SourceFile, Test, TestFile
-from app.services import analysis_engine, background_jobs, cache, calc, canonical_cycling, parsing, portable_analysis, scanner, time_capacity_workers
+from app.services import analysis_engine, background_jobs, cache, calc, canonical_cycling, parsing, portable_analysis, reader_identity, scanner, time_capacity_workers
 from app.services.filesystem_cleanup import TemporaryDirectory
 from app.routers.files import preview_file
 from fastapi import HTTPException
@@ -316,7 +316,7 @@ class CpElectrodeMappingTests(unittest.TestCase):
         online only or changed; it is never read on the request thread."""
         sf = self.ingest()
         current = sf.parser_version
-        previous = parsing.science_equivalent_predecessor_identity(current)
+        previous = reader_identity.science_equivalent_predecessor_identity(current)
         self.assertIsNotNone(previous)
         expected = cache.load_raw(sf.hash, current)
         cache._publish_optimized_raw(expected, cache.raw_path(sf.hash, previous), previous)
@@ -349,7 +349,7 @@ class CpElectrodeMappingTests(unittest.TestCase):
         from that cache instead of being refused."""
         sf = self.ingest()
         current = sf.parser_version
-        previous = parsing.science_equivalent_predecessor_identity(current)
+        previous = reader_identity.science_equivalent_predecessor_identity(current)
         self.assertIsNotNone(previous)
         expected = cache.load_raw(sf.hash, current)
         cache._publish_optimized_raw(expected, cache.raw_path(sf.hash, previous), previous)

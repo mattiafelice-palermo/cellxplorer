@@ -325,7 +325,7 @@ Cache invalidation is a parser-identity bump (`gcpl22` → `gcpl23`), not `CALC_
 Parquet is keyed by parser identity only, and a `CALC_VERSION` bump reuses the cached raw file
 (`cache._build_verified`), so it could never add an adapter column. Saved analyses pinned to the
 older identity keep their old view until recomputed. An unpinned render with no `gcpl23` cache
-yet reads the registered `gcpl22` cache (`analysis_engine.usable_parser_identity`) when the source
+yet reads the registered `gcpl22` cache (`reader_identity.usable_parser_identity`) when the source
 is `offline`, `changed`/`changing`, on a network path (whatever its stored status), stored online
 only (unless Download without asking is on), or a local file whose size or modified time moved
 since its last check; only a local `online` file whose stat equals its recorded one is read again
@@ -426,6 +426,25 @@ before they can use the new cycle-reconstruction capability; offline sources rem
 relinked. The `gcpl12` capacity-counter profile and candidate/verified boundary is the live
 contract, so a failed row proof is metadata-only rather than a generic parse error with canonical
 capability left visible.
+
+### Adding a science-equivalent reader change (Spec 131.1 Part 3)
+
+An adapter-revision bump makes every source of that format look out of date. When the new revision
+only adds display data and every earlier value, cycle, capacity and step is unchanged, declare it
+so sources that cannot be read again yet keep their registered cache instead of dropping out:
+
+1. Bump the adapter revision as usual (the identity grammar is in `parsing._identity_for_format`).
+2. Add one `ScienceEquivalentChange(format_id, newer, older, adds)` to
+   `reader_identity.SCIENCE_EQUIVALENT_CHANGES` (any `parsing.FORMAT_*`: Neware binary/Excel,
+   Maccor text/binary/Excel, BioLogic). `newer`/`older` are the revisions, or the leading
+   component of a composite revision (BioLogic `gcpl23` in `gcpl23cpocv3`); the rest and the
+   `:cpN`/`:p1` suffixes are kept. Only the immediate predecessor falls back; chains are not
+   followed.
+3. Change no caller. Renders, previews, the Cell Database preview, continuation inspection, Steps
+   and DCIR, the per-file preview, the startup bring-forward and the MCP source times all ask
+   `reader_identity`, which owns the local/network/offline/changed/online-only rules.
+4. Never declare a change that alters a value. `tests/test_reader_identity.py` fails when an entry's
+   `newer` is no longer its format's current revision; add a fallback test for the new pair there.
 
 ## 8. How a future source format should map into the contract
 

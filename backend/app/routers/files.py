@@ -43,7 +43,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, joinedload, object_session
+from sqlalchemy.orm import Session, joinedload
 
 from ..config import CALC_VERSION, IMPORT_DIR
 from ..db import SessionLocal, get_db
@@ -107,6 +107,12 @@ def _load_scanner():
     return module
 
 
+def _load_reader_identity():
+    from ..services import reader_identity as module
+
+    return module
+
+
 def _load_continuations():
     from ..services import continuations as module
 
@@ -161,6 +167,7 @@ cache = LazyModule(_load_cache)
 calc = LazyModule(_load_calc)
 parsing = LazyModule(_load_parsing)
 scanner = LazyModule(_load_scanner)
+reader_identity = LazyModule(_load_reader_identity)
 continuations = LazyModule(_load_continuations)
 stitch = LazyModule(_load_stitch)
 continuation_preview = LazyModule(_load_continuation_preview)
@@ -3218,8 +3225,6 @@ def _continuation_existing_source(
     existing_test_id: int,
     input_order: int | None = None,
 ) -> dict:
-    from ..services import analysis_engine
-
     sf = link.file
     header_meta = sf.header_meta or {}
     nominal = sf.nominal_capacity_mah
@@ -3229,8 +3234,8 @@ def _continuation_existing_source(
         "kind": "existing",
         "read_mode": parsing.source_read_mode(sf),
         # Spec 131 review round 7 (H1): a registered science-equivalent cache
-        # (gcpl22 after the gcpl23 bump) counts as present for an inspection.
-        "expected_parser_version": analysis_engine.inspection_parser_identity(sf),
+        # counts as present for an inspection (`reader_identity`).
+        "expected_parser_version": reader_identity.inspection_parser_identity(sf),
         "source_file_id": sf.id,
         "filename": sf.filename,
         "source_path": sf.path,
@@ -3270,27 +3275,8 @@ def _continuation_existing_source(
         source,
         source_path=Path(sf.path) if sf.path else None,
         known_parser_identity=True,
-        build_refusal=lambda: _existing_source_build_refusal(sf),
+        build_refusal=lambda: reader_identity.inspection_build_refusal(sf),
     )
-
-
-def _existing_source_build_refusal(sf: SourceFile) -> str | None:
-    """Why no cache build may start for a registered source with no cache (Spec 131 review round 7, H1).
-
-    A build reads the whole file, so an online-only placeholder would download
-    without the user's say: refused unless Download without asking is on. A
-    network path is not stat'ed (placeholders are local OneDrive/SharePoint
-    files); its build runs in the background as before, keyed on the stored
-    identity so no header is read on the request thread.
-    """
-    if not sf.path or network_paths.is_network_path(sf.path):
-        return None
-    source_stat = source_location.stat_or_none(sf.path)
-    if source_stat is None or not cloud_files.stat_cloud_only(source_stat):
-        return None
-    if cloud_files.auto_download_enabled(object_session(sf)):
-        return None
-    return cloud_files.online_only_refusal_text(sf.filename, source_stat.st_size)
 
 
 def metadata_only_capability_detail(sf: SourceFile) -> dict[str, object]:
@@ -7150,33 +7136,23 @@ def preview_file(file_id: int, kind: str = "cycles", db: Session = Depends(get_d
     expected = parsing.current_parser_identity_for_source(sf)
     preview_identity = None
     if (parsing._has_cp_electrodes(sf.header_meta) and sf.parser_version != expected):
-        from ..services import analysis_engine
-
-        # Review round 8 (L3): the request-path identity rules. A
-        # science-equivalent registered cache is used as it is while the file
-        # can't be read here without a download, a share or a check; the
-        # source is read again only when a render would read it.
-        usable = analysis_engine.usable_parser_identity(sf)
-        if usable != expected:
-            preview_identity = usable
+        # Review rounds 8 (L3) and 9 (L2): the request-path reading rules.
+        reading = reader_identity.preview_reading(sf, expected)
+        if reading.action == "cache":
+            preview_identity = reading.identity
+        elif reading.action == "file_missing":
+            raise HTTPException(409, "The corrected CP voltage cache needs the original source file; restore it and prepare the cache again.")
+        elif reading.action == "reparse":
+            scanner.parse_file(db, sf)
+            if sf.parse_status == "error":
+                raise HTTPException(422, f"Parse failed: {sf.parse_error}")
         else:
-            if not Path(sf.path).is_file():
-                raise HTTPException(409, "The corrected CP voltage cache needs the original source file; restore it and prepare the cache again.")
-            if analysis_engine.source_readable_without_download_on_request(sf):
-                scanner.parse_file(db, sf)
-                if sf.parse_status == "error":
-                    raise HTTPException(422, f"Parse failed: {sf.parse_error}")
-            elif cache.raw_path(sf.hash, expected).is_file():
-                # Review round 9 (L2): the corrected cache is already prepared,
-                # so the preview reads it; the file is not read here.
-                preview_identity = expected
-            else:
-                raise HTTPException(
-                    409,
-                    "The corrected CP voltage cache isn't prepared yet, and the source file can't be read "
-                    "here now: it is stored online only, on a network share, or changed since it was "
-                    "last checked. Update it from source or prepare the cache again.",
-                )
+            raise HTTPException(
+                409,
+                "The corrected CP voltage cache isn't prepared yet, and the source file can't be read "
+                "here now: it is stored online only, on a network share, or changed since it was "
+                "last checked. Update it from source or prepare the cache again.",
+            )
     if sf.parse_status != "parsed":
         if not Path(sf.path).exists():
             raise HTTPException(409, "File is offline and has no cache yet")

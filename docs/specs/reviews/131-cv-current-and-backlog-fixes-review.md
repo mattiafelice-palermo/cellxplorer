@@ -137,3 +137,20 @@ it. Tests removed or replaced with it:
 
 `test_a_later_local_file_waits_for_an_earlier_online_only_file` and `test_a_held_file_is_not_read_until_it_can_follow`
 were kept, with the file downloaded (no longer a placeholder) instead of appended.
+
+## Round 10 (131.1) (reviewed up to e8c52a82; fix in 220dc42e)
+
+| ID | Severity | Finding | Resolution |
+|---|---|---|---|
+| M1 | Medium | Part F2 lost focus in its most common case: removing the active card made the next card active, its idle preview replaced the draft list before the focus frame ran, the effect cleanup cancelled that frame, and the target had already been cleared, so focus fell to the page (`InboxPage.tsx`). | Fixed in 220dc42e. The request lives in `useFocusAfterRemoval` and is kept until focus is applied; a re-render cancels only the frame and schedules a new one. `frontend/tests/focusAfterRemoval.test.ts` reproduces the three-file scenario and fails without the fix. |
+
+Deferred to the owner (not fixed, per the owner's triage rule):
+
+| ID | Where | Scenario |
+|---|---|---|
+| L1 | `frontend/src/components/OnlineOnlyDownload.tsx` ~37-47 | A failed save of **Download without asking**, before the server ever answered, leaves `true` cached, so downloads then proceed without asking. |
+| L2 | `backend/app/routers/library.py` ~1774-1787 with ~2091-2096 | Never-stamped online-only or error rechecks take all 50 scheduled slots every round, starving the other offline sources. |
+| L3 | `backend/app/services/cell_folder_watch.py` ~707, ~877, ~946, ~1020-1035 | Committing before the reads lets a concurrent Ignore succeed, and the check then attaches the ignored file anyway. |
+| L4 | `frontend/src/features/analyses/editor/AnalysisEditor.tsx` ~1268 and `frontend/src/components/ContinuationManagementPanel.tsx` ~464/507/509 | The new online-only light blue sits beside unrelated blue info badges and alerts. |
+| L5 | `frontend/src/features/analyses/editor/policies/sourceAvailabilityNotice.ts` ~114/118 | The `source_changed` and `continuation_source_missing` popover texts ignore singular/plural. |
+| L6 | `backend/app/services/cell_folder_watch.py` ~59-68, used ~700-704/790-794 | The held-file message can wrongly say the holding file is online only when it is a local file settling. |

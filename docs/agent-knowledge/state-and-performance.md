@@ -1027,9 +1027,9 @@ its space changes only these attributes and the pinned/unpinned bits, never size
   `POST /api/cache/scientific/prepare`). A skipped source gets back the summary state the job
   replaced with `pending` (`scanner._capacity_prior_summary_status`).
 - A parser-identity bump re-reads every source of that format. When the bump changes no science
-  (`parsing.SCIENCE_EQUIVALENT_PREDECESSOR_REVISIONS`, today only `gcpl22` → `gcpl23`), an
+  (`reader_identity.SCIENCE_EQUIVALENT_CHANGES`, any adapter; today only `gcpl22` → `gcpl23`), an
   unpinned render of a source with no cache at the current identity reads its registered cache
-  at the predecessor (`analysis_engine.usable_parser_identity`, used by
+  at the predecessor (`reader_identity.usable_parser_identity`, used by
   `resolve_source_parser_versions` and `current_source_refs`), so online-only and unreachable
   sources stay in new analyses, recompute and the Cell Database preview with a newer-parser
   notice. Only a file that cannot be read now without a download keeps the predecessor; a local
@@ -1041,17 +1041,20 @@ its space changes only these attributes and the pinned/unpinned bits, never size
   checks each source's fingerprint before reading, or Update from source moves it to the current
   identity. Only a local path is stat'ed (`source_readable_without_download_on_request`). Steps
   and DCIR never reparse, so they read the predecessor whenever the current-identity cache does
-  not exist yet, even for a local readable file (`family_parser_versions`, applied in
+  not exist yet, even for a local readable file (`reader_identity.family_parser_versions`, applied in
   `build_analysis_request_context(family=...)`, the result key and their computes). The current identity also needs the stored
   status `online` and, on a local path, a stat equal to the recorded registered one
   (`source_location.stat_matches_registered`): a `changed`/`changing` source, or one whose bytes
   moved since its last check, keeps the predecessor, because the request-path reparse
   (`scanner.parse_file`) hashes the file and would turn it into a parse error. Other bumps
   (Spec 123's MB column, for example) still drop such sources until their cache is rebuilt.
+  Every one of these reading decisions (and the inspection, per-file preview, request reparse and
+  startup bring-forward ones below) lives in `services/reader_identity.py` (Spec 131.1 Part 3);
+  callers ask it and keep no copy of a rule.
 - Continuation inspection of a registered chain source (Files tab, folder tracking, Add
   continuation, the AI continuation tools, Cell merge; `files._continuation_existing_source`)
   reads its timing from the predecessor cache whenever there is none at the current identity
-  (`analysis_engine.inspection_parser_identity`, no stat), since timing is identical. When a
+  (`reader_identity.inspection_parser_identity`, no stat), since timing is identical. When a
   cache is missing, `continuations.enrich_source_timing(build_refusal=...)` ends a local
   online-only placeholder's inspection with the online-only reason instead of scheduling a build
   (unless Download without asking is on), and the build is keyed on the stored identity

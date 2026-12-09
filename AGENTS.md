@@ -273,6 +273,7 @@ Cellxplorer/
 │           ├── time_capacity_workers.py Owner-resolved ordinary Time/Capacity execution and bounded pool (Spec 050.14)
 │           ├── time_capacity_reusable.py Bounded immutable per-Cell navigation arrays (Spec 058)
 │           ├── source_format_errors.py Format-neutral source-rejection error taxonomy (Spec 040.2)
+│           ├── reader_identity.py  Science-equivalent reader-change registry and which reading each path uses (Spec 131.1)
 │           ├── biologic_mpr.py    Independent BioLogic MPR reader with verified GCPL/CP/OCV layouts (Spec 041.1)
 │           ├── biologic_gcpl.py   Direct BioLogic GCPL canonical mapper (Spec 041.2); gcpl23 adds display-only derived CV current (Spec 131)
 │           ├── biologic_mpr_exploratory.py Per-source permissive measurement-only fallback (Spec 084)
@@ -530,6 +531,7 @@ Cellxplorer/
 │   ├── test_parser_dispatch.py     Format-neutral dispatch and adapter-identity tests (Spec 040.2)
 │   ├── test_source_format_errors.py Format-neutral source-rejection error-taxonomy tests (Spec 040.2)
 │   ├── test_parser_identity.py     Per-source parser identity grammar and cache-invalidation tests (Spec 040.3)
+│   ├── test_reader_identity.py     Science-equivalent change registry, composite identities, synthetic Neware fallback (Spec 131.1)
 │   ├── test_mixed_parser_integration.py  Real mixed binary/Excel Cell chain through cache/stitch/
 │   │                                analysis_engine/Parent-034-guard/cache-key resolution (Spec 040.5)
 │   ├── test_rate_capability_corpus.py  End-to-end synthetic detector corpus

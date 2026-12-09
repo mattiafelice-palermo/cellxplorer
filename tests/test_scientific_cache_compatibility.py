@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 from app.db import Base
 from app.models import SourceFile
-from app.services import analysis_cache, analysis_engine, background_jobs, cache, calc, parsing, scanner
+from app.services import analysis_cache, analysis_engine, background_jobs, cache, calc, parsing, reader_identity, scanner
 from app.services.scientific_cache_compatibility import compatible_calculation_versions
 from tests.test_time_capacity_derived import derived_frame
 
@@ -216,7 +216,7 @@ class OnlineOnlyIdentityBringForwardTests(unittest.TestCase):
 
     def seed_registered_predecessor(self, *, exists: bool = True):
         current = parsing.current_parser_identity_for_extension("mpr")
-        previous = parsing.science_equivalent_predecessor_identity(current)
+        previous = reader_identity.science_equivalent_predecessor_identity(current)
         self.assertIsNotNone(previous)
         self.sequence += 1
         path = self.root / f"cv-source-{self.sequence}.mpr"
@@ -243,12 +243,12 @@ class OnlineOnlyIdentityBringForwardTests(unittest.TestCase):
     def test_predecessor_is_only_the_display_only_gcpl_bump(self):
         current = parsing.current_parser_identity_for_extension("mpr")
         self.assertIn("gcpl23", current)
-        self.assertEqual(parsing.science_equivalent_predecessor_identity(current),
+        self.assertEqual(reader_identity.science_equivalent_predecessor_identity(current),
                          current.replace("gcpl23", "gcpl22", 1))
-        self.assertEqual(parsing.science_equivalent_predecessor_identity(current + ":p1"),
+        self.assertEqual(reader_identity.science_equivalent_predecessor_identity(current + ":p1"),
                          current.replace("gcpl23", "gcpl22", 1) + ":p1")
         for other in ("bm:gcpl22cpocv1:r1", "bm:gcpl999cpocv1:r1", "nb:1:r1", "legacy", None):
-            self.assertIsNone(parsing.science_equivalent_predecessor_identity(other))
+            self.assertIsNone(reader_identity.science_equivalent_predecessor_identity(other))
 
     def test_startup_never_brings_an_online_only_source_forward(self):
         source, _current, previous, _cycles = self.seed_registered_predecessor()
@@ -340,7 +340,7 @@ class OnlineOnlyIdentityBringForwardTests(unittest.TestCase):
             # Review round 2 (L6): the file that is there is an online-only placeholder.
             with self.subTest(exists=exists),                     patch.object(scanner.cloud_files, "stat_cloud_only", return_value=exists):
                 source, current, previous, cycles = self.seed_registered_predecessor(exists=exists)
-                self.assertEqual(analysis_engine.usable_parser_identity(source), previous)
+                self.assertEqual(reader_identity.usable_parser_identity(source), previous)
                 versions = analysis_engine.resolve_source_parser_versions([source], None, 1, True)
                 self.assertEqual(versions[source.hash], previous)
                 refs = analysis_engine.current_source_refs([source])
@@ -351,7 +351,7 @@ class OnlineOnlyIdentityBringForwardTests(unittest.TestCase):
                 # Once the current cache exists, the current identity wins.
                 raw = derived_frame()
                 cache._publish_optimized_raw(raw, cache.raw_path(source.hash, current), current)
-                self.assertEqual(analysis_engine.usable_parser_identity(source), current)
+                self.assertEqual(reader_identity.usable_parser_identity(source), current)
 
     def test_a_local_readable_source_is_read_again_at_the_current_identity(self):
         """Review round 2 (L6): the earlier reading is kept only for a file that
@@ -359,14 +359,14 @@ class OnlineOnlyIdentityBringForwardTests(unittest.TestCase):
         an online-only one too once Download without asking is on."""
         source, current, previous, _cycles = self.seed_registered_predecessor()
         with patch.object(scanner.cloud_files, "stat_cloud_only", return_value=False):
-            self.assertEqual(analysis_engine.usable_parser_identity(source), current)
+            self.assertEqual(reader_identity.usable_parser_identity(source), current)
         with self.factory() as db:
             row = db.get(SourceFile, source.id)
             with patch.object(scanner.cloud_files, "stat_cloud_only", return_value=True):
-                self.assertEqual(analysis_engine.usable_parser_identity(row), previous)
+                self.assertEqual(reader_identity.usable_parser_identity(row), previous)
                 scanner.cloud_files.set_auto_download(db, True)
                 db.commit()
-                self.assertEqual(analysis_engine.usable_parser_identity(row), current)
+                self.assertEqual(reader_identity.usable_parser_identity(row), current)
 
     def test_request_paths_never_stat_an_offline_or_network_source(self):
         """Review round 3 (M1): an offline source keeps the earlier reading and
@@ -381,7 +381,7 @@ class OnlineOnlyIdentityBringForwardTests(unittest.TestCase):
         source.location_status = "offline"
         with no_stat:
             for _ in range(3):
-                self.assertEqual(analysis_engine.usable_parser_identity(source), previous)
+                self.assertEqual(reader_identity.usable_parser_identity(source), previous)
                 versions = analysis_engine.resolve_source_parser_versions([source], None, 1, True)
                 self.assertEqual(versions[source.hash], previous)
                 self.assertEqual(analysis_engine.current_source_refs([source])[0].parser_version, previous)
@@ -389,11 +389,11 @@ class OnlineOnlyIdentityBringForwardTests(unittest.TestCase):
             for status, expected in (("offline", previous), ("changed", previous), ("online", previous)):
                 source.location_status = status
                 for _ in range(3):
-                    self.assertEqual(analysis_engine.usable_parser_identity(source), expected, status)
+                    self.assertEqual(reader_identity.usable_parser_identity(source), expected, status)
         # A local, online source still pays its one stat (round 2, L6).
         source.location_status = "online"
         with patch.object(scanner.cloud_files, "stat_cloud_only", return_value=True):
-            self.assertEqual(analysis_engine.usable_parser_identity(source), previous)
+            self.assertEqual(reader_identity.usable_parser_identity(source), previous)
 
     def test_a_changed_or_unconfirmed_local_source_keeps_the_registered_reading(self):
         """Review round 5 (H1): a local file is read again at the current
@@ -401,32 +401,32 @@ class OnlineOnlyIdentityBringForwardTests(unittest.TestCase):
         source, current, previous, cycles = self.seed_registered_predecessor()
         path = Path(source.path)
         with patch.object(scanner.cloud_files, "stat_cloud_only", return_value=False):
-            self.assertEqual(analysis_engine.usable_parser_identity(source), current)
+            self.assertEqual(reader_identity.usable_parser_identity(source), current)
             for status in ("changed", "changing"):
                 source.location_status = status
-                self.assertEqual(analysis_engine.usable_parser_identity(source), previous, status)
+                self.assertEqual(reader_identity.usable_parser_identity(source), previous, status)
                 refs = analysis_engine.current_source_refs([source])
                 stitched, _segments, missing = analysis_engine.stitch.stitch_cycles(refs, cache.CALC_VERSION)
                 self.assertEqual((missing, len(stitched)), ([], len(cycles)))
             # Online, but the bytes moved since the last check: a check decides, not the render.
             source.location_status = "online"
             path.write_bytes(path.read_bytes() + b"appended")
-            self.assertEqual(analysis_engine.usable_parser_identity(source), previous)
+            self.assertEqual(reader_identity.usable_parser_identity(source), previous)
             # Online with no recorded stat: not known to be the registered file.
             stat = path.stat()
             source.observed_size, source.observed_mtime_ns = None, None
-            self.assertEqual(analysis_engine.usable_parser_identity(source), previous)
+            self.assertEqual(reader_identity.usable_parser_identity(source), previous)
             source.size = source.observed_size = stat.st_size
             source.observed_mtime_ns = stat.st_mtime_ns
-            self.assertEqual(analysis_engine.usable_parser_identity(source), current)
+            self.assertEqual(reader_identity.usable_parser_identity(source), current)
 
     def test_no_fallback_for_other_identities_or_without_a_registered_cache(self):
         source, current, previous, _cycles = self.seed_registered_predecessor()
         source.parser_version = current.replace("gcpl23", "gcpl21", 1)
-        self.assertEqual(analysis_engine.usable_parser_identity(source), current)
+        self.assertEqual(reader_identity.usable_parser_identity(source), current)
         source.parser_version = previous
         cache.raw_path(source.hash, previous).unlink()
-        self.assertEqual(analysis_engine.usable_parser_identity(source), current)
+        self.assertEqual(reader_identity.usable_parser_identity(source), current)
 
 
 
@@ -465,7 +465,7 @@ class RequestPathReparseTests(unittest.TestCase):
         import shutil
 
         current = source.parser_version
-        previous = parsing.science_equivalent_predecessor_identity(current)
+        previous = reader_identity.science_equivalent_predecessor_identity(current)
         shutil.copy(cache.raw_path(source.hash, current), cache.raw_path(source.hash, previous))
         shutil.copy(cache.cycles_path(source.hash, current), cache.cycles_path(source.hash, previous))
         for item in list(cache.raw_path(source.hash, current).parent.iterdir()):
@@ -525,7 +525,7 @@ class RequestPathReparseTests(unittest.TestCase):
                                side_effect=AssertionError("source stat on a request path"))
         with network_paths.treat_as_network(self.root):
             with no_stat:
-                self.assertEqual(analysis_engine.usable_parser_identity(source), previous)
+                self.assertEqual(reader_identity.usable_parser_identity(source), previous)
             result, parse_file = self.compute(db, cell)
         parse_file.assert_not_called()
         db.refresh(source)
@@ -866,7 +866,7 @@ class ReviewRoundEightTests(unittest.TestCase):
         # A library registered by the earlier reader has that reader's layout index too.
         cache._publish_optimized_raw(raw, cache.raw_path(source.hash, previous), previous)
         self.assertIsNotNone(cache.try_load_raw_layout_index(source.hash, previous))
-        self.assertEqual(analysis_engine.inspection_parser_identity(source), previous)
+        self.assertEqual(reader_identity.inspection_parser_identity(source), previous)
         self.assertNotEqual(previous, current)
         self.assertEqual(mcp_sources.source_timing(source), ready)
 
@@ -946,7 +946,7 @@ class ReviewRoundNineTests(unittest.TestCase):
         source.observed_size, source.observed_mtime_ns = stat.st_size, stat.st_mtime_ns
         db.commit()
         # A local, readable source: a render (Cycles) reads it at the current identity...
-        self.assertEqual(analysis_engine.usable_parser_identity(source), current)
+        self.assertEqual(reader_identity.usable_parser_identity(source), current)
         spec = analysis_engine.default_spec("probe")
         spec["selection"]["entries"] = [{"kind": "cell", "ref_id": cell.id}]
 
@@ -967,12 +967,12 @@ class ReviewRoundNineTests(unittest.TestCase):
         self.assertEqual((steps_identity, dcir_identity), (previous, previous))
         files = [source]
         self.assertEqual(
-            analysis_engine.family_parser_versions("steps", files, {source.hash: current}),
+            reader_identity.family_parser_versions("steps", files, {source.hash: current}),
             {source.hash: previous},
         )
         # A pinned identity is kept.
         self.assertEqual(
-            analysis_engine.family_parser_versions("dcir", files, {source.hash: "pinned"}),
+            reader_identity.family_parser_versions("dcir", files, {source.hash: "pinned"}),
             {source.hash: "pinned"},
         )
         # Once the current-identity cache exists, they read it, under a new key.

@@ -24,7 +24,7 @@ from ..db import SessionLocal
 from ..models import SourceFile
 from . import background_jobs, cache, cloud_files, maccor_metadata, parsing
 from . import scientific_preparation
-from . import network_paths, source_location
+from . import reader_identity, source_location
 
 logger = logging.getLogger(__name__)
 
@@ -347,22 +347,6 @@ def request_capacity_backfill_background() -> dict[str, Any] | None:
     }
 
 
-def _local_path_cloud_only(path: str, drive_types: dict[str, int | None]) -> bool:
-    """Stat-only placeholder check that never touches a network location.
-
-    ``drive_types`` memoises the drive-type lookup for one pass.
-    """
-
-    def drive_type(drive_root: str) -> int | None:
-        if drive_root not in drive_types:
-            drive_types[drive_root] = network_paths.windows_drive_type(drive_root)
-        return drive_types[drive_root]
-
-    if network_paths.is_network_path(path, drive_type=drive_type):
-        return False
-    return cloud_files.path_cloud_only(path)
-
-
 def start_capacity_summary_backfill(
     *,
     prepare_missing: bool = False,
@@ -417,23 +401,11 @@ def start_capacity_summary_backfill(
         identity_bring_forward_ids = {
             sf.id for sf in parsed_sources if _needs_identity_bring_forward(sf)
         }
-        # Spec 131 review H1: bringing an identity forward re-reads the whole
-        # source, which downloads an online-only OneDrive/SharePoint file. Such
-        # a source keeps its registered cache (still used by analyses, see
-        # `analysis_engine.usable_parser_identity`) until the user downloads it
-        # or turns on Download without asking. A stat only; nothing is read.
-        # Review round 2 (L1): this runs on the startup thread and in the
-        # prepare request, so network paths are never stat'ed here (an
-        # unreachable share could hang it); placeholders are local OneDrive
-        # paths. The background worker still checks each source before reading.
-        if identity_bring_forward_ids and not cloud_files.auto_download_enabled(db):
-            drive_types: dict[str, int | None] = {}
-            identity_bring_forward_ids = {
-                sf.id
-                for sf in parsed_sources
-                if sf.id in identity_bring_forward_ids
-                and not _local_path_cloud_only(sf.path, drive_types)
-            }
+        # Spec 131 review H1: never read (download) an online-only source to
+        # bring its identity forward; `reader_identity` decides, with a stat only.
+        identity_bring_forward_ids = reader_identity.bring_forward_without_download(
+            db, parsed_sources, identity_bring_forward_ids,
+        )
         sources = [
             sf
             for sf in parsed_sources

@@ -390,29 +390,14 @@ _FORMAT_IDENTITY_PREFIX: dict[str, str] = {
 }
 _MAX_PARSER_IDENTITY_LENGTH = 30  # SourceFile.parser_version = String(30)
 
-# Spec 131 review H1: adapter revisions that changed no scientific value of the
-# previous one, only added display-only data. gcpl23 adds the derived CV current
-# column (written only when a value exists); every other column, the cycles and
-# the capacities are those of gcpl22. A source whose cache cannot yet be rebuilt
-# at the newer identity (online-only, unreachable, not yet prepared) may keep
-# rendering from its registered cache at the predecessor, with the usual
-# newer-parser notice. Kept explicit: no other bump qualifies by default.
-SCIENCE_EQUIVALENT_PREDECESSOR_REVISIONS: dict[str, dict[str, str]] = {
-    "bm": {"gcpl23": "gcpl22"},
-}
+def identity_prefix_for_format(format_id: str) -> str:
+    """The short identity prefix of ``format_id`` (``KeyError`` for an unknown format)."""
+    return _FORMAT_IDENTITY_PREFIX[format_id]
 
 
-def science_equivalent_predecessor_identity(identity: str | None) -> str | None:
-    """The previous identity whose cached science equals ``identity``'s, or None."""
-    parts = str(identity or "").split(":")
-    if len(parts) < 3:
-        return None
-    revisions = SCIENCE_EQUIVALENT_PREDECESSOR_REVISIONS.get(parts[0], {})
-    for newer, older in revisions.items():
-        if parts[1].startswith(newer):
-            parts[1] = older + parts[1][len(newer):]
-            return ":".join(parts)
-    return None
+# Science-equivalent identity changes (an adapter revision that only adds
+# display data, so the earlier cache may stand in) are declared in
+# `reader_identity.SCIENCE_EQUIVALENT_CHANGES`, not here (Spec 131.1 Part 3).
 
 
 def _identity_for_format(format_id: str) -> str:

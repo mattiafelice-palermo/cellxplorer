@@ -57,12 +57,12 @@ def _iso_ns(mtime_ns: int | None) -> str | None:
 
 def source_timing(source: SourceFile) -> dict:
     """First and last point times from the raw layout index; nothing is built and no Parquet is opened."""
-    from . import analysis_engine, cache
+    from . import cache, reader_identity
 
     # Review round 8 (L2): the same identity a continuation inspection reads
     # (decision 62), so a source registered by the science-equivalent earlier
     # reader keeps its times until its current-identity cache exists.
-    identity = analysis_engine.inspection_parser_identity(source)
+    identity = reader_identity.inspection_parser_identity(source)
     index = cache.try_load_raw_layout_index(source.hash, identity) if identity else None
     if not index:
         return {"first_point_at": None, "last_point_at": None, "times": "not prepared"}

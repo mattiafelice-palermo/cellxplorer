@@ -43,6 +43,7 @@ from . import (
     time_capacity_shades,
     parsing,
     protocol,
+    reader_identity,
     source_location,
     stitch,
     time_capacity_derived,
@@ -470,181 +471,10 @@ def ensure_canonical_cycling_available(
 # --------------------------------------------------- per-source parser identity
 
 
-def current_parser_identity(source_file: SourceFile) -> str:
-    """Cheap current expected parser identity for one registered source.
-
-    Resolved from the source's stored extension and CP electrode evidence — no file I/O, no
-    parser import (see `parsing.current_parser_identity_for_extension`).
-    Falls back to the legacy transitional bundle only for an extension the
-    format registry does not recognize, which should not happen for a
-    successfully registered source.
-    """
-    return parsing.current_parser_identity_for_source(source_file) or parsing.PARSER_VERSION
-
-
-def usable_parser_identity(source_file: SourceFile) -> str:
-    """The identity an unpinned render reads a source at (Spec 131 review H1).
-
-    The current identity, except while a source has no cache there yet but its
-    registered cache is at a science-equivalent predecessor
-    (`parsing.science_equivalent_predecessor_identity`): then the registered
-    cache keeps the source in new analyses, recompute and the Cell Database
-    preview instead of the source dropping out or being re-read (an online-only
-    file would download; an unreachable one cannot be read). The mismatch with
-    the current identity still raises the newer-parser notice. Costs no I/O for
-    a source already at its current identity; otherwise two cache-file checks
-    and one stat, never a read of the source file.
-
-    Review round 2 (L6): only a source that cannot be read now without a
-    download keeps the earlier reading; a local, readable one is rendered at
-    the current identity, so the render (and Recompute) reads it again as
-    before.
-
-    Review round 3 (M1): these are request paths (result-cache keys, previews,
-    navigation), so the decision never waits on a share. A source whose stored
-    `location_status` is ``offline`` keeps the earlier reading without a stat,
-    and a network path is never stat'ed here. Review round 6 (M1): a network
-    path keeps the earlier reading whatever its stored status, since only a
-    fingerprint check can say the share file is still the registered one; the
-    background identity bring-forward or an update from source moves it to
-    the current identity. Only a local path pays the one stat. The answer
-    changes only when the stored status, the caches or the local file change.
-
-    Review round 5 (H1): the current identity is used only for a source whose
-    stored status is ``online`` and, for a local path, whose size and modified
-    time still equal its recorded stat of the registered content
-    (`source_location.stat_matches_registered`). A ``changed`` or ``changing``
-    source, or an online one whose stat moved or was never recorded, keeps the
-    earlier reading until a source check or an update from source decides:
-    reparsing it on the request path would hash bytes that no longer match and
-    turn the source into a parse error.
-    """
-    current = current_parser_identity(source_file)
-    registered = getattr(source_file, "parser_version", None)
-    if not registered or registered == current:
-        return current
-    if registered != parsing.science_equivalent_predecessor_identity(current):
-        return current
-    if cache.raw_path(source_file.hash, current).is_file():
-        return current
-    if not cache.raw_path(source_file.hash, registered).is_file():
-        return current
-    if source_readable_without_download_on_request(source_file):
-        return current
-    return registered
-
-
-def inspection_parser_identity(source_file: SourceFile) -> str:
-    """The identity a continuation inspection reads a registered chain source at.
-
-    Spec 131 review round 7 (H1). An inspection needs only the source's timing
-    and cycle range, which a science-equivalent predecessor cache gives exactly
-    (`parsing.science_equivalent_predecessor_identity`). So while there is no
-    cache at the current identity, the registered cache there counts as
-    present, whatever the file's state (local, online only, on a share,
-    changed, missing): no stat, no header read, no cache build, no download.
-    Broader than `usable_parser_identity` (which re-reads a local readable
-    file for a render) because nothing is drawn from it but timing.
-    """
-    current = current_parser_identity(source_file)
-    registered = getattr(source_file, "parser_version", None)
-    if not registered or registered == current:
-        return current
-    if registered != parsing.science_equivalent_predecessor_identity(current):
-        return current
-    if cache.raw_path(source_file.hash, current).is_file():
-        return current
-    if cache.raw_path(source_file.hash, registered).is_file():
-        return registered
-    return current
-
-
-# Spec 131 review round 9 (L1): families that read only the prepared caches and
-# never reparse a source on a miss.
-NON_REPARSING_FAMILIES = frozenset({"steps", "dcir"})
-
-
-def non_reparsing_parser_identity(source_file: SourceFile, resolved: str) -> str:
-    """The identity a family that never reparses reads a source at.
-
-    Review round 9 (L1): ``resolved`` is the render identity
-    (`resolve_source_parser_versions`). Where that is the current identity but
-    no cache exists there yet, a registered cache at the science-equivalent
-    predecessor is read instead (`inspection_parser_identity`): Steps and DCIR
-    would otherwise read nothing, since they never rebuild a cache. The
-    identity returned is the one read, so it is also the result-cache key's;
-    the result refreshes once the current-identity cache exists. Two
-    cache-file checks, no source I/O.
-    """
-    if resolved != current_parser_identity(source_file):
-        return resolved
-    return inspection_parser_identity(source_file)
-
-
-def family_parser_versions(family: str | None, files, versions: dict[str, str]) -> dict[str, str]:
-    """``versions`` with the non-reparsing rule applied for Steps and DCIR (review round 9, L1)."""
-    if family not in NON_REPARSING_FAMILIES:
-        return versions
-    return {f.hash: non_reparsing_parser_identity(f, versions[f.hash]) for f in files}
-
-
-def source_readable_without_download_on_request(source_file: SourceFile) -> bool:
-    """`source_readable_without_download` without touching a share (review round 3, M1).
-
-    An ``offline`` source is unreadable and a network path always keeps the
-    registered reading (review round 6, M1), both without file-system I/O; a
-    local path gets the one stat (online-only placeholders are local files).
-    """
-    from . import network_paths
-
-    status = getattr(source_file, "location_status", None)
-    if status != "online":
-        # Review round 5 (H1): a `changed` or `changing` source is never
-        # re-read on a request path (its bytes no longer match the hash, so a
-        # reparse would fail and mark the source as a parse error); it keeps
-        # the registered reading until it is updated from source.
-        return False
-    path = getattr(source_file, "path", None)
-    if not path:
-        return False
-    if network_paths.is_network_path(path):
-        # Review round 6 (M1): a network source keeps the registered reading
-        # whatever its stored status. The status says nothing about whether
-        # the file grew since its last check, and a request path may not stat
-        # a share; reparsing it here would hash over SMB on the request
-        # thread and turn a grown file into a parse error. The background
-        # identity bring-forward (which checks the fingerprint first) or an
-        # update from source builds the current-identity cache.
-        return False
-    source_stat = source_location.stat_or_none(path)
-    if source_stat is None:
-        return False
-    # Review round 5 (H1): an online local file whose size or modified time
-    # moved since its last check may have changed; only a source check (which
-    # hashes it) decides, so the render keeps the registered reading.
-    if not source_location.stat_matches_registered(source_file, source_stat):
-        return False
-    return _stat_readable_without_download(source_file, source_stat)
-
-
-def source_readable_without_download(source_file: SourceFile) -> bool:
-    """True when the source's file is here and reading it downloads nothing.
-
-    A stat only. An online-only placeholder counts as readable when Download
-    without asking is on (Spec 131 E).
-    """
-    source_stat = source_location.stat_or_none(source_file.path)
-    if source_stat is None:
-        return False
-    return _stat_readable_without_download(source_file, source_stat)
-
-
-def _stat_readable_without_download(source_file: SourceFile, source_stat) -> bool:
-    from . import cloud_files
-
-    if not cloud_files.stat_cloud_only(source_stat):
-        return True
-    return cloud_files.auto_download_enabled(object_session(source_file))
+# Which reading of a source each path uses (the current identity, or a
+# science-equivalent registered cache) is decided in `reader_identity`
+# (Spec 131.1 Part 3); these names are kept for the engine's many callers.
+current_parser_identity = reader_identity.current_parser_identity
 
 
 def source_online_only_badge(cell, source) -> dict:
@@ -703,24 +533,14 @@ def missing_cache_notices(missing, online_only_hashes: set[str], unreadable_hash
 def request_reparse_allowed(source_file: SourceFile, cell=None, badges: list | None = None) -> bool:
     """Whether a request path may read a source to rebuild its missing cache.
 
-    Review round 5 (L4): a local online-only placeholder is not read (reading
-    downloads it) unless Download without asking is on; the Cell is left out
-    and, when ``badges`` is given, gets a ``source_online_only`` badge. A
-    network path keeps its earlier existence check (placeholders are local).
+    The rule is `reader_identity.request_reparse_refusal`. Review round 5 (L4):
+    a source refused because it is stored online only gets, when ``badges`` is
+    given, a ``source_online_only`` badge; the Cell is left out.
     """
-    from . import network_paths
-
-    path = getattr(source_file, "path", None)
-    if not path:
-        return False
-    if network_paths.is_network_path(path):
-        return Path(path).exists()
-    source_stat = source_location.stat_or_none(path)
-    if source_stat is None:
-        return False
-    if _stat_readable_without_download(source_file, source_stat):
+    refusal = reader_identity.request_reparse_refusal(source_file)
+    if refusal is None:
         return True
-    if badges is not None and cell is not None:
+    if refusal == reader_identity.ONLINE_ONLY and badges is not None and cell is not None:
         badges.append(source_online_only_badge(cell, source_file))
     return False
 
@@ -750,7 +570,7 @@ def resolve_source_parser_versions(
     Cell chain resolve correctly: each source's identity is independent.
     While such a source has no cache at its current identity yet, a registered
     cache at a science-equivalent predecessor is used instead
-    (`usable_parser_identity`, Spec 131 review H1).
+    (`reader_identity.usable_parser_identity`, Spec 131 review H1).
     """
     pinned: dict[str, str] = {}
     if provenance and not use_current_versions:
@@ -770,7 +590,7 @@ def resolve_source_parser_versions(
             elif legacy_value:
                 for file_hash in source_entry.get("file_hashes") or []:
                     pinned.setdefault(file_hash, legacy_value)
-    return {f.hash: pinned.get(f.hash) or usable_parser_identity(f) for f in files}
+    return {f.hash: pinned.get(f.hash) or reader_identity.usable_parser_identity(f) for f in files}
 
 
 def cell_source_refs(
@@ -790,9 +610,9 @@ def current_source_refs(files: list[SourceFile]) -> list["stitch.CachedSourceRef
     For callers that always render "as of now" with no pinned provenance
     (e.g. the Cell Database's live cycle preview) rather than a saved
     analysis render. A source without a cache at its current identity yet reads
-    its science-equivalent registered cache (`usable_parser_identity`).
+    its science-equivalent registered cache (`reader_identity.usable_parser_identity`).
     """
-    return [stitch.CachedSourceRef(f.hash, usable_parser_identity(f)) for f in files]
+    return [stitch.CachedSourceRef(f.hash, reader_identity.usable_parser_identity(f)) for f in files]
 
 
 def source_file_entries(
@@ -1856,7 +1676,7 @@ def build_analysis_request_context(
     """Resolve owner-side request state once for a family cache miss/hit.
 
     ``family`` (review round 9, L1): Steps and DCIR resolve each source at the
-    identity they actually read (`family_parser_versions`).
+    identity they actually read (`reader_identity.family_parser_versions`).
 
     The result-key builder and the four protocol-derived compute services need
     the same selection expansion, source chain, parser identities, and scalar
@@ -1882,7 +1702,7 @@ def build_analysis_request_context(
     labels_by_cell = {unit["cell"].id: unit["label"] for unit in units}
     for cell in cells:
         hashes, files = cell_ordered_hashes(db, cell)
-        versions = family_parser_versions(family, files, resolve_source_parser_versions(
+        versions = reader_identity.family_parser_versions(family, files, resolve_source_parser_versions(
             files,
             provenance,
             cell.id,
@@ -3824,7 +3644,7 @@ def compute_steps(
             progress(unit_index - 1, total_units, cell.name, "Reading step data")
         if request_context is None:
             hashes, files = cell_ordered_hashes(db, cell)
-            source_versions = family_parser_versions("steps", files, resolve_source_parser_versions(
+            source_versions = reader_identity.family_parser_versions("steps", files, resolve_source_parser_versions(
                 files, provenance, cell.id, use_current_versions
             ))
         else:
@@ -4115,7 +3935,7 @@ def compute_dcir(
         if context is None:
             if request_context is None:
                 hashes, files = cell_ordered_hashes(db, cell)
-                source_versions = family_parser_versions("dcir", files, resolve_source_parser_versions(
+                source_versions = reader_identity.family_parser_versions("dcir", files, resolve_source_parser_versions(
                     files, provenance, cell.id, use_current_versions
                 ))
             else:
