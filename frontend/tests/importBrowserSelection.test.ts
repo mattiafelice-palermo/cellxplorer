@@ -192,3 +192,21 @@ test("a selection changed directly, outside the helpers, is indexed again", () =
   const next = toggleImportFileSelection(one, [one, two, three], selected, null).selected;
   assert.equal(folderSelectionState(dir, next, all), "all");
 });
+
+test("Shift+click ranges over folders and files in the listing", async () => {
+  const { toggleImportRowSelection } = await import("../src/importBrowserSelection.ts");
+  const folder = (name: string) => ({ name, path: `C:/data/${name}`, kind: "folder" as const });
+  const file = (name: string) => ({ name, path: `C:/data/${name}`, kind: "file" as const, size: 1, modified: 0 });
+  const rows = [folder("A"), folder("B"), folder("C"), file("x.ndax"), file("y.ndax")];
+  // Plain click on a folder makes it the anchor; Shift+click on a later folder ticks the range.
+  let state = toggleImportRowSelection(rows[0] as never, rows as never, new Map(), null, false);
+  assert.equal(state.lastSelectedPath, "C:/data/A");
+  state = toggleImportRowSelection(rows[2] as never, rows as never, state.selected, state.lastSelectedPath, true);
+  assert.deepEqual([...state.selected.keys()].sort(), ["C:/data/A", "C:/data/B", "C:/data/C"]);
+  // The range can run from a folder into files.
+  state = toggleImportRowSelection(rows[4] as never, rows as never, state.selected, "C:/data/B", true);
+  assert.deepEqual([...state.selected.keys()].sort(), ["C:/data/A", "C:/data/B", "C:/data/C", "C:/data/x.ndax", "C:/data/y.ndax"]);
+  // Shift+click on a ticked row unticks the range; disabled rows are skipped.
+  const unticked = toggleImportRowSelection(rows[2] as never, rows as never, state.selected, "C:/data/A", true, (row) => row.path !== "C:/data/B");
+  assert.deepEqual([...unticked.selected.keys()].sort(), ["C:/data/B", "C:/data/x.ndax", "C:/data/y.ndax"]);
+});

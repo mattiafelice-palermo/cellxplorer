@@ -117,6 +117,7 @@ import {
   resetImportBrowserNavigation,
   toggleImportShownSelection,
   toggleImportFileSelection,
+  toggleImportRowSelection,
   isImportFileSelected,
   toggleImportFolderSelection,
   isImportPathDescendant,
@@ -529,6 +530,12 @@ export function ImportFilesystemPickerModal({
     placeholderData: (previous) => previous,
     retry: false,
   });
+  // The places panel shows the listing's quick access and drives when there is one, so a refresh
+  // asks both again (owner request, Spec 131 browser check).
+  const refreshPlaces = () => {
+    void navigationQuery.refetch();
+    if (browseReady && requestedPath !== undefined) void browseQuery.refetch();
+  };
   // React Query can drop placeholder data after an error; keep the last usable listing visible for path recovery.
   const browseData = browseQuery.isError
     ? lastSuccessfulBrowseRef.current ?? browseQuery.data
@@ -1246,16 +1253,23 @@ export function ImportFilesystemPickerModal({
     setLeftPaneWidth((current) => constrainPaneWidth(current + delta));
   };
 
+  const rowCanBeTicked = (row: ImportBrowseEntry) => row.kind === "folder"
+    ? !isImportFolderCheckboxDisabled(row, knownFolderImportability.get(row.path))
+    : !unavailableFile(row);
+
   const toggleFile = (entry: ImportBrowseEntry, shiftKey = false, ctrlKey = false, metaKey = false) => {
     if (unavailableFile(entry)) return;
     const normalized = new Map(selected);
     const alias = [...normalized.keys()].find((path) => importPathsEqual(path, entry.path));
     if (alias && alias !== entry.path) { normalized.delete(alias); normalized.set(entry.path, entry); }
-    const update = toggleImportFileSelection(entry, selectableVisibleEntries, normalized, lastSelectedPath, {
-      shiftKey,
-      ctrlKey,
-      metaKey,
-    });
+    // Shift ranges cover folders too (owner request during the Spec 131 browser check).
+    const update = shiftKey
+      ? toggleImportRowSelection(entry, selectableVisibleEntries, normalized, lastSelectedPath, true, rowCanBeTicked)
+      : toggleImportFileSelection(entry, selectableVisibleEntries, normalized, lastSelectedPath, {
+        shiftKey,
+        ctrlKey,
+        metaKey,
+      });
     const safeSelection = new Map(update.selected);
     for (const candidate of safeSelection.values()) if (unavailableFile(candidate)) safeSelection.delete(candidate.path);
     setSelected(safeSelection);
@@ -1303,9 +1317,18 @@ export function ImportFilesystemPickerModal({
     if (shiftKey || ctrlKey || metaKey) toggleFile(entry, shiftKey, ctrlKey, metaKey);
   };
 
-  const activateFolderCheckbox = (entry: ImportBrowseEntry) => {
+  const activateFolderCheckbox = (entry: ImportBrowseEntry, shiftKey = false) => {
+    if (shiftKey && lastSelectedPath) {
+      const update = toggleImportRowSelection(entry, selectableVisibleEntries, selected, lastSelectedPath, true, rowCanBeTicked);
+      const safeSelection = new Map(update.selected);
+      for (const candidate of safeSelection.values()) if (unavailableFile(candidate)) safeSelection.delete(candidate.path);
+      setSelected(safeSelection);
+      setLastSelectedPath(update.lastSelectedPath);
+      return;
+    }
     setSelected((current) => toggleImportFolderSelection(current, entry, reviewMembers.get(importSourcePathKey(entry.path))));
-    setLastSelectedPath(null);
+    // A ticked folder is a Shift anchor, like a ticked file.
+    setLastSelectedPath(entry.path);
   };
 
   const handleRowKeyDown = (entry: ImportBrowseEntry, event: KeyboardEvent<HTMLDivElement>) => {
@@ -1715,9 +1738,22 @@ export function ImportFilesystemPickerModal({
                   if (!items.length) return null;
                   return (
                     <Stack key={section} gap={3}>
-                      <Text size="sm" fw={700} c="dimmed">
-                        {section === "quick" ? "Quick access" : section === "pinned" ? "Pinned" : "Recent"}
-                      </Text>
+                      {section === "quick" ? (
+                        // Owner request (Spec 131 browser check): look again for new drives and
+                        // shortcuts, e.g. after plugging in a disk or mapping a share.
+                        <Group justify="space-between" gap="xs" wrap="nowrap">
+                          <Text size="sm" fw={700} c="dimmed">Quick access</Text>
+                          <Tooltip label="Refresh Quick access, Recent and This PC" position="bottom" withArrow>
+                            <ActionIcon size="sm" variant="subtle" color="gray" aria-label="Refresh Quick access, Recent and This PC" loading={navigationQuery.isFetching} onClick={refreshPlaces}>
+                              <IconRefresh size={14} />
+                            </ActionIcon>
+                          </Tooltip>
+                        </Group>
+                      ) : (
+                        <Text size="sm" fw={700} c="dimmed">
+                          {section === "pinned" ? "Pinned" : "Recent"}
+                        </Text>
+                      )}
                       {items.map((item) => {
                         const active = browseData?.current_path === item.path;
                         const pinIndex = pinnedPaths.indexOf(item.path);
@@ -1999,11 +2035,11 @@ export function ImportFilesystemPickerModal({
                       style={{ position: "sticky", left: "var(--mantine-spacing-sm)", zIndex: 2, background: rowBackground }}
                       onClick={(event) => event.stopPropagation()}
                       onChange={(event) => {
+                        const native = event.nativeEvent as MouseEvent;
                         if (isFolder) {
-                          activateFolderCheckbox(entry);
+                          activateFolderCheckbox(entry, native.shiftKey);
                           return;
                         }
-                        const native = event.nativeEvent as MouseEvent;
                         toggleFile(entry, native.shiftKey, native.ctrlKey, native.metaKey);
                       }}
                     />
