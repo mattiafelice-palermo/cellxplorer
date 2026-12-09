@@ -1,5 +1,10 @@
 # Feature specs
 
+- [132 — Performance improvements](132-performance-improvements.md).
+  **Open (parent).** An umbrella for measured performance work, one child at a time: each child
+  proves one slowness, fixes it with scientific parity, and shows the gain. Children are added as
+  the owner chooses them; the owner decides when the parent closes and merges. Branch
+  `feature/performance-improvements`.
 - [131 — BioLogic CV current, honest source warnings and import fixes](131-cv-current-and-backlog-fixes.md).
   **Merged to main as 0.29.0-alpha.72 (2026-12-09).** Show the BioLogic charge-CV current reconstructed from ΔQ/Δt (display and export
   only, EC-Lab parity pending an owner export), one plain notice instead of a "source offline"
