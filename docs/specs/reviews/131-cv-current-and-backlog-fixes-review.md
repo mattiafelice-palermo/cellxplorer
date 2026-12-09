@@ -154,3 +154,20 @@ Deferred to the owner (not fixed, per the owner's triage rule):
 | L4 | `frontend/src/features/analyses/editor/AnalysisEditor.tsx` ~1268 and `frontend/src/components/ContinuationManagementPanel.tsx` ~464/507/509 | The new online-only light blue sits beside unrelated blue info badges and alerts. |
 | L5 | `frontend/src/features/analyses/editor/policies/sourceAvailabilityNotice.ts` ~114/118 | The `source_changed` and `continuation_source_missing` popover texts ignore singular/plural. |
 | L6 | `backend/app/services/cell_folder_watch.py` ~59-68, used ~700-704/790-794 | The held-file message can wrongly say the holding file is online only when it is a local file settling. |
+
+## Round 11 (131.1, reviewed up to 8772427e)
+
+No critical, high or medium findings. The focus hook and the `reader_identity` module were checked against their
+previous behaviour line by line; no caller keeps a copy of the rule, no import cycles, no new start-up imports.
+
+Deferred to the owner (not fixed, per the owner's triage rule):
+
+- **F1** `reader_identity.py` ~353 and ~299: the CP file preview and the request-reparse rule still check a network
+  file's existence on the request thread (as main did), contrary to the module docstring; an unreachable share can
+  block that request for the SMB timeout.
+- **F2** `tests/test_reader_identity.py` ~27-37: the registry guard test derives a format's current revision from
+  its first extension, which is wrong for Maccor Excel and Maccor binary, so a valid Maccor entry would fail it.
+- **F3** `sourceAvailabilityNotice.ts` ~119-120: the "earlier file reader" explanation describes the fallback as
+  universal; for an undeclared older identity it is untrue.
+- **F4** (docs): the spec index and the 131.1 status/size table were out of date; refreshed as bookkeeping in the
+  commit that records this round.

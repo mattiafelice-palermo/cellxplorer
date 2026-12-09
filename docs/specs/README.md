@@ -8,7 +8,7 @@
   and five small interface fixes. Branch `feature/cv-current-and-backlog-fixes`.
   Review: [131 review](reviews/131-cv-current-and-backlog-fixes-review.md).
 - [131.1 — Simplify Spec 131: CV current without a reader bump, folder tracking without Append](131.1-simplify-cv-current-and-online-only.md).
-  **Planned.** Child of 131, same branch.
+  **Implemented on its branch, awaiting owner review.** Child of 131, same branch.
 - [130 — Faster network reads: file check, `.ndax` details and Excel workbooks](130-faster-network-reads.md).
   **Implemented** (merged 2026-12-08, 0.29.0-alpha.70). `.ndax` details in 2 read requests instead
   of 4 and each Excel workbook opened once (plus calamine's own load) when indexing, both with
