@@ -36,7 +36,7 @@ summarizes their accumulated changes since published Alpha.3.
 
 - The analysis header shows one plain notice per kind ("2 Cells use source files that can't be found. Plots use saved data.") instead of one badge per source, with the affected Cells and paths on click.
 - Files not fully indexed: damaged or unsupported files have their own group without Retry and no longer count as "Some files need attention".
-- Online-only OneDrive files are no longer downloaded silently by folder tracking or the AI connection: folder tracking shows them as waiting with an Append action, and the AI tools refuse them with their size unless Download without asking is on.
+- Online-only OneDrive files are no longer downloaded silently by folder tracking or the AI connection: folder tracking shows them as waiting with their size and adds them once they are downloaded in OneDrive, and the AI tools refuse them with their size unless Download without asking is on.
 
 ### Fixes
 

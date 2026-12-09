@@ -107,3 +107,33 @@ Also noted outside this diff (pre-existing on main): the Cycles worker can fail 
 | L4 | Low | Rechecked offline sources were always fully hashed. | Fixed. A stat equal to the registered stat clears the mark without hashing. Decision 76. |
 
 Also noted outside this diff (pre-existing): portable-report import hashes every registered source, which downloads online-only files; flagged as a separate task.
+
+## 131.1 implementation (not a review round)
+
+[Spec 131.1](../131.1-simplify-cv-current-and-online-only.md) simplified the branch before one more review.
+Part 1 (CV current computed when read) was not feasible: the cached raw Parquet has no `dq`, so nothing of the
+`gcpl23` bump machinery or its tests was removed. Part 2 removed folder tracking's **Append** and what served
+it. Tests removed or replaced with it:
+
+| Test | Why |
+|---|---|
+| `test_cell_folder_watch.OnlineOnlyFolderWatchTests.test_a_new_online_only_file_waits_with_its_size_until_append` | Replaced by `test_a_new_online_only_file_waits_unread_and_is_added_once_downloaded` (same unread checks; added once local instead of by Append). |
+| `…OnlineOnlyFolderWatchTests.test_only_a_waiting_file_can_be_appended_and_append_checks_the_folder_at_once` | The Append route and `approve_candidate_download` are gone. |
+| `…OnlineOnlyFolderWatchTests.test_append_runs_the_folder_check_even_when_tracking_is_not_active` | `run_watch_now` is gone. |
+| `…OnlineOnlyFolderWatchTests.test_append_with_monitoring_off_appends_only_the_approved_file` | `run_watch_now` and the narrow `only_paths` check are gone. |
+| `…OnlineOnlyFolderWatchTests.test_an_append_the_check_cannot_reach_returns_to_waiting_with_the_reason` | No Append whose outcome must be reported. |
+| `…OnlineOnlyFolderWatchOrderTests.test_a_file_held_by_a_settling_waiting_file_is_held_in_a_narrow_check_too` | The narrow check and `read_waiting_for_order` are gone; a settling holder is still covered by `test_a_waiting_file_that_changes_still_holds_later_files` and the Retry test. |
+| `…OnlineOnlyFolderWatchOrderTests.test_only_the_earliest_waiting_file_can_be_appended` | Replaced by `test_online_only_files_are_added_in_order_as_they_are_downloaded` (a later file downloaded first still waits). |
+| `…OnlineOnlyFolderWatchOrderTests.test_append_with_monitoring_off_lets_the_held_back_files_follow` | `run_watch_now` is gone. |
+| `…OnlineOnlyFolderWatchOrderTests.test_a_renamed_waiting_file_no_longer_blocks_append` | Renamed `test_a_renamed_waiting_file_no_longer_holds_later_files`; same pruning and incomplete-listing checks. |
+| `…OnlineOnlyFolderWatchOrderTests.test_an_append_left_unfinished_waits_again_after_a_restart` | The startup reset (`reset_interrupted_appends`) is gone. |
+| `…OnlineOnlyStartTimeOrderTests.test_every_online_only_file_is_attached_in_start_time_order` | Replaced by `test_online_only_files_are_attached_in_start_time_order_once_all_are_downloaded` (2–3 files, both orders); the Append, hydrate and monitoring dimensions are gone. |
+| `…OnlineOnlyStartTimeOrderTests.test_a_read_file_waits_with_a_clear_message_and_is_not_offered_again` | `read_waiting_for_order` is gone. |
+| `…FolderWatchPassLockTests.test_the_scheduled_pass_skips_while_an_append_holds_the_lock` | The folder-pass lock is gone. |
+| `…FolderWatchWriteTransactionTests.test_an_append_downloads_with_no_write_transaction_open` | No Append's check; the scheduled-pass test is kept. |
+| `…AppendWaitsForPreparationTests` (four tests: waits for the cache, still preparing then Retry, Append re-approves, shutdown ends the wait) | The Append's preparation wait and `append_preparing` are gone. `test_the_scheduled_pass_does_not_wait` is kept, as `StillPreparingTests`. |
+| `frontend/tests/folderTrackingPolicy.test.ts`: "an online-only folder candidate offers Append instead of Retry" | Replaced by "an online-only folder candidate waits, with no Append and no Retry". |
+| `folderTrackingPolicy.test.ts`: "the panel keeps checking while an Append runs…", "an Append that never finishes…", "a file an Append left preparing…" | The panel's Append polling, 10-minute stall and preparing state are gone. |
+
+`test_a_later_local_file_waits_for_an_earlier_online_only_file` and `test_a_held_file_is_not_read_until_it_can_follow`
+were kept, with the file downloaded (no longer a placeholder) instead of appended.

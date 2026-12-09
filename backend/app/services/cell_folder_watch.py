@@ -7,10 +7,7 @@ hands those endpoints a stable, inspected source batch.
 from __future__ import annotations
 
 import fnmatch
-import logging
 import re
-import threading
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
@@ -36,105 +33,45 @@ TERMINAL_CANDIDATE_STATUSES = {
     "attach_failed",
     "ignored",
 }
-# Spec 131 E: a new online-only (OneDrive/SharePoint) file waits for the user's
-# Append, because inspecting it downloads it. Append marks it approved; the next
-# folder check downloads, inspects and appends it. Download without asking skips
-# the wait. Neither status is terminal: a waiting file is looked at (by stat
-# only) on every pass, so one the user downloads goes ahead on its own.
+# Spec 131 E / 131.1: a new online-only (OneDrive/SharePoint) file is never
+# opened, hashed or downloaded by folder tracking unless Download without asking
+# is on. It waits, with its size and plain advice; once the user downloads it in
+# OneDrive it is an ordinary local file and the next check adds it. The status is
+# not terminal: a waiting file is looked at (by stat only) on every pass.
 ONLINE_ONLY_STATUS = "online_only"
-DOWNLOAD_APPROVED_STATUS = "download_approved"
-DOWNLOAD_APPROVED_MESSAGE = "Waiting to download and append."
 # Spec 131 review round 2 (M2): a file that waits because it is online only
 # keeps its place in the order. Every later new file of the same folder waits
 # for it (with the default timestamp ordering, whose key needs the unread
-# file's start time, every other new file), and Append is offered only on the
-# earliest waiting file, so sources are never appended out of order.
+# file's start time, every other new file), so sources are never appended out
+# of order. The hold is decided from the listing, before any file is read.
 WAITING_FOR_EARLIER_STATUS = "waiting_for_earlier"
-UNREAD_WAITING_STATUSES = frozenset({ONLINE_ONLY_STATUS, DOWNLOAD_APPROVED_STATUS})
-# Review round 4 (H1): with the start-time order, an appended (approved)
-# online-only file is read even while other online-only files still wait
-# unread: only reading it makes its start time known. It then waits, keeping
-# its approval, until every waiting file is read, and they are appended
-# together in start-time order. Append moves on to the next unread file.
-READ_WAITING_STATUS = "read_waiting_for_order"
-APPROVED_STATUSES = frozenset({DOWNLOAD_APPROVED_STATUS, READ_WAITING_STATUS})
 # Review round 3 (L3): waiting entries whose file a complete folder listing no
-# longer shows (deleted or renamed) are dropped, so they hold nothing back. An
-# Append's check lists the whole folder too, so appending a vanished file drops
-# it and Append moves on to the next file.
-PRUNABLE_WAITING_STATUSES = frozenset(
-    {ONLINE_ONLY_STATUS, DOWNLOAD_APPROVED_STATUS, WAITING_FOR_EARLIER_STATUS, READ_WAITING_STATUS}
-)
+# longer shows (deleted or renamed) are dropped, so they hold nothing back.
+PRUNABLE_WAITING_STATUSES = frozenset({ONLINE_ONLY_STATUS, WAITING_FOR_EARLIER_STATUS})
 # Review round 5 (L1): a waiting file whose size or modified time moves goes
 # back to a stability wait, but it still holds every file it held before, so a
 # later file is never appended ahead of it. The wait is marked in
 # `stability_state` (no schema change); it ends when the file settles and is
 # either refused as online only again (and waits) or read.
 HOLDING_STABILITY_STATE = "pending_holds_order"
-# Spec 131 review round 9 (M1): an Append's check waits for the cache builds its
-# continuation inspection started (bounded, and cut short at shutdown) instead
-# of leaving the file "still preparing" for a watcher that may never run (with
-# source monitoring off, paused or this tracking turned off). A file still
-# preparing when the wait ends is marked with this `stability_state` (no schema
-# change); Retry or Append on it runs the Append's check again at once.
-APPEND_PREPARE_WAIT_SECONDS = 180.0
-APPEND_PREPARE_POLL_SECONDS = 1.0
-APPEND_PREPARING_STATE = "append_preparing"
-logger = logging.getLogger(__name__)
-# One folder pass at a time: the scheduler's and an Append's.
-_pass_lock = threading.Lock()
-# Set at shutdown: an Append's wait for cache builds ends at once.
-_append_stop = threading.Event()
-
-
-def stop_append_waits() -> None:
-    """Ends any Append's wait for cache preparation (backend shutdown)."""
-    _append_stop.set()
-
-
-def _builds_in_flight(analysis: dict[str, Any]) -> bool:
-    """Whether the inspection is incomplete only because a cache build it started is still running."""
-    return any(
-        source.get("inspection_status") == "pending"
-        and source.get("cache_build_status") in {"started", "building"}
-        for source in analysis.get("sources") or []
-    )
-
-
-def append_preparing_message(minutes: float) -> str:
-    return (
-        f"Still preparing this file for the Cell after {max(1, round(minutes))} minutes. "
-        "Retry to append it."
-    )
-
-
-def append_preparing_follower_message(filename: str) -> str:
-    return f"Waiting for {filename} to finish preparing. Retry appends these files in order."
 
 
 def waiting_for_earlier_message(filename: str, ordering_rule: str) -> str:
     if ordering_rule == "filename":
         return (
             f"Waiting for {filename}, which comes first and is stored online only. "
-            "Append it first; this file follows on its own."
+            "This file follows on its own once that one is downloaded."
         )
     return (
         f"Waiting for {filename}, which is stored online only: its place in the order is "
-        "known only once it is read. Append it first; this file follows on its own."
-    )
-
-
-def read_waiting_message(filename: str) -> str:
-    return (
-        f"Read. Waiting for {filename}, which is stored online only: the order of these files "
-        f"is known only once each is read. Append {filename}; this file follows in order."
+        "known only once it is downloaded. This file follows on its own."
     )
 
 
 def online_only_candidate_message(size: int | None) -> str:
     return (
-        f"Stored online only (OneDrive or SharePoint, {cloud_files.format_download_size(size)}). "
-        "Append downloads it to this computer and adds it to this Cell."
+        f"Stored online only ({cloud_files.format_download_size(size)}). "
+        "Download it in OneDrive and tracking will add it."
     )
 
 
@@ -369,17 +306,7 @@ def _waiting_order_key(candidate: CellFolderWatchCandidate) -> tuple[Any, ...]:
     return _natural_filename_key(candidate.filename or ""), candidate.id or 0
 
 
-def earliest_waiting_candidate(
-    candidates: Iterable[CellFolderWatchCandidate],
-) -> CellFolderWatchCandidate | None:
-    waiting = [candidate for candidate in candidates if candidate.status in UNREAD_WAITING_STATUSES]
-    return min(waiting, key=_waiting_order_key) if waiting else None
-
-
-def _candidate_payload(
-    candidate: CellFolderWatchCandidate,
-    earliest_waiting: CellFolderWatchCandidate | None = None,
-) -> dict[str, Any]:
+def _candidate_payload(candidate: CellFolderWatchCandidate) -> dict[str, Any]:
     return {
         "id": candidate.id,
         "path": candidate.path,
@@ -391,15 +318,6 @@ def _candidate_payload(
         "status": candidate.status,
         "message": candidate.message,
         "attempt_count": candidate.attempt_count,
-        "size": candidate.observed_size,
-        # Review round 2 (M2): Append only on the earliest waiting file.
-        # Review round 3 (L2): an approved file is offered again too; the
-        # panel shows it only once its Append has stalled.
-        "can_append": (
-            candidate.status in UNREAD_WAITING_STATUSES
-            and earliest_waiting is not None
-            and earliest_waiting.id == candidate.id
-        ),
     }
 
 
@@ -423,7 +341,6 @@ def watch_payload(
     else:
         status = "active"
         status_message = None
-    earliest_waiting = earliest_waiting_candidate(watch.candidates)
     return {
         "id": watch.id,
         "cell_id": watch.cell_id,
@@ -444,7 +361,7 @@ def watch_payload(
         else None,
         "consecutive_failures": watch.consecutive_failures,
         "candidates": [
-            _candidate_payload(candidate, earliest_waiting)
+            _candidate_payload(candidate)
             for candidate in watch.candidates
         ],
     }
@@ -536,8 +453,7 @@ def prune_unmatched_waiting(db: Session, watch: CellFolderWatch) -> int:
 
     Review round 6 (L3): after the watch's settings change, the folder check
     filters those files out and would never re-mark them, so they would hold
-    real files back (and Append on them would find nothing). Names only; no
-    file is touched.
+    real files back. Names only; no file is touched.
     """
     removed = 0
     for candidate in (
@@ -644,10 +560,10 @@ def _finding_message(analysis: dict[str, Any], severity: str) -> str | None:
 def _end_write_transaction(db: Session) -> None:
     """Commit what this check has written so far (Spec 131 review round 7, M1).
 
-    Called before a file is read (an Append's read is a download) and before the
-    chain is inspected: SQLite holds one writer at a time, so an open write
-    transaction there would make every other writer wait and fail with
-    "database is locked" for the whole download. The session neither autoflushes
+    Called before a file is read (with Download without asking on, a read may
+    be a download) and before the chain is inspected: SQLite holds one writer at
+    a time, so an open write transaction there would make every other writer
+    wait and fail with "database is locked" for the whole read. The session neither autoflushes
     nor expires on commit, so what follows writes in short transactions only.
     """
     db.commit()
@@ -660,15 +576,7 @@ def _scan_one_watch(
     now: datetime,
     stability_seconds: float,
     retry_count: int,
-    only_paths: set[str] | None = None,
-    prepare_wait_seconds: float = 0.0,
 ) -> dict[str, int | str]:
-    """Check one tracked folder; ``only_paths`` limits it to those candidates (an Append).
-
-    ``prepare_wait_seconds`` (an Append's check only) is the shared budget for
-    waiting on the cache builds the continuation inspection starts.
-    """
-    prepare_deadline = time.monotonic() + prepare_wait_seconds if prepare_wait_seconds > 0 else None
     root = source_io_path(watch.folder_path)
     if not root.is_dir():
         watch.last_scan_at = now
@@ -690,8 +598,7 @@ def _scan_one_watch(
     candidates: list[tuple[CellFolderWatchCandidate, Any]] = []
     waiting_unread: list[CellFolderWatchCandidate] = []
     listed_paths: set[str] = set()
-    checked_paths: set[str] = set()
-    to_inspect: list[tuple[Path, str, CellFolderWatchCandidate, bool]] = []
+    to_inspect: list[tuple[Path, str, CellFolderWatchCandidate]] = []
     listing = {"complete": False}
     pending = 0
     unresolved = 0
@@ -699,9 +606,6 @@ def _scan_one_watch(
     for path in _iter_files(watch, listing):
         normalized = str(path.resolve())
         listed_paths.add(normalized)
-        if only_paths is not None and normalized not in only_paths:
-            continue
-        checked_paths.add(normalized)
         if normalized in existing_paths:
             db.query(CellFolderWatchCandidate).filter(
                 CellFolderWatchCandidate.watch_id == watch.id,
@@ -753,36 +657,18 @@ def _scan_one_watch(
             pending += 1
             continue
         # Spec 131 E: the shared guard, on the listing's stat: an online-only
-        # file is not opened, hashed or downloaded until the user appends it.
-        # Review round 4 (H1): a file read while waiting for the others keeps
-        # the user's approval, so it is never refused again.
-        download_approved = candidate.status in APPROVED_STATUSES
+        # file is not opened, hashed or downloaded unless Download without
+        # asking is on. It waits until the user downloads it (131.1).
         refusal = import_inspection.online_only_refusal(
-            normalized, allow_download=download_approved, stat=stat, db=db,
+            normalized, allow_download=False, stat=stat, db=db,
         )
         if refusal is not None:
             _mark_candidate(candidate, status=ONLINE_ONLY_STATUS, message=online_only_candidate_message(refusal.size))
             waiting_unread.append(candidate)
             unresolved += 1
             continue
-        to_inspect.append((path, normalized, candidate, download_approved))
+        to_inspect.append((path, normalized, candidate))
 
-    # Review round 2 (M2): files of the folder still waiting unread (also the
-    # ones an Append's narrow check skipped) hold back every later new file.
-    # Review round 5 (L1): so does a waiting file now waiting to settle.
-    listed_waiting = [
-        candidate
-        for candidate in db.query(CellFolderWatchCandidate)
-        .filter(
-            CellFolderWatchCandidate.watch_id == watch.id,
-            CellFolderWatchCandidate.status.in_(sorted({*UNREAD_WAITING_STATUSES, "pending_stability"})),
-        )
-        .all()
-        if candidate.path in listed_paths
-        and candidate.path not in checked_paths
-        and (candidate.status in UNREAD_WAITING_STATUSES or holds_later_files(candidate))
-    ]
-    waiting_unread.extend(listed_waiting)
     if listing["complete"]:
         # Review round 3 (L3): a waiting entry whose file is gone from the
         # folder (deleted or renamed) no longer holds anything back.
@@ -796,25 +682,20 @@ def _scan_one_watch(
         ):
             if candidate.path not in listed_paths:
                 db.delete(candidate)
-    # Review round 3 (L1): the hold is decided before a file is read, so a held
-    # file is not hashed, opened or copied until it can follow. Filename order
-    # needs names only; with the start-time order every other new file waits.
-    # Review round 4 (H1): except an approved file, which is read (downloaded)
-    # first and held after reading, so its approval is never lost.
+    # Review rounds 2 (M2) and 3 (L1): files still waiting unread (or settling
+    # after waiting) hold back every later new file. The hold is decided before
+    # a file is read, so a held file is not hashed, opened or copied until it can
+    # follow. Filename order needs names only; with the start-time order every
+    # other new file waits.
     earliest = min(waiting_unread, key=_waiting_order_key) if waiting_unread else None
     earliest_key = _natural_filename_key(earliest.filename or "") if earliest is not None else None
     late_holders: list[CellFolderWatchCandidate] = []
-    for path, normalized, candidate, approved in to_inspect:
+    for path, normalized, candidate in to_inspect:
         held = earliest is not None and (
             watch.ordering_rule != "filename"
             or _natural_filename_key(candidate.filename or "") > earliest_key
         )
-        if held and approved and candidate.status == READ_WAITING_STATUS and candidate.hash:
-            # Already read in an earlier check: not read again until it can follow.
-            _mark_candidate(candidate, status=READ_WAITING_STATUS, message=read_waiting_message(earliest.filename))
-            pending += 1
-            continue
-        if held and not approved:
+        if held:
             candidate.hash = None
             _mark_candidate(
                 candidate,
@@ -893,10 +774,6 @@ def _scan_one_watch(
             )
             unresolved += 1
             continue
-        if held:
-            _mark_candidate(candidate, status=READ_WAITING_STATUS, message=read_waiting_message(earliest.filename))
-            pending += 1
-            continue
         candidates.append((candidate, inspection))
 
     if late_holders:
@@ -908,11 +785,6 @@ def _scan_one_watch(
         for candidate, inspection in candidates:
             if watch.ordering_rule == "filename" and _natural_filename_key(candidate.filename or "") < late_key:
                 kept.append((candidate, inspection))
-                continue
-            if candidate.status in APPROVED_STATUSES:
-                # Read with the user's approval: it keeps the approval and hash.
-                _mark_candidate(candidate, status=READ_WAITING_STATUS, message=read_waiting_message(late.filename))
-                pending += 1
                 continue
             candidate.hash = None
             _mark_candidate(
@@ -949,7 +821,6 @@ def _scan_one_watch(
     attachable: list[tuple[CellFolderWatchCandidate, Any]] = []
     stop_index: int | None = None
     ambiguous_index: int | None = None
-    preparing_stop: CellFolderWatchCandidate | None = None
     for index in range(len(ordered) - 1):
         first_candidate, first_inspection = ordered[index]
         second_candidate, second_inspection = ordered[index + 1]
@@ -1004,53 +875,23 @@ def _scan_one_watch(
         requests.append(request)
         inspected_candidates.append(item)
         _end_write_transaction(db)
-        was_preparing = candidate.stability_state == APPEND_PREPARING_STATE
         try:
             analysis = files.inspect_cell_continuation_sources(
                 watch.cell_id,
                 files.ContinuationInspectRequest(sources=list(requests)),
                 db,
             )
-            # Review round 9 (M1): an Append's check waits for the builds it
-            # started, then inspects again, rather than ending "still preparing".
-            while (
-                prepare_deadline is not None
-                and not analysis.get("inspection_complete")
-                and _builds_in_flight(analysis)
-            ):
-                remaining = prepare_deadline - time.monotonic()
-                if remaining <= 0 or _append_stop.wait(min(APPEND_PREPARE_POLL_SECONDS, remaining)):
-                    break
-                _end_write_transaction(db)
-                analysis = files.inspect_cell_continuation_sources(
-                    watch.cell_id,
-                    files.ContinuationInspectRequest(sources=list(requests)),
-                    db,
-                )
         except Exception as exc:
             _mark_candidate(candidate, status="attach_failed", message=str(exc), attempt=True)
             stop_index = index
             break
         if not analysis.get("inspection_complete"):
-            if prepare_deadline is not None or was_preparing:
-                # Left for a Retry or Append, which runs this check again at once.
-                _mark_candidate(
-                    candidate,
-                    status="attach_failed",
-                    message=append_preparing_message(prepare_wait_seconds / 60.0)
-                    if prepare_deadline is not None
-                    else "Continuation inspection is still preparing; Retry to append it now.",
-                    attempt=True,
-                )
-                candidate.stability_state = APPEND_PREPARING_STATE
-                preparing_stop = candidate
-            else:
-                _mark_candidate(
-                    candidate,
-                    status="attach_failed",
-                    message="Continuation inspection is still preparing; the watcher will retry.",
-                    attempt=True,
-                )
+            _mark_candidate(
+                candidate,
+                status="attach_failed",
+                message="Continuation inspection is still preparing; the watcher will retry.",
+                attempt=True,
+            )
             stop_index = index
             break
         blocking = _finding_message(analysis, "blocking")
@@ -1071,15 +912,6 @@ def _scan_one_watch(
 
     if stop_index is not None:
         for candidate, _inspection in ordered[stop_index + 1 :]:
-            if preparing_stop is not None:
-                # They follow it in order once a Retry runs the check again.
-                _mark_candidate(
-                    candidate,
-                    status="attach_failed",
-                    message=append_preparing_follower_message(preparing_stop.filename),
-                )
-                candidate.stability_state = APPEND_PREPARING_STATE
-                continue
             if candidate.status != "ambiguous_order":
                 _mark_candidate(
                     candidate,
@@ -1131,27 +963,6 @@ def run_folder_watch_pass(
     """Run one pass from the existing source-monitor scheduler thread."""
     if not monitor_enabled or automation_paused:
         return []
-    # Review round 4 (L1): an Append's check (which may be downloading) holds
-    # the lock; the scheduled pass skips this round rather than delaying the
-    # scheduler's source checks. The Append checks the folder itself.
-    if not _pass_lock.acquire(blocking=False):
-        logger.debug("folder tracking pass skipped: an Append is checking a folder")
-        return []
-    try:
-        return _run_folder_watch_pass(
-            db, stability_seconds=stability_seconds, retry_count=retry_count, now=now,
-        )
-    finally:
-        _pass_lock.release()
-
-
-def _run_folder_watch_pass(
-    db: Session,
-    *,
-    stability_seconds: float,
-    retry_count: int,
-    now: datetime | None,
-) -> list[dict[str, Any]]:
     current = now or utcnow()
     watches = db.query(CellFolderWatch).filter(CellFolderWatch.enabled == True).all()  # noqa: E712
     results: list[dict[str, Any]] = []
@@ -1192,12 +1003,6 @@ def reset_candidate(db: Session, cell_id: int, candidate_id: int) -> CellFolderW
     )
     if candidate is None:
         raise ValueError("Folder-tracking candidate was not found.")
-    if _append_preparing(candidate):
-        # Review round 9 (M1): the file (and the ones it stopped) were read in an
-        # Append's check that ended while still preparing: Retry runs that
-        # check again at once (the caller starts it), even with monitoring off.
-        _approve_preparing(db, candidate.watch_id)
-        return candidate
     now = utcnow()
     # Review round 6 (L2): a Retry on a file that holds later files back (one
     # waiting to settle after it was waiting) keeps holding them, so a later
@@ -1210,194 +1015,6 @@ def reset_candidate(db: Session, cell_id: int, candidate_id: int) -> CellFolderW
     candidate.first_seen_at = now
     candidate.last_seen_at = now
     return candidate
-
-
-def approve_candidate_download(db: Session, cell_id: int, candidate_id: int) -> CellFolderWatchCandidate:
-    """Spec 131 E: the user's Append of a waiting online-only file.
-
-    Only the approval is stored here; nothing is read. The next folder check
-    downloads, inspects and appends it like any other new file.
-    """
-    candidate = (
-        db.query(CellFolderWatchCandidate)
-        .join(CellFolderWatch)
-        .filter(
-            CellFolderWatch.cell_id == cell_id,
-            CellFolderWatchCandidate.id == candidate_id,
-        )
-        .one_or_none()
-    )
-    if candidate is None:
-        raise ValueError("Folder-tracking candidate was not found.")
-    if _append_preparing(candidate):
-        # Review round 9 (M1): an Append that ended while still preparing.
-        _approve_preparing(db, candidate.watch_id)
-        return candidate
-    # Review round 3 (L2): an approved file can be appended again, for an
-    # Append that stalled; a second check waits for the first one.
-    if candidate.status not in UNREAD_WAITING_STATUSES:
-        raise PermissionError("Only a file waiting because it is stored online only can be appended this way.")
-    earliest = earliest_waiting_candidate(
-        db.query(CellFolderWatchCandidate)
-        .filter(CellFolderWatchCandidate.watch_id == candidate.watch_id)
-        .all()
-    )
-    if earliest is not None and earliest.id != candidate.id:
-        # Review round 2 (M2): appending it now would put it before a file
-        # that comes earlier.
-        raise PermissionError(
-            f"Append {earliest.filename} first: files from a tracked folder are appended in order."
-        )
-    candidate.status = DOWNLOAD_APPROVED_STATUS
-    candidate.stability_state = "stable"
-    candidate.message = DOWNLOAD_APPROVED_MESSAGE
-    candidate.attempt_count = 0
-    return candidate
-
-
-def _append_preparing(candidate: CellFolderWatchCandidate) -> bool:
-    return candidate.status == "attach_failed" and candidate.stability_state == APPEND_PREPARING_STATE
-
-
-def _approve_preparing(db: Session, watch_id: int) -> None:
-    for row in (
-        db.query(CellFolderWatchCandidate)
-        .filter(
-            CellFolderWatchCandidate.watch_id == watch_id,
-            CellFolderWatchCandidate.status == "attach_failed",
-            CellFolderWatchCandidate.stability_state == APPEND_PREPARING_STATE,
-        )
-        .all()
-    ):
-        row.status = DOWNLOAD_APPROVED_STATUS
-        row.stability_state = "stable"
-        row.message = DOWNLOAD_APPROVED_MESSAGE
-        row.attempt_count = 0
-
-
-INTERRUPTED_APPEND_MESSAGE = "The Append did not finish before CellXplorer closed. Append again to retry."
-
-
-def reset_interrupted_appends(db: Session) -> int:
-    """At startup, an approved file goes back to waiting (review round 3, L2).
-
-    An Append's check runs in this process only, so an approval left by a run
-    that closed or crashed mid-Append would otherwise show "Appending" for
-    ever while monitoring is off. Nothing is read; Append is offered again.
-    """
-    rows = (
-        db.query(CellFolderWatchCandidate)
-        .filter(CellFolderWatchCandidate.status == DOWNLOAD_APPROVED_STATUS)
-        .all()
-    )
-    for candidate in rows:
-        _mark_candidate(candidate, status=ONLINE_ONLY_STATUS, message=INTERRUPTED_APPEND_MESSAGE)
-    return len(rows)
-
-
-def _approved_candidates(db: Session, watch_id: int) -> list[CellFolderWatchCandidate]:
-    return (
-        db.query(CellFolderWatchCandidate)
-        .filter(
-            CellFolderWatchCandidate.watch_id == watch_id,
-            CellFolderWatchCandidate.status == DOWNLOAD_APPROVED_STATUS,
-        )
-        .all()
-    )
-
-
-def _append_not_reached_message(result: dict[str, Any], error: str | None) -> str:
-    if result.get("status") == "folder_missing":
-        return "The folder is not available, so the file was not appended. Append again when it is."
-    if error:
-        return f"The file was not appended: {error} Append again to retry."
-    return "The file was not found in the folder, so it was not appended. Append again to retry."
-
-
-def run_watch_now(watch_id: int, *, now: datetime | None = None) -> dict[str, Any] | None:
-    """Spec 131 E: check one Cell's folder at once after the user's Append.
-
-    The Append is the user's explicit request, so it runs even while source
-    monitoring is off, automation is paused or this tracking is turned off
-    (Spec 131 review L1). Then only the approved files are checked: no other
-    file of the folder is inspected, appended or downloaded. An approved file
-    the check could not reach goes back to waiting with the reason, so the
-    panel never shows "Appending" for ever.
-    """
-    from ..db import SessionLocal
-    from . import automation, source_monitor
-
-    with _pass_lock:
-        db = SessionLocal()
-        try:
-            watch = db.get(CellFolderWatch, watch_id)
-            if watch is None:
-                return None
-            config = source_monitor.load_config(db)
-            active = watch.enabled and config["enabled"] and not automation.is_paused(db)
-            approved = _approved_candidates(db, watch_id)
-            if not active and not approved:
-                return None
-            only_paths = None
-            if not active:
-                # The approved files, and the files they held back, which can
-                # follow them in order in this same check (review round 2, M2).
-                held = (
-                    db.query(CellFolderWatchCandidate)
-                    .filter(
-                        CellFolderWatchCandidate.watch_id == watch_id,
-                        CellFolderWatchCandidate.status.in_(
-                            sorted({WAITING_FOR_EARLIER_STATUS, READ_WAITING_STATUS})
-                        ),
-                    )
-                    .all()
-                )
-                only_paths = {candidate.path for candidate in [*approved, *held]}
-            error: str | None = None
-            try:
-                result = _scan_one_watch(
-                    db,
-                    watch,
-                    now=now or utcnow(),
-                    stability_seconds=source_monitor.stability_seconds(config),
-                    retry_count=max(1, int(config["retry_count"])),
-                    only_paths=only_paths,
-                    prepare_wait_seconds=APPEND_PREPARE_WAIT_SECONDS,
-                )
-            except Exception as exc:
-                db.rollback()
-                watch = db.get(CellFolderWatch, watch_id)
-                if watch is None:
-                    return None
-                error = str(exc)
-                watch.last_scan_at = now or utcnow()
-                watch.last_status = "failed"
-                watch.last_error = error
-                watch.consecutive_failures += 1
-                result = {"status": "failed", "attached": 0, "pending": 0}
-            db.flush()
-            for candidate in _approved_candidates(db, watch_id):
-                _mark_candidate(
-                    candidate,
-                    status=ONLINE_ONLY_STATUS,
-                    message=_append_not_reached_message(result, error),
-                )
-            db.commit()
-            return {"watch_id": watch_id, **result}
-        finally:
-            db.close()
-
-
-def start_watch_now(watch_id: int) -> None:
-    """Run ``run_watch_now`` off the request thread: the download can take a while."""
-
-    def run() -> None:
-        try:
-            run_watch_now(watch_id)
-        except Exception:
-            logger.exception("folder tracking Append failed")
-
-    threading.Thread(target=run, name=f"folder-watch-append-{watch_id}", daemon=True).start()
 
 
 def delete_candidate(db: Session, cell_id: int, candidate_id: int) -> bool:

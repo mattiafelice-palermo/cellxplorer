@@ -87,8 +87,8 @@ def online_only_refusal(
 ) -> OnlineOnlyDownloadRefused | None:
     """The shared guard (Spec 131 E): an online-only path is refused unless allowed.
 
-    Allowed means the request allows the download (the user agreed in Load cells, or approved
-    it in a Cell's folder tracking) or **Download without asking** is on. An allowed request
+    Allowed means the request allows the download (the user agreed in Load cells) or
+    **Download without asking** is on. An allowed request
     costs nothing; otherwise one stat (or the caller's ``stat`` of the file), which never
     downloads. A missing file is left to the inspection, which reports it as before.
 

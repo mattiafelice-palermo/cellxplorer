@@ -3080,10 +3080,6 @@ export interface CellFolderWatchCandidate {
   status: string;
   message: string | null;
   attempt_count: number;
-  /** Last observed size in bytes (Spec 131 E: shown for files waiting because they are online only). */
-  size?: number | null;
-  /** Review round 2 (M2): true only on the earliest file waiting because it is online only. */
-  can_append?: boolean;
 }
 
 export interface CellFolderWatch {
@@ -3275,14 +3271,6 @@ export function deleteCellFolderWatch(cellId: number) {
 export function retryCellFolderWatchCandidate(cellId: number, candidateId: number) {
   return post<CellFolderWatchResponse>(
     `/api/cells/${cellId}/folder-watch/candidates/${candidateId}/retry`,
-    {},
-  );
-}
-
-/** Spec 131 E: download and append a file that waits because it is stored online only. */
-export function appendCellFolderWatchCandidate(cellId: number, candidateId: number) {
-  return post<CellFolderWatchResponse>(
-    `/api/cells/${cellId}/folder-watch/candidates/${candidateId}/append`,
     {},
   );
 }

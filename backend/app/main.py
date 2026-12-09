@@ -61,21 +61,6 @@ def _load_mcp_tasks() -> None:
         logging.getLogger(__name__).exception("Could not load the saved AI tasks")
 
 
-def _reset_interrupted_folder_appends() -> None:
-    """Folder-tracking Appends left unfinished by the last run wait again (Spec 131 review round 3, L2)."""
-    from .services import cell_folder_watch
-
-    db = SessionLocal()
-    try:
-        cell_folder_watch.reset_interrupted_appends(db)
-        db.commit()
-    except Exception:
-        db.rollback()
-        logging.getLogger(__name__).exception("Could not reset unfinished folder-tracking Appends")
-    finally:
-        db.close()
-
-
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     """Start and stop the background services around the serving window.
@@ -110,7 +95,6 @@ async def _lifespan(_app: FastAPI):
         from .services import time_capacity_workers
 
         time_capacity_workers.start_time_capacity_worker_pool()
-        _reset_interrupted_folder_appends()
         source_monitor.start_source_monitor()
         cache_maintenance.start_cache_maintenance()
         import_search_index.start_search_index()
@@ -128,9 +112,6 @@ async def _lifespan(_app: FastAPI):
 
             time_capacity_workers.shutdown_time_capacity_worker_pool()
             source_monitor.stop_source_monitor()
-            from .services import cell_folder_watch
-
-            cell_folder_watch.stop_append_waits()
             cache_maintenance.stop_cache_maintenance()
             import_search_index.stop_search_index()
             # Spec 128.2 P4: inspection copies are only useful to this process.

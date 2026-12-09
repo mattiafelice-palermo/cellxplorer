@@ -166,7 +166,9 @@ asking. The AI tools `check_files` and `import_cells` (`mcp_import_tools.py`) do
   allows the download or **Download without asking** (Spec 129, Settings → File search) is on.
   The interactive import and preview flows keep Spec 129's ask-first dialog and pass the
   permission after the user agrees.
-- **Folder tracking:** a new online-only candidate is shown as waiting in the Cell's tracking
+- **Folder tracking** (*superseded by 131.1: no Append action; the file waits with its size and
+  advice to download it in OneDrive, and ordinary tracking adds it once local*): a new online-only
+  candidate is shown as waiting in the Cell's tracking
   panel with its size and an **Append** action that downloads and appends it. Nothing is
   downloaded until then (unless the setting is on).
 - **AI connection:** `check_files` and `import_cells` refuse online-only paths with a reason
@@ -291,7 +293,7 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
     Spec 129's question, are unchanged so nothing that worked after the user agreed is refused.
     Amended in review round 2 (41): the app sends the agreement only when the user agreed.
     Amended in review round 7 (64): the agreement names the files the user agreed to.
-23. **Append** records the approval and checks that one tracked folder at once in a background
+23. *Superseded by 131.1 (no Append).* **Append** records the approval and checks that one tracked folder at once in a background
     thread; a waiting file is not a failed attempt and goes ahead on its own once downloaded.
     Review round 1: Append runs even with source monitoring off, automation paused or the watch
     turned off; then it checks only the approved file. An approval the check could not reach
@@ -355,7 +357,7 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
     notice, until a source check hashes it; that check finds a change again. A calculation may
     still mark a `changed` source `offline` while its file is missing (the "can't be found" notice
     is the truthful one then); the change is found again by the next hashing check.
-37. Folder tracking keeps the order across a waiting online-only file. With filename ordering,
+37. *Partly superseded by 131.1: the hold stays; Append and `can_append` are gone.* Folder tracking keeps the order across a waiting online-only file. With filename ordering,
     every later new file (by the natural filename order) waits, shown as **Waiting** with the
     earlier file's name; earlier files go ahead. With the default start-time ordering every other
     new file waits, because the unread file's start time is unknown. Among waiting files the
@@ -390,15 +392,15 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
     pays one stat (online-only placeholders are local). The identity changes only when the stored
     status, the caches or the local file change, so result-cache keys do not flip between requests.
     (Amended in review round 6, 57: a network path keeps `gcpl22` whatever its stored status.)
-46. Folder tracking decides the hold before reading a file: a file held behind an earlier waiting
+46. *Kept by 131.1 without the approved-file exception of 50.* Folder tracking decides the hold before reading a file: a file held behind an earlier waiting
     file is not hashed, opened or copied until it can follow. (Amended by 50: an appended file is read
     before it is held.) A held file therefore has no hash,
     and a duplicate among held files is found only when it is read.
-47. Each folder check that read the whole listing drops waiting entries (online only, appending,
+47. *Kept by 131.1 for `online_only` and `waiting_for_earlier`; the Append parts are gone.* Each folder check that read the whole listing drops waiting entries (online only, appending,
     waiting) whose file is no longer in the folder, so a deleted or renamed file stops blocking
     Append. An incomplete listing drops nothing. An Append's check lists the whole folder too, so
     appending a file that has gone drops it and the next file offers Append.
-48. At startup an Append left unfinished (`download_approved`) goes back to waiting with "Append
+48. *Superseded by 131.1 (no Append).* At startup an Append left unfinished (`download_approved`) goes back to waiting with "Append
     again to retry"; an approved file can be appended again. The panel stops checking an Append
     that shows no outcome after 10 minutes and shows it as **Not appended** with Append (a long
     download that is still running finishes on its own; Append again only queues a second check).
@@ -407,7 +409,7 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
     `online_only`, the size in the message). The per-file "Update from source" action is unchanged.
 
 **Review round 4** (findings in the review document)
-50. Amends 46: with the default start-time ordering, an appended (approved) online-only file is
+50. *Superseded by 131.1 (no Append; under start-time ordering nothing is read until every waiting file is local).* Amends 46: with the default start-time ordering, an appended (approved) online-only file is
     read (downloaded and inspected) even while other online-only files still wait unread, because
     only reading it makes its start time known. If others still wait unread it is then held as
     `read_waiting_for_order` ("Waiting"), keeping its approval and hash: later checks do not read
@@ -416,7 +418,7 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
     check. Files the user has not appended are still never read. A read file that changes on disk
     loses its approval (it waits for stability again, then follows as an ordinary local file).
     (Amended in review round 5, 53: while it waits to settle it still holds the later files.)
-51. The scheduled folder pass takes the folder lock without waiting: while an Append's check (which
+51. *Superseded by 131.1 (no Append, no folder-pass lock).* The scheduled folder pass takes the folder lock without waiting: while an Append's check (which
     may be downloading) holds it, that round's folder pass is skipped (debug log) so the source
     monitor's scheduled checks are not delayed; the next round checks the folders.
 
@@ -430,7 +432,7 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
     file because of the bump. A network path is still decided from its stored status alone. The
     newer-reader notice says changed files keep the earlier reading until updated from source.
     (Amended in review round 6, 57: a network path always keeps `gcpl22`.)
-53. Amends 37 and 50: a waiting folder-tracking file (online only, approved, read and waiting,
+53. *Kept by 131.1 for online-only and waiting files; the approved and read-and-waiting parts are gone.* Amends 37 and 50: a waiting folder-tracking file (online only, approved, read and waiting,
     or waiting for an earlier file) whose size or modified time changes waits to settle again
     and still holds every later file, also in an Append's narrow check and when it changes while
     being read. The mark is kept in the candidate's `stability_state` (`pending_holds_order`);
@@ -468,7 +470,7 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
 59. Folder tracking: Retry on a file that holds later files back while it waits to settle keeps
     the hold (`pending_holds_order`), so a later file is not appended ahead of it. The panel keeps
     offering Retry on such a file.
-60. Folder tracking: saving a watch's settings, and each folder check, drop waiting entries
+60. *Kept by 131.1 for `online_only`, `waiting_for_earlier` and settling holders.* Folder tracking: saving a watch's settings, and each folder check, drop waiting entries
     (online only, appending, read and waiting, waiting, or settling while holding) that the
     watch's extensions or filename pattern no longer match, so they hold nothing back. Names
     only; no file is touched. Other entries (failed, ignored) are left as they are.
@@ -493,7 +495,7 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
     before, keyed on the stored identity, so no header is read on the request thread; a network
     file's cache is still built in the background, as before Spec 131. Network paths are not
     stat'ed for the online-only check (placeholders are local).
-63. Folder tracking commits before each file read (an Append's read is a download) and before
+63. *Kept by 131.1 for the scheduled pass; the Append's check is gone.* Folder tracking commits before each file read (an Append's read is a download) and before
     each chain inspection, in the scheduled pass and in an Append's check alike, so no SQLite
     write transaction is open while a file downloads. A check that fails part-way keeps what it
     had written before the failure (candidate marks), instead of rolling the whole check back.
@@ -542,7 +544,7 @@ Recorded per owner decision 3 (the more conservative option where the spec left 
     SMB hash on the request thread); the background bring-forward prepares it.
 
 **Review round 9** (findings in the review document)
-71. An Append's folder check (`cell_folder_watch.run_watch_now`) waits for the cache builds its
+71. *Superseded by 131.1 (no Append; a still-preparing file is left for the next pass, as before Spec 131).* An Append's folder check (`cell_folder_watch.run_watch_now`) waits for the cache builds its
     own continuation inspection starts, inspecting again every second, up to 3 minutes shared
     across the check (`APPEND_PREPARE_WAIT_SECONDS`), and ends at once at shutdown; then it
     attaches as before. It waits only while a build it started is running (a missing or failed

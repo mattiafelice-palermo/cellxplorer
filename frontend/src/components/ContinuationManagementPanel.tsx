@@ -12,7 +12,7 @@ import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconAlertTriangle, IconArrowUp, IconDeviceFloppy, IconPlus, IconStack2, IconTrash } from "@tabler/icons-react";
 import { useNavigate } from "react-router-dom";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import {
   ApiError,
@@ -29,7 +29,6 @@ import {
   updateCellFolderWatch,
   retryCellFolderWatchCandidate,
   ignoreCellFolderWatchCandidate,
-  appendCellFolderWatchCandidate,
   SourceChangeImpactPreview,
   attachCellContinuations,
   detachCellSource,
@@ -39,15 +38,7 @@ import {
   reorderCellSources,
 } from "../api";
 import { findingSummary, moveSource } from "../continuationPolicy";
-import {
-  finishedFolderAppends,
-  folderAppendStalled,
-  folderCandidateView,
-  folderTrackingInlineSummary,
-  folderWatchAppendPending,
-  nextFolderAppendStallAt,
-  trackFolderAppendsSince,
-} from "../folderTrackingPolicy";
+import { folderCandidateView, folderTrackingInlineSummary } from "../folderTrackingPolicy";
 import {
   invalidateAnalysisQueries,
   invalidateSourceScientificQueries,
@@ -168,49 +159,12 @@ export function ContinuationManagementPanel({
     refetchInterval: (query) => query.state.status === "success" && !query.state.data?.inspection_complete ? 1000 : false,
   });
 
-  // Review round 3 (L2): when each Append started, so one that never finishes
-  // stops the checking and offers Append again.
-  const folderAppendsSinceRef = useRef<ReadonlyMap<number, number>>(new Map());
-  const [folderAppendClock, setFolderAppendClock] = useState(() => Date.now());
   const folderWatchQuery = useQuery<CellFolderWatchResponse>({
     queryKey: ["cell-folder-watch", cell.id],
     queryFn: () => getCellFolderWatch(cell.id),
     enabled: cell.id > 0,
-    // Spec 131 E: while an Append downloads and appends, look again until it ends.
-    refetchInterval: (query) => {
-      const data = query.state.data;
-      // Review round 9 (M1): a file an Append left preparing may still be appended by the watcher.
-      const trackingActive = Boolean(data?.watch?.enabled && data.global_monitor_enabled && !data.automation_paused);
-      return folderWatchAppendPending(
-        data?.watch?.candidates, folderAppendsSinceRef.current, Date.now(), undefined, trackingActive,
-      ) ? 3000 : false;
-    },
   });
   const folderWatch = folderWatchQuery.data?.watch ?? null;
-  const folderWatchCandidatesRef = useRef(folderWatch?.candidates ?? []);
-  useEffect(() => {
-    const now = Date.now();
-    folderAppendsSinceRef.current = trackFolderAppendsSince(folderAppendsSinceRef.current, folderWatch?.candidates, now);
-    setFolderAppendClock(now);
-  }, [folderWatch?.candidates]);
-  useEffect(() => {
-    const at = nextFolderAppendStallAt(folderAppendsSinceRef.current, folderAppendClock);
-    if (at === null) return;
-    const timer = window.setTimeout(() => setFolderAppendClock(Date.now()), at - Date.now() + 50);
-    return () => window.clearTimeout(timer);
-  }, [folderAppendClock]);
-  useEffect(() => {
-    const candidates = folderWatch?.candidates ?? [];
-    const finished = finishedFolderAppends(folderWatchCandidatesRef.current, candidates);
-    folderWatchCandidatesRef.current = candidates;
-    if (finished.length === 0) return;
-    // An appended file changes the Cell's sources and everything drawn from them.
-    for (const key of ["cell", "cells", "files", "analyses", "activity"]) {
-      void queryClient.invalidateQueries({ queryKey: key === "cell" ? [key, cell.id] : [key] });
-    }
-    void invalidateAnalysisQueries(queryClient);
-    void invalidateSourceScientificQueries(queryClient, { cellIds: [cell.id] });
-  }, [cell.id, folderWatch?.candidates, queryClient]);
   const folderWatchDraft = useMemo<ImportFolderWatchDraft | null>(() => {
     if (!folderWatch) return null;
     return {
@@ -238,17 +192,6 @@ export function ContinuationManagementPanel({
   });
   const folderWatchRetryMutation = useMutation({
     mutationFn: (candidateId: number) => retryCellFolderWatchCandidate(cell.id, candidateId),
-    onSuccess: setFolderWatchResponse,
-    onError: (error: Error) => notifications.show({ message: error.message, color: "red" }),
-  });
-  const folderWatchAppendMutation = useMutation({
-    mutationFn: (candidateId: number) => appendCellFolderWatchCandidate(cell.id, candidateId),
-    onMutate: (candidateId: number) => {
-      // A new Append starts its own wait.
-      const since = new Map(folderAppendsSinceRef.current);
-      since.delete(candidateId);
-      folderAppendsSinceRef.current = since;
-    },
     onSuccess: setFolderWatchResponse,
     onError: (error: Error) => notifications.show({ message: error.message, color: "red" }),
   });
@@ -477,13 +420,8 @@ export function ContinuationManagementPanel({
             <Stack gap={4} mt="xs">
               <Text size="xs" fw={700}>Files needing attention</Text>
               {folderWatch.candidates.map((candidate) => {
-                const view = folderCandidateView(
-                  candidate.status,
-                  candidate.can_append === true,
-                  folderAppendStalled(candidate.id, folderAppendsSinceRef.current, folderAppendClock),
-                  candidate.stability_state,
-                );
-                const busy = folderWatchRetryMutation.isPending || folderWatchIgnoreMutation.isPending || folderWatchAppendMutation.isPending;
+                const view = folderCandidateView(candidate.status);
+                const busy = folderWatchRetryMutation.isPending || folderWatchIgnoreMutation.isPending;
                 return (
                   <Group key={candidate.id} justify="space-between" gap="xs" wrap="nowrap">
                     <div style={{ minWidth: 0, flex: 1 }}>
@@ -495,17 +433,6 @@ export function ContinuationManagementPanel({
                       {candidate.message && <Text size="xs" c="dimmed">{candidate.message}</Text>}
                     </div>
                     <Group gap={4} wrap="nowrap">
-                      {view.canAppend && (
-                        <Button
-                          size="compact-xs"
-                          variant="default"
-                          disabled={busy}
-                          aria-label={`Append ${candidate.filename}, downloading it to this computer`}
-                          onClick={() => folderWatchAppendMutation.mutate(candidate.id)}
-                        >
-                          Append
-                        </Button>
-                      )}
                       {view.canRetry && (
                         <Button
                           size="compact-xs"

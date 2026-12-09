@@ -990,42 +990,25 @@ its space changes only these attributes and the pinned/unpinned bits, never size
   `previewRefusal`). Low-level `inspect_file`
   defaults to allowing (its I/O counts are pinned by the Spec 128 tests).
 - Continued-Cell folder tracking marks a new online-only file `online_only` from the listing's
-  stat (no open or hash) and waits for **Append**, which stores `download_approved` and checks
-  that one watch at once in a thread (`run_watch_now`, serialized with the scheduler pass by
-  `_pass_lock`; the scheduler acquires it non-blocking and skips its folder pass while an Append
-  holds it, so a download never delays source checks). Neither status is terminal, so a file the user downloads goes ahead on its own.
-  Append runs even with monitoring off, automation paused or the watch disabled, then limited to
-  the approved files (`_scan_one_watch(only_paths=...)`); an approval the check could not reach
-  goes back to `online_only` with the reason, so the panel never polls "Appending" for ever.
-  A waiting (unread) file keeps its place in the order: later new files (all others under the
-  default start-time ordering, whose key needs the unread start time) are held as
-  `waiting_for_earlier`, and only the earliest waiting file by natural filename order is
-  appendable (`can_append` in the payload; `approve_candidate_download` raises for another, 409).
-  An Append's narrow check also takes the held files, so they follow in the same check.
-  The hold is decided before inspection (names only), so a held file is never hashed, opened or
-  copied until it can follow. Exception: an approved file is always read first (under start-time
-  ordering its key is unknown until read; holding it unread made two waiting files hand the
-  hold back and forth for ever). If others still wait unread it is held after reading as
-  `read_waiting_for_order`, which keeps the approval (`APPROVED_STATUSES` bypasses the
-  online-only refusal) and the hash, is not re-read while held, and is not appendable. Every check lists the whole folder; when the listing completed
-  (`_iter_files(watch, listing)`), waiting entries (`online_only`, `download_approved`,
-  `waiting_for_earlier`) whose file is gone are deleted, so a renamed file never blocks Append.
+  stat (no open or hash; `import_inspection.online_only_refusal`) unless Download without asking
+  is on. There is no Append action (Spec 131.1): the message tells the user to download it in
+  OneDrive, and once it is local the ordinary pass reads and attaches it. `online_only` is not
+  terminal, so every pass looks at it again by stat only. A waiting (unread) file keeps its place
+  in the order: later new files (all others under the default start-time ordering, whose key needs
+  the unread start time) are held as `waiting_for_earlier`. The hold is decided before inspection
+  (names only), so a held file is never hashed, opened or copied until it can follow; under
+  start-time ordering nothing is read until every waiting file is local, then all attach in order.
+  When the listing completed (`_iter_files(watch, listing)`), waiting entries whose file is gone
+  are deleted, and entries the watch's pattern or extensions no longer match are dropped on save
+  and on each pass (`prune_unmatched_waiting`), so a stale entry never holds real files back.
   A waiting file whose size or mtime moves goes back to `pending_stability` but keeps holding
-  later files: `stability_state` is `pending_holds_order` (`holds_later_files`), counted with the
-  unread waiting files, also in an Append's narrow check and when it changes during inspection.
-  Startup puts `download_approved` back to `online_only` (`reset_interrupted_appends`, an Append
-  runs only in the process that took it), an approved file may be appended again, and the panel
-  stops polling and offers Append after `FOLDER_APPEND_STALL_MS` without an outcome.
+  later files: `stability_state` is `pending_holds_order` (`holds_later_files`), also after Retry
+  and when it changes during inspection.
   A folder check commits (`cell_folder_watch._end_write_transaction`) before each file read and
-  each chain inspection: SQLite has one writer, and an Append's read is a download, so an open
-  write transaction there made every other writer fail with "database is locked". The sessions
-  neither autoflush nor expire on commit, so later marks are written in short transactions.
-  A new file's first continuation inspection only schedules its cache build (status `pending`),
-  so an Append's check waits for the builds it started, bounded and cut short at shutdown
-  (`APPEND_PREPARE_WAIT_SECONDS`, `stop_append_waits`), before attaching; with monitoring off no
-  later pass would retry. A file still preparing after the wait carries `stability_state`
-  `append_preparing`, and Retry/Append on it reruns the Append's check (`reset_candidate`
-  returns it `download_approved`; the retry route then calls `start_watch_now`).
+  each chain inspection: SQLite has one writer, and a read may be a download (setting on) or a
+  slow share read, so an open write transaction there made every other writer fail with
+  "database is locked". The sessions neither autoflush nor expire on commit, so later marks are
+  written in short transactions.
 - An update-after-check job never adopts a changed tail that is now online only unless Download
   without asking is on (`library._source_adoption_skip_reason`, reason `online_only`); it stays
   `changed`.

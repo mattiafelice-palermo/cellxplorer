@@ -190,147 +190,30 @@ export function formatFolderTrackingCadence(
 }
 
 /**
- * Spec 131 E: a tracked folder's new online-only file waits for the user's
- * Append, because reading it downloads it. Append marks it approved; the
- * backend then downloads and appends it.
+ * Spec 131 E / 131.1: a tracked folder's new online-only file waits, because
+ * reading it would download it. Once the user downloads it in OneDrive, ordinary
+ * tracking adds it (or at once with Download without asking on).
  */
 export const FOLDER_CANDIDATE_ONLINE_ONLY = "online_only";
-export const FOLDER_CANDIDATE_DOWNLOAD_APPROVED = "download_approved";
+
+/**
+ * Review round 2 (M2): a later file of the folder waits for an earlier one that
+ * is stored online only; it follows on its own once that one is added.
+ */
+export const FOLDER_CANDIDATE_WAITING_FOR_EARLIER = "waiting_for_earlier";
 
 export type FolderCandidateView = {
   label: string;
   onlineOnly: boolean;
-  canAppend: boolean;
   canRetry: boolean;
 };
 
-/**
- * Review round 2 (M2): a later file of the folder waits for an earlier one that
- * is stored online only; it follows on its own once that one is appended.
- */
-export const FOLDER_CANDIDATE_WAITING_FOR_EARLIER = "waiting_for_earlier";
-
-/**
- * Review round 4 (H1): an appended online-only file that was read while other
- * online-only files still wait unread; it keeps its Append and follows in
- * start-time order once those are appended too.
- */
-export const FOLDER_CANDIDATE_READ_WAITING = "read_waiting_for_order";
-
-/**
- * Review round 9 (M1): a file an Append read but whose preparation had not
- * finished when the Append's check ended (`stability_state`). Retry appends it
- * at once; with monitoring on the watcher may append it on its own, so the
- * panel keeps checking and refreshes the Cell when it is appended.
- */
-export const FOLDER_APPEND_PREPARING_STATE = "append_preparing";
-
-type FolderCandidateState = { id?: number; status: string; stability_state?: string | null };
-
-function appendPreparing(candidate: FolderCandidateState): boolean {
-  return candidate.status === "attach_failed" && candidate.stability_state === FOLDER_APPEND_PREPARING_STATE;
-}
-
-/**
- * `canAppend` is the backend's `can_append`: files are appended in order, so
- * only the earliest waiting online-only file offers Append (review round 2, M2).
- */
-export function folderCandidateView(
-  status: string,
-  canAppend = false,
-  stalled = false,
-  stabilityState?: string | null,
-): FolderCandidateView {
-  if (appendPreparing({ status, stability_state: stabilityState })) {
-    return { label: "Preparing", onlineOnly: false, canAppend: false, canRetry: true };
-  }
+export function folderCandidateView(status: string): FolderCandidateView {
   if (status === FOLDER_CANDIDATE_ONLINE_ONLY) {
-    return { label: "Online only", onlineOnly: true, canAppend, canRetry: false };
+    return { label: "Online only", onlineOnly: true, canRetry: false };
   }
-  if (status === FOLDER_CANDIDATE_DOWNLOAD_APPROVED) {
-    // Review round 3 (L2): an Append that made no progress for a while offers Append again.
-    if (stalled) return { label: "Not appended", onlineOnly: true, canAppend, canRetry: false };
-    return { label: "Appending", onlineOnly: true, canAppend: false, canRetry: false };
+  if (status === FOLDER_CANDIDATE_WAITING_FOR_EARLIER) {
+    return { label: "Waiting", onlineOnly: false, canRetry: false };
   }
-  if (status === FOLDER_CANDIDATE_WAITING_FOR_EARLIER || status === FOLDER_CANDIDATE_READ_WAITING) {
-    return { label: "Waiting", onlineOnly: false, canAppend: false, canRetry: false };
-  }
-  return { label: status, onlineOnly: false, canAppend: false, canRetry: true };
-}
-
-/**
- * Review round 3 (L2): how long an Append may show "Appending" without
- * finishing before the panel stops checking and offers Append again. The
- * backend also puts unfinished Appends back to waiting when it starts.
- */
-export const FOLDER_APPEND_STALL_MS = 10 * 60 * 1000;
-
-/** When each approved (or still preparing) candidate was first seen so; others are dropped. */
-export function trackFolderAppendsSince(
-  previous: ReadonlyMap<number, number>,
-  candidates: readonly (FolderCandidateState & { id: number })[] | null | undefined,
-  now: number,
-): Map<number, number> {
-  const next = new Map<number, number>();
-  for (const candidate of candidates ?? []) {
-    if (candidate.status !== FOLDER_CANDIDATE_DOWNLOAD_APPROVED && !appendPreparing(candidate)) continue;
-    next.set(candidate.id, previous.get(candidate.id) ?? now);
-  }
-  return next;
-}
-
-export function folderAppendStalled(
-  id: number,
-  since: ReadonlyMap<number, number>,
-  now: number,
-  limitMs = FOLDER_APPEND_STALL_MS,
-): boolean {
-  const started = since.get(id);
-  return started !== undefined && now - started >= limitMs;
-}
-
-/** The next moment an Append still running would count as stalled, or null. */
-export function nextFolderAppendStallAt(
-  since: ReadonlyMap<number, number>,
-  now: number,
-  limitMs = FOLDER_APPEND_STALL_MS,
-): number | null {
-  let next: number | null = null;
-  for (const started of since.values()) {
-    const at = started + limitMs;
-    if (at > now && (next === null || at < next)) next = at;
-  }
-  return next;
-}
-
-/**
- * Whether an Append is under way, so the panel keeps checking until it ends or
- * stalls. A file an Append left preparing counts only while tracking runs
- * (`trackingActive`): only the watcher can then append it without a Retry.
- */
-export function folderWatchAppendPending(
-  candidates: readonly FolderCandidateState[] | null | undefined,
-  since?: ReadonlyMap<number, number>,
-  now = Date.now(),
-  limitMs = FOLDER_APPEND_STALL_MS,
-  trackingActive = false,
-): boolean {
-  return Boolean(candidates?.some((candidate) => (
-    (candidate.status === FOLDER_CANDIDATE_DOWNLOAD_APPROVED || (trackingActive && appendPreparing(candidate)))
-    && !(since && candidate.id !== undefined && folderAppendStalled(candidate.id, since, now, limitMs))
-  )));
-}
-
-/** Approved (or still preparing) candidates that are gone from the list: appended (or no longer in the folder). */
-export function finishedFolderAppends(
-  before: readonly (FolderCandidateState & { id: number })[],
-  after: readonly { id: number }[],
-): number[] {
-  const remaining = new Set(after.map((candidate) => candidate.id));
-  return before
-    .filter((candidate) => (
-      (candidate.status === FOLDER_CANDIDATE_DOWNLOAD_APPROVED || appendPreparing(candidate))
-      && !remaining.has(candidate.id)
-    ))
-    .map((candidate) => candidate.id);
+  return { label: status, onlineOnly: false, canRetry: true };
 }
