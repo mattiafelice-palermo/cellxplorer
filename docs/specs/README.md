@@ -6,7 +6,7 @@
   the owner chooses them; the owner decides when the parent closes and merges. Branch
   `feature/performance-improvements`.
   - [132.1 — Fewer network round trips in the file check](132.1-fewer-round-trips-in-the-file-check.md).
-    **Implemented, review pending.** Continue with 1355 network files took 148 s, almost all
+    **Implemented and reviewed** ([review](reviews/132.1-fewer-round-trips-in-the-file-check-review.md)). Continue with 1355 network files took 148 s, almost all
     waiting on per-file round trips. Sources now open without CPython's extra handle query, the
     check before the read comes from the open handle, and the file check runs 64 files at a time.
     The same open serves phase 1/2 header hints, the phase 2 quick preview (one open instead of

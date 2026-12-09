@@ -254,6 +254,18 @@ class PreviewOpenTests(unittest.TestCase):
                 self.assertEqual(actual.cycle_count, expected.cycle_count)
                 self.assertTrue(actual.raw.equals(expected.raw))
 
+    def test_the_split_layout_preview_also_opens_the_source_once(self):
+        from tests.test_fast_neware import _write_split_v11_ndax
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "split-v11.ndax"
+            _write_split_v11_ndax(path)
+            self.assertIsNone(fast_neware._read_simple_ndax_records(path, max_member_bytes=1 << 30))
+            with _NoFileIO(self, path) as counts:
+                selected = fast_neware.read_recent_ndax_raw_for_preview(path, recent_cycle_count=1)
+            self.assertIsNotNone(selected)
+            self.assertEqual(counts.os_opens, 1)  # was two before the review fix
+
 
 if __name__ == "__main__":
     unittest.main()

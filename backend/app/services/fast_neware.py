@@ -26,8 +26,10 @@ import logging
 import re
 import zlib
 import zipfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import BinaryIO
 
 import numpy as np
 import pandas as pd
@@ -38,6 +40,21 @@ import NewareNDA.utils as _utils_mod
 from NewareNDA.dicts import multiplier_dict, state_dict
 
 from .lean_reads import open_source_buffered
+
+
+@contextmanager
+def _source_handle(path: Path, handle: BinaryIO | None):
+    """``handle`` when the caller already opened the source, else a lean open.
+
+    Spec 132.1: the quick preview opens a source once and lends the handle to
+    each layout reader in turn; a lent handle is not closed here.
+    """
+    if handle is not None:
+        handle.seek(0)
+        yield handle
+        return
+    with open_source_buffered(path) as opened:
+        yield opened
 
 logger = logging.getLogger(__name__)
 
@@ -171,6 +188,7 @@ def _read_simple_ndax_records(
     source_path: str | Path,
     *,
     max_member_bytes: int,
+    handle: BinaryIO | None = None,
 ) -> _SimpleNdaxRecords | None:
     """Read the one-member layout supported by the selective preview paths."""
     path = Path(source_path)
@@ -179,7 +197,7 @@ def _read_simple_ndax_records(
     try:
         # Spec 132.1: one lean open serves the archive directory and the
         # member read (the preview opened the file twice before).
-        with open_source_buffered(path) as handle, zipfile.ZipFile(handle) as archive:
+        with _source_handle(path, handle) as handle, zipfile.ZipFile(handle) as archive:
             names = archive.namelist()
             if names.count("data.ndc") != 1:
                 return None
@@ -361,6 +379,7 @@ def _read_recent_split_ndax_v11(
     cycle_end: int | None,
     recent_cycle_count: int,
     max_member_bytes: int,
+    handle: BinaryIO | None = None,
 ) -> NewareNdaxPreviewRows | None:
     """Select a voltage window from the verified split NDC-11 record layout.
 
@@ -384,7 +403,7 @@ def _read_recent_split_ndax_v11(
     })
     members: list[np.ndarray] = []
     try:
-        with open_source_buffered(path) as handle, zipfile.ZipFile(handle) as archive:
+        with _source_handle(path, handle) as handle, zipfile.ZipFile(handle) as archive:
             names = archive.namelist()
             required = ("data.ndc", "data_runInfo.ndc", "data_step.ndc")
             if any(names.count(name) != 1 for name in required):
@@ -523,18 +542,26 @@ def read_recent_ndax_raw_for_preview(
     the record, status, or range layout is unfamiliar. The caller then uses
     the normal parser-backed preview once its cache is ready.
     """
-    decoded = _read_simple_ndax_records(
-        source_path,
-        max_member_bytes=max_member_bytes,
-    )
-    if decoded is None:
-        return _read_recent_split_ndax_v11(
+    # Spec 132.1: one open serves both layout readers.
+    try:
+        handle = open_source_buffered(source_path)
+    except OSError:
+        return None
+    with handle:
+        decoded = _read_simple_ndax_records(
             source_path,
-            cycle_start=cycle_start,
-            cycle_end=cycle_end,
-            recent_cycle_count=recent_cycle_count,
             max_member_bytes=max_member_bytes,
+            handle=handle,
         )
+        if decoded is None:
+            return _read_recent_split_ndax_v11(
+                source_path,
+                cycle_start=cycle_start,
+                cycle_end=cycle_end,
+                recent_cycle_count=recent_cycle_count,
+                max_member_bytes=max_member_bytes,
+                handle=handle,
+            )
     records = decoded.records
     valid_flat = (
         np.arange(decoded.valid_count, dtype="int64")
