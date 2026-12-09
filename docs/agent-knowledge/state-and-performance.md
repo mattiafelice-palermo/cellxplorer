@@ -66,6 +66,17 @@ including preserving `null` when a dialog has closed. The save/rename modal
 regressions in `frontend/tests/analysisSaveInputEvents.test.ts` execute production
 handlers after dispatch cleanup, with intervening state changes and cancellation.
 
+Keep a text field's draft out of a large component's state. Before Spec 131 C the Load cells
+path draft was state of `ImportFilesystemPickerModal.tsx`, so every key press (typing,
+Backspace, Delete) re-ran that whole ~2,170-line component: every hook and memo dependency
+check, the unmemoised derived values, the visible window of folder rows, the mounted (even
+when hidden) `IndexedSourceSearch`, Quick access, the review panel and the preview. That was
+the visible per-key lag. `ImportPathEditor` (`components/ImportAddressBar.tsx`) now owns the
+draft and calls the picker only on Enter, Escape, blur, or to clear a shown error;
+`frontend/tests/importAddressBar.test.ts` runs the production editor under a minimal hook
+runtime and asserts no key press reaches a picker setter. Apply the same split to any other
+search or filter field inside a big modal whose value is only needed on commit.
+
 ## Import readability and source identity
 
 Import discovery checks Cell ownership before disabling a source. Removing a Cell can
@@ -930,6 +941,25 @@ discharge capacity (mAh/g), resolved with the Cell Database precedence
 have no scientific rollup because summing cycles across unrelated cells and choosing one subtree
 capacity is not a meaningful sample statistic.
 
+## Damaged versus unreadable search files (Spec 131 D)
+
+The search catalog keeps `entries.failure_kind` beside an unavailable header: `format` (the
+file's own bytes failed), `timeout` (the reader's deadline) or `io` (access failure, a change
+during the read, a reader exit, or anything not proven a format error). NULL means unknown and is
+treated as retryable. Only `format` lands in the **Damaged** attention group, which has no Retry,
+is excluded from `metadata_unavailable` in `roots()`, and does not count as a scan warning, so a
+location whose only failures are damaged files is `ready`, not "Some files need attention".
+
+- `source_format_errors.source_format_damage(exc)` is the one rule: a format rejection kind or an
+  archive/XML exception (`BadZipFile`, `zlib.error`, `EOFError`, `ParseError`) in the cause
+  chain, and no `OSError` anywhere in it. `neware_excel._load` wraps `OSError` in
+  `InvalidNewareExcelError`, so the chain check is what keeps a locked workbook retryable.
+- `parsing.read_header_metadata` swallows exceptions into an error dict; its `error_damaged`
+  key carries the same verdict so the indexer need not see the exception.
+- The column is outside the Spec 127 parity snapshot's `ENTRY_COLUMNS`, and `search()` drops it
+  from items; keep failure detail out of `metadata_state` and `metadata_json`, which parity
+  compares.
+
 ## Online-only cloud files (Spec 129)
 
 OneDrive and SharePoint Files On-Demand placeholders list with their real size and modified
@@ -941,10 +971,112 @@ its space changes only these attributes and the pinned/unpinned bits, never size
 - Never read a cloud-only file without the user asking: search indexing stores it as
   `metadata_state = "online_only"`, header hints return `online_only` without reading, and the
   Load cells preview and Continue ask before downloading. The user's **Download without asking**
-  setting (`cloudFiles.ts`, local storage) lifts only those two prompts, never indexing or hints.
-- Anything that hashes or parses an existing source must stat first. Checksum source checks
-  report an online-only source with unchanged size and mtime as online without hashing it
-  (`_source_check_worker`); metadata checks already hash only on a size or mtime change.
+  setting lifts those prompts, never indexing or hints. Since Spec 131 E the server holds it
+  (`AppSetting` `online_only_auto_download`, `/api/settings/online-only-files`), because folder
+  tracking and the AI connection follow it too. The browser keeps no copy: until the server
+  answers the setting is off (`onlineOnlyAutoDownloadValue`).
+- Spec 131 E: the shared server guard is `import_inspection.online_only_refusal` (one stat, or the
+  caller's stat; nothing when the request allows the download). `/imports/inspect-paths` refuses
+  online-only paths (`source_error_kind = "online_only"`, the size in the message) unless
+  the path is in `allow_online_only_paths` or the setting is on. The app names only the files the
+  user agreed to in the ask-first dialog (the gate's `ask` resolves to `"download"`;
+  `cloudFiles.listedOnlineOnlyPaths`) or the one file a preview chose to download, so a file the
+  listing thought local is refused even in a request where the user agreed to others. The older
+  all-files boolean `allow_online_only_download` remains for other callers only; no app caller
+  sends it (`frontend/tests/cloudFiles.test.ts`). A refusal
+  carries the file's `size`; Load cells and Add continuation then ask (`askAgain`) and re-read only
+  those files with permission, and previews show the online-only notice
+  (`cloudFiles.onlineOnlyRefusals` skips paths already agreed to, so the retry never loops;
+  `previewRefusal`). Low-level `inspect_file`
+  defaults to allowing (its I/O counts are pinned by the Spec 128 tests).
+- Continued-Cell folder tracking marks a new online-only file `online_only` from the listing's
+  stat (no open or hash; `import_inspection.online_only_refusal`) unless Download without asking
+  is on. There is no Append action (Spec 131.1): the message tells the user to download it in
+  OneDrive, and once it is local the ordinary pass reads and attaches it. `online_only` is not
+  terminal, so every pass looks at it again by stat only. A waiting (unread) file keeps its place
+  in the order: later new files (all others under the default start-time ordering, whose key needs
+  the unread start time) are held as `waiting_for_earlier`. The hold is decided before inspection
+  (names only), so a held file is never hashed, opened or copied until it can follow; under
+  start-time ordering nothing is read until every waiting file is local, then all attach in order.
+  When the listing completed (`_iter_files(watch, listing)`), waiting entries whose file is gone
+  are deleted, and entries the watch's pattern or extensions no longer match are dropped on save
+  and on each pass (`prune_unmatched_waiting`), so a stale entry never holds real files back.
+  A waiting file whose size or mtime moves goes back to `pending_stability` but keeps holding
+  later files: `stability_state` is `pending_holds_order` (`holds_later_files`), also after Retry
+  and when it changes during inspection.
+  A folder check commits (`cell_folder_watch._end_write_transaction`) before each file read and
+  each chain inspection: SQLite has one writer, and a read may be a download (setting on) or a
+  slow share read, so an open write transaction there made every other writer fail with
+  "database is locked". The sessions neither autoflush nor expire on commit, so later marks are
+  written in short transactions. Because of those commits a user's Ignore can land mid-check: the
+  check re-reads the stored status just before attaching and before deleting attached rows
+  (`_ignored_now`), attaches only the files ahead of an ignored one, and expires that row so the
+  session never writes its old status back.
+- An update-after-check job never adopts a changed tail that is now online only unless Download
+  without asking is on (`library._source_adoption_skip_reason`, reason `online_only`); it stays
+  `changed`.
+- The AI tools `check_files`, `import_cells` and the continuation tools refuse online-only files
+  (`mcp_file_inspect.refuse_online_only` before the approval; the route guard after), naming the
+  size and the file only by its label while names are hidden.
+- Anything that hashes or parses an existing source must stat first. Source checks (checksum,
+  metadata, retries) never hash an online-only file unless Download without asking is on
+  (`library._online_only_unread_result`): size and mtime equal to the recorded ones mean the
+  registered file only when that recorded stat is the registered content's
+  (`source_location.snapshot_matches_registered`), so it is online (a `changed` mark stays);
+  otherwise the result is `online_only`, which leaves the source's status and recorded stat
+  untouched. Background scientific preparation (`scanner._prepare_capacity_source_worker`) skips
+  an online-only file the same way, and the startup identity bring-forward leaves it out (it
+  never stats a network path for that check: it runs on the startup thread and in
+  `POST /api/cache/scientific/prepare`). A skipped source gets back the summary state the job
+  replaced with `pending` (`scanner._capacity_prior_summary_status`).
+- A parser-identity bump re-reads every source of that format. When the bump changes no science
+  (`reader_identity.SCIENCE_EQUIVALENT_CHANGES`, any adapter; today only `gcpl22` → `gcpl23`), an
+  unpinned render of a source with no cache at the current identity reads its registered cache
+  at the predecessor (`reader_identity.usable_parser_identity`, used by
+  `resolve_source_parser_versions` and `current_source_refs`), so online-only and unreachable
+  sources stay in new analyses, recompute and the Cell Database preview with a newer-parser
+  notice. Only a file that cannot be read now without a download keeps the predecessor; a local
+  file renders at the current identity and is read again. These are request paths (result-cache
+  keys, previews, navigation), so the decision never waits on a share: an `offline` source keeps
+  the predecessor without a stat, and a network path always keeps the predecessor whatever its
+  stored `location_status` (a stored `online` says nothing about whether the share file grew, and
+  the request-thread reparse would hash it over SMB); the startup identity bring-forward, which
+  checks each source's fingerprint before reading, or Update from source moves it to the current
+  identity. Only a local path is stat'ed (`source_readable_without_download_on_request`). Steps
+  and DCIR never reparse, so they read the predecessor whenever the current-identity cache does
+  not exist yet, even for a local readable file (`reader_identity.family_parser_versions`, applied in
+  `build_analysis_request_context(family=...)`, the result key and their computes). The current identity also needs the stored
+  status `online` and, on a local path, a stat equal to the recorded registered one
+  (`source_location.stat_matches_registered`): a `changed`/`changing` source, or one whose bytes
+  moved since its last check, keeps the predecessor, because the request-path reparse
+  (`scanner.parse_file`) hashes the file and would turn it into a parse error. Other bumps
+  (Spec 123's MB column, for example) still drop such sources until their cache is rebuilt.
+  Every one of these reading decisions (and the inspection, per-file preview, request reparse and
+  startup bring-forward ones below) lives in `services/reader_identity.py` (Spec 131.1 Part 3);
+  callers ask it and keep no copy of a rule.
+- Continuation inspection of a registered chain source (Files tab, folder tracking, Add
+  continuation, the AI continuation tools, Cell merge; `files._continuation_existing_source`)
+  reads its timing from the predecessor cache whenever there is none at the current identity
+  (`reader_identity.inspection_parser_identity`, no stat), since timing is identical. When a
+  cache is missing, `continuations.enrich_source_timing(build_refusal=...)` ends a local
+  online-only placeholder's inspection with the online-only reason instead of scheduling a build
+  (unless Download without asking is on), and the build is keyed on the stored identity
+  (`cache.schedule_build(parser_identity=...)`) so no header is read on the request thread.
+- Cache cleanup and the scientific size limit treat an online-only source like an offline one
+  (`cache_maintenance._source_file_state`): rebuilding its cache would download it, and renders
+  leave the Cell out rather than download, so its cache is the only usable copy.
+- The Cycles render's source check (`analysis_engine.source_status_badges`, serial and owner-side
+  for family workers) never stats a network source stored `offline`, and stats the other network
+  sources on a small pool within one per-request waiting budget (`SourceStatBudget`); an
+  unanswered source keeps its stored status and badge. Tests use `network_paths.treat_as_network`
+  and a stat that blocks only on threads named `source-stat*`.
+- Request paths that rebuild a missing cache (Cycles, Time/Capacity, Chargeability, Rate
+  capability compute; the Cell Database cycle preview and replicate cycle frame) go through
+  `analysis_engine.request_reparse_allowed`: a local online-only placeholder is not read unless
+  Download without asking is on; the Cell is left out with a `source_online_only` badge (a grouped
+  light-blue header notice). A network path is not stat'ed there: its stored status decides
+  (`offline` is unreadable), and the CP per-file preview (`reader_identity.preview_reading`) follows
+  the same rule.
 - The live search watcher subscribes to name and last-write changes only, so hydration and
   "Free up space" raise no events. Do not add `FILE_NOTIFY_CHANGE_ATTRIBUTES` without handling
   that.
@@ -1428,6 +1560,31 @@ until the delayed no-result progress surface is eligible. Job-status observation
 while a usable plot remains visible; short navigation requests must not create polling-driven
 renders. Cached Time/Capacity availability badges reuse the current request's resolved owner
 context rather than repeating the selection and source queries.
+Source availability (Spec 131 B): cached views rebuild `source_offline`/`source_changed` badges
+from `SourceFile.location_status` only, never by statting files. The stored status is corrected by
+a fresh compute (its stat sets a missing file `offline` and puts a found `offline` file back
+`online` only when its size and mtime equal the stored stat of the registered content) and by
+source checks. Family workers hold path-less `WorkerSource` copies (`path=""`), so a worker never
+checks sources (`compute(None, ...)` skips `source_status_badges`); for a promoted Cycles miss the
+owner runs `analysis_engine.apply_source_status` after the merge with the same rule. A missing
+cache whose source was not read because it is online only or can't be found gets that cause's
+notice only, never `cache_missing` ("Recompute prepares it"); online-only also replaces the
+chain notice (`left_out_only_online`, `missing_cache_notices`). Invariant (`services/source_location.py`): on a source not marked `changed`, a
+non-null `observed_size`/`observed_mtime_ns` is a stat of the registered content; leaving
+`changed` for `offline`/`changing` clears it (use `set_location_status`), so a changed file that
+goes missing and returns is found changed again by the next hashing check instead of being put
+back online from a stat. The schema has no registered mtime; without a stored stat the source
+stays `offline` until a check hashes it. Source checks skip
+complete Cells except their sources marked `offline` or `changing`, which are rechecked alone and
+flagged `recheck_only` so an update-after-check job never adopts a complete Cell's source. A
+scheduled check rechecks each such source at most once per 24 hours (`last_source_check_at`) and
+at most `SCHEDULED_COMPLETE_RECHECK_LIMIT` per round, least recently checked first, so a
+decommissioned share does not make every round wait on SMB timeouts; manual checks recheck all. A
+recheck that ends online only or in error keeps its status but is stamped too, so such sources rotate
+behind the others instead of taking every slot. The header
+groups these badges and `cache_missing`/`cell_archived` into one notice per kind counting Cells
+(`policies/sourceAvailabilityNotice.ts`); `source_offline` badges carry `path` for its popover,
+and the MCP badge view (`mcp_cycles.plain_badges`) never forwards it.
 The Time/Capacity settings sidebar is memoized by its normalized settings, callback identities,
 and voltage-channel availability. Cycle start/end and explicit cycle selection belong to the
 separate navigation component and do not invalidate that sidebar. Its change handlers must keep

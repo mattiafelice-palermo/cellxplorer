@@ -13,7 +13,7 @@ import time
 from .import_search_diagnostics import trace
 from .index_admission import IDLE_READER_GRACE_SECONDS
 from .import_search_transport import BatchSpool, scan_spool
-from .import_search_worker import inspect_fact
+from .import_search_worker import FAILURE_IO, FAILURE_TIMEOUT, inspect_fact
 
 MAX_HEADER_READERS = 4
 # Spec 127.1: headers in flight per reader process. The input spool backpressures at
@@ -119,8 +119,9 @@ def header_reader(incoming: str, outgoing: str, metadata_enabled: bool, threads:
             continue
 
 
-def unavailable(fact):
-    return dict(fact, metadata_state="unavailable", metadata={}, metadata_version=0)
+def unavailable(fact, failure_kind=FAILURE_IO):
+    # A reader that timed out or died proves nothing about the file: retryable.
+    return dict(fact, metadata_state="unavailable", metadata={}, metadata_version=0, failure_kind=failure_kind)
 
 
 def read_headers(facts, *, readers, metadata_enabled, timeout, cancelled, reader=header_reader, admitted=lambda: True,
@@ -244,7 +245,7 @@ def read_headers(facts, *, readers, metadata_enabled, timeout, cancelled, reader
                 (isolation if lane["isolating"] else pending).appendleft((fact, entry["started"], 1))
                 return None
             raise RuntimeError("Header reader failed before starting its assigned source")
-        return unavailable(fact)
+        return unavailable(fact, FAILURE_IO if dead else FAILURE_TIMEOUT)
 
     try:
         exhausted = False
@@ -380,7 +381,7 @@ def read_headers(facts, *, readers, metadata_enabled, timeout, cancelled, reader
                                   reason="timeout", exitcode=process.exitcode)
                             retire(lane)
                             lane["inflight"].clear()
-                            yield unavailable(entry["fact"])
+                            yield unavailable(entry["fact"], FAILURE_TIMEOUT)
                         progressed = True
                         break
                     del lane["inflight"][canonical]

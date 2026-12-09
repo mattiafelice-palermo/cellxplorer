@@ -491,9 +491,12 @@ settings are retained in the normalized protocol metadata; unsupported Neware co
 are reported through `semantic_conditions_available = false`.
 
 The exact production MPR record layout currently verified here has no separate measured-current
-field for potentiostatic rows. A standalone or combined CCCV block therefore fails closed rather
-than inferring current from `dq/time`; the direct mapper's dedicated-current path is reserved for a
-future byte layout that establishes that field independently.
+field for potentiostatic rows (ID 5 holds the voltage set point there). `current_ma` therefore stays
+empty in CV rows; the direct mapper's dedicated-current path is reserved for a future byte layout
+that establishes that field independently. Since `gcpl23` (Spec 131 Part A) the adapter writes the
+display-only interval average `3600 * dq / elapsed` (ID 7 `dq`, ID 4 time) to the separate
+`derived_cv_current_ma` column inside verified CV holds; see
+`docs/agent-knowledge/canonical-cycling-data.md` ("Derived CV current").
 
 ## Bounds and ownership
 

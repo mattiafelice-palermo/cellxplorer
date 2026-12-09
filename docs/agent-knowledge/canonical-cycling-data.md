@@ -266,7 +266,8 @@ Time/Capacity trace uses the recorded elapsed clock. The combined preview must r
 verdict even if the current changes sign several times.
 
 GCPL validates current, step-local capacity and cycle assignment separately after shared layout,
-settings, clock and instrument checks. A missing CV current stays null. Agreeing signed capacity
+settings, clock and instrument checks. A missing CV current stays null in `current_ma`; its
+display-only reconstruction lives in a separate column (see the next subsection). Agreeing signed capacity
 increments and counter changes can establish polarity without estimating current. Unverified
 step attribution withholds step capacity and splits the trace at ambiguous execution boundaries.
 A failed capacity check sets both capacity columns to null and `capacity_verified=False`. The
@@ -274,6 +275,64 @@ cycle summary can still report a verified cycle, with null capacities and effici
 reasons travel with the raw frame and the cache's parser diagnostics. Test both directions of
 independence through registration, cached summaries and the actual Time/Capacity trace in
 `tests/test_biologic_closure.py`.
+
+### Derived CV current (Spec 131 Part A)
+
+In a GCPL constant-voltage hold the MPR has no current column: ID-5 holds the voltage set point, so
+`current_ma` stays NaN. Adapter `gcpl23` adds `derived_cv_current_ma`
+(`canonical_cycling.DERIVED_CV_CURRENT_COLUMN`) only when at least one value exists:
+`3600 * raw_dq_mAh[i] / (total_time_s[i] - total_time_s[i-1])`, assigned to the interval's ending
+record, at the f8 clock's own precision (real holds end with ~0.0002 s intervals; they are kept).
+`biologic_gcpl.derived_cv_current_ma` emits a value only when both endpoints are potentiostatic rows
+of one executed block whose status is a verified `CV_Chg`/`CCCV_Chg`/`CCCV_DChg`, the ending row has
+no recorded current, `dq` is finite and agrees with the block's direction, and elapsed time is
+positive. The CC-to-CV transition record, rests, step changes, a source's first record, ambiguous
+acquisition breaks and records next to a replay omission get no value. A block whose CV increments
+fail `_phase_direction`'s counter check is `Unverified`, so it derives nothing (conservative).
+
+The value is display and export only. Nothing but the Time/Capacity voltage/current view reads the
+column: `calc`, step blocks, DCIR, Chargeability, Rate capability, charge balance, cycle detection and
+`mcp_raw_data` (explicit column list) ignore it, and the golden results are unchanged. It travels as:
+raw Parquet (keyed by parser identity) → `time_capacity_path` projection (`TIME_CAPACITY_OPTIONAL_COLUMNS`
+and the compact voltage/current request list) → `stitch_raw` (per-source NaN outside) → both trace
+builders (`analysis_engine.compute_time_capacity` serial/figure path and
+`time_capacity_workers` compact/refinement path) as the optional row-aligned trace key
+`derived_cv_current_ma` → `TimeCapacityPlotCard.tsx` (its own series on the current panel, named
+"… · CV current, interval average from ΔQ/Δt", drawn with the sample's resolved current
+appearance: dash, width and markers like the recorded current) → `timeCapacityDataExport.ts`
+and `time_capacity_workers._time_capacity_export_columns` (a separate column beside recorded current)
+→ `mcp_time_capacity` (`derived_cv_current` per series plus `y.derived_cv_current` with label and
+origin, and a note) → `mcp_exports`. Zero-cycle Cells work because GCPL rows with unresolved cycles
+are display-only cycle-0 rows that every Time/Capacity read keeps. A zoomed window inside one hold
+carries only derived values (all recorded current is NaN), so the frontend's current-series check
+accepts derived values too. Display decimation adds `analysis_engine.time_capacity_cv_hold_rows`:
+each hold's final row and the gap row after it, plus run starts while they fit, all within an
+eighth of the point budget (review M4); with more holds than fit, an even spread of hold ends is
+kept and a zoomed window refines to all of them. A figure or export window
+(`display_x_range`) applies the share to its own holds (`time_capacity_window_cv_hold_rows`).
+`time_capacity_cv_hold_separators` then adds the
+gap row after any kept hold whose next kept row is in another hold, so two holds are never joined.
+The derived array is also an envelope series, which keeps a rebound after the taper. The MCP
+values (`mcp_time_capacity.downsample_with_hold_ends`) give hold ends at most half of a series'
+points, the rest to the unchanged envelope, and report `cv_hold_ends` with a note when not every
+hold end fits (review M3); each current panel keeps its derived values on its own (a C-rate
+panel with no nominal capacity has none while an mA panel does). The reusable navigation arrays (`time_capacity_reusable`) do not carry the column,
+so sources with it stay on the indexed reader: in practice every GCPL source with a verified CV
+hold (nearly every BioLogic GCPL Cell with a CCCV charge). Adding it would need a format bump and
+the hold-row decimation in the reusable path. Refinement merges pad the optional array with nulls.
+
+Cache invalidation is a parser-identity bump (`gcpl22` → `gcpl23`), not `CALC_VERSION`: the raw
+Parquet is keyed by parser identity only, and a `CALC_VERSION` bump reuses the cached raw file
+(`cache._build_verified`), so it could never add an adapter column. Saved analyses pinned to the
+older identity keep their old view until recomputed. An unpinned render with no `gcpl23` cache
+yet reads the registered `gcpl22` cache (`reader_identity.usable_parser_identity`) when the source
+is `offline`, `changed`/`changing`, on a network path (whatever its stored status), stored online
+only (unless Download without asking is on), or a local file whose size or modified time moved
+since its last check; only a local `online` file whose stat equals its recorded one is read again
+at `gcpl23` by the render. The startup identity bring-forward (which checks the fingerprint first)
+or Update from source moves the others forward. Details in `state-and-performance.md`. `scripts/compare_eclab_cv_current.py` compares
+the derived values with an EC-Lab text export per hold and interval; parity with a real EC-Lab export
+is pending the owner's export (its docstring names the variables and precision needed).
 
 CP and MB share the same quantity diagnostics and unavailable-capacity representation.
 CP resolves cycles from current polarity. MB excludes whole EIS executions before validating
@@ -367,6 +426,25 @@ before they can use the new cycle-reconstruction capability; offline sources rem
 relinked. The `gcpl12` capacity-counter profile and candidate/verified boundary is the live
 contract, so a failed row proof is metadata-only rather than a generic parse error with canonical
 capability left visible.
+
+### Adding a science-equivalent reader change (Spec 131.1 Part 3)
+
+An adapter-revision bump makes every source of that format look out of date. When the new revision
+only adds display data and every earlier value, cycle, capacity and step is unchanged, declare it
+so sources that cannot be read again yet keep their registered cache instead of dropping out:
+
+1. Bump the adapter revision as usual (the identity grammar is in `parsing._identity_for_format`).
+2. Add one `ScienceEquivalentChange(format_id, newer, older, adds)` to
+   `reader_identity.SCIENCE_EQUIVALENT_CHANGES` (any `parsing.FORMAT_*`: Neware binary/Excel,
+   Maccor text/binary/Excel, BioLogic). `newer`/`older` are the revisions, or the leading
+   component of a composite revision (BioLogic `gcpl23` in `gcpl23cpocv3`); the rest and the
+   `:cpN`/`:p1` suffixes are kept. Only the immediate predecessor falls back; chains are not
+   followed.
+3. Change no caller. Renders, previews, the Cell Database preview, continuation inspection, Steps
+   and DCIR, the per-file preview, the startup bring-forward and the MCP source times all ask
+   `reader_identity`, which owns the local/network/offline/changed/online-only rules.
+4. Never declare a change that alters a value. `tests/test_reader_identity.py` fails when an entry's
+   `newer` is no longer its format's current revision; add a fallback test for the new pair there.
 
 ## 8. How a future source format should map into the contract
 

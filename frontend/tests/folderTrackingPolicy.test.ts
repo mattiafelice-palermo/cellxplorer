@@ -3,11 +3,13 @@ import test from "node:test";
 
 import type { ImportPreview } from "../src/api.ts";
 import {
+  folderCandidateView,
   folderTrackingEligibility,
   compareFolderTrackingCandidates,
   formatFolderTrackingCadence,
   folderTrackingInlineSummary,
   folderTrackingPatternMatches,
+  folderTrackingStatusText,
   validateFolderTrackingPattern,
 } from "../src/folderTrackingPolicy.ts";
 
@@ -135,4 +137,26 @@ test("formatFolderTrackingCadence uses singular units for one interval", () => {
     }),
     "on the global schedule (every week)",
   );
+});
+
+test("an online-only folder candidate waits, with no Append and no Retry (Spec 131 E, 131.1)", () => {
+  assert.deepEqual(folderCandidateView("online_only"), { label: "Online only", onlineOnly: true, canRetry: false });
+  // Review round 2 (M2): a later file waits for the earlier online-only one; nothing to retry.
+  assert.deepEqual(folderCandidateView("waiting_for_earlier"), { label: "Waiting", onlineOnly: false, canRetry: false });
+  assert.deepEqual(folderCandidateView("malformed"), { label: "malformed", onlineOnly: false, canRetry: true });
+  // Review round 6 (L2): a file waiting to settle (also one holding later files) keeps Retry;
+  // the server keeps its hold on Retry.
+  assert.equal(folderCandidateView("pending_stability").canRetry, true);
+});
+
+test("owner item 11: the status line shows sentences, never a raw status code", () => {
+  assert.equal(folderTrackingStatusText(null, "candidates_pending"), "Some new files can't be added yet; see the files below.");
+  for (const code of ["ready", "attached", "waiting_for_stability", "attach_failed", "folder_missing", "failed"]) {
+    const text = folderTrackingStatusText(undefined, code);
+    assert.doesNotMatch(text, /_/, code);
+    assert.match(text, /\.$/, code);
+  }
+  assert.equal(folderTrackingStatusText("Folder tracking is disabled.", "ready"), "Folder tracking is disabled.");
+  assert.equal(folderTrackingStatusText(null, null), "Waiting for the next source-monitor pass.");
+  assert.equal(folderTrackingStatusText(null, "some_new_code"), "some new code");
 });

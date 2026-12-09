@@ -15,7 +15,7 @@ from typing import Any, Iterable
 from sqlalchemy.orm import Session
 
 from ..models import CellFolderWatch, CellFolderWatchCandidate, SourceFile, Test, TestFile
-from . import import_inspection, parsing
+from . import cloud_files, import_inspection, parsing
 from .source_extensions import MACCOR_CHANNEL_FORMAT, extension_key, source_suffix
 from .source_paths import display_source_path, resolved_source_io_path, source_io_path
 
@@ -33,6 +33,50 @@ TERMINAL_CANDIDATE_STATUSES = {
     "attach_failed",
     "ignored",
 }
+# Spec 131 E / 131.1: a new online-only (OneDrive/SharePoint) file is never
+# opened, hashed or downloaded by folder tracking unless Download without asking
+# is on. It waits, with its size and plain advice; once the user downloads it in
+# OneDrive it is an ordinary local file and the next check adds it. The status is
+# not terminal: a waiting file is looked at (by stat only) on every pass.
+ONLINE_ONLY_STATUS = "online_only"
+# Spec 131 review round 2 (M2): a file that waits because it is online only
+# keeps its place in the order. Every later new file of the same folder waits
+# for it (with the default timestamp ordering, whose key needs the unread
+# file's start time, every other new file), so sources are never appended out
+# of order. The hold is decided from the listing, before any file is read.
+WAITING_FOR_EARLIER_STATUS = "waiting_for_earlier"
+# Review round 3 (L3): waiting entries whose file a complete folder listing no
+# longer shows (deleted or renamed) are dropped, so they hold nothing back.
+PRUNABLE_WAITING_STATUSES = frozenset({ONLINE_ONLY_STATUS, WAITING_FOR_EARLIER_STATUS})
+# Review round 5 (L1): a waiting file whose size or modified time moves goes
+# back to a stability wait, but it still holds every file it held before, so a
+# later file is never appended ahead of it. The wait is marked in
+# `stability_state` (no schema change); it ends when the file settles and is
+# either refused as online only again (and waits) or read.
+HOLDING_STABILITY_STATE = "pending_holds_order"
+
+
+def waiting_for_earlier_message(filename: str, ordering_rule: str, *, online_only: bool = True) -> str:
+    """Why a file waits; `online_only` is False when the holding file is a local one still settling."""
+    state, until = ("is stored online only", "is downloaded") if online_only else ("is still changing", "has stopped changing")
+    if ordering_rule == "filename":
+        return (
+            f"Waiting for {filename}, which comes first and {state}. "
+            f"This file follows on its own once that one {until}."
+        )
+    return (
+        f"Waiting for {filename}, which {state}: its place in the order is "
+        f"known only once it {until}. This file follows on its own."
+    )
+
+
+def online_only_candidate_message(size: int | None) -> str:
+    return (
+        f"Stored online only ({cloud_files.format_download_size(size)}). "
+        "Download it in OneDrive and tracking will add it."
+    )
+
+
 BASELINE_CANDIDATE_MESSAGE = (
     "Already present when folder tracking was enabled and not selected for this Cell. "
     "Retry to include it deliberately."
@@ -200,7 +244,8 @@ def candidate_order_key(
     )
 
 
-def _iter_files(watch: CellFolderWatch) -> Iterable[Path]:
+def _iter_files(watch: CellFolderWatch, listing: dict[str, bool] | None = None) -> Iterable[Path]:
+    """The folder's files; ``listing["complete"]`` is set once the whole listing was read."""
     root = source_io_path(watch.folder_path)
     try:
         for entry in root.iterdir():
@@ -209,6 +254,8 @@ def _iter_files(watch: CellFolderWatch) -> Iterable[Path]:
                 yield path
     except OSError:
         return
+    if listing is not None:
+        listing["complete"] = True
 
 
 def preview_watch_files(config: dict[str, Any], *, limit: int = 200) -> dict[str, Any]:
@@ -247,6 +294,18 @@ def preview_watch_files(config: dict[str, Any], *, limit: int = 200) -> dict[str
         "truncated": len(matching) > len(bounded),
         "error": None,
     }
+
+
+def holds_later_files(candidate: CellFolderWatchCandidate) -> bool:
+    """A waiting file, or one that was waiting and now waits to settle (review round 5, L1)."""
+    if candidate.status in PRUNABLE_WAITING_STATUSES:
+        return True
+    return candidate.status == "pending_stability" and candidate.stability_state == HOLDING_STABILITY_STATE
+
+
+def _waiting_order_key(candidate: CellFolderWatchCandidate) -> tuple[Any, ...]:
+    """Order among files not yet read: their names (nothing else is known)."""
+    return _natural_filename_key(candidate.filename or ""), candidate.id or 0
 
 
 def _candidate_payload(candidate: CellFolderWatchCandidate) -> dict[str, Any]:
@@ -386,7 +445,39 @@ def create_or_update_watch(
     db.flush()
     if is_new:
         initialize_watch_baseline(db, watch)
+    else:
+        prune_unmatched_waiting(db, watch)
     return watch
+
+
+def prune_unmatched_waiting(db: Session, watch: CellFolderWatch) -> int:
+    """Drop waiting entries the watch's extensions or filename pattern no longer match.
+
+    Review round 6 (L3): after the watch's settings change, the folder check
+    filters those files out and would never re-mark them, so they would hold
+    real files back. Names only; no file is touched.
+    """
+    removed = 0
+    for candidate in (
+        db.query(CellFolderWatchCandidate)
+        .filter(
+            CellFolderWatchCandidate.watch_id == watch.id,
+            CellFolderWatchCandidate.status.in_(sorted({*PRUNABLE_WAITING_STATUSES, "pending_stability"})),
+        )
+        .all()
+    ):
+        if not holds_later_files(candidate):
+            continue
+        path = Path(candidate.path)
+        if _matches_extension(path, watch.extensions) and matches_filename(
+            path.name, watch.pattern_kind, watch.pattern
+        ):
+            continue
+        db.delete(candidate)
+        removed += 1
+    if removed:
+        db.flush()
+    return removed
 
 
 def _candidate_for(db: Session, watch_id: int, path: str) -> CellFolderWatchCandidate:
@@ -419,10 +510,14 @@ def _mark_candidate(
     status: str,
     message: str | None = None,
     attempt: bool = False,
+    holds_order: bool = False,
 ) -> None:
     candidate.status = status
     candidate.message = message
-    candidate.stability_state = "stable" if status not in {"pending_stability"} else "pending"
+    if status == "pending_stability":
+        candidate.stability_state = HOLDING_STABILITY_STATE if holds_order else "pending"
+    else:
+        candidate.stability_state = "stable"
     if attempt:
         candidate.attempt_count += 1
 
@@ -464,6 +559,38 @@ def _finding_message(analysis: dict[str, Any], severity: str) -> str | None:
     return "; ".join(messages) if messages else None
 
 
+def _end_write_transaction(db: Session) -> None:
+    """Commit what this check has written so far (Spec 131 review round 7, M1).
+
+    Called before a file is read (with Download without asking on, a read may
+    be a download) and before the chain is inspected: SQLite holds one writer at
+    a time, so an open write transaction there would make every other writer
+    wait and fail with "database is locked" for the whole read. The session neither autoflushes
+    nor expires on commit, so what follows writes in short transactions only.
+    """
+    db.commit()
+
+
+def _ignored_now(db: Session, candidates: list[CellFolderWatchCandidate]) -> set[int]:
+    """Ids among `candidates` the user ignored since this check last wrote them.
+
+    The check commits before every read (`_end_write_transaction`), so an
+    Ignore can land in between; this reads the stored status, not the session's.
+    """
+    ids = [candidate.id for candidate in candidates if candidate.id is not None]
+    if not ids:
+        return set()
+    rows = db.query(CellFolderWatchCandidate.id).filter(
+        CellFolderWatchCandidate.id.in_(ids),
+        CellFolderWatchCandidate.status == "ignored",
+    )
+    ignored = {row[0] for row in rows}
+    for candidate in candidates:
+        if candidate.id in ignored:
+            db.expire(candidate)  # the session's copy must not write back the old status
+    return ignored
+
+
 def _scan_one_watch(
     db: Session,
     watch: CellFolderWatch,
@@ -482,6 +609,7 @@ def _scan_one_watch(
 
     watch.folder_last_seen_at = now
     watch.last_error = None
+    prune_unmatched_waiting(db, watch)
     _test, links = _source_chain(db, watch.cell_id)
     existing_paths = {
         str(resolved_source_io_path(link.file.path))
@@ -490,11 +618,16 @@ def _scan_one_watch(
     }
     existing_hashes = {link.file.hash for link in links if link.file is not None}
     candidates: list[tuple[CellFolderWatchCandidate, Any]] = []
+    waiting_unread: list[CellFolderWatchCandidate] = []
+    listed_paths: set[str] = set()
+    to_inspect: list[tuple[Path, str, CellFolderWatchCandidate]] = []
+    listing = {"complete": False}
     pending = 0
     unresolved = 0
 
-    for path in _iter_files(watch):
+    for path in _iter_files(watch, listing):
         normalized = str(path.resolve())
+        listed_paths.add(normalized)
         if normalized in existing_paths:
             db.query(CellFolderWatchCandidate).filter(
                 CellFolderWatchCandidate.watch_id == watch.id,
@@ -519,13 +652,17 @@ def _scan_one_watch(
             or candidate.observed_mtime_ns != stat.st_mtime_ns
         )
         if signature_changed:
+            holds = holds_later_files(candidate)
             candidate.observed_size = stat.st_size
             candidate.observed_mtime_ns = stat.st_mtime_ns
             candidate.first_seen_at = now
             candidate.last_seen_at = now
             candidate.hash = None
             candidate.attempt_count = 0
-            _mark_candidate(candidate, status="pending_stability", message="Waiting for the file to stop changing.")
+            _mark_candidate(candidate, status="pending_stability", message="Waiting for the file to stop changing.",
+                            holds_order=holds)
+            if holds:
+                waiting_unread.append(candidate)
             pending += 1
             continue
         candidate.last_seen_at = now
@@ -534,9 +671,64 @@ def _scan_one_watch(
             continue
         first_seen = _aware(candidate.first_seen_at) or now
         if (now - first_seen).total_seconds() < max(0.0, stability_seconds):
-            _mark_candidate(candidate, status="pending_stability", message="Waiting for the file to stop changing.")
+            holds = holds_later_files(candidate)
+            _mark_candidate(candidate, status="pending_stability", message="Waiting for the file to stop changing.",
+                            holds_order=holds)
+            if holds:
+                waiting_unread.append(candidate)
             pending += 1
             continue
+        # Spec 131 E: the shared guard, on the listing's stat: an online-only
+        # file is not opened, hashed or downloaded unless Download without
+        # asking is on. It waits until the user downloads it (131.1).
+        refusal = import_inspection.online_only_refusal(
+            normalized, allow_download=False, stat=stat, db=db,
+        )
+        if refusal is not None:
+            _mark_candidate(candidate, status=ONLINE_ONLY_STATUS, message=online_only_candidate_message(refusal.size))
+            waiting_unread.append(candidate)
+            unresolved += 1
+            continue
+        to_inspect.append((path, normalized, candidate))
+
+    if listing["complete"]:
+        # Review round 3 (L3): a waiting entry whose file is gone from the
+        # folder (deleted or renamed) no longer holds anything back.
+        for candidate in (
+            db.query(CellFolderWatchCandidate)
+            .filter(
+                CellFolderWatchCandidate.watch_id == watch.id,
+                CellFolderWatchCandidate.status.in_(sorted(PRUNABLE_WAITING_STATUSES)),
+            )
+            .all()
+        ):
+            if candidate.path not in listed_paths:
+                db.delete(candidate)
+    # Review rounds 2 (M2) and 3 (L1): files still waiting unread (or settling
+    # after waiting) hold back every later new file. The hold is decided before
+    # a file is read, so a held file is not hashed, opened or copied until it can
+    # follow. Filename order needs names only; with the start-time order every
+    # other new file waits.
+    earliest = min(waiting_unread, key=_waiting_order_key) if waiting_unread else None
+    earliest_key = _natural_filename_key(earliest.filename or "") if earliest is not None else None
+    late_holders: list[CellFolderWatchCandidate] = []
+    for path, normalized, candidate in to_inspect:
+        held = earliest is not None and (
+            watch.ordering_rule != "filename"
+            or _natural_filename_key(candidate.filename or "") > earliest_key
+        )
+        if held:
+            candidate.hash = None
+            _mark_candidate(
+                candidate,
+                status=WAITING_FOR_EARLIER_STATUS,
+                message=waiting_for_earlier_message(
+                    earliest.filename, watch.ordering_rule, online_only=earliest.status == ONLINE_ONLY_STATUS,
+                ),
+            )
+            pending += 1
+            continue
+        _end_write_transaction(db)
         try:
             inspection = import_inspection.inspect_file(normalized)
         except import_inspection.SourceInspectionRejection as exc:
@@ -553,6 +745,7 @@ def _scan_one_watch(
             or post_inspection_stat.st_size != inspection.size
             or post_inspection_stat.st_mtime_ns != inspection.mtime_ns
         ):
+            holds = holds_later_files(candidate)
             candidate.observed_size = post_inspection_stat.st_size if post_inspection_stat else None
             candidate.observed_mtime_ns = post_inspection_stat.st_mtime_ns if post_inspection_stat else None
             candidate.first_seen_at = now
@@ -561,7 +754,10 @@ def _scan_one_watch(
                 candidate,
                 status="pending_stability",
                 message="The file changed during inspection; waiting for it to settle.",
+                holds_order=holds,
             )
+            if holds:
+                late_holders.append(candidate)
             pending += 1
             continue
         candidate.hash = inspection.hash
@@ -603,6 +799,27 @@ def _scan_one_watch(
             unresolved += 1
             continue
         candidates.append((candidate, inspection))
+
+    if late_holders:
+        # Review round 5 (L1): a waiting file that changed while it was read
+        # in this check holds the files it would have held, here as well.
+        late = min(late_holders, key=_waiting_order_key)
+        late_key = _natural_filename_key(late.filename or "")
+        kept: list[tuple[CellFolderWatchCandidate, Any]] = []
+        for candidate, inspection in candidates:
+            if watch.ordering_rule == "filename" and _natural_filename_key(candidate.filename or "") < late_key:
+                kept.append((candidate, inspection))
+                continue
+            candidate.hash = None
+            _mark_candidate(
+                candidate,
+                status=WAITING_FOR_EARLIER_STATUS,
+                message=waiting_for_earlier_message(
+                    late.filename, watch.ordering_rule, online_only=late.status == ONLINE_ONLY_STATUS,
+                ),
+            )
+            pending += 1
+        candidates = kept
 
     ordered = sorted(
         candidates,
@@ -683,6 +900,7 @@ def _scan_one_watch(
         request = _candidate_request(candidate, inspection)
         requests.append(request)
         inspected_candidates.append(item)
+        _end_write_transaction(db)
         try:
             analysis = files.inspect_cell_continuation_sources(
                 watch.cell_id,
@@ -726,6 +944,19 @@ def _scan_one_watch(
                     status="blocked_by_finding",
                     message="Attachment stopped at an earlier candidate; resolve it before continuing.",
                 )
+    # An Ignore that landed while the chain was inspected wins: attach only the
+    # files ahead of it; the rest are checked again next time.
+    ignored = _ignored_now(db, [candidate for candidate, _inspection in attachable])
+    for index, (candidate, _inspection) in enumerate(attachable):
+        if candidate.id in ignored:
+            attachable = attachable[:index]
+            if not attachable and stop_index is None:
+                remaining = len(ordered) - 1
+                watch.last_scan_at = now
+                watch.last_status = "ready" if remaining == 0 else "waiting_for_stability"
+                watch.consecutive_failures = 0
+                return {"status": watch.last_status, "attached": 0, "pending": remaining}
+            break
     if not attachable:
         watch.last_scan_at = now
         watch.last_status = "candidates_pending"
@@ -750,8 +981,10 @@ def _scan_one_watch(
         watch.consecutive_failures += 1
         return {"status": watch.last_status, "attached": 0, "pending": len(ordered)}
 
+    ignored = _ignored_now(db, [candidate for candidate, _inspection in attachable])
     for candidate, _inspection in attachable:
-        db.delete(candidate)
+        if candidate.id not in ignored:
+            db.delete(candidate)
     watch.last_scan_at = now
     watch.last_status = "attached"
     watch.last_error = None
@@ -812,8 +1045,12 @@ def reset_candidate(db: Session, cell_id: int, candidate_id: int) -> CellFolderW
     if candidate is None:
         raise ValueError("Folder-tracking candidate was not found.")
     now = utcnow()
+    # Review round 6 (L2): a Retry on a file that holds later files back (one
+    # waiting to settle after it was waiting) keeps holding them, so a later
+    # file is never appended ahead of it.
+    holds = holds_later_files(candidate)
     candidate.status = "pending_stability"
-    candidate.stability_state = "pending"
+    candidate.stability_state = HOLDING_STABILITY_STATE if holds else "pending"
     candidate.message = None
     candidate.attempt_count = 0
     candidate.first_seen_at = now

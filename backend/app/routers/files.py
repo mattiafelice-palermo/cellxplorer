@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Callable, Literal
 
 from ..services.process_priority import apply_background_thread_priority, process_pool_executor
+from ..services import cloud_files
+from ..services import source_location
 from ..services.cloud_files import path_cloud_only, stat_cloud_only
 from ..services.source_registration import cell_owned_sources
 from ..services import import_inspection
@@ -105,6 +107,12 @@ def _load_scanner():
     return module
 
 
+def _load_reader_identity():
+    from ..services import reader_identity as module
+
+    return module
+
+
 def _load_continuations():
     from ..services import continuations as module
 
@@ -159,6 +167,7 @@ cache = LazyModule(_load_cache)
 calc = LazyModule(_load_calc)
 parsing = LazyModule(_load_parsing)
 scanner = LazyModule(_load_scanner)
+reader_identity = LazyModule(_load_reader_identity)
 continuations = LazyModule(_load_continuations)
 stitch = LazyModule(_load_stitch)
 continuation_preview = LazyModule(_load_continuation_preview)
@@ -1835,6 +1844,14 @@ class ImportPathInspectRequest(BaseModel):
     # follows. Only import flows set it; previews and continuation checks
     # never register, so they would only fill the pool.
     keep_copies: bool = False
+    # Spec 131 E: online-only (OneDrive/SharePoint) files are refused unless the
+    # request allows the download or Download without asking is on. Load cells
+    # sends it only after its ask-first dialog (or for files it knows are local).
+    # Review round 7 (L1): the app sends ``allow_online_only_paths``, the files the
+    # user agreed to download; any other online-only file is refused with its
+    # size. The boolean (every file) is kept for older callers only.
+    allow_online_only_download: bool = False
+    allow_online_only_paths: list[str] = Field(default_factory=list)
 
 
 class ImportHeaderHintsRequest(BaseModel):
@@ -3094,6 +3111,11 @@ def inspect_import_paths(req: ImportPathInspectRequest, db: Session = Depends(ge
             "network_io": network_io,
             "keep_copies": req.keep_copies,
         }
+        # Spec 131 E: the setting is read once here, not in every worker.
+        if not req.allow_online_only_download and not cloud_files.auto_download_enabled(db):
+            inspect_kwargs["allow_online_only"] = False
+            if req.allow_online_only_paths:
+                inspect_kwargs["allow_online_only_paths"] = list(req.allow_online_only_paths)
         if req.read_mode != "safe":
             inspect_kwargs["read_mode"] = req.read_mode
         inspections = import_inspection.inspect_files(req.paths, **inspect_kwargs)
@@ -3130,6 +3152,8 @@ def inspect_import_paths(req: ImportPathInspectRequest, db: Session = Depends(ge
                 kind = rejection.kind if rejection is not None else outcome.error_kind
                 if kind is not None:
                     failure["source_error_kind"] = kind
+                if rejection is None and outcome.size is not None:
+                    failure["size"] = outcome.size
                 failures.append(failure)
                 if job_id is not None:
                     background_jobs.update_item(
@@ -3209,7 +3233,9 @@ def _continuation_existing_source(
         "key": f"existing-{sf.id}",
         "kind": "existing",
         "read_mode": parsing.source_read_mode(sf),
-        "expected_parser_version": parsing.current_parser_identity_for_source(sf),
+        # Spec 131 review round 7 (H1): a registered science-equivalent cache
+        # counts as present for an inspection (`reader_identity`).
+        "expected_parser_version": reader_identity.inspection_parser_identity(sf),
         "source_file_id": sf.id,
         "filename": sf.filename,
         "source_path": sf.path,
@@ -3245,7 +3271,12 @@ def _continuation_existing_source(
         "metadata_only": bool(capability["metadata_only"]),
         "capability_warning": capability["warning"],
     }
-    return continuations.enrich_source_timing(source, source_path=Path(sf.path) if sf.path else None)
+    return continuations.enrich_source_timing(
+        source,
+        source_path=Path(sf.path) if sf.path else None,
+        known_parser_identity=True,
+        build_refusal=lambda: reader_identity.inspection_build_refusal(sf),
+    )
 
 
 def metadata_only_capability_detail(sf: SourceFile) -> dict[str, object]:
@@ -7057,7 +7088,7 @@ def parse_file(file_id: int, db: Session = Depends(get_db)):
         raise HTTPException(404, "No such file")
     ensure_source_can_produce_canonical_cycling(sf)
     if not Path(sf.path).exists():
-        sf.location_status = "offline"
+        source_location.set_location_status(sf, "offline")
         db.commit()
         raise HTTPException(409, "Source file is offline; cannot parse")
     return file_dict(scanner.parse_file(db, sf))
@@ -7103,12 +7134,25 @@ def preview_file(file_id: int, kind: str = "cycles", db: Session = Depends(get_d
         raise HTTPException(404, "No such file")
     ensure_source_can_produce_canonical_cycling(sf)
     expected = parsing.current_parser_identity_for_source(sf)
+    preview_identity = None
     if (parsing._has_cp_electrodes(sf.header_meta) and sf.parser_version != expected):
-        if not Path(sf.path).is_file():
+        # Review rounds 8 (L3) and 9 (L2): the request-path reading rules.
+        reading = reader_identity.preview_reading(sf, expected)
+        if reading.action == "cache":
+            preview_identity = reading.identity
+        elif reading.action == "file_missing":
             raise HTTPException(409, "The corrected CP voltage cache needs the original source file; restore it and prepare the cache again.")
-        scanner.parse_file(db, sf)
-        if sf.parse_status == "error":
-            raise HTTPException(422, f"Parse failed: {sf.parse_error}")
+        elif reading.action == "reparse":
+            scanner.parse_file(db, sf)
+            if sf.parse_status == "error":
+                raise HTTPException(422, f"Parse failed: {sf.parse_error}")
+        else:
+            raise HTTPException(
+                409,
+                "The corrected CP voltage cache isn't prepared yet, and the source file can't be read "
+                "here now: it is stored online only, on a network share, or changed since it was "
+                "last checked. Update it from source or prepare the cache again.",
+            )
     if sf.parse_status != "parsed":
         if not Path(sf.path).exists():
             raise HTTPException(409, "File is offline and has no cache yet")
@@ -7116,7 +7160,7 @@ def preview_file(file_id: int, kind: str = "cycles", db: Session = Depends(get_d
         if sf.parse_status == "error":
             raise HTTPException(422, f"Parse failed: {sf.parse_error}")
 
-    pv = sf.parser_version or (
+    pv = preview_identity or sf.parser_version or (
         parsing.current_parser_identity_for_source(sf) or parsing.PARSER_VERSION
     )
     if kind == "raw":

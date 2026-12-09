@@ -1,4 +1,5 @@
 import { importSourcePathKey } from "../importSourceReadability";
+import { useFocusAfterRemoval } from "../useFocusAfterRemoval";
 import { buildImportFolderTree, flattenImportFolderTree, type FolderImportNode } from "../importFolderTree";
 import { CellMassInput } from "../components/CellMassInput";
 import { inspectPathsWithReadModes, mprReadModeForPath, type MprReadModes } from "../mprReadMode";
@@ -82,7 +83,7 @@ import {
   reviewNameConflicts,
   serverNameConflicts,
 } from "../importReviewConflicts";
-import { ONLINE_ONLY_LABEL, onlineOnlyDownload } from "../cloudFiles";
+import { ONLINE_ONLY_LABEL, listedOnlineOnlyPaths, onlineOnlyDownload, onlineOnlyRefusals, previewRefusal, OnlineOnlyRefusedError, withAgreedPaths } from "../cloudFiles";
 import { ONLINE_ONLY_ICON_COLOR } from "../cloudFiles";
 import { OnlineOnlyDownloadModal, OnlineOnlyFileIcon, useOnlineOnlyAutoDownload, useOnlineOnlyImportGate } from "../components/OnlineOnlyDownload";
 
@@ -130,8 +131,11 @@ import {
 import { estimateImportTiming, readImportTimingHistory } from "../importTiming";
 import {
   cleanupStagedReplicateGroups,
+  focusAfterDraftRemoval,
+  toggleReviewCardSelection,
   isRegisteredExactDuplicate,
   removeStagedDraft,
+  type DraftRemovalFocus,
 } from "../importDraftPolicy";
 import {
   importRegistrationSuccessMessage,
@@ -322,6 +326,18 @@ const FOLDER_IMPORT_ROW_OVERSCAN = 8;
 const IMPORT_DRAFT_ROW_HEIGHT = 104;
 const IMPORT_DRAFT_ROW_OVERSCAN = 6;
 
+function folderSelectionDownload(files: readonly FolderImportCandidate[]) {
+  return onlineOnlyDownload(files.map((file) => ({ path: file.path ?? file.relative_path, kind: "file" as const, size: file.size, online_only: file.online_only })));
+}
+
+/**
+ * Review round 2 (L3): the folder review asked (Spec 129 I) exactly when a selected file is online only.
+ * Review round 7 (L1): the agreement covers those files only, named one by one.
+ */
+function folderSelectionAgreedPaths(files: readonly FolderImportCandidate[]): string[] {
+  return listedOnlineOnlyPaths(files);
+}
+
 function folderCandidateKey(candidate: FolderImportCandidate) {
   return candidate.path ?? candidate.relative_path;
 }
@@ -427,27 +443,46 @@ function FolderImportSelectionModal({
   const focusedReadMode = focusedCandidate?.path
     ? mprReadModeForPath(focusedCandidate.path)
     : "safe";
-  const focusedOnlineOnly = Boolean(focusedCandidate?.online_only && focusedCandidate.path
+  // Review round 2 (L3): a file the listing thought local but the server
+  // refused as online only asks first like any other online-only file.
+  const [refusedOnlineOnly, setRefusedOnlineOnly] = useState<ReadonlySet<string>>(new Set());
+  const focusedOnlineOnly = Boolean(focusedCandidate?.path
+    && (focusedCandidate.online_only || refusedOnlineOnly.has(focusedCandidate.path))
     && !onlineOnlyAutoDownload && !previewDownloadAllowed.has(focusedCandidate.path));
   const confirmSelection = (files: FolderImportCandidate[]) => {
-    const download = onlineOnlyDownload(files.map((file) => ({ path: file.path ?? file.relative_path, kind: "file" as const, size: file.size, online_only: file.online_only })));
+    const download = folderSelectionDownload(files);
     if (download.count > 0 && !onlineOnlyAutoDownload) setOnlineOnlyConfirm({ ...download, files });
     else onConfirm(files);
   };
   const previewQuery = useQuery({
-    queryKey: ["folder-import-preview", focusedCandidate?.path, focusedReadMode],
+    queryKey: [
+      "folder-import-preview", focusedCandidate?.path, focusedReadMode,
+      onlineOnlyAutoDownload || previewDownloadAllowed.has(focusedCandidate?.path ?? ""),
+    ],
     queryFn: async ({ signal }) => {
+      const path = focusedCandidate?.path ?? "";
       const result = await post<ImportInspectResult>("/api/imports/inspect-paths", {
-        paths: [focusedCandidate?.path],
+        paths: [path],
         read_mode: focusedReadMode,
+        // Spec 131 E / review round 2 (L3): the download permission only after
+        // the user chose Download and preview, or with Download without asking.
+        // Review round 7 (L1): named, so only this file may download.
+        allow_online_only_paths: onlineOnlyAutoDownload || previewDownloadAllowed.has(path) ? [path] : [],
       }, { signal });
       if (result.files[0]) return result.files[0];
+      const refusal = previewRefusal(result.failures[0]);
+      if (refusal) throw refusal;
       throw new Error(result.failures[0]?.error ?? "This file could not be inspected for preview.");
     },
     enabled: opened && Boolean(focusedCandidate?.path) && !focusedOnlineOnly,
     staleTime: Infinity,
     placeholderData: (previous) => previous,
   });
+  useEffect(() => {
+    const path = focusedCandidate?.path;
+    if (!path || !(previewQuery.error instanceof OnlineOnlyRefusedError)) return;
+    setRefusedOnlineOnly((current) => (current.has(path) ? current : new Set([...current, path])));
+  }, [focusedCandidate?.path, previewQuery.error]);
 
   useEffect(() => {
     const newSelectionSession = opened && (
@@ -670,7 +705,7 @@ function FolderImportSelectionModal({
           <Paper withBorder p="xs" style={{ flex: "none" }}>
             <Group justify="space-between" align="center" gap="xs" wrap="nowrap">
               <Group gap="xs" wrap="nowrap" style={{ flex: 1, minWidth: 0 }}>
-                <IconInfoCircle size={15} color="var(--mantine-color-blue-6)" style={{ flex: "none" }} />
+                <IconInfoCircle size={15} color="var(--mantine-color-dimmed)" style={{ flex: "none" }} />
                 <Text size="xs" fw={600} truncate>
                   {skippedSummaryText}
                 </Text>
@@ -833,6 +868,7 @@ function FolderImportSelectionModal({
                         onClick={() => toggleFolder(row.node)}
                       >
                         <Checkbox
+                          aria-label={`Folder ${row.node.name}`}
                           checked={nodeKeys.length > 0 && selectedCount === nodeKeys.length}
                           indeterminate={selectedCount > 0 && selectedCount < nodeKeys.length}
                           readOnly
@@ -874,6 +910,7 @@ function FolderImportSelectionModal({
                       }}
                     >
                       <Checkbox
+                        aria-label={candidate.filename}
                         checked={selected.has(key)}
                         disabled={failed}
                         readOnly
@@ -1422,6 +1459,28 @@ function ImportModal({
     setReplicateGroups(next.groups);
     onRemoveSource(stagedName);
   };
+  // Spec 131 F2: after a card's X, focus moves to the card that takes its place,
+  // or to the list heading when none is left, instead of falling to the page.
+  const loadedFilesHeadingRef = useRef<HTMLParagraphElement | null>(null);
+  const requestFocusAfterRemoval = useFocusAfterRemoval(
+    drafts,
+    (item) => item.staged_name,
+    (target: DraftRemovalFocus) => {
+      const card = target.kind === "card"
+        ? loadedFilesViewportRef.current?.querySelector<HTMLElement>(
+          `[data-staged-name="${CSS.escape(target.stagedName)}"]`,
+        )
+        : null;
+      (card ?? loadedFilesHeadingRef.current)?.focus();
+    },
+  );
+  const removeCard = (stagedName: string) => {
+    requestFocusAfterRemoval(
+      stagedName,
+      focusAfterDraftRemoval(drafts.map((item) => item.staged_name), stagedName),
+    );
+    removeSource(stagedName);
+  };
 
   const selectedNames = useMemo(() => Array.from(selectedStagedNames), [selectedStagedNames]);
   const stagedNameToDraft = useMemo(
@@ -1589,13 +1648,12 @@ function ImportModal({
     );
   };
 
-  const toggleSelectedStagedName = (stagedName: string) => {
-    setSelectedStagedNames((current) => {
-      const next = new Set(current);
-      if (next.has(stagedName)) next.delete(stagedName);
-      else next.add(stagedName);
-      return next;
-    });
+  const reviewSelectionAnchor = useRef<string | null>(null);
+  const toggleSelectedStagedName = (stagedName: string, shiftKey = false) => {
+    const order = drafts.map((item) => item.staged_name);
+    const anchor = reviewSelectionAnchor.current;
+    setSelectedStagedNames((current) => toggleReviewCardSelection(order, current, anchor, stagedName, shiftKey));
+    reviewSelectionAnchor.current = stagedName;
   };
 
   const handleFileDragStart = (
@@ -2374,7 +2432,7 @@ function ImportModal({
               >
                 <Stack gap="xs" style={{ flex: 1, minHeight: 0 }}>
                   <Group justify="space-between" wrap="nowrap" style={{ flex: "none" }}>
-                    <Text size="sm" fw={700}>
+                    <Text ref={loadedFilesHeadingRef} size="sm" fw={700} tabIndex={-1}>
                       Loaded files
                     </Text>
                    <Badge size="xs" variant="light">
@@ -2457,9 +2515,10 @@ function ImportModal({
                                  <Group align="start" wrap="nowrap">
                                    <Checkbox
                                      mt={2}
+                                     aria-label={`Select ${item.filename}`}
                                      checked={checked}
                                      onClick={(event) => event.stopPropagation()}
-                                     onChange={() => toggleSelectedStagedName(item.staged_name)}
+                                     onChange={(event) => toggleSelectedStagedName(item.staged_name, Boolean((event.nativeEvent as MouseEvent).shiftKey))}
                                    />
                                    <Stack gap={2} style={{ flex: 1, minWidth: 0 }}>
                                      <Text size="sm" fw={index === active ? 700 : 500} truncate>
@@ -2512,7 +2571,7 @@ function ImportModal({
                                      disabled={save.isPending}
                                      onClick={(event) => {
                                        event.stopPropagation();
-                                       removeSource(item.staged_name);
+                                       removeCard(item.staged_name);
                                      }}
                                    >
                                      <IconX size={14} />
@@ -2549,7 +2608,7 @@ function ImportModal({
                 <Group gap="xs">
                   {draft.import_match && !(draft.import_match.kind === "exact_duplicate" && draft.import_match.registered) && !(draft.import_match.kind === "possible_update" && (batchDuplicates.has(draft.staged_name) || nameConflicts.byStagedName.has(draft.staged_name))) && (
                     <Badge
-                      color={draft.import_match.kind === "possible_update" ? "blue" : "orange"}
+                      color={draft.import_match.kind === "possible_update" ? "gray" : "orange"}
                       variant="light"
                     >
                       {draft.import_match.kind === "exact_duplicate" ? "indexed" : "similar file"}
@@ -2790,7 +2849,7 @@ function ImportModal({
 
               {draft.import_match && !(draft.import_match.kind === "exact_duplicate" && draft.import_match.registered) && !(draft.import_match.kind === "possible_update" && (batchDuplicates.has(draft.staged_name) || nameConflicts.byStagedName.has(draft.staged_name))) && (
                 <Alert
-                  color={draft.import_match.kind === "possible_update" ? "blue" : "orange"}
+                  color={draft.import_match.kind === "possible_update" ? "gray" : "orange"}
                   icon={draft.import_match.kind === "possible_update" ? <IconInfoCircle size={16} /> : <IconAlertTriangle size={16} />}
                 >
                   {draft.import_match.kind === "exact_duplicate" ? (
@@ -3073,6 +3132,7 @@ function useImportRequestControl(
     readModes = {},
     knownSizes,
     reuse = false,
+    allowOnlineOnlyPaths = [],
   }: {
     paths: string[];
     append: boolean;
@@ -3081,6 +3141,11 @@ function useImportRequestControl(
     knownSizes?: Record<string, number>;
     /** Use the files kept from the previous inspection instead of reading them again. */
     reuse?: boolean;
+    /**
+     * Review round 2 (L3) / round 7 (L1): the online-only files of this request
+     * the user agreed to download; any other online-only file is refused.
+     */
+    allowOnlineOnlyPaths?: readonly string[];
   }) => {
     const { reused, toInspect } = reuse
       ? reuseImportInspection(paths, keptInspectionRef.current)
@@ -3105,6 +3170,8 @@ function useImportRequestControl(
           known_sizes: filterKnownSizesForGroup(group, knownSizes),
           // The import's registration reuses network inspection copies.
           keep_copies: true,
+          // Spec 131 E / review rounds 2 (L3) and 7 (L1): only the files the user agreed to.
+          allow_online_only_paths: allowOnlineOnlyPaths.filter((path) => group.includes(path)),
         },
         { signal: controller.signal },
       );
@@ -3230,39 +3297,34 @@ export function ImportCellsLauncher({
     setModalOpen(added.length > 0 || (append && drafts.length > 0));
   };
 
+  const onlineOnlyGate = useOnlineOnlyImportGate();
   const inspectPaths = useMutation({
     mutationFn: requestControl.runInspect,
-    onSuccess: ({ result, append }) => {
-      // Keep the file picker visible throughout single-file inspection, then
-      // switch directly to the review step in the same render.
-      setSourcePickerOpen(false);
-      setBlockingInspectionSeconds((current) => current + Math.max(
-        0,
-        (Date.now() - (inspectionStartedAt.current ?? Date.now())) / 1000,
-      ));
-      setProgressStage(null);
-      setProgressToken(null);
-      const accumulatedFailures = mergeImportInspectionFailures(
-        inspectionFailures,
-        result.failures,
-      );
-      setInspectionFailures(accumulatedFailures);
-      const newImportableCount = countNewImportableInspectionFiles(result.files, drafts, append);
-      if (folderReviewRequired && newImportableCount === 0) {
-        const registered = result.files.filter(isRegisteredExactDuplicate).length;
-        setNoImportableCounts({ registered: registered > 0 ? registered : null, rejected: result.failures.length });
-        setFolderModalOpen(false);
+    onSuccess: ({ result, append }, variables) => {
+      // Review round 2 (L3): files the listing thought local but that are
+      // online only were refused, not downloaded. Ask (Spec 129), then read
+      // them with permission; the files already read are reused.
+      const refused = onlineOnlyRefusals(result.failures, variables.allowOnlineOnlyPaths);
+      if (refused) {
+        requestControl.keepInspection(result.files);
+        setProgressStage(null);
+        setProgressToken(null);
+        void onlineOnlyGate.askAgain(refused).then((agreed) => {
+          if (!agreed) {
+            finishInspection(result, append);
+            return;
+          }
+          const jobToken = newImportJobToken();
+          setProgressStage("inspect");
+          setProgressToken(jobToken);
+          inspectPaths.mutate({
+            ...variables, jobToken, reuse: true,
+            allowOnlineOnlyPaths: withAgreedPaths(variables.allowOnlineOnlyPaths, refused.paths),
+          });
+        });
         return;
       }
-      if (result.failures.length > 0) {
-        // Continue on the remaining files uses these results (Spec 129.2 B).
-        requestControl.keepInspection(result.files);
-        setFolderModalOpen(true);
-      } else {
-        requestControl.forgetInspection();
-        setFolderModalOpen(false);
-        hydrateInspection(result, append);
-      }
+      finishInspection(result, append);
     },
     onError: (e: Error) => {
       clearProgress();
@@ -3270,8 +3332,39 @@ export function ImportCellsLauncher({
       notifications.show({ message: e.message, color: "red" });
     },
   });
+  const finishInspection = (result: ImportInspectResult, append: boolean) => {
+    // Keep the file picker visible throughout single-file inspection, then
+    // switch directly to the review step in the same render.
+    setSourcePickerOpen(false);
+    setBlockingInspectionSeconds((current) => current + Math.max(
+      0,
+      (Date.now() - (inspectionStartedAt.current ?? Date.now())) / 1000,
+    ));
+    setProgressStage(null);
+    setProgressToken(null);
+    const accumulatedFailures = mergeImportInspectionFailures(
+      inspectionFailures,
+      result.failures,
+    );
+    setInspectionFailures(accumulatedFailures);
+    const newImportableCount = countNewImportableInspectionFiles(result.files, drafts, append);
+    if (folderReviewRequired && newImportableCount === 0) {
+      const registered = result.files.filter(isRegisteredExactDuplicate).length;
+      setNoImportableCounts({ registered: registered > 0 ? registered : null, rejected: result.failures.length });
+      setFolderModalOpen(false);
+      return;
+    }
+    if (result.failures.length > 0) {
+      // Continue on the remaining files uses these results (Spec 129.2 B).
+      requestControl.keepInspection(result.files);
+      setFolderModalOpen(true);
+    } else {
+      requestControl.forgetInspection();
+      setFolderModalOpen(false);
+      hydrateInspection(result, append);
+    }
+  };
 
-  const onlineOnlyGate = useOnlineOnlyImportGate();
   const listSources = useMutation({
     mutationFn: requestControl.runList,
     onSuccess: ({ result, append, fromFolders, readModes }) => {
@@ -3309,6 +3402,7 @@ export function ImportCellsLauncher({
             jobToken,
             readModes,
             knownSizes: buildKnownSizesMap(candidates),
+            allowOnlineOnlyPaths: allowed === "download" ? listedOnlineOnlyPaths(candidates) : [],
           });
         });
         return;
@@ -3378,6 +3472,9 @@ export function ImportCellsLauncher({
       readModes: sourceSelection?.readModes,
       knownSizes: buildKnownSizesMap(selected),
       reuse: true,
+      // The folder review asked before calling this when any selected file is
+      // online only (Spec 129 I); a file it thought local is not allowed.
+      allowOnlineOnlyPaths: folderSelectionAgreedPaths(selected),
     });
   };
 
@@ -3579,37 +3676,34 @@ export function InboxPage() {
     setModalOpen(added.length > 0 || (append && drafts.length > 0));
   };
 
+  const onlineOnlyGate = useOnlineOnlyImportGate();
   const inspectPaths = useMutation({
     mutationFn: requestControl.runInspect,
-    onSuccess: ({ result, append }) => {
-      setSourcePickerOpen(false);
-      setBlockingInspectionSeconds((current) => current + Math.max(
-        0,
-        (Date.now() - (inspectionStartedAt.current ?? Date.now())) / 1000,
-      ));
-      setProgressStage(null);
-      setProgressToken(null);
-      const accumulatedFailures = mergeImportInspectionFailures(
-        inspectionFailures,
-        result.failures,
-      );
-      setInspectionFailures(accumulatedFailures);
-      const newImportableCount = countNewImportableInspectionFiles(result.files, drafts, append);
-      if (folderReviewRequired && newImportableCount === 0) {
-        const registered = result.files.filter(isRegisteredExactDuplicate).length;
-        setNoImportableCounts({ registered: registered > 0 ? registered : null, rejected: result.failures.length });
-        setFolderModalOpen(false);
+    onSuccess: ({ result, append }, variables) => {
+      // Review round 2 (L3): files the listing thought local but that are
+      // online only were refused, not downloaded. Ask (Spec 129), then read
+      // them with permission; the files already read are reused.
+      const refused = onlineOnlyRefusals(result.failures, variables.allowOnlineOnlyPaths);
+      if (refused) {
+        requestControl.keepInspection(result.files);
+        setProgressStage(null);
+        setProgressToken(null);
+        void onlineOnlyGate.askAgain(refused).then((agreed) => {
+          if (!agreed) {
+            finishInspection(result, append);
+            return;
+          }
+          const jobToken = newImportJobToken();
+          setProgressStage("inspect");
+          setProgressToken(jobToken);
+          inspectPaths.mutate({
+            ...variables, jobToken, reuse: true,
+            allowOnlineOnlyPaths: withAgreedPaths(variables.allowOnlineOnlyPaths, refused.paths),
+          });
+        });
         return;
       }
-      if (result.failures.length > 0) {
-        // Continue on the remaining files uses these results (Spec 129.2 B).
-        requestControl.keepInspection(result.files);
-        setFolderModalOpen(true);
-      } else {
-        requestControl.forgetInspection();
-        setFolderModalOpen(false);
-        hydrateInspection(result, append);
-      }
+      finishInspection(result, append);
     },
     onError: (e: Error) => {
       clearProgress();
@@ -3617,8 +3711,37 @@ export function InboxPage() {
       notifications.show({ message: e.message, color: "red" });
     },
   });
+  const finishInspection = (result: ImportInspectResult, append: boolean) => {
+    setSourcePickerOpen(false);
+    setBlockingInspectionSeconds((current) => current + Math.max(
+      0,
+      (Date.now() - (inspectionStartedAt.current ?? Date.now())) / 1000,
+    ));
+    setProgressStage(null);
+    setProgressToken(null);
+    const accumulatedFailures = mergeImportInspectionFailures(
+      inspectionFailures,
+      result.failures,
+    );
+    setInspectionFailures(accumulatedFailures);
+    const newImportableCount = countNewImportableInspectionFiles(result.files, drafts, append);
+    if (folderReviewRequired && newImportableCount === 0) {
+      const registered = result.files.filter(isRegisteredExactDuplicate).length;
+      setNoImportableCounts({ registered: registered > 0 ? registered : null, rejected: result.failures.length });
+      setFolderModalOpen(false);
+      return;
+    }
+    if (result.failures.length > 0) {
+      // Continue on the remaining files uses these results (Spec 129.2 B).
+      requestControl.keepInspection(result.files);
+      setFolderModalOpen(true);
+    } else {
+      requestControl.forgetInspection();
+      setFolderModalOpen(false);
+      hydrateInspection(result, append);
+    }
+  };
 
-  const onlineOnlyGate = useOnlineOnlyImportGate();
   const listSources = useMutation({
     mutationFn: requestControl.runList,
     onSuccess: ({ result, append, fromFolders, readModes }) => {
@@ -3656,6 +3779,7 @@ export function InboxPage() {
             jobToken,
             readModes,
             knownSizes: buildKnownSizesMap(candidates),
+            allowOnlineOnlyPaths: allowed === "download" ? listedOnlineOnlyPaths(candidates) : [],
           });
         });
         return;
@@ -3725,6 +3849,9 @@ export function InboxPage() {
       readModes: sourceSelection?.readModes,
       knownSizes: buildKnownSizesMap(selected),
       reuse: true,
+      // The folder review asked before calling this when any selected file is
+      // online only (Spec 129 I); a file it thought local is not allowed.
+      allowOnlineOnlyPaths: folderSelectionAgreedPaths(selected),
     });
   };
 

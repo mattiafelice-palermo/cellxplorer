@@ -94,6 +94,7 @@ from .source_format_errors import (
     InvalidSourceFormatError,
     SourceFormatError,
     UnsupportedSourceFormatError,
+    source_format_damage,
     source_rejection_kind,
 )
 
@@ -388,6 +389,15 @@ _FORMAT_IDENTITY_PREFIX: dict[str, str] = {
     FORMAT_BIOLOGIC_MPR: "bm",
 }
 _MAX_PARSER_IDENTITY_LENGTH = 30  # SourceFile.parser_version = String(30)
+
+def identity_prefix_for_format(format_id: str) -> str:
+    """The short identity prefix of ``format_id`` (``KeyError`` for an unknown format)."""
+    return _FORMAT_IDENTITY_PREFIX[format_id]
+
+
+# Science-equivalent identity changes (an adapter revision that only adds
+# display data, so the earlier cache may stand in) are declared in
+# `reader_identity.SCIENCE_EQUIVALENT_CHANGES`, not here (Spec 131.1 Part 3).
 
 
 def _identity_for_format(format_id: str) -> str:
@@ -2126,6 +2136,8 @@ def read_header_metadata(
             "error": str(exc),
             "error_kind": error_kind,
             "error_message": error_message,
+            # Spec 131 D: the file's own bytes failed, not its access.
+            "error_damaged": source_format_damage(exc),
         }
         if suffix == ".mpr":
             result["source_format"] = FORMAT_BIOLOGIC_MPR
@@ -2148,6 +2160,7 @@ def read_header_metadata(
             "error": str(exc),
             "error_kind": None,
             "error_message": str(exc),
+            "error_damaged": source_format_damage(exc),
         }
 
     result: dict[str, Any] = {"raw": flat}

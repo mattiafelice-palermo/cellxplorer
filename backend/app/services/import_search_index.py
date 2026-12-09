@@ -21,7 +21,7 @@ from ..models import AppSetting
 from . import automation, background_jobs
 from .import_search_catalog import Catalog, FORMATS, METADATA_VERSION, now, path_key, recover_catalog
 from .import_search_headers import DEFAULT_HEADER_THREADS, MAX_HEADER_READERS, MAX_HEADER_THREADS, read_headers
-from .import_search_worker import scan_root
+from .import_search_worker import FAILURE_IO, FAILURE_TIMEOUT, counts_as_warning, scan_root
 from .import_search_worker import scan_changes
 from .import_search_live import LiveRoots, refresh_deadline
 
@@ -482,7 +482,7 @@ class SearchIndexer:
                         return False, warnings
                     buffered.append(fact)
                     first_buffered = time.monotonic() if first_buffered is None else first_buffered
-                    warnings += fact["metadata_state"] == "unavailable" and fact["recognition"] != "unsupported"
+                    warnings += counts_as_warning(fact)
                     if due():
                         flush()
             with self.lock:
@@ -561,7 +561,8 @@ class SearchIndexer:
                                             # header (for example on an inaccessible
                                             # network source). Preserve its retryable
                                             # state and continue with later files.
-                                            last_header.update(metadata_state="unavailable", metadata={}, metadata_version=0)
+                                            last_header.update(metadata_state="unavailable", metadata={}, metadata_version=0,
+                                                               failure_kind=FAILURE_IO)
                                             with self.lock:
                                                 if epoch == self.epoch:
                                                     self.catalog.apply_batch(root["id"], generation, [last_header])
@@ -575,7 +576,8 @@ class SearchIndexer:
                                     trace("worker_timeout", root_id=root["id"], generation=generation, idle_seconds=time.monotonic()-last_message, header_path=last_header.get("path") if last_header else None)
                                     if last_header and process.is_alive():
                                         # Skip a stalled header, not the rest of the root.
-                                        last_header.update(metadata_state="unavailable", metadata={}, metadata_version=0)
+                                        last_header.update(metadata_state="unavailable", metadata={}, metadata_version=0,
+                                                           failure_kind=FAILURE_TIMEOUT)
                                         with self.lock:
                                             if epoch == self.epoch:
                                                 self.catalog.apply_batch(root["id"], generation, [last_header])

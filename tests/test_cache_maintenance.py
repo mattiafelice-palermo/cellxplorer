@@ -150,6 +150,58 @@ class CacheMaintenanceTests(unittest.TestCase):
             self.assertFalse(online_cache.exists())
             self.assertTrue(offline_cache.exists())
 
+    def test_online_only_source_cache_is_kept_like_an_offline_one(self):
+        """Spec 131 review round 7 (L3): rebuilding an online-only placeholder's cache
+        would download it, so cleanup and the size limit never evict it."""
+        from app.services import cloud_files
+
+        db = self.make_session()
+        local_hash, cloud_hash = "3" * 64, "4" * 64
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            local_source = root / "local.ndax"
+            local_source.write_bytes(b"source")
+            cloud_source = root / "cloud.ndax"
+            cloud_source.write_bytes(b"placeholder")
+            db.add_all([
+                SourceFile(hash=local_hash, path=str(local_source), filename=local_source.name, size=6,
+                           ext="ndax", location_status="online"),
+                SourceFile(hash=cloud_hash, path=str(cloud_source), filename=cloud_source.name, size=11,
+                           ext="ndax", location_status="online"),
+            ])
+            db.commit()
+            cache_root = root / "cache"
+
+            def seed():
+                for file_hash in (local_hash, cloud_hash):
+                    directory = cache_root / file_hash[:2] / file_hash
+                    directory.mkdir(parents=True, exist_ok=True)
+                    (directory / "raw.parquet").write_bytes(b"x" * 100)
+
+            placeholder = lambda value: getattr(value, "st_size", None) == len(b"placeholder")  # noqa: E731
+            with (
+                patch.object(cache_maintenance, "CACHE_DIR", cache_root),
+                patch.object(cache_maintenance.cache, "pending_hashes", return_value=set()),
+                patch.object(cloud_files, "stat_cloud_only", side_effect=placeholder),
+            ):
+                seed()
+                result = cache_maintenance.cleanup_eligible_scientific(db)
+                self.assertEqual((result["items_removed"], result["protected_items"]), (1, 1))
+                self.assertFalse((cache_root / local_hash[:2] / local_hash).exists())
+                self.assertTrue((cache_root / cloud_hash[:2] / cloud_hash).exists())
+
+                seed()
+                cache_maintenance.enforce_scientific_limit(db, 0)
+                self.assertFalse((cache_root / local_hash[:2] / local_hash).exists())
+                self.assertTrue((cache_root / cloud_hash[:2] / cloud_hash).exists())
+
+                offender = next(item for item in cache_maintenance.inventory(db)["offenders"]
+                                if item["id"] == cloud_hash)
+                self.assertEqual((offender["source_available"], offender["source_online_only"]), (False, True))
+                with self.assertRaises(PermissionError):
+                    cache_maintenance.cleanup_offender(db, "scientific", cloud_hash)
+                self.assertGreater(cache_maintenance.cleanup_offender(db, "scientific", cloud_hash, force=True), 0)
+
     def test_category_scientific_cleanup_preserves_active_builds(self):
         db = self.make_session()
         source_hash = "3" * 64

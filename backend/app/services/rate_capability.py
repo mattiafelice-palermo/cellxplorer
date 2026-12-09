@@ -15,7 +15,6 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 import hashlib
 import json
-from pathlib import Path
 from time import perf_counter
 from typing import Any, Callable
 
@@ -1337,7 +1336,7 @@ def compute(
             if (
                 parser_version == engine.current_parser_identity(source)
                 and not cache.raw_path(source.hash, parser_version).exists()
-                and Path(source.path).exists()
+                and engine.request_reparse_allowed(source, cell, badges)
             ):
                 scanner.parse_file(db, source)
             raw = cache.load_raw(source.hash, parser_version)

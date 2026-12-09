@@ -60,3 +60,43 @@ test("analysis workspace persistence is inert without a browser window", () => {
   );
   assert.equal(typeof ANALYSIS_WORKSPACE_STORAGE_KEY, "string");
 });
+
+test("review L5 / Spec 131 F1: tabs are saved outside state updaters, so opening an analysis never updates another component while rendering", async () => {
+  const { readFileSync } = await import("node:fs");
+  const ts = (await import("typescript")).default;
+  const path = new URL("../src/features/analyses/workspace/AnalysisWorkspaceTabs.tsx", import.meta.url);
+  const source = ts.createSourceFile("AnalysisWorkspaceTabs.tsx", readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const callee = (node: any) => (ts.isCallExpression(node) ? node.expression.getText(source) : "");
+  // A function passed to a React state setter, or to updateWorkspace (which calls it to compute
+  // the next snapshot), must stay pure: no save, which notifies the Analysis Database.
+  const isUpdater = (fn: any) => {
+    const parent = fn.parent;
+    return ts.isCallExpression(parent) && parent.arguments.includes(fn)
+      && (/^set[A-Z]/.test(callee(parent)) || callee(parent) === "updateWorkspace");
+  };
+  let saves = 0;
+  const visit = (node: any) => {
+    if (ts.isCallExpression(node) && callee(node) === "saveAnalysisWorkspace") {
+      saves += 1;
+      for (let parent = node.parent; parent; parent = parent.parent) {
+        if ((ts.isArrowFunction(parent) || ts.isFunctionExpression(parent)) && isUpdater(parent)) {
+          assert.fail(`saveAnalysisWorkspace inside a state updater at line ${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1}`);
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  assert.ok(saves >= 1, "the tabs are still saved");
+  // No functional setWorkspace updater remains either; updateWorkspace reads the latest snapshot from a ref.
+  const functional: number[] = [];
+  const findFunctional = (node: any) => {
+    if (ts.isCallExpression(node) && /^setWorkspace(State)?$/.test(callee(node))
+      && node.arguments.some((argument: any) => ts.isArrowFunction(argument) || ts.isFunctionExpression(argument))) {
+      functional.push(source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1);
+    }
+    ts.forEachChild(node, findFunctional);
+  };
+  findFunctional(source);
+  assert.deepEqual(functional, []);
+});

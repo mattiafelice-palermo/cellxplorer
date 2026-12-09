@@ -188,3 +188,50 @@ export function formatFolderTrackingCadence(
   }
   return `every ${cadenceText(settings.interval_value, settings.interval_unit)}`;
 }
+
+/**
+ * Spec 131 E / 131.1: a tracked folder's new online-only file waits, because
+ * reading it would download it. Once the user downloads it in OneDrive, ordinary
+ * tracking adds it (or at once with Download without asking on).
+ */
+export const FOLDER_CANDIDATE_ONLINE_ONLY = "online_only";
+
+/**
+ * Review round 2 (M2): a later file of the folder waits for an earlier one that
+ * is stored online only; it follows on its own once that one is added.
+ */
+export const FOLDER_CANDIDATE_WAITING_FOR_EARLIER = "waiting_for_earlier";
+
+export type FolderCandidateView = {
+  label: string;
+  onlineOnly: boolean;
+  canRetry: boolean;
+};
+
+export function folderCandidateView(status: string): FolderCandidateView {
+  if (status === FOLDER_CANDIDATE_ONLINE_ONLY) {
+    return { label: "Online only", onlineOnly: true, canRetry: false };
+  }
+  if (status === FOLDER_CANDIDATE_WAITING_FOR_EARLIER) {
+    return { label: "Waiting", onlineOnly: false, canRetry: false };
+  }
+  return { label: status, onlineOnly: false, canRetry: true };
+}
+
+/** Plain sentences for the watch's `last_status` codes (`cell_folder_watch._scan_one_watch`). */
+const FOLDER_TRACKING_STATUS_TEXT: Record<string, string> = {
+  ready: "Up to date: no new files to add.",
+  attached: "New files were added to this Cell.",
+  waiting_for_stability: "Waiting for new files to stop changing.",
+  candidates_pending: "Some new files can't be added yet; see the files below.",
+  attach_failed: "Adding the new files failed.",
+  folder_missing: "The folder is missing or unavailable.",
+  failed: "The last check failed.",
+};
+
+/** The watch's status line: the server's message, else its last check in words. */
+export function folderTrackingStatusText(statusMessage: string | null | undefined, lastStatus: string | null | undefined): string {
+  if (statusMessage) return statusMessage;
+  if (!lastStatus) return "Waiting for the next source-monitor pass.";
+  return FOLDER_TRACKING_STATUS_TEXT[lastStatus] ?? lastStatus.replace(/_/g, " ");
+}

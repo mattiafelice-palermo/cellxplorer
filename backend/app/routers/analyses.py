@@ -1161,6 +1161,7 @@ def compute_steps_analysis(analysis_id: int, req: ComputeRequest, db: Session = 
         spec,
         a.provenance,
         use_current_versions=req.recompute,
+        family="steps",
     )
     _guard_canonical_cycling(db, spec, request_context=request_context)
     _guard_protocol_analysis(
@@ -1283,6 +1284,7 @@ def compute_dcir_analysis(
         spec,
         analysis.provenance,
         use_current_versions=req.recompute,
+        family="dcir",
     )
     _guard_canonical_cycling(db, spec, request_context=request_context)
     _guard_protocol_analysis(

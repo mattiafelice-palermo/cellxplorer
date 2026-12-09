@@ -5,6 +5,7 @@ import {
   cleanupStagedReplicateGroups,
   continuedImportIsBlocked,
   exactDuplicateCount,
+  focusAfterDraftRemoval,
   includedSeparateCellDrafts,
   latePreviewBelongsToStagedDraft,
   removeAllRegisteredDuplicates,
@@ -77,4 +78,54 @@ test("an unowned source can be reused in either import mode", () => {
   const sources = [{ ...draft("retained"), import_match: { kind: "exact_duplicate" as const, registered: false } }];
   assert.equal(continuedImportIsBlocked(sources), false);
   assert.deepEqual(includedSeparateCellDrafts(sources), sources);
+});
+
+test("removing a review card moves focus to the next card, the previous one, or the heading", () => {
+  const names = ["a.ndax", "b.ndax", "c.ndax"];
+  assert.deepEqual(focusAfterDraftRemoval(names, "a.ndax"), { kind: "card", stagedName: "b.ndax" });
+  assert.deepEqual(focusAfterDraftRemoval(names, "b.ndax"), { kind: "card", stagedName: "c.ndax" });
+  // The last card has no next one: its neighbour above takes focus.
+  assert.deepEqual(focusAfterDraftRemoval(names, "c.ndax"), { kind: "card", stagedName: "b.ndax" });
+  // No card left: the list heading.
+  assert.deepEqual(focusAfterDraftRemoval(["a.ndax"], "a.ndax"), { kind: "heading" });
+  assert.deepEqual(focusAfterDraftRemoval([], "a.ndax"), { kind: "heading" });
+  // A name no longer in the list still lands on a card.
+  assert.deepEqual(focusAfterDraftRemoval(names, "gone.ndax"), { kind: "card", stagedName: "a.ndax" });
+});
+
+test("review L5 / Spec 131 F3: every import checkbox has an accessible name, files named after the file", async () => {
+  const { readFileSync } = await import("node:fs");
+  const ts = (await import("typescript")).default;
+  const path = new URL("../src/pages/InboxPage.tsx", import.meta.url);
+  const source = ts.createSourceFile("InboxPage.tsx", readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const names: string[] = [];
+  const visit = (node: any) => {
+    if ((ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) && node.tagName.getText(source) === "Checkbox") {
+      const named = node.attributes.properties.find((attribute: any) =>
+        ts.isJsxAttribute(attribute) && ["aria-label", "label", "aria-labelledby"].includes(attribute.name.getText(source)));
+      assert.ok(named, `Checkbox at line ${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1} has no accessible name`);
+      names.push(named.initializer?.getText(source) ?? "");
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  assert.ok(names.length >= 3);
+  // The step-2 file rows are named after their file, and folders say they are folders.
+  assert.ok(names.includes("{candidate.filename}"), names.join(", "));
+  assert.ok(names.some((name) => name.includes("Folder ${row.node.name}")), names.join(", "));
+});
+
+test("Shift+click on review cards ticks the whole range from the last clicked card", async () => {
+  const { toggleReviewCardSelection } = await import("../src/importDraftPolicy.ts");
+  const order = ["a", "b", "c", "d"];
+  let ticked = toggleReviewCardSelection(order, new Set(), null, "a", false);
+  assert.deepEqual([...ticked].sort(), ["a"]);
+  ticked = toggleReviewCardSelection(order, ticked, "a", "c", true);
+  assert.deepEqual([...ticked].sort(), ["a", "b", "c"]);
+  // Upwards from a later anchor, keeping ticks outside the range.
+  ticked = toggleReviewCardSelection(order, new Set(["a"]), "d", "c", true);
+  assert.deepEqual([...ticked].sort(), ["a", "c", "d"]);
+  // No anchor (or a removed one): Shift+click is a plain toggle.
+  assert.deepEqual([...toggleReviewCardSelection(order, new Set(), "gone", "b", true)], ["b"]);
+  assert.deepEqual([...toggleReviewCardSelection(order, new Set(["b"]), null, "b", false)], []);
 });

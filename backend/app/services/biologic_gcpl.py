@@ -52,7 +52,8 @@ from .source_format_errors import (
 # active-to-active returns after an interrupted phase, without inventing rest.
 # gcpl17 omits only fully matched, adjacent replayed measurement blocks.
 # Older source caches must be re-inspected before receiving this identity.
-BIOLOGIC_GCPL_ADAPTER_REVISION = "gcpl22"
+# gcpl23 adds the display-only CV interval-average current column (Spec 131 A).
+BIOLOGIC_GCPL_ADAPTER_REVISION = "gcpl23"
 
 # Spec 041.3's supported settings contract remains deliberately explicit. The
 # registry below separates source-family recognition from the common parameter
@@ -1964,8 +1965,10 @@ def _raw_current_ma(
     the technique-dependent ID-5 field.  A future supported variant may carry
     a dedicated measured-current field; it is preferred and preserved when
     present.  During a CV portion, ID-5 is a voltage control value, so a
-    dedicated measured-current field is required.  The unverified interval
-    ``dq/time`` reconstruction is intentionally rejected.
+    dedicated measured-current field is required for ``current_ma``.  The
+    interval ``dq/time`` average is never written here: it lives in the
+    separate display-only ``derived_cv_current_ma`` column
+    (:func:`derived_cv_current_ma`, Spec 131 Part A).
     """
 
     dedicated = _optional_column(records, "raw_current_ma", "current_ma")
@@ -1993,6 +1996,63 @@ def _raw_current_ma(
     # explicit factor visible so a later adapter revision cannot silently
     # change the global convention.
     return raw_current
+
+
+_CV_CURRENT_STATUSES = frozenset({"CV_Chg", "CCCV_Chg", "CCCV_DChg"})
+
+
+def derived_cv_current_ma(
+    records: np.ndarray,
+    mode: np.ndarray,
+    current_ma: np.ndarray,
+    total_time_s: np.ndarray,
+    ranges: list[tuple[int, int]],
+    statuses: list[str],
+    directions: list[int],
+    *,
+    source_positions: np.ndarray | None = None,
+    breaks: np.ndarray | None = None,
+) -> np.ndarray:
+    """Interval-average current inside verified CV holds where none was recorded.
+
+    Display only (Spec 131 Part A). Row ``i`` receives
+    ``3600 * dq[i] / (t[i] - t[i - 1])`` in mA: the instrument's own charge
+    increment over the interval that ends at that record, divided by the
+    elapsed time at the original timestamp precision. Every other row is NaN.
+
+    A value is emitted only when both interval endpoints are potentiostatic
+    rows of the same verified CV-family executed block (an uninterrupted
+    hold), the ending row has no recorded current, ``dq`` is finite and agrees
+    with the block's verified direction, and the elapsed time is finite and
+    positive. The CC-to-CV transition, rests, executed-step changes, an
+    acquisition break, a record omitted by replay recovery and any invalid
+    increment leave a gap. Recorded current is never read from or replaced.
+    """
+
+    count = len(records)
+    derived = np.full(count, np.nan, dtype=np.float64)
+    if count < 2 or "raw_dq_mAh" not in _field_names(records):
+        return derived
+    dq = np.asarray(records["raw_dq_mAh"], dtype=np.float64)
+    times = np.asarray(total_time_s, dtype=np.float64)
+    for (start, end), status, direction in zip(ranges, statuses, directions, strict=True):
+        if status not in _CV_CURRENT_STATUSES or direction not in (-1, 1) or end - start < 2:
+            continue
+        rows = np.arange(start + 1, end)
+        valid = (mode[rows] == MPR_MODE_POTENTIOSTATIC) & (mode[rows - 1] == MPR_MODE_POTENTIOSTATIC)
+        valid &= ~np.isfinite(current_ma[rows])
+        valid &= np.isfinite(dq[rows])
+        valid &= direction * dq[rows] >= 0.0
+        elapsed = times[rows] - times[rows - 1]
+        valid &= np.isfinite(elapsed) & (elapsed > 0.0)
+        if source_positions is not None:
+            valid &= np.diff(np.asarray(source_positions, dtype=np.int64)[start:end]) == 1
+        if breaks is not None:
+            valid &= ~np.asarray(breaks, dtype=bool)[rows]
+        chosen = rows[valid]
+        derived[chosen] = 3600.0 * dq[chosen] / elapsed[valid]
+    derived[~np.isfinite(derived)] = np.nan
+    return derived
 
 
 def _declared_sequence_is_neutral(sequence: Mapping[str, Any]) -> bool:
@@ -2950,6 +3010,17 @@ def map_gcpl_to_canonical(
         frame_values["timestamp"] = start_timestamp + pd.to_timedelta(
             total_time_s, unit="s"
         )
+    cv_breaks = None
+    if uncertain_boundaries is not None:
+        cv_breaks = np.zeros(len(records), dtype=bool)
+        cv_breaks[uncertain_boundaries] = True
+    derived_cv_current = derived_cv_current_ma(
+        records, mode, current_ma, total_time_s, ranges, statuses, directions,
+        source_positions=recovery.retained_positions, breaks=cv_breaks,
+    )
+    if np.isfinite(derived_cv_current).any():
+        # Kept apart from the recorded current, which it never overwrites.
+        frame_values[canonical_cycling.DERIVED_CV_CURRENT_COLUMN] = derived_cv_current
     frame = pd.DataFrame(frame_values)
     frame.attrs["biologic_gcpl"] = {
         "adapter_revision": BIOLOGIC_GCPL_ADAPTER_REVISION,
@@ -2983,6 +3054,12 @@ def map_gcpl_to_canonical(
         "half_cycle_min": int(np.min(half_cycle)),
         "half_cycle_max": int(np.max(half_cycle)),
         "current_sign_factor": 1,
+        "derived_cv_current": {
+            "column": canonical_cycling.DERIVED_CV_CURRENT_COLUMN,
+            "origin": canonical_cycling.DERIVED_CV_CURRENT_ORIGIN,
+            "formula": "3600 * dq_mAh / elapsed_s, assigned to the interval's ending record",
+            "rows": int(np.isfinite(derived_cv_current).sum()),
+        },
         "energy_policy": "C-unavailable",
         "absolute_timestamps": start_timestamp is not None,
         "voltage_v_derived": voltage_v_derived,
@@ -3063,6 +3140,7 @@ __all__ = [
     "build_gcpl_protocol",
     "decode_gcpl_log",
     "decode_gcpl_settings",
+    "derived_cv_current_ma",
     "InvalidBiologicGcplError",
     "MPR_MODE_GALVANOSTATIC",
     "MPR_MODE_POTENTIOSTATIC",

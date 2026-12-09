@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import AppSetting
-from ..services import download_files, download_registry, source_monitor
+from ..services import cloud_files, download_files, download_registry, source_monitor
 
 router = APIRouter(prefix="/api", tags=["settings"])
 
@@ -316,6 +316,23 @@ def update_settings(payload: DownloadSettings, db: Session = Depends(get_db)):
     )
     db.commit()
     return _current_settings(db)
+
+
+class OnlineOnlyFileSettings(BaseModel):
+    auto_download: bool
+
+
+@router.get("/settings/online-only-files", response_model=OnlineOnlyFileSettings)
+def get_online_only_file_settings(db: Session = Depends(get_db)):
+    """Spec 131 E: Settings → File search → Download without asking."""
+    return OnlineOnlyFileSettings(auto_download=cloud_files.auto_download_enabled(db))
+
+
+@router.put("/settings/online-only-files", response_model=OnlineOnlyFileSettings)
+def update_online_only_file_settings(payload: OnlineOnlyFileSettings, db: Session = Depends(get_db)):
+    cloud_files.set_auto_download(db, payload.auto_download)
+    db.commit()
+    return OnlineOnlyFileSettings(auto_download=cloud_files.auto_download_enabled(db))
 
 
 @router.get("/settings/electrode-area-presets", response_model=ElectrodeAreaPresetSettings)

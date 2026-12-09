@@ -22,8 +22,9 @@ from sqlalchemy.orm import Session
 
 from ..db import SessionLocal
 from ..models import SourceFile
-from . import background_jobs, cache, maccor_metadata, parsing
+from . import background_jobs, cache, cloud_files, maccor_metadata, parsing
 from . import scientific_preparation
+from . import reader_identity, source_location
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,10 @@ _lock = threading.Lock()
 _jobs: dict[int, dict] = {}
 _next_id = 1
 _capacity_backfill_lock = threading.Lock()
+# Review round 2 (L5): the summary state each source had before a preparation
+# job marked it pending, keyed by (job id, source id), so a source the job skips
+# without reading (online only) gets exactly its earlier state back.
+_capacity_prior_summary_status: dict[tuple[int, int], str | None] = {}
 _capacity_backfill_running = False
 _capacity_backfill_job_id: int | None = None
 _capacity_backfill_adaptive = False
@@ -275,7 +280,7 @@ def reinspect_legacy_biologic_sources(db: Session) -> int:
             refreshed += 1
             continue
         if not Path(source.path).exists():
-            source.location_status = "offline"
+            source_location.set_location_status(source, "offline")
             parsing.mark_biologic_mpr_reinspection_required(
                 source,
                 detail="the previous BioLogic parser identity has no readable source path",
@@ -396,6 +401,11 @@ def start_capacity_summary_backfill(
         identity_bring_forward_ids = {
             sf.id for sf in parsed_sources if _needs_identity_bring_forward(sf)
         }
+        # Spec 131 review H1: never read (download) an online-only source to
+        # bring its identity forward; `reader_identity` decides, with a stat only.
+        identity_bring_forward_ids = reader_identity.bring_forward_without_download(
+            db, parsed_sources, identity_bring_forward_ids,
+        )
         sources = [
             sf
             for sf in parsed_sources
@@ -451,6 +461,11 @@ def start_capacity_summary_backfill(
             or bool(layout_preparation_ids)
             or bool(derived_preparation_ids)
         )
+        prior_summary_status = {
+            sf.id: sf.capacity_summary_status
+            for sf in sources
+            if sf.capacity_summary_status != "ready"
+        }
         for sf in sources:
             if sf.capacity_summary_status != "ready":
                 sf.capacity_summary_status = "pending"
@@ -475,6 +490,8 @@ def start_capacity_summary_backfill(
         )
         with _capacity_backfill_lock:
             _capacity_backfill_job_id = job_id
+            for source_id, prior in prior_summary_status.items():
+                _capacity_prior_summary_status[(job_id, source_id)] = prior
             _capacity_backfill_adaptive = copied_library_preparation
             _capacity_backfill_foreground_active = False
             _capacity_backfill_background_requested.clear()
@@ -548,8 +565,12 @@ def _capacity_source_job(
         if source_stat is not None:
             observed_size = source_stat.st_size
             observed_mtime_ns = source_stat.st_mtime_ns
-            sf.observed_size = observed_size
-            sf.observed_mtime_ns = observed_mtime_ns
+            if sf.location_status == "online":
+                # Review round 2 (M1): stored only for an online source; an
+                # offline or changing one's stat is not known to be the
+                # registered content's (see source_location).
+                sf.observed_size = observed_size
+                sf.observed_mtime_ns = observed_mtime_ns
     return {
         "id": sf.id,
         "hash": sf.hash,
@@ -621,6 +642,20 @@ def _prepare_capacity_source_worker(job: dict[str, Any]) -> dict[str, Any]:
             except OSError as exc:
                 location_status = "offline"
                 raise FileNotFoundError("Original source file is unavailable") from exc
+            if cloud_files.stat_cloud_only(source_stat) and not job.get("allow_online_only"):
+                # Spec 131 review H1: background preparation never downloads an
+                # online-only file. Nothing about the source changes; its
+                # existing cache stays in use.
+                return {
+                    "ok": False,
+                    "online_only": True,
+                    "error": cloud_files.online_only_refusal_text(
+                        job.get("filename") or source_path.name, source_stat.st_size
+                    ),
+                    "layout_only": False,
+                    "location_status": None,
+                    "source_fingerprint": source_fingerprint,
+                }
             if expected_fingerprint is None:
                 expected_fingerprint = parsing.SourceFingerprint(
                     expected_hash,
@@ -744,6 +779,10 @@ def _load_capacity_source_job(
         return None
     background_jobs.update_item(job_id, sf.id, status="processing")
     source_job = _capacity_source_job(sf, prepare_all_missing=prepare_all_missing)
+    source_job["allow_online_only"] = cloud_files.auto_download_enabled(db)
+    with _capacity_backfill_lock:
+        if (job_id, sf.id) in _capacity_prior_summary_status:
+            source_job["prior_capacity_summary_status"] = _capacity_prior_summary_status[(job_id, sf.id)]
     # Persist a legacy row's newly established stat half before the worker is
     # dispatched. Otherwise the publication session quite correctly sees the
     # old NULL snapshot and classifies every result as stale.
@@ -785,7 +824,26 @@ def _apply_capacity_source_result(
         db.commit()
         return 0, 0
     if result.get("location_status"):
-        sf.location_status = result["location_status"]
+        source_location.set_location_status(sf, result["location_status"])
+    if result.get("online_only"):
+        # Spec 131 review H1: skipped, not failed: the file is stored online
+        # only and was not downloaded. Its lifecycle, summary and registered
+        # cache are left exactly as they were: the job's "pending" mark goes
+        # back to the summary state it replaced (review round 2, L5).
+        if "prior_capacity_summary_status" in source_job:
+            sf.capacity_summary_status = source_job["prior_capacity_summary_status"]
+        background_jobs.record_result(
+            job_id,
+            sf.id,
+            status="skipped",
+            detail=(
+                "Stored online only (OneDrive or SharePoint); not downloaded. "
+                "Its existing data stays in use."
+            ),
+            counter="online_only",
+        )
+        db.commit()
+        return 0, 0
     if parsing.source_uses_retired_biologic_parser(sf):
         parsing.reclassify_retired_biologic_source(sf)
         warning = parsing.RETIRED_BIOLOGIC_MPR_WARNING
@@ -1168,6 +1226,8 @@ def _run_capacity_summary_backfill(
     finally:
         db.close()
         with _capacity_backfill_lock:
+            for key in [key for key in _capacity_prior_summary_status if key[0] == job_id]:
+                del _capacity_prior_summary_status[key]
             _capacity_backfill_running = False
             _capacity_backfill_job_id = None
             _capacity_backfill_adaptive = False
@@ -1450,7 +1510,7 @@ def update_source_from_path(db: Session, sf: SourceFile, *, update_batch_key: st
     previous_cycles = sf.cycle_count
     p = Path(sf.path)
     if not p.exists():
-        sf.location_status = "offline"
+        source_location.set_location_status(sf, "offline")
         db.commit()
         return sf
 
@@ -1654,14 +1714,19 @@ def check_location(db: Session, sf: SourceFile) -> SourceFile:
     only if size or mtime suggests change is possible)."""
     p = Path(sf.path)
     if not p.exists():
-        sf.location_status = "offline"
+        source_location.set_location_status(sf, "offline")
     else:
         try:
             if p.stat().st_size != sf.size or parsing.compute_hash(p) != sf.hash:
                 sf.location_status = "changed"
             else:
+                # Review round 2 (M1): the hash matched, so this stat is the
+                # registered content's.
+                confirmed = p.stat()
                 sf.location_status = "online"
+                sf.observed_size = confirmed.st_size
+                sf.observed_mtime_ns = confirmed.st_mtime_ns
         except OSError:
-            sf.location_status = "offline"
+            source_location.set_location_status(sf, "offline")
     db.commit()
     return sf

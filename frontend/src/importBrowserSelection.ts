@@ -368,3 +368,46 @@ export function resetImportBrowserNavigation(): {
 } {
   return { search: "", lastSelectedPath: null };
 }
+
+/**
+ * Tick or untick one row of the folder listing, folders included (Spec 131 browser check).
+ * A plain click toggles the row and becomes the Shift anchor. Shift+click applies the clicked
+ * row's new state to every selectable row between the anchor and it, folders and files alike; a
+ * folder takes the same "all files in this folder" meaning as its own checkbox. `canSelect`
+ * leaves out rows whose checkbox is disabled.
+ */
+export function toggleImportRowSelection(
+  entry: ImportBrowseEntry,
+  visibleEntries: readonly ImportBrowseEntry[],
+  selected: ImportSelection,
+  lastSelectedPath: string | null,
+  shiftKey: boolean,
+  canSelect: (entry: ImportBrowseEntry) => boolean = () => true,
+): ImportSelectionUpdate {
+  const next = new Map(selected);
+  const rowSelected = (row: ImportBrowseEntry) =>
+    row.kind === "folder" ? folderSelectionState(row, next) === "all" : isImportFileSelected(next, row.path);
+  const setRow = (row: ImportBrowseEntry, on: boolean) => {
+    if (row.kind === "folder") {
+      if (on) includeSelectedPath(next, row);
+      else {
+        deleteSelectedPath(next, row.path);
+        [...next.keys()].filter((path) => isImportPathDescendant(row.path, path)).forEach((path) => removeSelectedKey(next, path));
+      }
+    } else if (on) includeSelectedPath(next, row);
+    else deleteSelectedPath(next, row.path);
+  };
+  const rows = visibleEntries.filter(canSelect);
+  const shouldSelect = !rowSelected(entry);
+  if (shiftKey && lastSelectedPath) {
+    const from = rows.findIndex((row) => normalizedPath(row.path) === normalizedPath(lastSelectedPath));
+    const to = rows.findIndex((row) => normalizedPath(row.path) === normalizedPath(entry.path));
+    if (from >= 0 && to >= 0) {
+      const [start, end] = from < to ? [from, to] : [to, from];
+      rows.slice(start, end + 1).forEach((row) => setRow(row, shouldSelect));
+      return { selected: next, lastSelectedPath: entry.path };
+    }
+  }
+  setRow(entry, shouldSelect);
+  return { selected: next, lastSelectedPath: entry.path };
+}

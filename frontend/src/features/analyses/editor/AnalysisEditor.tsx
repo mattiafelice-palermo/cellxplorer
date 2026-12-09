@@ -1,5 +1,7 @@
 import { analysisHealth, postTimeCapacity } from "../../../api";
 import { AnalysisSourceLimitations } from "../../../components/AnalysisSourceLimitations";
+import { SourceAvailabilityNotices } from "./SourceAvailabilityNotices";
+import { isSourceNoticeKind } from "./policies/sourceAvailabilityNotice";
 import { SelectInitialTitleInput } from "../SelectInitialTitleInput";
 import { RetainedAnalysisPanel, useAnalysisFamilyRetention } from "./RetainedAnalysisPanel";
 // Analysis editor. An analysis owns the sample set; saved plots store reusable
@@ -1263,29 +1265,26 @@ function BadgeBar({ badges }: { badges: ApiBadge[] }) {
   if (badges.length === 0) return null;
   const colors: Record<string, string> = {
     exploratory_mpr: "orange",
-    source_offline: "orange",
-    source_changed: "yellow",
-    cache_missing: "gray",
-    cell_archived: "gray",
-    newer_parser: "blue",
-    newer_calc: "blue",
+    newer_calc: "gray", // not blue: the online-only notice beside it is light blue
     selection_drift: "grape",
     new_data: "cyan",
     missing_reference: "red",
   };
+  const perBadge = badges.filter(b => !isSourceNoticeKind(b.kind) && !["exploratory_mpr", "cycle_detection_available", "cycles_detected", "no_charge_first_pairs"].includes(b.kind));
   return (
     <Stack gap={4}>
     <AnalysisSourceLimitations badges={badges} />
-    <Group gap={6}>
-      {badges.filter(b => !["exploratory_mpr", "cycle_detection_available", "cycles_detected", "no_charge_first_pairs"].includes(b.kind)).map((b, i) => (
-        <Tooltip key={i} label={b.detail} multiline w={320}>
+    <SourceAvailabilityNotices badges={badges} />
+    {perBadge.length > 0 && <Group gap={6}>
+      {perBadge.map((b, i) => (
+        <Tooltip key={i} label={b.detail} multiline w={320} position="bottom">
           <Badge color={colors[b.kind] ?? "gray"} variant="light" size="sm">
             {b.kind === "exploratory_mpr" ? "Permissive MPR" : b.kind.replace(/_/g, " ")}
             {b.cell_name ? `: ${b.cell_name}` : ""}
           </Badge>
         </Tooltip>
       ))}
-    </Group>
+    </Group>}
     </Stack>
   );
 }

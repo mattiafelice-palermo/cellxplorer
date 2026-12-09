@@ -387,9 +387,15 @@ export function timeCapacityCurrentSeriesDescriptors(
   sampleName?: string,
 ): SeriesDescriptor[] {
   const balance = config.view === "charge_balance";
+  // A zoomed window inside one CV hold may carry only the display-only derived
+  // current (Spec 131 Part A); it still needs the current panel's series.
+  const derived = balance ? undefined : trace.derived_cv_current_ma;
   if ((!balance && config.view !== "voltage_current") || !config.stacked ||
-    !trace.current_ma?.some((value, index) => value != null && Number.isFinite(value) &&
-      (balance || config.display_mode === "consecutive" || trace.phase?.[index] === "charge" || trace.phase?.[index] === "discharge"))) return [];
+    !(trace.cycle ?? trace.current_ma ?? []).some((_, index) => {
+      const value = trace.current_ma?.[index] ?? derived?.[index] ?? null;
+      return value != null && Number.isFinite(value) &&
+        (balance || config.display_mode === "consecutive" || trace.phase?.[index] === "charge" || trace.phase?.[index] === "discharge");
+    })) return [];
   const base = timeCapacitySeriesDescriptor(trace);
   const area = config.electrode_area_cm2 ?? trace.electrode_area_cm2;
   const nominal = trace.nominal_capacity_mah;

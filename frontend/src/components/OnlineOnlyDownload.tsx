@@ -1,44 +1,56 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ActionIcon, Button, Checkbox, Group, Modal, Paper, Stack, Switch, Text, Title, Tooltip } from "@mantine/core";
+import { notifications } from "@mantine/notifications";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconCloud, IconInfoCircle } from "@tabler/icons-react";
+import { getOnlineOnlyFileSettings, updateOnlineOnlyFileSettings, type OnlineOnlyFileSettings } from "../api";
 import {
-  loadOnlineOnlyAutoDownload,
+  ONLINE_ONLY_DONT_ASK_DESCRIPTION,
+  ONLINE_ONLY_DONT_ASK_LABEL,
   ONLINE_ONLY_EXPLANATION,
   ONLINE_ONLY_ICON_COLOR,
   ONLINE_ONLY_LABEL,
-  ONLINE_ONLY_PREFERENCE_CHANGED,
+  onlineOnlyAutoDownloadValue,
   onlineOnlyDownload,
   onlineOnlyImportText,
-  saveOnlineOnlyAutoDownload,
+  type OnlineOnlyGateDecision,
 } from "../cloudFiles";
 
-function browserStorage(): Storage | null {
-  try {
-    return typeof window === "undefined" ? null : window.localStorage;
-  } catch {
-    return null;
-  }
-}
+const ONLINE_ONLY_SETTINGS_QUERY = ["settings", "online-only-files"] as const;
 
-/** The "download online-only files without asking" preference, kept in step across views. */
+/**
+ * The "download online-only files without asking" preference. Spec 131 E: the
+ * server holds it, because folder tracking and the AI connection follow it too;
+ * React Query keeps every view in step. Until the server answers it is off, so
+ * Load cells asks first (Spec 131 review L2).
+ */
 export function useOnlineOnlyAutoDownload(): [boolean, (value: boolean) => void] {
-  const [value, setValue] = useState(() => loadOnlineOnlyAutoDownload(browserStorage()));
-  useEffect(() => {
-    const refresh = () => setValue(loadOnlineOnlyAutoDownload(browserStorage()));
-    window.addEventListener(ONLINE_ONLY_PREFERENCE_CHANGED, refresh);
-    window.addEventListener("storage", refresh);
-    return () => {
-      window.removeEventListener(ONLINE_ONLY_PREFERENCE_CHANGED, refresh);
-      window.removeEventListener("storage", refresh);
-    };
-  }, []);
-  const update = useCallback((next: boolean) => {
-    const storage = browserStorage();
-    if (storage) saveOnlineOnlyAutoDownload(storage, next);
-    setValue(next);
-    window.dispatchEvent(new Event(ONLINE_ONLY_PREFERENCE_CHANGED));
-  }, []);
-  return [value, update];
+  const queryClient = useQueryClient();
+  const query = useQuery({
+    queryKey: ONLINE_ONLY_SETTINGS_QUERY,
+    queryFn: getOnlineOnlyFileSettings,
+    staleTime: 60_000,
+  });
+  const serverValue = query.data?.auto_download;
+  const mutation = useMutation({
+    mutationFn: (next: boolean) => updateOnlineOnlyFileSettings({ auto_download: next }),
+    onMutate: async (next: boolean) => {
+      await queryClient.cancelQueries({ queryKey: ONLINE_ONLY_SETTINGS_QUERY });
+      const previous = queryClient.getQueryData<OnlineOnlyFileSettings>(ONLINE_ONLY_SETTINGS_QUERY);
+      queryClient.setQueryData<OnlineOnlyFileSettings>(ONLINE_ONLY_SETTINGS_QUERY, { auto_download: next });
+      return { previous };
+    },
+    onError: (error: Error, _next, context) => {
+      if (context?.previous) queryClient.setQueryData(ONLINE_ONLY_SETTINGS_QUERY, context.previous);
+      // No answer yet: drop the optimistic value, so it is off until the server answers.
+      else void queryClient.resetQueries({ queryKey: ONLINE_ONLY_SETTINGS_QUERY });
+      notifications.show({ message: `The setting was not saved: ${error.message}`, color: "red" });
+    },
+    onSuccess: (saved) => queryClient.setQueryData(ONLINE_ONLY_SETTINGS_QUERY, saved),
+  });
+  const { mutate } = mutation;
+  const update = useCallback((next: boolean) => mutate(next), [mutate]);
+  return [onlineOnlyAutoDownloadValue(serverValue), update];
 }
 
 /** Light blue, an owner decision (Spec 129 I), so online-only files stand out from local ones. */
@@ -84,8 +96,9 @@ export function OnlineOnlyFilesSettings() {
           <div>
             <Text fw={600}>Download without asking</Text>
             <Text size="sm" c="dimmed">
-              Preview and import online-only files in Load cells without asking first. File search
-              never downloads them.
+              Preview and import online-only files in Load cells, append them to a Cell's tracked
+              folder and let the AI connection read them, without asking first. File search never
+              downloads them.
             </Text>
           </div>
           <Switch
@@ -122,8 +135,8 @@ export function OnlineOnlyDownloadModal({
             size="sm"
             checked={dontAsk}
             onChange={(event) => setDontAsk(event.currentTarget.checked)}
-            label="Don't ask again"
-            description="You can change this in Settings → File search."
+            label={ONLINE_ONLY_DONT_ASK_LABEL}
+            description={ONLINE_ONLY_DONT_ASK_DESCRIPTION}
           />
           <Group justify="flex-end" gap="sm">
             {/* Focus starts on Cancel so Enter never starts a large download. */}
@@ -154,25 +167,43 @@ interface ListedFile {
  * Spec 129 I: asks once before an import reads online-only files. Callers pass
  * the list-sources result, whose online-only flags come from a fresh stat, so
  * neither stale search-index facts nor a folder's members are missed.
+ *
+ * Review round 2 (L3): `ask` resolves to the decision, not a plain yes: false
+ * when declined, "local" when nothing needs downloading and "download" when
+ * the user agreed (or Download without asking is on). Only "download" may send
+ * the server's download permission. `askAgain` asks about files an inspection
+ * refused because the listing thought they were local.
  */
-export function useOnlineOnlyImportGate(): { ask: (files: readonly ListedFile[]) => Promise<boolean>; asking: boolean; modal: ReactNode } {
+export function useOnlineOnlyImportGate(): {
+  ask: (files: readonly ListedFile[]) => Promise<OnlineOnlyGateDecision>;
+  askAgain: (download: { count: number; bytes: number }) => Promise<boolean>;
+  asking: boolean;
+  modal: ReactNode;
+} {
   const [autoDownload] = useOnlineOnlyAutoDownload();
   const [pending, setPending] = useState<{ count: number; bytes: number } | null>(null);
   const resolveRef = useRef<((allowed: boolean) => void) | null>(null);
-  const ask = useCallback((files: readonly ListedFile[]) => {
+  const question = useCallback((download: { count: number; bytes: number }) => {
+    resolveRef.current?.(false);
+    return new Promise<boolean>((resolve) => {
+      resolveRef.current = resolve;
+      setPending(download);
+    });
+  }, []);
+  const ask = useCallback((files: readonly ListedFile[]): Promise<OnlineOnlyGateDecision> => {
     const download = onlineOnlyDownload(files.map((file) => ({
       path: file.path ?? file.relative_path ?? "",
       kind: "file" as const,
       size: file.size,
       online_only: file.online_only,
     })));
-    if (download.count === 0 || autoDownload) return Promise.resolve(true);
-    resolveRef.current?.(false);
-    return new Promise<boolean>((resolve) => {
-      resolveRef.current = resolve;
-      setPending(download);
-    });
-  }, [autoDownload]);
+    if (download.count === 0) return Promise.resolve("local");
+    if (autoDownload) return Promise.resolve("download");
+    return question(download).then((allowed) => (allowed ? "download" : false));
+  }, [autoDownload, question]);
+  const askAgain = useCallback((download: { count: number; bytes: number }) => (
+    autoDownload ? Promise.resolve(true) : question(download)
+  ), [autoDownload, question]);
   const settle = (allowed: boolean) => {
     const resolve = resolveRef.current;
     resolveRef.current = null;
@@ -180,5 +211,5 @@ export function useOnlineOnlyImportGate(): { ask: (files: readonly ListedFile[])
     resolve?.(allowed);
   };
   const modal = <OnlineOnlyDownloadModal download={pending} onCancel={() => settle(false)} onConfirm={() => settle(true)} />;
-  return { ask, asking: pending !== null, modal };
+  return { ask, askAgain, asking: pending !== null, modal };
 }

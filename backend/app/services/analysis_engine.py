@@ -43,6 +43,8 @@ from . import (
     time_capacity_shades,
     parsing,
     protocol,
+    reader_identity,
+    source_location,
     stitch,
     time_capacity_derived,
     time_capacity_path,
@@ -469,16 +471,78 @@ def ensure_canonical_cycling_available(
 # --------------------------------------------------- per-source parser identity
 
 
-def current_parser_identity(source_file: SourceFile) -> str:
-    """Cheap current expected parser identity for one registered source.
+# Which reading of a source each path uses (the current identity, or a
+# science-equivalent registered cache) is decided in `reader_identity`
+# (Spec 131.1 Part 3); these names are kept for the engine's many callers.
+current_parser_identity = reader_identity.current_parser_identity
 
-    Resolved from the source's stored extension and CP electrode evidence — no file I/O, no
-    parser import (see `parsing.current_parser_identity_for_extension`).
-    Falls back to the legacy transitional bundle only for an extension the
-    format registry does not recognize, which should not happen for a
-    successfully registered source.
+
+def source_online_only_badge(cell, source) -> dict:
+    """A Cell left out because its source is stored online only and has no cache (review round 5, L4)."""
+    return {
+        "kind": "source_online_only",
+        "cell_id": cell.id,
+        "cell_name": cell.name,
+        "file": source.filename,
+        "detail": "Stored online only (OneDrive or SharePoint); reading it would download it, so it "
+        "was not read. Download it or turn on Download without asking in Settings → File search, then Recompute.",
+    }
+
+
+def _reparse_or_record_unreadable(
+    source_file: SourceFile,
+    cell,
+    badges: list,
+    online_only_hashes: set[str],
+    unreadable_hashes: set[str],
+) -> bool:
+    """:func:`request_reparse_allowed`, recording why a source was not read.
+
+    Review round 8 (L1): a source stored online only gets its own notice; one
+    that can't be found has the offline notice. Neither gets a "Recompute
+    prepares it" notice, which would be untrue.
     """
-    return parsing.current_parser_identity_for_source(source_file) or parsing.PARSER_VERSION
+    before = len(badges)
+    if request_reparse_allowed(source_file, cell, badges):
+        return True
+    if len(badges) > before:
+        online_only_hashes.add(source_file.hash)
+    else:
+        unreadable_hashes.add(source_file.hash)
+    return False
+
+
+def left_out_only_online(missing, online_only_hashes: set[str]) -> bool:
+    """Whether every missing source of an incomplete chain is online only.
+
+    Review round 8 (L1): the online-only notice already says the Cell is left
+    out, so the chain notice would repeat the same cause.
+    """
+    return bool(missing) and all(h in online_only_hashes for h in missing)
+
+
+def missing_cache_notices(missing, online_only_hashes: set[str], unreadable_hashes: set[str]) -> list[str]:
+    """Missing-cache hashes that get the "Recompute prepares it" notice.
+
+    Review round 8 (L1): not a source Recompute would refuse to read (online
+    only) or can't find; those have their own notices.
+    """
+    return [h for h in missing if h not in online_only_hashes and h not in unreadable_hashes]
+
+
+def request_reparse_allowed(source_file: SourceFile, cell=None, badges: list | None = None) -> bool:
+    """Whether a request path may read a source to rebuild its missing cache.
+
+    The rule is `reader_identity.request_reparse_refusal`. Review round 5 (L4):
+    a source refused because it is stored online only gets, when ``badges`` is
+    given, a ``source_online_only`` badge; the Cell is left out.
+    """
+    refusal = reader_identity.request_reparse_refusal(source_file)
+    if refusal is None:
+        return True
+    if refusal == reader_identity.ONLINE_ONLY and badges is not None and cell is not None:
+        badges.append(source_online_only_badge(cell, source_file))
+    return False
 
 
 def resolve_source_parser_versions(
@@ -504,6 +568,9 @@ def resolve_source_parser_versions(
     resolves to the CURRENT identity for its own extension/format, never
     another source's pinned identity. This is what makes a mixed-format
     Cell chain resolve correctly: each source's identity is independent.
+    While such a source has no cache at its current identity yet, a registered
+    cache at a science-equivalent predecessor is used instead
+    (`reader_identity.usable_parser_identity`, Spec 131 review H1).
     """
     pinned: dict[str, str] = {}
     if provenance and not use_current_versions:
@@ -523,7 +590,7 @@ def resolve_source_parser_versions(
             elif legacy_value:
                 for file_hash in source_entry.get("file_hashes") or []:
                     pinned.setdefault(file_hash, legacy_value)
-    return {f.hash: pinned.get(f.hash) or current_parser_identity(f) for f in files}
+    return {f.hash: pinned.get(f.hash) or reader_identity.usable_parser_identity(f) for f in files}
 
 
 def cell_source_refs(
@@ -542,9 +609,10 @@ def current_source_refs(files: list[SourceFile]) -> list["stitch.CachedSourceRef
 
     For callers that always render "as of now" with no pinned provenance
     (e.g. the Cell Database's live cycle preview) rather than a saved
-    analysis render.
+    analysis render. A source without a cache at its current identity yet reads
+    its science-equivalent registered cache (`reader_identity.usable_parser_identity`).
     """
-    return [stitch.CachedSourceRef(f.hash, current_parser_identity(f)) for f in files]
+    return [stitch.CachedSourceRef(f.hash, reader_identity.usable_parser_identity(f)) for f in files]
 
 
 def source_file_entries(
@@ -1302,6 +1370,93 @@ def time_capacity_boundary_sample_rows(raw: pd.DataFrame, source_boundaries: np.
     return np.union1d(boundaries - 1, boundaries).astype("int64")
 
 
+def time_capacity_derived_cv_current(raw: pd.DataFrame) -> np.ndarray | None:
+    """The display-only CV interval-average current column, or None (Spec 131 Part A).
+
+    Kept apart from the recorded ``current_ma``; only the voltage/current view reads it.
+    """
+    column = canonical_cycling.DERIVED_CV_CURRENT_COLUMN
+    if column not in raw.columns:
+        return None
+    return pd.to_numeric(raw[column], errors="coerce").to_numpy(dtype="float64").copy()
+
+
+def time_capacity_cv_hold_rows(derived: np.ndarray | None, point_budget: int) -> np.ndarray:
+    """Rows that keep derived CV holds findable after display decimation.
+
+    Each kept uninterrupted run of derived values keeps its final row (the
+    hold's last interval average) and the gap row after it. These extra rows
+    take at most an eighth of the point budget, like
+    ``time_capacity_overlap_endpoints`` (Spec 131 review M4): while every hold
+    fits, every hold's final value is kept, and run starts with the gap row
+    before them are added if they fit too; with more holds, an even spread of
+    hold ends is kept and zooming in (a narrower window) refines to all of them.
+    ``time_capacity_cv_hold_separators`` keeps holds from being joined.
+    """
+    if derived is None:
+        return np.array([], dtype="int64")
+    rows = np.flatnonzero(np.isfinite(derived))
+    if not rows.size:
+        return rows.astype("int64")
+    breaks = np.flatnonzero(np.diff(rows) != 1) + 1
+    first = rows[np.r_[0, breaks]]
+    last = rows[np.r_[breaks - 1, len(rows) - 1]]
+    share = max(2, int(point_budget) // 8)
+    max_holds = max(1, share // 2)
+    if len(last) > max_holds:
+        keep = np.unique(np.linspace(0, len(last) - 1, max_holds).astype("int64"))
+        first, last = first[keep], last[keep]
+    limit = len(derived) - 1
+    kept = np.union1d(last, np.minimum(last + 1, limit))
+    if len(kept) + 2 * len(first) <= share:
+        kept = np.union1d(kept, np.union1d(first, np.maximum(first - 1, 0)))
+    return kept.astype("int64")
+
+
+def time_capacity_window_cv_hold_rows(
+    derived: np.ndarray | None,
+    point_budget: int,
+    window: np.ndarray | None,
+) -> np.ndarray:
+    """``time_capacity_cv_hold_rows`` for the rows of a window only.
+
+    Review round 2 (L2): a figure or export window spends the hold share on
+    its own holds; spreading it over the whole Cell first and then keeping
+    the rows inside the window could leave a narrow window with none.
+    """
+    if derived is None or window is None:
+        return time_capacity_cv_hold_rows(derived, point_budget)
+    inside = np.asarray(window, dtype=bool)
+    return time_capacity_cv_hold_rows(np.where(inside, derived, np.nan), point_budget)
+
+
+def time_capacity_cv_hold_separators(derived: np.ndarray | None, take: np.ndarray) -> np.ndarray:
+    """Gap rows that stop a decimated line from joining two different CV holds.
+
+    For each pair of consecutive kept rows that hold derived values from two
+    different uninterrupted runs, returns the (valueless) row right after the
+    first run, so the drawn line breaks there. Only rows already kept can need
+    one, so this adds at most one row per kept hold.
+    """
+    take = np.asarray(take, dtype="int64")
+    if derived is None or len(take) < 2:
+        return np.array([], dtype="int64")
+    finite = np.isfinite(derived)
+    if not finite.any():
+        return np.array([], dtype="int64")
+    starts = finite & ~np.r_[False, finite[:-1]]
+    run_id = np.cumsum(starts)
+    ends = np.flatnonzero(finite & ~np.r_[finite[1:], False])
+    take = np.unique(take)
+    in_run = finite[take]
+    a, b = take[:-1], take[1:]
+    split = in_run[:-1] & in_run[1:] & (run_id[a] != run_id[b])
+    if not split.any():
+        return np.array([], dtype="int64")
+    gaps = ends[run_id[a[split]] - 1] + 1
+    return np.unique(gaps[gaps < len(derived)]).astype("int64")
+
+
 def time_capacity_overlap_endpoints(cycles, phases, display_x, visible, point_budget):
     """Keep the two real endpoints of each half together, including on short final cycles."""
     phases = np.asarray(phases, dtype=object)
@@ -1516,8 +1671,12 @@ def build_analysis_request_context(
     provenance: dict | None,
     *,
     use_current_versions: bool,
+    family: str | None = None,
 ) -> AnalysisRequestContext:
     """Resolve owner-side request state once for a family cache miss/hit.
+
+    ``family`` (review round 9, L1): Steps and DCIR resolve each source at the
+    identity they actually read (`reader_identity.family_parser_versions`).
 
     The result-key builder and the four protocol-derived compute services need
     the same selection expansion, source chain, parser identities, and scalar
@@ -1543,12 +1702,12 @@ def build_analysis_request_context(
     labels_by_cell = {unit["cell"].id: unit["label"] for unit in units}
     for cell in cells:
         hashes, files = cell_ordered_hashes(db, cell)
-        versions = resolve_source_parser_versions(
+        versions = reader_identity.family_parser_versions(family, files, resolve_source_parser_versions(
             files,
             provenance,
             cell.id,
             use_current_versions,
-        )
+        ))
         files_by_cell[cell.id] = tuple(files)
         hashes_by_cell[cell.id] = tuple(hashes)
         parser_versions_by_cell[cell.id] = dict(versions)
@@ -2636,6 +2795,160 @@ def refresh_availability_badges(
 AVAILABILITY_BADGE_KINDS = {"source_offline", "source_changed", "exploratory_mpr"}
 
 
+def _source_offline_badge(cell, source) -> dict:
+    """The badge for a source file that is not at its last known path.
+
+    ``path`` feeds the analysis header's notice (Spec 131 B); the MCP badge
+    view keeps only names, never a path.
+    """
+    return {
+        "kind": "source_offline",
+        "cell_id": cell.id,
+        "cell_name": cell.name,
+        "file": source.filename,
+        "path": source.path,
+        "detail": "Source file not found at its last known location. Plots use the "
+        "saved data, which is unchanged.",
+    }
+
+
+# Spec 131 review round 9 (M2): the request-path source check never waits long
+# on a network share. A network source already marked offline is not stat'ed
+# (it stays offline until a source check); the other network sources are
+# stat'ed together on a small pool, and the waiting is bounded per request.
+# A source not answered in time keeps its stored status and badge. Local paths
+# are stat'ed inline as before.
+SOURCE_STAT_BUDGET_SECONDS = 2.0
+SOURCE_STAT_WORKERS = 4
+_STAT_UNANSWERED = object()
+
+
+class SourceStatBudget:
+    """The time one request may spend waiting on network source stats, shared by every Cell."""
+
+    def __init__(self, seconds: float | None = None) -> None:
+        self.remaining = SOURCE_STAT_BUDGET_SECONDS if seconds is None else float(seconds)
+
+
+def _bounded_source_stats(files, budget: SourceStatBudget) -> list[Any]:
+    """Each source's stat, ``None`` when it can't be found, or ``_STAT_UNANSWERED``."""
+    from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
+
+    from . import network_paths
+
+    results: list[Any] = [_STAT_UNANSWERED] * len(files)
+    remote: list[int] = []
+    for index, f in enumerate(files):
+        if network_paths.is_network_path(f.path):
+            if f.location_status != "offline":
+                remote.append(index)
+            continue
+        results[index] = source_location.stat_or_none(f.path)
+    if not remote or budget.remaining <= 0:
+        return results
+    pool = ThreadPoolExecutor(
+        max_workers=min(SOURCE_STAT_WORKERS, len(remote)), thread_name_prefix="source-stat",
+    )
+    try:
+        futures = {pool.submit(source_location.stat_or_none, files[index].path): index for index in remote}
+        started = perf_counter()
+        done, _pending = wait_futures(futures, timeout=budget.remaining)
+        budget.remaining = max(0.0, budget.remaining - (perf_counter() - started))
+        for future in done:
+            results[futures[future]] = future.result()
+    finally:
+        # A stat stuck on an unreachable share is left to finish on its own.
+        pool.shutdown(wait=False, cancel_futures=True)
+    return results
+
+
+def source_status_badges(
+    db: Session, cell, files, budget: SourceStatBudget | None = None,
+) -> tuple[list[dict], set[str]]:
+    """Check each source's file and return its availability badges.
+
+    Needs the owner's session and its real source rows (with their paths): a
+    file that can't be found is marked offline, and an offline mark whose file
+    is back with its registered stat is cleared (Spec 131 B). Returns the
+    badges and the hashes of the sources that can't be found. Review round 9
+    (M2): network stats are bounded by ``budget``; an unanswered source keeps
+    its stored status.
+    """
+    badges: list[dict] = []
+    offline: set[str] = set()
+    files = list(files)
+    stats = _bounded_source_stats(files, budget if budget is not None else SourceStatBudget())
+    for f, source_stat in zip(files, stats):
+        if source_stat is _STAT_UNANSWERED:
+            # Not answered in time (or a network source already offline): the
+            # stored status stands, with its badge.
+            if f.location_status == "offline":
+                badges.append(_source_offline_badge(cell, f))
+                offline.add(f.hash)
+            elif f.location_status == "changed":
+                badges.append(_source_changed_badge(cell, f))
+            continue
+        if source_stat is None:
+            if f.location_status != "offline":
+                source_location.set_location_status(f, "offline")
+                db.commit()
+            badges.append(_source_offline_badge(cell, f))
+            offline.add(f.hash)
+            continue
+        if (
+            f.location_status == "offline"
+            and source_location.stat_matches_registered(f, source_stat)
+        ):
+            # Spec 131 B: the file is reachable again, so the stale mark
+            # goes. "changed" and "changing" are a source check's
+            # findings and stay until a check or an update clears them.
+            # Review round 2 (M1): only when its stat is the registered
+            # file's; otherwise a hashing source check decides.
+            f.location_status = "online"
+            db.commit()
+        if f.location_status == "offline":
+            # Found again but not yet confirmed to be the registered file:
+            # the notice stays, as in cached views, until a source check.
+            badges.append(_source_offline_badge(cell, f))
+            offline.add(f.hash)
+            continue
+        if f.location_status == "changed":
+            badges.append(_source_changed_badge(cell, f))
+    return badges, offline
+
+
+def _source_changed_badge(cell, source) -> dict:
+    return {"kind": "source_changed", "cell_id": cell.id, "cell_name": cell.name,
+            "file": source.filename,
+            "detail": "Source data changed since computed. Showing cached result — "
+            "recompute explicitly to update."}
+
+
+def apply_source_status(db: Session, request_context: Any, result: dict) -> None:
+    """Owner-side source check for a Cycles result merged from family workers.
+
+    Review round 8 (H1): workers hold path-less copies of the sources and
+    never check them, so the owner runs the same check and offline→online
+    rule as the serial path and adds the same badges.
+    """
+    badges = [
+        badge for badge in (result.get("badges") or [])
+        if badge.get("kind") not in {"source_offline", "source_changed"}
+    ]
+    seen: set[int] = set()
+    budget = SourceStatBudget()
+    for unit in request_context.units:
+        cell = unit["cell"]
+        if cell.id in seen:
+            continue
+        seen.add(cell.id)
+        status, _offline = source_status_badges(
+            db, cell, list(request_context.files_by_cell[cell.id]), budget,
+        )
+        badges.extend(status)
+    result["badges"] = badges
+
+
 def availability_badges(
     db: Session,
     spec: dict,
@@ -2676,11 +2989,7 @@ def availability_badges(
                         "scientific_interpretation": interpretation, "detail": detail,
                         "limitations": source_warnings})
             if f.location_status == "offline":
-                fresh.append(
-                    {"kind": "source_offline", "cell_id": cell.id, "cell_name": cell.name,
-                     "file": f.filename,
-                     "detail": "Source file not found at its last known location. Rendering "
-                     "from cache; re-import or update from source to relink."})
+                fresh.append(_source_offline_badge(cell, f))
             elif f.location_status == "changed":
                 fresh.append(
                     {"kind": "source_changed", "cell_id": cell.id, "cell_name": cell.name,
@@ -2737,6 +3046,9 @@ def compute(
     calc_at_current = calc_version == CALC_VERSION
 
     total_units = len(units)
+    # Review round 9 (M2): one bounded wait on network source stats per request,
+    # as in the family-worker path (apply_source_status).
+    stat_budget = SourceStatBudget()
     _cycles_profile_finished(
         profiling,
         "cycles_protocol_and_output_setup",
@@ -2784,17 +3096,23 @@ def compute(
         # identity and never reparses the current source under it (Spec
         # 040.3: pinned historical caches must not be silently relabeled).
         reparsed = False
+        # Review round 8 (L1): sources whose missing cache could not be
+        # rebuilt because they are online only or can't be found.
+        online_only_hashes: set[str] = set()
+        unreadable_hashes: set[str] = set()
         if calc_at_current:
             for f, ref in zip(files, refs):
                 if (
                     ref.parser_version == current_parser_identity(f)
                     and not cache.has_cycles(f.hash, ref.parser_version, calc_version)
                     and not cache.raw_path(f.hash, ref.parser_version).exists()
-                    and Path(f.path).exists()
                 ):
-                    if db is not None:
-                        scanner.parse_file(db, f)
-                    reparsed = True
+                    if _reparse_or_record_unreadable(
+                        f, cell, badges, online_only_hashes, unreadable_hashes
+                    ):
+                        if db is not None:
+                            scanner.parse_file(db, f)
+                        reparsed = True
 
         _cycles_profile_finished(
             profiling,
@@ -2856,7 +3174,7 @@ def compute(
                 )
         else:
             protocol_cycles = {"only": set(), "excluded": set(), "hidden": set()}
-            badges.append(
+            continuation_badge = (
                 {
                     "kind": "continuation_source_missing",
                     "cell_id": cell.id,
@@ -2878,23 +3196,14 @@ def compute(
         )
 
         source_status_started = _cycles_profile_started(profiling)
-        for f in files:
-            if not Path(f.path).exists():
-                if f.location_status != "offline" and db is not None:
-                    f.location_status = "offline"
-                    db.commit()
-                badges.append(
-                    {"kind": "source_offline", "cell_id": cell.id, "cell_name": cell.name,
-                     "file": f.filename,
-                     "detail": "Source file not found at its last known location. Rendering "
-                     "from cache; re-import or update from source to relink."})
-            elif f.location_status == "changed":
-                badges.append(
-                    {"kind": "source_changed", "cell_id": cell.id, "cell_name": cell.name,
-                     "file": f.filename,
-                     "detail": "Source data changed since computed. Showing cached result — "
-                     "recompute explicitly to update."})
-        for h in missing:
+        if db is not None:
+            # Review round 8 (H1): a family worker (no session) holds copies
+            # of the sources without their paths, so it cannot check them;
+            # the owner checks them after merging (apply_source_status).
+            badges.extend(source_status_badges(db, cell, files, stat_budget)[0])
+        if not complete and not left_out_only_online(missing, online_only_hashes):
+            badges.append(continuation_badge)
+        for h in missing_cache_notices(missing, online_only_hashes, unreadable_hashes):
             missing_identity = source_versions.get(h, "unknown")
             badges.append(
                 {"kind": "cache_missing", "cell_id": cell.id, "cell_name": cell.name,
@@ -3335,9 +3644,9 @@ def compute_steps(
             progress(unit_index - 1, total_units, cell.name, "Reading step data")
         if request_context is None:
             hashes, files = cell_ordered_hashes(db, cell)
-            source_versions = resolve_source_parser_versions(
+            source_versions = reader_identity.family_parser_versions("steps", files, resolve_source_parser_versions(
                 files, provenance, cell.id, use_current_versions
-            )
+            ))
         else:
             hashes = list(request_context.hashes_by_cell[cell.id])
             files = list(request_context.files_by_cell[cell.id])
@@ -3626,9 +3935,9 @@ def compute_dcir(
         if context is None:
             if request_context is None:
                 hashes, files = cell_ordered_hashes(db, cell)
-                source_versions = resolve_source_parser_versions(
+                source_versions = reader_identity.family_parser_versions("dcir", files, resolve_source_parser_versions(
                     files, provenance, cell.id, use_current_versions
-                )
+                ))
             else:
                 hashes = list(request_context.hashes_by_cell[cell.id])
                 files = list(request_context.files_by_cell[cell.id])
@@ -4353,11 +4662,15 @@ def compute_time_capacity(
         all_pinned_versions.extend(source_versions[f.hash] for f in files)
         all_current_versions.extend(current_parser_identity(f) for f in files)
         reparsed = False
+        online_only_hashes: set[str] = set()
+        unreadable_hashes: set[str] = set()
         for f, ref in zip(files, refs):
             if (
                 ref.parser_version == current_parser_identity(f)
                 and not cache.raw_path(f.hash, ref.parser_version).exists()
-                and Path(f.path).exists()
+                and _reparse_or_record_unreadable(
+                    f, cell, badges, online_only_hashes, unreadable_hashes
+                )
             ):
                 scanner.parse_file(db, f)
                 reparsed = True
@@ -4543,7 +4856,7 @@ def compute_time_capacity(
             parser_versions=source_versions,
             source_facts=source_facts,
         )
-        for h in missing:
+        for h in missing_cache_notices(missing, online_only_hashes, unreadable_hashes):
             missing_identity = source_versions.get(h, "unknown")
             badges.append(
                 {
@@ -4554,7 +4867,7 @@ def compute_time_capacity(
                 }
             )
         complete = stitch.stitch_metadata(raw)["complete"]
-        if not complete:
+        if not complete and not left_out_only_online(missing, online_only_hashes):
             badges.append(
                 {
                     "kind": "continuation_source_missing",
@@ -4984,6 +5297,11 @@ def compute_time_capacity(
             if "current_ma" in raw.columns
             else np.full(len(raw), np.nan)
         )
+        derived_cv_current = (
+            time_capacity_derived_cv_current(raw)
+            if settings["view"] == "voltage_current"
+            else None
+        )
         # Hidden protocol steps still establish the physical end of their charge.
         # The arrays below are copied before exclusions are applied for presentation.
         overlap_capacities = (capacity, capacity_g, capacity_area)
@@ -4999,6 +5317,7 @@ def compute_time_capacity(
                 *voltage_by_channel.values(),
                 voltage,
                 current,
+                derived_cv_current,
                 capacity,
                 capacity_g,
                 capacity_area,
@@ -5079,6 +5398,7 @@ def compute_time_capacity(
             }
             voltage = voltage[take]
             current = current[take]
+            derived_cv_current = derived_cv_current[take] if derived_cv_current is not None else None
             capacity = capacity[take] if capacity is not None else None
             capacity_g = capacity_g[take] if capacity_g is not None else None
             capacity_area = capacity_area[take] if capacity_area is not None else None
@@ -5120,6 +5440,8 @@ def compute_time_capacity(
                 if settings["view"] != "voltage_current"
                 else [*(list(voltage_by_channel.values()) or [voltage]), current]
             )
+            if derived_cv_current is not None:
+                envelope_series.append(derived_cv_current)
             primary_values = derivative_y if settings["view"] != "voltage_current" else voltage
             if balance_view:
                 primary_values = raw["charge_balance_mah"].to_numpy(dtype=float)
@@ -5161,9 +5483,16 @@ def compute_time_capacity(
                     extra = np.union1d(extra, time_capacity_overlap_endpoints(
                         raw["cycle"], phases, display_x, visible_values, display_max,
                     ))
+                extra = np.union1d(extra, time_capacity_window_cv_hold_rows(
+                    derived_cv_current, display_max, export_rows,
+                ))
                 if export_rows is not None:
                     extra = extra[export_rows[extra]]
                 take = np.union1d(take, extra).astype("int64")
+                separators = time_capacity_cv_hold_separators(derived_cv_current, take)
+                if export_rows is not None:
+                    separators = separators[export_rows[separators]]
+                take = np.union1d(take, separators).astype("int64")
                 if shade_quantities:
                     shade_unknown_before = time_capacity_shades.unknown_intervals(raw, shade_columns, take)
                 raw = raw.iloc[take]
@@ -5176,6 +5505,7 @@ def compute_time_capacity(
                 }
                 voltage = voltage[take]
                 current = current[take]
+                derived_cv_current = derived_cv_current[take] if derived_cv_current is not None else None
                 capacity = capacity[take] if capacity is not None else None
                 capacity_g = capacity_g[take] if capacity_g is not None else None
                 capacity_area = capacity_area[take] if capacity_area is not None else None
@@ -5293,6 +5623,11 @@ def compute_time_capacity(
                     else {}
                 ),
                 "current_ma": _jsonsafe_plot(current, None if full_precision else 5) if not compact or not is_derivative else [],
+                **(
+                    {"derived_cv_current_ma": _jsonsafe_plot(derived_cv_current, None if full_precision else 5)}
+                    if derived_cv_current is not None
+                    else {}
+                ),
                 "phase": phases,
                 "status": _textsafe(raw["status"]) if not compact and "status" in raw.columns else [],
                 "derivative_x": _jsonsafe_plot(derivative_x, None if full_precision else 7) if not compact or is_derivative else [],

@@ -38,13 +38,15 @@ import {
   reorderCellSources,
 } from "../api";
 import { findingSummary, moveSource } from "../continuationPolicy";
-import { folderTrackingInlineSummary } from "../folderTrackingPolicy";
+import { folderCandidateView, folderTrackingInlineSummary, folderTrackingStatusText } from "../folderTrackingPolicy";
 import {
   invalidateAnalysisQueries,
   invalidateSourceScientificQueries,
 } from "../features/analyses/workspace/analysisQueryCache";
 import { ImportFilesystemPickerModal, ImportSourceSelection } from "./ImportFilesystemPickerModal";
-import { useOnlineOnlyImportGate } from "./OnlineOnlyDownload";
+import { OnlineOnlyFileIcon, useOnlineOnlyImportGate } from "./OnlineOnlyDownload";
+import { listedOnlineOnlyPaths, onlineOnlyRefusals } from "../cloudFiles";
+import { orderInspectedFiles } from "../importInspectionPolicy";
 import { ContinuationSourceList } from "./ContinuationSourceList";
 import { FolderTrackingSettingsModal } from "./FolderTrackingSettingsModal";
 import { MergeCellModal } from "./MergeCellModal";
@@ -327,8 +329,28 @@ export function ContinuationManagementPanel({
       const paths = folderPaths.length
         ? listed.files.map((file) => file.path).filter((path): path is string => Boolean(path))
         : filePaths;
-      if (!(await onlineOnlyGate.ask(listed.files))) return;
-      const inspected = await inspectPathsWithReadModes(paths, readModes, (group, read_mode) => post<ImportInspectResult>("/api/imports/inspect-paths", { paths: group, read_mode }));
+      const decision = await onlineOnlyGate.ask(listed.files);
+      if (!decision) return;
+      // Spec 131 review rounds 2 (L3) and 7 (L1): the download permission only
+      // for the files the user agreed to above (Download without asking is read
+      // by the server itself); any other online-only file is refused.
+      const agreed = decision === "download" ? listedOnlineOnlyPaths(listed.files) : [];
+      const inspect = (targets: string[], allowPaths: readonly string[]) => inspectPathsWithReadModes(targets, readModes, (group, read_mode) => post<ImportInspectResult>("/api/imports/inspect-paths", {
+        paths: group,
+        read_mode,
+        allow_online_only_paths: allowPaths.filter((path) => group.includes(path)),
+      }));
+      let inspected = await inspect(paths, agreed);
+      // A file the listing thought local but that is online only: ask, then read it.
+      const refused = onlineOnlyRefusals(inspected.failures, agreed);
+      if (refused && await onlineOnlyGate.askAgain(refused)) {
+        const retried = await inspect(refused.paths, refused.paths);
+        const retriedPaths = new Set(refused.paths);
+        inspected = {
+          files: orderInspectedFiles(paths, [...inspected.files, ...retried.files]),
+          failures: [...inspected.failures.filter((failure) => !retriedPaths.has(failure.path)), ...retried.failures],
+        };
+      }
       if (inspected.failures.length > 0) {
         const details = inspected.failures
           .map((failure) => `${failure.filename}: ${failure.error}`)
@@ -375,7 +397,7 @@ export function ContinuationManagementPanel({
               <Text size="xs" c="dimmed" truncate title={folderWatch.folder_path}>
                 {folderTrackingInlineSummary(folderWatch)}
               </Text>
-              <Text size="xs">{folderWatch.status_message ?? folderWatch.last_status ?? "Waiting for the next source-monitor pass."}</Text>
+              <Text size="xs">{folderTrackingStatusText(folderWatch.status_message, folderWatch.last_status)}</Text>
               <Text size="xs" c="dimmed">
                 {folderWatch.last_scan_at
                   ? `Last scan: ${new Date(folderWatch.last_scan_at).toLocaleString()}`
@@ -397,42 +419,49 @@ export function ContinuationManagementPanel({
           {folderWatch.candidates.length > 0 && (
             <Stack gap={4} mt="xs">
               <Text size="xs" fw={700}>Files needing attention</Text>
-              {folderWatch.candidates.map((candidate) => (
-                <Group key={candidate.id} justify="space-between" gap="xs" wrap="nowrap">
-                  <div style={{ minWidth: 0, flex: 1 }}>
+              {folderWatch.candidates.map((candidate) => {
+                const view = folderCandidateView(candidate.status);
+                const busy = folderWatchRetryMutation.isPending || folderWatchIgnoreMutation.isPending;
+                return (
+                  <Group key={candidate.id} justify="space-between" gap="xs" wrap="nowrap">
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <Group gap={4} wrap="nowrap">
+                        {view.onlineOnly && <OnlineOnlyFileIcon size={14} />}
+                        <Text size="xs" fw={600} truncate title={candidate.filename}>{candidate.filename}</Text>
+                        <Badge size="xs" variant="light" color="gray">{view.label}</Badge>
+                      </Group>
+                      {candidate.message && <Text size="xs" c="dimmed">{candidate.message}</Text>}
+                    </div>
                     <Group gap={4} wrap="nowrap">
-                      <Text size="xs" fw={600} truncate title={candidate.filename}>{candidate.filename}</Text>
-                      <Badge size="xs" variant="light">{candidate.status}</Badge>
+                      {view.canRetry && (
+                        <Button
+                          size="compact-xs"
+                          variant="default"
+                          disabled={busy}
+                          onClick={() => folderWatchRetryMutation.mutate(candidate.id)}
+                        >
+                          Retry
+                        </Button>
+                      )}
+                      <Button
+                        size="compact-xs"
+                        variant="subtle"
+                        color="red"
+                        disabled={busy}
+                        onClick={() => folderWatchIgnoreMutation.mutate(candidate.id)}
+                      >
+                        Ignore
+                      </Button>
                     </Group>
-                    {candidate.message && <Text size="xs" c="dimmed">{candidate.message}</Text>}
-                  </div>
-                  <Group gap={4} wrap="nowrap">
-                    <Button
-                      size="compact-xs"
-                      variant="default"
-                      disabled={folderWatchRetryMutation.isPending || folderWatchIgnoreMutation.isPending}
-                      onClick={() => folderWatchRetryMutation.mutate(candidate.id)}
-                    >
-                      Retry
-                    </Button>
-                    <Button
-                      size="compact-xs"
-                      variant="subtle"
-                      color="red"
-                      disabled={folderWatchRetryMutation.isPending || folderWatchIgnoreMutation.isPending}
-                      onClick={() => folderWatchIgnoreMutation.mutate(candidate.id)}
-                    >
-                      Ignore
-                    </Button>
                   </Group>
-                </Group>
-              ))}
+                );
+              })}
             </Stack>
           )}
         </Alert>
       )}
       {currentInspection.isError && <Alert color="red">{currentInspection.error instanceof Error ? currentInspection.error.message : "Source details could not be prepared."}</Alert>}
-      {currentInspection.data && !currentInspection.data.inspection_complete && <Alert color="blue">Preparing source details from the current Cell caches…</Alert>}
+      {currentInspection.data && !currentInspection.data.inspection_complete && <Alert color="gray">Preparing source details from the current Cell caches…</Alert>}
       <ContinuationSourceList
         sources={mainSources}
         focusedSourceId={focusedSourceId}
@@ -475,9 +504,9 @@ export function ContinuationManagementPanel({
       />
       <Modal opened={mode !== null} onClose={closeProposal} title={mode === "attach" ? "Review added sources" : mode === "reorder" ? "Review source order" : "Review source detachment"} size="70rem">
         <Stack gap="sm">
-          {proposalQuery.isPending && <Alert color="blue">Preparing the complete Cell proposal…</Alert>}
+          {proposalQuery.isPending && <Alert color="gray">Preparing the complete Cell proposal…</Alert>}
           {proposalQuery.isError && <Alert color="red">{proposalQuery.error instanceof Error ? proposalQuery.error.message : "The Cell proposal could not be prepared."}</Alert>}
-          {proposalInspection && !proposalInspection.inspection_complete && <Alert color="blue">Preparation is still pending. This review will update automatically.</Alert>}
+          {proposalInspection && !proposalInspection.inspection_complete && <Alert color="gray">Preparation is still pending. This review will update automatically.</Alert>}
           {proposalInspection?.findings.filter((finding) => finding.severity === "blocking").map((finding) => <Alert key={finding.id} color="red" icon={<IconAlertTriangle size={16} />}>{finding.message}</Alert>)}
           {proposal && <Text size="sm" c="dimmed">{impactSummary(proposal, sourceName)} {proposal.global_cycle_numbering_changes ? "Global cycle numbering will change." : "Global cycle numbering is unchanged."} {proposal.destructive ? "The source row will be detached, but the original disk file will remain." : "This change is reversible by changing the order."}</Text>}
           {mode === "attach" && proposalInspection && proposalInspection.suggested_order.length > 0 && <Group justify="flex-end"><Button size="compact-xs" variant="default" leftSection={<IconArrowUp size={13} />} disabled={actionInProgress} onClick={() => setStagedSources((current) => { const byKey = new Map(current.map((source) => [source.staged_name, source])); return proposalInspection.suggested_order.map((key) => byKey.get(key)).filter((source): source is ImportPreview => Boolean(source)); })}>Use suggested order</Button></Group>}

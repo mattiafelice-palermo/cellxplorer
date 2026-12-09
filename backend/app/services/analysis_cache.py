@@ -318,7 +318,7 @@ def _result_fingerprint_payload(
         raise ValueError(f"No scientific cache projection configured for result kind: {kind}")
 
     # Local import avoids analysis_engine -> cache -> analysis_cache cycles.
-    from . import analysis_engine as engine
+    from . import analysis_engine as engine, reader_identity
 
     calc_version = CALC_VERSION
     if provenance and not use_current_versions:
@@ -346,9 +346,9 @@ def _result_fingerprint_payload(
             # changes only the units whose cells contain that source; an
             # unrelated format's adapter revision changing does not touch this
             # cell's fingerprint at all (case 13/14).
-            source_versions = engine.resolve_source_parser_versions(
+            source_versions = reader_identity.family_parser_versions(kind, files, engine.resolve_source_parser_versions(
                 files, provenance, cell.id, use_current_versions
-            )
+            ))
         else:
             hashes = list(request_context.hashes_by_cell[cell.id])
             files = list(request_context.files_by_cell[cell.id])

@@ -15,6 +15,20 @@ from .import_search_transport import BatchSpool
 from .import_search_diagnostics import trace
 from .import_search_catalog import METADATA_FIELDS, METADATA_VERSION, path_key
 from .cloud_files import path_cloud_only
+from .source_format_errors import source_format_damage
+
+# Spec 131 D: why a header read failed, kept with an unavailable entry.
+# "format": the file's own bytes are damaged or not a supported file, so a
+# retry reads the same; "timeout": the reader's deadline passed; "io": an
+# access failure, a change during the read, or anything not proven a format
+# error. Only "format" is shown as damaged; every other kind stays retryable.
+FAILURE_FORMAT = "format"
+FAILURE_TIMEOUT = "timeout"
+FAILURE_IO = "io"
+
+
+class _DamagedHeader(Exception):
+    """A header reader reported a format failure without raising it."""
 
 
 def _initial_recognition(extension: str) -> str:
@@ -44,6 +58,16 @@ def canonical_root(path: str) -> str:
     return path
 
 
+def _changed_since_listing(fact: dict) -> bool:
+    """Whether the file's size or modified time moved since it was listed; a stat only."""
+    if fact["extension"] == ".mpr":
+        from .header_io import path_fingerprint
+        after = path_fingerprint(fact["path"])
+    else:
+        after = os.stat(fact["path"])
+    return (after.st_size, after.st_mtime_ns) != (fact["size"], fact["mtime_ns"])
+
+
 def inspect_fact(fact: dict, metadata_enabled: bool) -> dict:
     started = time.monotonic()
     trace("header_start", path=fact["path"])
@@ -51,6 +75,7 @@ def inspect_fact(fact: dict, metadata_enabled: bool) -> dict:
     fact = dict(fact)
     fact["metadata"] = {}
     fact["metadata_version"] = 0
+    fact["failure_kind"] = None
     if path_cloud_only(fact["path"]):
         # Spec 129 I: reading a cloud-only placeholder downloads the whole file.
         # Keep it searchable by name; the next scan reads it once it is local.
@@ -64,7 +89,7 @@ def inspect_fact(fact: dict, metadata_enabled: bool) -> dict:
             if header.get("error_kind") in {"invalid", "unsupported"}:
                 fact.update(recognition="unsupported", metadata_state="unavailable")
             elif header.get("error"):
-                raise OSError(header["error"])
+                raise (_DamagedHeader if header.get("error_damaged") else OSError)(header["error"])
         elif fact["extension"] == ".xlsx":
             try:
                 # Spec 130 C: recognition and the header share one open.
@@ -83,6 +108,7 @@ def inspect_fact(fact: dict, metadata_enabled: bool) -> dict:
                 if header.get("error_kind") == "unsupported":
                     fact["recognition"] = "unsupported"
                 fact["metadata_state"] = "unavailable"
+                fact["failure_kind"] = FAILURE_FORMAT if header.get("error_damaged") else FAILURE_IO
             else:
                 # This is the *recorded* count in the already-read bounded Test
                 # information header, not a plan loop count or a record scan.
@@ -97,24 +123,38 @@ def inspect_fact(fact: dict, metadata_enabled: bool) -> dict:
                 fact["metadata_version"] = METADATA_VERSION
         elif fact["recognition"] != "unsupported":
             fact["metadata_state"] = "disabled"
-        if fact["extension"] == ".mpr":
-            from .header_io import path_fingerprint
-            after = path_fingerprint(fact["path"])
-        else:
-            after = os.stat(fact["path"])
-        if (after.st_size, after.st_mtime_ns) != (fact["size"], fact["mtime_ns"]):
+        if _changed_since_listing(fact):
             # Live source changes must end in a visible retry state, not pending.
             fact.update(recognition=_initial_recognition(fact["extension"]),
-                        metadata_state="unavailable", metadata={}, metadata_version=0)
+                        metadata_state="unavailable", metadata={}, metadata_version=0, failure_kind=FAILURE_IO)
     except Exception as exc:
         trace("header_exception", path=fact["path"], error=repr(exc))
         # A transient I/O error must not label a workbook unsupported.
+        damaged = isinstance(exc, _DamagedHeader) or source_format_damage(exc)
+        # Review round 6 (L1): a file written while it was read (a workbook
+        # half-saved raises BadZipFile) is not damaged; as on the normal path,
+        # a size or modified time that moved since the listing makes it a
+        # retryable read failure.
+        if damaged:
+            try:
+                damaged = not _changed_since_listing(fact)
+            except OSError:
+                damaged = False
         fact.update(recognition=_initial_recognition(fact["extension"]),
-                    metadata_state="unavailable", metadata={}, metadata_version=0)
+                    metadata_state="unavailable", metadata={}, metadata_version=0,
+                    failure_kind=FAILURE_FORMAT if damaged else FAILURE_IO)
     trace("header_end", path=fact["path"], elapsed=time.monotonic()-started, state=fact["metadata_state"], metadata_fields=sorted(fact["metadata"]))
     if fact["recognition"] == "unsupported":
         fact["metadata_version"] = METADATA_VERSION
+    if fact["metadata_state"] != "unavailable" or fact["recognition"] == "unsupported":
+        fact["failure_kind"] = None
     return fact
+
+
+def counts_as_warning(fact: dict) -> bool:
+    """A header failure the user can act on; damaged files are listed, not warned about."""
+    return (fact["metadata_state"] == "unavailable" and fact["recognition"] != "unsupported"
+            and fact.get("failure_kind") != FAILURE_FORMAT)
 
 
 def scan_root(root: dict, config: dict, catalog_path: str, spool_path: str) -> None:
@@ -181,7 +221,8 @@ def scan_root(root: dict, config: dict, catalog_path: str, spool_path: str) -> N
                                 not config["metadata_enabled"] or old["metadata_version"] == METADATA_VERSION and old["metadata_state"] == "ready"
                             ):
                                 fact.update(recognition=old["recognition"], metadata_state=old["metadata_state"], supplier=old["supplier"],
-                                            metadata=json.loads(old["metadata_json"]), metadata_version=old["metadata_version"])
+                                            metadata=json.loads(old["metadata_json"]), metadata_version=old["metadata_version"],
+                                            failure_kind=old["failure_kind"] if "failure_kind" in old.keys() else None)
                             batch.append(fact)
                             discovered += 1
                             if len(batch) >= 128:
@@ -221,7 +262,7 @@ def scan_root(root: dict, config: dict, catalog_path: str, spool_path: str) -> N
             fact["metadata"] = json.loads(fact.pop("metadata_json"))
             messages.put({"kind": "header", "fact": fact})
             fact = inspect_fact(fact, config["metadata_enabled"])
-            warnings += fact["metadata_state"] == "unavailable" and fact["recognition"] != "unsupported"
+            warnings += counts_as_warning(fact)
             messages.put({"kind": "batch", "facts": [fact]})
         messages.put({"kind": "done", "warnings": warnings})
     finally:

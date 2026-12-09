@@ -10,7 +10,7 @@ import contextvars
 import hashlib
 import json
 from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 import pandas as pd
 
@@ -850,16 +850,41 @@ def cache_scheduling_is_off() -> bool:
     return _cache_scheduling_off.get()
 
 
-def _maybe_schedule_cache_build(file_hash: str, source_path, read_mode: str = "safe") -> dict[str, str | None]:
+def _maybe_schedule_cache_build(
+    file_hash: str,
+    source_path,
+    read_mode: str = "safe",
+    *,
+    parser_identity: str | None = None,
+) -> dict[str, str | None]:
     if _cache_scheduling_off.get():
         return {"status": "pending", "error": None}
     if source_path is None:
         return {"status": "failed", "error": "Source path is unavailable for cache preparation."}
-    return cache.schedule_build(file_hash, source_path, **({"read_mode": read_mode} if read_mode != "safe" else {}))
+    kwargs: dict[str, Any] = {"read_mode": read_mode} if read_mode != "safe" else {}
+    if parser_identity is not None:
+        # Spec 131 review round 7 (H1): a registered source's identity is known
+        # from its stored facts, so its header is not read on the request thread.
+        kwargs["parser_identity"] = parser_identity
+    return cache.schedule_build(file_hash, source_path, **kwargs)
 
 
-def enrich_source_timing(source: dict[str, Any], *, source_path=None) -> dict[str, Any]:
-    """Fill timing/cycle fields from existing caches when available."""
+def enrich_source_timing(
+    source: dict[str, Any],
+    *,
+    source_path=None,
+    known_parser_identity: bool = False,
+    build_refusal: Callable[[], str | None] | None = None,
+) -> dict[str, Any]:
+    """Fill timing/cycle fields from existing caches when available.
+
+    Spec 131 review round 7 (H1), for a registered chain source:
+    ``known_parser_identity`` says ``expected_parser_version`` is the source's
+    own stored identity, so a cache build is keyed on it without reading the
+    file's header; ``build_refusal`` is asked only when a cache is missing and
+    returns the reason no build may start (an online-only file), which ends the
+    inspection of that source with the reason instead of a download.
+    """
     if source_path is not None and not _cache_scheduling_off.get():  # a known rejection costs a stat
         from . import source_readability
 
@@ -964,7 +989,19 @@ def enrich_source_timing(source: dict[str, Any], *, source_path=None) -> dict[st
     if not raw_ready:
         missing_cache.append("raw")
     if missing_cache:
-        build_result = _maybe_schedule_cache_build(file_hash, source_path, source.get("read_mode", "safe"))
+        refusal = build_refusal() if build_refusal is not None and not _cache_scheduling_off.get() else None
+        if refusal is not None:
+            source["cache_build_status"] = "unavailable"
+            source["inspection_status"] = "error"
+            source["inspection_error"] = refusal
+            source["source_error_kind"] = "online_only"
+            return source
+        build_result = _maybe_schedule_cache_build(
+            file_hash,
+            source_path,
+            source.get("read_mode", "safe"),
+            parser_identity=expected_identity if known_parser_identity else None,
+        )
         source["cache_build_status"] = build_result["status"]
         if build_result["status"] == "failed":
             source["inspection_status"] = "error"

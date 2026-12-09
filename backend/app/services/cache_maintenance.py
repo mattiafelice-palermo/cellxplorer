@@ -151,6 +151,26 @@ def _scientific_directories() -> list[Path]:
     ]
 
 
+def _source_file_state(path: str | None) -> tuple[bool, bool]:
+    """(file is here, file is an online-only placeholder) from one stat.
+
+    Spec 131 review round 7 (L3): rebuilding an online-only OneDrive/SharePoint
+    placeholder's cache would download it, and a render never does that unasked,
+    so its cache is protected from cleanup and the size limit like an offline
+    source's. The one stat is the one the availability check already made.
+    """
+    import stat as stat_module
+
+    from . import cloud_files, source_location
+
+    if not path:
+        return False, False
+    source_stat = source_location.stat_or_none(path)
+    if source_stat is None or not stat_module.S_ISREG(source_stat.st_mode):
+        return False, False
+    return True, cloud_files.stat_cloud_only(source_stat)
+
+
 def _source_labels(db: Session) -> dict[str, dict[str, Any]]:
     rows = (
         db.query(SourceFile, Cell)
@@ -159,18 +179,20 @@ def _source_labels(db: Session) -> dict[str, dict[str, Any]]:
         .outerjoin(Cell, Cell.id == Test.cell_id)
         .all()
     )
-    return {
-        source.hash: {
+    labels: dict[str, dict[str, Any]] = {}
+    for source, cell in rows:
+        present, online_only = (
+            _source_file_state(source.path) if source.location_status == "online" else (False, False)
+        )
+        labels[source.hash] = {
             "source_id": source.id,
             "cell_id": cell.id if cell else None,
             "label": cell.name if cell else source.filename,
             "source_path": source.path,
-            "source_available": (
-                source.location_status == "online" and Path(source.path).is_file()
-            ),
+            "source_available": present and not online_only,
+            "source_online_only": online_only,
         }
-        for source, cell in rows
-    }
+    return labels
 
 
 def inventory(db: Session, *, offender_limit: int = 20) -> dict[str, Any]:
@@ -207,6 +229,7 @@ def inventory(db: Session, *, offender_limit: int = 20) -> dict[str, Any]:
                 "files": count,
                 "last_used_at": _iso_timestamp(modified),
                 "source_available": bool(metadata.get("source_available", False)),
+                "source_online_only": bool(metadata.get("source_online_only", False)),
                 "source_path": metadata.get("source_path"),
                 "cell_id": metadata.get("cell_id"),
             }
@@ -321,7 +344,8 @@ def cleanup_eligible_scientific(db: Session) -> dict[str, int]:
 def cleanup_offender(db: Session, kind: str, identifier: str, *, force: bool = False) -> int:
     if kind == "scientific":
         source = db.query(SourceFile).filter(SourceFile.hash == identifier).one_or_none()
-        if source and not Path(source.path).is_file() and not force:
+        present, online_only = _source_file_state(source.path) if source else (True, False)
+        if source and (not present or online_only) and not force:
             raise PermissionError(
                 "The original source is unavailable. Confirm forced cleanup before removing its only local cache."
             )

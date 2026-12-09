@@ -201,6 +201,11 @@ def _time_capacity_table(data: dict) -> Table:
                 right = y.get("current_right") or {}
                 if entry.get("current_right") is not None:
                     arrays.append((with_unit(right.get("label") or "Current", right.get("unit")), entry["current_right"]))
+                # Spec 131 Part A: the display-only CV current keeps its origin in the header.
+                for key in ("derived_cv_current", "derived_cv_current_right"):
+                    if entry.get(key) is not None:
+                        meta = y.get(key) or {}
+                        arrays.append((with_unit(meta.get("label") or "CV current", meta.get("unit")), entry[key]))
             _add_series(table, name, arrays)
     return table
 

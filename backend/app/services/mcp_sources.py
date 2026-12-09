@@ -57,9 +57,12 @@ def _iso_ns(mtime_ns: int | None) -> str | None:
 
 def source_timing(source: SourceFile) -> dict:
     """First and last point times from the raw layout index; nothing is built and no Parquet is opened."""
-    from . import cache, parsing
+    from . import cache, reader_identity
 
-    identity = parsing.current_parser_identity_for_source(source)
+    # Review round 8 (L2): the same identity a continuation inspection reads
+    # (decision 62), so a source registered by the science-equivalent earlier
+    # reader keeps its times until its current-identity cache exists.
+    identity = reader_identity.inspection_parser_identity(source)
     index = cache.try_load_raw_layout_index(source.hash, identity) if identity else None
     if not index:
         return {"first_point_at": None, "last_point_at": None, "times": "not prepared"}
@@ -401,6 +404,8 @@ def _inspect_files(
     db: Session, items: list[str], read_mode: str, *, before_approval: bool = False
 ) -> tuple[list[str], dict[str, dict]]:
     paths = mcp_file_inspect.to_paths(db, items, before_approval=before_approval)
+    # Spec 131 E: never download an online-only file without the scientist's say.
+    mcp_file_inspect.refuse_online_only(db, paths, before_approval=before_approval, action="reading")
     previews, failures = mcp_file_inspect.inspect(db, paths, read_mode, memo_only=before_approval)
     if failures:
         first = next(iter(failures.values()))

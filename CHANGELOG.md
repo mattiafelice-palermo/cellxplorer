@@ -25,6 +25,27 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.72 - 2026-12-08
+
+### New features
+
+- BioLogic GCPL: the current panel of the Time/Capacity voltage/current plot now shows the current during constant-voltage holds, computed as the interval average from the instrument's charge increments (ΔQ/Δt) and labelled as such. It is for display and export only; no cycle, step, DCIR, chargeability or rate result uses it. Cells already imported gain it after their cache is rebuilt. EC-Lab comparison is pending.
+- Load cells: a Forward button beside Back, the path keeps its end visible when space is short, and editing starts with the caret at the end.
+- Load cells: Shift+click selects a range of folders as well as files, and of the import review cards; a refresh button on Quick access looks again for drives and shortcuts.
+
+### Improvements
+
+- The analysis header shows one plain notice per kind ("2 Cells use source files that can't be found. Plots use saved data.") instead of one badge per source, with the affected Cells and paths on click.
+- Files not fully indexed: damaged or unsupported files have their own group without Retry and no longer count as "Some files need attention".
+- Online-only OneDrive files are no longer downloaded silently by folder tracking or the AI connection: folder tracking shows them as waiting with their size and adds them once they are downloaded in OneDrive, and the AI tools refuse them with their size unless Download without asking is on.
+
+### Fixes
+
+- A source marked offline while its drive was briefly unreachable returns to online once found, and complete Cells' offline sources are rechecked.
+- Typing and deleting in the Load cells address bar no longer lag.
+- Opening an analysis no longer logs a React "update while rendering" warning.
+- Removing an import review card keeps keyboard focus in the list; file checkboxes are named after their files; information notices no longer share the online-only blue; Quick access shows a placeholder on a cold open.
+
 ## 0.29.0-alpha.71 - 2026-12-08
 
 ### New features

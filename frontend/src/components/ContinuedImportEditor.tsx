@@ -934,7 +934,7 @@ export function ContinuedImportEditor({
               <Stack gap="xs" pr="xs">
                 {previewMode === "combined" && result?.sources.flatMap((source) =>
                   (source.parser_warnings ?? []).filter((warning) => warning.severity === "info").map((notice, index) => (
-                    <Alert key={`${source.key}-${notice.code}-${index}`} color="blue" title="Import note" p="xs">
+                    <Alert key={`${source.key}-${notice.code}-${index}`} color="gray" title="Import note" p="xs">
                       {notice.message}
                     </Alert>
                   )),

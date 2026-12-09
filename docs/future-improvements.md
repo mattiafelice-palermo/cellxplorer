@@ -18,6 +18,9 @@ Newest first. "by" means the idea already existed on that date; its exact propos
 
 | Proposed (ISO week) | Idea | Section |
 |---|---|---|
+| 2026-12-08 (W50) | Make the regex-worker 3-second test reliable under load | Performance and reliability |
+| 2026-12-08 (W50) | Fix the Cycles worker crash on Cells without mass or capacity rows | Analysis and scientific capabilities |
+| 2026-12-08 (W50) | Stop portable-report import downloading online-only sources | Import, parsing, and data management |
 | 2026-12-08 (W50) | Take the file check's size and date from the open file instead of a separate network lookup | Performance and reliability |
 | 2026-12-07 (W50) | Replace the flood of "source offline" badges in the analysis header | User interface and experience |
 | 2026-12-06 (W49) | Tell damaged files apart from unreadable ones in "Files not fully indexed" | Import, parsing, and data management |
@@ -184,6 +187,18 @@ Acceptance details to clarify later:
 
 ## Analysis and scientific capabilities
 
+### Fix the Cycles worker crash on Cells without mass or capacity rows — 2026-12-08 (W50)
+
+Found in the Spec 131 review (round 8), already on main. `cell_active_mass_mg` / `cell_nominal_capacity_mah`
+(`backend/app/services/analysis_engine.py`, about lines 1857-1887) fall back to `cell.tests` when a Cell has no
+mass or capacity CellMetadata rows. In the shared family worker (`analysis_family_workers.py`, Cycles analyses with
+at least `PROMOTED_MIN_CELLS` Cells and a ready pool) Cells are `WorkerCell` copies without `tests`, so the worker
+raises `AttributeError: 'WorkerCell' object has no attribute 'tests'`. Seen with synthetic Cells.
+
+To do: check whether real imports (Neware, BioLogic, Maccor, Excel) can produce such Cells; make the worker path
+match the serial path (carry the fallback data in `WorkerCell`, or resolve mass and capacity in the owner); add a
+serial-versus-worker parity test for a Cell without those rows.
+
 ### Analysis landing page with categorized plot overview — by 2026-11-22 (W47)
 
 Add a landing page for each analysis that provides an overview of all available plot
@@ -222,6 +237,8 @@ Acceptance details to clarify later:
 - Whether tags are persisted per source/protocol and included in exports.
 
 ### Show BioLogic charge-CV current reconstructed from ΔQ/Δt, checked against EC-Lab — 2026-12-06 (W49)
+
+**Promoted to [Spec 131](specs/131-cv-current-and-backlog-fixes.md), Part A, on 2026-12-08** (implemented on its branch, awaiting review).
 
 The owner has a short spec for this, kept here in condensed form. Goal: make the
 BioLogic charge-CV current visible in the voltage/current stacked plot, verify it against
@@ -302,6 +319,18 @@ comparison.
 - The repository's branch, cache-version and preflight rules apply.
 
 ## Import, parsing, and data management
+
+### Stop portable-report import downloading online-only sources — 2026-12-08 (W50)
+
+Found in the Spec 131 review (round 9), already on main. Portable report import
+(`backend/app/services/portable_analysis.py`, about line 2625) hashes every already-registered source in full,
+which downloads OneDrive online-only placeholders without asking; about lines 2813-2826 also rebuild the cache of
+every BioLogic source without a current-reader cache (every one, after Spec 131's reader bump).
+
+Possible improvement, after Spec 131 is merged: apply Spec 131's rules (Part E and decisions 29-30, 62): never read
+an online-only file unless the user agreed or **Download without asking** is on; match existing sources from stored
+hash and stat where that is safe; use the registered science-equivalent cache instead of rebuilding; tell the user
+which sources were not checked. Test with the cloud-file seam only.
 
 ### Graceful abort when a network drive disconnects during scanning or reading — 2026-11-22 (W47)
 
@@ -460,6 +489,8 @@ Acceptance details to clarify later:
 
 ### Fix slow character deletion in the Load cells address bar — 2026-12-06 (W49)
 
+**Promoted to [Spec 131](specs/131-cv-current-and-backlog-fixes.md), Part C, on 2026-12-08** (implemented on its branch, awaiting review).
+
 Bug. In the **Load cells** window, editing the folder path in the address bar and deleting
 characters with the **Delete** key is extremely slow: each key press lags visibly, so
 clearing part of a path takes much longer than it should.
@@ -480,6 +511,8 @@ To check when this is picked up:
 
 ### Tell damaged files apart from unreadable ones in "Files not fully indexed" — 2026-12-06 (W49)
 
+**Promoted to [Spec 131](specs/131-cv-current-and-backlog-fixes.md), Part D, on 2026-12-08** (implemented on its branch, awaiting review).
+
 Found while building Spec 129 (part F). The list groups a file under **Could not be read**
 when its header read failed. A damaged or truncated file (for example a broken `.xlsx`)
 lands there too, next to files that failed only because a network share was briefly
@@ -496,6 +529,8 @@ Acceptance details to clarify later:
 - Whether a damaged file should still count toward "Some files need attention".
 
 ### Ask before continued-Cell folder tracking downloads online-only files — 2026-12-06 (W49)
+
+**Promoted to [Spec 131](specs/131-cv-current-and-backlog-fixes.md), Part E, on 2026-12-08** (implemented on its branch, awaiting review).
 
 Found while checking OneDrive in Spec 129 (part I). Folder tracking (Spec 047.4) only stats
 the files already in a tracked folder, so freeing up space or downloading them causes no
@@ -534,6 +569,8 @@ Acceptance details to clarify later:
 
 ### Small interface defects found in the Spec 129 review — 2026-12-07 (W49)
 
+**Promoted to [Spec 131](specs/131-cv-current-and-backlog-fixes.md), Part F, on 2026-12-08** (implemented on its branch, awaiting review).
+
 The Spec 129 review rounds noted these outside that spec's scope. Each predates the branch.
 
 - Opening an analysis logs a React "update while rendering" warning.
@@ -564,6 +601,8 @@ Acceptance details to clarify later:
   dense.
 
 ### Improve Cell-loading path navigation — by 2026-11-22 (W47)
+
+**Promoted to [Spec 131](specs/131-cv-current-and-backlog-fixes.md), Part C, on 2026-12-08** (implemented on its branch, awaiting review).
 
 Improve the Cell-loading browser so the visible path preserves the end of the path,
 truncating the beginning with `...` when space is limited. When the path is edited
@@ -725,6 +764,8 @@ Acceptance details to clarify later:
 
 ### Replace the flood of "source offline" badges in the analysis header — 2026-12-07 (W50)
 
+**Promoted to [Spec 131](specs/131-cv-current-and-backlog-fixes.md), Part B, on 2026-12-08** (implemented on its branch, awaiting review).
+
 When the sources of an analysis cannot be found, the analysis header shows one orange
 "SOURCE OFFLINE: <Cell name>" badge per offline source file. An analysis of six Cells
 from an unavailable location showed six badges wrapping across the full width above the
@@ -785,6 +826,19 @@ Acceptance details to clarify later:
 
 ## Performance and reliability
 
+
+### Make the regex-worker 3-second test reliable under load — 2026-12-08 (W50)
+
+Found while landing Spec 131. `tests/test_import_search_filters.py::FilterTests::test_validation_and_regex_worker`
+fails intermittently in full preflight runs, also on clean main (seen with 8 and 16 workers): `filtered_search`
+(`backend/app/services/import_search_filters.py`, about line 406) spawns a worker process and waits
+`3 - elapsed` seconds, and those 3 s include Windows process start-up (about 1 s idle, much more when the test
+pool is busy). The same runs also showed header-reader and Time/Capacity pool start-up timeouts
+(`import_search_headers`, `test_time_capacity_workers`, `test_scientific_preparation`) when the machine was slow.
+
+Possible improvement: start the user-facing deadline once the worker reports ready, or keep a warm worker, or give
+the tests a seam to pre-warm; keep the product's 3-second limit and a test proving a catastrophic pattern is still
+cut off. Check the other start-up deadlines the same way.
 
 ### Prevent unnecessary cross-plot cache invalidation — by 2026-11-22 (W47)
 
@@ -907,3 +961,9 @@ locations") was dropped as outdated by owner decision on 2026-12-06: Specs 100, 
 already changed how indexing and header reading share the machine. In its place, Spec 129
 part H fixed "Stop another folder flashing when opening a network folder" (the old folder's
 listing was drawn while the next one loaded), so both entries are removed from this file.
+
+Promoted to [Spec 131](specs/131-cv-current-and-backlog-fixes.md) on 2026-12-08 (owner's choice): charge-CV current from ΔQ/Δt (Part A),
+the "source offline" badges (Part B), the Load cells address bar together with Cell-loading path
+navigation (Part C), damaged versus unreadable files (Part D), folder tracking and online-only
+files (Part E), and the small Spec 129 review defects (Part F). They stay here, marked, until the
+branch is merged; EC-Lab parity for Part A is pending an owner export.

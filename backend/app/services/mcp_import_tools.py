@@ -65,7 +65,7 @@ def _check_files(db: Session, args: CheckFilesInput) -> dict:
             if mcp_access.current().share_paths:
                 row["path"] = path
             rows.append(row)
-    return {
+    result = {
         "summary": f"Checked {len(paths)} file(s): {len(previews)} readable, {len(failures)} not.",
         "files": rows,
         "readable": len(previews),
@@ -76,6 +76,15 @@ def _check_files(db: Session, args: CheckFilesInput) -> dict:
             "assistant cannot see); possible_update means the same name, channel or start as a cell's source."
         ),
     }
+    online_only = [row for row in rows if row.get("reason_kind") == "online_only"]
+    if online_only:
+        # Spec 131 E: these were not read, because reading downloads them.
+        result["online_only"] = len(online_only)
+        result["online_only_note"] = (
+            f"{len(online_only)} file(s) are stored online only and were not read: reading downloads them. "
+            + mcp_file_inspect.ONLINE_ONLY_ADVICE
+        )
+    return result
 
 
 # ----------------------------------------------------------------- import_cells
@@ -225,6 +234,8 @@ def _plan(db: Session, args: ImportCellsInput, *, before_approval: bool = False,
                 raise ToolInputError(f"A file is listed twice: in {_quoted(seen[key])} and {_quoted(entry.name)}.")
             seen[key] = entry.name
         resolved.append(paths)
+    # Spec 131 E: online-only files are refused before the scientist is asked, not after.
+    mcp_file_inspect.refuse_online_only(db, [p for ps in resolved for p in ps], before_approval=before_approval)
     if before_approval and not all(
         mcp_file_inspect.memoised([p for e, ps in zip(args.cells, resolved) if e.read_mode == mode for p in ps], mode)
         for mode in {e.read_mode for e in args.cells}
@@ -645,7 +656,10 @@ IMPORT_TOOLS: list[dict[str, Any]] = [
             "header records it, start time, active mass, nominal capacity, already_imported (exact duplicate and the "
             "cell holding it), possible_update (same name, channel or start as a cell's source) and the files that "
             "cannot be read, with the reason. file_refs (from search_indexed_files) or absolute paths, up to 200. "
-            "It reads and hashes the files; nothing is changed."
+            "It reads and hashes the files; nothing is changed. Files stored online only (OneDrive or SharePoint) "
+            "are not read, because reading downloads them: they come back failed with reason_kind online_only and "
+            "their size, unless the scientist turned on Download without asking; ask the scientist to download them "
+            "or turn that setting on."
         ),
         "input_model": CheckFilesInput,
         "handler": _check_files,
@@ -669,7 +683,8 @@ IMPORT_TOOLS: list[dict[str, Any]] = [
             "is checked after the scientist agreed, where it waits up to two minutes for the files to be prepared. Returns a job_id at once; get_import_job "
             "follows it. A cell can be placed in a folder with folder_id (one folder per call); an optional "
             "replicate_group groups cells of this call. Pass request_id so a retry never imports twice. The source "
-            "files are never moved or changed."
+            "files are never moved or changed. Files stored online only (OneDrive or SharePoint) are refused before "
+            "the scientist is asked, naming the size to download, unless Download without asking is on."
         ),
         "input_model": ImportCellsInput,
         "handler": _import_cells,

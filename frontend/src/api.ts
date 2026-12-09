@@ -231,6 +231,8 @@ export interface CacheOffender {
   files: number;
   last_used_at: string | null;
   source_available: boolean;
+  /** Spec 131 review round 7 (L3): the source is an online-only placeholder; its cache is kept like an offline one. */
+  source_online_only?: boolean;
   source_path?: string | null;
   cell_id?: number | null;
   analysis_id?: number | null;
@@ -875,7 +877,7 @@ export interface SourceCheckJob {
   skipped_detached_source_ids?: number[];
   skipped_adoption_sources?: {
     file_id: number;
-    reason: "detached" | "became_historical" | "registered_identity_changed" | "source_changed_again";
+    reason: "detached" | "became_historical" | "registered_identity_changed" | "source_changed_again" | "online_only";
     message: string;
   }[];
   retry_count?: number;
@@ -2172,6 +2174,8 @@ export interface Badge {
   /** The balance is unknown from the Cell's first sample (Spec 123 review 1, F7). */
   unknown_from_start?: boolean;
   file?: string;
+  /** Spec 131 B: last known path of a source that can't be found (source_offline only). */
+  path?: string;
   added_cell_ids?: number[];
   removed_cell_ids?: number[];
 }
@@ -2330,6 +2334,13 @@ export interface TimeCapacityTrace {
     >
   >;
   current_ma: (number | null)[];
+  /**
+   * Display-only BioLogic CV current (Spec 131 Part A): the interval average
+   * 3600 × ΔQ/Δt inside a constant-voltage hold with no recorded current.
+   * Row-aligned with `current_ma`, never merged into it, absent for sources
+   * that have none.
+   */
+  derived_cv_current_ma?: (number | null)[];
   phase: string[];
   status: (string | null)[];
   derivative_x: (number | null)[];
@@ -2694,7 +2705,10 @@ export interface ImportInspectResult {
     path: string;
     filename: string;
     error: string;
-    source_error_kind?: "unsupported" | "invalid";
+    /** "online_only": not read, because reading would download it (Spec 131 E). */
+    source_error_kind?: "unsupported" | "invalid" | "online_only";
+    /** Size in bytes of a refused online-only file (review round 2, L3). */
+    size?: number | null;
   }[];
 }
 
@@ -3260,6 +3274,15 @@ export function retryCellFolderWatchCandidate(cellId: number, candidateId: numbe
     {},
   );
 }
+
+/** Spec 131 E: Settings → File search → Download without asking, kept on the server. */
+export interface OnlineOnlyFileSettings {
+  auto_download: boolean;
+}
+
+export const getOnlineOnlyFileSettings = () => get<OnlineOnlyFileSettings>("/api/settings/online-only-files");
+export const updateOnlineOnlyFileSettings = (body: OnlineOnlyFileSettings) =>
+  put<OnlineOnlyFileSettings>("/api/settings/online-only-files", body);
 
 export function ignoreCellFolderWatchCandidate(cellId: number, candidateId: number) {
   return del<CellFolderWatchResponse>(

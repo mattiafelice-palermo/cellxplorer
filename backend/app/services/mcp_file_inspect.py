@@ -25,7 +25,7 @@ from typing import Any
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from . import import_inspection, mcp_access, network_paths
+from . import cloud_files, import_inspection, mcp_access, network_paths
 from .import_search_catalog import path_key
 from .mcp_cycles import ToolInputError
 
@@ -207,6 +207,47 @@ def to_paths(db: Session, items: list[str], *, before_approval: bool = False) ->
             seen.add(path.casefold())
             paths.append(path)
     return paths
+
+
+ONLINE_ONLY_ADVICE = (
+    "Ask the scientist to download the file(s) first (in File Explorer: Always keep on this device) or to turn on "
+    "Download without asking in CellXplorer's Settings → File search, then call again."
+)
+
+
+def refuse_online_only(db: Session, paths: list[str], *, before_approval: bool = False, action: str = "importing") -> None:
+    """Spec 131 E: refuse online-only (OneDrive/SharePoint) files before anything reads them.
+
+    Reading such a file downloads it, so unless **Download without asking** is on the call is refused
+    with the total size to download. Only a stat is made (it never downloads). A network file is not
+    looked at (review round 6, L4): placeholders are local OneDrive/SharePoint files, and a stat of a
+    share could wait on it.
+    The first file is named as the assistant may see it.
+    """
+    waiting: list[tuple[str, int]] = []
+    for path in paths:
+        if is_network_path(path) or network_paths.is_network_path(path):
+            continue
+        try:
+            info = os.stat(path)
+        except OSError:
+            continue
+        if cloud_files.stat_cloud_only(info):
+            waiting.append((path, int(info.st_size)))
+    if not waiting or cloud_files.auto_download_enabled(db):
+        return
+    access = mcp_access.current()
+    first_path = waiting[0][0]
+    real = Path(first_path).name
+    shown = file_label(access, first_path, real) or real
+    note_name(real, shown)
+    note_path(first_path, shown)
+    total = cloud_files.format_download_size(sum(size for _path, size in waiting))
+    who = f"'{shown}' is" if len(waiting) == 1 else f"'{shown}' and {len(waiting) - 1} more file(s) are"
+    raise ToolInputError(
+        f"{who} stored online only (OneDrive or SharePoint, {total} to download). {action.capitalize()} would "
+        f"download {'it' if len(waiting) == 1 else 'them'} to this computer, so nothing was done. {ONLINE_ONLY_ADVICE}"
+    )
 
 
 def _stat_key(path: str, read_mode: str) -> tuple | None:
