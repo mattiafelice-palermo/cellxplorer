@@ -1821,12 +1821,18 @@ def check_location(db: Session, sf: SourceFile) -> SourceFile:
         source_location.set_location_status(sf, "offline")
     else:
         try:
-            if p.stat().st_size != sf.size or parsing.compute_hash(p) != sf.hash:
+            initial = p.stat()
+            changed = initial.st_size != sf.size or parsing.compute_hash(p) != sf.hash
+            confirmed = None if changed else p.stat()
+            if changed:
                 sf.location_status = "changed"
+            elif (confirmed.st_size, confirmed.st_mtime_ns) != (initial.st_size, initial.st_mtime_ns):
+                # Spec 132.2 review M1: the file moved during the read; its new
+                # stat must not be recorded for content that was not hashed.
+                source_location.set_location_status(sf, "changing")
             else:
                 # Review round 2 (M1): the hash matched, so this stat is the
                 # registered content's.
-                confirmed = p.stat()
                 sf.location_status = "online"
                 sf.observed_size = confirmed.st_size
                 sf.observed_mtime_ns = confirmed.st_mtime_ns

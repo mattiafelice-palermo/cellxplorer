@@ -239,6 +239,162 @@ class CheckWorkerTests(_UpdateCase):
         self.assertEqual(self.staging_entries(), [])
 
 
+class ReviewFixTests(_UpdateCase):
+    """Spec 132.2 review M1 and M3."""
+
+    def grow_after_hash(self, path: Path):
+        real = parsing.compute_hash
+
+        def hash_then_grow(target, *args, **kwargs):
+            digest = real(target, *args, **kwargs)
+            with open(path, "ab") as handle:
+                handle.write(b"appended after the hash")
+            return digest
+
+        return hash_then_grow
+
+    def test_a_check_that_saw_the_file_move_during_the_hash_records_no_stat(self):
+        path = _write_source(self.share / "cell.ndax", "cycles_time_steps.ndax", "race")
+        source = self.register(path)
+        job = {"id": source.id, "path": str(path), "hash": parsing.compute_hash(path),
+               "observed_size": None, "observed_mtime_ns": None, "location_status": "online",
+               "skip_unchanged": True}
+        with patch.object(library.parsing, "compute_hash", self.grow_after_hash(path)):
+            result = library._source_check_worker(job)
+        self.assertEqual(result["location_status"], "deferred")
+        self.assertNotIn("size", result)
+
+    def test_check_location_marks_a_moving_file_changing_without_recording_its_stat(self):
+        path = _write_source(self.share / "cell.ndax", "cycles_time_steps.ndax", "race-2")
+        source = self.register(path)
+        source.hash, source.size = parsing.compute_hash(path), path.stat().st_size
+        source.observed_size = source.observed_mtime_ns = None
+        self.db.commit()
+        with patch.object(scanner.parsing, "compute_hash", self.grow_after_hash(path)):
+            scanner.check_location(self.db, source)
+        self.assertEqual(source.location_status, "changing")
+        self.assertIsNone(source.observed_size)
+
+    def test_parallel_copies_need_room_for_each_other(self):
+        path = _write_source(self.share / "cell.ndax", "cycles_time_steps.ndax", "room")
+        size = path.stat().st_size
+        free = size * 2 + cache.STAGING_FREE_SPACE_MARGIN_BYTES - 1
+
+        class Usage:
+            def __init__(self, free):
+                self.free = free
+
+        with patch.object(cache.shutil, "disk_usage", lambda _path: Usage(free)):
+            self.assertIsNone(cache.hash_into_staging_copy(path, peers=2))
+            self.assertEqual(self.staging_entries(), [])
+            fingerprint, copy = cache.hash_into_staging_copy(path, peers=1)
+        self.assertEqual(fingerprint.hash, parsing.compute_hash(path))
+        cache.discard_registration_copy(copy)
+
+
+class CheckAndUpdateJobTests(_UpdateCase):
+    """The real job over a network folder (review L7/M2)."""
+
+    def setUp(self):
+        super().setUp()
+        self.paths = [_write_source(self.share / f"c{index}.ndax", "chargeability_source.ndax", f"old{index}")
+                      for index in range(3)]
+        self.sources = []
+        for path in self.paths:
+            fingerprint = parsing.capture_source_fingerprint(path)
+            source = self.register(path)
+            source.hash, source.size = fingerprint.hash, fingerprint.size
+            source.observed_size, source.observed_mtime_ns = fingerprint.size, fingerprint.mtime_ns
+            self.sources.append(source)
+        self.db.commit()
+        cell_ids = [source.test_link.test.cell_id for source in self.sources]
+        self.analysis = Analysis(title="Job", spec={
+            "selection": {"entries": [{"kind": "cell", "ref_id": cell_id} for cell_id in cell_ids]},
+            "saved_plots": [{"id": "p", "name": "P", "tab": "cycles"}],
+        })
+        self.db.add(self.analysis)
+        self.db.commit()
+        # Two Cells grow; the third keeps its size and date (D4: not read).
+        for index in (0, 1):
+            _write_source(self.paths[index], "cycles_time_steps.ndax", f"new{index}")
+
+    def run_job(self, extra_patches=()):
+        from concurrent.futures import ThreadPoolExecutor
+
+        class ImmediateThread:
+            def __init__(self, *, target, args=(), kwargs=None, **_):
+                self.target, self.args, self.kwargs = target, args, kwargs or {}
+
+            def start(self):
+                self.target(*self.args, **self.kwargs)
+
+        factory = sessionmaker(bind=self.db.get_bind(), autoflush=False, expire_on_commit=False)
+        coordinator = cache_maintenance.WarmupCoordinator()
+        background_jobs.clear_jobs()
+        with library._source_check_job_lock:
+            library._source_check_jobs.clear()
+            library._latest_source_check_job_id = None
+        patches = [
+            patch.object(library, "_JobThread", ImmediateThread),
+            patch.object(library, "SessionLocal", factory),
+            patch.object(library, "process_pool_executor", lambda workers: ThreadPoolExecutor(workers)),
+            patch.object(cache_maintenance, "warmup", coordinator),
+            *extra_patches,
+        ]
+        for item in patches:
+            item.start()
+        try:
+            with network_paths.treat_as_network(self.share), _SourceIO(self.paths[2]) as unchanged_io, \
+                    patch.object(coordinator, "enqueue_analyses", wraps=coordinator.enqueue_analyses) as enqueue:
+                job = library.start_source_check_job(self.db, update_after_check=True)
+        finally:
+            for item in reversed(patches):
+                item.stop()
+            with library._source_check_job_lock:
+                library._source_check_jobs.clear()
+                library._latest_source_check_job_id = None
+            background_jobs.clear_jobs()
+        return job, enqueue, unchanged_io
+
+    def test_each_grown_file_is_read_once_and_plots_are_queued_once(self):
+        reads = []
+        real_copy = cache.copy_source_to_staging
+
+        def counting_copy(source_path, *args, **kwargs):
+            reads.append(Path(source_path).name)
+            return real_copy(source_path, *args, **kwargs)
+
+        with patch.object(cache, "copy_source_to_staging", counting_copy):
+            job, enqueue, unchanged_io = self.run_job()
+        self.assertEqual(job["status"], "completed", job.get("error"))
+        self.assertEqual(job["updated"], 2)
+        self.assertEqual(sorted(reads), ["c0.ndax", "c1.ndax"], "one copy per grown file, none for the unchanged one")
+        self.assertEqual(unchanged_io.opens, 0)
+        self.assertEqual(enqueue.call_count, 1)
+        self.assertEqual(library._check_copies, {})
+        self.assertEqual(self.staging_entries(), [])
+        self.db.expire_all()
+        for index in (0, 1):
+            self.assertEqual(self.db.get(SourceFile, self.sources[index].id).hash, parsing.compute_hash(self.paths[index]))
+
+    def test_plots_already_invalidated_are_queued_when_the_loop_stops(self):
+        real = library._source_adoption_skip_reason
+        calls = []
+
+        def fail_second(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 2:
+                raise RuntimeError("database is locked")
+            return real(*args, **kwargs)
+
+        job, enqueue, _ = self.run_job(extra_patches=[patch.object(library, "_source_adoption_skip_reason", fail_second)])
+        self.assertEqual(job["status"], "failed")
+        self.assertEqual(enqueue.call_count, 1)
+        self.assertEqual(enqueue.call_args.args[1], {self.analysis.id})
+        self.assertEqual(library._check_copies, {})
+        self.assertEqual(self.staging_entries(), [])
+
+
 class DeferredWarmupTests(_UpdateCase):
     def test_a_batch_of_updates_queues_each_saved_plot_once(self):
         paths = [_write_source(self.share / f"c{index}.ndax", "cycles_time_steps.ndax", f"w{index}")

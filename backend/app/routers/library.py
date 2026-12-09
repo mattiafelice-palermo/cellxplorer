@@ -1986,7 +1986,7 @@ def _source_check_worker(job: dict) -> dict:
             and job.get("location_status") in {"online", "changed"}
         ):
             return unread
-    staged = cache.hash_into_staging_copy(path) if job.get("stage_copy") else None
+    staged = cache.hash_into_staging_copy(path, peers=int(job.get("staging_peers") or 1)) if job.get("stage_copy") else None
     if staged is not None:
         fingerprint, copy = staged
         changed = fingerprint.hash != job["hash"]
@@ -2007,15 +2007,20 @@ def _source_check_worker(job: dict) -> dict:
         return result
     try:
         current_hash = parsing.compute_hash(path)
-        stat = path.stat()
+        final = path.stat()
     except OSError:
         return {"id": job["id"], "location_status": "offline", "hash": None}
+    if (stat.st_size, stat.st_mtime_ns) != (final.st_size, final.st_mtime_ns):
+        # Spec 132.2 review M1: the stat recorded here lets later checks skip
+        # the file (D4), so it must belong to the hashed bytes. A source that
+        # moved during the read is "changing" and read again next time.
+        return {"id": job["id"], "location_status": "deferred", "hash": None, "hashed": True}
     return {
         "id": job["id"],
         "location_status": "changed" if current_hash != job["hash"] else "online",
         "hash": current_hash,
-        "size": stat.st_size,
-        "mtime_ns": stat.st_mtime_ns,
+        "size": final.st_size,
+        "mtime_ns": final.st_mtime_ns,
         "hashed": True,
     }
 
@@ -2774,120 +2779,124 @@ def _run_source_check_job(
             # Spec 132.2 U4: the analyses whose saved plots the updates made
             # stale, queued for preparation once after the loop.
             deferred_warmup: set[int] = set()
-            for file_id in changed_ids:
-                sf = db.get(SourceFile, file_id)
-                source_job = next((item for item in jobs if item["id"] == file_id), None)
-                signature = snapshot.get("changed_source_signatures", {}).get(file_id)
-                if sf is None or source_job is None:
-                    _record_source_adoption_skip(
-                        job_id,
-                        file_id,
-                        reason_code="detached",
-                        message="Source was detached from the Cell before update adoption",
-                    )
-                    continue
-                adoption_skip = _source_adoption_skip_reason(db, source_job, sf, signature)
-                if adoption_skip is not None:
-                    reason_code, reason = adoption_skip
-                    _record_source_adoption_skip(
-                        job_id,
-                        file_id,
-                        reason_code=reason_code,
-                        message=reason,
-                    )
-                    continue
-                _update_source_check_file(job_id, file_id, status="updating")
-                error = None
-                try:
-                    if scan_mode == "metadata" and signature:
-                        updated_sf = scanner.update_source_from_path_if_stable(
-                            db,
-                            sf,
-                            expected_size=signature["size"],
-                            expected_mtime_ns=signature["mtime_ns"],
-                            update_batch_key=update_batch_key,
-                            deferred_warmup=deferred_warmup,
+            try:
+                for file_id in changed_ids:
+                    sf = db.get(SourceFile, file_id)
+                    source_job = next((item for item in jobs if item["id"] == file_id), None)
+                    signature = snapshot.get("changed_source_signatures", {}).get(file_id)
+                    if sf is None or source_job is None:
+                        _record_source_adoption_skip(
+                            job_id,
+                            file_id,
+                            reason_code="detached",
+                            message="Source was detached from the Cell before update adoption",
                         )
-                    else:
-                        held = _take_check_copy(job_id, file_id)
-                        updated_sf = scanner.update_source_from_path(
-                            db,
-                            sf,
-                            update_batch_key=update_batch_key,
-                            deferred_warmup=deferred_warmup,
-                            check_copy=(
-                                scanner.CheckCopy(
-                                    parsing.SourceFingerprint(held["hash"], held["size"], held["mtime_ns"]),
-                                    Path(held["path"]),
-                                    held["copied_at_ns"],
-                                )
-                                if held is not None
-                                else None
-                            ),
+                        continue
+                    adoption_skip = _source_adoption_skip_reason(db, source_job, sf, signature)
+                    if adoption_skip is not None:
+                        reason_code, reason = adoption_skip
+                        _record_source_adoption_skip(
+                            job_id,
+                            file_id,
+                            reason_code=reason_code,
+                            message=reason,
                         )
-                    if updated_sf.parse_status == "error":
-                        error = updated_sf.parse_error or "Cache rebuild failed"
-                    else:
-                        updated_file_ids.append(updated_sf.id)
-                        if source_job.get("cell_id") is not None:
-                            ready_cell_ids.add(source_job["cell_id"])
-                except scanner.SourceChangedDuringRead as exc:
+                        continue
+                    _update_source_check_file(job_id, file_id, status="updating")
                     error = None
-                    source_location.set_location_status(sf, "changing")
-                    sf.last_source_check_at = datetime.now(timezone.utc)
-                    db.commit()
+                    try:
+                        if scan_mode == "metadata" and signature:
+                            updated_sf = scanner.update_source_from_path_if_stable(
+                                db,
+                                sf,
+                                expected_size=signature["size"],
+                                expected_mtime_ns=signature["mtime_ns"],
+                                update_batch_key=update_batch_key,
+                                deferred_warmup=deferred_warmup,
+                            )
+                        else:
+                            held = _take_check_copy(job_id, file_id)
+                            updated_sf = scanner.update_source_from_path(
+                                db,
+                                sf,
+                                update_batch_key=update_batch_key,
+                                deferred_warmup=deferred_warmup,
+                                check_copy=(
+                                    scanner.CheckCopy(
+                                        parsing.SourceFingerprint(held["hash"], held["size"], held["mtime_ns"]),
+                                        Path(held["path"]),
+                                        held["copied_at_ns"],
+                                    )
+                                    if held is not None
+                                    else None
+                                ),
+                            )
+                        if updated_sf.parse_status == "error":
+                            error = updated_sf.parse_error or "Cache rebuild failed"
+                        else:
+                            updated_file_ids.append(updated_sf.id)
+                            if source_job.get("cell_id") is not None:
+                                ready_cell_ids.add(source_job["cell_id"])
+                    except scanner.SourceChangedDuringRead as exc:
+                        error = None
+                        source_location.set_location_status(sf, "changing")
+                        sf.last_source_check_at = datetime.now(timezone.utc)
+                        db.commit()
+                        with _source_check_job_lock:
+                            live = _source_check_jobs.get(job_id)
+                            if live is not None:
+                                live["deferred"] += 1
+                                live["update_completed"] += 1
+                                if file_id not in live["deferred_file_ids"]:
+                                    live["deferred_file_ids"].append(file_id)
+                                for row in live["files"]:
+                                    if row["file_id"] == file_id:
+                                        row["status"] = "deferred"
+                                        row["error"] = None
+                                        break
+                        if background_job_id is not None:
+                            background_jobs.record_result(
+                                background_job_id,
+                                file_id,
+                                status="deferred",
+                                detail=str(exc),
+                                counter="deferred",
+                            )
+                        continue
+                    except Exception as exc:  # preserve the remaining updates
+                        error = str(exc)
+
                     with _source_check_job_lock:
                         live = _source_check_jobs.get(job_id)
                         if live is not None:
-                            live["deferred"] += 1
                             live["update_completed"] += 1
-                            if file_id not in live["deferred_file_ids"]:
-                                live["deferred_file_ids"].append(file_id)
+                            if error:
+                                update_errors.append(
+                                    {"file_id": file_id, "filename": sf.filename, "error": error}
+                                )
                             for row in live["files"]:
                                 if row["file_id"] == file_id:
-                                    row["status"] = "deferred"
-                                    row["error"] = None
+                                    row["status"] = "failed" if error else "ready"
+                                    row["error"] = error
                                     break
                     if background_job_id is not None:
                         background_jobs.record_result(
                             background_job_id,
                             file_id,
-                            status="deferred",
-                            detail=str(exc),
-                            counter="deferred",
+                            status="failed" if error else "ready",
+                            detail=None if error else "Updated source and rebuilt cache",
+                            error=error,
+                            counter="update_failed" if error else "updated",
                         )
-                    continue
-                except Exception as exc:  # preserve the remaining updates
-                    error = str(exc)
 
-                with _source_check_job_lock:
-                    live = _source_check_jobs.get(job_id)
-                    if live is not None:
-                        live["update_completed"] += 1
-                        if error:
-                            update_errors.append(
-                                {"file_id": file_id, "filename": sf.filename, "error": error}
-                            )
-                        for row in live["files"]:
-                            if row["file_id"] == file_id:
-                                row["status"] = "failed" if error else "ready"
-                                row["error"] = error
-                                break
-                if background_job_id is not None:
-                    background_jobs.record_result(
-                        background_job_id,
-                        file_id,
-                        status="failed" if error else "ready",
-                        detail=None if error else "Updated source and rebuilt cache",
-                        error=error,
-                        counter="update_failed" if error else "updated",
-                    )
-
-            if deferred_warmup:
-                try:
-                    _load_cache_maintenance().queue_warmup_for_analyses(db, deferred_warmup)
-                except Exception:  # the updates stand; preparation also runs when idle
-                    logger.exception("could not queue saved plots after the source update")
+            finally:
+                # Spec 132.2 review M2: queued even when the loop stops early,
+                # so the analyses it already invalidated are prepared.
+                if deferred_warmup:
+                    try:
+                        _load_cache_maintenance().queue_warmup_for_analyses(db, deferred_warmup)
+                    except Exception:  # the updates stand; preparation also runs when idle
+                        logger.exception("could not queue saved plots after the source update")
             _update_source_check_job(
                 job_id,
                 updated=len(updated_file_ids),
@@ -3163,6 +3172,9 @@ def start_source_check_job(
         worker_count = max(1, min(len(jobs) or 1, batch_size, 16))
     else:
         worker_count = cell_source_check_worker_count(len(jobs))
+    for job in jobs:
+        if job.get("stage_copy"):
+            job["staging_peers"] = worker_count
     now = datetime.now(timezone.utc).isoformat()
     scope_subject = (
         f"current source for {len(source_cell_ids)} cell{'s' if len(source_cell_ids) != 1 else ''}"

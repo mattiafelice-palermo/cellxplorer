@@ -3013,7 +3013,7 @@ def copy_source_to_staging(
     return current
 
 
-def hash_into_staging_copy(path: Path) -> tuple[parsing.SourceFingerprint, Path] | None:
+def hash_into_staging_copy(path: Path, *, peers: int = 1) -> tuple[parsing.SourceFingerprint, Path] | None:
     """Hash a network source while copying it locally (Spec 132.2 U1).
 
     Returns ``(fingerprint, copy)``, or None to hash the source in place: the
@@ -3021,6 +3021,10 @@ def hash_into_staging_copy(path: Path) -> tuple[parsing.SourceFingerprint, Path]
     staging folder unwritable) or the source changed or vanished during the
     read. The read is the same one a plain hash makes, bracketed by the open
     handle's size and date and a stat after it.
+
+    ``peers`` is how many such copies may be written at once (Spec 132.2
+    review M3): free space must cover that many copies of this size plus the
+    margin, since another process's copy in progress is not visible yet.
     """
     if staging_path_too_long(path.name):
         return None
@@ -3037,7 +3041,7 @@ def hash_into_staging_copy(path: Path) -> tuple[parsing.SourceFingerprint, Path]
             free = shutil.disk_usage(staging_dir).free
         except OSError:
             return False
-        return free >= size + STAGING_FREE_SPACE_MARGIN_BYTES
+        return free >= size * max(1, peers) + STAGING_FREE_SPACE_MARGIN_BYTES
 
     try:
         fingerprint = copy_source_to_staging(path, copy, reserve_room=room)

@@ -12,7 +12,7 @@
     The same open serves phase 1/2 header hints, the phase 2 quick preview (one open instead of
     two) and phase 3 registration and cache builds. On small share files: file check 45–64% less,
     header hint 30% less, preview 34% less.
-  - [132.2 — Faster Check and update](132.2-faster-check-and-update.md). **Implemented.** Check and update of
+  - [132.2 — Faster Check and update](132.2-faster-check-and-update.md). **Implemented and reviewed** ([review](reviews/132.2-faster-check-and-update-review.md)). Check and update of
     72 grown network sources: 214 s → 54 s in a simulation (3–4 min reported), a third less CPU. Each
     changed file is read from the share once (the check's copy is reused), unchanged size and date are
     not read, and saved plots are queued once per update.

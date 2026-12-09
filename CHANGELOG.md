@@ -29,7 +29,7 @@ summarizes their accumulated changes since published Alpha.3.
 
 ### Improvements
 
-- Check and update is much faster for files on a network share. Each changed file is now read from the share once instead of four times, and the saved plots of the affected analyses are queued for refreshing once per update instead of once per file. On a simulated library of 72 growing test files in 3 analyses, Check and update took 54 s instead of 214 s, using a third less processor time.
+- Check and update is much faster for files on a network share. Each changed file is now read from the share once instead of four times, and the saved plots of the affected analyses are queued for refreshing once per update instead of once per file. On a simulated library of 72 growing test files in 3 analyses, Check and update took 54 s instead of 214 s, using a third less processor time (81 s when the files were written in the 5 minutes before the check, which are read twice).
 - Check and update and Check sources no longer read files whose size and date have not changed since the last check, as automatic checks already did.
 
 ## 0.29.0-alpha.73 - 2026-12-09
