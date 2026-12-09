@@ -546,6 +546,41 @@ class CacheMaintenanceTests(unittest.TestCase):
         self.assertEqual(job["completed"], 1)
         self.assertEqual(job["counters"]["skipped"], 1)
 
+    def test_a_newer_revision_retires_the_queued_one_without_another_signature(self):
+        """Spec 132.2 U4: the older task is retired when queued over, not when reached."""
+        db = self.make_session()
+        cell = Cell(name="Growing cell")
+        source = SourceFile(hash="e" * 64, path="C:/data/growing.ndax", filename="growing.ndax",
+                            size=1, ext="ndax", parse_status="parsed")
+        db.add_all([cell, source])
+        db.flush()
+        test = Test(cell_id=cell.id, name="Growing cell")
+        db.add(test)
+        db.flush()
+        db.add(TestFile(test_id=test.id, file_id=source.id, position=0))
+        analysis = Analysis(title="Growing analysis", spec={
+            "selection": {"entries": [{"kind": "cell", "ref_id": cell.id}]},
+            "saved_plots": [{"id": "plot", "name": "Plot"}],
+        })
+        db.add(analysis)
+        db.commit()
+        coordinator = cache_maintenance.WarmupCoordinator()
+        coordinator.enqueue_analyses(db, {analysis.id})
+        source.hash = "f" * 64
+        db.commit()
+        coordinator.enqueue_analyses(db, {analysis.id})
+
+        job = background_jobs.list_jobs()[0]
+        self.assertEqual(job["counters"]["skipped"], 1)
+        with patch.object(
+            cache_maintenance.analysis_cache, "saved_plot_data_signature",
+            wraps=cache_maintenance.analysis_cache.saved_plot_data_signature,
+        ) as signature:
+            task = coordinator.next_task(db)
+        self.assertEqual(signature.call_count, 1, "only the live task is checked")
+        self.assertEqual(task["expected_data_signature"], cache_maintenance.analysis_cache.saved_plot_data_signature(
+            db, analysis, analysis.spec["saved_plots"][0]))
+
     def test_foreground_plot_retires_matching_idle_work(self):
         db = self.make_session()
         analysis = Analysis(

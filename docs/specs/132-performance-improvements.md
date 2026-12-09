@@ -3,7 +3,7 @@
 **Status:** Open. Parent only; it is not implementable on its own.
 **Children:** [132.1 — Fewer network round trips in the file check](132.1-fewer-round-trips-in-the-file-check.md)
 (implemented, reviewed);
-[132.2 — Faster Check and update](132.2-faster-check-and-update.md) (scope agreed). Each further child is added as `132.N-<name>.md` when the owner chooses the next
+[132.2 — Faster Check and update](132.2-faster-check-and-update.md) (implemented). Each further child is added as `132.N-<name>.md` when the owner chooses the next
 performance problem to work on.
 **Branch:** `feature/performance-improvements`, from `main` at the commit that adds this spec. All
 children share it.

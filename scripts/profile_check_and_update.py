@@ -470,7 +470,13 @@ def run(args) -> dict:
         report["warm_before_s"] = round(_warm(analysis_ids), 2)
 
         # The tests ran on: every source grows (new content, new hash).
-        grown = _make_sources(share, args.cells, grown=True, salt=10_000)
+        grown = _make_sources(share, args.cells - args.unchanged, grown=True, salt=10_000)
+        # A running cycler last wrote the file some time ago; a file written in
+        # the last 5 minutes is read again by the update (Spec 128.2 P4 rule).
+        stamp = time.time() - args.grown_age_s
+        for path in grown:
+            os.utime(path, (stamp, stamp))
+        report["grown"] = {"files": len(grown), "unchanged": args.unchanged, "age_s": args.grown_age_s}
         report["bytes_after"] = sum(p.stat().st_size for p in grown)
 
         timers = Timers()
@@ -574,6 +580,9 @@ def main(argv=None) -> int:
     parser.add_argument("--bandwidth-mb-s", type=float, default=9.0, help="the share's total rate (Spec 130: 8-10)")
     parser.add_argument("--no-stability-wait", action="store_true", help="skip the job's stability wait")
     parser.add_argument("--sample", action="store_true", help="sample every thread's stack during the job")
+    parser.add_argument("--grown-age-s", type=float, default=600.0,
+                        help="how long before the check the grown files were last written")
+    parser.add_argument("--unchanged", type=int, default=0, help="how many of the Cells did not grow")
     parser.add_argument("--timeout", type=float, default=1800)
     parser.add_argument("--skip-open", action="store_true",
                         help="stop after Check and update (with --keep: the state a user then opens)")

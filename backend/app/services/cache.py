@@ -2806,6 +2806,9 @@ STAGING_FREE_SPACE_MARGIN_BYTES = 256 * 1024 * 1024
 STAGING_STALE_SECONDS = 3600.0
 # Copies one registration may keep for its cache job (Spec 128.1).
 REGISTRATION_COPY_BUDGET_BYTES = 2 * 1024 * 1024 * 1024
+# A copy of a source whose date is at least this much older than the copy is
+# trusted for the source's later use (Spec 128.2 P4; reused by Spec 132.2 U2).
+COPY_SETTLED_NS = 300 * 1_000_000_000
 _STAGING_COPY_CHUNK_BYTES = 1024 * 1024
 # Leave room below MAX_PATH for the names parsers add inside a folder.
 _STAGING_MAX_PATH_UNITS = 248
@@ -3008,6 +3011,45 @@ def copy_source_to_staging(
         if current != expected:
             raise SourceChangedDuringBuild("Cache source identity changed before the build started.")
     return current
+
+
+def hash_into_staging_copy(path: Path) -> tuple[parsing.SourceFingerprint, Path] | None:
+    """Hash a network source while copying it locally (Spec 132.2 U1).
+
+    Returns ``(fingerprint, copy)``, or None to hash the source in place: the
+    copy is refused (too large, too little free space, too long a path, the
+    staging folder unwritable) or the source changed or vanished during the
+    read. The read is the same one a plain hash makes, bracketed by the open
+    handle's size and date and a stat after it.
+    """
+    if staging_path_too_long(path.name):
+        return None
+    try:
+        staging_dir = new_staging_dir()
+    except StagingWriteError:
+        return None
+    copy = staging_dir / path.name
+
+    def room(size: int) -> bool:
+        if size > STAGING_MAX_BYTES:
+            return False
+        try:
+            free = shutil.disk_usage(staging_dir).free
+        except OSError:
+            return False
+        return free >= size + STAGING_FREE_SPACE_MARGIN_BYTES
+
+    try:
+        fingerprint = copy_source_to_staging(path, copy, reserve_room=room)
+    except (StagingWriteError, parsing.SourceIdentityError):
+        fingerprint = None
+    except BaseException:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        raise
+    if fingerprint is None:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        return None
+    return fingerprint, copy
 
 
 def _is_directory(path: Path) -> bool:

@@ -6,6 +6,7 @@ import logging
 import math
 import os
 import threading
+import time
 from collections import OrderedDict
 from functools import lru_cache
 from time import monotonic
@@ -66,6 +67,12 @@ def _load_analysis_engine():
     from ..services import analysis_engine
 
     return analysis_engine
+
+
+def _load_cache_maintenance():
+    from ..services import cache_maintenance
+
+    return cache_maintenance
 
 
 def _load_cache():
@@ -1955,6 +1962,21 @@ def _source_check_worker(job: dict) -> dict:
         stat = path.stat()
     except OSError:
         return {"id": job["id"], "location_status": "offline", "hash": None}
+    if (
+        job.get("skip_unchanged")
+        and job.get("location_status") not in {"changed", "offline", "changing"}
+        and job.get("observed_mtime_ns") is not None
+        and (job.get("observed_size"), job.get("observed_mtime_ns")) == (stat.st_size, stat.st_mtime_ns)
+    ):
+        # Spec 132.2 D4: the size and date the last check recorded are
+        # unchanged, so the source is not read; the rule automatic checks use.
+        return {
+            "id": job["id"],
+            "location_status": "online",
+            "hash": job["hash"],
+            "size": stat.st_size,
+            "mtime_ns": stat.st_mtime_ns,
+        }
     if stat_cloud_only(stat):
         unread = _online_only_unread_result(job, stat.st_size, stat.st_mtime_ns)
         # Read only with Download without asking on, and even then a
@@ -1964,6 +1986,25 @@ def _source_check_worker(job: dict) -> dict:
             and job.get("location_status") in {"online", "changed"}
         ):
             return unread
+    staged = cache.hash_into_staging_copy(path) if job.get("stage_copy") else None
+    if staged is not None:
+        fingerprint, copy = staged
+        changed = fingerprint.hash != job["hash"]
+        result = {
+            "id": job["id"],
+            "location_status": "changed" if changed else "online",
+            "hash": fingerprint.hash,
+            "size": fingerprint.size,
+            "mtime_ns": fingerprint.mtime_ns,
+            "hashed": True,
+        }
+        if changed:
+            # The update parses these bytes instead of reading the share again.
+            result["check_copy"] = str(copy)
+            result["copied_at_ns"] = time.time_ns()
+        else:
+            cache.discard_registration_copy(copy)
+        return result
     try:
         current_hash = parsing.compute_hash(path)
         stat = path.stat()
@@ -2088,7 +2129,47 @@ def _update_source_check_file(job_id: int, file_id: int, **values) -> None:
         )
 
 
+# Spec 132.2 U1/U2: local copies the check made of changed network sources,
+# by job and file, for the update to parse. Kept out of the job snapshot (the
+# API never sees staging paths) and bounded like registration copies.
+_check_copies_lock = threading.Lock()
+_check_copies: dict[int, dict[int, dict]] = {}
+
+
+def _keep_check_copy(job_id: int, file_id: int, result: dict) -> None:
+    copy = result.pop("check_copy", None)
+    copied_at_ns = result.pop("copied_at_ns", None)
+    if copy is None:
+        return
+    with _check_copies_lock:
+        held = _check_copies.setdefault(job_id, {})
+        used = sum(int(entry["size"]) for entry in held.values())
+        if file_id not in held and used + int(result["size"]) <= cache.REGISTRATION_COPY_BUDGET_BYTES:
+            held[file_id] = {
+                "path": copy,
+                "hash": result["hash"],
+                "size": int(result["size"]),
+                "mtime_ns": int(result["mtime_ns"]),
+                "copied_at_ns": int(copied_at_ns),
+            }
+            return
+    cache.discard_registration_copy(copy)
+
+
+def _take_check_copy(job_id: int, file_id: int) -> dict | None:
+    with _check_copies_lock:
+        return _check_copies.get(job_id, {}).pop(file_id, None)
+
+
+def _discard_check_copies(job_id: int) -> None:
+    with _check_copies_lock:
+        held = _check_copies.pop(job_id, {})
+    for entry in held.values():
+        cache.discard_registration_copy(entry["path"])
+
+
 def _record_source_check_result(job_id: int, db: Session, source_job: dict, result: dict) -> None:
+    _keep_check_copy(job_id, source_job["id"], result)
     status = result.get("location_status", "error")
     sf = db.get(SourceFile, source_job["id"])
     if sf is not None and status in {"online", "changed", "offline", "deferred"}:
@@ -2690,6 +2771,9 @@ def _run_source_check_job(
             updated_file_ids: list[int] = []
             update_errors: list[dict] = []
             update_batch_key = uuid4().hex
+            # Spec 132.2 U4: the analyses whose saved plots the updates made
+            # stale, queued for preparation once after the loop.
+            deferred_warmup: set[int] = set()
             for file_id in changed_ids:
                 sf = db.get(SourceFile, file_id)
                 source_job = next((item for item in jobs if item["id"] == file_id), None)
@@ -2722,9 +2806,25 @@ def _run_source_check_job(
                             expected_size=signature["size"],
                             expected_mtime_ns=signature["mtime_ns"],
                             update_batch_key=update_batch_key,
+                            deferred_warmup=deferred_warmup,
                         )
                     else:
-                        updated_sf = scanner.update_source_from_path(db, sf, update_batch_key=update_batch_key)
+                        held = _take_check_copy(job_id, file_id)
+                        updated_sf = scanner.update_source_from_path(
+                            db,
+                            sf,
+                            update_batch_key=update_batch_key,
+                            deferred_warmup=deferred_warmup,
+                            check_copy=(
+                                scanner.CheckCopy(
+                                    parsing.SourceFingerprint(held["hash"], held["size"], held["mtime_ns"]),
+                                    Path(held["path"]),
+                                    held["copied_at_ns"],
+                                )
+                                if held is not None
+                                else None
+                            ),
+                        )
                     if updated_sf.parse_status == "error":
                         error = updated_sf.parse_error or "Cache rebuild failed"
                     else:
@@ -2783,6 +2883,11 @@ def _run_source_check_job(
                         counter="update_failed" if error else "updated",
                     )
 
+            if deferred_warmup:
+                try:
+                    _load_cache_maintenance().queue_warmup_for_analyses(db, deferred_warmup)
+                except Exception:  # the updates stand; preparation also runs when idle
+                    logger.exception("could not queue saved plots after the source update")
             _update_source_check_job(
                 job_id,
                 updated=len(updated_file_ids),
@@ -2883,6 +2988,7 @@ def _run_source_check_job(
                 error=str(exc),
             )
     finally:
+        _discard_check_copies(job_id)
         db.close()
 
 
@@ -3044,6 +3150,14 @@ def start_source_check_job(
         }
         for sf in source_files
     ]
+    if scan_mode == "checksum":
+        for job in jobs:
+            job["skip_unchanged"] = True
+    if update_after_check and scan_mode == "checksum":
+        # Spec 132.2 U1: a network source is hashed into a local copy, which
+        # the update parses if the source changed; one read of the share.
+        for job in jobs:
+            job["stage_copy"] = not job["recheck_only"] and network_paths.is_network_path(job["path"])
     if scan_mode == "metadata":
         batch_size = max(1, min(int(batch_size), 5000))
         worker_count = max(1, min(len(jobs) or 1, batch_size, 16))

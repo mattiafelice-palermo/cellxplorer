@@ -16,6 +16,7 @@ from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from datetime import datetime, timezone
 from pathlib import Path
+from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -24,7 +25,7 @@ from ..db import SessionLocal
 from ..models import SourceFile
 from . import background_jobs, cache, cloud_files, maccor_metadata, parsing
 from . import scientific_preparation
-from . import reader_identity, source_location
+from . import network_paths, reader_identity, source_location
 
 logger = logging.getLogger(__name__)
 
@@ -1504,8 +1505,73 @@ def _remove_replaced_cache(db: Session, previous_hash: str, current_hash: str) -
         return 0
 
 
-def update_source_from_path(db: Session, sf: SourceFile, *, update_batch_key: str | None = None) -> SourceFile:
-    """Replace a SourceFile identity/cache with the current bytes at its path."""
+@dataclass(frozen=True)
+class CheckCopy:
+    """A local copy the source check hashed a network source into (Spec 132.2 U1)."""
+
+    fingerprint: parsing.SourceFingerprint
+    path: Path
+    copied_at_ns: int
+
+
+def _check_copy_reusable(source: Path, check_copy: CheckCopy) -> bool:
+    """Whether the update may parse the check's copy instead of reading again.
+
+    The rule of Spec 128.2 P4 for inspection copies: the source was settled
+    (its date at least ``cache.COPY_SETTLED_NS`` older than the copy), the
+    copy has its size, and the source still has the size and date the copy
+    was hashed with. The build hashes the copy again, locally.
+    """
+    fingerprint = check_copy.fingerprint
+    if check_copy.copied_at_ns - fingerprint.mtime_ns < cache.COPY_SETTLED_NS:
+        return False
+    try:
+        if check_copy.path.stat().st_size != fingerprint.size:
+            return False
+        current = source.stat()
+    except OSError:
+        return False
+    return (current.st_size, current.st_mtime_ns) == (fingerprint.size, fingerprint.mtime_ns)
+
+
+def _copy_network_source(source: Path) -> tuple[parsing.SourceFingerprint, Path] | None:
+    """Hash a network source into a local copy; None to hash it in place."""
+    if not network_paths.is_network_path(source):
+        return None
+    return cache.hash_into_staging_copy(source)
+
+
+def update_source_from_path(
+    db: Session,
+    sf: SourceFile,
+    *,
+    update_batch_key: str | None = None,
+    check_copy: CheckCopy | None = None,
+    deferred_warmup: set[int] | None = None,
+) -> SourceFile:
+    """Replace a SourceFile identity/cache with the current bytes at its path.
+
+    A network source is read once (Spec 132.2 U1): hashed into a local copy
+    whose header and records are then read, or ``check_copy``, the copy the
+    source check already made, is used when ``_check_copy_reusable`` allows.
+
+    With ``deferred_warmup``, the analyses whose saved plots need preparing are
+    added to that set for the caller to queue once (Spec 132.2 U4).
+    """
+    try:
+        return _update_source_from_path(db, sf, update_batch_key, check_copy, deferred_warmup)
+    finally:
+        if check_copy is not None:
+            cache.discard_registration_copy(check_copy.path)
+
+
+def _update_source_from_path(
+    db: Session,
+    sf: SourceFile,
+    update_batch_key: str | None,
+    check_copy: CheckCopy | None,
+    deferred_warmup: set[int] | None,
+) -> SourceFile:
     previous_hash = sf.hash
     previous_cycles = sf.cycle_count
     p = Path(sf.path)
@@ -1518,31 +1584,59 @@ def update_source_from_path(db: Session, sf: SourceFile, *, update_batch_key: st
         raise ValueError(
             f"{parsing.SUPPORTED_SOURCE_DESCRIPTION}; unsupported file: {p.name}"
         )
+    copy: Path | None = None
     try:
-        fingerprint = parsing.capture_source_fingerprint(p)
+        if check_copy is not None and _check_copy_reusable(p, check_copy):
+            fingerprint, copy = check_copy.fingerprint, check_copy.path
+        else:
+            staged = _copy_network_source(p)
+            if staged is not None:
+                fingerprint, copy = staged
+            else:
+                fingerprint = parsing.capture_source_fingerprint(p)
     except parsing.SourceIdentityError as exc:
         raise ValueError(str(exc)) from exc
-    new_hash = fingerprint.hash
-    duplicate = db.query(SourceFile).filter(SourceFile.hash == new_hash, SourceFile.id != sf.id).first()
-    if duplicate is not None:
-        raise ValueError("Another source file already has this content hash")
-
-    meta = parsing.metadata_for_read_mode(p, parsing.read_header_metadata(p), parsing.source_read_mode(sf))
-    parsing.ensure_supported_source_metadata(p, meta)
-    metadata_only = parsing.source_metadata_only(meta)
-    pending_biologic_candidate = parsing.source_metadata_cycling_pending(meta)
     try:
-        parsing.assert_source_fingerprint(p, fingerprint, verify_hash=False)
-        info = (
-            None
-            if metadata_only
-            else cache.build(new_hash, p, expected_fingerprint=fingerprint, **({"read_mode": parsing.source_read_mode(sf)} if parsing.source_read_mode(sf) != "safe" else {}))
-        )
-    except Exception as exc:
-        # Do not replace a usable SourceFile identity until its replacement
-        # cache was built against the same stable fingerprint.
-        logger.error("update parse failed for %s\n%s", sf.path, traceback.format_exc())
-        raise ValueError(str(exc)) from exc
+        new_hash = fingerprint.hash
+        duplicate = db.query(SourceFile).filter(SourceFile.hash == new_hash, SourceFile.id != sf.id).first()
+        if duplicate is not None:
+            raise ValueError("Another source file already has this content hash")
+
+        header_path = copy if copy is not None else p
+        try:
+            header = parsing.read_header_metadata(header_path)
+        except BaseException as exc:
+            if copy is not None:
+                parsing.rename_paths_in_exception(exc, [(copy, p), (copy.parent, p.parent)])
+            raise
+        meta = parsing.metadata_for_read_mode(p, header, parsing.source_read_mode(sf))
+        parsing.ensure_supported_source_metadata(p, meta)
+        metadata_only = parsing.source_metadata_only(meta)
+        pending_biologic_candidate = parsing.source_metadata_cycling_pending(meta)
+        read_mode = {"read_mode": parsing.source_read_mode(sf)} if parsing.source_read_mode(sf) != "safe" else {}
+        try:
+            if metadata_only:
+                info = None
+            elif copy is not None:
+                # The build verifies the copy against the fingerprint, parses
+                # it, and checks the original before publishing; it removes
+                # the copy (Spec 128.1).
+                handed_over, copy = copy, None
+                info = cache.build(
+                    new_hash, p, expected_fingerprint=fingerprint, network_source=True,
+                    registration_copy=handed_over, **read_mode,
+                )
+            else:
+                parsing.assert_source_fingerprint(p, fingerprint, verify_hash=False)
+                info = cache.build(new_hash, p, expected_fingerprint=fingerprint, **read_mode)
+        except Exception as exc:
+            # Do not replace a usable SourceFile identity until its replacement
+            # cache was built against the same stable fingerprint.
+            logger.error("update parse failed for %s\n%s", sf.path, traceback.format_exc())
+            raise ValueError(str(exc)) from exc
+    finally:
+        if copy is not None:
+            cache.discard_registration_copy(copy)
 
     sf.hash = new_hash
     sf.filename = p.name
@@ -1589,7 +1683,7 @@ def update_source_from_path(db: Session, sf: SourceFile, *, update_batch_key: st
 
         cell_id = sf.test_link.test.cell_id if sf.test_link and sf.test_link.test else None
         if cell_id is not None:
-            cache_maintenance.invalidate_cell_dependents(
+            result = cache_maintenance.invalidate_cell_dependents(
                 db,
                 cell_id,
                 source_id=sf.id,
@@ -1597,7 +1691,10 @@ def update_source_from_path(db: Session, sf: SourceFile, *, update_batch_key: st
                 update_batch_key=update_batch_key,
                 added_cycles=(max(0, sf.cycle_count - previous_cycles)
                               if sf.cycle_count is not None and previous_cycles is not None else None),
+                defer_warmup=deferred_warmup is not None,
             )
+            if deferred_warmup is not None and sf.parse_status == "parsed":
+                deferred_warmup.update(result["analysis_ids"])
             db.commit()
         _remove_replaced_cache(db, previous_hash, sf.hash)
     return sf
@@ -1610,8 +1707,12 @@ def update_source_from_path_if_stable(
     expected_size: int,
     expected_mtime_ns: int,
     update_batch_key: str | None = None,
+    deferred_warmup: set[int] | None = None,
 ) -> SourceFile:
-    """Adopt a source only if it remains unchanged throughout the full read."""
+    """Adopt a source only if it remains unchanged throughout the full read.
+
+    ``deferred_warmup`` as in ``update_source_from_path`` (Spec 132.2 U4).
+    """
     previous_hash = sf.hash
     previous_cycles = sf.cycle_count
     p = Path(sf.path)
@@ -1696,14 +1797,17 @@ def update_source_from_path_if_stable(
 
         cell_id = sf.test_link.test.cell_id if sf.test_link and sf.test_link.test else None
         if cell_id is not None:
-            cache_maintenance.invalidate_cell_dependents(
+            result = cache_maintenance.invalidate_cell_dependents(
                 db,
                 cell_id,
                 source_id=sf.id,
                 update_batch_key=update_batch_key,
                 added_cycles=(max(0, sf.cycle_count - previous_cycles)
                               if sf.cycle_count is not None and previous_cycles is not None else None),
+                defer_warmup=deferred_warmup is not None,
             )
+            if deferred_warmup is not None:
+                deferred_warmup.update(result["analysis_ids"])
             db.commit()
         _remove_replaced_cache(db, previous_hash, sf.hash)
     return sf

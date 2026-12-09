@@ -5138,7 +5138,7 @@ def _hash_into_registration_copy(
 # cycler's) clock and the inspection time from this PC's, so the owner chose
 # 5 minutes: Kerberos's clock-skew tolerance, which a domain share already
 # needs to hold. The server's clock is not queried.
-INSPECTION_COPY_SETTLED_NS = 300 * 1_000_000_000
+INSPECTION_COPY_SETTLED_NS = 300 * 1_000_000_000  # equals cache.COPY_SETTLED_NS
 
 
 def _take_inspection_copy(prepared: dict, expected: parsing.SourceFingerprint):

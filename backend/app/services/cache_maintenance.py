@@ -653,6 +653,22 @@ class WarmupCoordinator:
 
             current = background_jobs.get_job(self._job_id) if self._job_id is not None else None
             if current and current.get("status") in {"running", "paused"}:
+                # Spec 132.2 U4: an older queued revision of the same plot is
+                # retired now, not walked again (a signature each) when reached.
+                replaced = {(task["analysis_id"], task["plot_id"]) for task in additions}
+                for task in self._tasks[self._next_index :]:
+                    if task.get("cancelled") or (task["analysis_id"], task["plot_id"]) not in replaced:
+                        continue
+                    task["cancelled"] = True
+                    task["activity_state"] = "superseded"
+                    background_jobs.record_result(
+                        self._job_id,
+                        task["id"],
+                        status="skipped",
+                        detail="Superseded by newer source or analysis data",
+                        error=None,
+                        counter="skipped",
+                    )
                 self._tasks.extend(additions)
                 background_jobs.append_items(
                     self._job_id,
@@ -1079,11 +1095,16 @@ def invalidate_cell_dependents(
     reason: str = "source_update",
     update_batch_key: str | None = None,
     added_cycles: int | None = None,
+    defer_warmup: bool = False,
 ) -> dict[str, Any]:
     """Invalidate visual caches after the cell's data-affecting inputs changed.
 
     Covers both newly adopted source bytes and edits to cell properties that
     enter the cache key (name, archived flag, mass/capacity/area overrides).
+
+    ``defer_warmup`` (Spec 132.2 U4): the caller queues the affected analyses'
+    saved plots once, with ``queue_warmup_for_analyses``, after a batch of
+    updates, instead of once per updated source.
     """
     replicate_group_ids = {
         row[0]
@@ -1101,7 +1122,7 @@ def invalidate_cell_dependents(
         analysis_cache.delete_analysis_artifacts(analysis_id)
 
     queued = {"analyses": len(affected), "plots": 0}
-    if affected and queue_warmup and load_policy(db).warmup_enabled:
+    if affected and queue_warmup and not defer_warmup and load_policy(db).warmup_enabled:
         queued = warmup.enqueue_analyses(db, affected)
     if affected:
         if reason in {"source_update", "continuation_attached"}:
@@ -1126,6 +1147,8 @@ def invalidate_cell_dependents(
             f"queued {queued['plots']} saved plot"
             f"{'s' if queued['plots'] != 1 else ''} for refresh."
             if queued["plots"]
+            else f"{cause} invalidated cached plots of {titles}; their refresh is queued after the update."
+            if defer_warmup and queue_warmup
             else f"{cause} invalidated cached plots of {titles}; their refresh is already queued."
         )
         record_activity(
@@ -1148,6 +1171,13 @@ def invalidate_cell_dependents(
         "analysis_ids": sorted(affected),
         "queued_plots": queued["plots"],
     }
+
+def queue_warmup_for_analyses(db: Session, analysis_ids: set[int]) -> dict[str, int]:
+    """Queue the saved plots of analyses a batch of updates invalidated (Spec 132.2 U4)."""
+    if not analysis_ids or not load_policy(db).warmup_enabled:
+        return {"analyses": len(analysis_ids), "plots": 0}
+    return warmup.enqueue_analyses(db, set(analysis_ids))
+
 
 _maintenance_stop = threading.Event()
 _maintenance_thread: threading.Thread | None = None

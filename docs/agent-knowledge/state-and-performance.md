@@ -821,6 +821,22 @@ Local imports keep the serial, direct-read paths.
   `tests/test_lean_reads.py` and `tests/test_network_import.py` count opens and stats. Measure with
   `scripts/benchmark_network_reads.py --modes copy-matrix,phase-reads` on small files only, and
   `scripts/sample_running_backend.py` to see where a running backend spends its time.
+- **Check and update reads a changed network source once (Spec 132.2).** A manual check
+  (`scan_mode="checksum"`) first compares each source's size and date with the stored
+  `observed_size`/`observed_mtime_ns` and does not read an unchanged one (`skip_unchanged`, the rule
+  automatic metadata checks already used; a source marked changed, offline or changing is read). With
+  `update_after_check`, a network source is hashed into a local staging copy
+  (`cache.hash_into_staging_copy`); a changed source's copy is held per job in
+  `library._check_copies` (never in the job snapshot, at most `REGISTRATION_COPY_BUDGET_BYTES`,
+  discarded when the job ends) and passed to `scanner.update_source_from_path(check_copy=...)`. The
+  update uses it only under the Spec 128.2 P4 rule (`cache.COPY_SETTLED_NS`, size and date
+  unchanged); otherwise it hashes a network source into a fresh copy. Either way the header is read
+  from the copy and `cache.build(network_source=True, registration_copy=...)` parses it, so the share
+  is read once per changed file instead of four times. The job collects the invalidated analyses in
+  `deferred_warmup` and queues their saved plots once (`cache_maintenance.queue_warmup_for_analyses`);
+  `WarmupCoordinator.enqueue_analyses` retires an older queued task of the same plot at once instead
+  of walking its signature when reached. The benchmark is `scripts/profile_check_and_update.py`
+  (disposable; its link model counts `os.readinto`, which the lean reads use).
 - **Registration copies (Spec 128.1).** Registration's final hash pass hashes each network source
   that will get a cache job into a staging copy (`files.RegistrationCopies`, at most 2 GiB per
   registration, the same fallbacks as above). Free space must cover the new copy, every copy still

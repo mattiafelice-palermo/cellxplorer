@@ -1,0 +1,273 @@
+"""Spec 132.2: Check and update reads each changed network source once.
+
+Network behaviour is exercised on local temporary files through the
+``network_paths.treat_as_network`` seam, as in ``test_network_import``.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+import time
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+import pandas as pd
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+ROOT = Path(__file__).resolve().parents[1]
+os.environ.setdefault("CELLXPLORER_DATA", str(ROOT / ".test-cellxplorer"))
+sys.path.insert(0, str(ROOT / "backend"))
+sys.path.insert(0, str(ROOT))
+
+from app.db import Base  # noqa: E402
+from app.models import Analysis, Cell, SourceFile, Test, TestFile  # noqa: E402
+from app.routers import library  # noqa: E402
+from app.services import background_jobs, cache, cache_maintenance, network_paths, parsing, scanner  # noqa: E402
+from backend.app.services.filesystem_cleanup import TemporaryDirectory  # noqa: E402
+from tests.test_network_import import _SourceIO  # noqa: E402
+
+GOLDEN = ROOT / "tests" / "fixtures" / "golden_analysis" / "sources"
+SETTLED_AGO_S = 600
+
+
+def _write_source(path: Path, base: str, comment: str, *, age_s: float = SETTLED_AGO_S) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(GOLDEN / base, path)
+    with zipfile.ZipFile(path, "a") as archive:
+        archive.comment = comment.encode("utf-8")
+    stamp = time.time() - age_s
+    os.utime(path, (stamp, stamp))
+    return path
+
+
+class _UpdateCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.root = Path(self._tmp.name).resolve()
+        self.share = self.root / "share"
+        self.cache_patch = patch.object(cache, "CACHE_DIR", self.root / "cache")
+        self.cache_patch.start()
+        cache.clear_raw_layout_index_cache()
+        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        Base.metadata.create_all(engine)
+        self.db = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
+
+    def tearDown(self):
+        self.db.close()
+        self.cache_patch.stop()
+        cache.clear_raw_layout_index_cache()
+        self._tmp.cleanup()
+
+    def staging_entries(self) -> list[Path]:
+        root = cache.staging_root()
+        return list(root.iterdir()) if root.exists() else []
+
+    def register(self, path: Path) -> SourceFile:
+        """A registered Cell whose source then grew (new content at the same path)."""
+        fingerprint = parsing.capture_source_fingerprint(path)
+        cell = Cell(name=path.stem)
+        self.registered = getattr(self, "registered", 0) + 1
+        source = SourceFile(
+            hash=f"{self.registered - 1:064d}", path=str(path), filename=path.name, size=fingerprint.size, ext="ndax",
+            parse_status="parsed", location_status="online",
+            observed_size=fingerprint.size - 1, observed_mtime_ns=fingerprint.mtime_ns,
+        )
+        self.db.add_all([cell, source])
+        self.db.flush()
+        test = Test(cell_id=cell.id, name=path.stem)
+        self.db.add(test)
+        self.db.flush()
+        self.db.add(TestFile(test_id=test.id, file_id=source.id, position=0))
+        self.db.commit()
+        return source
+
+    def published(self, file_hash: str) -> dict[str, pd.DataFrame]:
+        directory = cache.CACHE_DIR / file_hash[:2] / file_hash
+        return {path.name: pd.read_parquet(path) for path in sorted(directory.glob("*.parquet"))}
+
+
+class CheckCopyUpdateTests(_UpdateCase):
+    def check_copy(self, path: Path) -> scanner.CheckCopy:
+        fingerprint, copy = cache.hash_into_staging_copy(path)
+        return scanner.CheckCopy(fingerprint, copy, time.time_ns())
+
+    def test_a_settled_check_copy_is_parsed_without_reading_the_share_again(self):
+        path = _write_source(self.share / "cell.ndax", "cycles_time_steps.ndax", "grown-1")
+        source = self.register(path)
+        with network_paths.treat_as_network(self.share):
+            held = self.check_copy(path)
+            with _SourceIO(path) as io_count:
+                updated = scanner.update_source_from_path(self.db, source, check_copy=held)
+        self.assertEqual(updated.parse_status, "parsed", updated.parse_error)
+        self.assertEqual(updated.hash, held.fingerprint.hash)
+        self.assertEqual(io_count.opens, 0, "the share must not be opened again")
+        self.assertLessEqual(io_count.stats, 4)
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_the_update_from_the_copy_publishes_the_same_cache_as_a_direct_update(self):
+        path = _write_source(self.share / "cell.ndax", "dcir_source.ndax", "grown-2")
+        source = self.register(path)
+        with network_paths.treat_as_network(self.share):
+            staged = scanner.update_source_from_path(self.db, source, check_copy=self.check_copy(path))
+        staged_hash, staged_meta = staged.hash, dict(staged.header_meta or {})
+        staged_rows, staged_cycles = staged.row_count, staged.cycle_count
+        from_copy = self.published(staged_hash)
+        shutil.rmtree(cache.CACHE_DIR)
+        cache.clear_raw_layout_index_cache()
+        source.hash = "1" * 64
+        self.db.commit()
+        direct = scanner.update_source_from_path(self.db, source)
+        self.assertEqual(direct.hash, staged_hash)
+        self.assertEqual((direct.row_count, direct.cycle_count), (staged_rows, staged_cycles))
+        self.assertEqual(dict(direct.header_meta or {}), staged_meta)
+        direct_files = self.published(direct.hash)
+        self.assertEqual(sorted(direct_files), sorted(from_copy))
+        for name, frame in direct_files.items():
+            pd.testing.assert_frame_equal(frame, from_copy[name], check_like=False, obj=name)
+
+    def test_an_unsettled_copy_is_not_trusted_and_the_update_reads_once(self):
+        path = _write_source(self.share / "cell.ndax", "cycles_time_steps.ndax", "grown-3", age_s=30)
+        source = self.register(path)
+        with network_paths.treat_as_network(self.share):
+            held = self.check_copy(path)
+            with _SourceIO(path) as io_count:
+                updated = scanner.update_source_from_path(self.db, source, check_copy=held)
+        self.assertEqual(updated.parse_status, "parsed", updated.parse_error)
+        self.assertEqual(io_count.opens, 1, "one hash-while-copy read, nothing more")
+        self.assertFalse(held.path.exists())
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_a_copy_whose_source_moved_on_is_discarded_and_the_new_bytes_adopted(self):
+        path = _write_source(self.share / "cell.ndax", "cycles_time_steps.ndax", "grown-4")
+        source = self.register(path)
+        with network_paths.treat_as_network(self.share):
+            held = self.check_copy(path)
+            _write_source(path, "dcir_source.ndax", "grown-again", age_s=SETTLED_AGO_S - 60)
+            updated = scanner.update_source_from_path(self.db, source, check_copy=held)
+        self.assertEqual(updated.hash, parsing.compute_hash(path))
+        self.assertNotEqual(updated.hash, held.fingerprint.hash)
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_a_local_source_keeps_the_direct_update(self):
+        path = _write_source(self.share / "cell.ndax", "cycles_time_steps.ndax", "grown-5")
+        source = self.register(path)
+        updated = scanner.update_source_from_path(self.db, source)
+        self.assertEqual(updated.parse_status, "parsed", updated.parse_error)
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_a_failed_update_removes_the_copy(self):
+        path = _write_source(self.share / "cell.ndax", "cycles_time_steps.ndax", "grown-6")
+        source = self.register(path)
+        with network_paths.treat_as_network(self.share):
+            held = self.check_copy(path)
+            with patch.object(scanner.cache, "build", side_effect=RuntimeError("parse broke")):
+                with self.assertRaises(ValueError):
+                    scanner.update_source_from_path(self.db, source, check_copy=held)
+        self.assertEqual(self.db.get(SourceFile, source.id).hash, "0" * 64)
+        self.assertEqual(self.staging_entries(), [])
+
+
+class CheckWorkerTests(_UpdateCase):
+    def job(self, source: SourceFile, **extra) -> dict:
+        return {
+            "id": source.id, "path": source.path, "hash": source.hash,
+            "observed_size": source.observed_size, "observed_mtime_ns": source.observed_mtime_ns,
+            "location_status": source.location_status, **extra,
+        }
+
+    def test_unchanged_size_and_date_are_not_read(self):
+        path = _write_source(self.share / "cell.ndax", "cycles_time_steps.ndax", "same")
+        stat = path.stat()
+        source = self.register(path)
+        source.observed_size, source.observed_mtime_ns = stat.st_size, stat.st_mtime_ns
+        with _SourceIO(path) as io_count:
+            result = library._source_check_worker(self.job(source, skip_unchanged=True))
+        self.assertEqual(result["location_status"], "online")
+        self.assertNotIn("hashed", result)
+        self.assertEqual(io_count.opens, 0)
+
+    def test_a_moved_date_is_hashed(self):
+        path = _write_source(self.share / "cell.ndax", "cycles_time_steps.ndax", "moved")
+        source = self.register(path)  # observed size differs from the file
+        result = library._source_check_worker(self.job(source, skip_unchanged=True))
+        self.assertEqual(result["location_status"], "changed")
+        self.assertTrue(result["hashed"])
+
+    def test_a_source_marked_changed_is_hashed_even_with_its_recorded_stat(self):
+        path = _write_source(self.share / "cell.ndax", "cycles_time_steps.ndax", "marked")
+        stat = path.stat()
+        source = self.register(path)
+        source.observed_size, source.observed_mtime_ns = stat.st_size, stat.st_mtime_ns
+        source.location_status = "changed"
+        result = library._source_check_worker(self.job(source, skip_unchanged=True))
+        self.assertTrue(result["hashed"])
+
+    def test_a_changed_network_source_leaves_one_copy_and_an_unchanged_one_none(self):
+        changed = _write_source(self.share / "a.ndax", "cycles_time_steps.ndax", "a")
+        same = _write_source(self.share / "b.ndax", "cycles_time_steps.ndax", "b")
+        changed_source = self.register(changed)
+        same_source = self.register(same)
+        same_source.hash = parsing.compute_hash(same)
+        result = library._source_check_worker(self.job(changed_source, stage_copy=True))
+        self.assertEqual(result["location_status"], "changed")
+        self.assertEqual(result["hash"], parsing.compute_hash(changed))
+        self.assertEqual(parsing.compute_hash(result["check_copy"]), result["hash"])
+        unchanged = library._source_check_worker(self.job(same_source, stage_copy=True))
+        self.assertEqual(unchanged["location_status"], "online")
+        self.assertNotIn("check_copy", unchanged)
+        self.assertEqual(len(self.staging_entries()), 1)
+        cache.discard_registration_copy(result["check_copy"])
+
+    def test_held_copies_stay_within_the_budget_and_are_discarded_with_the_job(self):
+        path = _write_source(self.share / "a.ndax", "cycles_time_steps.ndax", "budget")
+        results = []
+        for _ in range(2):
+            fingerprint, copy = cache.hash_into_staging_copy(path)
+            results.append({"hash": fingerprint.hash, "size": fingerprint.size, "mtime_ns": fingerprint.mtime_ns,
+                            "check_copy": str(copy), "copied_at_ns": time.time_ns()})
+        with patch.object(cache, "REGISTRATION_COPY_BUDGET_BYTES", results[0]["size"]):
+            library._keep_check_copy(9001, 1, results[0])
+            library._keep_check_copy(9001, 2, results[1])
+        self.assertEqual(len(self.staging_entries()), 1, "the copy over the budget is removed")
+        self.assertIsNone(library._take_check_copy(9001, 2))
+        library._discard_check_copies(9001)
+        self.assertEqual(self.staging_entries(), [])
+
+
+class DeferredWarmupTests(_UpdateCase):
+    def test_a_batch_of_updates_queues_each_saved_plot_once(self):
+        paths = [_write_source(self.share / f"c{index}.ndax", "cycles_time_steps.ndax", f"w{index}")
+                 for index in range(3)]
+        sources = [self.register(path) for path in paths]
+        cell_ids = [source.test_link.test.cell_id for source in sources]
+        analysis = Analysis(
+            title="Batch",
+            spec={
+                "selection": {"entries": [{"kind": "cell", "ref_id": cell_id} for cell_id in cell_ids]},
+                "saved_plots": [{"id": f"p{index}", "name": f"P{index}", "tab": "cycles"} for index in range(4)],
+            },
+        )
+        self.db.add(analysis)
+        self.db.commit()
+        background_jobs.clear_jobs()
+        coordinator = cache_maintenance.WarmupCoordinator()
+        deferred: set[int] = set()
+        with patch.object(cache_maintenance, "warmup", coordinator), \
+                patch.object(coordinator, "enqueue_analyses", wraps=coordinator.enqueue_analyses) as enqueue:
+            for source in sources:
+                scanner.update_source_from_path(self.db, source, deferred_warmup=deferred)
+            self.assertEqual(enqueue.call_count, 0)
+            queued = cache_maintenance.queue_warmup_for_analyses(self.db, deferred)
+        self.assertEqual(deferred, {analysis.id})
+        self.assertEqual(enqueue.call_count, 1)
+        self.assertEqual(queued["plots"], 4)
+        background_jobs.clear_jobs()
+
+
+if __name__ == "__main__":
+    unittest.main()
