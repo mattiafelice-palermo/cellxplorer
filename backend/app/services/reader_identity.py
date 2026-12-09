@@ -281,6 +281,11 @@ def source_readable_without_download_on_request(source_file: SourceFile) -> bool
     return stat_readable_without_download(source_file, source_stat)
 
 
+def _stored_offline(source_file: SourceFile) -> bool:
+    """The last source check found the file missing; no file-system I/O."""
+    return getattr(source_file, "location_status", None) == "offline"
+
+
 UNREADABLE = "unreadable"
 ONLINE_ONLY = "online_only"
 
@@ -289,15 +294,16 @@ def request_reparse_refusal(source_file: SourceFile) -> Literal["unreadable", "o
     """Why a request path may not read a source to rebuild its missing cache, or None.
 
     Review round 5 (L4): a local online-only placeholder is not read (reading
-    downloads it) unless Download without asking is on (:data:`ONLINE_ONLY`). A
-    network path keeps its earlier existence check (placeholders are local); a
-    file that can't be found is :data:`UNREADABLE`.
+    downloads it) unless Download without asking is on (:data:`ONLINE_ONLY`); a
+    file that can't be found is :data:`UNREADABLE`. A network path is not
+    stat'ed (placeholders are local): its stored status decides, and an
+    ``offline`` one is :data:`UNREADABLE`.
     """
     path = getattr(source_file, "path", None)
     if not path:
         return UNREADABLE
     if network_paths.is_network_path(path):
-        return None if Path(path).exists() else UNREADABLE
+        return UNREADABLE if _stored_offline(source_file) else None
     source_stat = source_location.stat_or_none(path)
     if source_stat is None:
         return UNREADABLE
@@ -350,7 +356,11 @@ def preview_reading(source_file: SourceFile, expected: str | None) -> PreviewRea
     usable = usable_parser_identity(source_file)
     if usable != expected:
         return PreviewReading("cache", usable)
-    if not Path(source_file.path).is_file():
+    if network_paths.is_network_path(source_file.path):
+        missing = _stored_offline(source_file)  # a share is not stat'ed here
+    else:
+        missing = not Path(source_file.path).is_file()
+    if missing:
         return PreviewReading("file_missing")
     if source_readable_without_download_on_request(source_file):
         return PreviewReading("reparse")

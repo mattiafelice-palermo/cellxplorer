@@ -27,7 +27,10 @@ function SearchHelp({ label, text }: { label: string; text: string }) {
 export function FileSearchSettings({ initialPath, onDialogChange, compact = false, initialBrowse = false }: { initialPath?: string | null; onDialogChange?: (opened: boolean) => void; compact?: boolean; initialBrowse?: boolean }) {
   const queryClient = useQueryClient();
   const refreshId = useId();
-  const query = useQuery({ queryKey: ["file-search-settings"], queryFn: () => get<Settings>("/api/import-search/settings"), refetchInterval: 2000 });
+  const query = useQuery({ queryKey: ["file-search-settings"], queryFn: () => get<Settings>("/api/import-search/settings"), refetchInterval: 2000,
+    // React Query pauses intervals while the page is hidden (a covered or minimized
+    // window, a background pane); the card then froze at its last state until reload.
+    refetchIntervalInBackground: true });
   const [adding, setAdding] = useState(false);
   const [path, setPath] = useState(initialPath ?? "");
   const [browse, setBrowse] = useState(initialBrowse);

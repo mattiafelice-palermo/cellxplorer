@@ -38,7 +38,7 @@ import {
   reorderCellSources,
 } from "../api";
 import { findingSummary, moveSource } from "../continuationPolicy";
-import { folderCandidateView, folderTrackingInlineSummary } from "../folderTrackingPolicy";
+import { folderCandidateView, folderTrackingInlineSummary, folderTrackingStatusText } from "../folderTrackingPolicy";
 import {
   invalidateAnalysisQueries,
   invalidateSourceScientificQueries,
@@ -397,7 +397,7 @@ export function ContinuationManagementPanel({
               <Text size="xs" c="dimmed" truncate title={folderWatch.folder_path}>
                 {folderTrackingInlineSummary(folderWatch)}
               </Text>
-              <Text size="xs">{folderWatch.status_message ?? folderWatch.last_status ?? "Waiting for the next source-monitor pass."}</Text>
+              <Text size="xs">{folderTrackingStatusText(folderWatch.status_message, folderWatch.last_status)}</Text>
               <Text size="xs" c="dimmed">
                 {folderWatch.last_scan_at
                   ? `Last scan: ${new Date(folderWatch.last_scan_at).toLocaleString()}`
@@ -428,7 +428,7 @@ export function ContinuationManagementPanel({
                       <Group gap={4} wrap="nowrap">
                         {view.onlineOnly && <OnlineOnlyFileIcon size={14} />}
                         <Text size="xs" fw={600} truncate title={candidate.filename}>{candidate.filename}</Text>
-                        <Badge size="xs" variant="light" color={view.onlineOnly ? "gray" : undefined}>{view.label}</Badge>
+                        <Badge size="xs" variant="light" color="gray">{view.label}</Badge>
                       </Group>
                       {candidate.message && <Text size="xs" c="dimmed">{candidate.message}</Text>}
                     </div>
@@ -461,7 +461,7 @@ export function ContinuationManagementPanel({
         </Alert>
       )}
       {currentInspection.isError && <Alert color="red">{currentInspection.error instanceof Error ? currentInspection.error.message : "Source details could not be prepared."}</Alert>}
-      {currentInspection.data && !currentInspection.data.inspection_complete && <Alert color="blue">Preparing source details from the current Cell caches…</Alert>}
+      {currentInspection.data && !currentInspection.data.inspection_complete && <Alert color="gray">Preparing source details from the current Cell caches…</Alert>}
       <ContinuationSourceList
         sources={mainSources}
         focusedSourceId={focusedSourceId}
@@ -504,9 +504,9 @@ export function ContinuationManagementPanel({
       />
       <Modal opened={mode !== null} onClose={closeProposal} title={mode === "attach" ? "Review added sources" : mode === "reorder" ? "Review source order" : "Review source detachment"} size="70rem">
         <Stack gap="sm">
-          {proposalQuery.isPending && <Alert color="blue">Preparing the complete Cell proposal…</Alert>}
+          {proposalQuery.isPending && <Alert color="gray">Preparing the complete Cell proposal…</Alert>}
           {proposalQuery.isError && <Alert color="red">{proposalQuery.error instanceof Error ? proposalQuery.error.message : "The Cell proposal could not be prepared."}</Alert>}
-          {proposalInspection && !proposalInspection.inspection_complete && <Alert color="blue">Preparation is still pending. This review will update automatically.</Alert>}
+          {proposalInspection && !proposalInspection.inspection_complete && <Alert color="gray">Preparation is still pending. This review will update automatically.</Alert>}
           {proposalInspection?.findings.filter((finding) => finding.severity === "blocking").map((finding) => <Alert key={finding.id} color="red" icon={<IconAlertTriangle size={16} />}>{finding.message}</Alert>)}
           {proposal && <Text size="sm" c="dimmed">{impactSummary(proposal, sourceName)} {proposal.global_cycle_numbering_changes ? "Global cycle numbering will change." : "Global cycle numbering is unchanged."} {proposal.destructive ? "The source row will be detached, but the original disk file will remain." : "This change is reversible by changing the order."}</Text>}
           {mode === "attach" && proposalInspection && proposalInspection.suggested_order.length > 0 && <Group justify="flex-end"><Button size="compact-xs" variant="default" leftSection={<IconArrowUp size={13} />} disabled={actionInProgress} onClick={() => setStagedSources((current) => { const byKey = new Map(current.map((source) => [source.staged_name, source])); return proposalInspection.suggested_order.map((key) => byKey.get(key)).filter((source): source is ImportPreview => Boolean(source)); })}>Use suggested order</Button></Group>}

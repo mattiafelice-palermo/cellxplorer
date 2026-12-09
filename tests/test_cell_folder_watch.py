@@ -564,6 +564,49 @@ class CellFolderWatchTests(unittest.TestCase):
             engine.dispose()
 
 
+class IgnoreDuringCheckTests(unittest.TestCase):
+    """Owner item (Spec 131 review): an Ignore that lands while a check reads wins."""
+
+    make_session = CellFolderWatchTests.make_session
+    add_watch = CellFolderWatchTests.add_watch
+    inspection = staticmethod(CellFolderWatchTests.inspection)
+    run_twice = CellFolderWatchTests.run_twice
+
+    def test_a_file_ignored_while_the_chain_is_inspected_is_not_attached(self):
+        db, engine = self.make_session()
+        other = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
+        try:
+            with TemporaryDirectory() as directory:
+                folder = Path(directory)
+                cell, _watch = self.add_watch(db, folder)
+                path = folder / "part-02.ndax"
+                path.write_bytes(b"candidate")
+
+                def ignore_meanwhile(*_args, **_kwargs):
+                    # The user presses Ignore in the app between the check's commit and its attach.
+                    [row] = other.query(CellFolderWatchCandidate).all()
+                    self.assertTrue(cell_folder_watch.delete_candidate(other, cell.id, row.id))
+                    other.commit()
+                    return {"inspection_complete": True, "findings": [], "can_submit": True}
+
+                attach = Mock()
+                with (
+                    patch.object(cell_folder_watch.import_inspection, "inspect_file",
+                                 return_value=self.inspection(path, hash_value="b" * 64)),
+                    patch.object(files, "inspect_cell_continuation_sources", side_effect=ignore_meanwhile),
+                    patch.object(files, "attach_cell_continuations", attach),
+                ):
+                    _first, second = self.run_twice(db, datetime(2026, 8, 20, tzinfo=timezone.utc))
+                attach.assert_not_called()
+                self.assertEqual(second[0]["attached"], 0)
+                [row] = db.query(CellFolderWatchCandidate).all()
+                db.refresh(row)
+                self.assertEqual(row.status, "ignored")
+        finally:
+            other.close()
+            engine.dispose()
+
+
 class OnlineOnlyFolderWatchTests(unittest.TestCase):
     """Spec 131 E / 131.1: a new online-only file waits unread; it is added once it is local."""
 
@@ -794,12 +837,16 @@ class OnlineOnlyFolderWatchOrderTests(unittest.TestCase):
                             self.assertEqual(rows["part-02.ndax"].status, "pending_stability")
                             self.assertTrue(cell_folder_watch.holds_later_files(rows["part-02.ndax"]))
                             self.assertEqual(rows["part-03.ndax"].status, cell_folder_watch.WAITING_FOR_EARLIER_STATUS)
+                            # The message names the holder's actual state.
+                            self.assertIn("is still changing", rows["part-03.ndax"].message)
+                            self.assertNotIn("online only", rows["part-03.ndax"].message)
                             attach.assert_not_called()
                             # Settled: it waits again as online only, the later file still behind it.
                             self.scan(db, 3)
                             rows = self.by_name(db)
                             self.assertEqual(rows["part-02.ndax"].status, cell_folder_watch.ONLINE_ONLY_STATUS)
                             self.assertEqual(rows["part-03.ndax"].status, cell_folder_watch.WAITING_FOR_EARLIER_STATUS)
+                            self.assertIn("is stored online only", rows["part-03.ndax"].message)
                             attach.assert_not_called()
                 finally:
                     engine.dispose()

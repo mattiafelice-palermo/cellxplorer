@@ -1872,8 +1872,9 @@ export function ImportFilesystemPickerModal({
               </Paper>
               <ActionIcon variant="default" size="lg" aria-label="Refresh folder" loading={showRefreshLoading} onClick={refreshFolder}><IconRefresh size={17} /></ActionIcon>
             </Group>
-            <Group gap="xs" wrap="nowrap">
-              <TextInput size="md" placeholder="Search this folder" leftSection={<IconSearch size={15} />} value={search} onChange={(event) => setSearch(event.currentTarget.value)} style={{ flex: 1, minWidth: 0 }} />
+            {/* Narrow windows: the buttons wrap below the search field instead of overlapping it. */}
+            <Group gap="xs" wrap="wrap">
+              <TextInput size="md" placeholder="Search this folder" leftSection={<IconSearch size={15} />} value={search} onChange={(event) => setSearch(event.currentTarget.value)} style={{ flex: "1 1 12rem", minWidth: 0 }} />
               {mode === "files" && <Button variant={showFolders ? "default" : "light"} aria-pressed={!showFolders} onClick={() => setShowFolders((current) => !current)}>
                 {showFolders ? "Hide folders" : "Show folders"}
               </Button>}

@@ -96,6 +96,9 @@ test("review M2: a parser bump's per-source newer-parser badges become one notic
   // Review round 6 (M1): a network file is never read again on a render; the startup check or an update does it.
   assert.match(notice.explanation, /network share keeps the earlier reading until the app checks it and reads it again in the background/);
   assert.match(notice.explanation, /can't be found until it is back/);
+  // Owner item 3: the fallback is only for a change that adds display data; other older readings need the file.
+  assert.match(notice.explanation, /when the newer version only adds display data, the earlier reading stays/);
+  assert.match(notice.explanation, /For any other change, Recompute needs to read the file itself\.$/);
   assert.equal(SOURCE_NOTICE_COLORS.newer_parser, "gray", "neutral: cached data, nothing wrong");
   assert.equal(sourceNoticeLabel("newer_parser", 1), "1 Cell was read with an earlier file reader. Plots use saved data.");
 });
@@ -148,4 +151,17 @@ test("review round 8 L1: the preparation notice promises Recompute only for a fi
     { kind: "source_online_only", detail: "", cell_id: 2, cell_name: "Cloud", file: "c.mpr" },
   ]);
   assert.deepEqual(notices.map((n) => n.kind), ["source_online_only"]);
+});
+
+test("owner item 6: the changed-file and missing-continuation explanations follow singular and plural", () => {
+  const changed = (files: string[]) => groupSourceNotices(
+    files.map((file) => ({ kind: "source_changed", detail: "", cell_id: 1, cell_name: "A", file })),
+  )[0].explanation;
+  assert.match(changed(["a.ndax"]), /^The source file changed on disk after it was read\./);
+  assert.match(changed(["a.ndax", "b.ndax"]), /^The source files changed on disk after they were read\./);
+  const missing = (cellIds: number[]) => groupSourceNotices(
+    cellIds.map((id) => ({ kind: "continuation_source_missing", detail: "", cell_id: id, cell_name: `C${id}` })),
+  )[0].explanation;
+  assert.match(missing([1]), /so this Cell is left out of the plots until its sources are prepared\.$/);
+  assert.match(missing([1, 2]), /so these Cells are left out of the plots until their sources are prepared\.$/);
 });

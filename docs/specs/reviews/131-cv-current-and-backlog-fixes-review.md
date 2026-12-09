@@ -193,3 +193,24 @@ scan until the page is reloaded (also on main); the folder-tracking status line 
 "candidates_pending"; at a very narrow window the Load cells search box overlaps "Hide folders"; a React style
 warning from the Time/Capacity cycle navigation (also on main). The attach-after-download step of Part E could not be
 exercised with the available test files (all duplicates); the automated tests cover it.
+
+## Deferred items fixed (owner, 2026-12-09)
+
+All in the commit "Spec 131: fix the owner's deferred review items". Net non-test lines added per item; decisions
+16–23 in `docs/specs/131.1-simplify-cv-current-and-online-only.md`.
+
+| # | Item | Net lines | Test |
+|---|---|---|---|
+| 1 | Download without asking: a failed save with no answer yet resets the query, so the value is off until the server answers | +2 | none (React Query wiring) |
+| 2 | Folder check: an Ignore that lands mid-check wins; the stored status is re-read before attaching and before deleting rows | +35 | `IgnoreDuringCheckTests` |
+| 3 | "Earlier file reader" explanation: the fallback list is stated only for a change that adds display data | 0 | `sourceAvailabilityNotice.test.ts` |
+| 4 | Scheduled rechecks: an online-only or failed recheck is stamped, status unchanged | +5 | `test_an_online_only_or_failed_recheck_is_stamped_and_keeps_its_status` |
+| 5 | Gray, not blue, beside online-only light blue: `newer_calc` badge, source-chain alerts, folder-tracking file badges | 0 | `importNoticeColors.test.ts` now covers `ContinuationManagementPanel.tsx` |
+| 6 | Singular/plural in the `source_changed` and `continuation_source_missing` explanations | +1 | `sourceAvailabilityNotice.test.ts` |
+| 7 | Held-file message names the holder's state (online only, or still changing) | +6 | `test_a_waiting_file_that_changes_still_holds_later_files` |
+| 8 | Network paths: request-reparse rule and CP preview decide from the stored status, no stat | +10 | `test_a_network_source_is_decided_by_its_stored_status_without_a_stat` |
+| 9 | Registry guard reads each format's own declared identity | 0 (test only) | `test_the_guard_uses_each_format_s_own_revision` |
+| 10 | Search-location card keeps polling while the page is hidden | +3 | none; backend states confirmed live with a disposable indexer |
+| 11 | Folder-tracking status line in plain sentences | +18 | `folderTrackingPolicy.test.ts` |
+| 12 | Load cells toolbar wraps at narrow widths instead of overlapping | +1 | browser check pending |
+| 13 | Cycle-position trigger: inert nested selectors dropped (Mantine's focus ring remains) | −8 | none |

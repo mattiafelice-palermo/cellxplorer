@@ -13,6 +13,8 @@ const IMPORT_SURFACES = [
   "../src/pages/InboxPage.tsx",
   "../src/components/ImportSourcePreview.tsx",
   "../src/components/ContinuedImportEditor.tsx",
+  // The Cell source chain lists online-only sources and folder-tracking files too.
+  "../src/components/ContinuationManagementPanel.tsx",
 ];
 
 test("online-only files keep their light blue", () => {

@@ -1008,7 +1008,10 @@ its space changes only these attributes and the pinned/unpinned bits, never size
   each chain inspection: SQLite has one writer, and a read may be a download (setting on) or a
   slow share read, so an open write transaction there made every other writer fail with
   "database is locked". The sessions neither autoflush nor expire on commit, so later marks are
-  written in short transactions.
+  written in short transactions. Because of those commits a user's Ignore can land mid-check: the
+  check re-reads the stored status just before attaching and before deleting attached rows
+  (`_ignored_now`), attaches only the files ahead of an ignored one, and expires that row so the
+  session never writes its old status back.
 - An update-after-check job never adopts a changed tail that is now online only unless Download
   without asking is on (`library._source_adoption_skip_reason`, reason `online_only`); it stays
   `changed`.
@@ -1071,7 +1074,9 @@ its space changes only these attributes and the pinned/unpinned bits, never size
   capability compute; the Cell Database cycle preview and replicate cycle frame) go through
   `analysis_engine.request_reparse_allowed`: a local online-only placeholder is not read unless
   Download without asking is on; the Cell is left out with a `source_online_only` badge (a grouped
-  light-blue header notice). Network paths keep the plain existence check.
+  light-blue header notice). A network path is not stat'ed there: its stored status decides
+  (`offline` is unreadable), and the CP per-file preview (`reader_identity.preview_reading`) follows
+  the same rule.
 - The live search watcher subscribes to name and last-write changes only, so hydration and
   "Free up space" raise no events. Do not add `FILE_NOTIFY_CHANGE_ATTRIBUTES` without handling
   that.
@@ -1574,7 +1579,9 @@ complete Cells except their sources marked `offline` or `changing`, which are re
 flagged `recheck_only` so an update-after-check job never adopts a complete Cell's source. A
 scheduled check rechecks each such source at most once per 24 hours (`last_source_check_at`) and
 at most `SCHEDULED_COMPLETE_RECHECK_LIMIT` per round, least recently checked first, so a
-decommissioned share does not make every round wait on SMB timeouts; manual checks recheck all. The header
+decommissioned share does not make every round wait on SMB timeouts; manual checks recheck all. A
+recheck that ends online only or in error keeps its status but is stamped too, so such sources rotate
+behind the others instead of taking every slot. The header
 groups these badges and `cache_missing`/`cell_archived` into one notice per kind counting Cells
 (`policies/sourceAvailabilityNotice.ts`); `source_offline` badges carry `path` for its popover,
 and the MCP badge view (`mcp_cycles.plain_badges`) never forwards it.

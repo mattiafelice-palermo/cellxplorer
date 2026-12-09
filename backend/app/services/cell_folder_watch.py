@@ -56,15 +56,17 @@ PRUNABLE_WAITING_STATUSES = frozenset({ONLINE_ONLY_STATUS, WAITING_FOR_EARLIER_S
 HOLDING_STABILITY_STATE = "pending_holds_order"
 
 
-def waiting_for_earlier_message(filename: str, ordering_rule: str) -> str:
+def waiting_for_earlier_message(filename: str, ordering_rule: str, *, online_only: bool = True) -> str:
+    """Why a file waits; `online_only` is False when the holding file is a local one still settling."""
+    state, until = ("is stored online only", "is downloaded") if online_only else ("is still changing", "has stopped changing")
     if ordering_rule == "filename":
         return (
-            f"Waiting for {filename}, which comes first and is stored online only. "
-            "This file follows on its own once that one is downloaded."
+            f"Waiting for {filename}, which comes first and {state}. "
+            f"This file follows on its own once that one {until}."
         )
     return (
-        f"Waiting for {filename}, which is stored online only: its place in the order is "
-        "known only once it is downloaded. This file follows on its own."
+        f"Waiting for {filename}, which {state}: its place in the order is "
+        f"known only once it {until}. This file follows on its own."
     )
 
 
@@ -569,6 +571,26 @@ def _end_write_transaction(db: Session) -> None:
     db.commit()
 
 
+def _ignored_now(db: Session, candidates: list[CellFolderWatchCandidate]) -> set[int]:
+    """Ids among `candidates` the user ignored since this check last wrote them.
+
+    The check commits before every read (`_end_write_transaction`), so an
+    Ignore can land in between; this reads the stored status, not the session's.
+    """
+    ids = [candidate.id for candidate in candidates if candidate.id is not None]
+    if not ids:
+        return set()
+    rows = db.query(CellFolderWatchCandidate.id).filter(
+        CellFolderWatchCandidate.id.in_(ids),
+        CellFolderWatchCandidate.status == "ignored",
+    )
+    ignored = {row[0] for row in rows}
+    for candidate in candidates:
+        if candidate.id in ignored:
+            db.expire(candidate)  # the session's copy must not write back the old status
+    return ignored
+
+
 def _scan_one_watch(
     db: Session,
     watch: CellFolderWatch,
@@ -700,7 +722,9 @@ def _scan_one_watch(
             _mark_candidate(
                 candidate,
                 status=WAITING_FOR_EARLIER_STATUS,
-                message=waiting_for_earlier_message(earliest.filename, watch.ordering_rule),
+                message=waiting_for_earlier_message(
+                    earliest.filename, watch.ordering_rule, online_only=earliest.status == ONLINE_ONLY_STATUS,
+                ),
             )
             pending += 1
             continue
@@ -790,7 +814,9 @@ def _scan_one_watch(
             _mark_candidate(
                 candidate,
                 status=WAITING_FOR_EARLIER_STATUS,
-                message=waiting_for_earlier_message(late.filename, watch.ordering_rule),
+                message=waiting_for_earlier_message(
+                    late.filename, watch.ordering_rule, online_only=late.status == ONLINE_ONLY_STATUS,
+                ),
             )
             pending += 1
         candidates = kept
@@ -918,6 +944,19 @@ def _scan_one_watch(
                     status="blocked_by_finding",
                     message="Attachment stopped at an earlier candidate; resolve it before continuing.",
                 )
+    # An Ignore that landed while the chain was inspected wins: attach only the
+    # files ahead of it; the rest are checked again next time.
+    ignored = _ignored_now(db, [candidate for candidate, _inspection in attachable])
+    for index, (candidate, _inspection) in enumerate(attachable):
+        if candidate.id in ignored:
+            attachable = attachable[:index]
+            if not attachable and stop_index is None:
+                remaining = len(ordered) - 1
+                watch.last_scan_at = now
+                watch.last_status = "ready" if remaining == 0 else "waiting_for_stability"
+                watch.consecutive_failures = 0
+                return {"status": watch.last_status, "attached": 0, "pending": remaining}
+            break
     if not attachable:
         watch.last_scan_at = now
         watch.last_status = "candidates_pending"
@@ -942,8 +981,10 @@ def _scan_one_watch(
         watch.consecutive_failures += 1
         return {"status": watch.last_status, "attached": 0, "pending": len(ordered)}
 
+    ignored = _ignored_now(db, [candidate for candidate, _inspection in attachable])
     for candidate, _inspection in attachable:
-        db.delete(candidate)
+        if candidate.id not in ignored:
+            db.delete(candidate)
     watch.last_scan_at = now
     watch.last_status = "attached"
     watch.last_error = None

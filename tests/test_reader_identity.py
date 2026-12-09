@@ -23,19 +23,37 @@ def _with_revision(identity: str, revision: str) -> str:
     return ":".join(parts)
 
 
+def _names_current_revision(change: reader_identity.ScienceEquivalentChange) -> bool:
+    """The format's own declared identity: an extension may belong to several
+    formats (.xlsx) or to none (Maccor's numbered channel files)."""
+    prefix, revision = parsing._identity_for_format(change.format_id).split(":")[:2]
+    assert prefix == parsing.identity_prefix_for_format(change.format_id)
+    return reader_identity._revision_component_matches(revision, change.newer)
+
+
 class RegistryTests(unittest.TestCase):
     def test_every_declared_change_names_its_format_s_current_revision(self):
         """A stale entry (its newer revision no longer current) is noticed here."""
         self.assertTrue(reader_identity.SCIENCE_EQUIVALENT_CHANGES)
         for change in reader_identity.SCIENCE_EQUIVALENT_CHANGES:
             with self.subTest(change=change):
-                prefix = parsing.identity_prefix_for_format(change.format_id)
-                current = next(
-                    parsing.current_parser_identity_for_extension(ext.lstrip("."))
-                    for ext in parsing._FORMAT_DESCRIPTORS[change.format_id].extensions
-                )
-                self.assertTrue(current.startswith(f"{prefix}:{change.newer}"), current)
+                self.assertTrue(_names_current_revision(change))
                 self.assertNotEqual(change.newer, change.older)
+
+    def test_the_guard_uses_each_format_s_own_revision(self):
+        """Maccor Excel shares .xlsx with Neware Excel; Maccor binary has no plain extension."""
+        for format_id, other in (
+            (parsing.FORMAT_MACCOR_EXCEL, parsing.FORMAT_NEWARE_EXCEL),
+            (parsing.FORMAT_MACCOR_BINARY, parsing.FORMAT_MACCOR_TEXT),
+        ):
+            with self.subTest(format_id=format_id):
+                own = parsing._FORMAT_DESCRIPTORS[format_id].adapter_revision
+                foreign = parsing._FORMAT_DESCRIPTORS[other].adapter_revision
+                change = reader_identity.ScienceEquivalentChange(format_id, own, "0", "nothing")
+                self.assertTrue(_names_current_revision(change))
+                if foreign != own:
+                    stale = reader_identity.ScienceEquivalentChange(format_id, foreign, "0", "nothing")
+                    self.assertFalse(_names_current_revision(stale))
 
     def test_composite_biologic_identities_keep_their_other_components(self):
         current = parsing.current_parser_identity_for_extension("mpr")
@@ -151,6 +169,19 @@ class NewareFallbackTests(unittest.TestCase):
             self.source.location_status = "offline"
             self.assertEqual(set(self.readings().values()), {self.current})
             self.assertEqual(self.preview(), ("cache", self.current))
+
+    def test_a_network_source_is_decided_by_its_stored_status_without_a_stat(self):
+        """Owner item 8: the preview and the reparse decision never stat a share."""
+        Path(self.source.path).unlink()  # a stat would now say "missing"
+        with network_paths.treat_as_network(self.root):
+            for status, refusal, preview in (
+                ("online", None, ("not_prepared", None)),
+                ("offline", reader_identity.UNREADABLE, ("file_missing", None)),
+            ):
+                with self.subTest(status=status):
+                    self.source.location_status = status
+                    self.assertEqual(reader_identity.request_reparse_refusal(self.source), refusal)
+                    self.assertEqual(self.preview(), preview)
 
     def test_an_undeclared_neware_pair_never_falls_back(self):
         self.assertIsNone(reader_identity.science_equivalent_predecessor_identity(self.current))

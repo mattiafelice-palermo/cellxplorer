@@ -111,13 +111,14 @@ export function sourceNoticeExplanation(kind: SourceNoticeKind, itemCount: numbe
     case "source_online_only":
       return `${these} stored online only (OneDrive or SharePoint) and ${itemCount === 1 ? "its" : "their"} data isn't prepared yet. Reading ${itemCount === 1 ? "it" : "them"} would download ${itemCount === 1 ? "it" : "them"}, so ${itemCount === 1 ? "it was" : "they were"} not read. Download ${itemCount === 1 ? "it" : "them"} or turn on Download without asking in Settings → File search, then Recompute.`;
     case "source_changed":
-      return "The source changed on disk after it was read. The plots remain correct for the data that was read.";
+      return `The source ${itemCount === 1 ? "file changed on disk after it was" : "files changed on disk after they were"} read. The plots remain correct for the data that was read.`;
     case "cache_missing":
       return "A Cell whose data isn't prepared is left out of the plots until it is. Recompute prepares it when its source file can be read; a file that can't be found or is stored online only has its own notice.";
     case "continuation_source_missing":
-      return "Every source of a Cell is needed to draw it, so these Cells are left out of the plots until their sources are prepared.";
+      // No file names for this kind: one item per Cell, so the count is the Cells'.
+      return `Every source of a Cell is needed to draw it, so ${itemCount === 1 ? "this Cell is" : "these Cells are"} left out of the plots until ${itemCount === 1 ? "its" : "their"} sources are prepared.`;
     case "newer_parser":
-      return `${these} shown as read by an earlier version of the file reader; the plots remain correct for that reading. Recompute reads ${itemCount === 1 ? "it" : "them"} again with the newer version where the file is on this computer and unchanged since it was last checked. A file on a network share keeps the earlier reading until the app checks it and reads it again in the background when it starts, or until it is updated from source; a file stored online only keeps the earlier reading until it is downloaded or Download without asking is on, a file that changed (or may have changed) until it is updated from source, and a file that can't be found until it is back.`;
+      return `${these} shown as read by an earlier version of the file reader; the plots remain correct for that reading. Recompute reads ${itemCount === 1 ? "it" : "them"} again with the newer version where the file is on this computer and unchanged since it was last checked. Elsewhere, when the newer version only adds display data, the earlier reading stays: a file on a network share keeps the earlier reading until the app checks it and reads it again in the background when it starts, or until it is updated from source; a file stored online only keeps the earlier reading until it is downloaded or Download without asking is on, a file that changed (or may have changed) until it is updated from source, and a file that can't be found until it is back. For any other change, Recompute needs to read the file itself.`;
     case "cell_archived":
       return "Archived Cells stay in this analysis. The plots remain correct: they use the saved data.";
   }

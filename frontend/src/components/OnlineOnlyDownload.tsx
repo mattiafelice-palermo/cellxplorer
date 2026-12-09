@@ -42,6 +42,8 @@ export function useOnlineOnlyAutoDownload(): [boolean, (value: boolean) => void]
     },
     onError: (error: Error, _next, context) => {
       if (context?.previous) queryClient.setQueryData(ONLINE_ONLY_SETTINGS_QUERY, context.previous);
+      // No answer yet: drop the optimistic value, so it is off until the server answers.
+      else void queryClient.resetQueries({ queryKey: ONLINE_ONLY_SETTINGS_QUERY });
       notifications.show({ message: `The setting was not saved: ${error.message}`, color: "red" });
     },
     onSuccess: (saved) => queryClient.setQueryData(ONLINE_ONLY_SETTINGS_QUERY, saved),

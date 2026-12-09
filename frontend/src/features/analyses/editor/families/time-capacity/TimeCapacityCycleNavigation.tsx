@@ -635,16 +635,8 @@ const CyclePositionTrigger = forwardRef<HTMLButtonElement, CyclePositionTriggerP
             ? "var(--mantine-primary-color-6)"
             : "var(--mantine-color-dimmed)",
           opacity: disabled ? 0.45 : 1,
-          "&:hover": disabled
-            ? undefined
-            : {
-                background: "light-dark(var(--mantine-primary-color-0), var(--mantine-primary-color-9))",
-                color: "light-dark(var(--mantine-primary-color-7), var(--mantine-color-white))",
-              },
-          "&:focus-visible": {
-            outline: "2px solid var(--mantine-primary-color-5)",
-            outlineOffset: 1,
-          },
+          // `styles` are inline: nested selectors never applied (and React warned).
+          // Mantine's own focus ring marks keyboard focus.
         },
       }}
     >

@@ -2098,6 +2098,11 @@ def _record_source_check_result(job_id: int, db: Session, source_job: dict, resu
             sf.observed_size = result["size"]
             sf.observed_mtime_ns = result.get("mtime_ns")
         db.commit()
+    elif sf is not None:
+        # An online-only or failed check keeps its status but counts as an
+        # attempt, so scheduled rechecks rotate it behind the others.
+        sf.last_source_check_at = datetime.now(timezone.utc)
+        db.commit()
 
     background_job_id = None
     with _source_check_job_lock:

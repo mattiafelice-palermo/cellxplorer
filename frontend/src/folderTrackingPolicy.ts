@@ -217,3 +217,21 @@ export function folderCandidateView(status: string): FolderCandidateView {
   }
   return { label: status, onlineOnly: false, canRetry: true };
 }
+
+/** Plain sentences for the watch's `last_status` codes (`cell_folder_watch._scan_one_watch`). */
+const FOLDER_TRACKING_STATUS_TEXT: Record<string, string> = {
+  ready: "Up to date: no new files to add.",
+  attached: "New files were added to this Cell.",
+  waiting_for_stability: "Waiting for new files to stop changing.",
+  candidates_pending: "Some new files can't be added yet; see the files below.",
+  attach_failed: "Adding the new files failed.",
+  folder_missing: "The folder is missing or unavailable.",
+  failed: "The last check failed.",
+};
+
+/** The watch's status line: the server's message, else its last check in words. */
+export function folderTrackingStatusText(statusMessage: string | null | undefined, lastStatus: string | null | undefined): string {
+  if (statusMessage) return statusMessage;
+  if (!lastStatus) return "Waiting for the next source-monitor pass.";
+  return FOLDER_TRACKING_STATUS_TEXT[lastStatus] ?? lastStatus.replace(/_/g, " ");
+}

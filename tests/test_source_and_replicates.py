@@ -2089,6 +2089,26 @@ class SourceAndReplicateTests(unittest.TestCase):
             self.assertTrue(seen.get("scheduled"))
             self.assertIs(library._cell_source_files, original)
 
+    def test_an_online_only_or_failed_recheck_is_stamped_and_keeps_its_status(self):
+        """Owner item 4: such sources rotate behind the others instead of taking every slot."""
+        db = self.make_session()
+        with TemporaryDirectory() as tmp_name:
+            tmp = Path(tmp_name)
+            for status in (library.ONLINE_ONLY_CHECK_STATUS, "error"):
+                with self.subTest(status=status):
+                    _cell, source = self._add_complete_case(db, tmp, f"gone-{status}", status="offline", exists=False)
+                    db.commit()
+                    with library._source_check_job_lock:
+                        library._source_check_jobs[999] = {"completed": 0, "errors": 0, "hashed": 0, "files": []}
+                    try:
+                        library._record_source_check_result(999, db, {"id": source.id}, {"location_status": status})
+                    finally:
+                        with library._source_check_job_lock:
+                            library._source_check_jobs.pop(999, None)
+                    db.refresh(source)
+                    self.assertIsNotNone(source.last_source_check_at)
+                    self.assertEqual(source.location_status, "offline")
+
     def _add_ongoing_chain(self, db, tmp: Path, name: str, statuses: list[str]):
         cell = Cell(name=name, cycling_status="active")
         db.add(cell)
