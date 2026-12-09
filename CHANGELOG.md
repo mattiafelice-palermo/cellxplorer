@@ -31,6 +31,7 @@ summarizes their accumulated changes since published Alpha.3.
 
 - BioLogic GCPL: the current panel of the Time/Capacity voltage/current plot now shows the current during constant-voltage holds, computed as the interval average from the instrument's charge increments (ΔQ/Δt) and labelled as such. It is for display and export only; no cycle, step, DCIR, chargeability or rate result uses it. Cells already imported gain it after their cache is rebuilt. EC-Lab comparison is pending.
 - Load cells: a Forward button beside Back, the path keeps its end visible when space is short, and editing starts with the caret at the end.
+- Load cells: Shift+click selects a range of folders as well as files, and of the import review cards; a refresh button on Quick access looks again for drives and shortcuts.
 
 ### Improvements
 

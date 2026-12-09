@@ -214,3 +214,8 @@ All in the commit "Spec 131: fix the owner's deferred review items". Net non-tes
 | 11 | Folder-tracking status line in plain sentences | +18 | `folderTrackingPolicy.test.ts` |
 | 12 | Load cells toolbar wraps at narrow widths instead of overlapping | +1 | browser check pending |
 | 13 | Cycle-position trigger: inert nested selectors dropped (Mantine's focus ring remains) | −8 | none |
+
+Browser re-check after these fixes (2026-12-09): the search-location card updates by itself after adding a location
+(item 10); the Load cells toolbar wraps without overlap at a 780 px window (item 12); folder tracking shows plain status
+sentences and gray badges (items 11, 5). Item 14 was exercised with three unique synthetic BioLogic parts: part 2 marked
+online-only waited with its size and held part 3; after it became local, tracking added part 2 and then part 3 in order.
