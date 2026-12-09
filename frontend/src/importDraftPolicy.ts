@@ -140,3 +140,29 @@ export function latePreviewBelongsToStagedDraft(
 ): boolean {
   return drafts.some((draft) => draft.staged_name === stagedName);
 }
+
+/**
+ * Review-card ticks with Shift range selection, like the file list in step 1.
+ * A plain click toggles one card and becomes the anchor. Shift+click ticks every card from the
+ * anchor to the clicked card (both included), keeping ticks outside that range. Without an anchor
+ * still in the list, Shift+click behaves like a plain click.
+ */
+export function toggleReviewCardSelection(
+  order: readonly string[],
+  current: ReadonlySet<string>,
+  anchor: string | null,
+  target: string,
+  shiftKey: boolean,
+): Set<string> {
+  const next = new Set(current);
+  const from = anchor === null ? -1 : order.indexOf(anchor);
+  const to = order.indexOf(target);
+  if (shiftKey && from >= 0 && to >= 0) {
+    const [start, end] = from <= to ? [from, to] : [to, from];
+    for (let index = start; index <= end; index += 1) next.add(order[index]);
+    return next;
+  }
+  if (next.has(target)) next.delete(target);
+  else next.add(target);
+  return next;
+}

@@ -132,6 +132,7 @@ import { estimateImportTiming, readImportTimingHistory } from "../importTiming";
 import {
   cleanupStagedReplicateGroups,
   focusAfterDraftRemoval,
+  toggleReviewCardSelection,
   isRegisteredExactDuplicate,
   removeStagedDraft,
   type DraftRemovalFocus,
@@ -1647,13 +1648,12 @@ function ImportModal({
     );
   };
 
-  const toggleSelectedStagedName = (stagedName: string) => {
-    setSelectedStagedNames((current) => {
-      const next = new Set(current);
-      if (next.has(stagedName)) next.delete(stagedName);
-      else next.add(stagedName);
-      return next;
-    });
+  const reviewSelectionAnchor = useRef<string | null>(null);
+  const toggleSelectedStagedName = (stagedName: string, shiftKey = false) => {
+    const order = drafts.map((item) => item.staged_name);
+    const anchor = reviewSelectionAnchor.current;
+    setSelectedStagedNames((current) => toggleReviewCardSelection(order, current, anchor, stagedName, shiftKey));
+    reviewSelectionAnchor.current = stagedName;
   };
 
   const handleFileDragStart = (
@@ -2518,7 +2518,7 @@ function ImportModal({
                                      aria-label={`Select ${item.filename}`}
                                      checked={checked}
                                      onClick={(event) => event.stopPropagation()}
-                                     onChange={() => toggleSelectedStagedName(item.staged_name)}
+                                     onChange={(event) => toggleSelectedStagedName(item.staged_name, Boolean((event.nativeEvent as MouseEvent).shiftKey))}
                                    />
                                    <Stack gap={2} style={{ flex: 1, minWidth: 0 }}>
                                      <Text size="sm" fw={index === active ? 700 : 500} truncate>

@@ -114,3 +114,18 @@ test("review L5 / Spec 131 F3: every import checkbox has an accessible name, fil
   assert.ok(names.includes("{candidate.filename}"), names.join(", "));
   assert.ok(names.some((name) => name.includes("Folder ${row.node.name}")), names.join(", "));
 });
+
+test("Shift+click on review cards ticks the whole range from the last clicked card", async () => {
+  const { toggleReviewCardSelection } = await import("../src/importDraftPolicy.ts");
+  const order = ["a", "b", "c", "d"];
+  let ticked = toggleReviewCardSelection(order, new Set(), null, "a", false);
+  assert.deepEqual([...ticked].sort(), ["a"]);
+  ticked = toggleReviewCardSelection(order, ticked, "a", "c", true);
+  assert.deepEqual([...ticked].sort(), ["a", "b", "c"]);
+  // Upwards from a later anchor, keeping ticks outside the range.
+  ticked = toggleReviewCardSelection(order, new Set(["a"]), "d", "c", true);
+  assert.deepEqual([...ticked].sort(), ["a", "c", "d"]);
+  // No anchor (or a removed one): Shift+click is a plain toggle.
+  assert.deepEqual([...toggleReviewCardSelection(order, new Set(), "gone", "b", true)], ["b"]);
+  assert.deepEqual([...toggleReviewCardSelection(order, new Set(["b"]), null, "b", false)], []);
+});
