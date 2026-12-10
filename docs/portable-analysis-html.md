@@ -96,7 +96,12 @@ CellXplorer treats the HTML as an untrusted container:
 - embedded report JavaScript is never executed during import;
 - every decoded payload is checked against its declared size and SHA-256;
 - unsupported future format or analysis-spec versions are rejected;
-- IDs are remapped and names are disambiguated instead of overwriting local records.
+- IDs are remapped and names are disambiguated instead of overwriting local records. Every
+  spec key that names a sample is remapped with the same Cell and replicate-group id map:
+  `selection`, `color_slots` and, since Spec 133, `sample_folders` (the Analysis samples
+  panel's folders and order, keys `c<id>` / `g<id>`; a folder's own `f:<id>` key is kept). A key
+  whose sample is not in the package is dropped. `sample_folders` is display only, so it did not
+  bump the analysis-spec version: an older app keeps the key and ignores it.
 
 Import first stages and inspects the package without changing the database. The review shows every
 cell and classifies its sources as:

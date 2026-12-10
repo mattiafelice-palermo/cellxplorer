@@ -342,6 +342,45 @@ keeps manual ranges, tick modes, title standoffs, legend placement, dynamic marg
 saved previews on the same path. Numeric X controls should be hidden when a family deliberately
 uses categorical X positions.
 
+### Plot toolbar, navigation and editing
+
+Spec 133 fixes one interaction model for every analysis plot; a new plot family must use it
+through the shared modules rather than configure Plotly's mode bar itself.
+
+- **Toolbar** (`plotting/plotToolbar.ts`, `usePlotToolbar.ts`): Zoom, Pan | Zoom in, Zoom out,
+  Fit to data, Back to my axis ranges | the family's own buttons. Back to my axis ranges shows
+  only when the style sets a manual bound. Export lives in the card's Export menu, not in the
+  mode bar. Plotly's own buttons keep Plotly's look; their tooltips are renamed through
+  `config.locales` ("Zoom — drag a box", "Pan — or Shift + drag").
+- **Navigation** (`plotting/plotNavigation.ts`, `plotNavigationRuntime.ts`): pass
+  `ANALYSIS_PLOT_NAVIGATION` to analysis cards (plain wheel zooms where the pointer is: plot
+  area both axes, tick band one axis) and `PREVIEW_PLOT_NAVIGATION` to small previews embedded in
+  scrolling pages (only Ctrl + wheel zooms; a plain wheel scrolls and shows a short
+  "Ctrl + wheel to zoom" hint drawn like a Mantine tooltip). Shift + drag pans in Zoom mode and
+  Alt + drag locks the pan to one axis. One relayout per animation frame; never move data less
+  smoothly than the pointer.
+- **Double-click to edit** (`plotting/plotEditTargets.ts`, `plotEditRuntime.ts`,
+  `usePlotEditing.ts`): the title, an axis, the legend, a series or a reference line opens its
+  place in the style panel or its editor. Hover draws a 1 px outline at 45% of the primary
+  colour; the element being edited keeps a 2 px primary outline until the editor closes. The
+  outlines are page overlays: they never enter the figure, a thumbnail or an export. A
+  double-click on empty plot area still resets the zoom.
+- The app's CSS zoom (`.cellxplorer-scaled-surface`) means Plotly's own pixels and screen pixels
+  differ; anything that maps a pointer onto a plot divides by `cssZoomScale`.
+
+### Sample folders in Analysis samples
+
+- Folder rows reuse the `FolderTree` vocabulary: chevron, folder icon (open/closed), truncated
+  name, a dimmed count badge, then the row's eye and a `IconDots` menu (Rename, Delete folder —
+  which keeps its samples). Members are indented under a 1 px default-border rule.
+- The folder's eye uses the plain eye when every member is shown, `IconEyeOff` when every member
+  is hidden, and a gray eye for a mixed folder; its label says what a click does.
+- Drop indicators are a 2 px primary line above or below a row, or a 2 px primary outline
+  around a folder for "into". Dragging is offered only where a drop has one meaning (Panel
+  order, no search, no selection mode); Move to in the selection bar is the keyboard route.
+- Long panels draw only rows near the screen (`SampleDragRow`); keep any new row content inside
+  the row's render function so a row off screen builds nothing.
+
 ### Cycle shading in Series appearance
 
 Time/Capacity offers Cycle shading only for Voltage/Capacity. The optional

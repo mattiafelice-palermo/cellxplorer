@@ -1,7 +1,8 @@
 # 133 — Plot navigation, double-click editing, Cell adder columns and sample folders
 
-**Status:** Open. Not started. Implement after Spec 132 is closed and merged (one feature branch
-at a time).
+**Status:** Implemented on `feature/plot-navigation-and-cell-columns` (Parts A–E, 0.29.0-alpha.80);
+under review, not merged. Review document:
+[`reviews/133-plot-navigation-and-cell-adder-columns-review.md`](reviews/133-plot-navigation-and-cell-adder-columns-review.md).
 **Branch:** `feature/plot-navigation-and-cell-columns`, from `main` after Spec 132 merges.
 **Version on completion:** the next alpha after Spec 132's last version (do not tag or publish).
 **Source ideas:** `docs/future-improvements.md`, chosen by the owner on 2026-12-10:

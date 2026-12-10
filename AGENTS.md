@@ -259,6 +259,7 @@ Cellxplorer/
 │           ├── mcp_exports.py      Task values as CSV/XLSX tables, units in headers (Spec 126.11)
 │           ├── download_files.py   Never-overwriting write into the download folder plus Downloads history, shared by POST /downloads and MCP exports (Spec 126.11)
 │           ├── replicate_groups.py Replicate-group creation rules shared by the route and the MCP tool (Spec 126.11)
+│           ├── sample_folders.py   Analysis samples panel folders: keys, strip on deletion, portable remap, MCP names (Spec 133)
 │           ├── mcp_render_queue.py Figure render queue, long-poll claim and render files (Spec 126.3)
 │           ├── mcp_calls.py        In-flight tool calls: event channel, progress, cancel hooks (Spec 126.13)
 │           ├── mcp_calc_jobs.py    Long task calculations as background jobs with a bounded wait (Spec 126.13)
@@ -319,7 +320,9 @@ Cellxplorer/
 │   ├── scripts/                    export_explainers.mjs (writes the MCP explainer JSON) and
 │   │                               diagnostic_cycle_marks.mjs (detector runner for parity) (Spec 126.7);
 │   │                               export_style_groups.mjs (style defaults/groups JSON and parity runner) (Spec 126.10);
-│   │                               benchmark_plot_images.js (in-page saved-plot image timing and pixel parity) (Spec 132.5)
+│   │                               benchmark_plot_images.js (in-page saved-plot image timing and pixel parity) (Spec 132.5);
+│   │                               benchmark_plot_navigation.js / _run.mjs (live-pan frame times in headless Edge) and
+│   │                               benchmark_sample_panel_run.mjs (500-sample panel timing) (Spec 133)
 │   ├── public/                     Static application assets, including whats-new/ MP4, poster and captions
 │   ├── vendor/tabler-icons-react/   Pinned licensed subset of used icons and upstream SVG parity references
 │   ├── src/
@@ -386,6 +389,7 @@ Cellxplorer/
 │   │   │       │   │   │                   timeCapacityBalanceStop.ts and BalanceEndNotice.tsx (balance end, Spec 123)
 │   │   │       │   │   │                   timeCapacityZoomScope.ts (samples that reset zoom memory, Spec 123)
 │   │   │       │   │   │                   timeCapacityDerivedCurrent.ts (CV current origin label and units, Spec 131)
+│   │   │       │   │   │                   timeCapacityPanMargin.ts (Continuous time pan margin, Spec 133)
 │   │   │       │   │   └── dcir/  DCIR card and policies, including dcirUnitPolicy.ts (mΩ/Ω display, Spec 123)
 │   │   │       │   ├── plotting/   Shared plot presentation, export, runtime, and style modules,
 │   │   │       │   │               including plotEntrance.ts (first-draw entrance, Spec 122)
@@ -397,13 +401,19 @@ Cellxplorer/
 │   │   │       │   │                PlotEquationView.tsx (element-built MathML explainers) (Spec 123),
 │   │   │       │   │                plotStyleGroups.ts and PlotStyleGroupPicker.tsx (style groups),
 │   │   │       │   │                ImageExportControls.tsx (shared export controls), imageSizeLimits.ts
-│   │   │       │   │                (canvas limits) and storedZip.ts (in-app ZIP writer) (Spec 125)
+│   │   │       │   │                (canvas limits) and storedZip.ts (in-app ZIP writer) (Spec 125),
+│   │   │       │   │                plotToolbar.ts/usePlotToolbar.ts (one toolbar), zoomMemory.ts (remembered
+│   │   │       │   │                zoom), plotNavigation.ts/plotNavigationRuntime.ts (live pan, wheel zoom) and
+│   │   │       │   │                plotEditTargets.ts/plotEditRuntime.ts/usePlotEditing.ts (double-click to edit) (Spec 133)
 │   │   │       │   ├── SourceAvailabilityNotices.tsx  One header notice per kind for offline, changed, not-prepared and archived Cells (Spec 131)
+│   │   │       │   ├── SampleFolderRows.tsx  Analysis samples folder header, drag rows and lazy row drawing (Spec 133)
 │   │   │       │   ├── policies/   Analysis draft, plot, visibility, multi-source, and sample-picker policies;
 │   │   │       │   │                sourceAvailabilityNotice.ts (groups those badges by kind and Cell, Spec 131),
 │   │   │       │   │                analysisPersistGuard.ts (expected_modified_at save guard and reload decision, Spec 126.11),
 │   │   │       │   │                analysisSpecLifecycle.ts (editor edits, saves and dead-group cleanup) (Spec 120),
-│   │   │       │   │                savedPlotSelection.ts and savedPlotStyleBatch.ts (Spec 125)
+│   │   │       │   │                savedPlotSelection.ts and savedPlotStyleBatch.ts (Spec 125),
+│   │   │       │   │                cellPickerColumns.ts (Cell adder Columns menu and Added column) and
+│   │   │       │   │                sampleFolders.ts (folder layout and every move, pure) (Spec 133)
 │   │   │       │   ├── protocol/   Protocol selection, normalization, and read-only structure views
 │   │   │       │   ├── portable/   Portable report estimate, preflight, export, and share flow
 │   │   │       │   ├── recognition/ Recognition job progress hooks and presentation
@@ -451,7 +461,9 @@ Cellxplorer/
 │                                   importAddressBar.test.ts (key presses never re-render the picker), sourceAvailabilityNotice.test.ts,
 │                                   timeCapacityDerivedCurrent.test.ts and importNoticeColors.test.ts (Spec 131);
 │                                   fastPlotFrame.test.ts (which traces the fast image path reduces and splits, Specs 132.3/132.5);
-│                                   thumbnailMemory.test.ts (bounded last-shown thumbnails, Spec 132.6)
+│                                   thumbnailMemory.test.ts (bounded last-shown thumbnails, Spec 132.6);
+│                                   cellPickerColumns, plotToolbar, plotNavigation, plotEditTargets, sampleFolders and
+│                                   sampleRowDrawing tests (Spec 133)
 ├── tests/                          Python backend and domain tests
 │   ├── biologic_mpr_fixture.py     Synthetic BioLogic MPR/GCPL byte fixtures (Specs 041.1/041.2)
 │   ├── golden_analysis_support.py  Golden corpus harness, comparator, fixture installer
@@ -532,6 +544,8 @@ Cellxplorer/
 │   ├── test_benchmark_network_reads.py The network-read benchmark stays read-only, private and disposable (Spec 130 A1)
 │   ├── test_network_import.py      Network registration pool, hash-before-write, staged cache builds, inspection reuse (Spec 128);
 │   │                               folder resolver, parse workers, inspection copy pool and trust (Spec 128.2)
+│   ├── test_cell_picker_columns.py Cell adder optional columns: values, batched queries, no header reads (Spec 133)
+│   ├── test_sample_folders.py      Sample folders: storage, deletion strip, portable remap, MCP names, cache identity (Spec 133)
 │   ├── test_library_database.py    Cell-list query parity, covering-index plans, migrations 0008/0009, picker tail mtimes, freelist maintenance (Specs 128/128.1)
 │   ├── test_data_path_length.py    Data-folder path-length check and the test runner's short data root (Spec 128)
 │   ├── test_cloud_files.py         Online-only placeholders: no reads in indexing, hints, listing or source checks (Spec 129)
@@ -618,6 +632,8 @@ Cellxplorer/
 │   ├── profile_network_import.py    Disposable whole-import I/O accounting and SMB latency model (Spec 128)
 │   ├── benchmark_network_reads.py   Link ceiling vs import inspection, .ndax header, workbook reads, per-file open/stat costs, copy variants and phase reads on a real folder (Specs 130/132.1)
 │   ├── sample_running_backend.py    Read-only stack and I/O sampler of a running backend (Spec 132.1)
+│   ├── benchmark_cell_picker_columns.py Disposable 5,000-Cell Cell-adder list timing, default and every column (Spec 133)
+│   ├── spec133_synthetic_library.py Disposable synthetic library for the Spec 133 plot and panel benchmarks
 │   ├── profile_check_and_update.py  Disposable 72-Cell library: Check and update of grown network sources and reopening analyses, per-phase time/CPU/stack profile and file-info check call sites (Specs 132.2/132.3)
 │   ├── profile_incremental_build.py Disposable grown-source builds: full vs incremental per stage, prototype and implementation parity (Spec 132.4)
 │   ├── capture_import_search_parity.py Captures the indexing parity snapshot on a reference commit (Spec 127)
