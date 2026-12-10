@@ -1,4 +1,4 @@
-# 133 — Plot navigation, double-click editing and Cell adder columns
+# 133 — Plot navigation, double-click editing, Cell adder columns and sample folders
 
 **Status:** Open. Not started. Implement after Spec 132 is closed and merged (one feature branch
 at a time).
@@ -12,6 +12,7 @@ at a time).
 | B | Streamline the plot toolbar and navigation (the toolbar half) |
 | C | Streamline the plot toolbar and navigation (the navigation half), extended with live panning |
 | D | Click a plot element to edit its settings (as double-click) |
+| E | Folders in Analysis samples (owner's request, 2026-12-10; not in the backlog) |
 
 Read `AGENTS.md`, `docs/agent-knowledge/README.md`, `docs/agent-knowledge/visual-style-guide.md`
 and `docs/agent-knowledge/state-and-performance.md` (Time/Capacity windows, zoom memory, the
@@ -37,19 +38,22 @@ decides what it leaves open.
    per Cell; the earlier buffered-panning attempt (`timeCapacityPanningEnabled()`, switched off)
    failed on exactly this.
 6. **Alt + drag** pans along one direction only, locked to the direction of the first movement.
+7. **Sample folders stay in the samples panel.** Folders organise one analysis's sample list
+   only. They change no plot: no legend sections and no colour per folder in this spec.
 
 Decisions made in this spec (the owner may override them in review):
 
-7. **Mouse wheel.** On the main analysis plot the plain wheel zooms, centred on the pointer:
+8. **Mouse wheel.** On the main analysis plot the plain wheel zooms, centred on the pointer:
    over the plot area both axes, over the x-axis tick labels only x, over a y-axis only that
    y-axis. Small plots that live in scrolling lists (Cell previews, import previews) keep the
    wheel for page scrolling and zoom only with Ctrl + wheel, with a brief "Ctrl + wheel to zoom"
    hint on a plain wheel over the plot. Ctrl + wheel never zooms the whole app page.
-8. **Double-click on empty plot area** keeps resetting the zoom, as Plotly does today.
-9. Navigation is **display only**. Nothing here changes stored results, caches or scientific
+9. **Double-click on empty plot area** keeps resetting the zoom, as Plotly does today.
+10. Navigation is **display only**. Nothing here changes stored results, caches or scientific
    values; `CALC_VERSION` is not bumped and golden analysis tests stay unchanged.
-10. Portable HTML reports and saved-plot thumbnails are out of scope; they keep their current
-    behaviour.
+11. Portable HTML reports and saved-plot thumbnails keep their current plot behaviour; the
+    navigation of Parts B–D is not added to them. Part E's folders are still carried through a
+    portable export and import.
 
 ## Part A — Columns in the Cell adder
 
@@ -124,7 +128,7 @@ window of Spec 122, refinement).
   plot shows what it has; it never shows stale data as if it were current (Spec 123's stale-plot
   rule). The same loading serves wheel zoom-out.
 - **Cycle-aligned and Consecutive capacity:** today's behaviour (decision 5).
-- **Wheel zoom** as in decision 7, centred on the pointer, using the same redraw path. With two
+- **Wheel zoom** as in decision 8, centred on the pointer, using the same redraw path. With two
   y-axes, wheel over the plot area zooms x and both y-axes; over one y-axis only that axis.
 - **Alt + drag** pans along x or y only, chosen by the first few pixels of movement.
 - Pan, wheel zoom and Alt + drag count as user zooms for the zoom memory, exactly as a box zoom
@@ -149,7 +153,7 @@ the numbers; if a target is missed, report why and what was tried rather than we
   - legend background → **Legend**;
   - a series or its legend entry → the **series editor** with that series selected;
   - a reference line or its label → **Reference lines**, at that line;
-  - empty plot area → resets the zoom (decision 8).
+  - empty plot area → resets the zoom (decision 9).
 - A hovered target that can be double-clicked shows a light outline. The opened element gets a
   rectangle around it while its settings are open. Neither outline ever appears in exported
   images, thumbnails or portable reports.
@@ -160,13 +164,70 @@ the numbers; if a target is missed, report why and what was tried rather than we
 - Keyboard and accessibility: every target is also reachable from the settings panel as today;
   double-click is a shortcut, never the only way.
 
+## Part E — Folders in Analysis samples
+
+**Why.** An analysis with many Cells becomes a long flat list in the **Analysis samples** panel.
+Folders let the user organise that list, for example by chemistry, batch or test condition.
+
+**Where:** `SamplePanelView` in `AnalysisEditor.tsx` (about lines 3191–3877) and its DCIR-only
+list helpers in `families/dcir/dcirSampleListPolicy.ts`; the spec normalizer `normalizeSpec`;
+colour slots in `plotting/colorSlots.ts`; portable export and import in
+`backend/app/services/portable_analysis.py` (`_remap_spec`); MCP `get_analysis` in
+`mcp_discovery.py`; deletion clean-up in `analysis_usage.py`.
+
+**Storage.**
+- Folders live in a new top-level key of the analysis spec, beside `color_slots` and **outside
+  `selection`**: the whole `selection` dict is part of the scientific cache identity
+  (`analysis_cache.py`, `_scientific_spec`), so anything placed there would recalculate every
+  plot. Suggested shape: `sample_folders: { folders: [{ id, name, collapsed }], order: [...] }`,
+  where `order` is the panel's display order of folder and sample keys (`f<id>`, `c<id>`,
+  `g<id>`, the keys `colorSlots.ts` already uses) and each folder lists its member keys.
+- `selection.entries` keeps its order and meaning. Moving or reordering samples in the panel
+  never reorders it, so results, caches and existing colours do not change.
+- No database migration (the spec is a JSON column). Old analyses without the key show today's
+  flat list. Bump `SPEC_VERSION` only if the portable import guard needs it to refuse the new key
+  in an older app; record the choice.
+
+**Design.**
+- **Folders:** New folder, rename, collapse or expand, and a count of what is inside. One level
+  only: no folder inside a folder. Deleting a folder moves its samples back to the top level and
+  never removes them from the analysis.
+- **Moving samples in:** drag a sample onto a folder, or select several and choose **Move to
+  folder** (with **New folder…** in that menu). **Remove from folder** returns a sample to the
+  top level.
+- **Search, select and bulk actions on every tab.** Today's DCIR-only search, selection mode
+  (checkboxes, Shift range, select all) and bulk Show / Hide / Delete apply to every tab, and
+  include Move to folder. Search shows matching samples inside their folders, opening them.
+- **One eye per folder** shows or hides all its samples in the current plot, using the existing
+  per-plot visibility (exclusions and hidden replicate groups), so each saved plot keeps its own
+  choice. When only some members are hidden, the folder's eye shows a mixed state.
+- **Order by dragging** samples and folders in the panel. It changes only `sample_folders.order`.
+- **Replicate groups** can be put in a folder like a Cell; their member rows stay nested under
+  them as today.
+- **Many samples:** collapsed folders render nothing inside. If a 500-sample analysis is slow to
+  open or scroll in the panel, render only the visible rows; measure on a disposable synthetic
+  analysis and report the numbers.
+- **Everything else keeps working:**
+  - new samples land at the top level, at the end of the display order;
+  - removing a sample, or deleting its Cell or replicate group from the library, removes its
+    key from folders and order (`analysis_usage.py`); an empty folder stays until deleted;
+  - portable export keeps `sample_folders`, and import remaps its keys with the same id map as
+    `color_slots`;
+  - MCP `get_analysis` reports each sample's folder name (respecting the access scope and
+    hidden names of Spec 126.14), and tools that add samples leave them at the top level.
+
+**Out of scope:** folders affecting plots (legend sections or colours per folder, decision 7);
+nested folders; folders shared between analyses (that is what replicate groups and library
+folders are for).
+
 ## Out of scope
 
-- Portable HTML reports and saved-plot thumbnails (decision 10).
+- Plot navigation in portable HTML reports and saved-plot thumbnails (decision 11).
 - Cycle-data columns in the Cell adder (Part A).
 - Selecting plot points to inspect raw data (a separate backlog idea); Part B must not remove
   anything it would need.
 - Live panning in Cycle-aligned mode.
+- Folders that change plots, nested folders, or folders shared between analyses (Part E).
 
 ## Verification
 
@@ -180,6 +241,11 @@ the numbers; if a target is missed, report why and what was tried rather than we
   the frame-time script's before/after numbers.
 - **Part D:** policy tests mapping each target to its section; the Cycles single- versus
   double-click rule; outlines absent from exports.
+- **Part E:** policy tests for folder create, rename, delete (samples return to the top level),
+  move, reorder and the folder eye's mixed state; a test that panel moves and reorders leave
+  `selection.entries`, colour slots and the analysis cache key unchanged; backend tests for
+  deletion clean-up, portable export and import remapping, and MCP `get_analysis` folder names
+  under access scope; the 500-sample panel timing.
 - **Browser:** exercise every visible change in the in-app browser at desktop width, through the
   Vite dev server with `VITE_BACKEND_PORT` and a disposable `CELLXPLORER_DATA` (never the built
   frontend on another port, never the owner's library). Build a before/after page at
@@ -187,15 +253,16 @@ the numbers; if a target is missed, report why and what was tried rather than we
   or frame strip for live panning.
 - Golden analysis tests unchanged. Full `python scripts\preflight.py` with the exact result
   reported. No test removed or weakened.
-- **Review cycle:** one commit and pushed checkpoint per part, in the order A, B, C, D. After
-  Part D, an independent review on Opus 5.5 at extra-high effort over
+- **Review cycle:** one commit and pushed checkpoint per part, in the order A, B, C, D, E. After
+  Part E, an independent review on Opus 5.5 at extra-high effort over
   `main...feature/plot-navigation-and-cell-columns` with this spec's path (not the implementer's
   conclusions), recorded in `docs/specs/reviews/133-plot-navigation-and-cell-adder-columns-review.md`.
   Fix high findings and medium findings within this spec's scope; collect out-of-scope mediums
   and all lows for the owner. Screenshots only after the high findings are clean. Do not merge to
   `main` without the owner.
-- Update the visual style guide (toolbar, wheel and double-click conventions),
-  `state-and-performance.md` (live panning and the Time/Capacity margin), the AGENTS.md tree for
+- Update the visual style guide (toolbar, wheel, double-click and sample-folder conventions),
+  `state-and-performance.md` (live panning, the Time/Capacity margin, and sample folders kept
+  outside the cache identity), `docs/portable-analysis-html.md` (the new spec key), the AGENTS.md tree for
   new files, `CHANGELOG.md` and every version declaration. Mark the three backlog entries as
   promoted to this spec in `docs/future-improvements.md`.
 
