@@ -492,15 +492,22 @@ class CheckAndUpdateJobTests(_UpdateCase):
         real_update = scanner.update_source_from_path
         slow = str(self.paths[2])
 
+        import threading
+
+        first_update = threading.Event()
+
         def worker(source_job):
             if source_job["path"] == slow:
-                time.sleep(1.0)  # the unchanged file is still being checked
+                # The unchanged file is still being checked: until an update
+                # starts, or (without overlap) for a short while.
+                first_update.wait(30 if boost else 0.5)
             result = real_worker(source_job)
             events.append(f"checked {Path(source_job['path']).name}")
             return result
 
         def update(db, sf, **kwargs):
             events.append(f"update {sf.filename}")
+            first_update.set()
             return real_update(db, sf, **kwargs)
 
         job, _enqueue, _unchanged = self.run_job([
@@ -519,7 +526,8 @@ class CheckAndUpdateJobTests(_UpdateCase):
         self.assertEqual(job["updated"], 2)
         self.assertEqual(job["update_total"], 2)
         self.assertEqual(job["update_completed"], 2)
-        self.assertLess(events.index("update c0.ndax"), events.index("checked c2.ndax"), events)
+        first = min(i for i, event in enumerate(events) if event.startswith("update"))
+        self.assertLess(first, events.index("checked c2.ndax"), events)
         self.assertEqual(sum(event.startswith("update") for event in events), 2)
 
     def test_without_spare_capacity_updates_wait_for_the_check(self):
