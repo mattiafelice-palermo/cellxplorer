@@ -3519,9 +3519,12 @@ function TimeCapacityPlotCardView({
       refinementAbortRef.current = controller;
       void (async () => {
         const received: TimeCapacityRefinementResult[] = [];
-        // Spec 133 C: a refill during a pan is one request, shown only when complete, so the
-        // detail already shown is never swapped for a partial first chunk.
-        const chunks = reveal ? timeCapacityRefinementChunks(cycleRange) : [cycleRange];
+        // Spec 133 C: a refill during a pan, and any request widened by the Continuous-time
+        // margin, is one request shown only when complete. Chunks run in cycle order, so the
+        // first chunk of a widened range is the off-screen left margin: shown alone it would
+        // blank the view, and its coverage would claim the whole margin. Until it lands the
+        // plot keeps the detail it has, or the overview.
+        const chunks = reveal && !panMarginEligible ? timeCapacityRefinementChunks(cycleRange) : [cycleRange];
         let foregroundCached = false;
         try {
           for (let index = 0; index < chunks.length; index += 1) {

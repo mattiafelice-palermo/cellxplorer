@@ -372,6 +372,11 @@ folders are for).
   16.7 ms, max 17.2 ms; a four-second pan travelling 2.5 plot widths each way (well past the
   margin), median 16.7 ms, max 50 ms. No blank region in any run. Before this part, Plotly's own
   pan did not redraw the data until release.
+- **Review fixes.** In Continuous time every completed-gesture request is one request shown only
+  when complete: chunks run in cycle order, so the first chunk of a margin-widened range was the
+  off-screen left margin and blanked the view (3 s after a wheel zoom, 1 s after a pan release
+  before the fix; 0 after). A wheel changes only the axes under the pointer, so a wheel over the
+  x tick labels no longer pins y in zoom memory.
 - **Seen, not changed:** a refine request near the end of the test can answer 409 "indexed
   consecutive display facts are unavailable"; the plot keeps the overview there. Listed for the
   owner.

@@ -215,8 +215,12 @@ test("the Continuous margin keeps the overview's identity and never shows a part
   // viewport_width identifies the overview a refinement belongs to; only the budget widens.
   assert.match(source, /viewport_width: viewportWidth,\s*\.\.\.\(requestWidth !== viewportWidth \? \{ detail_width: requestWidth \} : \{\}\)/);
   assert.doesNotMatch(source, /viewport_width: requestWidth/);
-  // A refill during a pan is one request: no first chunk replaces the detail already shown.
-  assert.match(source, /const chunks = reveal \? timeCapacityRefinementChunks\(cycleRange\) : \[cycleRange\];/);
+  // A refill during a pan, and every margin-widened request, is one request shown only when
+  // complete: chunks run in cycle order, so a widened range's first chunk is the off-screen
+  // left margin and would blank the view (review finding 1).
+  assert.match(source, /const chunks = reveal && !panMarginEligible \? timeCapacityRefinementChunks\(cycleRange\) : \[cycleRange\];/);
+  // Coverage is recorded with each accepted response; one request means only once complete.
+  assert.match(source, /setRefinedResult\(streamed\);\s*refinementCoverageRef\.current = coverage;/);
   // A refill landing during a gesture is held and shown when the gesture settles.
   assert.match(source, /if \(!reveal && navigationGestureRef\.current && generation === refinementLifecycle\.generation\) \{\s*heldRefillRef\.current = /);
   assert.match(source, /timeCapacityViewportContains\(held\.coverage, viewport\)/);
@@ -229,4 +233,24 @@ test("CSS zoom between screen and the plot's own pixels", async () => {
   const { cssZoomScale } = await import("../src/features/analyses/editor/plotting/plotNavigation.ts");
   assert.equal(cssZoomScale(550, 500), 1.1);
   assert.equal(cssZoomScale(500, 0), 1, "an unmeasured element is not scaled");
+});
+
+test("a wheel changes only the axes under the pointer, so other axes stay automatic", () => {
+  const source = readFileSync(
+    new URL("../src/features/analyses/editor/plotting/plotNavigationRuntime.ts", import.meta.url),
+    "utf8",
+  );
+  const wheel = source.slice(source.indexOf("const onWheel"), source.indexOf('graphDiv.addEventListener("pointerdown"'));
+  // Review finding 2: the target used to start from every axis's current range, so a wheel over
+  // the x tick labels relaid y with autorange off and zoom memory then held y.
+  assert.doesNotMatch(wheel, /currentRanges\(/);
+  assert.match(wheel, /const base = wheelTarget \?\? \{\};/);
+  assert.match(wheel, /if \(Object\.keys\(next\)\.length === 0\) return;/);
+});
+
+test("wheel ranges hold only the targeted axes", async () => {
+  const { wheelZoomRanges } = await import("../src/features/analyses/editor/plotting/plotNavigation.ts");
+  const x = { name: "xaxis", letter: "x", range: [0, 100], offset: 0, length: 100, type: "linear" } as any;
+  const ranges = wheelZoomRanges([x], {}, 50, 0, 0.5);
+  assert.deepEqual(Object.keys(ranges), ["xaxis"]);
 });

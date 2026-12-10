@@ -79,7 +79,7 @@ function percentile(values, fraction) {
 
 const round = (value) => (value === null ? null : Math.round(value * 10) / 10);
 
-export async function run({ zoomTo = null, durationMs = 2000, pxPerFrame = 6, travel = 0.6, settleMs = 6000, blankFraction = 0.01 } = {}) {
+export async function run({ zoomTo = null, durationMs = 2000, pxPerFrame = 6, travel = 0.6, settleMs = 6000, blankFraction = 0.01, afterMs = 3000 } = {}) {
   const gd = largestPlot();
   if (!gd) throw new Error("No plot on this page.");
   const range = () => gd._fullLayout.xaxis.range.map(Number);
@@ -88,6 +88,27 @@ export async function run({ zoomTo = null, durationMs = 2000, pxPerFrame = 6, tr
     return coverage.length ? [coverage[0][0], coverage[coverage.length - 1][1]] : range();
   })();
   const drag = gd.querySelector(".nsewdrag");
+  // Blank time while nothing moves: after a wheel zoom settles or a pan is released, the
+  // detail that loads must never leave the view empty (review finding 1).
+  const blankWhileStill = async (ms) => {
+    let run = 0;
+    let longest = 0;
+    let last = await nextFrame();
+    const until = last + ms;
+    while (last < until) {
+      const now = await nextFrame();
+      const view = range();
+      if (uncoveredFraction([Math.min(...view), Math.max(...view)], drawnCoverage(gd), extent) > blankFraction) {
+        run += now - last;
+        longest = Math.max(longest, run);
+      } else {
+        run = 0;
+      }
+      last = now;
+    }
+    return round(longest);
+  };
+  let blankAfterZoomMs = null;
   if (zoomTo) {
     // Wheel up over the plot's centre, as the user zooms: the card hears one completed
     // gesture and loads its detail (300 px of wheel is a factor of exp(-0.45)).
@@ -100,7 +121,7 @@ export async function run({ zoomTo = null, durationMs = 2000, pxPerFrame = 6, tr
       }));
       await nextFrame();
     }
-    await wait(settleMs);
+    blankAfterZoomMs = await blankWhileStill(settleMs);
   }
   const rect = drag.getBoundingClientRect();
   const x0 = rect.left + rect.width * 0.8;
@@ -156,8 +177,8 @@ export async function run({ zoomTo = null, durationMs = 2000, pxPerFrame = 6, tr
   }
   gd.dispatchEvent(new PointerEvent("pointerup", pointer(x0, { buttons: 0 })));
   const runEnd = performance.now();
-  await wait(400);
   observer?.disconnect();
+  const blankAfterReleaseMs = await blankWhileStill(afterMs);
   // Detail responses that arrived during the pan (relative ms), to line up with long tasks.
   const arrivals = performance.getEntriesByType("resource")
     .filter((entry) => /time-capacity\/refine/.test(entry.name) && entry.responseEnd >= runStart && entry.responseEnd <= runEnd)
@@ -169,6 +190,9 @@ export async function run({ zoomTo = null, durationMs = 2000, pxPerFrame = 6, tr
     maxMs: round(Math.max(...intervals)),
     blankLongestMs: round(blankLongest),
     blankTotalMs: round(blankTotal),
+    // Longest blank stretch while still: after the wheel zoom settled, and after release.
+    blankAfterZoomMs,
+    blankAfterReleaseMs,
     figureSwaps,
     // Frames in which a new figure (detail arriving, or the overview shown) was drawn.
     swapFramesMs: swapFrames.map(round),

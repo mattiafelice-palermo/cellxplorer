@@ -362,9 +362,13 @@ export function attachPlotNavigation(
     }
     event.preventDefault();
     if (event.deltaY === 0) return;
+    // Only the axes under the pointer (and those this gesture already zoomed) change: a wheel
+    // over the x tick labels must not pin y in zoom memory. Untouched axes read their drawn range.
+    const base = wheelTarget ?? {};
+    const next = { ...base, ...wheelZoomRanges(axes, base, px, py, wheelZoomFactor(event.deltaY, event.deltaMode)) };
+    if (Object.keys(next).length === 0) return;
     beginGesture();
-    const base = wheelTarget ?? currentRanges(subplot!);
-    wheelTarget = { ...base, ...wheelZoomRanges(axes, base, px, py, wheelZoomFactor(event.deltaY, event.deltaMode)) };
+    wheelTarget = next;
     scheduler.push(wheelTarget);
     if (wheelTimer !== null) window.clearTimeout(wheelTimer);
     wheelTimer = window.setTimeout(settleWheel, WHEEL_SETTLE_MS);
