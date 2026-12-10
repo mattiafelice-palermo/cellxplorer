@@ -482,6 +482,7 @@ class CheckAndUpdateJobTests(_JobCase):
         with patch.object(cache, "copy_source_to_staging", counting_copy):
             job, _enqueue, _unchanged = self.run_job([
                 patch.object(library, "_sleep", scheduled_stops_when_asked),
+                patch.object(library, "_waiter_pause", scheduled_stops_when_asked),
                 patch.object(library, "_request_scheduled_source_check_stop", request_after_install),
             ])
         self.assertTrue(scheduled.get("stop_requested"))
@@ -724,6 +725,45 @@ class ReviewLowFixTests(_JobCase):
         self.assertTrue(job["ready_cell_ids"])
         self.assertEqual(enqueue.call_count, 1, "plots of the early updates are still queued")
 
+    def test_two_waiting_checks_do_not_cut_each_others_wait_short(self):
+        """Round 2 L-a: each waiter's pause is its own; wakes are for sleepers."""
+        import threading
+        import time as _time
+
+        self._install_scheduled(stop_requested=True)  # never stops
+        took: list[float] = []
+
+        def waiter():
+            started = _time.monotonic()
+            library._wait_for_source_check_to_stop(900, 1.0)
+            took.append(_time.monotonic() - started)
+
+        threads = [threading.Thread(target=waiter, daemon=True) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+        self.assertEqual(len(took), 2)
+        self.assertGreaterEqual(min(took), 0.9, took)
+
+    def test_a_stop_between_the_first_pass_and_a_retry_is_still_a_stopped_run(self):
+        """Round 2 M-a: a still-changing file with retries left is unfinished
+        work, so the scheduler runs the check again instead of waiting a whole
+        interval."""
+        scheduled = self._install_scheduled(
+            stop_requested=True, retry_count=3, retry_attempt=0, deferred_file_ids=[1],
+            files=[{"file_id": 1, "status": "deferred", "error": None}],
+        )
+        library._close_stopped_source_check(900)
+        self.assertTrue(scheduled.get("superseded"))
+        # Without retries left the deferral is final: a finished run.
+        finished = self._install_scheduled(
+            stop_requested=True, retry_count=3, retry_attempt=3, deferred_file_ids=[1],
+            files=[{"file_id": 1, "status": "deferred", "error": None}],
+        )
+        library._close_stopped_source_check(900)
+        self.assertFalse(finished.get("superseded"))
+
     def test_l7_a_check_that_finished_before_the_request_is_not_called_stopped(self):
         scheduled = self._install_scheduled(
             stop_requested=True,
@@ -761,8 +801,14 @@ class PowerAndStatPoolTests(unittest.TestCase):
         clock = [1000.0]
         times = iter([(500, 1000), (500, 2000)])  # idle, total ticks
 
-        with patch.object(power_state.time, "monotonic", lambda: clock[0]), \
-                patch.object(power_state.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds)), \
+        from types import SimpleNamespace
+
+        fake_time = SimpleNamespace(
+            monotonic=lambda: clock[0],
+            sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds),
+        )
+        # Only power_state's view of time: other threads keep the real one.
+        with patch.object(power_state, "time", fake_time), \
                 patch.object(power_state, "_system_times", lambda: next(times)), \
                 patch.object(power_state, "_previous", (0.0, 0, 0)), \
                 patch.object(power_state, "_last_busy", 0.0):

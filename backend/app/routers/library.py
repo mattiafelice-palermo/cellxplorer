@@ -2134,6 +2134,11 @@ def _sleep(seconds: float) -> bool:
         return bool(_wake_condition.wait_for(lambda: _wake_generation != generation, timeout=max(0.0, seconds)))
 
 
+def _waiter_pause(seconds: float) -> None:
+    """One step of a check waiting for the scheduled one to stop (a test hook)."""
+    time.sleep(seconds)
+
+
 def _wake_sleepers() -> None:
     global _wake_generation
     with _wake_condition:
@@ -2206,14 +2211,15 @@ def _request_scheduled_source_check_stop(params: dict | None = None) -> int | No
                 if params is not None and not _check_covers_scheduled(params, job):
                     return None
                 job["stop_requested"] = True
-                background_job_id = job.get("background_job_id")
+                if job.get("background_job_id") is not None:
+                    # Review L1: Activity shows the handover while the check
+                    # stops. Written under the lock while it still runs, so a
+                    # check that has just finished keeps its final text.
+                    background_jobs.update_job(job["background_job_id"], description=STOPPING_MESSAGE)
                 break
         else:
             return None
     _wake_sleepers()
-    if background_job_id is not None:
-        # Review L1: Activity shows the handover while the check stops.
-        background_jobs.update_job(background_job_id, description=STOPPING_MESSAGE)
     return job_id
 
 
@@ -2229,7 +2235,9 @@ def _wait_for_source_check_to_stop(job_id: int, timeout: float) -> None:
         # sleeper's flag check and the start of its wait (review L2) is then
         # seen 0.2 s later instead of after its whole delay.
         _wake_sleepers()
-        _sleep(0.2)
+        # Not ``_sleep``: two waiting checks would end each other's pause at
+        # once and run through the 120 s cap in milliseconds (round 2 L-a).
+        _waiter_pause(0.2)
         waited += 0.2  # counted, not timed: a test's stand-in returns at once
 
 
@@ -2249,7 +2257,14 @@ def _close_stopped_source_check(job_id: int, *, updates_stopped: bool = False) -
                 row["status"] = "skipped"
                 row["error"] = SUPERSEDED_MESSAGE
                 unfinished.append(row["file_id"])
-        if not unfinished and not updates_stopped:
+        # Round 2 M-a: files still changing with retries left are unfinished
+        # too, even when the stop came between the first pass and a retry.
+        retries_left = (
+            bool(job.get("deferred_file_ids"))
+            and job.get("retry_attempt", 0) < job.get("retry_count", 0)
+            and job.get("retries_stopped") != "next_scheduled_check"
+        )
+        if not unfinished and not updates_stopped and not retries_left:
             return  # it had finished everything before the request arrived
         job["superseded"] = True
         background_job_id = job.get("background_job_id")
@@ -2956,7 +2971,9 @@ def _run_source_check_job(
                     live["update_completed"] += 1
                     if error:
                         update_errors.append(
-                            {"file_id": file_id, "filename": sf.filename, "error": error}
+                            # Not ``sf.filename``: after the rollback that would
+                            # reload the row under this lock (round 2 L-c).
+                            {"file_id": file_id, "filename": source_job["filename"], "error": error}
                         )
                     for row in live["files"]:
                         if row["file_id"] == file_id:
