@@ -107,3 +107,19 @@ unchanged.
 - **L9** If a new wheel starts within one redraw after an earlier wheel settles and moves only y,
   the earlier gesture's x change is never reported, so that x view gets no refinement. Timing
   dependent and rare.
+
+## Final measurements
+
+- **Cell adder list, 5,000 Cells** (`scripts/benchmark_cell_picker_columns.py`, warm median, runs
+  interleaved with `main` on a quiet machine): `main` 773, 779 and 796 ms; branch 736 ms with the
+  default columns and 827 ms with every optional column on. Two further pairs that overlapped a
+  preflight run (1.8–2.2 s on both sides) are left out.
+- **Live pan** (`frontend/scripts/benchmark_plot_navigation_run.mjs`, 72 Cells, after the review
+  fixes): Cycles median 16.7 ms, worst frame 17 ms. Continuous Time/Capacity median 16.7 ms and
+  worst frame 83 ms across the margin, no blank region during a gesture, after a wheel zoom
+  settles or after release.
+- **500-sample panel:** see the spec's Part E decisions (production build: select all 67 ms,
+  search 44 ms, clear search 0.2 s).
+- **Preflight:** every stage passes except `test_import_search_filters.test_validation_and_regex_worker`,
+  a 3-second regex-worker deadline in file-search code this branch does not touch. It passes on its
+  own and fails the same way in a preflight run on an unchanged `main`, so it predates this branch.
