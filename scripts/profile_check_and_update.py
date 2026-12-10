@@ -100,8 +100,9 @@ class StackSampler:
 
     IDLE = frozenset({"wait", "_wait_for_tstate_lock", "get", "select", "_worker", "acquire", "join"})
 
-    def __init__(self, interval: float = 0.005):
+    def __init__(self, interval: float = 0.005, *, include_main: bool = False):
         self.interval = interval
+        self.include_main = include_main
         self.stop_event = threading.Event()
         self.thread = threading.Thread(target=self._run, name="profile-sampler", daemon=True)
         self.inclusive: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
@@ -127,7 +128,7 @@ class StackSampler:
             weight, last = now - last, now
             phase = self.phase
             for ident, frame in sys._current_frames().items():
-                if ident == own or ident == threading.main_thread().ident:
+                if ident == own or (ident == threading.main_thread().ident and not self.include_main):
                     continue
                 if frame.f_code.co_name in self.IDLE:
                     continue
@@ -518,6 +519,22 @@ def run(args) -> dict:
 
             account.read = read_with_request
             account.seek = lambda key, distance: None
+            app_dir = os.path.normcase(str(ROOT / "backend" / "app"))
+            stat_sites: dict[str, int] = defaultdict(int)
+            real_stat = account.stat
+
+            def stat_with_site(key, _real=real_stat):
+                # Which CellXplorer function asked: the first backend/app frame.
+                frame = sys._getframe(1)
+                while frame is not None and not os.path.normcase(frame.f_code.co_filename).startswith(app_dir):
+                    frame = frame.f_back
+                site = "outside the app" if frame is None else (
+                    f"{Path(frame.f_code.co_filename).stem}.{frame.f_code.co_name}")
+                with account.lock:
+                    stat_sites[site] += 1
+                _real(key)
+
+            account.stat = stat_with_site
             account.track(grown)
             pni.install_accounting(account)
             report["link_model"] = {"open_ms": args.open_ms, "stat_ms": args.stat_ms,
@@ -541,11 +558,21 @@ def run(args) -> dict:
                     report["check_and_update"]["source_io"] = dict(totals)
                     report["check_and_update"]["full_reads_per_source"] = round(
                         totals["bytes_read"] / max(1, report["bytes_after"]), 2)
+                    report["check_and_update"]["stat_sites"] = dict(
+                        sorted(stat_sites.items(), key=lambda item: -item[1]))
                     account.records.clear()
                 if args.skip_open:
                     return report
+                timers.values.clear()
                 started = time.perf_counter()
-                report["open_analyses"] = _open_analyses(analysis_ids)
+                if args.sample:
+                    sampler = StackSampler(include_main=True)
+                    sampler.phase = "open"
+                    with sampler:
+                        report["open_analyses"] = _open_analyses(analysis_ids)
+                    report["open_analyses"]["stack_samples"] = sampler.report(top=40)
+                else:
+                    report["open_analyses"] = _open_analyses(analysis_ids)
                 report["open_analyses"]["total_s"] = round(time.perf_counter() - started, 2)
                 report["open_analyses"]["functions"] = timers.snapshot()
         finally:

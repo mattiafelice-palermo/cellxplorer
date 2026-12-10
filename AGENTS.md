@@ -605,7 +605,7 @@ Cellxplorer/
 │   ├── profile_network_import.py    Disposable whole-import I/O accounting and SMB latency model (Spec 128)
 │   ├── benchmark_network_reads.py   Link ceiling vs import inspection, .ndax header, workbook reads, per-file open/stat costs, copy variants and phase reads on a real folder (Specs 130/132.1)
 │   ├── sample_running_backend.py    Read-only stack and I/O sampler of a running backend (Spec 132.1)
-│   ├── profile_check_and_update.py  Disposable 72-Cell library: Check and update of grown network sources and reopening analyses, per-phase time/CPU/stack profile (Spec 132.2)
+│   ├── profile_check_and_update.py  Disposable 72-Cell library: Check and update of grown network sources and reopening analyses, per-phase time/CPU/stack profile and file-info check call sites (Specs 132.2/132.3)
 │   ├── capture_import_search_parity.py Captures the indexing parity snapshot on a reference commit (Spec 127)
 │   ├── profile_import_search_filters.py Disposable whole-catalog filter/relationship benchmark (Spec 064)
 │   ├── smoke_import_search.py       Frozen-backend indexing/recovery smoke in disposable data
