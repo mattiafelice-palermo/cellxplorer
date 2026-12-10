@@ -19,6 +19,11 @@
   - [132.3 — What is left after Check and update](132.3-what-is-left-after-check-and-update.md). **Draft.** Profile after 132.2:
     54 s = 15 s copying + 27 s update CPU + 10 s file-info checks; thumbnails wait a fixed 2 s between
     tasks; a manual check runs alongside the automatic one. Proposals P1–P6 await the owner's choice.
+  - [132.4 — Incremental cache update for a grown source](132.4-incremental-cache-update.md). **Draft.**
+    A grown Neware source's cache is rebuilt from its previous cache: only rows from the first row of
+    the old last cycle are recomputed, byte-identical to a full rebuild, with a full-build fall-back
+    whenever anything does not line up. Prototype: 0.34 → 0.15 s per 71 k-record file, 2.36 → 1.08 s
+    at 570 k. Design awaits the owner.
 - [131 — BioLogic CV current, honest source warnings and import fixes](131-cv-current-and-backlog-fixes.md).
   **Merged to main as 0.29.0-alpha.72 (2026-12-09).** Show the BioLogic charge-CV current reconstructed from ΔQ/Δt (display and export
   only, EC-Lab parity pending an owner export), one plain notice instead of a "source offline"
