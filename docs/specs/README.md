@@ -1,7 +1,7 @@
 # Feature specs
 
 - [133 — Plot navigation, double-click editing, Cell adder columns and sample folders](133-plot-navigation-and-cell-adder-columns.md).
-  **Implemented (0.29.0-alpha.80), under review, not merged.** Columns menu and an Added column in the Cell adder, a
+  **Implemented (0.29.0-alpha.80), merged to main 2026-12-11.** Columns menu and an Added column in the Cell adder, a
   simpler plot toolbar, live Shift + drag panning with data drawn as the plot moves (except
   Cycle-aligned), mouse-wheel zoom, Alt + drag axis-locked panning, double-click a plot
   element to open its settings, and folders that organise an analysis's sample list.

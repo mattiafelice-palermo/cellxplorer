@@ -586,7 +586,7 @@ Possible improvement: fix them together as one small polish change.
 
 ### Richer columns and ordering in the Cell adder — by 2026-11-22 (W47)
 
-**Promoted to [Spec 133](specs/133-plot-navigation-and-cell-adder-columns.md), Part A, on 2026-12-10** (implemented on `feature/plot-navigation-and-cell-columns`, awaiting review).
+**Promoted to [Spec 133](specs/133-plot-navigation-and-cell-adder-columns.md), Part A, on 2026-12-10** (implemented in 0.29.0-alpha.80, merged to main 2026-12-11).
 
 When adding Cells to an analysis, show additional columns that help the user choose
 the right Cells, including the number of cycles and whether a Cell already belongs to
@@ -699,7 +699,7 @@ Acceptance details to clarify later:
 
 ### Click a plot element to edit its settings — 2026-12-05 (W49)
 
-**Promoted to [Spec 133](specs/133-plot-navigation-and-cell-adder-columns.md), Part D (as double-click), on 2026-12-10** (implemented on `feature/plot-navigation-and-cell-columns`, awaiting review).
+**Promoted to [Spec 133](specs/133-plot-navigation-and-cell-adder-columns.md), Part D (as double-click), on 2026-12-10** (implemented in 0.29.0-alpha.80, merged to main 2026-12-11).
 
 Let the user click a graphical element of a plot (title, axis or axis title, tick
 labels, legend, a series, annotations or reference lines) to select it. The selected
@@ -722,7 +722,7 @@ Acceptance details to clarify later:
 
 ### Streamline the plot toolbar and navigation — 2026-12-05 (W49)
 
-**Promoted to [Spec 133](specs/133-plot-navigation-and-cell-adder-columns.md), Parts B and C, on 2026-12-10** (implemented on `feature/plot-navigation-and-cell-columns`, awaiting review).
+**Promoted to [Spec 133](specs/133-plot-navigation-and-cell-adder-columns.md), Parts B and C, on 2026-12-10** (implemented in 0.29.0-alpha.80, merged to main 2026-12-11).
 
 Rework the Plotly mode bar and mouse navigation on CellXplorer plots:
 
