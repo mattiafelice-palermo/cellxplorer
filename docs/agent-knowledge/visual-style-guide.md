@@ -370,6 +370,15 @@ through the shared modules rather than configure Plotly's mode bar itself.
 
 ### Sample folders in Analysis samples
 
+- The panel header is one row: chevron, "Samples", count badge, the search field (flex), then the
+  icon-only order, select-mode, new-folder and filled "+" (Add samples) buttons. At rest the search
+  fades out into the buttons (CSS mask); focused or holding a query it widens over them with a
+  primary border, an X and a dimmed "N of M" count. Esc or the X clears and collapses it; an
+  active query never collapses. The order button shows a 6 px primary dot when the order is not
+  Panel order. (`SamplePanelControls.tsx`)
+- The selection bar is one `nowrap` line: All, Show, Hide, Move to as text-only `compact-xs`
+  default buttons that never shrink, then Delete pushed right in light red with its trash icon
+  (owner decision, 2026-12-11, over the "no red for removal from a view" rule).
 - Folder rows reuse the `FolderTree` vocabulary: chevron, folder icon (open/closed), truncated
   name, a dimmed count badge, then the row's eye and a `IconDots` menu (Rename, Delete folder —
   which keeps its samples). Members are indented under a 1 px default-border rule.

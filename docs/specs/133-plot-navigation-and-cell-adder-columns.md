@@ -470,3 +470,18 @@ folders are for).
   different place each time; it looks like background work on the page, not row drawing. Search
   matches stay in the page; the browser's own find sees only drawn rows. A related-analyses
   popover closes if its row scrolls far off the screen.
+
+### Owner follow-up: samples header and selection bar (2026-12-11)
+
+- The header is one row ("Samples", count, search, order, select mode, new folder, "+"); the
+  search widens over the buttons while focused or holding a query, with an "N of M" match count.
+- The order Select (with emoji eye labels) became an icon button with a menu of flat Tabler
+  icons. "Hidden first" is a new sort value, `hidden_first` (hidden samples first, names A to Z):
+  the old `visible_first_desc` put visible samples first too, so it could not be labelled
+  "Hidden first". `visible_first_desc` stays in the policy, untouched, but is no longer offered.
+- Three icons were added to the pinned Tabler subset (`IconList`, `IconSortAscendingLetters`,
+  `IconSortDescendingLetters`), regenerated with `scripts/tabler_subset.mjs` from the pinned
+  3.44.0 package and with a fresh render reference; the existing icons are byte-identical.
+- The selection bar fits on one line at the default panel width only without the icons on
+  Show, Hide and Move to; Delete keeps its trash icon and is light red.
+

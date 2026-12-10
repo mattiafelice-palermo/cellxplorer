@@ -407,6 +407,7 @@ Cellxplorer/
 │   │   │       │   │                plotEditTargets.ts/plotEditRuntime.ts/usePlotEditing.ts (double-click to edit) (Spec 133)
 │   │   │       │   ├── SourceAvailabilityNotices.tsx  One header notice per kind for offline, changed, not-prepared and archived Cells (Spec 131)
 │   │   │       │   ├── SampleFolderRows.tsx  Analysis samples folder header, drag rows and lazy row drawing (Spec 133)
+│   │   │       │   ├── SamplePanelControls.tsx  Samples header search field (widens over the buttons) and order menu (Spec 133)
 │   │   │       │   ├── policies/   Analysis draft, plot, visibility, multi-source, and sample-picker policies;
 │   │   │       │   │                sourceAvailabilityNotice.ts (groups those badges by kind and Cell, Spec 131),
 │   │   │       │   │                analysisPersistGuard.ts (expected_modified_at save guard and reload decision, Spec 126.11),

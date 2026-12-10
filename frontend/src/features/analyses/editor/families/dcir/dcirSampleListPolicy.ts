@@ -6,7 +6,9 @@ export type DcirSampleSort =
   | "name_asc"
   | "name_desc"
   | "visible_first_asc"
-  | "visible_first_desc";
+  | "visible_first_desc"
+  /** Hidden samples first, then names A to Z (the samples panel's "Hidden first"). */
+  | "hidden_first";
 
 export interface DcirSampleListItem {
   key: string;
@@ -33,10 +35,14 @@ export function filterAndSortDcirSampleItems(
   if (sort === "panel") return filtered;
   const direction = sort.endsWith("desc") ? -1 : 1;
   const visibleFirst = sort.startsWith("visible_first");
+  const hiddenFirst = sort === "hidden_first";
 
   return [...filtered].sort((a, b) => {
     if (visibleFirst && a.visible !== b.visible) {
       return Number(b.visible) - Number(a.visible);
+    }
+    if (hiddenFirst && a.visible !== b.visible) {
+      return Number(a.visible) - Number(b.visible);
     }
 
     return (

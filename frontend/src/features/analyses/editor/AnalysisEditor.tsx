@@ -310,6 +310,7 @@ import {
   SampleFolderHeader,
   type SampleDropTarget,
 } from "./SampleFolderRows";
+import { SampleSearchField, SampleSortMenu } from "./SamplePanelControls";
 import { dcirQuantityLabel, dcirUnitOf } from "./families/dcir/dcirUnitPolicy";
 import { normalizeProtocolGroups } from "./protocol/protocolGroupPolicy";
 import {
@@ -3437,6 +3438,7 @@ function SamplePanelView({
     );
 
   const [collapsed, setCollapsed] = useState(false);
+  const headerRowRef = useRef<HTMLDivElement>(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [sortMode, setSortMode] = useState<DcirSampleSort>("panel");
   const [selectionMode, setSelectionMode] = useState(false);
@@ -3539,13 +3541,6 @@ function SamplePanelView({
   const selectedShownCount = shownDcirKeys.filter((key) => selectedKeys.has(key)).length;
   const allShownSelected = shownDcirKeys.length > 0 && selectedShownCount === shownDcirKeys.length;
   const someShownSelected = selectedShownCount > 0 && !allShownSelected;
-  const dcirSortOptions = [
-    { value: "panel", label: "Panel order" },
-    { value: "name_asc", label: "A/Z \u2191" },
-    { value: "name_desc", label: "A/Z \u2193" },
-    { value: "visible_first_asc", label: "\u{1F441} \u2191" },
-    { value: "visible_first_desc", label: "\u{1F441} \u2193" },
-  ];
   const selectedDcirEntries = selection.entries.filter((entry) =>
     selectedKeys.has(dcirSampleEntryKey(entry)),
   );
@@ -3893,57 +3888,69 @@ function SamplePanelView({
   return (
     <Paper p="sm" withBorder>
       <Group
-        justify="space-between"
-        gap="xs"
+        ref={headerRowRef}
+        gap={6}
         mb={collapsed ? 0 : "xs"}
         wrap="nowrap"
-        style={{ minWidth: 0 }}
+        style={{ minWidth: 0, position: "relative" }}
       >
-        <Group gap={6} wrap="nowrap" style={{ minWidth: 0, flex: "1 1 auto" }}>
-          <ActionIcon
-            variant="subtle"
-            color="gray"
-            size="sm"
-            aria-label={collapsed ? "Expand samples" : "Collapse samples"}
-            onClick={() => setCollapsed((value) => !value)}
-          >
-            {collapsed ? <IconChevronRight size={16} /> : <IconChevronDown size={16} />}
+        <ActionIcon
+          variant="subtle"
+          color="gray"
+          size="sm"
+          aria-label={collapsed ? "Expand samples" : "Collapse samples"}
+          onClick={() => setCollapsed((value) => !value)}
+        >
+          {collapsed ? <IconChevronRight size={16} /> : <IconChevronDown size={16} />}
+        </ActionIcon>
+        <Text fw={700} size="sm" style={{ flex: "0 0 auto" }}>
+          Samples
+        </Text>
+        {selection.entries.length > 0 && (
+          <Badge size="xs" variant="light" color="gray" style={{ flex: "0 0 auto" }}>
+            {selection.entries.length}
+          </Badge>
+        )}
+        {bulkActionsEnabled && !collapsed && selection.entries.length > 0 ? (
+          <SampleSearchField
+            value={searchTerm}
+            onChange={setSearchTerm}
+            matchCount={filteredDcirSampleItems.length}
+            totalCount={selection.entries.length}
+            rowRef={headerRowRef}
+          />
+        ) : (
+          <Box style={{ flex: "1 1 auto" }} />
+        )}
+        {bulkActionsEnabled && !collapsed && selection.entries.length > 0 && (
+          <SampleSortMenu value={sortMode} onChange={setSortMode} />
+        )}
+        {bulkActionsEnabled && selection.entries.length > 0 && (
+          <Tooltip label={selectionMode ? "Exit sample selection mode" : "Select samples"}>
+            <ActionIcon
+              size="sm"
+              variant={selectionMode ? "light" : "subtle"}
+              color={selectionMode ? "var(--mantine-primary-color-6)" : "gray"}
+              aria-pressed={selectionMode}
+              aria-label={selectionMode ? "Exit sample selection mode" : "Select samples"}
+              onClick={toggleSelectionMode}
+            >
+              {selectionMode ? <IconSquareCheck size={16} /> : <IconCheckbox size={16} />}
+            </ActionIcon>
+          </Tooltip>
+        )}
+        {onSampleFoldersChange && selection.entries.length > 0 && (
+          <Tooltip label="New folder">
+            <ActionIcon size="sm" variant="subtle" color="gray" aria-label="New folder" onClick={() => createFolder()}>
+              <IconFolderPlus size={16} />
+            </ActionIcon>
+          </Tooltip>
+        )}
+        <Tooltip label="Add samples">
+          <ActionIcon size="sm" variant="filled" aria-label="Add samples" onClick={onAdd}>
+            <IconPlus size={14} />
           </ActionIcon>
-          <Text fw={700} size="sm" truncate style={{ minWidth: 0, flex: "0 1 auto" }}>
-            Analysis samples
-          </Text>
-          {selection.entries.length > 0 && (
-            <Badge size="xs" variant="light" color="gray" style={{ flex: "0 0 auto" }}>
-              {selection.entries.length}
-            </Badge>
-          )}
-        </Group>
-        <Group gap="xs" wrap="nowrap" style={{ flex: "0 0 auto" }}>
-          {bulkActionsEnabled && selection.entries.length > 0 && (
-            <Tooltip label={selectionMode ? "Exit sample selection mode" : "Select samples"}>
-              <ActionIcon
-                size="sm"
-                variant={selectionMode ? "light" : "subtle"}
-                color={selectionMode ? "var(--mantine-primary-color-6)" : "gray"}
-                aria-pressed={selectionMode}
-                aria-label={selectionMode ? "Exit sample selection mode" : "Select samples"}
-                onClick={toggleSelectionMode}
-              >
-                {selectionMode ? <IconSquareCheck size={16} /> : <IconCheckbox size={16} />}
-              </ActionIcon>
-            </Tooltip>
-          )}
-          {onSampleFoldersChange && selection.entries.length > 0 && (
-            <Tooltip label="New folder">
-              <ActionIcon size="sm" variant="subtle" color="gray" aria-label="New folder" onClick={() => createFolder()}>
-                <IconFolderPlus size={16} />
-              </ActionIcon>
-            </Tooltip>
-          )}
-          <Button size="compact-xs" leftSection={<IconPlus size={12} />} onClick={onAdd}>
-            Add
-          </Button>
-        </Group>
+        </Tooltip>
       </Group>
       <Collapse in={!collapsed}>
       {selection.entries.length === 0 ? (
@@ -3954,34 +3961,14 @@ function SamplePanelView({
         <Stack gap="xs">
           {bulkActionsEnabled && (
             <>
-              <Group gap="xs" wrap="nowrap" align="end">
-                <TextInput
-                  size="xs"
-                  value={searchTerm}
-                  onChange={(event) => setSearchTerm(event.currentTarget.value)}
-                  placeholder="Search samples"
-                  leftSection={<IconSearch size={14} />}
-                  aria-label="Search analysis samples"
-                  style={{ flex: "1 1 auto", minWidth: 0 }}
-                />
-                <Select
-                  size="xs"
-                  value={sortMode}
-                  onChange={(value) => value && setSortMode(value as DcirSampleSort)}
-                  data={dcirSortOptions}
-                  aria-label="Order analysis samples by name or visibility"
-                  allowDeselect={false}
-                  style={{ flex: "0 0 124px", width: 124, minWidth: 0 }}
-                />
-              </Group>
               {selectionMode && (
                 <Paper
                   withBorder
                   radius="sm"
-                  p="xs"
+                  p={6}
                   bg="light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6))"
                 >
-                  <Group gap={4} align="center" wrap="wrap">
+                  <Group gap={4} align="center" wrap="nowrap">
                     <Checkbox
                       size="xs"
                       radius="xl"
@@ -4000,20 +3987,18 @@ function SamplePanelView({
                     <Button
                       size="compact-xs"
                       variant="default"
-                      leftSection={<IconEye size={13} />}
                       disabled={selectedKeys.size === 0}
                       onClick={() => applySelectedVisibility(true)}
-                      style={{ flex: "1 1 72px" }}
+                      style={{ flex: "0 0 auto" }}
                     >
                       Show
                     </Button>
                     <Button
                       size="compact-xs"
                       variant="default"
-                      leftSection={<IconEyeOff size={13} />}
                       disabled={selectedKeys.size === 0}
                       onClick={() => applySelectedVisibility(false)}
-                      style={{ flex: "1 1 72px" }}
+                      style={{ flex: "0 0 auto" }}
                     >
                       Hide
                     </Button>
@@ -4023,9 +4008,8 @@ function SamplePanelView({
                           <Button
                             size="compact-xs"
                             variant="default"
-                            leftSection={<IconFolder size={13} />}
                             disabled={selectedKeys.size === 0}
-                            style={{ flex: "1 1 72px" }}
+                            style={{ flex: "0 0 auto" }}
                           >
                             Move to
                           </Button>
@@ -4058,12 +4042,13 @@ function SamplePanelView({
                     )}
                     <Button
                       size="compact-xs"
-                      variant="default"
+                      variant="light"
                       color="red"
                       leftSection={<IconTrash size={13} />}
                       disabled={selectedKeys.size === 0}
                       onClick={() => setPendingDelete(true)}
-                      style={{ flex: "1 1 72px" }}
+                      ml="auto"
+                      style={{ flex: "0 0 auto" }}
                     >
                       Delete
                     </Button>

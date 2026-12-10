@@ -65,6 +65,7 @@
     "IconLayersIntersect",
     "IconLayoutSidebar",
     "IconLayoutSidebarRight",
+    "IconList",
     "IconListCheck",
     "IconListDetails",
     "IconListSearch",
@@ -92,6 +93,8 @@
     "IconSearch",
     "IconSettings",
     "IconShare3",
+    "IconSortAscendingLetters",
+    "IconSortDescendingLetters",
     "IconSparkles",
     "IconSquare",
     "IconSquareCheck",
@@ -173,6 +176,7 @@
     "dist/icons/IconLayersIntersect.mjs": "a41c41e2f41bf4455ebd444b39e44d27f7ad4a4964a0ae127ac269c44dce2ca6",
     "dist/icons/IconLayoutSidebar.mjs": "0f7f850664c5fed3e4938c4c6df461b79afa249ee4546fcc74ecb52c21f2c997",
     "dist/icons/IconLayoutSidebarRight.mjs": "89e9469f47205aea0c64890a1524dd57d025e126aeb0acbbc435439200dae8ff",
+    "dist/icons/IconList.mjs": "3ab78b540feca88a5d6a074a973535e20472d749d69db673ed6b1ffa79800d25",
     "dist/icons/IconListCheck.mjs": "739c02d330cf7b44ca7fe1d1a339c09d7897d7064d5aecb3cbd226143a96b76d",
     "dist/icons/IconListDetails.mjs": "ceb63788f17dce851145dc15c40dc802505614a468afe66da4283c1c983591cd",
     "dist/icons/IconListSearch.mjs": "ee97a69269f83b202e520f25df9b4d3f7148785559c14545f4841f026301b9b6",
@@ -200,6 +204,8 @@
     "dist/icons/IconSearch.mjs": "542e67d2adf9c35d7c4b680c24085a89df38a3a18918782bdc6a2e7c9c3d44e7",
     "dist/icons/IconSettings.mjs": "56590d370dd495aea9f0dbcafe57a8401065fa841af884abb1b2c15f1c17ab05",
     "dist/icons/IconShare3.mjs": "d8f8aef7b1968dd90c2142ac11476349930ce8b4d4f4437f9005e6a05f226627",
+    "dist/icons/IconSortAscendingLetters.mjs": "debb7349a3a6b2af8f5257cc123fe2d7ec8346cbbdad5df72f4b9d93d0d87de1",
+    "dist/icons/IconSortDescendingLetters.mjs": "d0e07a4bc0f24d34a13d6f26f8d3590d3974786d873db464154172b08716ecfd",
     "dist/icons/IconSparkles.mjs": "4bb84f050818195e7cd0aff70b493febb3cfe071b7c56113c2b7f25f972a29c2",
     "dist/icons/IconSquare.mjs": "dd3179a4166fdfab5f10b313c4b520530a0dae9ce4984e75dac9f747abc3b273",
     "dist/icons/IconSquareCheck.mjs": "a10f44ab82f34ff965d6d5a13b98d2b7e96d73b80d08a1aa0692ae5d85f975bc",
@@ -213,8 +219,8 @@
     "dist/icons/IconUnlink.mjs": "b4e614544a47507bb3b7f806bb5c2ff42ee82f51edc8509311545c034336ac77",
     "dist/icons/IconUpload.mjs": "c9b6bf8b5ab1c8eb58ab68e234ab4274e0d7bb27ff82f4886257f0c209de30fb",
     "dist/icons/IconX.mjs": "5a9bfafa1537c3662deeaf0e8909a6ee3b2ec4cac44f86a6667aa18f58aec626",
-    "dist/index.mjs": "d7ac4441dbd291ee609277cac0af9b0312f682040b987cfc3799f0025a0ff8f9",
-    "dist/index.d.ts": "392472948f690c53b98e3d5ee89b5401bfa24370c99ddcc75589ed1f8b0f75df",
+    "dist/index.mjs": "9ed90c0796d32108bd8049c5f3cf5cfd2560c04f267f5bcea82fe9a7e5c930ad",
+    "dist/index.d.ts": "a8cb8fd6d2897d6c2e7e700b32787fe391ee5de4d0e5137e249a2eb3116f5b1a",
     "package.json": "ed0ea859b090935b23fa11006274b5ef45fea88fe2abb866fcdde596f4e40587"
   },
   "upstream_sha256": {
@@ -284,6 +290,7 @@
     "dist/esm/icons/IconLayersIntersect.mjs": "a41c41e2f41bf4455ebd444b39e44d27f7ad4a4964a0ae127ac269c44dce2ca6",
     "dist/esm/icons/IconLayoutSidebar.mjs": "0f7f850664c5fed3e4938c4c6df461b79afa249ee4546fcc74ecb52c21f2c997",
     "dist/esm/icons/IconLayoutSidebarRight.mjs": "89e9469f47205aea0c64890a1524dd57d025e126aeb0acbbc435439200dae8ff",
+    "dist/esm/icons/IconList.mjs": "3ab78b540feca88a5d6a074a973535e20472d749d69db673ed6b1ffa79800d25",
     "dist/esm/icons/IconListCheck.mjs": "739c02d330cf7b44ca7fe1d1a339c09d7897d7064d5aecb3cbd226143a96b76d",
     "dist/esm/icons/IconListDetails.mjs": "ceb63788f17dce851145dc15c40dc802505614a468afe66da4283c1c983591cd",
     "dist/esm/icons/IconListSearch.mjs": "ee97a69269f83b202e520f25df9b4d3f7148785559c14545f4841f026301b9b6",
@@ -311,6 +318,8 @@
     "dist/esm/icons/IconSearch.mjs": "542e67d2adf9c35d7c4b680c24085a89df38a3a18918782bdc6a2e7c9c3d44e7",
     "dist/esm/icons/IconSettings.mjs": "56590d370dd495aea9f0dbcafe57a8401065fa841af884abb1b2c15f1c17ab05",
     "dist/esm/icons/IconShare3.mjs": "d8f8aef7b1968dd90c2142ac11476349930ce8b4d4f4437f9005e6a05f226627",
+    "dist/esm/icons/IconSortAscendingLetters.mjs": "debb7349a3a6b2af8f5257cc123fe2d7ec8346cbbdad5df72f4b9d93d0d87de1",
+    "dist/esm/icons/IconSortDescendingLetters.mjs": "d0e07a4bc0f24d34a13d6f26f8d3590d3974786d873db464154172b08716ecfd",
     "dist/esm/icons/IconSparkles.mjs": "4bb84f050818195e7cd0aff70b493febb3cfe071b7c56113c2b7f25f972a29c2",
     "dist/esm/icons/IconSquare.mjs": "dd3179a4166fdfab5f10b313c4b520530a0dae9ce4984e75dac9f747abc3b273",
     "dist/esm/icons/IconSquareCheck.mjs": "a10f44ab82f34ff965d6d5a13b98d2b7e96d73b80d08a1aa0692ae5d85f975bc",
@@ -326,5 +335,5 @@
     "dist/esm/icons/IconX.mjs": "5a9bfafa1537c3662deeaf0e8909a6ee3b2ec4cac44f86a6667aa18f58aec626"
   },
   "generator": "scripts/tabler_subset.mjs",
-  "render_reference_sha256": "9dd17a6f0badd346e431282a0db1fc533b049e7de37af55c39f6a0b3a70e6561"
+  "render_reference_sha256": "d60666e70ca7f11c3bdd5901d71899f4c0406202fa3ae19390495dbf313168ef"
 }

@@ -77,3 +77,11 @@ test("DCIR range selection falls back to the clicked sample when the anchor is n
     ["cell:3"],
   );
 });
+
+test("Hidden first puts hidden samples before shown ones, names A to Z within each", () => {
+  const more = [...samples, item("BQV_2369", false, 4)];
+  assert.deepEqual(
+    filterAndSortDcirSampleItems(more, "", "hidden_first").map((sample) => sample.label),
+    ["BQV_2369", "BQV_2372", "BQV_2370", "BQV_2371"],
+  );
+});
