@@ -25,6 +25,12 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.77 - 2026-12-10
+
+### Improvements
+
+- Saved-plot thumbnails and portable images of plots drawn as lines and points, or with points of different sizes or colours, are now made as fast as those of points alone, and look the same. For 12 Cycles plots drawn as lines and points this took 7 s instead of 18 s. This works the same for every file format and plot type.
+
 ## 0.29.0-alpha.76 - 2026-12-10
 
 ### Improvements

@@ -5,9 +5,11 @@ import {
   MIN_POINTS_SAVED,
   drawnIndices,
   extremeIndices,
+  frameableTrace,
   isUniformMarkerTrace,
   plotFrame,
   plotlyRound,
+  pointLooks,
 } from "../src/features/analyses/editor/artifacts/fastPlotFrame.ts";
 
 function markers(n: number, extra: Record<string, unknown> = {}) {
@@ -62,11 +64,13 @@ test("the frame keeps extremes and every other trace whole", () => {
   const frame = plotFrame(data);
   assert.ok(frame);
   assert.equal(frame.data[0], band);
-  assert.equal(frame.kept[0], null);
-  const kept = frame.kept[1]!;
-  assert.deepEqual(frame.data[1].x, kept.map((i) => i));
-  assert.equal(frame.points[1]!.length, 500);
-  assert.ok(kept.length <= 4);
+  assert.equal(frame.reduced[0], null);
+  const reduced = frame.reduced[1]!;
+  assert.equal(reduced.source, 1);
+  assert.equal(reduced.split, false);
+  assert.deepEqual(frame.data[1].x, reduced.kept.map((i) => i));
+  assert.equal(reduced.points.length, 500);
+  assert.ok(reduced.kept.length <= 4);
   // The source figure is not changed.
   assert.equal((data[1].x as number[]).length, 500);
 });
@@ -80,4 +84,101 @@ test("positions round as Plotly writes them", () => {
   assert.equal(plotlyRound(12.345678), 12.35);
   assert.equal(plotlyRound(-0.004), -0);
   assert.equal(plotlyRound(100), 100);
+});
+
+// Spec 132.5: lines and markers, and points of several looks.
+
+test("lines and markers, and per-point looks, can use the frame", () => {
+  assert.deepEqual(frameableTrace(markers(10, { mode: "lines+markers" })), { lines: true });
+  assert.deepEqual(frameableTrace(markers(10, { mode: "markers+lines" })), { lines: true });
+  assert.deepEqual(frameableTrace(markers(10)), { lines: false });
+  assert.equal(frameableTrace(markers(10, { mode: "lines" })), null);
+  assert.equal(frameableTrace(markers(10, { mode: "lines+markers+text" })), null);
+  const sizes = Array.from({ length: 10 }, (_, i) => (i === 3 ? 11 : 5));
+  assert.ok(frameableTrace(markers(10, { marker: { color: "#000", size: sizes } })));
+  assert.ok(frameableTrace(markers(10, { marker: { color: Array(10).fill("#000") } })));
+  // A number in a colour array goes through a colour scale.
+  assert.equal(frameableTrace(markers(10, { marker: { color: Array(10).fill(1) } })), null);
+  assert.equal(frameableTrace(markers(10, { marker: { size: sizes.slice(0, 5) } })), null);
+  assert.equal(frameableTrace(markers(10, { marker: { angle: Array(10).fill(30) } })), null);
+  // A line backed off from its markers depends on them.
+  assert.equal(frameableTrace(markers(10, { mode: "lines+markers", line: { backoff: 4 } })), null);
+  assert.equal(frameableTrace(markers(10, { mode: "lines+markers", marker: { standoff: 2 } })), null);
+});
+
+test("points are grouped by their look, in order of first appearance", () => {
+  const trace = markers(6, {
+    marker: { color: ["a", "a", "b", "a", "b", "a"], size: [5, 5, 5, 8, 5, 5] },
+  });
+  assert.deepEqual(pointLooks(trace), [0, 0, 1, 2, 1, 0]);
+  assert.deepEqual(pointLooks(markers(4)), [0, 0, 0, 0]);
+});
+
+test("each look keeps its own extremes", () => {
+  // Look 1 (one large point) sits inside look 0's range but widens the axis
+  // by its own size, so it is kept.
+  const x = [0, 1, 2, 3, 4];
+  const y = [0, 1, 2, 1, 0];
+  assert.deepEqual(extremeIndices(x, y), [0, 2, 4]);
+  assert.deepEqual(extremeIndices(x, y, [0, 0, 0, 1, 0]), [0, 2, 3, 4]);
+});
+
+test("a lines-and-markers trace is drawn as its line and its reduced points", () => {
+  const trace = markers(500, { mode: "lines+markers", line: { color: "#12b886", width: 2 } });
+  const frame = plotFrame([trace]);
+  assert.ok(frame);
+  assert.equal(frame.data.length, 2);
+  assert.deepEqual(frame.lineHalf, [true, false]);
+  // The line half: every point, no markers, not in the legend.
+  assert.equal(frame.data[0].mode, "lines");
+  assert.equal(frame.data[0].showlegend, false);
+  assert.equal((frame.data[0].x as number[]).length, 500);
+  // The points half keeps the mode, so the legend shows line and marker.
+  assert.equal(frame.data[1].mode, "lines+markers");
+  assert.equal(frame.reduced[0], null);
+  assert.equal(frame.reduced[1]!.split, true);
+  assert.ok((frame.data[1].x as number[]).length <= 4);
+});
+
+test("no trace is split when a colour depends on a trace's position", () => {
+  const split = markers(500, { mode: "lines+markers", line: { color: "#12b886" } });
+  // Plotly colours this one by its position, which a split would move.
+  const implicit = { type: "scatter", mode: "lines", x: [0, 1], y: [0, 1] };
+  const frame = plotFrame([split, implicit]);
+  assert.equal(frame, null);
+  // A band's line of width 0 is not drawn, so its colour does not matter.
+  const band = {
+    type: "scatter", fill: "toself", fillcolor: "rgba(0,0,0,0.2)", line: { width: 0 },
+    x: Array.from({ length: 40 }, (_, i) => i), y: Array.from({ length: 40 }, () => 1),
+  };
+  assert.ok(plotFrame([band, split]));
+  // Markers alone are never split, so they keep the frame.
+  assert.ok(plotFrame([markers(500), implicit]));
+});
+
+test("reduced per-point values keep their points, and the legend is checked", () => {
+  const n = 400;
+  const sizes = Array.from({ length: n }, (_, i) => (i === 7 ? 11 : 0));
+  const colours = Array.from({ length: n }, (_, i) => (i % 2 ? "#111" : "#222"));
+  const trace = markers(n, { marker: { color: colours, size: sizes } });
+  const frame = plotFrame([trace]);
+  assert.ok(frame);
+  const reduced = frame.reduced[0]!;
+  const marker = frame.data[0].marker as { color: string[]; size: number[] };
+  assert.deepEqual(marker.size, reduced.kept.map((i) => sizes[i]));
+  assert.deepEqual(marker.color, reduced.kept.map((i) => colours[i]));
+  // The first point (the legend's colour) and a point of each look are kept.
+  assert.ok(reduced.kept.includes(0));
+  assert.ok(reduced.kept.includes(7));
+  // Plotly's legend shows the bounded mean size: 0.03 and the kept points'
+  // mean are both drawn at the minimum of 2.
+  assert.equal(reduced.legendSame, true);
+  const large = Array.from({ length: n }, (_, i) => (i < 200 ? 4 : 12));
+  const uneven = plotFrame([markers(n, { marker: { color: "#000", size: large } })]);
+  assert.ok(uneven);
+  // Mean 8 over all points, but the kept points of each look are equally many.
+  assert.equal(uneven.reduced[0]!.legendSame, true);
+  const skewed = Array.from({ length: n }, (_, i) => (i < 300 ? 4 : 12));
+  const lopsided = plotFrame([markers(n, { marker: { color: "#000", size: skewed } })]);
+  assert.equal(lopsided!.reduced[0]!.legendSame, false);
 });

@@ -318,7 +318,8 @@ Cellxplorer/
 │   ├── package.json, vite.config.ts, tsconfig.json, index.html
 │   ├── scripts/                    export_explainers.mjs (writes the MCP explainer JSON) and
 │   │                               diagnostic_cycle_marks.mjs (detector runner for parity) (Spec 126.7);
-│   │                               export_style_groups.mjs (style defaults/groups JSON and parity runner) (Spec 126.10)
+│   │                               export_style_groups.mjs (style defaults/groups JSON and parity runner) (Spec 126.10);
+│   │                               benchmark_plot_images.js (in-page saved-plot image timing and pixel parity) (Spec 132.5)
 │   ├── public/                     Static application assets, including whats-new/ MP4, poster and captions
 │   ├── vendor/tabler-icons-react/   Pinned licensed subset of used icons and upstream SVG parity references
 │   ├── src/
@@ -371,7 +372,8 @@ Cellxplorer/
 │   │   │       │   │               ApplyStyleToPlotsModal.tsx, BatchImageExportModal.tsx and
 │   │   │       │   │               savedPlotExportSource.ts (headless export figures) (Spec 125);
 │   │   │       │   │               plotImages.ts (portable SVG and thumbnails), fastPlotFrame.ts and
-│   │   │       │   │               fastPlotImages.ts (frame-and-place fast path) (Spec 132.3)
+│   │   │       │   │               fastPlotImages.ts (frame-and-place fast path for points, lines and
+│   │   │       │   │               points, and per-point looks) (Specs 132.3/132.5)
 │   │   │       │   ├── families/   Analysis-family adapters and diagnostic-cycle policy
 │   │   │       │   │   ├── time-capacity/ Time/Capacity navigation includes
 │   │   │       │   │   │                   timeCapacityWarmupPolicy.ts and
@@ -446,7 +448,7 @@ Cellxplorer/
 │                                   mantineCascadeLayer.test.ts keeps Mantine in its cascade layer (Spec 129.1);
 │                                   importAddressBar.test.ts (key presses never re-render the picker), sourceAvailabilityNotice.test.ts,
 │                                   timeCapacityDerivedCurrent.test.ts and importNoticeColors.test.ts (Spec 131);
-│                                   fastPlotFrame.test.ts (which traces the fast image path reduces, Spec 132.3)
+│                                   fastPlotFrame.test.ts (which traces the fast image path reduces and splits, Specs 132.3/132.5)
 ├── tests/                          Python backend and domain tests
 │   ├── biologic_mpr_fixture.py     Synthetic BioLogic MPR/GCPL byte fixtures (Specs 041.1/041.2)
 │   ├── golden_analysis_support.py  Golden corpus harness, comparator, fixture installer

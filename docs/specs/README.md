@@ -27,6 +27,12 @@
     whenever anything does not line up. Cache build of a grown file with 10 % new records: 0.42 → 0.25 s
     at 71 k records, 2.64 → 1.17 s at 570 k (from the second growth on; A alone 0.34 s / 1.55 s).
     Review document: [reviews/132.4-incremental-cache-update-review.md](reviews/132.4-incremental-cache-update-review.md).
+  - [132.5 — Fast saved-plot images for every point style](132.5-general-fast-plot-images.md). **Implemented.**
+    The 132.3 fast path generalised: Plotly draws every line and one point of each look, the other
+    points are copies of Plotly's own point at Plotly's own position. Covers lines and points and
+    per-point colours or sizes, for any plot family and file format.
+    12 Cycles plots drawn as lines and points: 18.0 s → 6.7–7.2 s for all their images (same session);
+    portable SVG still pixel-identical.
 - [131 — BioLogic CV current, honest source warnings and import fixes](131-cv-current-and-backlog-fixes.md).
   **Merged to main as 0.29.0-alpha.72 (2026-12-09).** Show the BioLogic charge-CV current reconstructed from ΔQ/Δt (display and export
   only, EC-Lab parity pending an owner export), one plain notice instead of a "source offline"

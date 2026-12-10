@@ -1000,7 +1000,9 @@ async function portableSvgAndRowThumbnail(
   const fast = await fastPlotImages(figure, PORTABLE_SIZE, ROW_THUMBNAIL, true).catch(() => null);
   if (fast?.svg) return { svg: fast.svg, thumbnail: fast.thumbnail };
   const svg = await portableSvg(figure);
-  return { svg, thumbnail: await savedRowThumbnail(svg) };
+  // Spec 132.5: a fast thumbnail without a portable SVG (its legend could
+  // differ) is still exact, because thumbnails have no legend.
+  return { svg, thumbnail: fast?.thumbnail ?? (await savedRowThumbnail(svg)) };
 }
 
 // Plotly image export is synchronous-heavy even though it returns a promise.

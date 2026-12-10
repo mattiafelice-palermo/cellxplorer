@@ -859,17 +859,30 @@ Local imports keep the serial, direct-read paths.
   or source update forgets it. A user's check waiting for the scheduled one has `waiting_for_job_id`
   (the toast says it waits); `_wait_for_source_check_to_stop` wakes the sleepers on every 0.2 s step,
   so a stop request that lands just before a sleeper starts its wait is not missed.
-- **Saved-plot images (Spec 132.3 P4).** `artifacts/fastPlotImages.ts` builds the portable SVG and
-  both thumbnails from a Plotly frame (`fastPlotFrame.ts`: each uniform numeric marker trace keeps
-  only its per-axis extremes, so autorange is unchanged) and places the other points with
-  `_fullLayout[axis].c2p`, rounded to two decimals, after checking every frame point sits exactly
-  there and looks the same. The SVG is pixel-identical to `Plotly.toImage`; thumbnails paint filled
-  points on a canvas, stroked traces as their own SVG layer. Any failed check (non-linear axis,
-  per-point styles, stack groups, `cliponaxis: false`, `marker.maxdisplayed`, x/y of unequal
-  length, hidden elements or `url(...)` fills on the canvas, unexpected elements, too few points)
-  returns null and the caller uses
-  `plotImages.portableSvg` as before. Verify changes with the 36-plot pixel comparison described in
-  the 132.3 spec, not by eye. `CacheWarmupCoordinator` starts the next task at once when
+- **Saved-plot images (Specs 132.3 P4, 132.5).** `artifacts/fastPlotImages.ts` builds the portable
+  SVG and both thumbnails from a Plotly frame (`fastPlotFrame.ts`). Each marker trace keeps, per
+  "look" (a combination of per-point colour, size, symbol, opacity, outline colour and width), its
+  per-axis extremes and one point to copy, so autorange is unchanged (Plotly's padding depends on a
+  point's size, so extremes must be per look). The other points are clones of Plotly's own drawn point
+  of the same look, placed with `_fullLayout[axis].c2p` rounded to two decimals, after checking every
+  frame point sits exactly there and matches its look. A `lines+markers` trace is drawn as two frame
+  traces (line half `mode: "lines"`, `showlegend: false`, all points; points half with the original
+  mode so the legend is unchanged); after drawing, the points group is moved into the line half's
+  `g.trace` and the points half's group dropped, so the SVG is structurally Plotly's. Splitting is only
+  allowed when every trace has explicit colours (Plotly's default colour depends on trace position).
+  Plotly's lines are already simplified to the pixel, so line-only plots keep Plotly's export. The SVG
+  is pixel-identical to `Plotly.toImage`; when a reduced per-point size/opacity/width array would change
+  the legend's bounded mean, the SVG comes from `plotImages.portableSvg` but the thumbnails (no legend)
+  stay fast. Thumbnails paint filled points on a canvas; a trace with stroked lines but unstroked points
+  gets a lines-only SVG layer under its painted points (opacity applied once to both); stroked points
+  keep a whole-trace layer. Layers load as stacked sheet images (16 per image): one image per layer
+  made 24-trace plots slow, and a sheet row rasterizes identically. WebGL thumbnails were measured and
+  rejected (visibly lighter lines). Any failed check (non-linear axis, colour-scale or angle arrays,
+  stack groups, `cliponaxis: false`, `marker.maxdisplayed`, `line.backoff`, x/y of unequal length,
+  hidden elements or `url(...)` fills on the canvas, unexpected elements, too few points) returns null
+  and the caller uses `plotImages.portableSvg` as before. Verify changes with
+  `frontend/scripts/benchmark_plot_images.js` (in-page; pixel counts against Plotly's export with PNG
+  forced), not by eye. `CacheWarmupCoordinator` starts the next task at once when
   `/warmup/complete` returns `continue_now`.
 - **Registration copies (Spec 128.1).** Registration's final hash pass hashes each network source
   that will get a cache job into a staging copy (`files.RegistrationCopies`, at most 2 GiB per
