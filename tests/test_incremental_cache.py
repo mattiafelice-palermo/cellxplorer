@@ -245,6 +245,74 @@ class IncrementalCacheTests(unittest.TestCase):
         counts = self._last_then_compare(corpus.version(corpus.count, edit=10), live)
         self.assertEqual(counts, {"full:earlier_rows_differ": 1})
 
+    def test_changed_record_past_the_first_row_group_falls_back(self) -> None:
+        # Record 5000 lies after the first Parquet row group (4096 rows), which is
+        # all the cheap first check reads, and before the joint: only the row
+        # comparison of A can see it, with or without record reads.
+        for reads in (True, False):
+            with self.subTest(record_reads=reads), \
+                    patch.object(incremental_build, "RECORD_READS_ENABLED", reads):
+                corpus, live = self._small()
+                self._two_growths(corpus, live)
+                counts = self._last_then_compare(corpus.version(corpus.count, edit=5000), live)
+                self.assertEqual(counts, {"full:earlier_rows_differ": 1})
+                shutil.rmtree(corpus.folder)
+                shutil.rmtree(self.live_cache / incremental_build.POINTER_DIR_NAME)
+
+    def test_record_reads_check_the_overlap_with_the_previous_cache(self) -> None:
+        # Rows from the joint to the old end are decoded again and must equal the
+        # previous cache; a difference there falls back to A.
+        corpus, live = self._small()
+        self._two_growths(corpus, live)
+        decode = incremental_build._decode_from
+
+        def perturbed(member, joint, previous_raw):
+            tail = decode(member, joint, previous_raw)
+            tail.loc[0, "voltage_v"] += 1.0
+            return tail
+
+        with patch.object(incremental_build, "_decode_from", perturbed):
+            counts = self._last_then_compare(corpus.version(corpus.count), live)
+        self.assertEqual(counts.get("incremental:A:joint_rows_differ"), 1, counts)
+
+    def test_digest_is_not_kept_when_the_file_changes_after_its_parse(self) -> None:
+        # Review finding 1: after an A build the digest needs a second read. A
+        # file rewritten between the last guard and that read must not leave a
+        # digest of the new bytes beside the cache of the old ones.
+        corpus, live = self._small()
+        self._grow(corpus.version(corpus.count // 3), live)
+        edited = corpus.version(corpus.count // 2, edit=5000)
+        shutil.copyfile(corpus.version(corpus.count // 2), live)
+        file_hash = parsing.compute_hash(live)
+        record_view = incremental_build._record_view
+
+        def rewritten_first(read_path):
+            shutil.copyfile(edited, live)
+            stamp = live.stat().st_mtime + 5
+            os.utime(live, (stamp, stamp))
+            return record_view(read_path)
+
+        with patch.object(incremental_build, "_record_view", rewritten_first), \
+                self.assertRaises(cache.SourceChangedDuringBuild):
+            cache.build(file_hash, live)
+        value = json.loads(incremental_build.pointer_path(live).read_text(encoding="utf-8"))
+        self.assertEqual(value["file_hash"], file_hash)
+        self.assertIsNone(value["record_digest"])
+        counts = self._last_then_compare(corpus.version(corpus.count, edit=5000), live)
+        self.assertEqual(counts, {"full:earlier_rows_differ": 1})
+
+    def test_digest_needs_the_parsed_record_indexes(self) -> None:
+        corpus, live = self._small()
+        version = corpus.version(corpus.count // 2)
+        raw = parsing.parse_timeseries(version)
+        digest = incremental_build._digest_of_parsed
+        self.assertIsNotNone(digest(version, raw, source_path=version, expected_fingerprint=None, staged=True))
+        self.assertIsNone(digest(version, raw.iloc[:-1], source_path=version, expected_fingerprint=None, staged=True))
+        shifted = raw.assign(record_index=raw["record_index"] + 1)
+        self.assertIsNone(digest(version, shifted, source_path=version, expected_fingerprint=None, staged=True))
+        # A direct read without the build's fingerprint keeps no digest.
+        self.assertIsNone(digest(version, raw, source_path=version, expected_fingerprint=None, staged=False))
+
     def test_changed_record_near_the_end_uses_parse_but_not_record_reads(self) -> None:
         # A change after the joint is recomputed anyway; B refuses it, A proves the rest.
         corpus, live = self._small()
@@ -257,9 +325,11 @@ class IncrementalCacheTests(unittest.TestCase):
         self._two_growths(corpus, live)
         other = _Corpus(_distinct_golden()[1], self.sources / "other")
         other.folder.mkdir()
-        with patch.object(incremental_build.Previous, "load", side_effect=AssertionError("loaded")):
+        with patch.object(incremental_build.Previous, "load", autospec=True,
+                          side_effect=AssertionError("loaded")) as load:
             counts = self._last_then_compare(other.version(other.count), live)
         self.assertEqual(counts, {"full:earlier_rows_differ": 1})
+        load.assert_not_called()
 
     def test_shrunk_file_never_uses_record_reads(self) -> None:
         corpus, live = self._small()
@@ -350,10 +420,20 @@ class IncrementalCacheTests(unittest.TestCase):
         corpus, live = self._small()
         self._grow(corpus.version(corpus.count // 3), live)
         with patch.object(incremental_build, "_network_path", return_value=True), \
-                patch.object(incremental_build, "records_digest", side_effect=AssertionError("read again")):
+                patch.object(incremental_build, "_digest_of_parsed", side_effect=AssertionError("read again")):
             self._grow(corpus.version(corpus.count // 2), live)
         value = json.loads(incremental_build.pointer_path(live).read_text(encoding="utf-8"))
         self.assertIsNone(value["record_digest"])
+
+    def test_reading_the_previous_cache_keeps_another_protection(self) -> None:
+        # Review finding 2: the incremental read protects the previous hash from
+        # cleanup; ending it must not end another thread's protection of it.
+        file_hash = "ab" * 32
+        with cache.protect_hash_from_cleanup(file_hash):
+            with cache.protect_hash_from_cleanup(file_hash):
+                pass
+            self.assertIn(file_hash, cache.pending_hashes())
+        self.assertNotIn(file_hash, cache.pending_hashes())
 
     def test_cache_inventory_ignores_the_pointer_folder(self) -> None:
         corpus, live = self._small()

@@ -20,7 +20,7 @@ import shutil
 import threading
 import time
 import uuid
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Callable, Iterable
 from concurrent.futures import Future, wait
 from contextlib import contextmanager
@@ -306,7 +306,10 @@ class _CacheBuild:
 
 _pending_lock = threading.Lock()
 _pending: dict[tuple[str, str, str], _CacheBuild] = {}
-_protected_hashes: set[str] = set()
+# A count per hash: two protectors of one hash (Spec 132.4 reads the previous
+# cache of a grown source while another thread may prepare it) must not end
+# each other's protection.
+_protected_hashes: Counter[str] = Counter()
 
 # Continuation inspection can be repeated while a source cache is preparing. Keep
 # those builds on one process-local, content/version keyed path so repeated reads
@@ -394,7 +397,7 @@ def wait_for_pending(file_hash: str) -> None:
 def pending_hashes() -> set[str]:
     """Return hashes whose Parquet files are currently being written."""
     with _pending_lock:
-        return {key[0] for key in _pending} | _protected_hashes
+        return {key[0] for key in _pending} | set(_protected_hashes)
 
 
 def schedule_build(
@@ -488,12 +491,14 @@ def schedule_build(
 def protect_hash_from_cleanup(file_hash: str):
     """Keep category cleanup away from a synchronous cache build."""
     with _pending_lock:
-        _protected_hashes.add(file_hash)
+        _protected_hashes[file_hash] += 1
     try:
         yield
     finally:
         with _pending_lock:
-            _protected_hashes.discard(file_hash)
+            _protected_hashes[file_hash] -= 1
+            if _protected_hashes[file_hash] <= 0:
+                del _protected_hashes[file_hash]
 
 
 def remove_hash_cache(file_hash: str, *, cache_dir: Path | None = None) -> int:
@@ -3494,7 +3499,10 @@ def _build_verified(
             cp.unlink(missing_ok=True)
         raise
     if parsed_from_source:
-        incremental_build.remember(source_path, file_hash, parser_identity, raw, extension, read_path, staged=staged)
+        incremental_build.remember(
+            source_path, file_hash, parser_identity, raw, extension, read_path,
+            staged=staged, expected_fingerprint=expected_source_fingerprint,
+        )
     biologic_attrs = raw.attrs.get("biologic_gcpl") if hasattr(raw, "attrs") else None
     cycle_identity_source = (
         str(biologic_attrs.get("cycle_source"))

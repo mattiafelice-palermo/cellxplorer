@@ -357,12 +357,39 @@ def _network_path(path: str | Path) -> bool:
         return True
 
 
-def records_digest(read_path: str | Path) -> str | None:
-    """SHA-256 of every record of a one-member version 5 ``data.ndc``, or None."""
+def _digest_of_parsed(
+    read_path: str | Path,
+    raw: pd.DataFrame,
+    *,
+    source_path: str | Path,
+    expected_fingerprint: Any,
+    staged: bool,
+) -> str | None:
+    """The record digest of the bytes ``raw`` was parsed from, or None.
+
+    After a level A build the digest needs a second read of the file. It is
+    kept only when that read provably saw the parsed records: the same record
+    count and record indexes, and, for a direct read, the source still holding
+    the build's size and modification time afterwards. A staged copy is
+    immutable and already verified.
+    """
+    from . import fast_neware
+
     decoded = _record_view(read_path)
-    if decoded is None:
+    if decoded is None or decoded.valid_count != len(raw) or "record_index" not in raw.columns:
         return None
-    return hashlib.sha256(_records_bytes(decoded, 0, decoded.valid_count)).hexdigest()
+    images = _records_bytes(decoded, 0, decoded.valid_count)
+    indexes = np.frombuffer(images, dtype=fast_neware._REC_DTYPE)["Index"]
+    if not np.array_equal(indexes.astype("int64"), raw["record_index"].to_numpy(dtype="int64")):
+        return None
+    if not staged:
+        if expected_fingerprint is None:
+            return None
+        try:
+            parsing.assert_source_fingerprint(source_path, expected_fingerprint, verify_hash=False)
+        except parsing.SourceIdentityError:
+            return None
+    return hashlib.sha256(images).hexdigest()
 
 
 def _decode_from(member: bytes, joint: int, previous_raw: pd.DataFrame) -> pd.DataFrame:
@@ -499,6 +526,7 @@ def remember(
     read_path: str | Path,
     *,
     staged: bool,
+    expected_fingerprint: Any = None,
 ) -> None:
     """Point this source path at the cache just published. Never fails a build."""
     if not _neware_identity(parser_identity):
@@ -510,7 +538,10 @@ def remember(
         elif extension is not None and RECORD_READS_ENABLED and (staged or not _network_path(read_path)):
             # The file grew once: keep its digest so the next growth can use B.
             # A direct network read is not repeated for it.
-            digest = records_digest(read_path)
+            digest = _digest_of_parsed(
+                read_path, raw, source_path=source_path,
+                expected_fingerprint=expected_fingerprint, staged=staged,
+            )
             layout = RECORD_LAYOUT_NDC5 if digest is not None else None
         value = {
             "version": POINTER_VERSION,

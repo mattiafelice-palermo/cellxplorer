@@ -21,11 +21,12 @@
     automatic one takes over, badge stats shared per opening, saved-plot images from a Plotly frame
     with points placed by Plotly's mapping: 54 s → 38 s; 36 plot images 21 s → 5.6 s.
     Review document: [reviews/132.3-what-is-left-after-check-and-update-review.md](reviews/132.3-what-is-left-after-check-and-update-review.md).
-  - [132.4 — Incremental cache update for a grown source](132.4-incremental-cache-update.md). **Approved, implementing.**
+  - [132.4 — Incremental cache update for a grown source](132.4-incremental-cache-update.md). **Implemented, reviewed.**
     A grown Neware source's cache is rebuilt from its previous cache: only rows from the first row of
     the old last cycle are recomputed, byte-identical to a full rebuild, with a full-build fall-back
-    whenever anything does not line up. Prototype: 0.34 → 0.15 s per 71 k-record file, 2.36 → 1.08 s
-    at 570 k. Design approved by the owner; implementing.
+    whenever anything does not line up. Cache build of a grown file with 10 % new records: 0.42 → 0.25 s
+    at 71 k records, 2.64 → 1.17 s at 570 k (from the second growth on; A alone 0.34 s / 1.55 s).
+    Review document: [reviews/132.4-incremental-cache-update-review.md](reviews/132.4-incremental-cache-update-review.md).
 - [131 — BioLogic CV current, honest source warnings and import fixes](131-cv-current-and-backlog-fixes.md).
   **Merged to main as 0.29.0-alpha.72 (2026-12-09).** Show the BioLogic charge-CV current reconstructed from ΔQ/Δt (display and export
   only, EC-Lab parity pending an owner export), one plain notice instead of a "source offline"
