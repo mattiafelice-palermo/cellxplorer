@@ -486,6 +486,49 @@ class CheckAndUpdateJobTests(_UpdateCase):
         self.assertEqual(job["updated"], 2)
         self.assertEqual(sorted(reads), ["c0.ndax", "c1.ndax"])
 
+    def _order_of_checks_and_updates(self, boost: bool):
+        events: list[str] = []
+        real_worker = library._source_check_worker
+        real_update = scanner.update_source_from_path
+        slow = str(self.paths[2])
+
+        def worker(source_job):
+            if source_job["path"] == slow:
+                time.sleep(1.0)  # the unchanged file is still being checked
+            result = real_worker(source_job)
+            events.append(f"checked {Path(source_job['path']).name}")
+            return result
+
+        def update(db, sf, **kwargs):
+            events.append(f"update {sf.filename}")
+            return real_update(db, sf, **kwargs)
+
+        job, _enqueue, _unchanged = self.run_job([
+            patch.object(library, "_source_check_worker", worker),
+            patch.object(scanner, "update_source_from_path", update),
+            patch.object(library.power_state, "boost_allowed", lambda: boost),
+            patch.object(library, "cell_source_check_worker_count", lambda *a, **k: 3),
+        ])
+        return job, events
+
+    def test_changed_files_are_updated_while_others_are_still_checked(self):
+        """Spec 132.3 P1: on mains power and idle, a changed file whose copy
+        has arrived is updated before the slower check finishes."""
+        job, events = self._order_of_checks_and_updates(boost=True)
+        self.assertEqual(job["status"], "completed", job.get("error"))
+        self.assertEqual(job["updated"], 2)
+        self.assertEqual(job["update_total"], 2)
+        self.assertEqual(job["update_completed"], 2)
+        self.assertLess(events.index("update c0.ndax"), events.index("checked c2.ndax"), events)
+        self.assertEqual(sum(event.startswith("update") for event in events), 2)
+
+    def test_without_spare_capacity_updates_wait_for_the_check(self):
+        """Spec 132.3 P1 / 132.2 D3: on battery or a busy processor nothing overlaps."""
+        job, events = self._order_of_checks_and_updates(boost=False)
+        self.assertEqual(job["updated"], 2)
+        first_update = min(i for i, event in enumerate(events) if event.startswith("update"))
+        self.assertGreater(first_update, events.index("checked c2.ndax"), events)
+
     def test_a_stop_request_wakes_a_waiting_scheduled_check(self):
         """Spec 132.3 P3: a scheduled check waiting (stability or retry delay)
         wakes as soon as a check the user started asks it to stop."""
