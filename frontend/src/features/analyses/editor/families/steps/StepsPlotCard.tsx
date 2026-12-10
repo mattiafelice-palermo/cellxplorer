@@ -57,7 +57,7 @@ import {
 import { PlotHeader } from "../../plotting/PlotHeader";
 import { PlotStylePanel } from "../../plotting/PlotStylePanel";
 import { hasManualAxisRanges, snapshotAxisRanges } from "../../plotting/plotToolbar";
-import { usePlotToolbarConfig } from "../../plotting/usePlotToolbar";
+import { ANALYSIS_PLOT_NAVIGATION, usePlotToolbarConfig } from "../../plotting/usePlotToolbar";
 import {
   useDelayedFlag,
   usePlotSizeSync,
@@ -1057,6 +1057,7 @@ export function StepsPlotCard({
             >
               <Plot
                 entrance
+                navigation={ANALYSIS_PLOT_NAVIGATION}
                 data={traces}
                 layout={layout}
                 config={plotConfig}

@@ -178,8 +178,18 @@ import {
   timeCapacityRefinementWorthwhile,
   buildTimeCapacityViewportIndex,
   timeCapacityViewportSummaryFromIndex,
+  timeCapacityViewportContains,
   type TimeCapacityViewport,
 } from "./timeCapacityRefinementPolicy";
+import {
+  timeCapacityMarginServes,
+  timeCapacityMarginViewport,
+  timeCapacityMarginViewportWidth,
+  timeCapacityPanMarginDecision,
+  timeCapacityPanMarginEligible,
+  type TimeCapacityLoadedMargin,
+} from "./timeCapacityPanMargin";
+import type { NavigationRanges } from "../../plotting/plotNavigation";
 import { TimeCapacityRefinementLifecycle } from "./timeCapacityRefinementLifecycle";
 import { captureTimeCapacityRefinement, type TimeCapacityRefinementCrossfade } from "./timeCapacityRefinementReveal";
 import { TimeCapacityCycleNavigation } from "./TimeCapacityCycleNavigation";
@@ -239,7 +249,7 @@ import {
 } from "../../plotting/PlotHeader";
 import { PlotStylePanel } from "../../plotting/PlotStylePanel";
 import { hasManualAxisRanges, snapshotAxisRanges, type AxisRangeSnapshot, type PlotToolbarButton } from "../../plotting/plotToolbar";
-import { usePlotToolbarConfig } from "../../plotting/usePlotToolbar";
+import { ANALYSIS_PLOT_NAVIGATION, usePlotToolbarConfig } from "../../plotting/usePlotToolbar";
 import {
   DERIVED_CV_CURRENT_LABEL,
   convertDerivedCvCurrent,
@@ -1778,6 +1788,18 @@ function TimeCapacityPlotCardView({
   const [dataExportFormat, setDataExportFormat] = useState<PlotStyle["data_export_format"] | null>(null);
   const [refinedResult, setRefinedResult] = useState<TimeCapacityRefinementResult | null>(null);
   const detailCacheRef = useRef(new TimeCapacityDetailCache());
+  // Spec 133 C: the detail shown (and the detail on its way) around the view, Continuous time.
+  const refinementCoverageRef = useRef<TimeCapacityLoadedMargin | null>(null);
+  const pendingCoverageRef = useRef<TimeCapacityLoadedMargin | null>(null);
+  // A refill that lands during a pan or wheel zoom is shown when the gesture ends: drawing a
+  // few hundred thousand new points takes longer than a frame.
+  const navigationGestureRef = useRef(false);
+  const heldRefillRef = useRef<{
+    response: TimeCapacityRefinementResult;
+    generation: string;
+    viewport: TimeCapacityViewport;
+    coverage: TimeCapacityLoadedMargin;
+  } | null>(null);
   const refinementCrossfadeRef = useRef<TimeCapacityRefinementCrossfade | null>(null);
   const refinementRevealPendingRef = useRef<string | null>(null);
   const refinementRevealedGenerationRef = useRef<string | null>(null);
@@ -2611,11 +2633,14 @@ function TimeCapacityPlotCardView({
   viewportIndexRef.current = viewportIndex;
   const cancelPendingRefinement = useCallback(() => {
     cancelRefinementReveal();
+    pendingCoverageRef.current = null;
+    heldRefillRef.current = null;
     refinementLifecycle.cancelPending();
     refinementAbortRef.current?.abort();
     refinementAbortRef.current = null;
   }, [cancelRefinementReveal, refinementLifecycle]);
   const clearDisplayedRefinement = useCallback(() => {
+    refinementCoverageRef.current = null;
     refinementLifecycle.clearDisplayed();
     setRefinedResult(null);
   }, [refinementLifecycle]);
@@ -3438,6 +3463,178 @@ function TimeCapacityPlotCardView({
     refinementCrossfadeRef.current?.reveal();
   };
 
+  // The detail request of a completed gesture and, Spec 133 C, of a pan frame nearing the edge
+  // of the loaded margin. Continuous time asks for one view width more on each side, with a
+  // point budget that keeps the view as detailed as before. Generations and AbortController
+  // keep it latest-wins.
+  const panMarginEligible = timeCapacityPanMarginEligible(scientificRenderSpec);
+  const requestRefinement = (
+    viewport: TimeCapacityViewport,
+    viewportSummary: ReturnType<typeof timeCapacityViewportSummaryFromIndex> | null,
+    reveal: boolean,
+  ) => {
+    const requestViewport = panMarginEligible
+      ? timeCapacityMarginViewport(viewport, viewportSummary?.overview ?? null)
+      : viewport;
+    const requestSummary = requestViewport === viewport
+      ? viewportSummary
+      : timeCapacityViewportSummaryFromIndex(viewportIndexRef.current, requestViewport);
+    const requestWidth = panMarginEligible
+      ? timeCapacityMarginViewportWidth(viewportWidth, viewport, requestViewport)
+      : viewportWidth;
+    const worthwhile = timeCapacityRefinementWorthwhile(viewportSummary?.overview ?? null, viewport);
+    const cycleRange = worthwhile ? requestSummary?.padded ?? null : null;
+    cancelPendingRefinement();
+    const cached = cfg.x_axis === "time" && viewport && cycleRange
+      ? detailCacheRef.current.get(currentResultRef.current, compatibilitySignature, requestViewport, cycleRange)
+      : null;
+    // Spec 133 C: loaded detail that still holds the view stays shown while more loads.
+    if (!cached && !(panMarginEligible && timeCapacityViewportContains(refinementCoverageRef.current, viewport))) {
+      clearDisplayedRefinement();
+    }
+    if (
+      worthwhile &&
+      cycleRange &&
+      currentResultRef.current?.data_signature
+    ) {
+      const generation = refinementLifecycle.beginRequest(viewport);
+      const coverage = { ...requestViewport, viewSpan: Math.abs(viewport.max - viewport.min) };
+      pendingCoverageRef.current = coverage;
+      if (cached) {
+        const response = { ...cached, request_generation: generation };
+        if (refinementLifecycle.acceptResponse(response, currentResultRef.current, generation, viewport, compatibilitySignature)) {
+          if (reveal) prepareRefinementReveal(generation);
+          setRefinedResult(response);
+          refinementCoverageRef.current = coverage;
+        }
+        pendingCoverageRef.current = null;
+        return;
+      }
+      // onRelayout is the completed gesture, not pointer motion. Start now;
+      // generations and AbortController already provide latest-wins admission.
+      const controller = new AbortController();
+      refinementAbortRef.current = controller;
+      void (async () => {
+        const received: TimeCapacityRefinementResult[] = [];
+        // Spec 133 C: a refill during a pan is one request, shown only when complete, so the
+        // detail already shown is never swapped for a partial first chunk.
+        const chunks = reveal ? timeCapacityRefinementChunks(cycleRange) : [cycleRange];
+        let foregroundCached = false;
+        try {
+          for (let index = 0; index < chunks.length; index += 1) {
+            if (controller.signal.aborted) break;
+            const chunk = chunks[index];
+            const response = await postTimeCapacity<TimeCapacityRefinementResult>(
+              `/api/analyses/${analysisId}/time-capacity/refine`,
+              {
+                // Fetch the first few cycles as soon as possible, then
+                // append larger adjacent windows while holding the axes.
+                // Analysis-sample visibility remains live render state.
+                spec: scientificRenderSpec,
+                viewport_x_min: requestViewport.min,
+                viewport_x_max: requestViewport.max,
+                // The overview's own width identifies it; the margin widens only the point budget.
+                viewport_width: viewportWidth,
+                ...(requestWidth !== viewportWidth ? { detail_width: requestWidth } : {}),
+                cycle_start: chunk.start,
+                cycle_end: chunk.end,
+                origin_cycle_start: cycleRange.start,
+                origin_cycle_end: cycleRange.end,
+                request_generation: generation,
+              },
+              { signal: controller.signal },
+            );
+            received.push(response);
+            const streamed = mergeTimeCapacityRefinementChunks(received);
+            if (!streamed) continue;
+            streamed.settings = {
+              ...streamed.settings,
+              cycle_start: cycleRange.start,
+              cycle_end: cycleRange.end,
+            };
+            if (!reveal && navigationGestureRef.current && generation === refinementLifecycle.generation) {
+              heldRefillRef.current = { response: streamed, generation, viewport, coverage };
+              continue;
+            }
+            if (!refinementLifecycle.acceptResponse(
+              streamed,
+              currentResultRef.current,
+              generation,
+              viewport,
+              compatibilitySignature,
+            )) continue;
+            if (reveal) prepareRefinementReveal(generation);
+            setRefinedResult(streamed);
+            refinementCoverageRef.current = coverage;
+            if (cfg.x_axis === "time" && index === chunks.length - 1) {
+              foregroundCached = detailCacheRef.current.put(streamed, compatibilitySignature, requestViewport, cycleRange);
+            }
+          }
+          // Continuous time already asked for its margin with the view.
+          const buffered = panMarginEligible ? null : timeCapacityBufferedRefinementViewport(viewport, viewportSummary?.overview ?? null);
+          const bufferedCycles = buffered
+            ? timeCapacityViewportSummaryFromIndex(viewportIndexRef.current, buffered).padded
+            : null;
+          if (foregroundCached && buffered && bufferedCycles && bufferedCycles.end - bufferedCycles.start < 64 && !controller.signal.aborted) {
+            // This optional request never holds up publication or replaces
+            // the foreground figure. A new gesture cancels it immediately.
+            try {
+              const response = await postTimeCapacity<TimeCapacityRefinementResult>(
+                `/api/analyses/${analysisId}/time-capacity/refine`,
+                { spec: scientificRenderSpec, viewport_x_min: buffered.min, viewport_x_max: buffered.max,
+                  viewport_width: viewportWidth, cycle_start: bufferedCycles.start, cycle_end: bufferedCycles.end,
+                  origin_cycle_start: cycleRange.start, origin_cycle_end: cycleRange.end,
+                  request_generation: generation },
+                { signal: controller.signal },
+              );
+              if (!controller.signal.aborted && refinementLifecycle.generation === generation &&
+                  response.data_signature === currentResultRef.current?.data_signature) {
+                detailCacheRef.current.put(response, compatibilitySignature, buffered, bufferedCycles);
+              }
+            } catch { /* Optional resident margin: the foreground result remains valid. */ }
+          }
+        } catch {
+          // An incomplete batch sequence cannot stand in for the full
+          // requested viewport. Fall back to the overview if we had
+          // already published a partial result; the viewport's request
+          // identity remains recorded so failures do not trigger a tight
+          // automatic retry loop.
+          if (
+            !controller.signal.aborted &&
+            received.length > 0 &&
+            refinementLifecycle.generation === generation
+          ) {
+            clearDisplayedRefinement();
+          }
+        } finally {
+          if (refinementAbortRef.current === controller) refinementAbortRef.current = null;
+          if (pendingCoverageRef.current === coverage) pendingCoverageRef.current = null;
+        }
+      })();
+    }
+  };
+
+  // Spec 133 C: each frame of a pan or wheel zoom in Continuous time. Detail the view has left
+  // gives way to the overview (never a gap), and more is asked for near the loaded edge.
+  // Stacked plots wait for the gesture to end: matched axes cannot keep a live view across
+  // a figure update (no uirevision).
+  const handleNavigationFrame = (ranges: NavigationRanges) => {
+    const x = ranges.xaxis;
+    if (!x || !panMarginEligible || cfg.stacked || heldFigure) return;
+    // Cleared by the settled relayout of this gesture, which always carries x.
+    navigationGestureRef.current = true;
+    if (cyclePreviewRange || previewQueryRange || !timeCapacityRefinementCanSchedule(active, scientificRenderSpec)) return;
+    const view = { min: Math.min(x[0], x[1]), max: Math.max(x[0], x[1]) };
+    const overview = viewportIndexRef.current?.overview ?? null;
+    const waiting = pendingCoverageRef.current ?? heldRefillRef.current?.coverage ?? null;
+    const decision = timeCapacityPanMarginDecision(view, refinementCoverageRef.current, waiting, overview);
+    if (decision.showOverview && refinedResult) clearDisplayedRefinement();
+    if (!decision.refill) return;
+    const summary = timeCapacityViewportSummaryFromIndex(viewportIndexRef.current, view);
+    if (!timeCapacityRefinementWorthwhile(summary?.overview ?? null, view)) return;
+    requestRefinement(view, summary, false);
+  };
+
   const handlePlotRelayout = (event: Readonly<Plotly.PlotRelayoutEvent>) => {
     const pointerDriven = zoom.onRelayout(event);
     if (pointerDriven) setPlotViewportChangeKey((current) => current + 1);
@@ -3495,6 +3692,18 @@ function TimeCapacityPlotCardView({
             : visibleCycleRange,
         );
       }
+      // Spec 133 C: the gesture has ended; show a refill that landed during it if it holds the view.
+      navigationGestureRef.current = false;
+      const held = heldRefillRef.current;
+      heldRefillRef.current = null;
+      if (
+        held && pointerDriven && viewport &&
+        timeCapacityViewportContains(held.coverage, viewport) &&
+        refinementLifecycle.acceptResponse(held.response, currentResultRef.current, held.generation, held.viewport, compatibilitySignature)
+      ) {
+        setRefinedResult(held.response);
+        refinementCoverageRef.current = held.coverage;
+      }
       // Plotly emits relayout events while React replaces a refined figure.
       // Only a user gesture may start another refinement; otherwise each
       // response can schedule its own successor and lock up a large analysis.
@@ -3511,117 +3720,9 @@ function TimeCapacityPlotCardView({
           Math.abs(viewport.min - previousViewport.min) < 1e-9 &&
           Math.abs(viewport.max - previousViewport.max) < 1e-9;
         if (viewport && !sameViewport) {
-          const worthwhile = timeCapacityRefinementWorthwhile(viewportSummary?.overview ?? null, viewport);
-          const cycleRange = worthwhile ? viewportSummary?.padded ?? null : null;
-          cancelPendingRefinement();
-          const cached = cfg.x_axis === "time" && viewport && cycleRange
-            ? detailCacheRef.current.get(currentResultRef.current, compatibilitySignature, viewport, cycleRange)
-            : null;
-          if (!cached) clearDisplayedRefinement();
-          if (
-            worthwhile &&
-            cycleRange &&
-            currentResultRef.current?.data_signature
-          ) {
-            const generation = refinementLifecycle.beginRequest(viewport);
-            if (cached) {
-              const response = { ...cached, request_generation: generation };
-              if (refinementLifecycle.acceptResponse(response, currentResultRef.current, generation, viewport, compatibilitySignature)) {
-                prepareRefinementReveal(generation);
-                setRefinedResult(response);
-              }
-              return;
-            }
-            // onRelayout is the completed gesture, not pointer motion. Start now;
-            // generations and AbortController already provide latest-wins admission.
-            const controller = new AbortController();
-            refinementAbortRef.current = controller;
-            void (async () => {
-              const received: TimeCapacityRefinementResult[] = [];
-              const chunks = timeCapacityRefinementChunks(cycleRange);
-              let foregroundCached = false;
-              try {
-                for (let index = 0; index < chunks.length; index += 1) {
-                  if (controller.signal.aborted) break;
-                  const chunk = chunks[index];
-                  const response = await postTimeCapacity<TimeCapacityRefinementResult>(
-                    `/api/analyses/${analysisId}/time-capacity/refine`,
-                    {
-                      // Fetch the first few cycles as soon as possible, then
-                      // append larger adjacent windows while holding the axes.
-                      // Analysis-sample visibility remains live render state.
-                      spec: scientificRenderSpec,
-                      viewport_x_min: viewport.min,
-                      viewport_x_max: viewport.max,
-                      viewport_width: viewportWidth,
-                      cycle_start: chunk.start,
-                      cycle_end: chunk.end,
-                      origin_cycle_start: cycleRange.start,
-                      origin_cycle_end: cycleRange.end,
-                      request_generation: generation,
-                    },
-                    { signal: controller.signal },
-                  );
-                  received.push(response);
-                  const streamed = mergeTimeCapacityRefinementChunks(received);
-                  if (!streamed) continue;
-                  streamed.settings = {
-                    ...streamed.settings,
-                    cycle_start: cycleRange.start,
-                    cycle_end: cycleRange.end,
-                  };
-                  if (!refinementLifecycle.acceptResponse(
-                    streamed,
-                    currentResultRef.current,
-                    generation,
-                    viewport,
-                    compatibilitySignature,
-                  )) continue;
-                  prepareRefinementReveal(generation);
-                  setRefinedResult(streamed);
-                  if (cfg.x_axis === "time" && index === chunks.length - 1) {
-                    foregroundCached = detailCacheRef.current.put(streamed, compatibilitySignature, viewport, cycleRange);
-                  }
-                }
-                const buffered = timeCapacityBufferedRefinementViewport(viewport, viewportSummary?.overview ?? null);
-                const bufferedCycles = buffered
-                  ? timeCapacityViewportSummaryFromIndex(viewportIndexRef.current, buffered).padded
-                  : null;
-                if (foregroundCached && buffered && bufferedCycles && bufferedCycles.end - bufferedCycles.start < 64 && !controller.signal.aborted) {
-                  // This optional request never holds up publication or replaces
-                  // the foreground figure. A new gesture cancels it immediately.
-                  try {
-                    const response = await postTimeCapacity<TimeCapacityRefinementResult>(
-                      `/api/analyses/${analysisId}/time-capacity/refine`,
-                      { spec: scientificRenderSpec, viewport_x_min: buffered.min, viewport_x_max: buffered.max,
-                        viewport_width: viewportWidth, cycle_start: bufferedCycles.start, cycle_end: bufferedCycles.end,
-                        origin_cycle_start: cycleRange.start, origin_cycle_end: cycleRange.end,
-                        request_generation: generation },
-                      { signal: controller.signal },
-                    );
-                    if (!controller.signal.aborted && refinementLifecycle.generation === generation &&
-                        response.data_signature === currentResultRef.current?.data_signature) {
-                      detailCacheRef.current.put(response, compatibilitySignature, buffered, bufferedCycles);
-                    }
-                  } catch { /* Optional resident margin: the foreground result remains valid. */ }
-                }
-              } catch {
-                // An incomplete batch sequence cannot stand in for the full
-                // requested viewport. Fall back to the overview if we had
-                // already published a partial result; the viewport's request
-                // identity remains recorded so failures do not trigger a tight
-                // automatic retry loop.
-                if (
-                  !controller.signal.aborted &&
-                  received.length > 0 &&
-                  refinementLifecycle.generation === generation
-                ) {
-                  clearDisplayedRefinement();
-                }
-              } finally {
-                if (refinementAbortRef.current === controller) refinementAbortRef.current = null;
-              }
-            })();
+          // Spec 133 C: a pan or zoom that stays inside the loaded margin needs no request.
+          if (!(panMarginEligible && timeCapacityMarginServes(refinementCoverageRef.current, viewport, viewportSummary?.overview ?? null))) {
+            requestRefinement(viewport, viewportSummary, true);
           }
         }
       }
@@ -4154,6 +4255,7 @@ function TimeCapacityPlotCardView({
               <Plot
                 entrance
                 {...(heldFigure ?? figure)}
+                navigation={{ ...ANALYSIS_PLOT_NAVIGATION, armUserZoom: zoom.armOnPointerDown, onFrame: handleNavigationFrame }}
                 onReferenceLabelMove={(moves) => update((draft) => writeScopedStyle(draft, "time_capacity", (next) => applyReferenceLabelMoves(next, moves)))}
                 style={{ width: "100%" }}
                 onRelayout={heldFigure ? undefined : handlePlotRelayout}

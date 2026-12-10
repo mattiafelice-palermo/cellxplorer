@@ -48,7 +48,7 @@ import { getCycleQuantityExplainer } from "../../plotting/plotExplainers";
 import { PlotHeader, ComputeProgress } from "../../plotting/PlotHeader";
 import { PlotStylePanel } from "../../plotting/PlotStylePanel";
 import { hasManualAxisRanges, snapshotAxisRanges } from "../../plotting/plotToolbar";
-import { usePlotToolbarConfig } from "../../plotting/usePlotToolbar";
+import { ANALYSIS_PLOT_NAVIGATION, usePlotToolbarConfig } from "../../plotting/usePlotToolbar";
 import {
   axisLayout,
   numericTraceExtent,
@@ -1912,6 +1912,7 @@ export function CyclePlotCard({
               .cycle-selection-surface[data-cycle-selecting] .hoverlayer { visibility: hidden; }`}</style>
             <Plot
               entrance
+              navigation={{ ...ANALYSIS_PLOT_NAVIGATION, armUserZoom: zoom.armOnPointerDown }}
               data={traces}
               layout={layout}
               config={plotConfig}

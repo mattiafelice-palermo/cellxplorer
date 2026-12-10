@@ -21,6 +21,7 @@ function harness(cycles: any, recording: any = { data: { quantity: "voltage", x_
     "@tanstack/react-query": { useQuery: (options: any) => { calls.push(options); return options.queryKey[0] === "cell-cycles" && options.queryKey.length === 2 ? cycles : recording; } },
     "../api": { get: (path: string) => { requests.push(path); return Promise.resolve({}); } },
     "./Plot": { default: "Plot" },
+    "../features/analyses/editor/plotting/plotNavigation": { PREVIEW_PLOT_NAVIGATION: { wheel: "ctrl" } },
     "./CellPreviewPlot": { CellPreviewPlot: "CellPreviewPlot" },
     "./cellPreviewPlotModel": previewModel,
   };

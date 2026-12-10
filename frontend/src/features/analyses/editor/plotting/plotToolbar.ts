@@ -29,9 +29,9 @@ export const PLOT_TOOLBAR_REMOVED = ["select2d", "lasso2d", "toImage", "autoScal
  */
 export const PLOT_TOOLBAR_TOOLTIPS: Readonly<Record<string, string>> = {
   Zoom: "Zoom — drag a box",
-  Pan: "Pan — or Shift + drag",
-  "Zoom in": "Zoom in",
-  "Zoom out": "Zoom out",
+  Pan: "Pan — or Shift + drag (Alt + drag: one direction)",
+  "Zoom in": "Zoom in — or wheel up",
+  "Zoom out": "Zoom out — or wheel down",
 };
 
 export type PlotToolbarButton = {

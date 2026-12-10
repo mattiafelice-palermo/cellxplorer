@@ -60,7 +60,8 @@ test("the config is explicit, names the pan shortcut and only sets legend editin
   assert.ok(!("edits" in config));
   assert.ok(Object.values(config).every((value) => value !== undefined), "Plotly throws on undefined keys");
   const dictionary = (config.locales as Record<string, { dictionary: Record<string, string> }>)["en-US"].dictionary;
-  assert.equal(dictionary.Pan, "Pan — or Shift + drag");
+  assert.equal(dictionary.Pan, "Pan — or Shift + drag (Alt + drag: one direction)");
+  assert.equal(dictionary["Zoom in"], "Zoom in — or wheel up");
   assert.deepEqual(plotToolbarConfig({ groups, legendEditable: true }).edits, { legendPosition: true });
 });
 

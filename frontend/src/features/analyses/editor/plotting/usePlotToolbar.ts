@@ -14,29 +14,12 @@ import {
   type PlotToolbarButton,
   type PlotToolbarResetDeps,
 } from "./plotToolbar";
+import { plotlyGuiRelayout } from "./plotRuntime";
 
-type PlotlyInternals = {
-  _guiRelayout?: (graphDiv: HTMLElement, update: Record<string, unknown>) => unknown;
-  relayout: (graphDiv: HTMLElement, update: Record<string, unknown>) => unknown;
-  Icons: Record<string, unknown>;
-};
+const plotlyIcons = (PlotlyLib as unknown as { Icons: Record<string, unknown> }).Icons;
 
-const plotly = PlotlyLib as unknown as PlotlyInternals;
-
-/**
- * Plotly's own buttons relayout through `_guiRelayout`, which records the change as
- * the user's, so a later `Plotly.react` with an unchanged figure and `uirevision`
- * keeps the view. The resets do the same, falling back to a plain relayout.
- */
-function guiRelayout(graphDiv: HTMLElement, update: Record<string, unknown>): unknown {
-  const relayout = plotly._guiRelayout ?? plotly.relayout;
-  try {
-    return Promise.resolve(relayout(graphDiv, update)).catch(() => undefined);
-  } catch {
-    // The plot may be unmounting.
-    return undefined;
-  }
-}
+/** Spec 133 C: the main analysis plot zooms on the plain wheel. */
+export { ANALYSIS_PLOT_NAVIGATION } from "./plotNavigation";
 
 export type PlotToolbarOptions = {
   /** Show Back to my axis ranges: the style sets a manual range on a drawn axis. */
@@ -63,9 +46,9 @@ export type PlotToolbarOptions = {
  * config as a full redraw, so the callbacks are read through refs.
  */
 export function usePlotToolbarConfig(options: PlotToolbarOptions): Partial<Plotly.Config> {
-  const deps = useRef<PlotToolbarResetDeps>({ relayout: guiRelayout });
+  const deps = useRef<PlotToolbarResetDeps>({ relayout: plotlyGuiRelayout });
   deps.current = {
-    relayout: guiRelayout,
+    relayout: plotlyGuiRelayout,
     home: options.homeAxes,
     visibleFit: options.visibleFit,
     forgetZoom: options.forgetZoom,
@@ -75,14 +58,14 @@ export function usePlotToolbarConfig(options: PlotToolbarOptions): Partial<Plotl
     const fitToData: PlotToolbarButton = {
       name: FIT_TO_DATA_BUTTON,
       title: FIT_TO_DATA_TITLE,
-      icon: plotly.Icons.autoscale,
+      icon: plotlyIcons.autoscale,
       click: (graphDiv) => void runFitToData(graphDiv, deps.current),
     };
     const backToAxisRanges: PlotToolbarButton | null = manualRanges
       ? {
           name: BACK_TO_AXIS_RANGES_BUTTON,
           title: BACK_TO_AXIS_RANGES_TITLE,
-          icon: plotly.Icons.home,
+          icon: plotlyIcons.home,
           click: (graphDiv) => void runBackToAxisRanges(graphDiv, deps.current),
         }
       : null;

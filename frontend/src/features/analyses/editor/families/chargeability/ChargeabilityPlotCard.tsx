@@ -42,7 +42,7 @@ import {
 import { PlotHeader } from "../../plotting/PlotHeader";
 import { PlotStylePanel } from "../../plotting/PlotStylePanel";
 import { hasManualAxisRanges, snapshotAxisRanges } from "../../plotting/plotToolbar";
-import { usePlotToolbarConfig } from "../../plotting/usePlotToolbar";
+import { ANALYSIS_PLOT_NAVIGATION, usePlotToolbarConfig } from "../../plotting/usePlotToolbar";
 import { usePlotSizeSync } from "../../plotting/plotRuntime";
 import {
   currentPlotStyle,
@@ -954,6 +954,7 @@ export function ChargeabilityPlotCard({
             >
               <Plot
                 entrance
+                navigation={ANALYSIS_PLOT_NAVIGATION}
                 data={traces}
                 layout={layout}
                 config={plotConfig}

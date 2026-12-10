@@ -318,3 +318,60 @@ folders are for).
   a manual range could be lost after a remembered zoom was withdrawn.
 - Time/Capacity's PNG camera for batched strokes is removed with Plotly's own PNG button; the
   Export menu covers both.
+
+**Part C**
+- **Modules.** `plotting/plotNavigation.ts` holds the pure rules (which press pans, Alt's
+  direction lock, pan and wheel ranges, the wheel target, the latest-wins frame scheduler);
+  `plotting/plotNavigationRuntime.ts` attaches them to a drawn graph; `components/Plot.tsx` takes
+  a `navigation` prop. Analysis cards pass `ANALYSIS_PLOT_NAVIGATION` (plain wheel zooms);
+  the small previews (Cell preview, quick plot, replicate preview, file preview, import preview)
+  pass `PREVIEW_PLOT_NAVIGATION` (only Ctrl + wheel zooms; a plain wheel scrolls the page and
+  shows a short "Ctrl + wheel to zoom" hint, drawn like a Mantine tooltip).
+- **Which drags are the app's.** Shift + drag in Zoom mode, a plain drag in Pan mode, and Alt +
+  drag in either mode. A plain drag in Zoom mode stays Plotly's box zoom, Shift + drag with the
+  Pan tool stays Plotly's box zoom, and Ctrl + drag stays the Cycles point selection. Only drags
+  that start in the plot area are taken over; axis-end drags stay Plotly's. A press that never
+  moves is handed back to Plotly, so clicks and double-click reset still work.
+- **Wheel target.** Over the plot area: x and every y axis of that plot. Over the x tick labels
+  (64 px band): that x axis. Left or right of the plot: that y axis only. Over a legend: nothing
+  (the page scrolls).
+- **Frames.** Each pointer move or wheel step sets the target view; one Plotly relayout runs per
+  animation frame, and a target overtaken before it is drawn is dropped. Relayouts go through
+  Plotly's GUI path, so a redraw of the same figure keeps the view. The card hears one completed
+  relayout when the gesture ends (220 ms after the last wheel step), so zoom memory, Time/Capacity
+  refinement and Cycles' viewport tracking see a single user zoom, as with a box zoom.
+- **Continuous Time/Capacity margin** (`families/time-capacity/timeCapacityPanMargin.ts`). Only
+  Continuous time (`time_reference: "test_start"`, x = time) keeps it; Cycle-aligned time and
+  Consecutive capacity keep today's behaviour (decision 5). A detail request asks for the view
+  plus one view width on each side (inside the test). During a pan or wheel zoom: while the view
+  stays in the loaded detail nothing happens; within half a view of its edge (or when the view is
+  much narrower than the one the detail was loaded for) one more request goes out, latest-wins,
+  unless a request already on its way will hold the view; once the view leaves the loaded detail
+  the plot shows the overview, which holds every region (coarser, never blank, never stale). A
+  refill made during a gesture is a single request shown only when complete, so a partial first
+  chunk never replaces the detail on screen, and one that lands while the gesture is still going
+  is held and shown when it ends (if it holds the final view): drawing a few hundred thousand
+  new points took one 160–180 ms task, over the 100 ms frame target. Until then the plot keeps
+  the detail it has, or the overview once the view leaves it. Stacked plots wait for the end of the gesture
+  (matched axes cannot keep a live view across a figure update).
+- **Point budget of a margin request.** The refine route takes an optional `detail_width` (at
+  most three times `viewport_width`) for the point budget only. `viewport_width` stays the
+  overview's own width, because it identifies the overview a refinement belongs to: widening it
+  instead made every response look stale. Display only: no calculation changes, no
+  `CALC_VERSION` bump.
+- **Plotly's GUI relayout.** The minified Plotly bundle does not export `_guiRelayout`, so
+  `plotlyGuiRelayout` sets `_fullLayout._guiEditing` around a plain relayout, as Plotly's own
+  wrapper does. This also makes Part B's Fit and Back buttons count as the user's view.
+- **Benchmark.** `frontend/scripts/benchmark_plot_navigation.js` (in-page) and
+  `frontend/scripts/benchmark_plot_navigation_run.mjs` (headless Edge or Chrome with the GPU, so
+  the numbers do not depend on a window being on screen; a hidden pane runs at 1 frame a second).
+  On the synthetic 72-Cell library, Intel Arc 140T GPU, 1440 × 900, two-second Shift + drag:
+  Cycles median 16.7 ms, max 17.1 ms (zoomed to a quarter: max 16.9 ms); Continuous
+  Time/Capacity overview median 16.7 ms, max 16.9 ms; zoomed to 1/16 with detail loaded, median
+  16.7 ms, max 17.2 ms; a four-second pan travelling 2.5 plot widths each way (well past the
+  margin), median 16.7 ms, max 50 ms. No blank region in any run. Before this part, Plotly's own
+  pan did not redraw the data until release.
+- **Seen, not changed:** a refine request near the end of the test can answer 409 "indexed
+  consecutive display facts are unavailable"; the plot keeps the overview there. Listed for the
+  owner.
+

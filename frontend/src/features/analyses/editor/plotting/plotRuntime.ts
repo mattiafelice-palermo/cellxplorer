@@ -246,6 +246,34 @@ export function afterPaint(): Promise<void> {
 }
 
 
+type PlotlyGuiInternals = {
+  _guiRelayout?: (graphDiv: HTMLElement, update: Record<string, unknown>) => unknown;
+  relayout: (graphDiv: HTMLElement, update: Record<string, unknown>) => unknown;
+};
+
+/**
+ * Relayout as Plotly's own buttons and drags do (`_guiRelayout`), which records the change as
+ * the user's: a later `Plotly.react` with an unchanged figure and `uirevision` keeps the view.
+ * Falls back to a plain relayout; a plot that is unmounting is ignored.
+ */
+export function plotlyGuiRelayout(graphDiv: HTMLElement, update: Record<string, unknown>): Promise<unknown> {
+  const plotly = PlotlyLib as unknown as PlotlyGuiInternals;
+  try {
+    if (plotly._guiRelayout) return Promise.resolve(plotly._guiRelayout(graphDiv, update)).catch(() => undefined);
+    // The minified bundle does not export _guiRelayout. It is relayout with
+    // `_fullLayout._guiEditing` set while the call stores the previous values (synchronously).
+    const fullLayout = (graphDiv as HTMLElement & { _fullLayout?: { _guiEditing?: boolean } })._fullLayout;
+    if (fullLayout) fullLayout._guiEditing = true;
+    try {
+      return Promise.resolve(plotly.relayout(graphDiv, update)).catch(() => undefined);
+    } finally {
+      if (fullLayout) fullLayout._guiEditing = false;
+    }
+  } catch {
+    return Promise.resolve(undefined);
+  }
+}
+
 type ZoomMemory = {
   /** Returns true when the relayout originated from a pointer interaction. */
   onRelayout: (event: Readonly<Plotly.PlotRelayoutEvent>) => boolean;

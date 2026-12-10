@@ -2707,6 +2707,36 @@ class AnalysisEngineTests(unittest.TestCase):
                 self.assertEqual(set(refined["cycle"]), {6})
                 np.testing.assert_allclose(refined["display_x"], expected, rtol=0, atol=1e-6)
 
+    def test_refinement_detail_width_keeps_the_overview_identity(self):
+        """Spec 133 C: a margin request's wider point budget never changes which overview it belongs to."""
+        from fastapi import HTTPException
+
+        spec = self.spec_with([{"kind": "cell", "ref_id": self.cells["c1"].id}])
+        spec["computation"]["time_capacity"] = {
+            "x_axis": "time", "time_unit": "s", "display_mode": "consecutive",
+            "time_reference": "test_start", "cycle_start": 4, "cycle_end": 10,
+        }
+        analysis = Analysis(title="Detail width refinement", spec=spec)
+        self.db.add(analysis)
+        self.db.commit()
+
+        def refine(**extra):
+            request = analyses_router.TimeCapacityRefinementRequest(
+                spec=spec, viewport_x_min=0, viewport_x_max=1e9, viewport_width=1200,
+                cycle_start=4, cycle_end=10, request_generation="g", **extra,
+            )
+            return json.loads(analyses_router.refine_time_capacity_analysis(analysis.id, request, self.db).body)
+
+        plain = refine()
+        wide = refine(detail_width=3600)
+        self.assertEqual(wide["data_signature"], plain["data_signature"])
+        self.assertEqual(wide["overview_data_signature"], plain["overview_data_signature"])
+        self.assertEqual(wide["rendering"]["viewport_width"], 3600)
+        self.assertEqual(plain["rendering"]["viewport_width"], 1200)
+        with self.assertRaises(HTTPException) as raised:
+            refine(detail_width=3601)
+        self.assertEqual(raised.exception.status_code, 422)
+
     def test_time_capacity_refinement_keeps_canonical_consecutive_origin(self):
         overview_spec = self.spec_with([{"kind": "cell", "ref_id": self.cells["c1"].id}])
         overview_spec["computation"]["time_capacity"] = {

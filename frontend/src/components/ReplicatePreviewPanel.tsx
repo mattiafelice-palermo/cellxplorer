@@ -5,6 +5,7 @@ import type { Data } from "plotly.js";
 
 import { ReplicateGroupPreview } from "../api";
 import Plot from "./Plot";
+import { PREVIEW_PLOT_NAVIGATION } from "../features/analyses/editor/plotting/plotNavigation";
 
 const TEAL = [18, 184, 134];
 const GRAY = [173, 181, 189];
@@ -205,6 +206,7 @@ export function ReplicatePreviewPanel({
         <Alert color="gray">No plottable replicate capacity data is available yet.</Alert>
       ) : (
         <Plot
+          navigation={PREVIEW_PLOT_NAVIGATION}
           data={mode === "individual" ? individualTraces : aggregateTraces}
           layout={{
             height: 260,
