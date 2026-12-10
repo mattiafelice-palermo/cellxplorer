@@ -1,5 +1,10 @@
 # Feature specs
 
+- [133 — Plot navigation, double-click editing and Cell adder columns](133-plot-navigation-and-cell-adder-columns.md).
+  **Open, not started; after Spec 132.** Columns menu and an Added column in the Cell adder, a
+  simpler plot toolbar, live Shift + drag panning with data drawn as the plot moves (except
+  Cycle-aligned), mouse-wheel zoom, Alt + drag axis-locked panning, and double-click a plot
+  element to open its settings. Branch `feature/plot-navigation-and-cell-columns`.
 - [132 — Performance improvements](132-performance-improvements.md).
   **Open (parent).** An umbrella for measured performance work, one child at a time: each child
   proves one slowness, fixes it with scientific parity, and shows the gain. Children are added as
