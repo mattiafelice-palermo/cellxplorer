@@ -32,7 +32,7 @@ summarizes their accumulated changes since published Alpha.3.
 - **Live panning and wheel zoom.** Plots now move with the pointer while you pan (Shift + drag, or the Pan tool), the mouse wheel zooms where the pointer is (over an axis it zooms only that axis), and Alt + drag pans along one axis. Continuous time keeps detail on both sides of the view, so panning never shows a blank region. Small previews zoom with Ctrl + wheel, so the page still scrolls.
 - **Double-click to edit.** Double-click a plot's title, an axis, the legend, a series or a reference line to open its setting; an outline shows what is being edited. A double-click on empty plot area still resets the zoom.
 - **Folders in Analysis samples.** Group samples into folders, drag samples and folders into any order, and show or hide a whole folder with one eye. Search, selection and bulk actions (including Move to folder) now work on every tab. Folders only change the panel: nothing is recalculated. Long sample lists open and search much faster.
-- **Tidier samples header.** The samples panel header fits on one row: Samples, its count, a search field that widens while you type and shows how many samples match, an order menu (Panel order, Name A to Z, Name Z to A, Visible first, Hidden first) and an icon-only Add. The selection bar keeps Show, Hide, Move to and a red Delete on one line.
+- **Tidier samples header.** The samples panel header fits on one row: Samples, its count, a search button that opens a field showing how many samples match, an order menu (Panel order, Name A to Z, Name Z to A, Visible first, Hidden first) and an icon-only Add. The selection bar keeps Show, Hide, Move to and a red Delete on one line.
 
 ## 0.29.0-alpha.79 - 2026-12-10
 

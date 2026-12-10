@@ -90,6 +90,8 @@ const PAGE_SCRIPT = String.raw`async () => {
     await wait(300);
     sync("selection mode off", () => q('[aria-label="Exit sample selection mode"]').click());
     await wait(300);
+    q('[aria-label="Search samples"]')?.click();
+    await wait(300);
     const search = q('input[aria-label="Search analysis samples"]');
     sync("search", () => setInput(search, "cell 01"));
     await wait(300);

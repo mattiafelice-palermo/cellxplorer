@@ -23,9 +23,10 @@ export const SAMPLE_SORT_CHOICES: { value: DcirSampleSort; label: string; Icon: 
 ];
 
 /**
- * The samples header's search field. At rest it fills the space left in the header row and fades
- * out into the buttons on its right; while focused, or while it holds a query, it widens over
- * those buttons up to the row's right edge. Esc or its X clears and collapses it.
+ * The samples header's search. At rest it is an icon button; clicked, it opens a field that covers
+ * the header from its slot to the row's right edge, over the buttons. The field stays open while
+ * it is focused or holds a query (an active filter is never hidden); Esc or its X clears it and
+ * closes it, returning focus to the icon.
  */
 export function SampleSearchField({
   value,
@@ -44,12 +45,18 @@ export function SampleSearchField({
   const [overhang, setOverhang] = useState(0);
   const slotRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const focusButtonRef = useRef(false);
   const hasQuery = value.trim() !== "";
   const open = focused || hasQuery;
 
   // How far the open field reaches past its slot: to the header row's right edge.
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!open) {
+      if (focusButtonRef.current) buttonRef.current?.focus();
+      focusButtonRef.current = false;
+      return;
+    }
     const measure = () => {
       const row = rowRef.current;
       const slot = slotRef.current;
@@ -67,60 +74,70 @@ export function SampleSearchField({
 
   const clear = () => {
     onChange("");
+    focusButtonRef.current = true;
     setFocused(false);
-    inputRef.current?.blur();
   };
 
   return (
-    <Box ref={slotRef} style={{ position: "relative", flex: "1 1 auto", minWidth: 48, height: 30 }}>
-      <Box
-        style={{
-          position: "absolute",
-          inset: 0,
-          right: open ? -overhang : 0,
-          zIndex: open ? 3 : undefined,
-          transition: "right 140ms ease",
-          maskImage: open ? undefined : "linear-gradient(to right, #000 calc(100% - 18px), transparent)",
-          WebkitMaskImage: open ? undefined : "linear-gradient(to right, #000 calc(100% - 18px), transparent)",
-        }}
-      >
-        <TextInput
-          ref={inputRef}
-          size="xs"
-          value={value}
-          onChange={(event) => onChange(event.currentTarget.value)}
-          onFocus={() => setFocused(true)}
-          onBlur={() => setFocused(false)}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              event.preventDefault();
-              event.stopPropagation();
-              clear();
+    <Box
+      ref={slotRef}
+      style={{ position: "relative", flex: "1 1 auto", minWidth: 0, height: 30, display: "flex", alignItems: "center", justifyContent: "flex-end" }}
+    >
+      {!open && (
+        <Tooltip label="Search samples">
+          <ActionIcon
+            ref={buttonRef}
+            size="sm"
+            variant="subtle"
+            color="gray"
+            aria-label="Search samples"
+            onClick={() => setFocused(true)}
+          >
+            <IconSearch size={16} />
+          </ActionIcon>
+        </Tooltip>
+      )}
+      {open && (
+        <Box style={{ position: "absolute", top: 0, bottom: 0, left: 0, right: -overhang, zIndex: 3 }}>
+          <TextInput
+            ref={inputRef}
+            autoFocus={focused}
+            size="xs"
+            value={value}
+            onChange={(event) => onChange(event.currentTarget.value)}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                clear();
+              }
+            }}
+            placeholder="Search samples"
+            leftSection={<IconSearch size={14} />}
+            aria-label="Search analysis samples"
+            styles={{ input: { borderColor: "var(--mantine-primary-color-filled)" } }}
+            rightSectionWidth={hasQuery ? 86 : 28}
+            rightSectionPointerEvents="all"
+            rightSection={
+              <Group gap={2} wrap="nowrap" justify="flex-end" pr={4} style={{ width: "100%" }}>
+                {hasQuery && (
+                  <Text size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }} aria-live="polite">
+                    {matchCount} of {totalCount}
+                  </Text>
+                )}
+                <CloseButton
+                  size="xs"
+                  aria-label="Clear search"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={clear}
+                />
+              </Group>
             }
-          }}
-          placeholder="Search samples"
-          leftSection={<IconSearch size={14} />}
-          aria-label="Search analysis samples"
-          styles={open ? { input: { borderColor: "var(--mantine-primary-color-filled)" } } : undefined}
-          rightSectionWidth={open ? (hasQuery ? 86 : 28) : undefined}
-          rightSectionPointerEvents="all"
-          rightSection={open ? (
-            <Group gap={2} wrap="nowrap" justify="flex-end" pr={4} style={{ width: "100%" }}>
-              {hasQuery && (
-                <Text size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }} aria-live="polite">
-                  {matchCount} of {totalCount}
-                </Text>
-              )}
-              <CloseButton
-                size="xs"
-                aria-label="Clear search"
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={clear}
-              />
-            </Group>
-          ) : undefined}
-        />
-      </Box>
+          />
+        </Box>
+      )}
     </Box>
   );
 }

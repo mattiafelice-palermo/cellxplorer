@@ -473,8 +473,10 @@ folders are for).
 
 ### Owner follow-up: samples header and selection bar (2026-12-11)
 
-- The header is one row ("Samples", count, search, order, select mode, new folder, "+"); the
-  search widens over the buttons while focused or holding a query, with an "N of M" match count.
+- The header is one row ("Samples", count, search, order, select mode, new folder, "+"). Search
+  is an icon that opens a field over the buttons, with an "N of M" match count; it stays open
+  while focused or holding a query. The owner chose the icon over a faded always-visible field,
+  which read as cut off ("Searc…") at the default panel width.
 - The order Select (with emoji eye labels) became an icon button with a menu of flat Tabler
   icons. "Hidden first" is a new sort value, `hidden_first` (hidden samples first, names A to Z):
   the old `visible_first_desc` put visible samples first too, so it could not be labelled
