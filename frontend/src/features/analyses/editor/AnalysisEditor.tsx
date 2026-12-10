@@ -62,6 +62,7 @@ import {
   IconDownload,
   IconEye,
   IconEyeOff,
+  IconColumns3,
   IconFilter,
   IconFolder,
   IconGauge,
@@ -168,6 +169,7 @@ import {
   cellPickerFacetValues,
   resolveCellPickerPreviewCellId,
   EMPTY_CELL_PICKER_FILTERS,
+  DEFAULT_CELL_PICKER_SORT,
   EMPTY_CELL_PICKER_SORT,
   nextCellPickerSort,
   selectableCellPickerSelection,
@@ -185,6 +187,21 @@ import {
   type CellPickerSortKey,
   type CellPickerSortState,
 } from "./policies/analysisSamplePickerPolicy";
+import {
+  CELL_PICKER_COLUMNS,
+  cellPickerColumn,
+  cellPickerColumnSets,
+  cellPickerColumnsAreDefault,
+  cellPickerFileTypes,
+  cellPickerJoinedNames,
+  cellPickerListPath,
+  cellPickerNoteLine,
+  DEFAULT_CELL_PICKER_COLUMNS,
+  loadCellPickerColumns,
+  saveCellPickerColumns,
+  toggleCellPickerColumn,
+  type CellPickerColumnKey,
+} from "./policies/cellPickerColumns";
 import { editPreviewWindow, pickerCycleExtentKey, pickerNeedsCycleExtent, pickerPreviewWindow, shiftPreviewCycleWindow, type PreviewCycleWindow } from "../../../analysisCellPreviewPolicy";
 import { PreviewCycleInput } from "../../../components/PreviewCycleInput";
 import { CellPreviewPlot } from "../../../components/CellPreviewPlot";
@@ -1223,42 +1240,101 @@ function pickerDateLabel(value: string | null): string {
 
 const CELL_PICKER_SELECTED_TEXT_COLOR = "light-dark(var(--mantine-color-black), var(--mantine-color-white))";
 
-function CellPickerMetricCells({ cell, selected = false }: { cell: CellPickerCell; selected?: boolean }) {
-  const fullDate = (value: string | null) => {
+function cellPickerDisplay(cell: CellPickerCell, key: CellPickerColumnKey): { label: string; title?: string } {
+  const fullDate = (value: string | null | undefined) => {
     if (!value) return undefined;
     const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? undefined : date.toLocaleString();
+    return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
   };
-  const capacityLabel =
-    cell.max_specific_discharge_capacity_mah_g === null
-      ? "—"
-      : `${Math.round(cell.max_specific_discharge_capacity_mah_g).toLocaleString(undefined, { maximumFractionDigits: 0 })} mAh/g`;
-  const lastModifiedLabel = pickerDateLabel(cell.last_modified_at);
+  const number = (value: number | null | undefined, digits = 0, unit = "") =>
+    typeof value === "number" && Number.isFinite(value)
+      ? `${value.toLocaleString(undefined, { maximumFractionDigits: digits })}${unit}`
+      : "—";
+  switch (key) {
+    case "cycle_count":
+      return {
+        label: cell.cycle_count === null
+          ? "—"
+          : `${cell.cycle_count.toLocaleString()}${cell.recordedCountOnly ? " recorded" : ""}`,
+        title: cell.recordedCountOnly ? "Preview this Cell to include cycles detected from measured current." : undefined,
+      };
+    case "max_specific_discharge_capacity_mah_g":
+      return {
+        label: cell.max_specific_discharge_capacity_mah_g === null
+          ? "—"
+          : `${Math.round(cell.max_specific_discharge_capacity_mah_g).toLocaleString(undefined, { maximumFractionDigits: 0 })} mAh/g`,
+      };
+    case "created_at":
+    case "last_modified_at":
+      return { label: pickerDateLabel(cell[key]), title: fullDate(cell[key]) };
+    case "test_start": {
+      const value = cell.test_start ?? null;
+      const date = value ? new Date(value) : null;
+      return {
+        label: !value ? "—" : date && !Number.isNaN(date.getTime()) ? date.toLocaleDateString() : value,
+        title: fullDate(value),
+      };
+    }
+    case "active_mass_mg":
+      return { label: number(cell.active_mass_mg, 3) };
+    case "nominal_capacity_mah":
+      return { label: number(cell.nominal_capacity_mah, 3) };
+    case "source_count":
+    case "analysis_count":
+      return { label: number(cell[key]) };
+    default: {
+      const value = cell[key as "file_types"] ?? null;
+      return { label: value ?? "—", title: value ?? undefined };
+    }
+  }
+}
+
+function CellPickerColumnCells({
+  cell,
+  columns,
+  selected = false,
+}: {
+  cell: CellPickerCell;
+  columns: readonly CellPickerColumnKey[];
+  selected?: boolean;
+}) {
   const textColor = selected ? CELL_PICKER_SELECTED_TEXT_COLOR : "dimmed";
   return (
     <>
-      <Table.Td ta="right">
-        <Text size="xs" c={textColor} title={cell.recordedCountOnly ? "Preview this Cell to include cycles detected from measured current." : undefined}>
-          {cell.cycle_count === null ? "—" : cell.cycle_count.toLocaleString()}{cell.recordedCountOnly && cell.cycle_count !== null ? " recorded" : ""}
-        </Text>
-      </Table.Td>
-      <Table.Td ta="right">
-        <Text size="xs" c={textColor}>
-          {capacityLabel}
-        </Text>
-      </Table.Td>
-      <Table.Td>
-        <Text size="xs" c={textColor} title={fullDate(cell.created_at)}>
-          {pickerDateLabel(cell.created_at)}
-        </Text>
-      </Table.Td>
-      <Table.Td>
-        <Text size="xs" c={textColor} title={fullDate(cell.last_modified_at)}>
-          {lastModifiedLabel}
-        </Text>
-      </Table.Td>
+      {columns.filter((key) => key !== "name").map((key) => {
+        const { label, title } = cellPickerDisplay(cell, key);
+        const right = cellPickerColumn(key).kind === "number";
+        return (
+          <Table.Td key={key} ta={right ? "right" : undefined}>
+            <Text size="xs" c={textColor} title={title} truncate>
+              {label}
+            </Text>
+          </Table.Td>
+        );
+      })}
     </>
   );
+}
+
+/** One picker row from the list summary (Spec 133 Part A: every column's value). */
+function cellPickerRowFields(summary: CellSummary | undefined): Omit<CellPickerCell, "id" | "name" | "cycle_count" | "recordedCountOnly" | "max_specific_discharge_capacity_mah_g"> {
+  return {
+    created_at: summary?.created_at ?? null,
+    last_modified_at: summary?.last_modified_at ?? null,
+    source_facets: summary?.source_facets ?? [],
+    active_mass_mg: summary?.scientific_metadata.active_mass_mg.effective_value ?? null,
+    nominal_capacity_mah: summary?.scientific_metadata.nominal_capacity_mah.effective_value ?? null,
+    source_count: summary?.n_files ?? null,
+    file_types: cellPickerFileTypes(summary?.source_facets),
+    instrument: summary?.instrument ?? null,
+    channel: summary?.channel ?? null,
+    barcode: summary?.barcode ?? null,
+    test_start: summary?.test_start ?? null,
+    folder_names: cellPickerJoinedNames(summary?.folder_names),
+    replicate_group_names: cellPickerJoinedNames(summary?.replicate_group_names),
+    analysis_count: summary?.analysis_count ?? null,
+    notes: cellPickerNoteLine(summary?.description),
+  };
 }
 
 function BadgeBar({ badges }: { badges: ApiBadge[] }) {
@@ -1291,20 +1367,22 @@ function BadgeBar({ badges }: { badges: ApiBadge[] }) {
 
 type CellPickerColumnWidths = Record<CellPickerSortKey, number>;
 
-const CELL_PICKER_SELECTION_COLUMN_WIDTH = 42;
-const CELL_PICKER_INITIAL_COLUMN_WIDTHS: CellPickerColumnWidths = {
-  name: 460,
-  cycle_count: 142,
-  max_specific_discharge_capacity_mah_g: 184,
-  created_at: 158,
-  last_modified_at: 182,
-};
+const CELL_PICKER_SELECTION_COLUMN_WIDTH = 52;
+const CELL_PICKER_CENTERED_CHECKBOX = { body: { justifyContent: "center" } } as const;
+const CELL_PICKER_INITIAL_COLUMN_WIDTHS = Object.fromEntries(
+  CELL_PICKER_COLUMNS.map((column) => [column.key, column.width]),
+) as CellPickerColumnWidths;
 
 function minCellPickerColumnWidth(key: CellPickerSortKey): number {
-  if (key === "name") return 220;
-  if (key === "cycle_count") return 116;
-  if (key === "max_specific_discharge_capacity_mah_g") return 152;
-  return 136;
+  return cellPickerColumn(key).minWidth;
+}
+
+function browserLocalStorage(): Storage | null {
+  try {
+    return typeof window === "undefined" ? null : window.localStorage;
+  } catch {
+    return null;
+  }
 }
 
 function AddEntriesModal({
@@ -1330,7 +1408,22 @@ function AddEntriesModal({
   const [hideAddedCells, setHideAddedCells] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [lastSelectedKey, setLastSelectedKey] = useState<string | null>(null);
-  const [cellSort, setCellSort] = useState<CellPickerSortState>(EMPTY_CELL_PICKER_SORT);
+  const [cellSort, setCellSort] = useState<CellPickerSortState>(DEFAULT_CELL_PICKER_SORT);
+  const [columnsMenuOpened, setColumnsMenuOpened] = useState(false);
+  const [visibleColumns, setVisibleColumns] = useState<CellPickerColumnKey[]>(
+    () => loadCellPickerColumns(browserLocalStorage()),
+  );
+  const updateVisibleColumns = useCallback((next: CellPickerColumnKey[]) => {
+    setVisibleColumns(next);
+    saveCellPickerColumns(browserLocalStorage(), next);
+    // A hidden column keeps no filter or sort the user can no longer see.
+    setColumnFilters((current) => Object.fromEntries(
+      Object.entries(current).filter(([key]) => next.includes(key as CellPickerColumnKey)),
+    ));
+    setCellSort((current) => current.primary && !next.includes(current.primary.key)
+      ? (next.includes("created_at") ? DEFAULT_CELL_PICKER_SORT : EMPTY_CELL_PICKER_SORT)
+      : current);
+  }, []);
   const [pickerFilters, setPickerFilters] = useState<CellPickerFilters>(EMPTY_CELL_PICKER_FILTERS);
   const [columnFilters, setColumnFilters] = useState<CellPickerColumnFilters>({});
   const [filtersOpened, setFiltersOpened] = useState(false);
@@ -1376,13 +1469,7 @@ function AddEntriesModal({
   );
   const columnResizeCleanup = useRef<(() => void) | null>(null);
   const cellPickerTableRef = useRef<HTMLTableElement | null>(null);
-  const cellPickerColumnRefs = useRef<Record<CellPickerSortKey, HTMLTableColElement | null>>({
-    name: null,
-    cycle_count: null,
-    max_specific_discharge_capacity_mah_g: null,
-    created_at: null,
-    last_modified_at: null,
-  });
+  const cellPickerColumnRefs = useRef<Partial<Record<CellPickerSortKey, HTMLTableColElement | null>>>({});
   const splitResizeFrame = useRef<number | null>(null);
   const pendingSplitClientX = useRef<number | null>(null);
   useEffect(() => {
@@ -1410,10 +1497,13 @@ function AddEntriesModal({
   useEffect(() => {
     if (!opened) columnResizeCleanup.current?.();
   }, [opened]);
+  const pickerColumnSets = cellPickerColumnSets(visibleColumns);
   const cells = useQuery({
-    queryKey: ["cells", "analysis-picker", "picker-metadata"],
-    queryFn: () => get<CellSummary[]>("/api/cells?include_archived=true&include_picker_metadata=true"),
+    queryKey: ["cells", "analysis-picker", "picker-metadata", ...pickerColumnSets],
+    queryFn: () => get<CellSummary[]>(cellPickerListPath(visibleColumns)),
     enabled: opened,
+    // Showing a column that needs another set keeps the rows until its values arrive.
+    placeholderData: (previous) => previous,
   });
   const groups = useQuery({
     queryKey: ["replicate-groups"],
@@ -1466,7 +1556,7 @@ function AddEntriesModal({
   const visibleFolders = branchOnly && folderRoot ? [folderRoot] : tree.data?.folders ?? [];
   const cellPickerTableWidth =
     CELL_PICKER_SELECTION_COLUMN_WIDTH +
-    Object.values(cellColumnWidths).reduce((total, width) => total + width, 0);
+    visibleColumns.reduce((total, key) => total + cellColumnWidths[key], 0);
   const cellSummariesById = useMemo(
     () => new Map((cells.data ?? []).map((cell) => [cell.id, cell] as const)),
     [cells.data],
@@ -1501,14 +1591,12 @@ function AddEntriesModal({
           .map((cell) => {
             const summary = cellSummariesById.get(cell.id);
             return {
+              ...cellPickerRowFields(summary),
               id: cell.id,
               name: cell.name,
               ...pickerCount(summary),
               max_specific_discharge_capacity_mah_g:
                 cell.max_specific_discharge_capacity_mah_g,
-              created_at: summary?.created_at ?? null,
-              last_modified_at: summary?.last_modified_at ?? null,
-              source_facets: summary?.source_facets ?? [],
             };
           })
           .filter(matchesCell);
@@ -1523,24 +1611,15 @@ function AddEntriesModal({
     () =>
       sortCellPickerCells(
         (cells.data ?? [])
-          .filter((cell) => !cell.archived && !filedCellIds.has(cell.id) && matchesCell({
+          .filter((cell) => !cell.archived && !filedCellIds.has(cell.id))
+          .map((cell): CellPickerCell => ({
+            ...cellPickerRowFields(cell),
             id: cell.id,
             name: cell.name,
             ...pickerCount(cell),
             max_specific_discharge_capacity_mah_g: cell.max_specific_discharge_capacity_mah_g,
-            created_at: cell.created_at,
-            last_modified_at: cell.last_modified_at ?? null,
-            source_facets: cell.source_facets ?? [],
           }))
-          .map((cell) => ({
-            id: cell.id,
-            name: cell.name,
-            ...pickerCount(cell),
-            max_specific_discharge_capacity_mah_g: cell.max_specific_discharge_capacity_mah_g,
-            created_at: cell.created_at,
-            last_modified_at: cell.last_modified_at ?? null,
-            source_facets: cell.source_facets ?? [],
-          })),
+          .filter(matchesCell),
         cellSort,
       ),
     [cellSort, cells.data, filedCellIds, matchesCell, pickerCount],
@@ -2008,9 +2087,9 @@ function AddEntriesModal({
   ).map(entryOf);
 
   const defaultColumnFilter = (key: CellPickerSortKey): CellPickerColumnFilter => ({
-    operator: key === "name"
+    operator: cellPickerColumn(key).kind === "text"
       ? "contains"
-      : key === "created_at" || key === "last_modified_at"
+      : cellPickerColumn(key).kind === "date"
         ? "before"
         : "eq",
     value: "",
@@ -2030,9 +2109,10 @@ function AddEntriesModal({
 
   const renderColumnFilterControls = (key: CellPickerSortKey, label: string) => {
     const filter = columnFilters[key] ?? defaultColumnFilter(key);
-    const isName = key === "name";
-    const isNumber = key === "cycle_count" || key === "max_specific_discharge_capacity_mah_g";
-    const isDate = key === "created_at" || key === "last_modified_at";
+    const kind = cellPickerColumn(key).kind;
+    const isName = kind === "text";
+    const isNumber = kind === "number";
+    const isDate = kind === "date";
     const operatorOptions: { value: CellPickerColumnFilterOperator; label: string }[] = isName
       ? [{ value: "contains", label: "Contains" }, { value: "equals", label: "Equals" }]
       : isNumber
@@ -2144,6 +2224,7 @@ function AddEntriesModal({
     const activeSort: CellPickerSort | null = primary;
     return (
       <Table.Th
+        key={key}
         ta={right ? "right" : "left"}
         aria-sort={activeSort ? (activeSort.direction === "asc" ? "ascending" : "descending") : "none"}
         style={{
@@ -2252,15 +2333,16 @@ function AddEntriesModal({
     const selectedCount = entries.filter((entry) => selected.has(keyOf(entry))).length;
     const rows: ReactNode[] = [
       <Table.Tr key={`folder-${folder.id}`} style={{ cursor: entries.length ? "pointer" : "default" }}>
-        <Table.Td w={42}>
+        <Table.Td w={CELL_PICKER_SELECTION_COLUMN_WIDTH}>
           <Checkbox
+            styles={CELL_PICKER_CENTERED_CHECKBOX}
             checked={entries.length > 0 && selectedCount === entries.length}
             indeterminate={selectedCount > 0 && selectedCount < entries.length}
             disabled={!entries.length}
             onChange={() => toggleFolder(folder)}
           />
         </Table.Td>
-        <Table.Td colSpan={mode === "cell" ? 5 : 1}>
+        <Table.Td colSpan={mode === "cell" ? visibleColumns.length : 1}>
           <Group
             gap={6}
             pl={depth * 16}
@@ -2318,8 +2400,9 @@ function AddEntriesModal({
                 }
               }}
             >
-              <Table.Td w={42}>
+              <Table.Td w={CELL_PICKER_SELECTION_COLUMN_WIDTH}>
                 <Checkbox
+                  styles={CELL_PICKER_CENTERED_CHECKBOX}
                   checked={added || selected.has(key)}
                   disabled={added}
                   aria-label={`${selected.has(key) ? "Remove" : "Add"} ${cell.name} ${selected.has(key) ? "from" : "to"} selection`}
@@ -2359,7 +2442,7 @@ function AddEntriesModal({
                   )}
                 </Group>
               </Table.Td>
-              <CellPickerMetricCells cell={cell} selected={selected.has(key)} />
+              <CellPickerColumnCells cell={cell} columns={visibleColumns} selected={selected.has(key)} />
             </Table.Tr>
           );
         });
@@ -2378,8 +2461,8 @@ function AddEntriesModal({
               onMouseDown={preventShiftTextSelection}
               onClick={(event) => toggleEntry(entry, event)}
             >
-              <Table.Td w={42}>
-                <Checkbox checked={added || selected.has(key)} disabled={added} readOnly />
+              <Table.Td w={CELL_PICKER_SELECTION_COLUMN_WIDTH}>
+                <Checkbox styles={CELL_PICKER_CENTERED_CHECKBOX} checked={added || selected.has(key)} disabled={added} readOnly />
               </Table.Td>
               <Table.Td>
                 <Group gap={6} pl={(depth + 1) * 16}>
@@ -2622,41 +2705,21 @@ function AddEntriesModal({
               <>
                 <colgroup>
                   <col style={{ width: CELL_PICKER_SELECTION_COLUMN_WIDTH }} />
-                  <col
-                    ref={(node) => {
-                      cellPickerColumnRefs.current.name = node;
-                    }}
-                    style={{ width: cellColumnWidths.name }}
-                  />
-                  <col
-                    ref={(node) => {
-                      cellPickerColumnRefs.current.cycle_count = node;
-                    }}
-                    style={{ width: cellColumnWidths.cycle_count }}
-                  />
-                  <col
-                    ref={(node) => {
-                      cellPickerColumnRefs.current.max_specific_discharge_capacity_mah_g = node;
-                    }}
-                    style={{ width: cellColumnWidths.max_specific_discharge_capacity_mah_g }}
-                  />
-                  <col
-                    ref={(node) => {
-                      cellPickerColumnRefs.current.created_at = node;
-                    }}
-                    style={{ width: cellColumnWidths.created_at }}
-                  />
-                  <col
-                    ref={(node) => {
-                      cellPickerColumnRefs.current.last_modified_at = node;
-                    }}
-                    style={{ width: cellColumnWidths.last_modified_at }}
-                  />
+                  {visibleColumns.map((key) => (
+                    <col
+                      key={key}
+                      ref={(node) => {
+                        cellPickerColumnRefs.current[key] = node;
+                      }}
+                      style={{ width: cellColumnWidths[key] }}
+                    />
+                  ))}
                 </colgroup>
                 <Table.Thead>
                   <Table.Tr>
                     <Table.Th
                       w={CELL_PICKER_SELECTION_COLUMN_WIDTH}
+                      ta="center"
                       style={{
                         position: "sticky",
                         top: 0,
@@ -2664,12 +2727,61 @@ function AddEntriesModal({
                         background: "var(--mantine-color-body)",
                         boxShadow: "0 1px 0 var(--mantine-color-default-border)",
                       }}
-                    />
-                    {renderCellSortHeader("name", "Cell")}
-                    {renderCellSortHeader("cycle_count", "Cycles", true)}
-                    {renderCellSortHeader("max_specific_discharge_capacity_mah_g", "Max mAh/g", true)}
-                    {renderCellSortHeader("created_at", "Created")}
-                    {renderCellSortHeader("last_modified_at", "Last modified")}
+                    >
+                      <Popover
+                        opened={columnsMenuOpened}
+                        onChange={setColumnsMenuOpened}
+                        position="bottom-start"
+                        shadow="md"
+                        withinPortal
+                      >
+                        <Popover.Target>
+                          <Tooltip label="Columns">
+                            <ActionIcon
+                              size="sm"
+                              variant={cellPickerColumnsAreDefault(visibleColumns) ? "subtle" : "light"}
+                              color={cellPickerColumnsAreDefault(visibleColumns) ? "gray" : "primary"}
+                              aria-label="Columns"
+                              aria-expanded={columnsMenuOpened}
+                              aria-haspopup="dialog"
+                              onClick={(event) => {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                // Popover.Target also handles this click; set, do not toggle.
+                                setColumnsMenuOpened(!columnsMenuOpened);
+                              }}
+                            >
+                              <IconColumns3 size={14} />
+                            </ActionIcon>
+                          </Tooltip>
+                        </Popover.Target>
+                        <Popover.Dropdown p="xs">
+                          <Stack gap={6} role="group" aria-label="Columns">
+                            <Text size="xs" fw={700} c="dimmed">Columns</Text>
+                            {CELL_PICKER_COLUMNS.filter((column) => column.key !== "name").map((column) => (
+                              <Checkbox
+                                key={column.key}
+                                size="xs"
+                                label={column.menuLabel ?? column.label}
+                                checked={visibleColumns.includes(column.key)}
+                                onChange={() => updateVisibleColumns(toggleCellPickerColumn(visibleColumns, column.key))}
+                              />
+                            ))}
+                            <Divider />
+                            <Button
+                              size="compact-xs"
+                              variant="subtle"
+                              disabled={cellPickerColumnsAreDefault(visibleColumns)}
+                              onClick={() => updateVisibleColumns([...DEFAULT_CELL_PICKER_COLUMNS])}
+                            >
+                              Reset to default
+                            </Button>
+                          </Stack>
+                        </Popover.Dropdown>
+                      </Popover>
+                    </Table.Th>
+                    {visibleColumns.map((key) =>
+                      renderCellSortHeader(key, cellPickerColumn(key).label, cellPickerColumn(key).kind === "number"))}
                   </Table.Tr>
                 </Table.Thead>
               </>
@@ -2678,7 +2790,7 @@ function AddEntriesModal({
               {visibleFolders.flatMap((folder) => renderFolderRows(folder, 0))}
               {(!branchOnly || !currentFolderId) && (
                 <Table.Tr>
-                  <Table.Td colSpan={mode === "cell" ? 6 : 2}>
+                  <Table.Td colSpan={mode === "cell" ? visibleColumns.length + 1 : 2}>
                     <Group gap={6}>
                       <IconFolder size={14} color="var(--mantine-color-gray-6)" />
                       <Text size="xs" fw={700} c="dimmed">
@@ -2720,8 +2832,9 @@ function AddEntriesModal({
                         }
                       }}
                     >
-                      <Table.Td w={42}>
+                      <Table.Td w={CELL_PICKER_SELECTION_COLUMN_WIDTH}>
                         <Checkbox
+                          styles={CELL_PICKER_CENTERED_CHECKBOX}
                           checked={added || selected.has(key)}
                           disabled={added}
                           aria-label={`${selected.has(key) ? "Remove" : "Add"} ${cell.name} ${selected.has(key) ? "from" : "to"} selection`}
@@ -2756,7 +2869,7 @@ function AddEntriesModal({
                           )}
                         </Group>
                       </Table.Td>
-                      <CellPickerMetricCells cell={cell} selected={selected.has(key)} />
+                      <CellPickerColumnCells cell={cell} columns={visibleColumns} selected={selected.has(key)} />
                     </Table.Tr>
                   );
                 })}
@@ -2774,8 +2887,8 @@ function AddEntriesModal({
                       onMouseDown={preventShiftTextSelection}
                       onClick={(event) => toggleEntry(entry, event)}
                     >
-                      <Table.Td w={42}>
-                        <Checkbox checked={added || selected.has(key)} disabled={added} readOnly />
+                      <Table.Td w={CELL_PICKER_SELECTION_COLUMN_WIDTH}>
+                        <Checkbox styles={CELL_PICKER_CENTERED_CHECKBOX} checked={added || selected.has(key)} disabled={added} readOnly />
                       </Table.Td>
                       <Table.Td>
                         <Group gap={6} pl={16}>

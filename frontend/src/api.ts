@@ -1012,6 +1012,14 @@ export interface CellSummary {
     format: string | null;
     technique: string | null;
   }[];
+  /** Optional picker column sets (Spec 133 Part A), present only when requested. */
+  instrument?: string | null;
+  channel?: string | null;
+  barcode?: string | null;
+  test_start?: string | null;
+  folder_names?: string[];
+  replicate_group_names?: string[];
+  analysis_count?: number;
 }
 
 export interface RecordedMass {

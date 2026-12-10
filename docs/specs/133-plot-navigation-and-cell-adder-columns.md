@@ -268,4 +268,28 @@ folders are for).
 
 ## Decisions taken during implementation
 
-(None yet.)
+**Part A**
+- **Which source.** Instrument, Channel and Barcode come from the tail source (the one still
+  tracked); Test start from the first source. A value the source does not record shows "—".
+- **Analyses** counts the analyses that hold the Cell directly or through a replicate group,
+  each analysis once.
+- **Column sets.** `GET /api/cells?picker_columns=` takes three sets: `source_details`
+  (instrument, channel, barcode, test start: one query), `membership` (folder and replicate group
+  names: two queries) and `analysis_use` (one query over `selection.entries`, plus one for the
+  groups it names). Active mass, Nominal capacity, Sources, File type and Notes need no set: the
+  picker list already carries them. An unknown set is refused (422).
+- **No new index.** The four source-detail columns are short text stored before `header_meta`
+  in the row, so reading them never walks the header's overflow pages; only an extra row lookup
+  per source. Measured below, so no migration was added.
+- **Columns control** is a popover of real checkboxes (with Reset to default), not a Mantine
+  Menu: Menu forces `role="menuitem"`, which cannot announce a checked state.
+- **A hidden column keeps nothing hidden.** Hiding a column clears its filter, and if the picker
+  was sorted by it, the sort returns to Added, newest first (or none if Added is hidden too).
+- The default column set is stored as no preference, so a later change of defaults reaches users
+  who never changed theirs.
+- **Timing** (`scripts/benchmark_cell_picker_columns.py`, 5,000 Cells, 1–3 sources each with a
+  100 KB header, 200 analyses; route function plus JSON, median of warm runs): default columns
+  525 ms before and 554 ms after in a first pair of runs; interleaved re-runs gave 562/727 ms
+  before and 676/695 ms after, so the difference is within this machine's noise (the default path
+  runs the same queries as before). Every optional column on: 604 ms. Final numbers are in the
+  review document.
