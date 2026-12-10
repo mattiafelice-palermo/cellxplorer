@@ -12,7 +12,10 @@ It then:
 2. builds the cache of "after" from scratch with ``cache.build``, timing each
    stage of the real build (parse, checks, per-cycle, raw Parquet publish,
    Time/Capacity preparation, writes), plus the header read done beside it;
-3. prototypes each piece of an incremental build against the "before" cache
+3. builds the grown file for real at the same path as its previous versions,
+   with and without reading only the new records (Spec 132.4's implementation),
+   and checks every cache file equals the full build's;
+4. prototypes each piece of an incremental build against the "before" cache
    and checks it gives exactly what the full build gave: the per-cycle table
    from the last old cycle on, the Time/Capacity phase capacity from the start
    of the last old (cycle, phase) run, the raw Parquet written from the old
@@ -294,6 +297,45 @@ def _incremental_prototype(level: str, after: Path, old_hash: str, keep: int, id
     return round(time.perf_counter() - started, 4), marks, ok
 
 
+def _implementation(work: Path, members, member: bytes, keep: int, total: int, full_hash: str,
+                    repeat: int) -> dict:
+    """The real ``cache.build`` of the grown file at the same path as its previous version.
+
+    B: the previous version was itself an incremental build, so it kept the
+    records digest (a chain of three versions). A: record reads switched off.
+    Outputs are compared byte for byte with the full build of the same content.
+    """
+    from unittest.mock import patch
+
+    from app.services import cache, incremental_build, parsing
+
+    results: dict = {}
+    full_dir = cache._dir(full_hash)
+    for level in ("A", "B"):
+        times = []
+        for run in range(repeat):
+            live = work / f"live-{level}-{run}" / "running-test.ndax"
+            live.parent.mkdir(parents=True, exist_ok=True)
+            chain = [max(1, keep // 2), keep, total]
+            with patch.object(incremental_build, "RECORD_READS_ENABLED", level == "B"):
+                for step, count in enumerate(chain):
+                    _write_ndax(live, members, _truncated_member(member, count), f"{level}-{run}-{step}-{work.name}")
+                    file_hash = parsing.compute_hash(live)
+                    incremental_build.reset_statistics()
+                    started = time.perf_counter()
+                    cache.build(file_hash, live)
+                    elapsed = time.perf_counter() - started
+            times.append(elapsed)
+            outcome = incremental_build.statistics()
+            built = cache._dir(file_hash)
+            names = sorted(path.name for path in built.iterdir())
+            same = names == sorted(path.name for path in full_dir.iterdir()) and all(
+                (built / name).read_bytes() == (full_dir / name).read_bytes() for name in names
+            )
+        results[level] = {"build_s": round(min(times), 4), "outcome": outcome, "bytes_equal_full_build": same}
+    return results
+
+
 def _run_start(cycles, phases, joint: int) -> int:
     """First row of the (cycle, phase) run that holds row ``joint``."""
     start = joint
@@ -411,6 +453,8 @@ def _case(work: Path, base: Path, tile: int, fraction: float, repeat: int) -> di
     t_consecutive, _ = _time(cache._consecutive_time_metadata, new_raw, repeat=repeat)
     t_encode_phases, _ = _time(time_capacity_derived.encode_phases, phases_new, repeat=repeat)
 
+    implementation = _implementation(work, members, member, keep, total_records, new_hash, repeat)
+
     # End-to-end prototypes: A parses everything, B reads only the new records.
     prototypes = {}
     for level in ("A", "B"):
@@ -478,6 +522,7 @@ def _case(work: Path, base: Path, tile: int, fraction: float, repeat: int) -> di
             "encode_phases_full": t_encode_phases,
         },
         "incremental_prototype": prototypes,
+        "implementation": implementation,
     }
 
 
@@ -509,8 +554,10 @@ def run(args) -> dict:
                     report["cases"].append(case)
                     print(f"source {number} tile {tile} fraction {fraction}: "
                           f"{case['records_after']} records, full build {case['full_build_s']['build_total']} s, "
-                          f"incremental A {case['incremental_prototype']['A']['wall_s']} s, "
-                          f"B {case['incremental_prototype']['B']['wall_s']} s, "
+                          f"implementation A {case['implementation']['A']['build_s']} s, "
+                          f"B {case['implementation']['B']['build_s']} s "
+                          f"(prototype A {case['incremental_prototype']['A']['wall_s']} s, "
+                          f"B {case['incremental_prototype']['B']['wall_s']} s), "
                           f"checks {all(case['checks'].values())} "
                           f"{[v for lv in case['incremental_prototype'].values() for v in lv.values() if isinstance(v, bool)]}",
                           flush=True)
@@ -545,10 +592,18 @@ def _summary(cases: list[dict]) -> dict:
                         for key in rows[0]["incremental_prototype"][level]["steps_s"]}
                 for level in ("A", "B")
             },
+            "median_implementation_build_s": {
+                level: round(statistics.median(c["implementation"][level]["build_s"] for c in rows), 4)
+                for level in ("A", "B")
+            },
+            "implementation_outcomes": sorted({
+                key for c in rows for level in ("A", "B") for key in c["implementation"][level]["outcome"]
+            }),
             "all_checks_pass": all(
                 all(c["checks"].values())
                 and all(v for level in c["incremental_prototype"].values() for k, v in level.items()
                         if isinstance(v, bool))
+                and all(level["bytes_equal_full_build"] for level in c["implementation"].values())
                 for c in rows
             ),
         }

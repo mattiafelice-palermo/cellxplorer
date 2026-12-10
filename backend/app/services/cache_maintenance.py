@@ -144,8 +144,9 @@ def _scientific_directories() -> list[Path]:
     return [
         directory
         for prefix in CACHE_DIR.iterdir()
-        # "tmp" holds Spec 128 staging copies (cache.STAGING_DIR_NAME), not hashes.
-        if prefix.is_dir() and prefix.name not in {"analysis", "tmp"}
+        # "tmp" holds Spec 128 staging copies (cache.STAGING_DIR_NAME) and
+        # "incremental" Spec 132.4's previous-cache pointers, not hashes.
+        if prefix.is_dir() and prefix.name not in {"analysis", "tmp", "incremental"}
         for directory in prefix.iterdir()
         if directory.is_dir()
     ]
