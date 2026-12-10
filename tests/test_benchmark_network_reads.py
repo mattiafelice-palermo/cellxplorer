@@ -68,6 +68,37 @@ class BenchmarkNetworkReadsTests(unittest.TestCase):
             workbooks = report["modes"]["workbooks"]["result"]
             self.assertEqual((workbooks["files"], workbooks["result_mismatches"], workbooks["errors"]), (1, 0, 0))
 
+    def test_spec_132_1_copy_and_phase_modes_are_private_and_read_only(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory) / "Private Folder Name"
+            folder.mkdir()
+            for index, source in enumerate(sorted(GOLDEN.glob("*.ndax"))[:3]):
+                shutil.copyfile(source, folder / f"secret_cell_{index}.ndax")
+            before = snapshot(folder)
+            report_path = Path(directory) / "report.json"
+            completed = run_script(
+                str(folder), "--modes", "copy-variants,copy-matrix,phase-reads", "--rounds", "1",
+                "--copy-threads", "2", "--matrix", "path-stats:2,lean-info:2,lean-info-exact:2,win-minimal:2",
+                "--no-size-pass", "--max-file-bytes", str(10**9), "--json", str(report_path),
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual(snapshot(folder), before)
+            text = report_path.read_text(encoding="utf-8")
+            for private in ("secret", "Private", "golden", directory):
+                self.assertNotIn(private, text)
+                self.assertNotIn(private, completed.stdout)
+            report = json.loads(text)
+            variants = report["modes"]["copy-variants"]["result"]["rounds"][0]
+            self.assertEqual(variants["errors"], 0)
+            self.assertTrue(all(entry["handle_vs_path_stat_mismatches"] == 0
+                                for entry in variants["variants"].values()))
+            runs = report["modes"]["copy-matrix"]["result"]["runs"]
+            self.assertEqual(len(runs), 4)
+            self.assertTrue(all(not run["errors"] and run["changed_during_read"] == 0 for run in runs))
+            phases = report["modes"]["phase-reads"]["result"]
+            self.assertEqual({name: phases[name]["errors"] for name in phases},
+                             {"header_hint": 0, "quick_voltage_preview": 0})
+
     def test_failing_sources_are_counted_and_never_named_on_any_stream(self):
         import zipfile
 

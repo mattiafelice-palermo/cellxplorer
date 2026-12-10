@@ -144,8 +144,9 @@ def _scientific_directories() -> list[Path]:
     return [
         directory
         for prefix in CACHE_DIR.iterdir()
-        # "tmp" holds Spec 128 staging copies (cache.STAGING_DIR_NAME), not hashes.
-        if prefix.is_dir() and prefix.name not in {"analysis", "tmp"}
+        # "tmp" holds Spec 128 staging copies (cache.STAGING_DIR_NAME) and
+        # "incremental" Spec 132.4's previous-cache pointers, not hashes.
+        if prefix.is_dir() and prefix.name not in {"analysis", "tmp", "incremental"}
         for directory in prefix.iterdir()
         if directory.is_dir()
     ]
@@ -333,6 +334,7 @@ def cleanup_eligible_scientific(db: Session) -> dict[str, int]:
             continue
         removed += cache.remove_hash_cache(directory.name, cache_dir=CACHE_DIR)
         cleaned += 1
+    _prune_incremental_pointers()
     return {
         "bytes_removed": removed,
         "items_removed": cleaned,
@@ -487,14 +489,9 @@ class WarmupCoordinator:
                         expected_data_signature=expected_signature,
                     )
                     is not None
-                    and analysis_cache.load_latest_thumbnail(
-                        analysis.id,
-                        str(plot.get("id")),
-                        "preview",
-                        expected_data_signature=expected_signature,
-                    )
-                    is not None
                 ):
+                    # Spec 132.6 D2: the row thumbnail is the prepared state;
+                    # the hover thumbnail is made on first hover.
                     continue
                 tasks.append(
                     {
@@ -653,6 +650,22 @@ class WarmupCoordinator:
 
             current = background_jobs.get_job(self._job_id) if self._job_id is not None else None
             if current and current.get("status") in {"running", "paused"}:
+                # Spec 132.2 U4: an older queued revision of the same plot is
+                # retired now, not walked again (a signature each) when reached.
+                replaced = {(task["analysis_id"], task["plot_id"]) for task in additions}
+                for task in self._tasks[self._next_index :]:
+                    if task.get("cancelled") or (task["analysis_id"], task["plot_id"]) not in replaced:
+                        continue
+                    task["cancelled"] = True
+                    task["activity_state"] = "superseded"
+                    background_jobs.record_result(
+                        self._job_id,
+                        task["id"],
+                        status="skipped",
+                        detail="Superseded by newer source or analysis data",
+                        error=None,
+                        counter="skipped",
+                    )
                 self._tasks.extend(additions)
                 background_jobs.append_items(
                     self._job_id,
@@ -944,16 +957,11 @@ class WarmupCoordinator:
                     "saved",
                     expected_data_signature=completed_task["expected_data_signature"],
                 )
-                has_preview = analysis_cache.load_latest_thumbnail(
-                    completed_task["analysis_id"],
-                    completed_task["plot_id"],
-                    "preview",
-                    expected_data_signature=completed_task["expected_data_signature"],
-                )
-                if has_saved is None or has_preview is None:
+                # Spec 132.6 D2: the hover thumbnail is made on first hover.
+                if has_saved is None:
                     status = "failed"
-                    detail = "Thumbnail pair was not persisted"
-                    error = "Saved-row and hover thumbnails are both required"
+                    detail = "Thumbnail was not persisted"
+                    error = "The saved-row thumbnail is required"
             if error:
                 # A completed scan is only reusable when every item actually
                 # reached durable storage. Let the next idle pass rebuild the
@@ -1079,11 +1087,16 @@ def invalidate_cell_dependents(
     reason: str = "source_update",
     update_batch_key: str | None = None,
     added_cycles: int | None = None,
+    defer_warmup: bool = False,
 ) -> dict[str, Any]:
     """Invalidate visual caches after the cell's data-affecting inputs changed.
 
     Covers both newly adopted source bytes and edits to cell properties that
     enter the cache key (name, archived flag, mass/capacity/area overrides).
+
+    ``defer_warmup`` (Spec 132.2 U4): the caller queues the affected analyses'
+    saved plots once, with ``queue_warmup_for_analyses``, after a batch of
+    updates, instead of once per updated source.
     """
     replicate_group_ids = {
         row[0]
@@ -1101,7 +1114,7 @@ def invalidate_cell_dependents(
         analysis_cache.delete_analysis_artifacts(analysis_id)
 
     queued = {"analyses": len(affected), "plots": 0}
-    if affected and queue_warmup and load_policy(db).warmup_enabled:
+    if affected and queue_warmup and not defer_warmup and load_policy(db).warmup_enabled:
         queued = warmup.enqueue_analyses(db, affected)
     if affected:
         if reason in {"source_update", "continuation_attached"}:
@@ -1126,6 +1139,8 @@ def invalidate_cell_dependents(
             f"queued {queued['plots']} saved plot"
             f"{'s' if queued['plots'] != 1 else ''} for refresh."
             if queued["plots"]
+            else f"{cause} invalidated cached plots of {titles}; their refresh is queued after the update."
+            if defer_warmup and queue_warmup
             else f"{cause} invalidated cached plots of {titles}; their refresh is already queued."
         )
         record_activity(
@@ -1148,6 +1163,13 @@ def invalidate_cell_dependents(
         "analysis_ids": sorted(affected),
         "queued_plots": queued["plots"],
     }
+
+def queue_warmup_for_analyses(db: Session, analysis_ids: set[int]) -> dict[str, int]:
+    """Queue the saved plots of analyses a batch of updates invalidated (Spec 132.2 U4)."""
+    if not analysis_ids or not load_policy(db).warmup_enabled:
+        return {"analyses": len(analysis_ids), "plots": 0}
+    return warmup.enqueue_analyses(db, set(analysis_ids))
+
 
 _maintenance_stop = threading.Event()
 _maintenance_thread: threading.Thread | None = None
@@ -1175,6 +1197,19 @@ def _sweep_staging_copies() -> None:
         logger.info("removed %d expired inspection copies", expired)
 
 
+def _prune_incremental_pointers() -> None:
+    """Spec 132.4: pointers of grown sources whose cache is gone, and crash leftovers."""
+    try:
+        from . import incremental_build
+
+        pruned = incremental_build.prune_pointers()
+    except Exception:
+        logger.exception("could not prune incremental build pointers")
+        return
+    if pruned:
+        logger.info("removed %d stale incremental build pointers", pruned)
+
+
 def _idle_database_maintenance() -> None:
     """Bounded incremental vacuum once auto_vacuum is incremental (Spec 128)."""
     from ..db import engine
@@ -1188,9 +1223,11 @@ def _maintenance_loop() -> None:
 
     apply_background_thread_priority()
     _sweep_staging_copies()
+    _prune_incremental_pointers()
     configure_from_database()
     while not _maintenance_stop.wait(300):
         _sweep_staging_copies()
+        _prune_incremental_pointers()
         _idle_database_maintenance()
         db = SessionLocal()
         try:

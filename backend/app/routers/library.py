@@ -6,6 +6,7 @@ import logging
 import math
 import os
 import threading
+import time
 from collections import OrderedDict
 from functools import lru_cache
 from time import monotonic
@@ -13,7 +14,6 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from time import sleep as _sleep
 from typing import Literal
 from uuid import uuid4
 
@@ -44,6 +44,7 @@ from ..services import database_maintenance, network_paths
 from ..services.activity_log import record_activity
 from ..services import maccor_metadata
 from ..services import cloud_files
+from ..services import power_state
 from ..services import source_location
 from ..services.cloud_files import stat_cloud_only
 from ..services.source_extensions import MACCOR_CHANNEL_FORMAT, extension_key
@@ -66,6 +67,12 @@ def _load_analysis_engine():
     from ..services import analysis_engine
 
     return analysis_engine
+
+
+def _load_cache_maintenance():
+    from ..services import cache_maintenance
+
+    return cache_maintenance
 
 
 def _load_cache():
@@ -1947,14 +1954,41 @@ def _online_only_unread_result(source_job: dict, size: int, mtime_ns: int) -> di
     return {"id": source_job["id"], "location_status": ONLINE_ONLY_CHECK_STATUS, "hash": None}
 
 
+# Spec 132.2 review L2: what a source skipped for an unchanged size and date shows.
+UNCHANGED_NOT_READ_DETAIL = "Size and date unchanged since the last check; not read"
+
 def _source_check_worker(job: dict) -> dict:
     path = Path(job["path"])
-    if not path.exists():
-        return {"id": job["id"], "location_status": "offline", "hash": None}
+    # Review L6: one stat answers "is it there" too; a separate exists() was
+    # another round trip to the share (Python 3.14 does not route it via stat).
     try:
         stat = path.stat()
     except OSError:
         return {"id": job["id"], "location_status": "offline", "hash": None}
+    if (
+        job.get("skip_unchanged")
+        and job.get("location_status") not in {"offline", "changing"}
+        and source_location.snapshot_matches_registered(
+            # Spec 132.2 review L3: the stored stat counts only when it is the
+            # registered content's (its size agrees), as for metadata checks.
+            status=job.get("location_status"),
+            observed_size=job.get("observed_size"),
+            observed_mtime_ns=job.get("observed_mtime_ns"),
+            registered_size=job.get("registered_size"),
+            size=stat.st_size,
+            mtime_ns=stat.st_mtime_ns,
+        )
+    ):
+        # Spec 132.2 D4: the size and date the last check recorded are
+        # unchanged, so the source is not read; the rule automatic checks use.
+        return {
+            "id": job["id"],
+            "location_status": "online",
+            "hash": job["hash"],
+            "size": stat.st_size,
+            "mtime_ns": stat.st_mtime_ns,
+            "not_read": True,
+        }
     if stat_cloud_only(stat):
         unread = _online_only_unread_result(job, stat.st_size, stat.st_mtime_ns)
         # Read only with Download without asking on, and even then a
@@ -1964,17 +1998,41 @@ def _source_check_worker(job: dict) -> dict:
             and job.get("location_status") in {"online", "changed"}
         ):
             return unread
+    staged = cache.hash_into_staging_copy(path, peers=int(job.get("staging_peers") or 1)) if job.get("stage_copy") else None
+    if staged is not None:
+        fingerprint, copy = staged
+        changed = fingerprint.hash != job["hash"]
+        result = {
+            "id": job["id"],
+            "location_status": "changed" if changed else "online",
+            "hash": fingerprint.hash,
+            "size": fingerprint.size,
+            "mtime_ns": fingerprint.mtime_ns,
+            "hashed": True,
+        }
+        if changed:
+            # The update parses these bytes instead of reading the share again.
+            result["check_copy"] = str(copy)
+            result["copied_at_ns"] = time.time_ns()
+        else:
+            cache.discard_registration_copy(copy)
+        return result
     try:
         current_hash = parsing.compute_hash(path)
-        stat = path.stat()
+        final = path.stat()
     except OSError:
         return {"id": job["id"], "location_status": "offline", "hash": None}
+    if (stat.st_size, stat.st_mtime_ns) != (final.st_size, final.st_mtime_ns):
+        # Spec 132.2 review M1: the stat recorded here lets later checks skip
+        # the file (D4), so it must belong to the hashed bytes. A source that
+        # moved during the read is "changing" and read again next time.
+        return {"id": job["id"], "location_status": "deferred", "hash": None, "hashed": True}
     return {
         "id": job["id"],
         "location_status": "changed" if current_hash != job["hash"] else "online",
         "hash": current_hash,
-        "size": stat.st_size,
-        "mtime_ns": stat.st_mtime_ns,
+        "size": final.st_size,
+        "mtime_ns": final.st_mtime_ns,
         "hashed": True,
     }
 
@@ -2068,6 +2126,167 @@ def _update_source_check_job(job_id: int, **values) -> None:
             _source_check_jobs[job_id].update(values)
 
 
+# Spec 132.3 P3: a check the user starts while the automatic (scheduled)
+# check runs takes over. The automatic one is asked to stop at its next file
+# boundary or wait, and the new check starts once it has stopped, from the
+# library as it then is, so no source is updated by both.
+SCHEDULED_STOP_WAIT_SECONDS = 120.0
+SUPERSEDED_MESSAGE = "Stopped for the check you started"
+STOPPING_MESSAGE = "Stopping for the check you started"
+
+
+_wake_condition = threading.Condition()
+_wake_generation = 0
+
+
+def _sleep(seconds: float) -> bool:
+    """Sleep like ``time.sleep``; True when a stop request woke it early (Spec 132.3 P3)."""
+    with _wake_condition:
+        generation = _wake_generation
+        return bool(_wake_condition.wait_for(lambda: _wake_generation != generation, timeout=max(0.0, seconds)))
+
+
+def _waiter_pause(seconds: float) -> None:
+    """One step of a check waiting for the scheduled one to stop (a test hook)."""
+    time.sleep(seconds)
+
+
+def _wake_sleepers() -> None:
+    global _wake_generation
+    with _wake_condition:
+        _wake_generation += 1
+        _wake_condition.notify_all()
+
+
+def _start_early_update(job_id: int, update_state: dict) -> None:
+    """Count an update that starts while the check is still running (Spec 132.3 P1)."""
+    with _source_check_job_lock:
+        live = _source_check_jobs.get(job_id)
+        if live is None:
+            return
+        live["update_total"] = live.get("update_total", 0) + 1
+        background_total = live.get("total", 0) + live["update_total"]
+    if update_state.get("background_job_id") is not None:
+        background_jobs.update_job(update_state["background_job_id"], total=background_total)
+
+
+def _changed_source_signature(job_id: int, file_id: int) -> dict | None:
+    with _source_check_job_lock:
+        job = _source_check_jobs.get(job_id) or {}
+        signature = (job.get("changed_source_signatures") or {}).get(file_id)
+        return dict(signature) if signature else None
+
+
+def _source_check_stop_requested(job_id: int) -> bool:
+    with _source_check_job_lock:
+        job = _source_check_jobs.get(job_id)
+        return bool(job and job.get("stop_requested"))
+
+
+def _sleep_unless_stopped(job_id: int, seconds: float) -> bool:
+    """Wait ``seconds``, waking early when the job is asked to stop. True when stopped."""
+    deadline = monotonic() + max(0.0, float(seconds))
+    remaining = max(0.0, float(seconds))
+    while True:
+        if _source_check_stop_requested(job_id):
+            return True
+        if _sleep(remaining) is not True:
+            # Slept the whole time (or a test's stand-in returned at once).
+            return _source_check_stop_requested(job_id)
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            return _source_check_stop_requested(job_id)
+
+
+def _check_covers_scheduled(params: dict, scheduled: dict) -> bool:
+    """Spec 132.3 review M1: the user's check does all the scheduled one would.
+
+    It checks every Cell (the scheduled check's tracked tails are among all
+    ordered sources) and updates when the scheduled check would update.
+    Otherwise both run, as before.
+    """
+    if params.get("cell_ids") is not None:
+        return False
+    if params.get("source_scope") not in {"all_ordered_sources", "tracked_tails"}:
+        return False
+    return bool(params.get("update_after_check")) or not scheduled.get("update_after_check")
+
+
+def _request_scheduled_source_check_stop(params: dict | None = None) -> int | None:
+    """Ask a running scheduled check to stop; its id, or None when none runs.
+
+    With ``params`` (the user's check), only when that check covers it.
+    """
+    with _source_check_job_lock:
+        for job_id, job in _source_check_jobs.items():
+            if job.get("status") == "running" and job.get("trigger") == "scheduled":
+                if params is not None and not _check_covers_scheduled(params, job):
+                    return None
+                job["stop_requested"] = True
+                if job.get("background_job_id") is not None:
+                    # Review L1: Activity shows the handover while the check
+                    # stops. Written under the lock while it still runs, so a
+                    # check that has just finished keeps its final text.
+                    background_jobs.update_job(job["background_job_id"], description=STOPPING_MESSAGE)
+                break
+        else:
+            return None
+    _wake_sleepers()
+    return job_id
+
+
+def _wait_for_source_check_to_stop(job_id: int, timeout: float) -> None:
+    """Wait (bounded) until a source check job is no longer running."""
+    waited = 0.0
+    while waited < timeout:
+        with _source_check_job_lock:
+            job = _source_check_jobs.get(job_id)
+            if not job or job.get("status") != "running":
+                return
+        # Wake again each step: a stop request that landed between the
+        # sleeper's flag check and the start of its wait (review L2) is then
+        # seen 0.2 s later instead of after its whole delay.
+        _wake_sleepers()
+        # Not ``_sleep``: two waiting checks would end each other's pause at
+        # once and run through the 120 s cap in milliseconds (round 2 L-a).
+        _waiter_pause(0.2)
+        waited += 0.2  # counted, not timed: a test's stand-in returns at once
+
+
+def _close_stopped_source_check(job_id: int, *, updates_stopped: bool = False) -> None:
+    """Mark what a stopped check left unfinished; the check that took over covers it.
+
+    Review L7: only a check that really left work undone counts as stopped,
+    and its unfinished Activity items say so instead of staying "processing".
+    """
+    unfinished: list[int] = []
+    with _source_check_job_lock:
+        job = _source_check_jobs.get(job_id)
+        if not job or not job.get("stop_requested"):
+            return
+        for row in job["files"]:
+            if row["status"] in {"queued", "checking", "waiting_retry", "updating"}:
+                row["status"] = "skipped"
+                row["error"] = SUPERSEDED_MESSAGE
+                unfinished.append(row["file_id"])
+        # Round 2 M-a: files still changing with retries left are unfinished
+        # too, even when the stop came between the first pass and a retry.
+        retries_left = (
+            bool(job.get("deferred_file_ids"))
+            and job.get("retry_attempt", 0) < job.get("retry_count", 0)
+            and job.get("retries_stopped") != "next_scheduled_check"
+        )
+        if not unfinished and not updates_stopped and not retries_left:
+            return  # it had finished everything before the request arrived
+        job["superseded"] = True
+        background_job_id = job.get("background_job_id")
+    if background_job_id is not None:
+        for file_id in unfinished:
+            background_jobs.update_item(
+                background_job_id, file_id, status="skipped", detail=SUPERSEDED_MESSAGE,
+            )
+
+
 def _update_source_check_file(job_id: int, file_id: int, **values) -> None:
     background_job_id = None
     with _source_check_job_lock:
@@ -2088,7 +2307,47 @@ def _update_source_check_file(job_id: int, file_id: int, **values) -> None:
         )
 
 
+# Spec 132.2 U1/U2: local copies the check made of changed network sources,
+# by job and file, for the update to parse. Kept out of the job snapshot (the
+# API never sees staging paths) and bounded like registration copies.
+_check_copies_lock = threading.Lock()
+_check_copies: dict[int, dict[int, dict]] = {}
+
+
+def _keep_check_copy(job_id: int, file_id: int, result: dict) -> None:
+    copy = result.pop("check_copy", None)
+    copied_at_ns = result.pop("copied_at_ns", None)
+    if copy is None:
+        return
+    with _check_copies_lock:
+        held = _check_copies.setdefault(job_id, {})
+        used = sum(int(entry["size"]) for entry in held.values())
+        if file_id not in held and used + int(result["size"]) <= cache.REGISTRATION_COPY_BUDGET_BYTES:
+            held[file_id] = {
+                "path": copy,
+                "hash": result["hash"],
+                "size": int(result["size"]),
+                "mtime_ns": int(result["mtime_ns"]),
+                "copied_at_ns": int(copied_at_ns),
+            }
+            return
+    cache.discard_registration_copy(copy)
+
+
+def _take_check_copy(job_id: int, file_id: int) -> dict | None:
+    with _check_copies_lock:
+        return _check_copies.get(job_id, {}).pop(file_id, None)
+
+
+def _discard_check_copies(job_id: int) -> None:
+    with _check_copies_lock:
+        held = _check_copies.pop(job_id, {})
+    for entry in held.values():
+        cache.discard_registration_copy(entry["path"])
+
+
 def _record_source_check_result(job_id: int, db: Session, source_job: dict, result: dict) -> None:
+    _keep_check_copy(job_id, source_job["id"], result)
     status = result.get("location_status", "error")
     sf = db.get(SourceFile, source_job["id"])
     if sf is not None and status in {"online", "changed", "offline", "deferred"}:
@@ -2144,7 +2403,10 @@ def _record_source_check_result(job_id: int, db: Session, source_job: dict, resu
             source_job["id"],
             status=display_status,
             detail=(
-                "Source matches the registered checksum"
+                # Spec 132.2 review L2: a source skipped by D4 was not read.
+                UNCHANGED_NOT_READ_DETAIL
+                if status == "online" and result.get("not_read")
+                else "Source matches the registered checksum"
                 if status == "online"
                 else "Source was still changing and will be checked again"
                 if status == "deferred"
@@ -2219,7 +2481,9 @@ def _record_source_retry_result(
                 else status
             ),
             detail=(
-                "Source is stable and matches the registered checksum"
+                UNCHANGED_NOT_READ_DETAIL
+                if status == "online" and result.get("not_read")
+                else "Source is stable and matches the registered checksum"
                 if status == "online"
                 else "Source is still changing"
                 if status == "deferred"
@@ -2311,7 +2575,8 @@ def _run_metadata_source_checks(
                 f"{'s' if len(candidates) != 1 else ''}"
             ),
         )
-    _sleep(stability_seconds)
+    if _sleep_unless_stopped(job_id, stability_seconds):
+        return
 
     second_results = _source_stat_batches(
         candidates,
@@ -2326,6 +2591,8 @@ def _run_metadata_source_checks(
         )
 
     for source_job in candidates:
+        if _source_check_stop_requested(job_id):
+            return
         first = first_by_id[source_job["id"]]
         second = second_by_id[source_job["id"]]
         if second["location_status"] == "offline":
@@ -2398,7 +2665,8 @@ def _retry_deferred_sources_once(
         if first_by_id[source_job["id"]].get("location_status") == "online"
     ]
     if stable_candidates:
-        _sleep(stability_seconds)
+        if _sleep_unless_stopped(job_id, stability_seconds):
+            return
         second_results = _source_stat_batches(
             stable_candidates,
             batch_size=batch_size,
@@ -2409,6 +2677,8 @@ def _retry_deferred_sources_once(
         second_by_id = {}
 
     for source_job in jobs:
+        if _source_check_stop_requested(job_id):
+            return
         first = first_by_id[source_job["id"]]
         if first.get("location_status") != "online":
             _record_source_retry_result(job_id, db, source_job, first)
@@ -2497,7 +2767,7 @@ def _run_deferred_source_retries(
 
     for attempt in range(1, retry_count + 1):
         snapshot = _source_check_job_snapshot(job_id)
-        if not snapshot or not snapshot.get("deferred_file_ids"):
+        if not snapshot or not snapshot.get("deferred_file_ids") or snapshot.get("stop_requested"):
             break
         retry_at = datetime.now(timezone.utc).timestamp() + delay_seconds + stability_seconds
         if deadline and retry_at >= deadline.timestamp():
@@ -2544,7 +2814,8 @@ def _run_deferred_source_retries(
                     f"{'s' if len(retry_jobs) != 1 else ''} in {_humanised_delay(delay_seconds)}"
                 ),
             )
-        _sleep(delay_seconds)
+        if _sleep_unless_stopped(job_id, delay_seconds):
+            break
         _update_source_check_job(job_id, phase="retrying", retry_next_at=None)
         if background_job_id is not None:
             background_jobs.update_job(
@@ -2578,8 +2849,164 @@ def _run_source_check_job(
     retry_deadline_at: str | None = None,
 ) -> None:
     apply_background_thread_priority()
+    source_location.forget_recent_stats()  # Spec 132.3 P5
     db = SessionLocal()
+    ready_cell_ids: set[int] = set()
+    updated_file_ids: list[int] = []
+    update_errors: list[dict] = []
+    update_batch_key = uuid4().hex
+    # Spec 132.2 U4: the analyses whose saved plots the updates made
+    # stale, queued for preparation once after the loop.
+    deferred_warmup: set[int] = set()
+    update_done: set[int] = set()
+    update_state = {
+        "background_job_id": (_source_check_job_snapshot(job_id) or {}).get("background_job_id"),
+    }
+
+    def queue_deferred_warmup() -> None:
+        if not deferred_warmup:
+            return
+        try:
+            _load_cache_maintenance().queue_warmup_for_analyses(db, set(deferred_warmup))
+            deferred_warmup.clear()
+        except Exception:  # the updates stand; preparation also runs when idle
+            logger.exception("could not queue saved plots after the source update")
+
+    def record_update_results() -> None:
+        _update_source_check_job(
+            job_id,
+            updated=len(updated_file_ids),
+            updated_file_ids=updated_file_ids,
+            ready_cell_ids=sorted(ready_cell_ids),
+            update_errors=update_errors,
+        )
+
     try:
+
+        def update_changed_source(file_id: int) -> None:
+            """Adopt one changed source (Spec 132.3 P1: also while other files are still copied)."""
+            update_done.add(file_id)
+            sf = db.get(SourceFile, file_id)
+            source_job = next((item for item in jobs if item["id"] == file_id), None)
+            signature = _changed_source_signature(job_id, file_id)
+            if sf is None or source_job is None:
+                _record_source_adoption_skip(
+                    job_id,
+                    file_id,
+                    reason_code="detached",
+                    message="Source was detached from the Cell before update adoption",
+                )
+                return
+            adoption_skip = _source_adoption_skip_reason(db, source_job, sf, signature)
+            if adoption_skip is not None:
+                reason_code, reason = adoption_skip
+                _record_source_adoption_skip(
+                    job_id,
+                    file_id,
+                    reason_code=reason_code,
+                    message=reason,
+                )
+                return
+            _update_source_check_file(job_id, file_id, status="updating")
+            error = None
+            try:
+                if scan_mode == "metadata" and signature:
+                    updated_sf = scanner.update_source_from_path_if_stable(
+                        db,
+                        sf,
+                        expected_size=signature["size"],
+                        expected_mtime_ns=signature["mtime_ns"],
+                        update_batch_key=update_batch_key,
+                        deferred_warmup=deferred_warmup,
+                    )
+                else:
+                    held = _take_check_copy(job_id, file_id)
+                    updated_sf = scanner.update_source_from_path(
+                        db,
+                        sf,
+                        update_batch_key=update_batch_key,
+                        deferred_warmup=deferred_warmup,
+                        check_copy=(
+                            scanner.CheckCopy(
+                                parsing.SourceFingerprint(held["hash"], held["size"], held["mtime_ns"]),
+                                Path(held["path"]),
+                                held["copied_at_ns"],
+                                # Spec 132.3 P2: the adoption check just
+                                # found the source at this size and date.
+                                source_confirmed=bool(signature) and (
+                                    signature.get("size"), signature.get("mtime_ns"),
+                                ) == (held["size"], held["mtime_ns"]),
+                            )
+                            if held is not None
+                            else None
+                        ),
+                    )
+                if updated_sf.parse_status == "error":
+                    error = updated_sf.parse_error or "Cache rebuild failed"
+                else:
+                    updated_file_ids.append(updated_sf.id)
+                    if source_job.get("cell_id") is not None:
+                        ready_cell_ids.add(source_job["cell_id"])
+            except scanner.SourceChangedDuringRead as exc:
+                error = None
+                source_location.set_location_status(sf, "changing")
+                sf.last_source_check_at = datetime.now(timezone.utc)
+                db.commit()
+                with _source_check_job_lock:
+                    live = _source_check_jobs.get(job_id)
+                    if live is not None:
+                        live["deferred"] += 1
+                        live["update_completed"] += 1
+                        if file_id not in live["deferred_file_ids"]:
+                            live["deferred_file_ids"].append(file_id)
+                        for row in live["files"]:
+                            if row["file_id"] == file_id:
+                                row["status"] = "deferred"
+                                row["error"] = None
+                                break
+                if update_state["background_job_id"] is not None:
+                    background_jobs.record_result(
+                        update_state["background_job_id"],
+                        file_id,
+                        status="deferred",
+                        detail=str(exc),
+                        counter="deferred",
+                    )
+                return
+            except Exception as exc:  # preserve the remaining updates
+                error = str(exc)
+                # Review L3: a failed commit must not leave the session
+                # unusable for the check's next result or the next update.
+                try:
+                    db.rollback()
+                except Exception:
+                    logger.exception("could not roll back after a failed source update")
+
+            with _source_check_job_lock:
+                live = _source_check_jobs.get(job_id)
+                if live is not None:
+                    live["update_completed"] += 1
+                    if error:
+                        update_errors.append(
+                            # Not ``sf.filename``: after the rollback that would
+                            # reload the row under this lock (round 2 L-c).
+                            {"file_id": file_id, "filename": source_job["filename"], "error": error}
+                        )
+                    for row in live["files"]:
+                        if row["file_id"] == file_id:
+                            row["status"] = "failed" if error else "ready"
+                            row["error"] = error
+                            break
+            if update_state["background_job_id"] is not None:
+                background_jobs.record_result(
+                    update_state["background_job_id"],
+                    file_id,
+                    status="failed" if error else "ready",
+                    detail=None if error else "Updated source and rebuilt cache",
+                    error=error,
+                    counter="update_failed" if error else "updated",
+                )
+
         if not jobs:
             _update_source_check_job(
                 job_id,
@@ -2641,11 +3068,24 @@ def _run_source_check_job(
                     futures[executor.submit(_source_check_worker, source_job)] = source_job
                     return True
 
+                # Spec 132.3 P1: with Check and update, a changed file whose copy
+                # has arrived is updated while the other files are still being
+                # copied. Updates stay one at a time on this thread; only the
+                # transfer overlaps, and only on mains power with energy saver
+                # off and the processor mostly idle (Spec 132.2 D3).
+                pipeline = bool(
+                    (_source_check_job_snapshot(job_id) or {}).get("update_after_check")
+                ) and scan_mode == "checksum"
+                ready_to_update: list[int] = []
                 for _ in range(worker_count):
                     if not submit_next():
                         break
                 while futures:
-                    done, _ = wait(tuple(futures), return_when=FIRST_COMPLETED)
+                    done, _ = wait(
+                        tuple(futures),
+                        timeout=0 if ready_to_update else None,
+                        return_when=FIRST_COMPLETED,
+                    )
                     for future in done:
                         source_job = futures.pop(future)
                         try:
@@ -2658,6 +3098,20 @@ def _run_source_check_job(
                             }
                         _record_source_check_result(job_id, db, source_job, result)
                         submit_next()
+                        if (
+                            pipeline
+                            and result.get("location_status") == "changed"
+                            and not source_job.get("recheck_only")
+                        ):
+                            ready_to_update.append(source_job["id"])
+                    if ready_to_update and futures:
+                        if not _source_check_stop_requested(job_id) and power_state.boost_allowed():
+                            _start_early_update(job_id, update_state)
+                            update_changed_source(ready_to_update.pop(0))
+                        else:
+                            # Left to the update pass; never wait with a zero
+                            # timeout on a list that is not drained.
+                            ready_to_update.clear()
 
         snapshot = _source_check_job_snapshot(job_id)
         if snapshot and snapshot["status"] == "running" and snapshot.get("update_after_check"):
@@ -2668,11 +3122,11 @@ def _run_source_check_job(
                 if file_id not in recheck_only_ids
             ]
             background_job_id = snapshot.get("background_job_id")
+            # Files updated while the check was still copying keep their count.
             _update_source_check_job(
                 job_id,
                 phase="updating",
                 update_total=len(changed_ids),
-                update_completed=0,
             )
             if background_job_id is not None:
                 background_jobs.update_job(
@@ -2686,111 +3140,25 @@ def _run_source_check_job(
                     ),
                 )
 
-            ready_cell_ids: set[int] = set()
-            updated_file_ids: list[int] = []
-            update_errors: list[dict] = []
-            update_batch_key = uuid4().hex
-            for file_id in changed_ids:
-                sf = db.get(SourceFile, file_id)
-                source_job = next((item for item in jobs if item["id"] == file_id), None)
-                signature = snapshot.get("changed_source_signatures", {}).get(file_id)
-                if sf is None or source_job is None:
-                    _record_source_adoption_skip(
-                        job_id,
-                        file_id,
-                        reason_code="detached",
-                        message="Source was detached from the Cell before update adoption",
-                    )
-                    continue
-                adoption_skip = _source_adoption_skip_reason(db, source_job, sf, signature)
-                if adoption_skip is not None:
-                    reason_code, reason = adoption_skip
-                    _record_source_adoption_skip(
-                        job_id,
-                        file_id,
-                        reason_code=reason_code,
-                        message=reason,
-                    )
-                    continue
-                _update_source_check_file(job_id, file_id, status="updating")
-                error = None
-                try:
-                    if scan_mode == "metadata" and signature:
-                        updated_sf = scanner.update_source_from_path_if_stable(
-                            db,
-                            sf,
-                            expected_size=signature["size"],
-                            expected_mtime_ns=signature["mtime_ns"],
-                            update_batch_key=update_batch_key,
+            try:
+                for file_id in changed_ids:
+                    if _source_check_stop_requested(job_id):
+                        update_state["updates_stopped"] = any(
+                            pending not in update_done for pending in changed_ids
                         )
-                    else:
-                        updated_sf = scanner.update_source_from_path(db, sf, update_batch_key=update_batch_key)
-                    if updated_sf.parse_status == "error":
-                        error = updated_sf.parse_error or "Cache rebuild failed"
-                    else:
-                        updated_file_ids.append(updated_sf.id)
-                        if source_job.get("cell_id") is not None:
-                            ready_cell_ids.add(source_job["cell_id"])
-                except scanner.SourceChangedDuringRead as exc:
-                    error = None
-                    source_location.set_location_status(sf, "changing")
-                    sf.last_source_check_at = datetime.now(timezone.utc)
-                    db.commit()
-                    with _source_check_job_lock:
-                        live = _source_check_jobs.get(job_id)
-                        if live is not None:
-                            live["deferred"] += 1
-                            live["update_completed"] += 1
-                            if file_id not in live["deferred_file_ids"]:
-                                live["deferred_file_ids"].append(file_id)
-                            for row in live["files"]:
-                                if row["file_id"] == file_id:
-                                    row["status"] = "deferred"
-                                    row["error"] = None
-                                    break
-                    if background_job_id is not None:
-                        background_jobs.record_result(
-                            background_job_id,
-                            file_id,
-                            status="deferred",
-                            detail=str(exc),
-                            counter="deferred",
-                        )
-                    continue
-                except Exception as exc:  # preserve the remaining updates
-                    error = str(exc)
+                        break
+                    if file_id in update_done:
+                        continue
+                    update_changed_source(file_id)
 
-                with _source_check_job_lock:
-                    live = _source_check_jobs.get(job_id)
-                    if live is not None:
-                        live["update_completed"] += 1
-                        if error:
-                            update_errors.append(
-                                {"file_id": file_id, "filename": sf.filename, "error": error}
-                            )
-                        for row in live["files"]:
-                            if row["file_id"] == file_id:
-                                row["status"] = "failed" if error else "ready"
-                                row["error"] = error
-                                break
-                if background_job_id is not None:
-                    background_jobs.record_result(
-                        background_job_id,
-                        file_id,
-                        status="failed" if error else "ready",
-                        detail=None if error else "Updated source and rebuilt cache",
-                        error=error,
-                        counter="update_failed" if error else "updated",
-                    )
-
-            _update_source_check_job(
-                job_id,
-                updated=len(updated_file_ids),
-                updated_file_ids=updated_file_ids,
-                ready_cell_ids=sorted(ready_cell_ids),
-                update_errors=update_errors,
-            )
+            finally:
+                # Spec 132.2 review M2: queued even when the loop stops early,
+                # so the analyses it already invalidated are prepared.
+                queue_deferred_warmup()
+            record_update_results()
             snapshot = _source_check_job_snapshot(job_id)
+        _close_stopped_source_check(job_id, updates_stopped=bool(update_state.get("updates_stopped")))
+        snapshot = _source_check_job_snapshot(job_id)
         if snapshot and snapshot["status"] == "running":
             _update_source_check_job(
                 job_id,
@@ -2804,6 +3172,9 @@ def _run_source_check_job(
                 snapshot["background_job_id"],
                 status="completed",
                 description=(
+                    SUPERSEDED_MESSAGE
+                    if snapshot.get("superseded")
+                    else
                     f"Checked {_source_scope_subject(snapshot)} and updated "
                     f"{snapshot.get('updated', 0)} source files"
                     if snapshot.get("update_after_check")
@@ -2824,7 +3195,10 @@ def _run_source_check_job(
                 category="source",
                 action="check_update_sources" if snapshot.get("update_after_check") else "check_sources",
                 message=(
-                    f"Checked {_source_scope_subject(snapshot)} and updated "
+                    f"{SUPERSEDED_MESSAGE} after checking {snapshot['completed']} and updating "
+                    f"{snapshot.get('updated', 0)} sources"
+                    if snapshot.get("superseded")
+                    else f"Checked {_source_scope_subject(snapshot)} and updated "
                     f"{snapshot.get('updated', 0)} changed sources"
                     if snapshot.get("update_after_check")
                     else (
@@ -2857,6 +3231,7 @@ def _run_source_check_job(
                     "updated_file_ids": snapshot.get("updated_file_ids", []),
                     "ready_cell_ids": snapshot.get("ready_cell_ids", []),
                     "update_errors": snapshot.get("update_errors", []),
+                    "superseded": bool(snapshot.get("superseded")),
                     "source_scope": snapshot.get("source_scope", "all_ordered_sources"),
                     "source_cell_ids": snapshot.get("source_cell_ids", []),
                     "skipped_detached_source_ids": snapshot.get("skipped_detached_source_ids", []),
@@ -2869,6 +3244,15 @@ def _run_source_check_job(
             )
             db.commit()
     except Exception as exc:
+        # Review L3: files updated early (Spec 132.3 P1) before the check
+        # failed keep their follow-up: plots queued, updated Cells reported.
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        queue_deferred_warmup()
+        if updated_file_ids or update_errors:
+            record_update_results()
         _update_source_check_job(
             job_id,
             status="failed",
@@ -2883,6 +3267,8 @@ def _run_source_check_job(
                 error=str(exc),
             )
     finally:
+        _discard_check_copies(job_id)
+        source_location.forget_recent_stats()
         db.close()
 
 
@@ -3010,6 +3396,82 @@ def start_source_check_job(
                 if current.get("contract") == contract:
                     return deepcopy(current)
 
+    params = dict(
+        cell_ids=cell_ids,
+        include_complete=include_complete,
+        update_after_check=update_after_check,
+        scan_mode=scan_mode,
+        batch_size=batch_size,
+        stability_seconds=stability_seconds,
+        trigger=trigger,
+        source_scope=source_scope,
+        low_impact=low_impact,
+        retry_count=retry_count,
+        retry_delay_seconds=retry_delay_seconds,
+        retry_deadline_at=retry_deadline_at,
+        contract=contract,
+    )
+    if trigger != "scheduled":
+        superseded_id = _request_scheduled_source_check_stop(params)
+        if superseded_id is not None:
+            return _start_after_scheduled_check_stops(superseded_id, params)
+    return _launch_source_check_job(db, params)
+
+
+def _start_after_scheduled_check_stops(superseded_id: int, params: dict) -> dict:
+    """Spec 132.3 P3: register the new check now, run it once the scheduled one stopped."""
+    global _latest_source_check_job_id, _next_source_check_job_id
+    now = datetime.now(timezone.utc).isoformat()
+    with _source_check_job_lock:
+        job_id = _next_source_check_job_id
+        _next_source_check_job_id += 1
+        _source_check_jobs[job_id] = _source_check_record(
+            job_id, [], params, now=now, background_job_id=None, worker_count=1,
+            skipped_complete=0, source_cell_ids=[],
+        )
+        # Review L1: the files are counted once the automatic check stopped;
+        # until then the app says it is waiting instead of "0 files".
+        _source_check_jobs[job_id]["waiting_for_job_id"] = superseded_id
+        _latest_source_check_job_id = job_id
+
+    def wait_then_run() -> None:
+        _wait_for_source_check_to_stop(superseded_id, SCHEDULED_STOP_WAIT_SECONDS)
+        db = SessionLocal()
+        try:
+            _launch_source_check_job(db, params, job_id=job_id)
+        except Exception as exc:
+            _update_source_check_job(
+                job_id, status="failed", error=str(exc),
+                completed_at=datetime.now(timezone.utc).isoformat(),
+            )
+        finally:
+            db.close()
+
+    _JobThread(target=wait_then_run, daemon=True, name=f"source-check-{job_id}").start()
+    return _source_check_job_snapshot(job_id) or {}
+
+
+def _launch_source_check_job(db: Session, params: dict, *, job_id: int | None = None) -> dict:
+    """Build the file list from the library as it is now and run the check.
+
+    With ``job_id`` (a registered check that waited) the record is filled in
+    and the check runs on the calling thread; otherwise a new record and
+    thread are created.
+    """
+    global _latest_source_check_job_id, _next_source_check_job_id
+    cell_ids = params["cell_ids"]
+    include_complete = params["include_complete"]
+    update_after_check = params["update_after_check"]
+    scan_mode = params["scan_mode"]
+    batch_size = params["batch_size"]
+    stability_seconds = params["stability_seconds"]
+    trigger = params["trigger"]
+    source_scope = params["source_scope"]
+    low_impact = params["low_impact"]
+    retry_count = params["retry_count"]
+    retry_delay_seconds = params["retry_delay_seconds"]
+    retry_deadline_at = params["retry_deadline_at"]
+    waited = job_id is not None
     source_files, skipped_complete = _cell_source_files(
         db,
         cell_ids=cell_ids,
@@ -3044,11 +3506,22 @@ def start_source_check_job(
         }
         for sf in source_files
     ]
+    if scan_mode == "checksum":
+        for job in jobs:
+            job["skip_unchanged"] = True
+    if update_after_check and scan_mode == "checksum":
+        # Spec 132.2 U1: a network source is hashed into a local copy, which
+        # the update parses if the source changed; one read of the share.
+        for job in jobs:
+            job["stage_copy"] = not job["recheck_only"] and network_paths.is_network_path(job["path"])
     if scan_mode == "metadata":
         batch_size = max(1, min(int(batch_size), 5000))
         worker_count = max(1, min(len(jobs) or 1, batch_size, 16))
     else:
         worker_count = cell_source_check_worker_count(len(jobs))
+    for job in jobs:
+        if job.get("stage_copy"):
+            job["staging_peers"] = worker_count
     now = datetime.now(timezone.utc).isoformat()
     scope_subject = (
         f"current source for {len(source_cell_ids)} cell{'s' if len(source_cell_ids) != 1 else ''}"
@@ -3067,76 +3540,24 @@ def start_source_check_job(
         items=[{"id": source_job["id"], "label": source_job["filename"]} for source_job in jobs],
     )
     with _source_check_job_lock:
-        job_id = _next_source_check_job_id
-        _next_source_check_job_id += 1
-        job = {
-            "id": job_id,
-            "status": "running",
-            "total": len(jobs),
-            "completed": 0,
-            "online": 0,
-            "changed": 0,
-            "offline": 0,
-            "deferred": 0,
-            "errors": 0,
-            "online_only": 0,
-            "hashed": 0,
-            "skipped_complete": skipped_complete,
-            "changed_file_ids": [],
-            "changed_source_signatures": {},
-            "requested_cell_ids": _normalised_source_check_cell_ids(cell_ids),
-            "source_scope": source_scope,
-            "source_cell_ids": source_cell_ids,
-            "skipped_detached_source_ids": [],
-            "skipped_adoption_sources": [],
-            "workers": worker_count,
-            "files": [
-                {
-                    "file_id": source_job["id"],
-                    "filename": source_job["filename"],
-                    "status": "queued",
-                    "error": None,
-                }
-                for source_job in jobs
-            ],
-            "started_at": now,
-            "completed_at": None,
-            "error": None,
-            "background_job_id": background_job_id,
-            "phase": "checking",
-            "update_after_check": update_after_check,
-            "update_total": 0,
-            "update_completed": 0,
-            "updated": 0,
-            "updated_file_ids": [],
-            "ready_cell_ids": [],
-            "update_errors": [],
-            "scan_mode": scan_mode,
-            "trigger": trigger,
-            "batch_size": batch_size if scan_mode == "metadata" else None,
-            "stability_seconds": stability_seconds if scan_mode == "metadata" else None,
-            "low_impact": low_impact,
-            "deferred_file_ids": [],
-            "retry_count": retry_count,
-            "retry_delay_seconds": retry_delay_seconds,
-            "retry_deadline_at": retry_deadline_at,
-            "contract": contract,
-            "retry_attempt": 0,
-            "retry_total": 0,
-            "retry_completed": 0,
-            "retry_next_at": None,
-            "retries_stopped": None,
-            "background_total": len(jobs),
-        }
+        if job_id is None:
+            job_id = _next_source_check_job_id
+            _next_source_check_job_id += 1
+            started_at = now
+        else:
+            started_at = (_source_check_jobs.get(job_id) or {}).get("started_at") or now
+        job = _source_check_record(
+            job_id, jobs, params, now=started_at, background_job_id=background_job_id,
+            worker_count=worker_count, skipped_complete=skipped_complete,
+            source_cell_ids=source_cell_ids,
+        )
         _source_check_jobs[job_id] = job
         _latest_source_check_job_id = job_id
         old_ids = sorted(_source_check_jobs)[:-20]
         for old_id in old_ids:
             _source_check_jobs.pop(old_id, None)
 
-    _JobThread(
-        target=_run_source_check_job,
-        args=(
+    run_args = (
             job_id,
             jobs,
             worker_count,
@@ -3147,11 +3568,103 @@ def start_source_check_job(
             retry_count,
             retry_delay_seconds,
             retry_deadline_at,
-        ),
-        daemon=True,
-        name=f"source-check-{job_id}",
-    ).start()
+    )
+    if waited:
+        _run_source_check_job(*run_args)
+    else:
+        _JobThread(
+            target=_run_source_check_job,
+            args=run_args,
+            daemon=True,
+            name=f"source-check-{job_id}",
+        ).start()
     return _source_check_job_snapshot(job_id) or job
+
+
+
+def _source_check_record(
+    job_id: int,
+    jobs: list[dict],
+    params: dict,
+    *,
+    now: str,
+    background_job_id: int | None,
+    worker_count: int,
+    skipped_complete: int,
+    source_cell_ids: list[int],
+) -> dict:
+    """The live state of one source check job."""
+    cell_ids = params["cell_ids"]
+    source_scope = params["source_scope"]
+    update_after_check = params["update_after_check"]
+    scan_mode = params["scan_mode"]
+    trigger = params["trigger"]
+    batch_size = params["batch_size"]
+    stability_seconds = params["stability_seconds"]
+    low_impact = params["low_impact"]
+    retry_count = params["retry_count"]
+    retry_delay_seconds = params["retry_delay_seconds"]
+    retry_deadline_at = params["retry_deadline_at"]
+    contract = params["contract"]
+    return {
+        "id": job_id,
+        "status": "running",
+        "total": len(jobs),
+        "completed": 0,
+        "online": 0,
+        "changed": 0,
+        "offline": 0,
+        "deferred": 0,
+        "errors": 0,
+        "online_only": 0,
+        "hashed": 0,
+        "skipped_complete": skipped_complete,
+        "changed_file_ids": [],
+        "changed_source_signatures": {},
+        "requested_cell_ids": _normalised_source_check_cell_ids(cell_ids),
+        "source_scope": source_scope,
+        "source_cell_ids": source_cell_ids,
+        "skipped_detached_source_ids": [],
+        "skipped_adoption_sources": [],
+        "workers": worker_count,
+        "files": [
+            {
+                "file_id": source_job["id"],
+                "filename": source_job["filename"],
+                "status": "queued",
+                "error": None,
+            }
+            for source_job in jobs
+        ],
+        "started_at": now,
+        "completed_at": None,
+        "error": None,
+        "background_job_id": background_job_id,
+        "phase": "checking",
+        "update_after_check": update_after_check,
+        "update_total": 0,
+        "update_completed": 0,
+        "updated": 0,
+        "updated_file_ids": [],
+        "ready_cell_ids": [],
+        "update_errors": [],
+        "scan_mode": scan_mode,
+        "trigger": trigger,
+        "batch_size": batch_size if scan_mode == "metadata" else None,
+        "stability_seconds": stability_seconds if scan_mode == "metadata" else None,
+        "low_impact": low_impact,
+        "deferred_file_ids": [],
+        "retry_count": retry_count,
+        "retry_delay_seconds": retry_delay_seconds,
+        "retry_deadline_at": retry_deadline_at,
+        "contract": contract,
+        "retry_attempt": 0,
+        "retry_total": 0,
+        "retry_completed": 0,
+        "retry_next_at": None,
+        "retries_stopped": None,
+        "background_total": len(jobs),
+    }
 
 
 def check_cell_sources(

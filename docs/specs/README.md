@@ -7,10 +7,44 @@
   element to open its settings, and folders that organise an analysis's sample list.
   Branch `feature/plot-navigation-and-cell-columns`.
 - [132 — Performance improvements](132-performance-improvements.md).
-  **Open (parent).** An umbrella for measured performance work, one child at a time: each child
-  proves one slowness, fixes it with scientific parity, and shows the gain. Children are added as
-  the owner chooses them; the owner decides when the parent closes and merges. Branch
-  `feature/performance-improvements`.
+  **Open (parent); children 132.1–132.6 merged to main as 0.29.0-alpha.79 (2026-12-10).** An
+  umbrella for measured performance work, one child at a time: each child proves one slowness,
+  fixes it with scientific parity, and shows the gain. Children are added as the owner chooses
+  them; the owner decides when the parent closes. A later child starts on a new branch from
+  `main`. Branch so far: `feature/performance-improvements`.
+  - [132.1 — Fewer network round trips in the file check](132.1-fewer-round-trips-in-the-file-check.md).
+    **Implemented and reviewed** ([review](reviews/132.1-fewer-round-trips-in-the-file-check-review.md)). Continue with 1355 network files took 148 s, almost all
+    waiting on per-file round trips. Sources now open without CPython's extra handle query, the
+    check before the read comes from the open handle, and the file check runs 64 files at a time.
+    The same open serves phase 1/2 header hints, the phase 2 quick preview (one open instead of
+    two) and phase 3 registration and cache builds. On small share files: file check 45–64% less,
+    header hint 30% less, preview 34% less.
+  - [132.2 — Faster Check and update](132.2-faster-check-and-update.md). **Implemented and reviewed** ([review](reviews/132.2-faster-check-and-update-review.md)). Check and update of
+    72 grown network sources: 214 s → 54 s in a simulation (3–4 min reported), a third less CPU. Each
+    changed file is read from the share once (the check's copy is reused), unchanged size and date are
+    not read, and saved plots are queued once per update.
+  - [132.3 — What is left after Check and update](132.3-what-is-left-after-check-and-update.md). **Implemented, reviewed.**
+    Updates overlap the copying on mains power when idle, fewer share checks, a check covering the
+    automatic one takes over, badge stats shared per opening, saved-plot images from a Plotly frame
+    with points placed by Plotly's mapping: 54 s → 38 s; 36 plot images 21 s → 5.6 s.
+    Review document: [reviews/132.3-what-is-left-after-check-and-update-review.md](reviews/132.3-what-is-left-after-check-and-update-review.md).
+  - [132.4 — Incremental cache update for a grown source](132.4-incremental-cache-update.md). **Implemented, reviewed.**
+    A grown Neware source's cache is rebuilt from its previous cache: only rows from the first row of
+    the old last cycle are recomputed, byte-identical to a full rebuild, with a full-build fall-back
+    whenever anything does not line up. Cache build of a grown file with 10 % new records: 0.42 → 0.25 s
+    at 71 k records, 2.64 → 1.17 s at 570 k (from the second growth on; A alone 0.34 s / 1.55 s).
+    Review document: [reviews/132.4-incremental-cache-update-review.md](reviews/132.4-incremental-cache-update-review.md).
+  - [132.5 — Fast saved-plot images for every point style](132.5-general-fast-plot-images.md). **Implemented, reviewed.**
+    The 132.3 fast path generalised: Plotly draws every line and one point of each look, the other
+    points are copies of Plotly's own point at Plotly's own position. Covers lines and points and
+    per-point colours or sizes, for any plot family and file format.
+    12 Cycles plots drawn as lines and points: 18.0 s → 6.7–7.2 s for all their images (same session);
+    portable SVG still pixel-identical.
+    Review document: [reviews/132.5-general-fast-plot-images-review.md](reviews/132.5-general-fast-plot-images-review.md).
+  - [132.6 — Lighter saved-plot thumbnails](132.6-lighter-saved-plot-thumbnails.md). **Implemented, reviewed.**
+    PNG thumbnails, the Analysis Database hover thumbnail made on first hover, and the previous
+    thumbnail kept in a desaturated waiting look while a plot is redrawn.
+    Review document: [reviews/132.6-lighter-saved-plot-thumbnails-review.md](reviews/132.6-lighter-saved-plot-thumbnails-review.md).
 - [131 — BioLogic CV current, honest source warnings and import fixes](131-cv-current-and-backlog-fixes.md).
   **Merged to main as 0.29.0-alpha.72 (2026-12-09).** Show the BioLogic charge-CV current reconstructed from ΔQ/Δt (display and export
   only, EC-Lab parity pending an owner export), one plain notice instead of a "source offline"

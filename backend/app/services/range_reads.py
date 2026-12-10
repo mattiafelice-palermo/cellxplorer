@@ -26,6 +26,8 @@ import zipfile
 from collections.abc import Iterable
 from pathlib import Path
 
+from .lean_reads import LeanSourceFile
+
 # Covers the end-of-archive record behind the longest possible archive comment
 # (zipfile searches 64 KiB + 22 bytes back), so the record and, for a typical
 # `.ndax` or workbook, the whole central directory arrive in the first request.
@@ -57,7 +59,7 @@ class ReadThroughFile(io.RawIOBase):
         max_held_bytes: int | None = None,
     ) -> None:
         super().__init__()
-        self._raw: io.FileIO | None = None
+        self._raw: LeanSourceFile | None = None
         self.name = str(path)
         self.requests = 0
         self.bytes_fetched = 0
@@ -68,7 +70,8 @@ class ReadThroughFile(io.RawIOBase):
         self._position = 0
         self._last_fetch_end = -1
         self._sequential_fetch = self._min_fetch
-        self._raw = open(self.name, "rb", buffering=0)  # noqa: SIM115 - owned and closed below
+        # Spec 132.1: no handle query on open (one network round trip fewer).
+        self._raw = LeanSourceFile(self.name)
         try:
             # The same size query zipfile makes (`seek(0, 2)`); no extra stat.
             self.size = self._raw.seek(0, os.SEEK_END)

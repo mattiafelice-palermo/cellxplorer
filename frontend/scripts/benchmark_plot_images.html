@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Saved-plot image benchmark (Spec 132.5)</title>
+  </head>
+  <body>
+    <!-- Dev server only, against a disposable data folder. See benchmark_plot_images.js. -->
+    <pre id="result">Running…</pre>
+    <script type="module">
+      const query = new URLSearchParams(location.search);
+      const analysisId = Number(query.get("analysis") ?? "1");
+      const modes = query.get("modes")?.split(",") ?? undefined;
+      const parity = query.get("parity") !== "0";
+      const output = document.getElementById("result");
+      import("./benchmark_plot_images.js")
+        .then((bench) => bench.run({ analysisId, modes, parity }))
+        .then((result) => {
+          window.__benchmarkResult = result;
+          output.textContent = JSON.stringify(result, null, 2);
+        })
+        .catch((error) => {
+          window.__benchmarkResult = { error: String(error) };
+          output.textContent = String(error);
+        });
+    </script>
+  </body>
+</html>

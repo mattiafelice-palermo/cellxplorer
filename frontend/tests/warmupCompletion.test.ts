@@ -11,7 +11,7 @@ import {
 function idle(overrides: Partial<WarmupSignals> = {}): WarmupSignals {
   return {
     generationFailed: false,
-    thumbnailPairReady: false,
+    thumbnailReady: false,
     thumbnailErrored: false,
     artifactErrored: false,
     previewErrored: false,
@@ -70,7 +70,7 @@ test("the four pre-existing terminal branches are unchanged", () => {
     status: "done",
     error: "Thumbnail generation failed",
   });
-  assert.deepEqual(resolveWarmup(idle({ thumbnailPairReady: true })), {
+  assert.deepEqual(resolveWarmup(idle({ thumbnailReady: true })), {
     status: "done",
     detail: "Already cached",
   });
@@ -90,19 +90,19 @@ test("the four pre-existing terminal branches are unchanged", () => {
 
 test("success detail distinguishes fresh compute, rebuild and cache hit", () => {
   assert.equal(
-    (resolveWarmup(idle({ thumbnailPairReady: true, renderedFresh: true })) as {
+    (resolveWarmup(idle({ thumbnailReady: true, renderedFresh: true })) as {
       detail: string;
     }).detail,
     "Computed data and rendered thumbnail",
   );
   assert.equal(
-    (resolveWarmup(idle({ thumbnailPairReady: true, rebuiltThumbnail: true })) as {
+    (resolveWarmup(idle({ thumbnailReady: true, rebuiltThumbnail: true })) as {
       detail: string;
     }).detail,
     "Thumbnail rebuilt from cached plot",
   );
   assert.equal(
-    (resolveWarmup(idle({ thumbnailPairReady: true })) as { detail: string }).detail,
+    (resolveWarmup(idle({ thumbnailReady: true })) as { detail: string }).detail,
     "Already cached",
   );
 });
@@ -111,7 +111,7 @@ test("a real success outranks a stale lookup error", () => {
   // Order matters: if the pair landed, the task succeeded regardless of an
   // earlier failed lookup attempt.
   const resolution = resolveWarmup(
-    idle({ thumbnailPairReady: true, thumbnailErrored: true, artifactErrored: true }),
+    idle({ thumbnailReady: true, thumbnailErrored: true, artifactErrored: true }),
   );
   assert.equal(resolution.status, "done");
   assert.equal(resolution.status === "done" && resolution.error, undefined);
@@ -119,7 +119,7 @@ test("a real success outranks a stale lookup error", () => {
 
 test("generation failure outranks everything", () => {
   const resolution = resolveWarmup(
-    idle({ generationFailed: true, thumbnailPairReady: true }),
+    idle({ generationFailed: true, thumbnailReady: true }),
   );
   assert.equal(
     resolution.status === "done" && resolution.error,
@@ -131,7 +131,7 @@ test("no reachable combination of terminal signals stays pending", () => {
   // Exhaustive guard: any single terminal signal must resolve.
   const terminals: Partial<WarmupSignals>[] = [
     { generationFailed: true },
-    { thumbnailPairReady: true },
+    { thumbnailReady: true },
     { thumbnailErrored: true },
     { artifactErrored: true },
     { previewErrored: true },

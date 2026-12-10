@@ -269,6 +269,7 @@ Cellxplorer/
 │           ├── rate_capability.py  Rate-sweep recognition and CC capacity extraction
 │           ├── canonical_cycling.py Canonical raw cycling-data contract/validation (Spec 040.1)
 │           ├── time_capacity_derived.py Shared exact Time/Capacity transforms/prepared-row contract (Spec 050.6)
+│           ├── incremental_build.py Grown Neware source built from its previous cache: path pointer, joint, record reads, fall-backs (Spec 132.4)
 │           ├── analysis_family_workers.py Compact cross-family worker boundary and merge (Spec 050.23)
 │           ├── time_capacity_workers.py Owner-resolved ordinary Time/Capacity execution and bounded pool (Spec 050.14)
 │           ├── time_capacity_reusable.py Bounded immutable per-Cell navigation arrays (Spec 058)
@@ -292,12 +293,14 @@ Cellxplorer/
 │           ├── import_search_headers.py Bounded, independently killable header readers; threads per reader (Specs 097/127.1)
 │           ├── header_io.py Header-only Windows fingerprint queries and buffered opening with portable fallbacks (Spec 098)
 │           ├── range_reads.py      Read-through file object: tail in one request, merged prefetch, for ZIP headers over SMB (Spec 130)
+│           ├── lean_reads.py       Source opens without CPython's extra handle query; identity from the open handle (Spec 132.1)
 │           ├── import_search_live.py Bounded live roots, recovery and fallback scheduling (Spec 063)
 │           ├── import_search_watch.py Stoppable recursive Windows change subscriptions (Spec 063)
 │           ├── import_search_worker.py Spawned source discovery and header enrichment
 │           ├── filesystem_cleanup.py Bounded strict cleanup for owned disposable trees
 │           ├── network_paths.py    Network-location classification (UNC, mapped drives) and its test seam (Spec 128)
 │           ├── cloud_files.py      OneDrive/SharePoint online-only placeholder detection from stat attributes; Download without asking setting (Specs 129/131)
+│           ├── power_state.py      Mains power, energy saver and processor idle: when background work may overlap (Spec 132.3)
 │           ├── source_location.py  Stored location status and the stored stat that proves the registered file (Spec 131 review round 2)
 │           ├── database_maintenance.py SQLite freelist VACUUM/incremental vacuum and list-index statistics (Spec 128)
 │           ├── data_path_length.py Startup/Settings check that the data folder leaves room for the longest cache path (Spec 128)
@@ -315,7 +318,8 @@ Cellxplorer/
 │   ├── package.json, vite.config.ts, tsconfig.json, index.html
 │   ├── scripts/                    export_explainers.mjs (writes the MCP explainer JSON) and
 │   │                               diagnostic_cycle_marks.mjs (detector runner for parity) (Spec 126.7);
-│   │                               export_style_groups.mjs (style defaults/groups JSON and parity runner) (Spec 126.10)
+│   │                               export_style_groups.mjs (style defaults/groups JSON and parity runner) (Spec 126.10);
+│   │                               benchmark_plot_images.js (in-page saved-plot image timing and pixel parity) (Spec 132.5)
 │   ├── public/                     Static application assets, including whats-new/ MP4, poster and captions
 │   ├── vendor/tabler-icons-react/   Pinned licensed subset of used icons and upstream SVG parity references
 │   ├── src/
@@ -366,7 +370,12 @@ Cellxplorer/
 │   │   │       │   ├── artifacts/  Saved previews, artifacts, draft cards, and cache warmup;
 │   │   │       │   │               SavedPlotsPanel.tsx (scrolling list, selection, batch actions),
 │   │   │       │   │               ApplyStyleToPlotsModal.tsx, BatchImageExportModal.tsx and
-│   │   │       │   │               savedPlotExportSource.ts (headless export figures) (Spec 125)
+│   │   │       │   │               savedPlotExportSource.ts (headless export figures) (Spec 125);
+│   │   │       │   │               plotImages.ts (portable SVG and thumbnails), fastPlotFrame.ts and
+│   │   │       │   │               fastPlotImages.ts (frame-and-place fast path for points, lines and
+│   │   │       │   │               points, and per-point looks) (Specs 132.3/132.5), hoverThumbnail.ts
+│   │   │       │   │               (hover thumbnail made on first hover) and thumbnailMemory.ts (last
+│   │   │       │   │               image a card showed, for the waiting look) (Spec 132.6)
 │   │   │       │   ├── families/   Analysis-family adapters and diagnostic-cycle policy
 │   │   │       │   │   ├── time-capacity/ Time/Capacity navigation includes
 │   │   │       │   │   │                   timeCapacityWarmupPolicy.ts and
@@ -440,7 +449,9 @@ Cellxplorer/
 │   └── tests/                      TypeScript policy, trace-renderer and Plot visibility-lifecycle regressions;
 │                                   mantineCascadeLayer.test.ts keeps Mantine in its cascade layer (Spec 129.1);
 │                                   importAddressBar.test.ts (key presses never re-render the picker), sourceAvailabilityNotice.test.ts,
-│                                   timeCapacityDerivedCurrent.test.ts and importNoticeColors.test.ts (Spec 131)
+│                                   timeCapacityDerivedCurrent.test.ts and importNoticeColors.test.ts (Spec 131);
+│                                   fastPlotFrame.test.ts (which traces the fast image path reduces and splits, Specs 132.3/132.5);
+│                                   thumbnailMemory.test.ts (bounded last-shown thumbnails, Spec 132.6)
 ├── tests/                          Python backend and domain tests
 │   ├── biologic_mpr_fixture.py     Synthetic BioLogic MPR/GCPL byte fixtures (Specs 041.1/041.2)
 │   ├── golden_analysis_support.py  Golden corpus harness, comparator, fixture installer
@@ -511,6 +522,12 @@ Cellxplorer/
 │   ├── test_import_search_headers.py Bounded reader deadlines, crash isolation and cancellation
 │   ├── test_header_io.py Header I/O fallbacks, source-change guards and resource ownership
 │   ├── test_range_reads.py         Read-through reader, `.ndax` header parity and read-request counts (Spec 130 B)
+│   ├── test_lean_reads.py          Lean opens: identity equals stat, same bytes and errors, one open per copy and preview (Spec 132.1)
+│   ├── test_check_and_update.py    Check copy reused by the update, size-and-date skip, held-copy budget, once-per-job plot queue (Spec 132.2);
+│   │                               share checks per file, updates while copying, takeover of the scheduled check (Spec 132.3)
+│   ├── test_hover_thumbnail_routes.py Hover thumbnail on first hover, stale thumbnails, row-only prepared state (Spec 132.6)
+│   ├── test_incremental_cache.py   Incremental build of a grown source equals a full rebuild byte for byte; every fall-back (Spec 132.4)
+│   ├── test_sample_running_backend.py The running-backend sampler summarises code locations only (Spec 132.1)
 │   ├── test_workbook_index.py      One open per indexed workbook: opens/requests before and after, parity gate (Spec 130 C)
 │   ├── test_benchmark_network_reads.py The network-read benchmark stays read-only, private and disposable (Spec 130 A1)
 │   ├── test_network_import.py      Network registration pool, hash-before-write, staged cache builds, inspection reuse (Spec 128);
@@ -599,7 +616,10 @@ Cellxplorer/
 │   ├── benchmark_index_headers.py   Read-only real-folder serial/parallel parity and rescan benchmark
 │   ├── benchmark_header_pass.py     Disposable local header pass with a simulated search refresh (Spec 127)
 │   ├── profile_network_import.py    Disposable whole-import I/O accounting and SMB latency model (Spec 128)
-│   ├── benchmark_network_reads.py   Link ceiling vs import inspection, .ndax header, workbook reads and per-file open/stat costs on a real folder (Spec 130)
+│   ├── benchmark_network_reads.py   Link ceiling vs import inspection, .ndax header, workbook reads, per-file open/stat costs, copy variants and phase reads on a real folder (Specs 130/132.1)
+│   ├── sample_running_backend.py    Read-only stack and I/O sampler of a running backend (Spec 132.1)
+│   ├── profile_check_and_update.py  Disposable 72-Cell library: Check and update of grown network sources and reopening analyses, per-phase time/CPU/stack profile and file-info check call sites (Specs 132.2/132.3)
+│   ├── profile_incremental_build.py Disposable grown-source builds: full vs incremental per stage, prototype and implementation parity (Spec 132.4)
 │   ├── capture_import_search_parity.py Captures the indexing parity snapshot on a reference commit (Spec 127)
 │   ├── profile_import_search_filters.py Disposable whole-catalog filter/relationship benchmark (Spec 064)
 │   ├── smoke_import_search.py       Frozen-backend indexing/recovery smoke in disposable data

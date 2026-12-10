@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import gzip
+import re
 import hashlib
 import json
 import os
@@ -727,11 +728,9 @@ def _load_thumbnail_value(
 
 
 def load_thumbnail(analysis_id: int, plot_id: str, signature: str) -> str | None:
-    path = _thumbnail_path(analysis_id, plot_id, signature)
-    thumbnail = _load_thumbnail_value(path, "thumbnail")
-    if thumbnail is None or _load_thumbnail_value(path, "preview_thumbnail") is None:
-        return None
-    return thumbnail
+    # Spec 132.6 D2: the row thumbnail alone is a complete record; the hover
+    # thumbnail is made on first hover and may be absent.
+    return _load_thumbnail_value(_thumbnail_path(analysis_id, plot_id, signature), "thumbnail")
 
 
 def load_preview_thumbnail(analysis_id: int, plot_id: str, signature: str) -> str | None:
@@ -748,6 +747,7 @@ def store_thumbnail(
     thumbnail: str,
     preview_thumbnail: str | None = None,
     data_signature: str | None = None,
+    client_signature: str | None = None,
 ) -> None:
     with _lock:
         _atomic_gzip(
@@ -760,6 +760,13 @@ def store_thumbnail(
                     **(
                         {"data_signature": data_signature}
                         if data_signature is not None
+                        else {}
+                    ),
+                    # Spec 132.6: lets a hover thumbnail added later reach
+                    # the signature-indexed copy the editor reads.
+                    **(
+                        {"client_signature": client_signature}
+                        if client_signature is not None
                         else {}
                     ),
                 }
@@ -775,23 +782,11 @@ def load_indexed_thumbnail(
     expected_data_signature: str | None = None,
 ) -> str | None:
     """Load a saved-plot thumbnail without rebuilding its scientific key."""
-    path = _thumbnail_index_path(analysis_id, plot_id, client_signature)
-    thumbnail = _load_thumbnail_value(
-        path,
+    return _load_thumbnail_value(
+        _thumbnail_index_path(analysis_id, plot_id, client_signature),
         "thumbnail",
         expected_data_signature=expected_data_signature,
     )
-    if (
-        thumbnail is None
-        or _load_thumbnail_value(
-            path,
-            "preview_thumbnail",
-            expected_data_signature=expected_data_signature,
-        )
-        is None
-    ):
-        return None
-    return thumbnail
 
 
 def load_indexed_preview_thumbnail(
@@ -929,6 +924,21 @@ def load_latest_thumbnail(
             counterpart = value.get(
                 "thumbnail" if variant == "preview" else "preview_thumbnail"
             )
+            if variant == "preview":
+                # Spec 132.6 D2: the newest record with a row thumbnail for
+                # this data decides. Without a hover thumbnail it answers
+                # "none yet" (made on first hover); an older record's hover
+                # thumbnail may show an older style and must not stand in.
+                if (
+                    value.get("cache_version") == THUMBNAIL_CACHE_VERSION
+                    and (
+                        expected_data_signature is None
+                        or value.get("data_signature") == expected_data_signature
+                    )
+                    and _valid_thumbnail_data_url(counterpart)
+                ):
+                    return thumbnail if _valid_thumbnail_data_url(thumbnail) else None
+                continue
             if (
                 value.get("cache_version") == THUMBNAIL_CACHE_VERSION
                 and (
@@ -936,7 +946,6 @@ def load_latest_thumbnail(
                     or value.get("data_signature") == expected_data_signature
                 )
                 and _valid_thumbnail_data_url(thumbnail)
-                and _valid_thumbnail_data_url(counterpart)
             ):
                 return thumbnail
         except (OSError, EOFError, UnicodeDecodeError, json.JSONDecodeError, AttributeError):
@@ -984,6 +993,141 @@ def load_latest_svg(
         except (OSError, EOFError, UnicodeDecodeError, json.JSONDecodeError, AttributeError):
             continue
     return None
+
+
+_RECORD_NAME = re.compile(r"[0-9a-f]{64}")
+
+
+def _safe_plot(plot_id: str) -> str:
+    return "".join(character if character.isalnum() or character in "_-" else "_" for character in plot_id)
+
+
+def _newest_record_for_data(
+    analysis_id: int, plot_id: str, data_signature: str
+) -> tuple[Path, dict] | None:
+    """The newest thumbnail record holding a row thumbnail for this data.
+
+    "Newest" is the record mtime, which the editor's lookups refresh; it is
+    the one the hover panel and the latest-thumbnail routes answer with.
+    """
+    directory = _THUMBNAILS / str(analysis_id) / _safe_plot(plot_id)
+    if not directory.is_dir():
+        return None
+    candidates = sorted(
+        (path for path in directory.glob("*.json.gz") if path.is_file()),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+    for path in candidates:
+        try:
+            with gzip.open(path, "rb") as source:
+                record = json.loads(source.read())
+        except (OSError, EOFError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if (
+            isinstance(record, dict)
+            and record.get("cache_version") == THUMBNAIL_CACHE_VERSION
+            and record.get("data_signature") == data_signature
+            and _valid_thumbnail_data_url(record.get("thumbnail"))
+        ):
+            return path, record
+    return None
+
+
+def load_latest_figure(
+    analysis_id: int,
+    plot_id: str,
+    *,
+    expected_data_signature: str,
+) -> tuple[str, dict] | None:
+    """Spec 132.6 D2: the stored figure of the newest record for this data.
+
+    Returns the record's name with it, so the hover thumbnail made from this
+    figure can be added to exactly that record. Only the newest record
+    counts: an older one may hold an older style. Read-only.
+    """
+    newest = _newest_record_for_data(analysis_id, plot_id, expected_data_signature)
+    if newest is None:
+        return None
+    path, _record = newest
+    artifact_path = _ARTIFACTS / str(analysis_id) / _safe_plot(plot_id) / path.name
+    try:
+        with gzip.open(artifact_path, "rb") as source:
+            value = json.loads(source.read())
+    except (OSError, EOFError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    artifact = value.get("artifact") if isinstance(value, dict) else None
+    if (
+        value.get("cache_version") == PLOT_ARTIFACT_CACHE_VERSION
+        and isinstance(artifact, dict)
+        and isinstance(artifact.get("figure"), dict)
+    ):
+        return path.name[: -len(".json.gz")], artifact["figure"]
+    return None
+
+
+def _rewrite_keeping_mtime(path: Path, value: dict) -> None:
+    """Rewrite a thumbnail record without making it the newest one."""
+    times = path.stat()
+    _atomic_gzip(path, _json_bytes(value))
+    os.utime(path, ns=(times.st_atime_ns, times.st_mtime_ns))
+
+
+def add_preview_thumbnail(
+    analysis_id: int,
+    plot_id: str,
+    record: str,
+    preview_thumbnail: str,
+    *,
+    expected_data_signature: str,
+) -> bool:
+    """Spec 132.6 D2: add a hover thumbnail made on first hover to its record.
+
+    Only to the named record, only while it is still the newest record with
+    a row thumbnail for ``expected_data_signature`` (the plot's current data;
+    a newer record may hold a newer style), and without changing its mtime,
+    so a late write can never promote it. The signature-indexed copy the
+    editor reads gets it too when it still holds the same data. Returns
+    whether the record took it.
+    """
+    if not _RECORD_NAME.fullmatch(record) or not _valid_thumbnail_data_url(preview_thumbnail):
+        return False
+    with _lock:
+        newest = _newest_record_for_data(analysis_id, plot_id, expected_data_signature)
+        if newest is None or newest[0].name != f"{record}.json.gz":
+            return False
+        path, value = newest
+        value["preview_thumbnail"] = preview_thumbnail
+        _rewrite_keeping_mtime(path, value)
+        client_signature = value.get("client_signature")
+        if isinstance(client_signature, str):
+            index_path = _thumbnail_index_path(analysis_id, plot_id, client_signature)
+            try:
+                with gzip.open(index_path, "rb") as source:
+                    indexed = json.loads(source.read())
+            except (OSError, EOFError, UnicodeDecodeError, json.JSONDecodeError):
+                indexed = None
+            if (
+                isinstance(indexed, dict)
+                and indexed.get("cache_version") == THUMBNAIL_CACHE_VERSION
+                and indexed.get("data_signature") == expected_data_signature
+                and indexed.get("thumbnail") == value.get("thumbnail")
+            ):
+                indexed["preview_thumbnail"] = preview_thumbnail
+                _rewrite_keeping_mtime(index_path, indexed)
+        return True
+
+
+def touch_thumbnail_record(analysis_id: int, plot_id: str, signature: str) -> None:
+    """Make a record the newest for its plot (the editor is showing it).
+
+    Spec 132.6 review M1: returning to an earlier style hits its indexed copy;
+    touching its record keeps the hover panel on the style shown.
+    """
+    try:
+        os.utime(_thumbnail_path(analysis_id, plot_id, signature), None)
+    except OSError:
+        pass
 
 
 def load_artifact(analysis_id: int, plot_id: str, signature: str) -> dict | None:
@@ -1049,6 +1193,7 @@ def store_artifact(
                 thumbnail,
                 preview_thumbnail if isinstance(preview_thumbnail, str) else None,
                 data_signature,
+                client_signature,
             )
             if client_signature is not None:
                 store_indexed_thumbnail(

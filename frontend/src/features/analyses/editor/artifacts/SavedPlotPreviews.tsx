@@ -6,6 +6,7 @@ import PlotlyLib from "plotly.js-dist-min";
 
 import {
   ApiError,
+  get,
   post,
   type AnalysisSpec,
   type AnalysisTabKey,
@@ -65,8 +66,16 @@ import {
   afterPaint,
   useDelayedFlag,
 } from "../plotting/plotRuntime";
-import { textFromDataUrl } from "../plotting/plotExport";
+import { fastPlotImages } from "./fastPlotImages";
+import {
+  PORTABLE_SIZE,
+  ROW_THUMBNAIL,
+  portableSvg,
+  rasterThumbnail,
+  type PortableFigure,
+} from "./plotImages";
 import { resolveWarmup } from "./warmupCompletion";
+import { lastThumbnail, rememberThumbnail, thumbnailMemoryKey } from "./thumbnailMemory";
 import { whenPlotOpeningsSettle } from "../plotting/plotEntrance";
 
 function clone<T>(value: T): T {
@@ -74,11 +83,7 @@ function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
-export type PortableFigure = {
-  data: unknown[];
-  layout: Record<string, unknown>;
-  config: Record<string, unknown>;
-};
+export type { PortableFigure };
 
 type PortableSummaryRow = { label: string; cycles: number | null; status: string };
 
@@ -171,6 +176,73 @@ async function lookupPlotArtifact(
   }
 }
 
+/** Spec 132.6 D3: the newest stored thumbnail of a plot, also for older data. */
+async function latestStaleThumbnail(analysisId: number, plotId: string): Promise<string | null> {
+  if (isDraftPreviewPlotId(plotId)) return null;
+  try {
+    const response = await get<{ thumbnail: string }>(
+      `/api/analyses/${analysisId}/plot-artifacts/${encodeURIComponent(plotId)}/thumbnail/latest?stale=true`,
+    );
+    return response.thumbnail ?? null;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  }
+}
+
+/**
+ * Spec 132.6 D3: the image a card keeps, in the waiting look, while its new
+ * thumbnail is drawn: the last one it showed this session, else (after a
+ * reload) the newest stored one. Never returned once the current image exists.
+ */
+function useWaitingThumbnail({
+  analysisId,
+  plotId,
+  image,
+  pending,
+  lookupMissed,
+  active,
+}: {
+  analysisId: number;
+  plotId: string;
+  image: string | null;
+  pending: boolean;
+  lookupMissed: boolean;
+  active: boolean;
+}): string | null {
+  const key = thumbnailMemoryKey(analysisId, plotId);
+  useEffect(() => {
+    if (image && active) rememberThumbnail(key, image);
+  }, [active, image, key]);
+  const remembered = image || !active ? null : lastThumbnail(key);
+  const stored = useQuery({
+    queryKey: ["plot-thumbnail-stale", analysisId, plotId],
+    queryFn: () => latestStaleThumbnail(analysisId, plotId),
+    enabled: active && !image && pending && lookupMissed && !remembered,
+    staleTime: Infinity,
+    retry: false,
+  });
+  if (image || !pending || !active) return null;
+  return remembered ?? stored.data ?? null;
+}
+
+/**
+ * One element for the current and the waiting image, so React keeps the same
+ * <img> and the colour fades back in when the new thumbnail replaces the old.
+ */
+function PlotThumbnailImage({ src, waiting }: { src: string; waiting: boolean }) {
+  return (
+    <Center className="cx-plot-thumbnail-frame" h={130} aria-busy={waiting || undefined}>
+      <img
+        className={waiting ? "cx-plot-thumbnail cx-plot-thumbnail-waiting" : "cx-plot-thumbnail"}
+        src={src}
+        alt=""
+        style={{ maxWidth: "100%", maxHeight: 130, display: "block" }}
+      />
+    </Center>
+  );
+}
+
 function svgDataUrl(svg: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
@@ -235,9 +307,8 @@ export function SavedPlotPreview({
     refetchOnReconnect: !draftPreview,
     retry: draftPreview ? false : 1,
   });
-  const thumbnailPairReady = Boolean(
-    thumbnail.data?.thumbnail && thumbnail.data?.preview_thumbnail
-  );
+  // Spec 132.6 D2: the row thumbnail alone makes the plot prepared.
+  const thumbnailReady = Boolean(thumbnail.data?.thumbnail);
   const artifact = useQuery({
     queryKey: artifactQueryKey,
     queryFn: async () => {
@@ -252,7 +323,7 @@ export function SavedPlotPreview({
     },
     enabled:
       thumbnail.isSuccess &&
-      (thumbnail.data === null || (warmup && !thumbnailPairReady)),
+      (thumbnail.data === null || (warmup && !thumbnailReady)),
     staleTime: draftPreview ? Infinity : 5 * 60_000,
     refetchOnWindowFocus: !draftPreview,
     refetchOnReconnect: !draftPreview,
@@ -303,7 +374,7 @@ export function SavedPlotPreview({
     enabled:
       (warmup || allowGeneration) &&
       thumbnail.isSuccess &&
-      (thumbnail.data === null || (warmup && !thumbnailPairReady)) &&
+      (thumbnail.data === null || (warmup && !thumbnailReady)) &&
       artifact.isSuccess &&
       artifact.data === null,
     staleTime: 5 * 60_000,
@@ -332,7 +403,7 @@ export function SavedPlotPreview({
 
   useEffect(() => {
     if (
-      (warmup ? thumbnailPairReady : Boolean(thumbnail.data?.thumbnail)) ||
+      thumbnailReady ||
       artifact.data ||
       !preview.data ||
       traces.length === 0
@@ -400,13 +471,12 @@ export function SavedPlotPreview({
             status: series.excluded ? "Hidden" : "Visible",
           }));
     queuedPortableArtifactImages(figure)
-      .then(({ svg, thumbnail, preview_thumbnail }) => {
+      .then(({ svg, thumbnail }) => {
         const generated: PlotArtifact = {
           signature: previewSignature,
           data_signature: preview.data?.data_signature,
           svg,
           thumbnail,
-          preview_thumbnail,
           figure,
           summary,
         };
@@ -441,19 +511,19 @@ export function SavedPlotPreview({
     return () => {
       cancelled = true;
     };
-  }, [analysisId, artifact.data, plot.id, plot.tab, preview.data, previewSignature, previewSpec, qc, thumbnail.data, thumbnailPairReady, traces, warmup, warmupTask]);
+  }, [analysisId, artifact.data, plot.id, plot.tab, preview.data, previewSignature, previewSpec, qc, thumbnail.data, thumbnailReady, traces, warmup, warmupTask]);
 
   useEffect(() => {
     const current = artifact.data;
-    if ((warmup ? thumbnailPairReady : Boolean(thumbnail.data?.thumbnail)) || !current) return;
+    if (thumbnailReady || !current) return;
     let cancelled = false;
     // The thumbnail embedded in an older full artifact belongs to that
     // artifact's renderer generation. A miss in the dedicated versioned
     // thumbnail cache means it must be rebuilt from the canonical SVG even
     // when the legacy artifact happens to contain an image.
-    queuedPortableThumbnails(current.svg, current.figure)
-      .then(({ thumbnail, preview_thumbnail }) => {
-        const enriched = { ...current, thumbnail, preview_thumbnail };
+    queuedPortableThumbnails(current.svg)
+      .then(({ thumbnail }) => {
+        const enriched = { ...current, thumbnail };
         rebuiltThumbnail.current = true;
         return storePlotArtifactWithRetry(analysisId, plot.id, enriched, warmupTask);
       })
@@ -483,7 +553,7 @@ export function SavedPlotPreview({
     return () => {
       cancelled = true;
     };
-  }, [analysisId, artifact.data, plot.id, previewSignature, qc, thumbnail.data, thumbnailPairReady, warmup, warmupTask]);
+  }, [analysisId, artifact.data, plot.id, previewSignature, qc, thumbnail.data, thumbnailReady, warmup, warmupTask]);
 
   const previewImage = thumbnail.data?.thumbnail ?? artifact.data?.thumbnail ??
     (artifact.data ? svgDataUrl(artifact.data.svg) : null);
@@ -501,6 +571,14 @@ export function SavedPlotPreview({
     generationDeferred ||
     (traces.length > 0 && !generationFailed);
   const showPreviewLoader = useDelayedFlag(previewPending);
+  const waitingImage = useWaitingThumbnail({
+    analysisId,
+    plotId: plot.id,
+    image: previewImage,
+    pending: previewPending,
+    lookupMissed: thumbnail.isSuccess && thumbnail.data === null,
+    active: !warmup,
+  });
   useEffect(() => {
     if (!warmup || warmupReported.current || !onWarmupComplete) return;
     // Shared resolver: a failed thumbnail/artifact lookup leaves the compute
@@ -508,7 +586,7 @@ export function SavedPlotPreview({
     // never reports and stalls the whole warmup queue. See warmupCompletion.ts.
     const resolution = resolveWarmup({
       generationFailed,
-      thumbnailPairReady,
+      thumbnailReady,
       thumbnailErrored: thumbnail.isError,
       thumbnailError: thumbnail.error,
       artifactErrored: artifact.isError,
@@ -537,22 +615,12 @@ export function SavedPlotPreview({
     preview.isSuccess,
     thumbnail.error,
     thumbnail.isError,
-    thumbnailPairReady,
+    thumbnailReady,
     traces.length,
     warmup,
   ]);
-  if (previewImage) {
-    return (
-      <Center className="cx-plot-thumbnail-frame" h={130}>
-        <img
-          className="cx-plot-thumbnail"
-          src={previewImage}
-          alt=""
-          style={{ maxWidth: "100%", maxHeight: 130, display: "block" }}
-        />
-      </Center>
-    );
-  }
+  if (previewImage) return <PlotThumbnailImage src={previewImage} waiting={false} />;
+  if (previewPending && waitingImage) return <PlotThumbnailImage src={waitingImage} waiting />;
 
   if (previewPending) {
     // A grid of saved plots would otherwise flash twenty loaders at once on a
@@ -630,9 +698,8 @@ export function SavedTimeCapacityPreview({
     refetchOnReconnect: !draftPreview,
     retry: draftPreview ? false : 1,
   });
-  const thumbnailPairReady = Boolean(
-    thumbnail.data?.thumbnail && thumbnail.data?.preview_thumbnail
-  );
+  // Spec 132.6 D2: the row thumbnail alone makes the plot prepared.
+  const thumbnailReady = Boolean(thumbnail.data?.thumbnail);
   const artifact = useQuery({
     queryKey: artifactQueryKey,
     queryFn: async () => {
@@ -647,7 +714,7 @@ export function SavedTimeCapacityPreview({
     },
     enabled:
       thumbnail.isSuccess &&
-      (thumbnail.data === null || (warmup && !thumbnailPairReady)),
+      (thumbnail.data === null || (warmup && !thumbnailReady)),
     staleTime: draftPreview ? Infinity : 5 * 60_000,
     refetchOnWindowFocus: !draftPreview,
     refetchOnReconnect: !draftPreview,
@@ -669,7 +736,7 @@ export function SavedTimeCapacityPreview({
     enabled:
       (warmup || allowGeneration) &&
       thumbnail.isSuccess &&
-      (thumbnail.data === null || (warmup && !thumbnailPairReady)) &&
+      (thumbnail.data === null || (warmup && !thumbnailReady)) &&
       artifact.isSuccess &&
       artifact.data === null,
     staleTime: 5 * 60_000,
@@ -690,7 +757,7 @@ export function SavedTimeCapacityPreview({
 
   useEffect(() => {
     if (
-      (warmup ? thumbnailPairReady : Boolean(thumbnail.data?.thumbnail)) ||
+      thumbnailReady ||
       artifact.data ||
       !preview.data ||
       traces.length === 0
@@ -706,13 +773,12 @@ export function SavedTimeCapacityPreview({
       status: trace.excluded ? "Hidden" : "Visible",
     }));
     queuedPortableArtifactImages(figure)
-      .then(({ svg, thumbnail, preview_thumbnail }) => {
+      .then(({ svg, thumbnail }) => {
         const generated: PlotArtifact = {
           signature: previewSignature,
           data_signature: preview.data?.data_signature,
           svg,
           thumbnail,
-          preview_thumbnail,
           figure,
           summary,
         };
@@ -747,17 +813,17 @@ export function SavedTimeCapacityPreview({
     return () => {
       cancelled = true;
     };
-  }, [analysisId, artifact.data, plot.id, preview.data, previewSignature, previewSpec, qc, thumbnail.data, thumbnailPairReady, traces, warmup, warmupTask]);
+  }, [analysisId, artifact.data, plot.id, preview.data, previewSignature, previewSpec, qc, thumbnail.data, thumbnailReady, traces, warmup, warmupTask]);
 
   useEffect(() => {
     const current = artifact.data;
-    if ((warmup ? thumbnailPairReady : Boolean(thumbnail.data?.thumbnail)) || !current) return;
+    if (thumbnailReady || !current) return;
     let cancelled = false;
     // See SavedPlotPreview: an artifact thumbnail is not proof that the
     // current dedicated thumbnail generation has been persisted.
-    queuedPortableThumbnails(current.svg, current.figure)
-      .then(({ thumbnail, preview_thumbnail }) => {
-        const enriched = { ...current, thumbnail, preview_thumbnail };
+    queuedPortableThumbnails(current.svg)
+      .then(({ thumbnail }) => {
+        const enriched = { ...current, thumbnail };
         rebuiltThumbnail.current = true;
         return storePlotArtifactWithRetry(analysisId, plot.id, enriched, warmupTask);
       })
@@ -787,7 +853,7 @@ export function SavedTimeCapacityPreview({
     return () => {
       cancelled = true;
     };
-  }, [analysisId, artifact.data, plot.id, previewSignature, qc, thumbnail.data, thumbnailPairReady, warmup, warmupTask]);
+  }, [analysisId, artifact.data, plot.id, previewSignature, qc, thumbnail.data, thumbnailReady, warmup, warmupTask]);
 
   const previewImage = thumbnail.data?.thumbnail ?? artifact.data?.thumbnail ??
     (artifact.data ? svgDataUrl(artifact.data.svg) : null);
@@ -805,6 +871,14 @@ export function SavedTimeCapacityPreview({
     generationDeferred ||
     (traces.length > 0 && !generationFailed);
   const showPreviewLoader = useDelayedFlag(previewPending);
+  const waitingImage = useWaitingThumbnail({
+    analysisId,
+    plotId: plot.id,
+    image: previewImage,
+    pending: previewPending,
+    lookupMissed: thumbnail.isSuccess && thumbnail.data === null,
+    active: !warmup,
+  });
   useEffect(() => {
     if (!warmup || warmupReported.current || !onWarmupComplete) return;
     // Shared resolver: a failed thumbnail/artifact lookup leaves the compute
@@ -812,7 +886,7 @@ export function SavedTimeCapacityPreview({
     // never reports and stalls the whole warmup queue. See warmupCompletion.ts.
     const resolution = resolveWarmup({
       generationFailed,
-      thumbnailPairReady,
+      thumbnailReady,
       thumbnailErrored: thumbnail.isError,
       thumbnailError: thumbnail.error,
       artifactErrored: artifact.isError,
@@ -845,22 +919,12 @@ export function SavedTimeCapacityPreview({
     selectedVoltageUnavailable,
     thumbnail.error,
     thumbnail.isError,
-    thumbnailPairReady,
+    thumbnailReady,
     traces.length,
     warmup,
   ]);
-  if (previewImage) {
-    return (
-      <Center className="cx-plot-thumbnail-frame" h={130}>
-        <img
-          className="cx-plot-thumbnail"
-          src={previewImage}
-          alt=""
-          style={{ maxWidth: "100%", maxHeight: 130, display: "block" }}
-        />
-      </Center>
-    );
-  }
+  if (previewImage) return <PlotThumbnailImage src={previewImage} waiting={false} />;
+  if (previewPending && waitingImage) return <PlotThumbnailImage src={waitingImage} waiting />;
 
   if (previewPending) {
     // A grid of saved plots would otherwise flash twenty loaders at once on a
@@ -966,131 +1030,23 @@ function portableFigure(
   ) as NonNullable<PortablePlotSnapshot["figure"]>;
 }
 
-async function portableSvg(
-  figure: NonNullable<PortablePlotSnapshot["figure"]>,
-  options: { width?: number; height?: number; hideLegend?: boolean } = {}
-): Promise<string> {
-  const width = options.width ?? 1200;
-  const height = options.height ?? 720;
-  const sourceLayout = figure.layout as Record<string, unknown>;
-  const sourceMargin = (sourceLayout.margin ?? {}) as Record<string, number>;
-  const renderFigure = options.hideLegend
-    ? {
-        ...figure,
-        layout: {
-          ...sourceLayout,
-          autosize: false,
-          width,
-          height,
-          showlegend: false,
-          margin: {
-            ...sourceMargin,
-            l: Math.max(70, Math.min(sourceMargin.l ?? 80, 110)),
-            r: Math.max(55, Math.min(sourceMargin.r ?? 70, 110)),
-            t: Math.max(28, Math.min(sourceMargin.t ?? 40, 70)),
-            b: Math.max(62, Math.min(sourceMargin.b ?? 75, 100)),
-          },
-        },
-      }
-    : figure;
-  const toImage = (
-    PlotlyLib as unknown as { toImage: (fig: unknown, options: unknown) => Promise<string> }
-  ).toImage;
-  const dataUrl = await toImage(renderFigure, {
-    format: "svg",
-    width,
-    height,
-  });
-  return textFromDataUrl(dataUrl);
-}
-
-async function rasterThumbnail(
-  svg: string,
-  width: number,
-  height: number,
-  sourceFontFloor: number,
-): Promise<string> {
-  const documentNode = new DOMParser().parseFromString(svg, "image/svg+xml");
-  documentNode.querySelectorAll("g.legend").forEach((node) => node.remove());
-  documentNode.querySelectorAll("text").forEach((node) => {
-    const current = Number.parseFloat(node.style.fontSize || node.getAttribute("font-size") || "12");
-    node.style.fontSize = `${Math.max(sourceFontFloor, current * 1.5)}px`;
-  });
-  documentNode.querySelectorAll(".scatterlayer path.js-line").forEach((node) => {
-    const path = node as SVGPathElement;
-    const rawWidth = path.style.strokeWidth || path.getAttribute("stroke-width");
-    const current = rawWidth ? Number.parseFloat(rawWidth) : Number.NaN;
-    const rawOpacity = path.style.strokeOpacity || path.getAttribute("stroke-opacity");
-    const opacity = rawOpacity ? Number.parseFloat(rawOpacity) : 1;
-    if (
-      !Number.isFinite(current) ||
-      current <= 0 ||
-      (Number.isFinite(opacity) && opacity <= 0) ||
-      path.style.stroke === "none" ||
-      path.getAttribute("stroke") === "none"
-    ) {
-      return;
-    }
-    path.style.strokeWidth = `${Math.max(2.5, current * 1.4)}px`;
-  });
-  documentNode
-    .querySelectorAll("path.xlines-above, path.ylines-above, path.xlines-below, path.ylines-below")
-    .forEach((node) => {
-      (node as SVGPathElement).style.strokeWidth = "3.5px";
-    });
-  const thumbnailSvg = new XMLSerializer().serializeToString(documentNode.documentElement);
-  const url = URL.createObjectURL(
-    new Blob([thumbnailSvg], { type: "image/svg+xml;charset=utf-8" })
-  );
-  try {
-    const image = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const element = new Image();
-      element.onload = () => resolve(element);
-      element.onerror = () => reject(new Error("Could not render the cached SVG preview."));
-      element.src = url;
-    });
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const context = canvas.getContext("2d");
-    if (!context) throw new Error("Could not create the thumbnail canvas.");
-    context.fillStyle = "#ffffff";
-    context.fillRect(0, 0, width, height);
-    const sourceWidth = image.naturalWidth || 1200;
-    const sourceHeight = image.naturalHeight || 720;
-    const scale = Math.min(width / sourceWidth, height / sourceHeight);
-    const drawWidth = sourceWidth * scale;
-    const drawHeight = sourceHeight * scale;
-    context.drawImage(
-      image,
-      (width - drawWidth) / 2,
-      (height - drawHeight) / 2,
-      drawWidth,
-      drawHeight
-    );
-    const webp = canvas.toDataURL("image/webp", 0.84);
-    return webp.startsWith("data:image/webp;base64,")
-      ? webp
-      : canvas.toDataURL("image/png");
-  } finally {
-    URL.revokeObjectURL(url);
-  }
-}
-
 async function savedRowThumbnail(svg: string): Promise<string> {
   // The saved-plot list is deliberately compact and wide. It is derived from
   // the canonical portable SVG, so this path is cheap when only the small
   // row image needs rebuilding.
-  return rasterThumbnail(svg, 480, 288, 28);
+  return rasterThumbnail(svg, ROW_THUMBNAIL.width, ROW_THUMBNAIL.height, ROW_THUMBNAIL.fontFloor);
 }
 
-async function hoverPreviewThumbnail(
+/** The portable SVG and row thumbnail, fast when exact (Spec 132.3 P4). */
+async function portableSvgAndRowThumbnail(
   figure: NonNullable<PortablePlotSnapshot["figure"]>
-): Promise<string> {
-  // A wide plot scaled into a 4:3 bitmap remains a wide plot with whitespace.
-  // Re-layout Plotly at 4:3 first so the hover panel receives a true preview.
-  const svg = await portableSvg(figure, { width: 640, height: 480, hideLegend: true });
-  return rasterThumbnail(svg, 480, 360, 18);
+): Promise<{ svg: string; thumbnail: string }> {
+  const fast = await fastPlotImages(figure, PORTABLE_SIZE, ROW_THUMBNAIL, true).catch(() => null);
+  if (fast?.svg) return { svg: fast.svg, thumbnail: fast.thumbnail };
+  const svg = await portableSvg(figure);
+  // Spec 132.5: a fast thumbnail without a portable SVG (its legend could
+  // differ) is still exact, because thumbnails have no legend.
+  return { svg, thumbnail: fast?.thumbnail ?? (await savedRowThumbnail(svg)) };
 }
 
 // Plotly image export is synchronous-heavy even though it returns a promise.
@@ -1100,15 +1056,13 @@ let portableSvgQueue: Promise<void> = Promise.resolve();
 
 function queuedPortableArtifactImages(
   figure: NonNullable<PortablePlotSnapshot["figure"]>
-): Promise<{ svg: string; thumbnail: string; preview_thumbnail: string }> {
+): Promise<{ svg: string; thumbnail: string }> {
   const task = portableSvgQueue.then(async () => {
     // Spec 122: a plot that is opening gets its frames first; this runs once it is on screen.
     await whenPlotOpeningsSettle();
     await afterPaint();
-    const svg = await portableSvg(figure);
-    const thumbnail = await savedRowThumbnail(svg);
-    const preview_thumbnail = await hoverPreviewThumbnail(figure);
-    return { svg, thumbnail, preview_thumbnail };
+    // Spec 132.6 D2: the hover thumbnail is made on first hover, not here.
+    return portableSvgAndRowThumbnail(figure);
   });
   portableSvgQueue = task.then(
     () => undefined,
@@ -1117,17 +1071,11 @@ function queuedPortableArtifactImages(
   return task;
 }
 
-function queuedPortableThumbnails(
-  svg: string,
-  figure: NonNullable<PortablePlotSnapshot["figure"]>,
-): Promise<{ thumbnail: string; preview_thumbnail: string }> {
+function queuedPortableThumbnails(svg: string): Promise<{ thumbnail: string }> {
   const task = portableSvgQueue.then(async () => {
     await whenPlotOpeningsSettle();
     await afterPaint();
-    return {
-      thumbnail: await savedRowThumbnail(svg),
-      preview_thumbnail: await hoverPreviewThumbnail(figure),
-    };
+    return { thumbnail: await savedRowThumbnail(svg) };
   });
   portableSvgQueue = task.then(
     () => undefined,
@@ -1272,7 +1220,6 @@ export async function buildPortablePlotSnapshots(
                 expected_data_signature: requireDataSignature(result),
                 svg,
                 thumbnail: images?.thumbnail ?? null,
-                preview_thumbnail: images?.preview_thumbnail ?? null,
                 figure,
                 summary,
               }
@@ -1324,7 +1271,6 @@ export async function buildPortablePlotSnapshots(
                 expected_data_signature: requireDataSignature(result),
                 svg,
                 thumbnail: images?.thumbnail ?? null,
-                preview_thumbnail: images?.preview_thumbnail ?? null,
                 figure,
                 summary,
               }
@@ -1376,7 +1322,6 @@ export async function buildPortablePlotSnapshots(
                 expected_data_signature: requireDataSignature(result),
                 svg,
                 thumbnail: images?.thumbnail ?? null,
-                preview_thumbnail: images?.preview_thumbnail ?? null,
                 figure,
                 summary,
               }
@@ -1428,7 +1373,6 @@ export async function buildPortablePlotSnapshots(
                 expected_data_signature: requireDataSignature(result),
                 svg,
                 thumbnail: images?.thumbnail ?? null,
-                preview_thumbnail: images?.preview_thumbnail ?? null,
                 figure,
                 summary,
               }
@@ -1488,7 +1432,6 @@ export async function buildPortablePlotSnapshots(
                 expected_data_signature: requireDataSignature(result),
                 svg,
                 thumbnail: images?.thumbnail ?? null,
-                preview_thumbnail: images?.preview_thumbnail ?? null,
                 figure,
                 summary,
               }
@@ -1548,7 +1491,6 @@ export async function buildPortablePlotSnapshots(
                 expected_data_signature: requireDataSignature(result),
                 svg,
                 thumbnail: images?.thumbnail ?? null,
-                preview_thumbnail: images?.preview_thumbnail ?? null,
                 figure,
                 summary,
               }

@@ -34,6 +34,24 @@ Modes (run in the order given with ``--modes``):
     size is read with one ``stat`` before any mode runs, so run this mode on
     enough files that those stats are older than the SMB client's
     file-information cache (about 10 s) when this mode reaches them.
+``copy-variants``
+    Spec 132.1: the file check's copy-and-hash done three ways (path ``stat``
+    before and after, as ``cache.copy_source_to_staging`` does; ``os.fstat`` of
+    the ``open()`` handle; ``os.open`` with ``os.fstat`` and ``os.readinto``),
+    mixed file by file in one pool of ``--copy-threads`` (default 16) and
+    rotated over ``--rounds``. Reports per-step times and counts any file whose
+    handle size and date differ from a path ``stat`` taken right after.
+``copy-matrix``
+    Spec 132.1: each ``--matrix`` item ``variant:threads`` copies every file
+    with that copy method and pool size; items are ``--settle-seconds`` apart
+    and run in reverse order on alternate rounds.
+``phase-reads``
+    Spec 132.1: one file at a time, the phase 1/2 header hint and the phase 2
+    quick voltage preview, with the time spent in ``open()``, ``stat`` and
+    ``fstat`` inside each.
+
+These copy modes read every byte of every file: on a share, use
+``--max-file-bytes`` and ``--limit`` to keep the transfer small (a few MB).
 
 The SMB client cache keeps what a mode read, so a mode that runs after
 another on the same files is warm. ``--select even|odd`` splits the folder so
@@ -66,7 +84,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 REAL_DATA_ROOTS = (".cellxplorer", ".cellxplorer-beta", ".cellxplorer-alpha")
 SUPPORTED_SUFFIXES = (".ndax", ".nda", ".xlsx", ".mpr")
-MODES = ("ceiling", "inspection", "ndax-headers", "workbooks", "file-costs")
+MODES = ("ceiling", "inspection", "ndax-headers", "workbooks", "file-costs", "copy-variants", "copy-matrix", "phase-reads")
 MIB = 1 << 20
 
 
@@ -117,17 +135,22 @@ def _selected(found: list[Path], select: str, limit: int | None) -> list[Path]:
     return found[:limit] if limit else found
 
 
-def corpus(folder: Path, select: str, limit: int | None) -> list[Path]:
+def corpus(folder: Path, select: str, limit: int | None, max_file_bytes: int | None = None) -> list[Path]:
+    from backend.app.services.source_paths import source_io_path
+
     found: list[Path] = []
     stack = [folder]
     while stack:
         current = stack.pop()
-        with os.scandir(current) as entries:
+        # Long folders need the extended spelling the app uses (source_io_path).
+        with os.scandir(source_io_path(current)) as entries:
             for entry in entries:
                 if entry.is_dir(follow_symlinks=False):
                     stack.append(Path(entry.path))
                 elif entry.is_file(follow_symlinks=False) and Path(entry.name).suffix.casefold() in SUPPORTED_SUFFIXES:
-                    found.append(Path(entry.path))
+                    # On Windows the listing already carries the size: no extra request.
+                    if max_file_bytes is None or entry.stat(follow_symlinks=False).st_size <= max_file_bytes:
+                        found.append(Path(entry.path))
     found.sort(key=lambda path: str(path).casefold())
     return _selected(found, select, limit)
 
@@ -462,6 +485,447 @@ def run_file_costs(paths: list[Path]) -> dict:
     return report
 
 
+# Spec 132.1: the file check's copy-and-hash, three ways, mixed in one pool.
+COPY_VARIANTS = ("path-stats", "lean-open", "handle-stats", "lean-handle", "lean-info")
+MATRIX_VARIANTS = COPY_VARIANTS + ("lean-info-exact", "win-minimal", "copyfile2")
+
+
+def _copy_variant(variant: str, path: Path, staging: Path, chunk: int) -> tuple[dict, tuple]:
+    """Copy and hash one file; return per-step seconds and (size, mtime_ns) before/after.
+
+    ``path-stats`` repeats ``cache.copy_source_to_staging``: path ``stat``,
+    ``open(..., buffering=0)``, ``readinto`` loop, path ``stat``.
+    ``handle-stats`` opens the same way and takes both checks from the open
+    handle with ``os.fstat``. ``lean-handle`` uses ``os.open`` (no implicit
+    ``fstat``), ``os.fstat``, ``os.readinto`` and ``os.fstat`` again.
+    ``lean-open`` keeps the path ``stat`` checks of ``path-stats`` but opens
+    with ``os.open`` and reads with ``os.readinto``. ``lean-info`` opens the
+    same way, takes the check before from ``GetFileInformationByHandleEx``
+    (basic and standard information) and the check after from a path ``stat``.
+    """
+    import hashlib
+
+    from backend.app.services.source_paths import source_io_path
+
+    steps: dict[str, float] = {}
+    clock = time.perf_counter
+    digest = hashlib.sha256()
+    buffer = bytearray(chunk)
+    view = memoryview(buffer)
+    io_path = source_io_path(path)
+    path = io_path  # path stats use the same long-path spelling as the app
+    with open(staging, "xb") as writer:
+        if variant == "path-stats":
+            t = clock(); before = path.stat(); steps["check_before"] = clock() - t
+            t = clock(); reader = open(io_path, "rb", buffering=0); steps["open"] = clock() - t  # noqa: SIM115
+            t = clock()
+            with reader:
+                while count := reader.readinto(buffer):
+                    digest.update(view[:count])
+                    writer.write(view[:count])
+            steps["read"] = clock() - t
+            t = clock(); after = path.stat(); steps["check_after"] = clock() - t
+        elif variant == "lean-open":
+            flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+            t = clock(); before = path.stat(); steps["check_before"] = clock() - t
+            t = clock(); fd = os.open(io_path, flags); steps["open"] = clock() - t
+            try:
+                t = clock()
+                while count := os.readinto(fd, buffer):
+                    digest.update(view[:count])
+                    writer.write(view[:count])
+                steps["read"] = clock() - t
+            finally:
+                t = clock(); os.close(fd); steps["close"] = clock() - t
+            t = clock(); after = path.stat(); steps["check_after"] = clock() - t
+        elif variant == "lean-info":
+            flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+            t = clock(); fd = os.open(io_path, flags); steps["open"] = clock() - t
+            try:
+                t = clock(); before = _handle_info(fd); steps["check_before"] = clock() - t
+                t = clock()
+                while count := os.readinto(fd, buffer):
+                    digest.update(view[:count])
+                    writer.write(view[:count])
+                steps["read"] = clock() - t
+            finally:
+                t = clock(); os.close(fd); steps["close"] = clock() - t
+            t = clock(); after = path.stat(); steps["check_after"] = clock() - t
+        elif variant == "lean-info-exact":
+            # As lean-info, but reads exactly the size the open returned, in
+            # requests of up to 8 MiB, with no final empty read at the end.
+            flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+            t = clock(); fd = os.open(io_path, flags); steps["open"] = clock() - t
+            try:
+                t = clock(); before = _handle_info(fd); steps["check_before"] = clock() - t
+                t = clock()
+                remaining = before.st_size
+                big = memoryview(bytearray(max(1, min(remaining, 8 * MIB))))
+                while remaining > 0:
+                    count = os.readinto(fd, big[:min(remaining, len(big))])
+                    if not count:
+                        break
+                    digest.update(big[:count])
+                    writer.write(big[:count])
+                    remaining -= count
+                steps["read"] = clock() - t
+            finally:
+                t = clock(); os.close(fd); steps["close"] = clock() - t
+            t = clock(); after = path.stat(); steps["check_after"] = clock() - t
+        elif variant == "win-minimal":
+            # CreateFileW asking only for read-data and read-attributes access,
+            # sequential-scan hint, handle information, exact-size ReadFile.
+            api = _win_read_api()
+            t = clock()
+            handle = api.CreateFileW(str(io_path), 0x0001 | 0x0080 | 0x00100000, 0x7, None, 3,
+                                     0x08000000, None)
+            if handle == api.INVALID:
+                raise api.error()
+            steps["open"] = clock() - t
+            try:
+                t = clock(); before = _handle_info_raw(handle); steps["check_before"] = clock() - t
+                t = clock()
+                remaining = before.st_size
+                big = bytearray(max(1, min(remaining, 8 * MIB)))
+                cbuf = (api.c_char * len(big)).from_buffer(big)
+                got = api.DWORD()
+                while remaining > 0:
+                    want = min(remaining, len(big))
+                    if not api.ReadFile(handle, cbuf, want, api.byref(got), None):
+                        raise api.error()
+                    if not got.value:
+                        break
+                    piece = memoryview(big)[:got.value]
+                    digest.update(piece)
+                    writer.write(piece)
+                    remaining -= got.value
+                del cbuf
+                steps["read"] = clock() - t
+            finally:
+                t = clock(); api.CloseHandle(handle); steps["close"] = clock() - t
+            t = clock(); after = path.stat(); steps["check_after"] = clock() - t
+        elif variant == "copyfile2":
+            import _winapi
+
+            t = clock(); before = path.stat(); steps["check_before"] = clock() - t
+            writer.close()
+            os.unlink(staging)
+            t = clock(); _winapi.CopyFile2(str(io_path), str(staging), 0); steps["open"] = clock() - t
+            t = clock()
+            with open(staging, "rb") as local:
+                while count := local.readinto(buffer):
+                    digest.update(view[:count])
+            steps["read"] = clock() - t
+            t = clock(); after = path.stat(); steps["check_after"] = clock() - t
+        elif variant == "handle-stats":
+            t = clock(); reader = open(io_path, "rb", buffering=0); steps["open"] = clock() - t  # noqa: SIM115
+            with reader:
+                t = clock(); before = os.fstat(reader.fileno()); steps["check_before"] = clock() - t
+                t = clock()
+                while count := reader.readinto(buffer):
+                    digest.update(view[:count])
+                    writer.write(view[:count])
+                steps["read"] = clock() - t
+                t = clock(); after = os.fstat(reader.fileno()); steps["check_after"] = clock() - t
+                t = clock()
+            steps["close"] = clock() - t
+        else:
+            flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+            t = clock(); fd = os.open(io_path, flags); steps["open"] = clock() - t
+            try:
+                t = clock(); before = os.fstat(fd); steps["check_before"] = clock() - t
+                t = clock()
+                while count := os.readinto(fd, buffer):
+                    digest.update(view[:count])
+                    writer.write(view[:count])
+                steps["read"] = clock() - t
+                t = clock(); after = os.fstat(fd); steps["check_after"] = clock() - t
+            finally:
+                t = clock(); os.close(fd); steps["close"] = clock() - t
+    steps["total"] = sum(steps.values())
+    return steps, ((before.st_size, before.st_mtime_ns), (after.st_size, after.st_mtime_ns))
+
+
+@__import__("functools").cache
+def _handle_info_api():
+    import ctypes
+
+    class Basic(ctypes.Structure):
+        _fields_ = [("creation", ctypes.c_longlong), ("access", ctypes.c_longlong),
+                    ("write", ctypes.c_longlong), ("change", ctypes.c_longlong),
+                    ("attributes", ctypes.c_ulong)]
+
+    class Standard(ctypes.Structure):
+        _fields_ = [("allocation", ctypes.c_longlong), ("end_of_file", ctypes.c_longlong),
+                    ("links", ctypes.c_ulong), ("delete_pending", ctypes.c_bool),
+                    ("directory", ctypes.c_bool)]
+
+    return ctypes.WinDLL("kernel32", use_last_error=True), Basic, Standard
+
+
+def _handle_info(fd: int):
+    """Size and last-write time of an open handle without ``os.fstat``.
+
+    ``GetFileInformationByHandleEx`` FileBasicInfo and FileStandardInfo; the
+    result mimics the two ``stat_result`` fields the file check compares.
+    """
+    import ctypes
+    import msvcrt
+    from types import SimpleNamespace
+
+    kernel32, Basic, Standard = _handle_info_api()
+    handle = ctypes.c_void_p(msvcrt.get_osfhandle(fd))
+    basic, standard = Basic(), Standard()
+    if not kernel32.GetFileInformationByHandleEx(handle, 0, ctypes.byref(basic), ctypes.sizeof(basic)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if not kernel32.GetFileInformationByHandleEx(handle, 1, ctypes.byref(standard), ctypes.sizeof(standard)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return SimpleNamespace(st_size=standard.end_of_file,
+                           st_mtime_ns=(basic.write - 116444736000000000) * 100)
+
+
+@__import__("functools").cache
+def _win_read_api():
+    import ctypes
+    from ctypes import wintypes
+    from types import SimpleNamespace
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                     wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel32.ReadFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
+                                  ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.GetFileInformationByHandleEx.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                                                      wintypes.DWORD]
+    return SimpleNamespace(
+        CreateFileW=kernel32.CreateFileW, ReadFile=kernel32.ReadFile, CloseHandle=kernel32.CloseHandle,
+        GetFileInformationByHandleEx=kernel32.GetFileInformationByHandleEx,
+        INVALID=wintypes.HANDLE(-1).value, DWORD=wintypes.DWORD, byref=ctypes.byref, c_char=ctypes.c_char,
+        error=lambda: ctypes.WinError(ctypes.get_last_error()),
+    )
+
+
+def _handle_info_raw(handle):
+    import ctypes
+    from types import SimpleNamespace
+
+    api = _win_read_api()
+    _kernel32, Basic, Standard = _handle_info_api()
+    basic, standard = Basic(), Standard()
+    if not api.GetFileInformationByHandleEx(handle, 0, ctypes.byref(basic), ctypes.sizeof(basic)):
+        raise api.error()
+    if not api.GetFileInformationByHandleEx(handle, 1, ctypes.byref(standard), ctypes.sizeof(standard)):
+        raise api.error()
+    return SimpleNamespace(st_size=standard.end_of_file,
+                           st_mtime_ns=(basic.write - 116444736000000000) * 100)
+
+
+class _OpenStatMeter:
+    """Counts and times every ``open`` and ``stat`` made while active (one thread at a time)."""
+
+    def __init__(self):
+        self.calls: dict[str, list[float]] = {"open": [], "stat": [], "fstat": []}
+
+    @contextmanager
+    def active(self):
+        import builtins
+        import io
+
+        real_open, real_stat, real_fstat = builtins.open, os.stat, os.fstat
+
+        def timed(name, func):
+            def wrapper(*args, **kwargs):
+                started = time.perf_counter()
+                try:
+                    return func(*args, **kwargs)
+                finally:
+                    self.calls[name].append(time.perf_counter() - started)
+            return wrapper
+
+        builtins.open = io.open = timed("open", real_open)
+        os.stat = timed("stat", real_stat)
+        os.fstat = timed("fstat", real_fstat)
+        try:
+            yield self
+        finally:
+            builtins.open = io.open = real_open
+            os.stat, os.fstat = real_stat, real_fstat
+
+
+def run_phase_reads(paths: list[Path], settle: float) -> dict:
+    """Phase 1/2 header hints and the phase 2 quick voltage preview, one file at a time.
+
+    Per file: total time, and how many ``open``/``stat``/``fstat`` calls it
+    made and how long they took (the rest is reads and computation).
+    """
+    from backend.app.routers import files as files_router
+    from backend.app.services import import_file_hints
+
+    def hint(path: Path):
+        import_file_hints.inspect_header_hint(str(path))
+
+    def preview(path: Path):
+        files_router.quick_import_voltage_preview(files_router.ImportQuickVoltagePreviewRequest(
+            source_path=str(path), voltage_x_axis="time"))
+
+    report: dict = {}
+    for name, action in (("header_hint", hint), ("quick_voltage_preview", preview)):
+        time.sleep(settle)
+        totals, counts, spent, errors = [], {"open": [], "stat": [], "fstat": []}, {"open": [], "stat": [], "fstat": []}, 0
+        for path in paths:
+            meter = _OpenStatMeter()
+            started = time.perf_counter()
+            try:
+                with meter.active():
+                    action(path)
+            except Exception:  # noqa: BLE001 - a failed preview still counts its requests
+                errors += 1
+            totals.append(time.perf_counter() - started)
+            for kind, values in meter.calls.items():
+                counts[kind].append(len(values))
+                spent[kind].append(sum(values))
+        report[name] = {
+            "files": len(paths), "errors": errors, "total": summary(totals),
+            "calls_per_file": {k: statistics.median(v) if v else 0 for k, v in counts.items()},
+            "time_in_calls": {k: summary(v) for k, v in spent.items()},
+        }
+        parts = ", ".join(f"{k} x{report[name]['calls_per_file'][k]:g} {report[name]['time_in_calls'][k].get('median_s', 0) * 1000:.0f} ms"
+                          for k in counts)
+        print(f"  {name}: median {report[name]['total']['median_s'] * 1000:.0f} ms per file; {parts}; "
+              f"{errors} errors", flush=True)
+    return report
+
+
+def run_copy_matrix(paths: list[Path], configs: list[tuple[str, int]], rounds: int, settle: float) -> dict:
+    """Each config (variant, threads) copies the whole slice; wall time per config.
+
+    Configs run one after another, ``settle`` seconds apart so the SMB
+    client's listing and file-information caches (about 10 s) have expired,
+    and the order is reversed on alternate rounds to spread link drift.
+    """
+    staging_root = Path(tempfile.mkdtemp(prefix="cxr-matrix-"))
+    results: dict = {"files": len(paths), "settle_s": settle, "runs": []}
+    try:
+        for round_index in range(rounds):
+            order = configs if round_index % 2 == 0 else list(reversed(configs))
+            for variant, threads in order:
+                time.sleep(settle)
+                steps_all: dict[str, list[float]] = {}
+                errors: dict[str, int] = {}
+                mismatches = 0
+                lock = threading.Lock()
+
+                def one(index: int) -> None:
+                    nonlocal mismatches
+                    staging = staging_root / f"{variant}-{threads}-{round_index}-{index}"
+                    try:
+                        steps, (before, after) = _copy_variant(variant, paths[index], staging, 1 << 20)
+                    except OSError as exc:
+                        with lock:
+                            kind = _private_failure(exc)
+                            errors[kind] = errors.get(kind, 0) + 1
+                        return
+                    finally:
+                        try:
+                            staging.unlink()
+                        except OSError:
+                            pass
+                    with lock:
+                        mismatches += 0 if before == after else 1
+                        for name, value in steps.items():
+                            steps_all.setdefault(name, []).append(value)
+
+                started = time.perf_counter()
+                with ThreadPoolExecutor(max_workers=threads) as pool:
+                    list(pool.map(one, range(len(paths))))
+                wall = time.perf_counter() - started
+                run = {"round": round_index + 1, "variant": variant, "threads": threads,
+                       "wall_s": round(wall, 3), "errors": errors, "changed_during_read": mismatches,
+                       "per_file": {name: summary(values) for name, values in steps_all.items()}}
+                results["runs"].append(run)
+                medians = ", ".join(f"{n} {run['per_file'][n]['median_s'] * 1000:.0f}" for n in run["per_file"])
+                print(f"  r{round_index + 1} {variant:16s} x{threads:<4d} wall {wall:6.2f} s; "
+                      f"median ms: {medians}; errors {sum(errors.values())}", flush=True)
+    finally:
+        shutil.rmtree(staging_root, ignore_errors=True)
+    return results
+
+
+def run_copy_variants(paths: list[Path], threads: int, rounds: int, chunk: int) -> dict:
+    """Each file is copied once per round by one variant, rotating across rounds.
+
+    The variants share one thread pool and one link state, file by file, so
+    round 1 times each variant on a quarter of the files read cold. After every
+    copy the file's path ``stat`` is taken once more and compared with the
+    variant's handle values: a handle check is only usable if it agrees.
+    """
+    staging_root = Path(tempfile.mkdtemp(prefix="cxr-copy-"))
+    report: dict = {"threads": threads, "chunk_bytes": chunk, "rounds": []}
+    try:
+        for round_index in range(rounds):
+            per_variant: dict[str, dict[str, list[float]]] = {v: {} for v in COPY_VARIANTS}
+            mismatches = {v: 0 for v in COPY_VARIANTS}
+            changed = {v: 0 for v in COPY_VARIANTS}
+            errors = 0
+            error_kinds: dict[str, int] = {}
+            lock = threading.Lock()
+
+            def one(index: int) -> None:
+                nonlocal errors
+                variant = COPY_VARIANTS[(index + round_index) % len(COPY_VARIANTS)]
+                staging = staging_root / f"{round_index}-{index}"
+                try:
+                    steps, (before, after) = _copy_variant(variant, paths[index], staging, chunk)
+                    from backend.app.services.source_paths import source_io_path
+
+                    reference = source_io_path(paths[index]).stat()
+                    agrees = (reference.st_size, reference.st_mtime_ns) == after
+                except OSError as exc:
+                    with lock:
+                        errors += 1
+                        kind = _private_failure(exc)
+                        error_kinds[kind] = error_kinds.get(kind, 0) + 1
+                    return
+                finally:
+                    try:
+                        staging.unlink()
+                    except OSError:
+                        pass
+                with lock:
+                    for name, value in steps.items():
+                        per_variant[variant].setdefault(name, []).append(value)
+                    mismatches[variant] += 0 if agrees else 1
+                    changed[variant] += 0 if before == after else 1
+
+            started = time.perf_counter()
+            with ThreadPoolExecutor(max_workers=threads) as pool:
+                list(pool.map(one, range(len(paths))))
+            wall = time.perf_counter() - started
+            entry = {"round": round_index + 1, "wall_s": round(wall, 3), "errors": errors,
+                     "error_kinds": error_kinds, "variants": {}}
+            for variant in COPY_VARIANTS:
+                steps = per_variant[variant]
+                entry["variants"][variant] = {
+                    "files": len(steps.get("total", [])),
+                    "handle_vs_path_stat_mismatches": mismatches[variant],
+                    "changed_during_read": changed[variant],
+                    "per_file": {name: summary(values) for name, values in steps.items()},
+                    "sum_total_s": round(sum(steps.get("total", [])), 3),
+                }
+            report["rounds"].append(entry)
+            print(f"  round {round_index + 1}: wall {wall:.1f} s, {errors} errors", flush=True)
+            for variant in COPY_VARIANTS:
+                data = entry["variants"][variant]["per_file"]
+                parts = ", ".join(f"{name} {data[name]['median_s'] * 1000:.0f}" for name in data if data[name])
+                print(f"    {variant:13s} median ms: {parts}; mismatches "
+                      f"{entry['variants'][variant]['handle_vs_path_stat_mismatches']}", flush=True)
+    finally:
+        shutil.rmtree(staging_root, ignore_errors=True)
+    return report
+
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -484,6 +948,16 @@ def main(argv: list[str] | None = None) -> dict:
     parser.add_argument("--cached-ceiling", action="store_true")
     parser.add_argument("--inspection-threads", type=int, help="A2 trial: override NETWORK_INSPECTION_MAX_THREADS")
     parser.add_argument("--inspection-chunk-mib", type=int, help="A2 trial: override the staging copy read size")
+    parser.add_argument("--copy-threads", type=int, default=16, help="copy-variants: pool size")
+    parser.add_argument("--matrix", default="path-stats:16,lean-info:16,lean-info:64",
+                        help="copy-matrix: variant:threads items, comma-separated")
+    parser.add_argument("--skip", type=int, default=0, help="drop this many sources first (a fresh slice)")
+    parser.add_argument("--settle-seconds", type=float, default=0.0,
+                        help="wait after listing, so the SMB client's ~10 s listing cache has expired")
+    parser.add_argument("--max-file-bytes", type=int,
+                        help="only sources up to this size, to keep a real-share run's transfer small")
+    parser.add_argument("--no-size-pass", action="store_true",
+                        help="skip the up-front stat of every source, so the first mode meets them cold")
     parser.add_argument("--treat-as-network", action="store_true",
                         help="local testing: classify the folder as a network location")
     parser.add_argument("--json", type=Path, help="write the report here (counts and timings only)")
@@ -514,11 +988,14 @@ def main(argv: list[str] | None = None) -> dict:
 
         if Path(config.APP_DATA_DIR).resolve() != data.resolve():
             raise SystemExit("CELLXPLORER_DATA was not honoured; refusing to continue")
+        from backend.app.services.source_paths import source_io_path
+
         if folder is not None:
             refuse_real_data_root(folder, "source folder")
-            paths = corpus(folder, args.select, args.limit)
+            paths = corpus(folder, args.select, args.limit, args.max_file_bytes)
         else:
             paths = listed_corpus(args.paths_file, args.select, args.limit)
+        paths = paths[args.skip:]
         for path in paths:
             refuse_real_data_root(path, "source", resolve=False)
         if not paths:
@@ -528,7 +1005,7 @@ def main(argv: list[str] | None = None) -> dict:
             # and resolving catches short-name spellings of a data root.
             refuse_real_data_root(args.json, "report location")
             refuse_report_beside_sources(args.json, folder, paths)
-        sizes = [path.stat().st_size for path in paths]
+        sizes = [0 if args.no_size_pass else os.stat(source_io_path(path)).st_size for path in paths]
         counts: dict[str, int] = {}
         for path in paths:
             counts[path.suffix.casefold()] = counts.get(path.suffix.casefold(), 0) + 1
@@ -540,6 +1017,8 @@ def main(argv: list[str] | None = None) -> dict:
             "modes": {},
         }
         print(f"{len(paths)} files, {sum(sizes) / 1e6:.1f} MB", flush=True)
+        if args.settle_seconds:
+            time.sleep(args.settle_seconds)
         for mode in modes:
             mode_started = time.perf_counter()
             if mode == "ceiling":
@@ -551,6 +1030,18 @@ def main(argv: list[str] | None = None) -> dict:
                 result = run_ndax_headers(paths, args.rounds)
             elif mode == "file-costs":
                 result = run_file_costs(paths)
+            elif mode == "phase-reads":
+                result = run_phase_reads(paths, args.settle_seconds)
+            elif mode == "copy-matrix":
+                configs = []
+                for item in args.matrix.split(","):
+                    variant, _, threads = item.strip().partition(":")
+                    if variant not in MATRIX_VARIANTS:
+                        raise SystemExit(f"Unknown copy variant: {variant}")
+                    configs.append((variant, int(threads or 16)))
+                result = run_copy_matrix(paths, configs, args.rounds, args.settle_seconds)
+            elif mode == "copy-variants":
+                result = run_copy_variants(paths, args.copy_threads, args.rounds, 1 << 20)
             else:
                 result = run_workbooks(paths, args.rounds)
             report["modes"][mode] = {"wall_s": round(time.perf_counter() - mode_started, 3), "result": result}

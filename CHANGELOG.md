@@ -25,6 +25,51 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.79 - 2026-12-10
+
+- Saved-plot thumbnails are drawn faster: they are stored as PNG and the Analysis Database hover preview is made the first time you hover a plot. While a thumbnail is redrawn, the previous one stays in place, greyed and gently fading, until the new one replaces it.
+
+## 0.29.0-alpha.78 - 2026-12-10
+
+### Fixes
+
+- Check and update no longer says a file "matches the registered checksum" when it skipped the file because its size and date had not changed; it now says the file was not read. A recorded size and date that do not belong to the registered file no longer let a file be skipped.
+- An update from a check copy held for over an hour no longer fails because the copy was cleaned up meanwhile.
+
+## 0.29.0-alpha.77 - 2026-12-10
+
+### Improvements
+
+- Saved-plot thumbnails and portable images of plots drawn as lines and points, or with points of different sizes or colours, are now made as fast as those of points alone, and look the same. For 12 Cycles plots drawn as lines and points this took 7 s instead of 18 s. This works the same for every file format and plot type.
+
+## 0.29.0-alpha.76 - 2026-12-10
+
+### Improvements
+
+- Updating a Neware test file that has grown since the last check is faster: only the newest cycle and the new records are processed again, and the earlier part is taken from the previous update. The result is exactly the same as a full rebuild, and anything that does not match (an earlier record changed, a new app version, another format) still rebuilds the whole file. For a test file that grew by a tenth, rebuilding its cached data took 42 % less time on a 71,000-record file and 56 % less on a 570,000-record file, from the second update after an upgrade on. This is one part of Check and update; copying and checking the file take as long as before, so the whole Check and update gains less.
+
+## 0.29.0-alpha.75 - 2026-12-10
+
+### Improvements
+
+- Check and update is faster again: a changed file is updated as soon as it has been copied, while the next files are still being copied (only on mains power, outside energy saving, with the computer otherwise idle), and each changed network file is asked about 4 times instead of 6. On the simulated library of 72 growing test files it took 38 s instead of 54 s, with the same processor time.
+- A Check and update of the whole library started while the automatic check is running now takes over from it instead of running alongside it, so the two no longer update the same files. The automatic check then runs again once yours has finished, so its retries of still-growing files are not lost. While it waits for the automatic check to stop, the message says so, and Activity shows the automatic check stopping.
+- Saved-plot thumbnails and portable images are made about four times faster and look the same. On mains power with the computer idle, the next plot starts at once instead of after a 2 s pause.
+- Opening an analysis on a network share is faster: its plots share one check of each source file instead of checking every file once per plot.
+
+## 0.29.0-alpha.74 - 2026-12-10
+
+### Improvements
+
+- Check and update is much faster for files on a network share. Each changed file is now read from the share once instead of four times, and the saved plots of the affected analyses are queued for refreshing once per update instead of once per file. On a simulated library of 72 growing test files in 3 analyses, Check and update took 54 s instead of 214 s, using a third less processor time (81 s when the files were written in the 5 minutes before the check, which are read twice).
+- Check and update and Check sources no longer read files whose size and date have not changed since the last check, as automatic checks already did.
+
+## 0.29.0-alpha.73 - 2026-12-09
+
+### Improvements
+
+- Load cells: checking network files after Continue is faster. Each file now costs one network round trip fewer, and 64 files are checked at a time instead of 16. On small files on a company share, the check took 45–64% less time. Previews and file details in the first two steps, and registering the Cells, use the same faster open; the quick preview opens each file once instead of twice.
+
 ## 0.29.0-alpha.72 - 2026-12-08
 
 ### New features

@@ -52,6 +52,10 @@ export function CacheWarmupCoordinator({ enabled }: { enabled: boolean }) {
   const pauseRequested = useRef(false);
   const forceRun = useRef(false);
   const finishedTaskId = useRef<string | null>(null);
+  // Spec 132.3 P4: the backend said the computer has room (mains power,
+  // energy saver off, processor mostly idle), so the next plot starts at
+  // once instead of after the usual pause.
+  const continueNow = useRef(false);
   const [task, setTask] = useState<CacheWarmupTask | null>(null);
   const settings = useQuery({
     queryKey: ["cache-settings"],
@@ -112,9 +116,11 @@ export function CacheWarmupCoordinator({ enabled }: { enabled: boolean }) {
 
   useEffect(() => {
     if (!enabled || !settings.data?.warmup_enabled) return;
-    const timer = window.setInterval(async () => {
+    const tick = async () => {
       const forced = forceRun.current;
-      if (busy.current || task || Date.now() - lastPoll.current < 1500) return;
+      const immediate = continueNow.current;
+      continueNow.current = false;
+      if (busy.current || task || (!immediate && Date.now() - lastPoll.current < 1500)) return;
       if (!forced && Date.now() - lastInteraction.current < settings.data!.idle_seconds * 1000) return;
       if (!forced && settings.data!.only_when_hidden && !(await mainWindowIsHidden())) return;
       busy.current = true;
@@ -142,7 +148,9 @@ export function CacheWarmupCoordinator({ enabled }: { enabled: boolean }) {
         busy.current = false;
         lastPoll.current = Date.now() + 30_000;
       }
-    }, 1000);
+    };
+    const timer = window.setInterval(() => void tick(), 1000);
+    if (continueNow.current && !task) void tick();
     return () => window.clearInterval(timer);
   }, [enabled, queryClient, settings.data, task]);
 
@@ -161,12 +169,13 @@ export function CacheWarmupCoordinator({ enabled }: { enabled: boolean }) {
     if (!task || finishedTaskId.current === task.id) return;
     finishedTaskId.current = task.id;
     try {
-      await post("/api/cache/warmup/complete", {
+      const completed = await post<{ continue_now?: boolean }>("/api/cache/warmup/complete", {
         task_id: task.id,
         status: error ? "failed" : disposition,
         detail: error ? undefined : detail ?? "Cached plot and thumbnail ready",
         error,
       });
+      continueNow.current = Boolean(completed?.continue_now);
     } finally {
       setTask(null);
       busy.current = false;

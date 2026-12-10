@@ -278,7 +278,7 @@ class ImportInspectionTests(unittest.TestCase):
         self.assertEqual(stat_mock.call_count, 1)
 
     def test_inspect_files_network_io_uses_threaded_strategy_without_worker_sleep(self):
-        paths = [f"file-{index}.ndax" for index in range(20)]
+        paths = [f"file-{index}.ndax" for index in range(80)]
         phases = []
 
         def fake_inspect(path: str, *, is_cancelled=None):
@@ -298,8 +298,8 @@ class ImportInspectionTests(unittest.TestCase):
         self.assertFalse(any(event["phase"] == "starting_workers" for event in phases))
         reading_events = [event for event in phases if event["phase"] == "reading"]
         self.assertEqual(reading_events[-1]["strategy"], "threaded")
-        # Spec 128 P3 raised the network thread cap from 8 to 16.
-        self.assertEqual(reading_events[-1]["worker_count"], 16)
+        # Spec 128 P3 raised the network thread cap from 8 to 16, Spec 132.1 to 64.
+        self.assertEqual(reading_events[-1]["worker_count"], 64)
 
     def test_inspect_files_cancellation_stops_remaining_work_and_hashing(self):
         with TemporaryDirectory() as tmp:

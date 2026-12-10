@@ -20,6 +20,9 @@ so a source with no snapshot is never put back online from a stat alone.
 from __future__ import annotations
 
 import os
+import threading
+import time
+from concurrent.futures import Future, ThreadPoolExecutor
 
 from ..models import SourceFile
 
@@ -32,6 +35,7 @@ def set_location_status(source: SourceFile, status: str) -> None:
         source.observed_size = None
         source.observed_mtime_ns = None
     source.location_status = status
+    forget_recent_stats(source.path)
 
 
 def snapshot_matches_registered(
@@ -73,3 +77,68 @@ def stat_or_none(path: str | os.PathLike[str]) -> os.stat_result | None:
         return os.stat(path)
     except (OSError, ValueError):
         return None
+
+
+# Spec 132.3 P5: opening an analysis checks the same network sources once per
+# saved plot, each a round trip to the share. A network stat asked for while
+# one for the same path is in flight, or within RECENT_STAT_SECONDS of its
+# answer, shares that answer. Any status change, source check or source update
+# forgets it, so the reuse only spans one opening.
+RECENT_STAT_SECONDS = 5.0
+NETWORK_STAT_WORKERS = 8
+
+_recent_lock = threading.Lock()
+_recent_stats: dict[str, tuple[Future, list[float | None]]] = {}
+_stat_pools: dict[str, ThreadPoolExecutor] = {}
+
+
+def _pool(key: str) -> ThreadPoolExecutor:
+    """The stat pool of one share or drive (review L5).
+
+    A hung share then holds only its own threads: badge checks of files on
+    other shares never queue behind its stuck stats. Called with
+    ``_recent_lock`` held.
+    """
+    root = os.path.splitdrive(key)[0] or key[:1]
+    pool = _stat_pools.get(root)
+    if pool is None:
+        pool = ThreadPoolExecutor(max_workers=NETWORK_STAT_WORKERS, thread_name_prefix="source-stat")
+        _stat_pools[root] = pool
+    return pool
+
+
+def recent_network_stat(path: str) -> Future:
+    """A future for ``stat_or_none(path)``, shared with recent askers of the same path.
+
+    A stat stuck on an unreachable share keeps being shared until it ends,
+    rather than queueing another behind it.
+    """
+    key = os.path.normcase(str(path))
+    now = time.monotonic()
+    with _recent_lock:
+        entry = _recent_stats.get(key)
+        if entry is not None:
+            future, answered_at = entry
+            if answered_at[0] is None or now - answered_at[0] <= RECENT_STAT_SECONDS:
+                return future
+        answered: list[float | None] = [None]
+        future = _pool(key).submit(stat_or_none, path)
+        _recent_stats[key] = (future, answered)
+        if len(_recent_stats) > 4096:
+            for old in [k for k, (f, at) in _recent_stats.items() if at[0] is not None][:2048]:
+                _recent_stats.pop(old, None)
+
+    def mark_answered(_future: Future) -> None:
+        answered[0] = time.monotonic()
+
+    future.add_done_callback(mark_answered)
+    return future
+
+
+def forget_recent_stats(path: str | None = None) -> None:
+    """Forget shared stats: one path's, or all (a source check or update)."""
+    with _recent_lock:
+        if path is None:
+            _recent_stats.clear()
+        else:
+            _recent_stats.pop(os.path.normcase(str(path)), None)

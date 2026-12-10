@@ -275,14 +275,197 @@ class AnalysisCacheTests(unittest.TestCase):
             preview,
         )
 
-    def test_incomplete_thumbnail_pair_is_not_treated_as_prepared(self):
-        thumbnail = "data:image/webp;base64,UklGRg=="
+    def test_a_row_thumbnail_alone_is_served(self):
+        # Spec 132.6 D2 replaces the earlier pair rule: the row thumbnail is
+        # the prepared state; the hover thumbnail is made on first hover.
+        thumbnail = "data:image/png;base64,iVBORw0KGgo="
         analysis_cache.store_thumbnail(7, "plot-partial", "signature", thumbnail)
         analysis_cache.store_indexed_thumbnail(7, "plot-partial", "client", thumbnail)
 
-        self.assertIsNone(analysis_cache.load_thumbnail(7, "plot-partial", "signature"))
+        self.assertEqual(analysis_cache.load_thumbnail(7, "plot-partial", "signature"), thumbnail)
+        self.assertEqual(
+            analysis_cache.load_indexed_thumbnail(7, "plot-partial", "client"), thumbnail
+        )
+        self.assertEqual(analysis_cache.load_latest_thumbnail(7, "plot-partial"), thumbnail)
+        # The hover variant is still never answered by a row thumbnail.
+        self.assertIsNone(analysis_cache.load_latest_thumbnail(7, "plot-partial", "preview"))
         self.assertIsNone(
-            analysis_cache.load_indexed_thumbnail(7, "plot-partial", "client")
+            analysis_cache.load_indexed_preview_thumbnail(7, "plot-partial", "client")
+        )
+
+    def _store_row_only(self, plot_id: str, client: str, data_signature: str) -> None:
+        analysis_cache.store_artifact(
+            7,
+            plot_id,
+            f"{client}:{data_signature}",
+            {
+                "svg": '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+                "thumbnail": "data:image/png;base64,iVBORw0KGgo=",
+                "preview_thumbnail": None,
+                "figure": {"data": [{"x": [1], "y": [2]}], "layout": {}, "config": {}},
+                "summary": [],
+            },
+            client_signature=client,
+            data_signature=data_signature,
+        )
+
+    def test_a_hover_thumbnail_made_later_reaches_both_records(self):
+        self._store_row_only("plot-hover", "client", "data-1")
+        found = analysis_cache.load_latest_figure(
+            7, "plot-hover", expected_data_signature="data-1"
+        )
+        self.assertIsNotNone(found)
+        record, figure = found
+        self.assertEqual(figure["data"], [{"x": [1], "y": [2]}])
+        self.assertIsNone(
+            analysis_cache.load_latest_figure(7, "plot-hover", expected_data_signature="data-2")
+        )
+
+        preview = "data:image/png;base64,AAAA"
+        self.assertTrue(
+            analysis_cache.add_preview_thumbnail(
+                7, "plot-hover", record, preview, expected_data_signature="data-1"
+            )
+        )
+        self.assertEqual(
+            analysis_cache.load_latest_thumbnail(7, "plot-hover", "preview"), preview
+        )
+        self.assertEqual(
+            analysis_cache.load_indexed_preview_thumbnail(7, "plot-hover", "client"), preview
+        )
+        # A later partial artifact write for the same record keeps it.
+        self._store_row_only("plot-hover", "client", "data-1")
+        self.assertEqual(
+            analysis_cache.load_latest_thumbnail(7, "plot-hover", "preview"), preview
+        )
+
+    def test_an_older_records_hover_thumbnail_never_stands_in(self):
+        # A style change keeps the data signature: the older style's record,
+        # with its hover thumbnail, must not answer for the newer record.
+        analysis_cache.store_artifact(
+            7,
+            "plot-style",
+            "old-style:data-1",
+            {
+                "svg": '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+                "thumbnail": "data:image/png;base64,iVBORw0KGgo=",
+                "preview_thumbnail": "data:image/png;base64,T0xE",
+                "figure": {"data": [], "layout": {}, "config": {}},
+                "summary": [],
+            },
+            client_signature="old-style",
+            data_signature="data-1",
+        )
+        older = analysis_cache._thumbnail_path(7, "plot-style", "old-style:data-1")
+        os.utime(older, (1_000_000, 1_000_000))
+        self._store_row_only("plot-style", "new-style", "data-1")
+
+        self.assertIsNone(
+            analysis_cache.load_latest_thumbnail(
+                7, "plot-style", "preview", expected_data_signature="data-1"
+            )
+        )
+        record, _figure = analysis_cache.load_latest_figure(
+            7, "plot-style", expected_data_signature="data-1"
+        )
+        self.assertEqual(
+            record,
+            analysis_cache.artifact_signature("new-style:data-1"),
+        )
+
+    def test_a_late_hover_write_never_promotes_an_older_style(self):
+        # Review H1: the hover panel reads record OLD, then a style change
+        # stores NEW for the same data before the hover thumbnail arrives.
+        self._store_row_only("plot-late", "old-style", "data-1")
+        old_path = analysis_cache._thumbnail_path(7, "plot-late", "old-style:data-1")
+        os.utime(old_path, (1_000_000, 1_000_000))
+        old_record, _figure = analysis_cache.load_latest_figure(
+            7, "plot-late", expected_data_signature="data-1"
+        )
+        self._store_row_only("plot-late", "new-style", "data-1")
+
+        self.assertFalse(
+            analysis_cache.add_preview_thumbnail(
+                7, "plot-late", old_record, "data:image/png;base64,T0xE",
+                expected_data_signature="data-1",
+            )
+        )
+        new_record, _figure = analysis_cache.load_latest_figure(
+            7, "plot-late", expected_data_signature="data-1"
+        )
+        self.assertEqual(new_record, analysis_cache.artifact_signature("new-style:data-1"))
+        self.assertIsNone(
+            analysis_cache.load_latest_thumbnail(
+                7, "plot-late", "preview", expected_data_signature="data-1"
+            )
+        )
+
+    def test_adding_a_hover_thumbnail_keeps_the_record_mtime(self):
+        self._store_row_only("plot-mtime", "client", "data-1")
+        path = analysis_cache._thumbnail_path(7, "plot-mtime", "client:data-1")
+        index = analysis_cache._thumbnail_index_path(7, "plot-mtime", "client")
+        os.utime(path, (1_000_000, 1_000_000))
+        os.utime(index, (1_000_000, 1_000_000))
+        record, _figure = analysis_cache.load_latest_figure(
+            7, "plot-mtime", expected_data_signature="data-1"
+        )
+        self.assertTrue(
+            analysis_cache.add_preview_thumbnail(
+                7, "plot-mtime", record, "data:image/png;base64,AAAA",
+                expected_data_signature="data-1",
+            )
+        )
+        self.assertEqual(path.stat().st_mtime, 1_000_000)
+        self.assertEqual(index.stat().st_mtime, 1_000_000)
+
+    def test_a_hover_thumbnail_for_other_data_or_records_is_refused(self):
+        self._store_row_only("plot-refused", "client", "data-1")
+        record, _figure = analysis_cache.load_latest_figure(
+            7, "plot-refused", expected_data_signature="data-1"
+        )
+        preview = "data:image/png;base64,AAAA"
+        self.assertFalse(
+            analysis_cache.add_preview_thumbnail(
+                7, "plot-refused", record, preview, expected_data_signature="data-2"
+            )
+        )
+        self.assertFalse(
+            analysis_cache.add_preview_thumbnail(
+                7, "plot-refused", "0" * 64, preview, expected_data_signature="data-1"
+            )
+        )
+        for bad in ("../" + record[3:], record.upper(), record + "0"):
+            self.assertFalse(
+                analysis_cache.add_preview_thumbnail(
+                    7, "plot-refused", bad, preview, expected_data_signature="data-1"
+                )
+            )
+        self.assertFalse(
+            analysis_cache.add_preview_thumbnail(
+                7, "plot-refused", record, "data:text/html;base64,AA",
+                expected_data_signature="data-1",
+            )
+        )
+        self.assertIsNone(analysis_cache.load_latest_thumbnail(7, "plot-refused", "preview"))
+
+    def test_the_indexed_copy_of_newer_data_is_not_given_an_old_hover(self):
+        self._store_row_only("plot-index", "client", "data-1")
+        record, _figure = analysis_cache.load_latest_figure(
+            7, "plot-index", expected_data_signature="data-1"
+        )
+        # The same client signature is redrawn for new source data: its
+        # indexed copy now holds data-2, the data-1 record still exists.
+        self._store_row_only("plot-index", "client", "data-2")
+        self.assertTrue(
+            analysis_cache.add_preview_thumbnail(
+                7, "plot-index", record, "data:image/png;base64,AAAA",
+                expected_data_signature="data-1",
+            )
+        )
+        self.assertIsNone(
+            analysis_cache.load_indexed_preview_thumbnail(
+                7, "plot-index", "client", expected_data_signature="data-2"
+            )
         )
 
     def test_result_key_family_projection_uses_only_family_owned_computation(self):

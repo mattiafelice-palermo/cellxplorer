@@ -279,12 +279,20 @@ def _run_scheduler() -> None:
                     snapshot = library._source_check_job_snapshot(job["id"])
                     finished_at = datetime.now(timezone.utc)
                     _set(db, LAST_FINISHED_KEY, finished_at.isoformat())
-                    _set(db, LAST_STATUS_KEY, (snapshot or {}).get("status", "unknown"))
+                    superseded = bool((snapshot or {}).get("superseded"))
+                    _set(db, LAST_STATUS_KEY, "superseded" if superseded else (snapshot or {}).get("status", "unknown"))
                     latest_config = load_config(db)
-                    if latest_config["enabled"]:
-                        _set(db, NEXT_RUN_KEY, calculate_next_run(latest_config, finished_at).isoformat())
-                    else:
+                    if not latest_config["enabled"]:
                         _set(db, NEXT_RUN_KEY, None)
+                    elif superseded:
+                        # Spec 132.3 review M1: a check the user started took
+                        # over. This run is not counted as done: it is due
+                        # again at once and starts when that check has ended
+                        # (the idle gate above), so its retries, updates and
+                        # folder pass are not put off for a whole interval.
+                        _set(db, NEXT_RUN_KEY, finished_at.isoformat())
+                    else:
+                        _set(db, NEXT_RUN_KEY, calculate_next_run(latest_config, finished_at).isoformat())
                     # Folder tracking is deliberately a pass in this same
                     # scheduler. It inherits the global monitor's enabled,
                     # pause, idle and stability gates instead of creating a
@@ -293,7 +301,9 @@ def _run_scheduler() -> None:
                     folder_work_is_idle = not (
                         library.source_check_running() or _running_background_work()
                     )
-                    if not folder_automation_paused and folder_work_is_idle:
+                    if superseded:
+                        pass  # the folder pass follows the run that replaces this one
+                    elif not folder_automation_paused and folder_work_is_idle:
                         cell_folder_watch.run_folder_watch_pass(
                             db,
                             monitor_enabled=bool(latest_config["enabled"]),

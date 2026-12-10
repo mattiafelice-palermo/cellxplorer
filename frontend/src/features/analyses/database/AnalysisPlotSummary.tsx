@@ -6,10 +6,11 @@ import {
   Text,
   UnstyledButton,
 } from "@mantine/core";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
-import { ApiError, get, type AnalysisSavedPlotSummary } from "../../../api";
+import { ApiError, get, post, type AnalysisSavedPlotSummary } from "../../../api";
+import type { PortableFigure } from "../editor/artifacts/plotImages";
 import { normalizeCachedPlotThumbnailResponse } from "../editor/policies/plotThumbnailResponsePolicy";
 
 export type AnalysisPlotPreviewSource = {
@@ -32,6 +33,62 @@ function formatTab(value: string): string {
   return humanize(value);
 }
 
+function plotArtifactUrl(analysisId: number, plotId: string, path: string): string {
+  return `/api/analyses/${analysisId}/plot-artifacts/${encodeURIComponent(plotId)}/${path}`;
+}
+
+async function latestThumbnail(
+  analysisId: number,
+  plotId: string,
+  variant: "saved" | "preview",
+) {
+  try {
+    const response = await get<{
+      thumbnail: string;
+      data_signature?: string;
+      plot_modified_at?: string | null;
+    }>(plotArtifactUrl(analysisId, plotId, `thumbnail/latest?variant=${variant}`));
+    return normalizeCachedPlotThumbnailResponse(response);
+  } catch (error) {
+    // A changed source or saved-plot revision makes the previous asset
+    // unavailable. Resolve that state to null so React Query cannot keep
+    // rendering the old image after the server returns 404.
+    if (error instanceof ApiError && error.status === 404) {
+      return normalizeCachedPlotThumbnailResponse(undefined, 404);
+    }
+    throw error;
+  }
+}
+
+/**
+ * Spec 132.6 D2: make a plot's hover thumbnail on first hover, from the
+ * stored figure of its current data, and store it next to its row thumbnail.
+ * Null when no figure is stored for the current data, or the data changed
+ * while drawing.
+ */
+async function makeHoverThumbnail(analysisId: number, plotId: string): Promise<string | null> {
+  let found: { record: string; data_signature: string; figure: PortableFigure };
+  try {
+    found = await get(plotArtifactUrl(analysisId, plotId, "figure/latest"));
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  }
+  const { hoverPreviewThumbnail } = await import("../editor/artifacts/hoverThumbnail");
+  const image = await hoverPreviewThumbnail(found.figure);
+  try {
+    await post(plotArtifactUrl(analysisId, plotId, "preview-thumbnail"), {
+      record: found.record,
+      data_signature: found.data_signature,
+      preview_thumbnail: image,
+    });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409) return null;
+    throw error;
+  }
+  return image;
+}
+
 function CachedPlotThumbnail({
   analysisId,
   plotId,
@@ -43,51 +100,65 @@ function CachedPlotThumbnail({
   analysisModifiedAt?: string | null;
   sourcesChanged?: boolean;
 }) {
+  const qc = useQueryClient();
+  const queryKey = [
+    "analysis-database-thumbnail",
+    analysisId,
+    plotId,
+    analysisModifiedAt ?? null,
+    Boolean(sourcesChanged),
+  ];
   const thumbnail = useQuery({
-    queryKey: [
-      "analysis-database-thumbnail",
-      analysisId,
-      plotId,
-      analysisModifiedAt ?? null,
-      Boolean(sourcesChanged),
-    ],
-    queryFn: async () => {
-      try {
-        const response = await get<{
-          thumbnail: string;
-          data_signature?: string;
-          plot_modified_at?: string | null;
-        }>(
-          `/api/analyses/${analysisId}/plot-artifacts/${encodeURIComponent(plotId)}/thumbnail/latest`
-            + "?variant=preview"
-        );
-        return normalizeCachedPlotThumbnailResponse(response);
-      } catch (error) {
-        // A changed source or saved-plot revision makes the previous asset
-        // unavailable. Resolve that state to null so React Query cannot keep
-        // rendering the old image after the server returns 404.
-        if (error instanceof ApiError && error.status === 404) {
-          return normalizeCachedPlotThumbnailResponse(undefined, 404);
-        }
-        throw error;
-      }
-    },
+    queryKey,
+    queryFn: () => latestThumbnail(analysisId, plotId, "preview"),
     staleTime: Infinity,
     retry: false,
     refetchInterval: (query) => query.state.data?.thumbnail ? false : 3_000,
   });
-  if (thumbnail.data?.thumbnail) {
+  const missing = thumbnail.isSuccess && !thumbnail.data?.thumbnail;
+  const made = useQuery({
+    queryKey: [...queryKey, "made"],
+    queryFn: async () => {
+      const image = await makeHoverThumbnail(analysisId, plotId);
+      if (image) {
+        // An in-flight poll must not overwrite the made image with its miss.
+        await qc.cancelQueries({ queryKey, exact: true });
+        qc.setQueryData(queryKey, { thumbnail: image });
+      }
+      return image;
+    },
+    enabled: missing,
+    staleTime: Infinity,
+    retry: false,
+    // A failed drawing is not retried while the panel stays open (review M2).
+    refetchInterval: (query) =>
+      query.state.data || query.state.status === "error" ? false : 3_000,
+  });
+  // The row thumbnail: shown in the waiting look while the hover one is
+  // drawn, and as the image itself when no figure is stored to draw from.
+  const row = useQuery({
+    queryKey: [...queryKey, "row"],
+    queryFn: () => latestThumbnail(analysisId, plotId, "saved"),
+    enabled: missing && !made.data,
+    staleTime: Infinity,
+    retry: false,
+  });
+  const image = thumbnail.data?.thumbnail ?? made.data ?? null;
+  const drawing = missing && made.data === undefined && !made.isError;
+  const fallback = image ? null : row.data?.thumbnail ?? null;
+  if (image || fallback) {
     return (
       <Box
         className="cx-plot-thumbnail-frame"
         w="100%"
         h="100%"
+        aria-busy={!image && drawing ? true : undefined}
         style={{ display: "grid", placeItems: "center" }}
       >
         <Box
           component="img"
-          className="cx-plot-thumbnail"
-          src={thumbnail.data.thumbnail}
+          className={!image && drawing ? "cx-plot-thumbnail cx-plot-thumbnail-waiting" : "cx-plot-thumbnail"}
+          src={image ?? fallback ?? undefined}
           alt="Cached plot preview"
           maw="100%"
           mah="100%"
@@ -98,7 +169,7 @@ function CachedPlotThumbnail({
   }
   return (
     <Text size="xs" c="dimmed" ta="center">
-      {thumbnail.isLoading ? "Loading preview..." : "Preview not cached"}
+      {thumbnail.isLoading || drawing ? "Loading preview..." : "Preview not cached"}
     </Text>
   );
 }

@@ -281,6 +281,17 @@ def install_accounting(account: IOAccount) -> None:
             account.fd_pos[fd] = account.fd_pos.get(fd, 0) + len(data)
         return data
 
+    real_readinto = getattr(os, "readinto", None)
+
+    def counting_readinto(fd, buffer):
+        # Spec 132.1's lean reads (``lean_reads.LeanSourceFile``) use os.readinto.
+        count = real_readinto(fd, buffer)
+        key = account.fd_keys.get(fd)
+        if key is not None:
+            account.read(key, count)
+            account.fd_pos[fd] = account.fd_pos.get(fd, 0) + count
+        return count
+
     def counting_lseek(fd, offset, whence):
         position = real_lseek(fd, offset, whence)
         key = account.fd_keys.get(fd)
@@ -306,6 +317,8 @@ def install_accounting(account: IOAccount) -> None:
     builtins.open = counting_open
     os.stat, os.lstat, os.fstat = counting_stat, counting_lstat, counting_fstat
     os.open, os.read, os.lseek, os.close = counting_os_open, counting_read, counting_lseek, counting_close
+    if real_readinto is not None:
+        os.readinto = counting_readinto
     if os.name == "nt":
         ntpath.realpath = counting_realpath
     os.path.realpath = counting_realpath

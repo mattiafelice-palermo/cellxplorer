@@ -1827,6 +1827,11 @@ def _parse_neware_binary_timeseries(source_path: Path) -> pd.DataFrame:
     """Neware `.nda`/`.ndax` full parse — the only `NewareNDA.read()` call site."""
 
     df = NewareNDA.read(str(source_path), software_cycle_number=True, log_level="WARNING")
+    return normalize_neware_frame(df)
+
+
+def normalize_neware_frame(df: pd.DataFrame) -> pd.DataFrame:
+    """Canonical names and types of a NewareNDA frame (shared with Spec 132.4's record reader)."""
     keep = {src: dst for src, dst in RAW_COLUMNS.items() if src in df.columns}
     df = df.rename(columns=keep)
     # keep any aux columns (temperature etc.) under their original names

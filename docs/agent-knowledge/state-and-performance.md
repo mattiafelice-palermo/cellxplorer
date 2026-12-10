@@ -805,7 +805,94 @@ Local imports keep the serial, direct-read paths.
   while copied to a staging file and its header (and an MPR's measurement times) read from the
   copy. Otherwise an MPR inspection runs inside `biologic_mpr.shared_header_documents()`, so its
   metadata, read-mode and measurement-time reads share one opened document instead of opening and
-  memory-mapping the file for each. Network inspection uses 16 threads.
+  memory-mapping the file for each. Network inspection uses 64 threads (Spec 132.1).
+- **Lean source opens (Spec 132.1).** On an SMB share CPython's `open()` costs one extra round
+  trip per file: building `io.FileIO` queries the handle (`fstat`), and `os.fstat` always goes to the
+  server. `lean_reads.LeanSourceFile` (`os.open` + `os.readinto`, wrapped in `io.BufferedReader` by
+  `open_source_buffered`) avoids it, and `handle_identity(fd)` reads size, last-write time and the
+  directory flag with `GetFileInformationByHandleEx`, which the client answers from the open
+  response (0 ms; same `st_size`/`st_mtime_ns` as `os.stat`). `cache.copy_source_to_staging` (the
+  inspection copy, the registration copy and the staged build), `range_reads.ReadThroughFile` (phase
+  1/2 header hints) and the quick NDAX preview (`fast_neware`, one handle shared by `ZipFile` and the
+  member read) use it. The identity before a copy comes from the handle, so the bracket starts at the
+  open: a change before the open is read as the new version, a change during the read is refused.
+  Each staging copy reserves its own size (known after the open) instead of 64 MB, so 64 threads fit.
+  Do not reintroduce `open(path)` or a path `stat` before the read on these paths; tests in
+  `tests/test_lean_reads.py` and `tests/test_network_import.py` count opens and stats. Measure with
+  `scripts/benchmark_network_reads.py --modes copy-matrix,phase-reads` on small files only, and
+  `scripts/sample_running_backend.py` to see where a running backend spends its time.
+- **Check and update reads a changed network source once (Spec 132.2).** A manual check
+  (`scan_mode="checksum"`) first compares each source's size and date with the stored
+  `observed_size`/`observed_mtime_ns` and does not read an unchanged one (`skip_unchanged`, the rule
+  automatic metadata checks already used; a source marked changed, offline or changing is read). With
+  `update_after_check`, a network source is hashed into a local staging copy
+  (`cache.hash_into_staging_copy`); a changed source's copy is held per job in
+  `library._check_copies` (never in the job snapshot, at most `REGISTRATION_COPY_BUDGET_BYTES`,
+  discarded when the job ends) and passed to `scanner.update_source_from_path(check_copy=...)`. The
+  update uses it only under the Spec 128.2 P4 rule (`cache.COPY_SETTLED_NS`, size and date
+  unchanged); otherwise it hashes a network source into a fresh copy. Either way the header is read
+  from the copy and `cache.build(network_source=True, registration_copy=...)` parses it, so the share
+  is read once per changed file instead of four times. The job collects the invalidated analyses in
+  `deferred_warmup` and queues their saved plots once (`cache_maintenance.queue_warmup_for_analyses`);
+  `WarmupCoordinator.enqueue_analyses` retires an older queued task of the same plot at once instead
+  of walking its signature when reached. The benchmark is `scripts/profile_check_and_update.py`
+  (disposable; its link model counts `os.readinto`, which the lean reads use).
+- **What Check and update and an analysis opening ask the share (Spec 132.3).** A changed network
+  file costs four file-info checks in the whole job (check, copy, adoption check, the build's
+  post-write guard). A staged build skips the pre-write guard (its cache is keyed by the copy's
+  verified hash), and `scanner.CheckCopy(source_confirmed=True)` lets the reuse test skip its stat
+  when the adoption check just found the same size and date (and `scanner` then skips its
+  `exists()`); `tests/test_check_and_update.py` counts them. On Python 3.14 for Windows
+  `Path.exists()` calls `nt._path_exists`, not `os.stat`, so a stat counter misses it:
+  `test_network_import._SourceIO` counts `os.path.exists` separately (`exists`), and a worker that
+  needs "is it there" should catch `OSError` from its one `stat()` instead of asking twice. With `update_after_check` (checksum mode) a changed file is adopted as soon as its copy
+  arrives, still one update at a time on the job thread, but only while
+  `services/power_state.boost_allowed()` (mains power, energy saver, "Power saver" plan and "Best
+  power efficiency" mode off, processor under 50 % busy, per Spec 132.2 D3); otherwise updates wait
+  for the check. A non-scheduled check that covers the scheduled one (`_check_covers_scheduled`:
+  every Cell, and updating when it would) started while it runs sets that job's `stop_requested` (its waits sleep on a condition that
+  `_request_scheduled_source_check_stop` wakes), waits for it to stop, then builds its file list from
+  a fresh session; the stopped job ends `superseded`, and `source_monitor` records that status and
+  makes the run due again at once (it starts after the user's check, through the idle gate). Request-path badge stats share each network
+  path's answer for `source_location.RECENT_STAT_SECONDS` (5 s) through one pool of 8 threads per
+  share or drive (a hung share holds only its own threads); any `set_location_status`, source check
+  or source update forgets it. A user's check waiting for the scheduled one has `waiting_for_job_id`
+  (the toast says it waits); `_wait_for_source_check_to_stop` wakes the sleepers on every 0.2 s step,
+  so a stop request that lands just before a sleeper starts its wait is not missed.
+- **Saved-plot images (Specs 132.3 P4, 132.5).** `artifacts/fastPlotImages.ts` builds the portable
+  SVG and both thumbnails from a Plotly frame (`fastPlotFrame.ts`). Each marker trace keeps, per
+  "look" (a combination of per-point colour, size, symbol, opacity, outline colour and width), its
+  per-axis extremes and one point to copy, so autorange is unchanged (Plotly's padding depends on a
+  point's size, so extremes must be per look). The other points are clones of Plotly's own drawn point
+  of the same look, placed with `_fullLayout[axis].c2p` rounded to two decimals, after checking every
+  frame point sits exactly there and matches its look. A `lines+markers` trace is drawn as two frame
+  traces (line half `mode: "lines"`, `showlegend: false`, all points; points half with the original
+  mode so the legend is unchanged); after drawing, the points group is moved into the line half's
+  `g.trace` and the points half's group dropped, so the SVG is structurally Plotly's. Splitting is only
+  allowed when every trace has explicit colours (Plotly's default colour depends on trace position)
+  and `layout.showlegend` is set: unset, Plotly shows a legend once two visible traces could have one,
+  and it counts a trace with `showlegend: false` too (`_dfltShowLegend`), so a line half would add a
+  legend. Arrow symbols back a line off from its markers by default (`line.backoff: "auto"`), so a
+  `lines+markers` trace with any arrow symbol is never split; a per-point `marker.standoff` moves a
+  marker and is part of its look.
+  Plotly's lines are already simplified to the pixel, so line-only plots keep Plotly's export. The SVG
+  is pixel-identical to `Plotly.toImage`; when a reduced per-point size/opacity/width array would change
+  the legend's bounded mean, the SVG comes from `plotImages.portableSvg` but the thumbnails (no legend)
+  stay fast. Thumbnails paint filled points on a canvas; a trace with stroked lines but unstroked points
+  gets a lines-only SVG layer under its painted points (opacity applied once to both); stroked points
+  keep a whole-trace layer. Layers load as stacked sheet images (16 per image): one image per layer
+  made 24-trace plots slow, and a sheet row rasterizes identically. WebGL thumbnails were measured and
+  rejected (visibly lighter lines). Any failed check (non-linear axis, colour-scale or angle arrays,
+  stack groups, `cliponaxis: false`, `marker.maxdisplayed`, `line.backoff`, x/y of unequal length,
+  hidden elements or `url(...)` fills on the canvas, unexpected elements, too few points) returns null
+  and the caller uses `plotImages.portableSvg` as before. Verify changes with
+  `frontend/scripts/benchmark_plot_images.js` (in-page; pixel counts against Plotly's export with PNG
+  forced), not by eye. `CacheWarmupCoordinator` starts the next task at once when
+  `/warmup/complete` returns `continue_now`. Thumbnails are PNG since Spec 132.6 (about 5 ms to
+  encode instead of 20–30 ms for WebP; stored WebP ones stay valid). A card being redrawn keeps its
+  last image in the `cx-plot-thumbnail-waiting` look (`thumbnailMemory.ts`, else
+  `thumbnail/latest?stale=true`); both branches render `PlotThumbnailImage` so React keeps the same
+  `<img>` and the colour fades back.
 - **Registration copies (Spec 128.1).** Registration's final hash pass hashes each network source
   that will get a cache job into a staging copy (`files.RegistrationCopies`, at most 2 GiB per
   registration, the same fallbacks as above). Free space must cover the new copy, every copy still
@@ -1671,6 +1758,36 @@ may be converted without their original path, while layout-only failures do not 
 compact raw-layout candidates for the already existing bounded background preparation worker; it
 does not rewrite Parquet on a list/request path.
 
+**Incremental build of a grown Neware source (Spec 132.4).** The scientific cache is keyed by
+content hash, so a grown file gets a new, empty directory while the previous hash's cache of the
+same file is still on disk (the update still holds the old `SourceFile.hash` while it builds).
+`incremental_build.py` finds that cache through a pointer per source path,
+`cache/incremental/<sha256 of the normalized path>.json` (no path in clear; skipped by
+`cache_maintenance._scientific_directories`), and recomputes only rows from the *joint*, the first
+row of the previous cache's last cycle. That is exact because Neware's software cycle and step
+numbers are counters that a run started at a cycle's first row reproduces minus a constant,
+`calc.per_cycle` is cycle-local, and the Time/Capacity carry restarts at every (cycle, phase)
+change. Raw Parquet, its index and the derived Parquet are still written whole (Parquet cannot be
+appended). Level A parses everything and proves rows before the joint equal by value (any Neware
+layout); level B reads a one-member `data.ndc` v5 directly, proves the old records unchanged by a
+SHA-256 of their plain 87-byte images, and decodes only pages from the joint on. Hash the plain
+bytes: copying `fast_neware._REC_DTYPE`'s structured view keeps only its named fields and leaves
+the gaps undefined, so a digest of it is not stable. B's digest is recorded only after an
+incremental build, so a file that never grows pays only the pointer write. Every mismatch (no
+pointer, other parser identity or cache versions, missing or unreadable previous cache, a single
+previous cycle, changed earlier rows, non-Neware, `force`) is a full build; outcomes are counted in
+`incremental_build.statistics()`. A digest recorded after an A build needs a second read of the
+file; it is kept only when that read saw the parsed record count and indexes and a direct source
+still has the build's size and modification time, or a file rewritten in that moment would let
+the next growth join old rows to new bytes. `cache.protect_hash_from_cleanup` counts protectors per
+hash, because the incremental read protects a hash other threads may also protect. Cache
+maintenance prunes pointers whose cache folder is gone (`incremental_build.prune_pointers`).
+`tests/test_incremental_cache.py` proves byte equality on every
+golden source at many growth points; `scripts/profile_incremental_build.py` measures it. The
+remaining build cost is mostly per-row Python loops (`time_capacity_derived.phase_capacity`,
+`encode_phases`, the layout index's `_consecutive_time_metadata` and step sets) plus the whole
+Parquet writes.
+
 Spec 050.3 consumes that sidecar through `time_capacity_path.py`. Time/Capacity first builds the
 dense global continuation map from each ordered source's observed-cycle list, then resolves the
 requested global cycles before reading raw records. The indexed path calls `cache.load_raw_cycles`
@@ -1878,8 +1995,16 @@ all-prepared scan must not spawn an empty job. Markers are wiped by
 cleanups (but not by cleaning computed results, which does not affect plot preparedness).
 
 Treat prepared markers as hints rather than proof that the image payloads exist. Queue discovery
-must verify that both the saved-row thumbnail and 4:3 hover preview are physically readable before
-skipping a plot. On the frontend, do not publish a newly rendered warmup thumbnail into React Query
+must verify that the saved-row thumbnail is physically readable before skipping a plot. Since Spec
+132.6 the 4:3 hover preview is not part of the prepared state: the editor, warmup and portable export
+make only the SVG and row thumbnail, and the Analysis Database/Projects hover panel makes the hover
+preview on first hover from `GET …/figure/latest` (newest record for the current data, with its
+record name) and stores it with `POST …/preview-thumbnail`, which writes only to that record while
+its data is current, and to the signature-indexed copy named by the record's `client_signature`.
+A row-only thumbnail record is complete; only the hover variant still needs its row counterpart. The
+hover variant and `figure/latest` answer from the **newest** record for the current data only (mtime;
+an older record may hold an older style), `add_preview_thumbnail` refuses a record that is no longer
+the newest and rewrites keeping the mtime, and an indexed editor lookup hit touches its record. On the frontend, do not publish a newly rendered warmup thumbnail into React Query
 or report the task complete until the authorized backend artifact write succeeds. Publishing it
 first creates a race where completion retires the warmup token and the following store request is
 rejected, leaving a matching marker with no persisted images.

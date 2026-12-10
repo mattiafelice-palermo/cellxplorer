@@ -869,6 +869,8 @@ export interface SourceCheckJob {
   ready_cell_ids?: number[];
   update_errors?: { file_id: number; filename: string; error: string }[];
   requested_cell_ids: number[];
+  /** Spec 132.3: set while this check waits for the automatic check to stop. */
+  waiting_for_job_id?: number | null;
   workers: number;
   scan_mode?: "checksum" | "metadata";
   trigger?: "manual" | "tray" | "scheduled";
