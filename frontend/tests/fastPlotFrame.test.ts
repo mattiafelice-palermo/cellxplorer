@@ -104,6 +104,11 @@ test("lines and markers, and per-point looks, can use the frame", () => {
   // A line backed off from its markers depends on them.
   assert.equal(frameableTrace(markers(10, { mode: "lines+markers", line: { backoff: 4 } })), null);
   assert.equal(frameableTrace(markers(10, { mode: "lines+markers", marker: { standoff: 2 } })), null);
+  // Review M1: an arrow symbol backs the line off by default.
+  for (const symbol of ["arrow-up", "arrow-bar-left-open", 53, 145, ["circle", "arrow"]]) {
+    assert.equal(frameableTrace(markers(10, { mode: "lines+markers", marker: { color: "#000", symbol } })), null);
+  }
+  assert.ok(frameableTrace(markers(10, { marker: { color: "#000", symbol: "arrow-up" } })));
 });
 
 test("points are grouped by their look, in order of first appearance", () => {
@@ -112,6 +117,8 @@ test("points are grouped by their look, in order of first appearance", () => {
   });
   assert.deepEqual(pointLooks(trace), [0, 0, 1, 2, 1, 0]);
   assert.deepEqual(pointLooks(markers(4)), [0, 0, 0, 0]);
+  // Review M2: a per-point standoff moves a marker, so it is part of the look.
+  assert.deepEqual(pointLooks(markers(3, { marker: { angle: 45, standoff: [0, 8, 0] } })), [0, 1, 0]);
 });
 
 test("each look keeps its own extremes", () => {
@@ -125,7 +132,9 @@ test("each look keeps its own extremes", () => {
 
 test("a lines-and-markers trace is drawn as its line and its reduced points", () => {
   const trace = markers(500, { mode: "lines+markers", line: { color: "#12b886", width: 2 } });
-  const frame = plotFrame([trace]);
+  // Review H1: without a set legend, Plotly would count the line half.
+  assert.equal(plotFrame([trace]), null);
+  const frame = plotFrame([trace], { showlegend: true });
   assert.ok(frame);
   assert.equal(frame.data.length, 2);
   assert.deepEqual(frame.lineHalf, [true, false]);
@@ -144,14 +153,14 @@ test("no trace is split when a colour depends on a trace's position", () => {
   const split = markers(500, { mode: "lines+markers", line: { color: "#12b886" } });
   // Plotly colours this one by its position, which a split would move.
   const implicit = { type: "scatter", mode: "lines", x: [0, 1], y: [0, 1] };
-  const frame = plotFrame([split, implicit]);
+  const frame = plotFrame([split, implicit], { showlegend: true });
   assert.equal(frame, null);
   // A band's line of width 0 is not drawn, so its colour does not matter.
   const band = {
     type: "scatter", fill: "toself", fillcolor: "rgba(0,0,0,0.2)", line: { width: 0 },
     x: Array.from({ length: 40 }, (_, i) => i), y: Array.from({ length: 40 }, () => 1),
   };
-  assert.ok(plotFrame([band, split]));
+  assert.ok(plotFrame([band, split], { showlegend: false }));
   // Markers alone are never split, so they keep the frame.
   assert.ok(plotFrame([markers(500), implicit]));
 });

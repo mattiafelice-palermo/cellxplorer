@@ -869,7 +869,12 @@ Local imports keep the serial, direct-read paths.
   traces (line half `mode: "lines"`, `showlegend: false`, all points; points half with the original
   mode so the legend is unchanged); after drawing, the points group is moved into the line half's
   `g.trace` and the points half's group dropped, so the SVG is structurally Plotly's. Splitting is only
-  allowed when every trace has explicit colours (Plotly's default colour depends on trace position).
+  allowed when every trace has explicit colours (Plotly's default colour depends on trace position)
+  and `layout.showlegend` is set: unset, Plotly shows a legend once two visible traces could have one,
+  and it counts a trace with `showlegend: false` too (`_dfltShowLegend`), so a line half would add a
+  legend. Arrow symbols back a line off from its markers by default (`line.backoff: "auto"`), so a
+  `lines+markers` trace with any arrow symbol is never split; a per-point `marker.standoff` moves a
+  marker and is part of its look.
   Plotly's lines are already simplified to the pixel, so line-only plots keep Plotly's export. The SVG
   is pixel-identical to `Plotly.toImage`; when a reduced per-point size/opacity/width array would change
   the legend's bounded mean, the SVG comes from `plotImages.portableSvg` but the thumbnails (no legend)

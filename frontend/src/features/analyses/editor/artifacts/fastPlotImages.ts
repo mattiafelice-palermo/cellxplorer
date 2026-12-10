@@ -140,7 +140,7 @@ async function drawFrame(
 ): Promise<{ doc: Document; groups: PointGroup[]; svgExact: boolean } | null> {
   const data = figure.data as unknown as Record<string, unknown>[];
   if (declaresOtherAxisType(figure.layout as Record<string, unknown> | undefined)) return null;
-  const frame = plotFrame(data);
+  const frame = plotFrame(data, (figure.layout ?? {}) as Record<string, unknown>);
   if (!frame) return null;
   const root = document.createElement("div") as Graph;
   root.style.cssText = `position:absolute;left:-100000px;top:0;width:${width}px;height:${height}px;`;

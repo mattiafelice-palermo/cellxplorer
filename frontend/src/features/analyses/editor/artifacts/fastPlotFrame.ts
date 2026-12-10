@@ -18,7 +18,8 @@
 
 type Trace = Record<string, unknown>;
 
-const MARKER_ARRAYS = ["color", "size", "symbol", "opacity"] as const;
+// Review M2: a per-point standoff moves a marker along its angle, so it is part of a look.
+const MARKER_ARRAYS = ["color", "size", "symbol", "opacity", "standoff"] as const;
 const MARKER_LINE_ARRAYS = ["color", "width"] as const;
 // Text is not drawn in "markers" mode; these change how single points look.
 const PER_POINT_TRACE_KEYS = ["selectedpoints", "error_x", "error_y", "transforms"] as const;
@@ -94,11 +95,20 @@ export function frameableTrace(trace: Trace): { lines: boolean } | null {
   if (PER_POINT_TRACE_KEYS.some((key) => present(trace[key]))) return null;
   if (!lookArrays(trace, x.length)) return null;
   if (flags.lines) {
-    // A line backed off from its markers depends on them.
+    // A line backed off from its markers depends on them: explicitly, or by
+    // default ("auto") at every arrow symbol (review M1).
     const line = (trace.line ?? {}) as Record<string, unknown>;
     if (present(line.backoff) || present(marker.standoff) || present(marker.angleref)) return null;
+    const symbols = Array.isArray(marker.symbol) ? marker.symbol : [marker.symbol];
+    if (symbols.some(isArrowSymbol)) return null;
   }
   return flags;
+}
+
+/** Plotly's arrow symbols (numbers 45-54, also open or dotted) back a line off. */
+function isArrowSymbol(symbol: unknown): boolean {
+  if (typeof symbol === "number") return symbol % 100 >= 45 && symbol % 100 <= 54;
+  return typeof symbol === "string" && symbol.includes("arrow");
 }
 
 /** A trace drawn as identical markers only (Spec 132.3). */
@@ -290,10 +300,12 @@ function reducedCopy(trace: Trace, keep: number[]): Trace {
   return reduced;
 }
 
-export function plotFrame(data: Trace[]): PlotFrame | null {
+export function plotFrame(data: Trace[], layout: Record<string, unknown> = {}): PlotFrame | null {
   // Splitting a trace moves the ones after it, which only matters for a
-  // colour Plotly picks by position.
-  const canSplit = data.every(coloursExplicit);
+  // colour Plotly picks by position. Review H1: without a set
+  // ``layout.showlegend`` Plotly shows a legend once two traces could have
+  // one, and a line half counts, so a split needs it set.
+  const canSplit = typeof layout.showlegend === "boolean" && data.every(coloursExplicit);
   const frameData: Trace[] = [];
   const reduced: (ReducedTrace | null)[] = [];
   const lineHalf: boolean[] = [];
