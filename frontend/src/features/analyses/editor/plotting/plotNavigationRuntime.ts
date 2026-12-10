@@ -34,7 +34,7 @@ import {
   type NavigationRanges,
   type NavigationSubplot,
   type PanGestureKind,
-} from "./plotNavigation";
+} from "./plotNavigation.ts";
 
 export type PlotNavigationOptions = {
   /** "plain": the wheel zooms (the main analysis plot). "ctrl": only Ctrl + wheel zooms. */

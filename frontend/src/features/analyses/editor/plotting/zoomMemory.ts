@@ -53,7 +53,13 @@ export function createZoomMemory(latch: ZoomArmLatch = createZoomArmLatch()): Zo
     const yr1 = event["yaxis.range[1]"] ?? yRange[1];
     const hasX = typeof xr0 === "number" && typeof xr1 === "number";
     const hasY = typeof yr0 === "number" && typeof yr1 === "number";
-    if (!hasX && !hasY) return false;
+    if (!hasX && !hasY) {
+      // A user gesture that moved only another axis (the right axis, a lower stacked panel)
+      // records nothing, but it is the armed event: close the latch, or a later programmatic
+      // relayout would count as a user zoom (Spec 133 review round 2).
+      if (Object.keys(event).some((key) => /^[xy]axis\d*\.range/.test(key))) latch.disarm();
+      return false;
+    }
     latch.disarm();
     if (!enabled) return true;
     const prev = stored?.signature === signature ? stored : null;

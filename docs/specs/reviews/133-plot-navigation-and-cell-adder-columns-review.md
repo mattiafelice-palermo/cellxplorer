@@ -72,3 +72,38 @@ compute signature.
 
 - Preflight's startup-import test showed the library router importing `analysis_usage` at module
   load, which pulled the science stack into app startup. It now loads lazily (spec 031).
+
+## Round 2 (independent re-review of the fixes only, 2026-12-10)
+
+The re-review confirmed H1, M1 and the startup-import fix, and checked that Cycle-aligned and
+Consecutive capacity Time/Capacity, held refills, the reveal crossfade and the detail cache are
+unchanged.
+
+### Medium
+
+- **M2 — A wheel over only another axis left the zoom latch armed (from the M1 fix).** A wheel
+  over the right axis (Cycles CE, the Time/Capacity overlay) or a lower stacked panel now settles
+  with only that axis. Zoom memory returned before closing the latch, and a wheel has no pointerup
+  to start the latch's grace timer, so the next programmatic relayout counted as a user zoom.
+  **Fixed:** a pointer-armed event that moved any axis closes the latch, even when it records
+  nothing. Test: `plotNavigation.test.ts` (latch).
+- **M3 — A settle covered by the request on its way restarted it (Part C, more costly after
+  H1).** A pan released, or a zoom nudged, inside the margin of the request still loading aborted
+  it and sent a new full request. Short successive gestures could then see no detail until the
+  user stopped for a whole request. **Fixed:** the settle also counts as served when the
+  in-flight request's margin holds the view. That request is then shown on arrival.
+- **Tests.** The M1 checks were shape-only. Behavioural tests now drive the navigation runtime on
+  a stub graph: a wheel over the x tick labels settles x alone, over the right axis that axis
+  alone, and over the plot area every axis. The first two fail on the round-1 code.
+  `plotNavigationRuntime.ts` now imports `./plotNavigation.ts` so Node can load it.
+
+### Low (for the owner)
+
+- **L8** Continuous Time/Capacity no longer streams detail progressively. Detail now waits for one
+  request covering up to three view widths, where `main` showed the first four cycles after a
+  small first chunk. The overview is shown meanwhile, never a blank. Streaming the view's own
+  cycles first, then the margins, would bring the early detail back; it needs the chunk merge to
+  accept chunks out of cycle order.
+- **L9** If a new wheel starts within one redraw after an earlier wheel settles and moves only y,
+  the earlier gesture's x change is never reported, so that x view gets no refinement. Timing
+  dependent and rare.

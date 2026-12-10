@@ -3726,8 +3726,15 @@ function TimeCapacityPlotCardView({
           Math.abs(viewport.min - previousViewport.min) < 1e-9 &&
           Math.abs(viewport.max - previousViewport.max) < 1e-9;
         if (viewport && !sameViewport) {
-          // Spec 133 C: a pan or zoom that stays inside the loaded margin needs no request.
-          if (!(panMarginEligible && timeCapacityMarginServes(refinementCoverageRef.current, viewport, viewportSummary?.overview ?? null))) {
+          // Spec 133 C: a pan or zoom that stays inside the loaded margin, or inside the margin
+          // of the request already on its way, needs no request; restarting that request would
+          // leave short successive gestures without detail.
+          const overview = viewportSummary?.overview ?? null;
+          const served = panMarginEligible && (
+            timeCapacityMarginServes(refinementCoverageRef.current, viewport, overview) ||
+            timeCapacityMarginServes(pendingCoverageRef.current, viewport, overview)
+          );
+          if (!served) {
             requestRefinement(viewport, viewportSummary, true);
           }
         }

@@ -248,9 +248,79 @@ test("a wheel changes only the axes under the pointer, so other axes stay automa
   assert.match(wheel, /if \(Object\.keys\(next\)\.length === 0\) return;/);
 });
 
-test("wheel ranges hold only the targeted axes", async () => {
-  const { wheelZoomRanges } = await import("../src/features/analyses/editor/plotting/plotNavigation.ts");
-  const x = { name: "xaxis", letter: "x", range: [0, 100], offset: 0, length: 100, type: "linear" } as any;
-  const ranges = wheelZoomRanges([x], {}, 50, 0, 0.5);
-  assert.deepEqual(Object.keys(ranges), ["xaxis"]);
+// A stub Plotly graph: x 50–450 px, y 20–320 px, a right axis overlaid on the same plot.
+function stubGraph() {
+  const handlers = new Map<string, (event: unknown) => void>();
+  const axis = (name: string, offset: number, length: number, side?: string) =>
+    ({ _name: name, _id: name.replace("axis", ""), type: "linear", range: [0, 100], _offset: offset, _length: length, side });
+  const graph = {
+    isConnected: true,
+    offsetWidth: 500,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 500, height: 400 }),
+    addEventListener: (type: string, handler: (event: unknown) => void) => handlers.set(type, handler),
+    removeEventListener: () => {},
+    querySelector: () => null,
+    _fullLayout: {
+      _plots: {
+        xy: {
+          xaxis: axis("xaxis", 50, 400),
+          yaxis: axis("yaxis", 20, 300, "left"),
+          overlays: [{ yaxis: axis("yaxis2", 20, 300, "right") }],
+        },
+      },
+    },
+  };
+  return { graph, wheel: (clientX: number, clientY: number) => handlers.get("wheel")!({
+    clientX, clientY, deltaY: -100, deltaMode: 0, ctrlKey: false, metaKey: false, target: null, preventDefault() {},
+  }) };
+}
+
+async function settledWheel(clientX: number, clientY: number) {
+  const { attachPlotNavigation } = await import("../src/features/analyses/editor/plotting/plotNavigationRuntime.ts");
+  const { settledRelayoutEvent, WHEEL_SETTLE_MS } = await import("../src/features/analyses/editor/plotting/plotNavigation.ts");
+  (globalThis as any).window ??= globalThis;
+  (globalThis as any).Element ??= class {};
+  const { graph, wheel } = stubGraph();
+  let settled: Record<string, unknown> | null = null;
+  const detach = attachPlotNavigation(graph as any, { wheel: "plain" }, {
+    onGestureStart() {}, onAbandon() {},
+    onSettle: (ranges) => { settled = settledRelayoutEvent(ranges); },
+  }, { relayout: () => Promise.resolve(), requestFrame: (callback) => setTimeout(callback, 0) });
+  wheel(clientX, clientY);
+  await new Promise((resolve) => setTimeout(resolve, WHEEL_SETTLE_MS + 80));
+  detach();
+  return Object.keys(settled ?? {}).map((key) => key.replace(/\.range\[\d\]$/, "")).filter((name, index, all) => all.indexOf(name) === index);
+}
+
+test("a wheel over the x tick labels settles x alone, so y stays automatic", async () => {
+  assert.deepEqual(await settledWheel(250, 340), ["xaxis"]);
+});
+
+test("a wheel over the right axis settles that axis alone", async () => {
+  assert.deepEqual(await settledWheel(470, 150), ["yaxis2"]);
+});
+
+test("a wheel over the plot area settles every axis of the plot", async () => {
+  assert.deepEqual((await settledWheel(250, 150)).sort(), ["xaxis", "yaxis", "yaxis2"]);
+});
+
+test("a pointer-armed event that moved only another axis closes the zoom latch", async () => {
+  const { createZoomMemory } = await import("../src/features/analyses/editor/plotting/zoomMemory.ts");
+  let armed = false;
+  const latch = { arm: () => { armed = true; }, disarm: () => { armed = false; }, armed: () => armed, release() {} } as any;
+  const memory = createZoomMemory(latch);
+  memory.armOnPointerDown();
+  assert.equal(memory.onRelayout({ "yaxis2.range[0]": 1, "yaxis2.range[1]": 2 }, "s", true), false);
+  assert.equal(armed, false, "the latch closed");
+  // A later programmatic relayout is not a user zoom.
+  assert.equal(memory.onRelayout({ "xaxis.range[0]": 0, "xaxis.range[1]": 5 }, "s", true), false);
+  assert.deepEqual(memory.held("s", true), { x: false, y: false });
+});
+
+test("a settle inside the margin of the request on its way does not restart it", () => {
+  const source = readFileSync(
+    new URL("../src/features/analyses/editor/families/time-capacity/TimeCapacityPlotCard.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(source, /timeCapacityMarginServes\(pendingCoverageRef\.current, viewport, overview\)/);
 });
