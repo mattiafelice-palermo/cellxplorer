@@ -27,6 +27,12 @@ worker UTC, Stopwatch elapsed milliseconds and pass/fail status; failures remain
 exceptions. Read these with `scripts/summarize_native_timings.py`, not adjacent
 coordinator log timestamps. Overlapping phases/workers are not additive wall time.
 
+Preflight runs test modules in parallel against the same checkout, so a test must never write a
+tracked file, even one it restores byte for byte: another module may read it mid-write. The
+Alpha/Beta icon regeneration tests once raced this way (one saw an empty `icons-beta/icon.png`);
+they now redirect the script's output paths to a temporary folder and compare with the committed
+files.
+
 The explicit workflow-dispatch cache seed prepares only the current ref's cache.
 The release workflow stays restore-only and executes every mandatory gate. Keep
 four preflight workers; neither seed compilation nor a cache hit proves acceptance.
