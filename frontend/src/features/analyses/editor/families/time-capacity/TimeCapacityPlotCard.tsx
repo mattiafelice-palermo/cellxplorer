@@ -238,6 +238,8 @@ import {
   type PlotDataExportScope,
 } from "../../plotting/PlotHeader";
 import { PlotStylePanel } from "../../plotting/PlotStylePanel";
+import { hasManualAxisRanges, snapshotAxisRanges, type AxisRangeSnapshot, type PlotToolbarButton } from "../../plotting/plotToolbar";
+import { usePlotToolbarConfig } from "../../plotting/usePlotToolbar";
 import {
   DERIVED_CV_CURRENT_LABEL,
   convertDerivedCvCurrent,
@@ -3015,10 +3017,15 @@ function TimeCapacityPlotCardView({
     });
   }, [cfg.stacked, invalidateRefinement]);
 
+  const homeAxesRef = useRef<AxisRangeSnapshot | null>(null);
   const layout = useMemo(() => {
     // Keep the declarative figure stable across visibility edits. The visible
     // Auto ranges are applied with Plotly.relayout alongside the trace restyle.
-    const base = zoom.apply(timeCapacityLayout(plotResult, scientificRenderSpec, plotTraces));
+    const home = timeCapacityLayout(plotResult, scientificRenderSpec, plotTraces);
+    // Back to my axis ranges returns to the figure before any user zoom (Spec 133 B).
+    // Copied now: Plotly writes later zooms into the figure it is given.
+    homeAxesRef.current = snapshotAxisRanges(home as Record<string, unknown>);
+    const base = zoom.apply(home);
     const next = { ...base } as Record<string, unknown>;
     // Spec 123 D3: adding or removing a sample is a new UI revision, so Plotly
     // drops a mouse range kept from the previous samples. Hiding is not: it
@@ -3262,37 +3269,29 @@ function TimeCapacityPlotCardView({
     }),
     [style.show_grid, updatePlotStyle],
   );
-  // The native camera normally snapshots the live traces. An SVG batch has
-  // per-path colours on screen, so snapshot its self-contained equivalents
-  // using the current zoom and visibility, as the normal Export menu does.
-  const cameraTraces = useRef(visiblePlotTraces);
-  cameraTraces.current = visiblePlotTraces;
-  const batchedStrokes = traces.some(t => "cellxplorer_cycle_path_colors" in t);
-  const shadeCameraButton = useMemo<Plotly.ModeBarButton>(() => ({
-    name: "time-capacity-camera", title: "Download plot as a PNG", icon: PlotlyLib.Icons.camera,
-    click: gd => {
-      void PlotlyLib.downloadImage({ data: cameraTraces.current, layout: { ...gd.layout } },
-        { format: "png", filename: "time-capacity", width: gd.clientWidth, height: gd.clientHeight });
-    },
-  }), []);
-  // react-plotly.js treats a changed config reference as a full Plotly.react
-  // update, even when data and layout are unchanged. Keep it stable across
-  // parent/state renders so a visibility edit cannot queue a redundant plot
-  // rebuild behind the actual trace update.
-  const plotConfig = useMemo(
-    () => ({
-      displaylogo: false,
-      edits: { legendPosition: style.legend_mode !== "outside" },
-      // Keep Plotly's normal hover-to-reveal modebar available even
-      // when the Y-range hint is not active.
-      displayModeBar: "hover" as const,
-      // Always a list: Plotly throws on an explicit undefined and leaves the plot blank.
-      modeBarButtonsToRemove: batchedStrokes ? ["toImage" as const] : [],
-      modeBarButtonsToAdd: [...(yOutOfView ? [fitYModebarButton] : []), gridModebarButton,
-        ...(batchedStrokes ? [shadeCameraButton] : [])],
-    }),
-    [fitYModebarButton, gridModebarButton, shadeCameraButton, batchedStrokes, style.legend_mode, yOutOfView],
+  // Spec 133 B: the shared toolbar. Fit Y and the grid toggle stay as this family's buttons;
+  // Plotly's PNG download (and its batched-stroke replacement) gives way to the app's export.
+  const familyModebarButtons = useMemo(
+    () => [...(yOutOfView ? [fitYModebarButton] : []), gridModebarButton],
+    [fitYModebarButton, gridModebarButton, yOutOfView],
   );
+  // Like the card's own autoscale handling: with samples hidden, Auto axes fit the shown
+  // ones. Stacked plots fit through their matched bottom axis, so they keep Plotly's fit.
+  const visibleFitRef = useRef<Record<string, unknown> | null>(null);
+  visibleFitRef.current = !cfg.stacked && plotTraceVisibility.some((visible) => visible === false)
+    ? Object.fromEntries(Object.entries(traceVisibilityLayoutUpdate).filter(([key]) => key.endsWith(".range")))
+    : null;
+  const plotConfig = usePlotToolbarConfig({
+    manualRanges: hasManualAxisRanges(plotAxisStyle, homeAxesRef.current),
+    homeAxes: () => homeAxesRef.current,
+    visibleFit: () => visibleFitRef.current,
+    forgetZoom: () => {
+      resetPlotViewportForNavigation(false);
+      setFrozenY(null);
+    },
+    familyButtons: familyModebarButtons as unknown as PlotToolbarButton[],
+    legendEditable: style.legend_mode !== "outside",
+  });
   // Keep the complete previous figure together while a different scientific request loads.
   // It is display-only. Exports, navigation and styling continue to use the requested result.
   // Spec 123 D3: the wrapper refits Auto axes to the shown samples after a

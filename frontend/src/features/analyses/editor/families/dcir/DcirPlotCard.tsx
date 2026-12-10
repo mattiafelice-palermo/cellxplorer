@@ -60,6 +60,8 @@ import {
 } from "../../plotting/plotExport";
 import { PlotHeader } from "../../plotting/PlotHeader";
 import { PlotStylePanel } from "../../plotting/PlotStylePanel";
+import { hasManualAxisRanges, snapshotAxisRanges } from "../../plotting/plotToolbar";
+import { usePlotToolbarConfig } from "../../plotting/usePlotToolbar";
 import { usePlotSizeSync } from "../../plotting/plotRuntime";
 import {
   currentPlotStyle,
@@ -1212,12 +1214,18 @@ export function DcirPlotCard({
   const defaultXTitle = dcirXTitle(view.x_axis);
   const explainer = getDcirExplainer(view.quantity, unit);
   const viewSignature = useMemo(() => familyPlotViewSignature(spec), [spec]);
-  const plotConfig = useMemo(() => ({ displaylogo: false, responsive: true }), []);
   const traces = useMemo(
     () => (result.data ? dcirTracesForResult(result.data, spec) : []),
     [result.data, viewSignature]
   );
   const layout = useMemo(() => dcirLayoutForSpec(spec, traces), [viewSignature, traces]);
+  // Spec 133 B: the shared toolbar; Back to my axis ranges returns to this figure.
+  // Copied before Plotly sees the figure: Plotly writes later zooms into it.
+  const homeAxes = useMemo(() => snapshotAxisRanges(layout as Record<string, unknown>), [layout]);
+  const plotConfig = usePlotToolbarConfig({
+    manualRanges: hasManualAxisRanges(style, homeAxes),
+    homeAxes: () => homeAxes,
+  });
   const recognitionProgress = useDelayedRecognitionProgress(
     result.computeToken,
     result.isLoading,

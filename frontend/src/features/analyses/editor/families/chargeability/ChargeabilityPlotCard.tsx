@@ -41,6 +41,8 @@ import {
 } from "../../plotting/plotExport";
 import { PlotHeader } from "../../plotting/PlotHeader";
 import { PlotStylePanel } from "../../plotting/PlotStylePanel";
+import { hasManualAxisRanges, snapshotAxisRanges } from "../../plotting/plotToolbar";
+import { usePlotToolbarConfig } from "../../plotting/usePlotToolbar";
 import { usePlotSizeSync } from "../../plotting/plotRuntime";
 import {
   currentPlotStyle,
@@ -709,7 +711,6 @@ export function ChargeabilityPlotCard({
   const view = chargeabilityViewFor(spec);
   const style = currentPlotStyle(spec, "chargeability");
   const viewSignature = useMemo(() => familyPlotViewSignature(spec), [spec]);
-  const plotConfig = useMemo(() => ({ displaylogo: false, responsive: true }), []);
   const traces = useMemo(
     () => (result.data ? chargeabilityTracesForResult(result.data, spec) : []),
     [result.data, viewSignature],
@@ -718,6 +719,13 @@ export function ChargeabilityPlotCard({
     () => chargeabilityLayoutForSpec(spec, result.data, traces),
     [viewSignature, result.data, traces],
   );
+  // Spec 133 B: the shared toolbar; Back to my axis ranges returns to this figure.
+  // Copied before Plotly sees the figure: Plotly writes later zooms into it.
+  const homeAxes = useMemo(() => snapshotAxisRanges(layout as Record<string, unknown>), [layout]);
+  const plotConfig = usePlotToolbarConfig({
+    manualRanges: hasManualAxisRanges(style, homeAxes),
+    homeAxes: () => homeAxes,
+  });
   const recognitionProgress = useDelayedRecognitionProgress(
     result.computeToken,
     result.isLoading,

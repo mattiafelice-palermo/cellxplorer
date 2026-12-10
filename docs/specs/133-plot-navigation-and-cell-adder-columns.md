@@ -293,3 +293,28 @@ folders are for).
   before and 676/695 ms after, so the difference is within this machine's noise (the default path
   runs the same queries as before). Every optional column on: 604 ms. Final numbers are in the
   review document.
+
+**Part B**
+- **One module.** `plotting/plotToolbar.ts` (pure rules) and `plotting/usePlotToolbar.ts` (the hook
+  every family card calls). The toolbar is Zoom, Pan | Zoom in, Zoom out, Fit to data, Back to my
+  axis ranges | the family's own buttons. Plotly's hover-label and spike buttons were already off
+  by default in Plotly 2 and stay off.
+- **Tooltips** of Plotly's own buttons are renamed through Plotly's translation table
+  (`config.locales`), so the buttons stay Plotly's: "Zoom — drag a box", "Pan — or Shift + drag".
+- **Fit to data** autoscales every axis and, for that view only, lifts one-sided manual bounds.
+  It clears the remembered zoom through its autorange event, as a double-click does, so each
+  card's existing autoscale handling (Time/Capacity's fit to the shown samples, its refinement
+  clean-up) still runs.
+- **Back to my axis ranges** shows when the style sets a manual bound on x or y, or on the right
+  axis when the figure draws one. It first forgets the remembered zoom and closes the pointer
+  latch (Time/Capacity also drops its retained viewport and frozen y), then returns each axis to
+  the card's figure: a manual range exactly, any other axis fitted to the data (to the shown
+  samples when the card computes that fit; stacked Time/Capacity keeps Plotly's fit). Both resets
+  relayout through Plotly's GUI path, so the view survives later redraws of the same figure.
+- **Copy of the home ranges.** Plotly writes every zoom into the layout object it was given, so
+  each card copies its axis ranges (`snapshotAxisRanges`) while building the figure.
+- **Zoom memory withdrawal** (moved unchanged into `plotting/zoomMemory.ts` so it can be tested)
+  now keeps an axis the figure pins to a manual range instead of forcing autorange on it; before,
+  a manual range could be lost after a remembered zoom was withdrawn.
+- Time/Capacity's PNG camera for batched strokes is removed with Plotly's own PNG button; the
+  Export menu covers both.

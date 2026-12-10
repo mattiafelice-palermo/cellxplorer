@@ -56,6 +56,8 @@ import {
 } from "../../plotting/plotExport";
 import { PlotHeader } from "../../plotting/PlotHeader";
 import { PlotStylePanel } from "../../plotting/PlotStylePanel";
+import { hasManualAxisRanges, snapshotAxisRanges } from "../../plotting/plotToolbar";
+import { usePlotToolbarConfig } from "../../plotting/usePlotToolbar";
 import {
   useDelayedFlag,
   usePlotSizeSync,
@@ -853,9 +855,15 @@ export function StepsPlotCard({
   const yLabel = quantityLabel(view);
   const defaultXTitle = xTitle(view.x_axis);
   const viewSignature = useMemo(() => familyPlotViewSignature(spec), [spec]);
-  const plotConfig = useMemo(() => ({ displaylogo: false, responsive: true }), []);
   const traces = useMemo(() => (data ? stepsTracesForResult(data, spec) : []), [data, viewSignature]);
   const layout = useMemo(() => stepsLayoutForSpec(spec, traces), [viewSignature, traces]);
+  // Spec 133 B: the shared toolbar; Back to my axis ranges returns to this figure.
+  // Copied before Plotly sees the figure: Plotly writes later zooms into it.
+  const homeAxes = useMemo(() => snapshotAxisRanges(layout as Record<string, unknown>), [layout]);
+  const plotConfig = usePlotToolbarConfig({
+    manualRanges: hasManualAxisRanges(style, homeAxes),
+    homeAxes: () => homeAxes,
+  });
   const showComputeProgress = useDelayedFlag(result.isLoading);
   const plotUpdating = result.isFetching && traces.length > 0;
   const rememberPlotDiv = (graphDiv: unknown) => {

@@ -343,7 +343,8 @@ test("live and saved-preview Time/Capacity queries forward React Query cancellat
   assert.match(liveSource, /compact: true,\s*\n(?:\s*\.\.\.\(defaultWindow \? \{ default_window: defaultWindow \} : \{\}\),\s*\n)?\s*\}, \{ signal \}\);/);
   assert.match(liveSource, /timeCapacityPlotExportReady/);
   assert.match(liveSource, /timeCapacityScientificRequestSpec/);
-  assert.match(liveSource, /const plotConfig = useMemo\(/);
+  // Spec 133 B: the shared toolbar hook memoizes the config, so it stays stable across renders.
+  assert.match(liveSource, /const plotConfig = usePlotToolbarConfig\(/);
   assert.match(liveSource, /const figure = \{ data: traces, layout, config: plotConfig,/);
   assert.match(liveSource, /<Plot\s+(?:entrance\s+)?\{\.\.\.\(heldFigure \?\? figure\)\}/);
   assert.match(liveSource, /voltageChannelAvailabilitySignature\(scientificRequestSpec,/);

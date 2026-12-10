@@ -1,7 +1,7 @@
 import PlotlyLib from "plotly.js-dist-min";
 import { useEffect, useRef, useState } from "react";
 
-import { createZoomArmLatch, type ZoomArmLatch } from "./zoomArmLatch";
+import { createZoomMemory, type ZoomMemoryCore } from "./zoomMemory";
 
 export function useDelayedFlag(active: boolean, delay = 250, minimum = 400): boolean {
   const [visible, setVisible] = useState(false);
@@ -253,98 +253,24 @@ type ZoomMemory = {
   /** Attach to the plot wrapper's onPointerDownCapture so only relayouts
    *  triggered by real pointer interaction are ever recorded. */
   armOnPointerDown: () => void;
-  /** Forget a user viewport before application-owned navigation. */
+  /** Forget a user viewport before application-owned navigation or a toolbar reset. */
   reset: () => void;
   /** Which axes hold a remembered user zoom for the current signature. */
   held: () => { x: boolean; y: boolean };
 };
 
+/** One remembered user zoom per plot card; the rules live in zoomMemory.ts. */
 export function useZoomMemory(signature: string, enabled = true): ZoomMemory {
-  const stored = useRef<{
-    signature: string;
-    x?: [number, number];
-    y?: [number, number];
-  } | null>(null);
-  // Plotly also emits relayout events with range keys on PROGRAMMATIC paths
-  // (an autosize echo after Plots.resize once recorded the plain autorange
-  // as if it were a zoom; every later rebuild then pinned it and other
-  // quantities rendered "empty"). Only pointer-armed events are recorded.
-  // Omitting previously injected ranges from the next layout is NOT enough
-  // to bring autorange back (plotly keeps the last explicit range), so
-  // withdrawal must set autorange:true exactly once.
-  const injected = useRef(false);
-
-  const latch = useRef<ZoomArmLatch | null>(null);
-  latch.current ??= createZoomArmLatch();
-  const armOnPointerDown = () => latch.current!.arm();
-
-  const reset = () => {
-    stored.current = null;
-    latch.current!.disarm();
+  const core = useRef<ZoomMemoryCore | null>(null);
+  core.current ??= createZoomMemory();
+  const memory = core.current;
+  return {
+    onRelayout: (event) => memory.onRelayout(event as Record<string, unknown>, signature, enabled),
+    apply: (layout) => memory.apply(layout, signature, enabled),
+    armOnPointerDown: memory.armOnPointerDown,
+    reset: memory.reset,
+    held: () => memory.held(signature, enabled),
   };
-
-  const onRelayout = (event: Readonly<Plotly.PlotRelayoutEvent>) => {
-    const ev = event as Record<string, unknown>;
-    const pointerDriven = latch.current!.armed();
-    if (
-      ev["xaxis.autorange"] === true ||
-      ev["xaxis2.autorange"] === true ||
-      ev["yaxis.autorange"] === true ||
-      ev["yaxis2.autorange"] === true
-    ) {
-      stored.current = null; // double-click / modebar autoscale
-      latch.current!.disarm();
-      return pointerDriven;
-    }
-    if (!pointerDriven) return false; // programmatic echo â€” never record
-    const xRange = Array.isArray(ev["xaxis.range"]) ? ev["xaxis.range"] as unknown[] : [];
-    const yRange = Array.isArray(ev["yaxis.range"]) ? ev["yaxis.range"] as unknown[] : [];
-    const xr0 = ev["xaxis.range[0]"] ?? xRange[0];
-    const xr1 = ev["xaxis.range[1]"] ?? xRange[1];
-    const yr0 = ev["yaxis.range[0]"] ?? yRange[0];
-    const yr1 = ev["yaxis.range[1]"] ?? yRange[1];
-    const hasX = typeof xr0 === "number" && typeof xr1 === "number";
-    const hasY = typeof yr0 === "number" && typeof yr1 === "number";
-    if (!hasX && !hasY) return false;
-    latch.current!.disarm();
-    if (!enabled) return true;
-    const prev = stored.current?.signature === signature ? stored.current : null;
-    stored.current = {
-      signature,
-      x: hasX ? [xr0 as number, xr1 as number] : prev?.x,
-      y: hasY ? [yr0 as number, yr1 as number] : prev?.y,
-    };
-    return true;
-  };
-
-  const apply = (layout: Partial<Plotly.Layout>): Partial<Plotly.Layout> => {
-    if (!enabled) return layout;
-    const mem = stored.current;
-    if (mem && mem.signature === signature) {
-      const out = { ...layout } as Record<string, unknown>;
-      if (mem.x) out.xaxis = { ...(layout.xaxis ?? {}), range: [...mem.x], autorange: false };
-      if (mem.y) out.yaxis = { ...(layout.yaxis ?? {}), range: [...mem.y], autorange: false };
-      injected.current = true;
-      return out as Partial<Plotly.Layout>;
-    }
-    if (injected.current) {
-      // the previous build carried injected ranges â€” restore autorange once
-      injected.current = false;
-      stored.current = null;
-      const out = { ...layout } as Record<string, unknown>;
-      out.xaxis = { ...(layout.xaxis ?? {}), autorange: true };
-      out.yaxis = { ...(layout.yaxis ?? {}), autorange: true };
-      return out as Partial<Plotly.Layout>;
-    }
-    return layout;
-  };
-
-  const held = () => {
-    const mem = enabled && stored.current?.signature === signature ? stored.current : null;
-    return { x: Boolean(mem?.x), y: Boolean(mem?.y) };
-  };
-
-  return { onRelayout, apply, armOnPointerDown, reset, held };
 }
 
 export function usePlotSizeSync(plotDivRef: { current: HTMLElement | null }) {

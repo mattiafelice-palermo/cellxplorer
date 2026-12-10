@@ -365,9 +365,13 @@ test("the Time/Capacity plot always gives Plotly lists of modebar buttons", () =
   const source = readFileSync(
     new URL("../src/features/analyses/editor/families/time-capacity/TimeCapacityPlotCard.tsx", import.meta.url), "utf8",
   );
-  const options = source.match(/modeBarButtonsTo(?:Remove|Add):[^\n]+/g) ?? [];
-  assert.ok(options.length >= 2);
-  for (const option of options) assert.doesNotMatch(option, /undefined|null/);
+  // Spec 133 B: the buttons come from the shared toolbar, which always gives one explicit list
+  // (plotToolbar.test.ts); the card's own buttons are a memoized list, never undefined.
+  assert.match(source, /const plotConfig = usePlotToolbarConfig\(/);
+  assert.doesNotMatch(source, /modeBarButtonsTo(?:Remove|Add)/);
+  const family = source.match(/const familyModebarButtons = useMemo\(\s*\(\) => ([^\n]+)/);
+  assert.ok(family, "family buttons are memoized");
+  assert.doesNotMatch(family[1], /undefined|null/);
 });
 
 test("an entrance hides the surface before the first draw and starts only on it", async () => {
