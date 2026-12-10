@@ -51,6 +51,7 @@ from . import (
     diagnostic_cycles,
     parsing,
     rate_capability,
+    sample_folders,
     scanner,
 )
 from .activity_log import record_activity
@@ -2256,6 +2257,10 @@ def _remap_spec(spec: dict, cell_map: dict[int, int], group_map: dict[int, int])
             if new_id is not None:
                 remapped_slots[f"{match[1]}{new_id}"] = slot
         result["color_slots"] = remapped_slots
+    # Spec 133 E: the sample panel's folders use the same keys.
+    folders = sample_folders.remap(result.pop("sample_folders", None), cell_map, group_map)
+    if folders is not None:
+        result["sample_folders"] = folders
     # Presentation is copied with the plot, but source IDs belong to the source
     # library. Build new dictionaries once so swapped IDs cannot overwrite each
     # other or apply electrode naming to another imported Cell.

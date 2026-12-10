@@ -6,14 +6,18 @@ import Plot from "../../../../components/Plot";
 import type { SeriesPreviewBuilder } from "./SeriesStyleModal";
 import { MAX_REFERENCE_LINES, applyReferenceLabelMoves, axisBinding, createReferenceLine, normalizeReferenceLines, referenceAxesFromLayout, referenceAxisMatches, referenceLabelDraggingSupported, referenceLineIssue, type ReferenceAxis } from "./plotReferenceLines";
 
-type Props = { opened: boolean; onClose: () => void; style: PlotStyle; buildPreview: SeriesPreviewBuilder; onApply: (lines: PlotReferenceLine[]) => void };
+type Props = {
+  opened: boolean; onClose: () => void; style: PlotStyle; buildPreview: SeriesPreviewBuilder; onApply: (lines: PlotReferenceLine[]) => void;
+  /** Spec 133 D: the line to select when the editor opens (a double-clicked line). */
+  initialId?: string | null;
+};
 const previewConfig = { displaylogo: false, responsive: true };
 const plotStyle = { width: "100%", height: 440 };
 const axisName = (axis: ReferenceAxis) => `${axis.axis === "x" ? "X" : axis.axis === "y" ? "Left Y" : axis.axis === "y3" ? "Right Y" : "Y2"}: ${axis.label}`;
 const uid = () => globalThis.crypto?.randomUUID?.() ?? `reference-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 /** The real family builder previews only a modal-owned draft. Apply writes one scoped style edit. */
-export function ReferenceLinesEditor({ opened, onClose, style, buildPreview, onApply }: Props) {
+export function ReferenceLinesEditor({ opened, onClose, style, buildPreview, onApply, initialId = null }: Props) {
   const [draft, setDraft] = useState<PlotReferenceLine[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const lastPreview = useRef<ReturnType<SeriesPreviewBuilder>>({ data: [], layout: {} });
@@ -21,7 +25,8 @@ export function ReferenceLinesEditor({ opened, onClose, style, buildPreview, onA
     if (!opened) return;
     const lines = normalizeReferenceLines(style.reference_lines);
     setDraft(lines);
-    setSelected(lines[0]?.id ?? null);
+    // Spec 133 D: a double-clicked line opens selected.
+    setSelected(lines.find((line) => line.id === initialId)?.id ?? lines[0]?.id ?? null);
     // Snapshot once per opening. Parent result/style refreshes must not replace an edit in progress.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opened]);

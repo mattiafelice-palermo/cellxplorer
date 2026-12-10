@@ -7,6 +7,7 @@ import { get, type ContinuationPreviewResult } from "../api";
 import { CellPreviewPlot, type CellPreviewSurfaceMode } from "./CellPreviewPlot";
 import { cellPreviewVoltageLayout, cellPreviewVoltageTraces } from "./cellPreviewPlotModel";
 import Plot from "./Plot";
+import { PREVIEW_PLOT_NAVIGATION } from "../features/analyses/editor/plotting/plotNavigation";
 
 interface CyclesPayload {
   columns: string[];
@@ -56,6 +57,7 @@ export function CellQuickPlot({ cellId, cellName }: { cellId: number; cellName: 
     <Stack gap="xs">
       <SegmentedControl size="xs" data={QUICK_QUANTITIES} value={qty} onChange={setQty} />
       <Plot
+        navigation={PREVIEW_PLOT_NAVIGATION}
         data={[
           {
             x: rows.map((r) => r.cycle as number),

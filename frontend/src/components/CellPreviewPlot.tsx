@@ -4,6 +4,7 @@ import { IconMoon, IconSun, IconSunset } from "@tabler/icons-react";
 import type { ReactNode } from "react";
 import type { PlotParams } from "react-plotly.js";
 import Plot from "./Plot";
+import { PREVIEW_PLOT_NAVIGATION } from "../features/analyses/editor/plotting/plotNavigation";
 
 export type CellPreviewSurfaceMode = "theme" | "sun" | "gray" | "moon";
 
@@ -123,6 +124,7 @@ export function CellPreviewPlot({
           </CellPreviewToolbar>
         )}
         <Plot data={data as never} layout={layout as never} config={config as never} style={style}
+          navigation={PREVIEW_PLOT_NAVIGATION}
           onInitialized={onFigureChange} onUpdate={onFigureChange} />
         {updating && <Badge color="gray" variant="filled" role="status" style={{ position: "absolute", top: 8, right: 8, pointerEvents: "none" }}>Updating preview…</Badge>}
       </Box>

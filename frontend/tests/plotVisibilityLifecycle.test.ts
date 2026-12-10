@@ -112,7 +112,13 @@ function makePlotHarness() {
     "../features/analyses/editor/plotting/plotRuntime": {
       installPlotlyCssZoomHoverCompensation() {},
       disposePlotlyCssZoomHoverCompensation() {},
+      plotlyGuiRelayout: () => Promise.resolve(),
     },
+    // Spec 133 C: navigation attaches only when a surface asks for it (tested in plotNavigation.test.ts).
+    "../features/analyses/editor/plotting/plotNavigation": { settledRelayoutEvent: () => ({}) },
+    "../features/analyses/editor/plotting/plotNavigationRuntime": { attachPlotNavigation: () => () => undefined },
+    // Spec 133 D: editing attaches only when a card asks for it (tested in plotEditTargets.test.ts).
+    "../features/analyses/editor/plotting/plotEditRuntime": { attachPlotEditing: () => ({ detach() {}, refresh() {} }) },
     "../features/analyses/editor/plotting/plotEntrance": {
       prefersReducedMotion: () => entrance.reducedMotion,
       holdPlotOpening() {
@@ -365,9 +371,13 @@ test("the Time/Capacity plot always gives Plotly lists of modebar buttons", () =
   const source = readFileSync(
     new URL("../src/features/analyses/editor/families/time-capacity/TimeCapacityPlotCard.tsx", import.meta.url), "utf8",
   );
-  const options = source.match(/modeBarButtonsTo(?:Remove|Add):[^\n]+/g) ?? [];
-  assert.ok(options.length >= 2);
-  for (const option of options) assert.doesNotMatch(option, /undefined|null/);
+  // Spec 133 B: the buttons come from the shared toolbar, which always gives one explicit list
+  // (plotToolbar.test.ts); the card's own buttons are a memoized list, never undefined.
+  assert.match(source, /const plotConfig = usePlotToolbarConfig\(/);
+  assert.doesNotMatch(source, /modeBarButtonsTo(?:Remove|Add)/);
+  const family = source.match(/const familyModebarButtons = useMemo\(\s*\(\) => ([^\n]+)/);
+  assert.ok(family, "family buttons are memoized");
+  assert.doesNotMatch(family[1], /undefined|null/);
 });
 
 test("an entrance hides the surface before the first draw and starts only on it", async () => {

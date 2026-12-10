@@ -25,6 +25,15 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.80 - 2026-12-10
+
+- **Cell adder columns.** A Columns menu chooses which details the Cell adder lists: active mass, nominal capacity, sources, file type, instrument, channel, barcode, test start, folder, replicate group, analyses and notes can be added to the default columns, and a new Added column shows when each Cell entered the library. Your choice is remembered; Reset returns to the defaults.
+- **One simpler plot toolbar.** Every analysis plot has the same toolbar: Zoom, Pan, Zoom in, Zoom out, Fit to data and Back to my axis ranges, then the plot's own buttons.
+- **Live panning and wheel zoom.** Plots now move with the pointer while you pan (Shift + drag, or the Pan tool), the mouse wheel zooms where the pointer is (over an axis it zooms only that axis), and Alt + drag pans along one axis. Continuous time keeps detail on both sides of the view, so panning never shows a blank region. Small previews zoom with Ctrl + wheel, so the page still scrolls.
+- **Double-click to edit.** Double-click a plot's title, an axis, the legend, a series or a reference line to open its setting; an outline shows what is being edited. A double-click on empty plot area still resets the zoom.
+- **Folders in Analysis samples.** Group samples into folders, drag samples and folders into any order, and show or hide a whole folder with one eye. Search, selection and bulk actions (including Move to folder) now work on every tab. Folders only change the panel: nothing is recalculated. Long sample lists open and search much faster.
+- **Tidier samples header.** The samples panel header fits on one row: Samples, its count, a search button that opens a field showing how many samples match, an order menu (Panel order, Name A to Z, Name Z to A, Visible first, Hidden first) and an icon-only Add. The selection bar keeps Show, Hide, Move to and a red Delete on one line.
+
 ## 0.29.0-alpha.79 - 2026-12-10
 
 - Saved-plot thumbnails are drawn faster: they are stored as PNG and the Analysis Database hover preview is made the first time you hover a plot. While a thumbnail is redrawn, the previous one stays in place, greyed and gently fading, until the new one replaces it.

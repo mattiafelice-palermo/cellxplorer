@@ -1507,7 +1507,8 @@ change.
 
 Time/Capacity zoom memory (Spec 123) saves a relayout as a user zoom only while
 `zoomArmLatch.ts` is armed by a pointer press on the plot (a drag, a double-click or a modebar
-click; wheel zoom does not arm it). The latch disarms 1.5 s after pointer-up or pointer-cancel, so a
+click; since Spec 133 the app's own pan and wheel gestures arm it too, through the navigation
+`armUserZoom` hook). The latch disarms 1.5 s after pointer-up or pointer-cancel, so a
 click that produced no relayout cannot turn a later programmatic range into a remembered zoom.
 Sample membership is `selection.entries` only (`timeCapacityZoomScope.ts`) and is part of both
 `zoomSignature` and `uirevision`: adding or removing a sample resets the zoom. The eye stores a
@@ -1585,6 +1586,45 @@ the documented protocol-filter/segment inputs remain in the families that actual
 presentation-only fields and unrelated computation blocks do not. `ANALYSIS_CACHE_VERSION` is
 bumped for this identity-generation change; `CALC_VERSION` and response schema versions remain
 unchanged. Unknown result kinds fail closed instead of falling back to a broad whole-spec hash.
+
+## Plot navigation, editing and sample folders (Spec 133)
+
+- **Live pan and wheel zoom** (`plotting/plotNavigationRuntime.ts`) set a target view on every
+  pointer move or wheel step and run at most one Plotly relayout per animation frame; a target
+  overtaken before it is drawn is dropped. The minified Plotly bundle does not export
+  `_guiRelayout`, so `plotlyGuiRelayout` sets `_fullLayout._guiEditing` around a plain relayout,
+  as Plotly's wrapper does: without it a later redraw of the same figure snaps the view back.
+  The card hears a single completed relayout when the gesture ends (220 ms after the last wheel
+  step), so zoom memory, Time/Capacity refinement and Cycles' viewport tracking see one user
+  zoom. React's root capture listener runs before a native capture listener on the plot's
+  parent, which is why the runtime listens on the graph's parent element.
+- **CSS zoom.** `.cellxplorer-scaled-surface` scales the app with CSS `zoom` (1.1 at 1440 px).
+  Plotly's axis offsets are in the element's own pixels while `getBoundingClientRect` and
+  pointer positions are on screen; divide by `cssZoomScale(rect.width, offsetWidth)` or a pan
+  moves the data about 10% further than the pointer.
+- **Continuous Time/Capacity margin** (`timeCapacityPanMargin.ts`): a detail request asks for the
+  view plus one view width on each side. The refine route's `detail_width` (≤ 3 ×
+  `viewport_width`) only widens the point budget; `viewport_width` stays the overview's own
+  width because it is the overview identity a refinement belongs to (widening it made every
+  response look stale). A refill during a gesture is one complete request, held until the
+  gesture ends: drawing a few hundred thousand new points mid-gesture cost one 160–180 ms task.
+  Outside the loaded detail the plot shows the overview, never a blank. Display only.
+- **Double-click to edit** (`plotEditRuntime.ts`). Plotly clears `gd._hoverdata` when a press
+  starts, so the second press of a double-click on a point finds no hovered series; the first
+  press's target is reused within 4 px and 300 ms. Series hit radius is the layout's
+  `hoverdistance` (default 20 px). Cycles delays a plain click's point selection by the 300 ms
+  double-click window and cancels it on the second press.
+- **Sample folders** live in `spec.sample_folders`, outside `selection`. Frontend compute and
+  preview signatures pick named spec fields and the backend's `_scientific_spec` projects
+  named fields per result kind, so folders and their order never recompute or invalidate a cache
+  (`tests/test_sample_folders.py` checks every scientific result kind). Library deletion strips
+  only `sample_folders` keys (`analysis_usage.strip_samples_from_sample_folders`).
+- **Long sample panels** draw only rows within 900 px of the screen (`SampleDragRow`); each row is
+  passed as a render function so an off-screen row builds nothing. Mounting 500 full rows cost
+  2 s in production on clearing a search. Never swap a wrapper element type when a mode toggles
+  (the drag context once became a fragment when dragging turned off): React remounts the whole
+  list. Measure with `frontend/scripts/benchmark_sample_panel_run.mjs`; the Vite dev build is
+  3–5× slower than production for this kind of work, so compare like with like.
 
 ## Analysis workspace tabs
 

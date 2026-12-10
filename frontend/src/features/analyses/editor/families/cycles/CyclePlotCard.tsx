@@ -47,6 +47,9 @@ import {
 import { getCycleQuantityExplainer } from "../../plotting/plotExplainers";
 import { PlotHeader, ComputeProgress } from "../../plotting/PlotHeader";
 import { PlotStylePanel } from "../../plotting/PlotStylePanel";
+import { hasManualAxisRanges, snapshotAxisRanges } from "../../plotting/plotToolbar";
+import { ANALYSIS_PLOT_NAVIGATION, usePlotToolbarConfig } from "../../plotting/usePlotToolbar";
+import { usePlotEditing } from "../../plotting/usePlotEditing";
 import {
   axisLayout,
   numericTraceExtent,
@@ -765,6 +768,7 @@ export function cycleTracesForResult(
         opacity: aggResolved.opacity,
         showlegend: aggResolved.showInLegend,
         legendrank: legendRanks.get(aggKey),
+        cellxplorer_series: aggKey,
         type: "scatter",
         mode: primaryAppearance.mode,
         ...(includePointSelectionMetadata ? { meta: primarySelectionMeta } : {}),
@@ -853,6 +857,7 @@ export function cycleTracesForResult(
         opacity: ceResolved.opacity,
         showlegend: ceResolved.showInLegend,
         legendrank: legendRanks.get(ceKey),
+        cellxplorer_series: ceKey,
         ...(includePointSelectionMetadata ? { meta: ceSelectionMeta } : {}),
         customdata: scientificCycles,
         cellxplorer_export_columns: groupExportColumns,
@@ -952,6 +957,7 @@ export function cycleTracesForResult(
         mode: primaryAppearance.mode,
         showlegend: !compact && !grouped && resolved.showInLegend,
         legendrank: legendRanks.get(cellKey),
+        cellxplorer_series: cellKey,
         ...(includePointSelectionMetadata ? { meta: primarySelectionMeta } : {}),
         customdata,
         cellxplorer_export_columns: sourceColumns,
@@ -1024,6 +1030,7 @@ export function cycleTracesForResult(
         opacity: ceResolved.opacity,
         showlegend: ceResolved.showInLegend,
         legendrank: legendRanks.get(ceKey),
+        cellxplorer_series: ceKey,
         ...(includePointSelectionMetadata ? { meta: ceSelectionMeta } : {}),
       } as Plotly.Data);
     }
@@ -1627,23 +1634,28 @@ export function CyclePlotCard({
     spec.presentation.normalize_by_mass ? "g" : "abs"
   }|${spec.presentation.reindex_diagnostic_cycles ? "reidx" : "noreidx"}|${spec.presentation.cycles_x_axis ?? "cycle"}`;
   const zoom = useZoomMemory(zoomSignature);
-  const layout = useMemo(
+  // The figure before any user zoom: Back to my axis ranges returns to it (Spec 133 B).
+  const homeLayout = useMemo(
     () => {
       const figure = cyclePlotLayout(result, spec, exportTraces);
-      return zoom.apply({ ...figure, uirevision: `${plotKey ?? analysisId}|${figure.uirevision}` });
+      return { ...figure, uirevision: `${plotKey ?? analysisId}|${figure.uirevision}` };
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [result, viewSignature, exportTraces, plotKey, analysisId],
   );
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const layout = useMemo(() => zoom.apply(homeLayout), [homeLayout]);
+  // Copied before Plotly sees the figure: Plotly writes later zooms into it.
+  const homeAxes = useMemo(() => snapshotAxisRanges(homeLayout as Record<string, unknown>), [homeLayout]);
   const style = currentPlotStyle(spec, "cycles");
-  const plotConfig = useMemo(
-    () => ({
-      displaylogo: false,
-      responsive: true,
-      edits: { legendPosition: style.legend_mode !== "outside" },
-    }),
-    [style.legend_mode],
-  );
+  // Spec 133 D: double-click a plot element to open its settings.
+  const plotEditing = usePlotEditing({ beforeEdit: () => pointSelection.cancelPlainClick() });
+  const plotConfig = usePlotToolbarConfig({
+    manualRanges: hasManualAxisRanges(style, homeAxes),
+    homeAxes: () => homeAxes,
+    forgetZoom: zoom.reset,
+    legendEditable: style.legend_mode !== "outside",
+  });
   const seriesVisibilityCandidates = useMemo(
     () => (result ? cycleSeriesVisibilityCandidates(result, spec) : []),
     [result, spec],
@@ -1907,6 +1919,8 @@ export function CyclePlotCard({
               .cycle-selection-surface[data-cycle-selecting] .hoverlayer { visibility: hidden; }`}</style>
             <Plot
               entrance
+              navigation={{ ...ANALYSIS_PLOT_NAVIGATION, armUserZoom: zoom.armOnPointerDown }}
+              editing={plotEditing.plotEditing}
               data={traces}
               layout={layout}
               config={plotConfig}
@@ -1972,6 +1986,8 @@ export function CyclePlotCard({
         )}
       </Paper>
       <PlotStylePanel
+        editRequest={plotEditing.editRequest}
+        onEditSelectionEnd={plotEditing.clearEditSelection}
         opened={stylePanelOpen}
         spec={spec}
         result={result}

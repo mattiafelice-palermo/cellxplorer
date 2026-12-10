@@ -1,9 +1,7 @@
-export type CellPickerSortKey =
-  | "name"
-  | "cycle_count"
-  | "max_specific_discharge_capacity_mah_g"
-  | "created_at"
-  | "last_modified_at";
+import { cellPickerColumn, type CellPickerColumnKey } from "./cellPickerColumns.ts";
+
+/** Every column sorts and filters (Spec 133 Part A). */
+export type CellPickerSortKey = CellPickerColumnKey;
 
 export type CellPickerSort = {
   key: CellPickerSortKey;
@@ -63,16 +61,18 @@ export function cellMatchesPickerColumnFilters(
   for (const [rawKey, filter] of Object.entries(filters)) {
     const key = rawKey as CellPickerSortKey;
     if (!cellPickerColumnHasFilter(filter, key)) continue;
-    const value = cell[key];
-    if (key === "name") {
-      const actual = cell.name.toLocaleLowerCase();
+    const value = cellPickerValue(cell, key);
+    const kind = cellPickerColumn(key).kind;
+    if (kind === "text") {
+      if (typeof value !== "string") return false;
+      const actual = value.toLocaleLowerCase();
       const expected = filter.value.trim().toLocaleLowerCase();
       if (filter.operator === "equals" ? actual !== expected : !actual.includes(expected)) {
         return false;
       }
       continue;
     }
-    if (key === "cycle_count" || key === "max_specific_discharge_capacity_mah_g") {
+    if (kind === "number") {
       if (typeof value !== "number" || !Number.isFinite(value)) return false;
       const first = Number(filter.value);
       const second = Number(filter.secondValue);
@@ -88,8 +88,8 @@ export function cellMatchesPickerColumnFilters(
       }
       continue;
     }
-    if (typeof value !== "string") return false;
-    const actual = value.slice(0, 10);
+    const actual = cellPickerDateKey(value);
+    if (actual === null) return false;
     const first = filter.value.trim();
     const second = filter.secondValue.trim();
     if (!first) return false;
@@ -107,6 +107,11 @@ export function cellMatchesPickerColumnFilters(
 
 export const EMPTY_CELL_PICKER_SORT: CellPickerSortState = {
   primary: null,
+};
+
+/** Spec 133 Part A: the picker opens on Added, newest first, until the user picks another sort. */
+export const DEFAULT_CELL_PICKER_SORT: CellPickerSortState = {
+  primary: { key: "created_at", direction: "desc" },
 };
 
 export type CellPickerSourceFacet = {
@@ -138,7 +143,39 @@ export type CellPickerCell = {
   created_at: string | null;
   last_modified_at: string | null;
   source_facets: readonly CellPickerSourceFacet[];
+  /** Optional columns (Spec 133 Part A); absent until their column is shown. */
+  active_mass_mg?: number | null;
+  nominal_capacity_mah?: number | null;
+  source_count?: number | null;
+  file_types?: string | null;
+  instrument?: string | null;
+  channel?: string | null;
+  barcode?: string | null;
+  test_start?: string | null;
+  folder_names?: string | null;
+  replicate_group_names?: string | null;
+  analysis_count?: number | null;
+  notes?: string | null;
 };
+
+/** The value one column shows for a row, or null when unknown. */
+export function cellPickerValue(cell: CellPickerCell, key: CellPickerSortKey): string | number | null {
+  const value = cell[key as keyof CellPickerCell];
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string") return value.trim() ? value : null;
+  return null;
+}
+
+/** A yyyy-mm-dd key for date filters: stored ISO prefixes as they are, other formats parsed. */
+export function cellPickerDateKey(value: string | number | null): string | null {
+  if (typeof value !== "string") return null;
+  if (/^\d{4}-\d{2}-\d{2}/.test(value)) return value.slice(0, 10);
+  const timestamp = Date.parse(value);
+  if (!Number.isFinite(timestamp)) return null;
+  const date = new Date(timestamp);
+  const pad = (part: number) => String(part).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
 
 export type CellPickerBulkSelectionState = {
   checked: boolean;
@@ -269,18 +306,12 @@ export function resolveCellPickerPreviewCellId(
 }
 
 function comparableValue(cell: CellPickerCell, key: CellPickerSortKey): number | string | null {
-  if (key === "name") return cell.name;
-  if (key === "cycle_count") {
-    return typeof cell.cycle_count === "number" && Number.isFinite(cell.cycle_count)
-      ? cell.cycle_count
-      : null;
-  }
-  if (key === "max_specific_discharge_capacity_mah_g") {
-    const value = cell.max_specific_discharge_capacity_mah_g;
-    return typeof value === "number" && Number.isFinite(value) ? value : null;
-  }
-  const value = cell[key];
-  if (!value) return null;
+  const value = cellPickerValue(cell, key);
+  if (value === null) return null;
+  const kind = cellPickerColumn(key).kind;
+  if (kind === "number") return typeof value === "number" ? value : null;
+  if (kind === "text") return String(value);
+  if (typeof value !== "string") return null;
   const timestamp = Date.parse(value);
   return Number.isFinite(timestamp) ? timestamp : null;
 }
@@ -308,19 +339,11 @@ export function sortCellPickerCells<T extends CellPickerCell>(
   }).map(({ cell }) => cell);
 }
 
-const FIRST_SORT_DIRECTION: Record<CellPickerSortKey, CellPickerSort["direction"]> = {
-  name: "asc",
-  cycle_count: "desc",
-  max_specific_discharge_capacity_mah_g: "desc",
-  created_at: "desc",
-  last_modified_at: "desc",
-};
-
 function nextSort(current: CellPickerSort | null, key: CellPickerSortKey): CellPickerSort {
   if (current?.key === key) {
     return { key, direction: current.direction === "asc" ? "desc" : "asc" };
   }
-  return { key, direction: FIRST_SORT_DIRECTION[key] };
+  return { key, direction: cellPickerColumn(key).firstSortDirection };
 }
 
 export function nextCellPickerSort(

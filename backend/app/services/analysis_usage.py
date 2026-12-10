@@ -16,7 +16,7 @@ from typing import Any, Iterable, Literal
 from sqlalchemy.orm import Session
 
 from ..models import Analysis, Cell, ReplicateGroup, ReplicateGroupCell, Test, TestFile
-from . import analysis_cache, analysis_engine
+from . import analysis_cache, analysis_engine, sample_folders
 from . import cache_maintenance
 
 
@@ -352,6 +352,9 @@ def strip_replicate_groups_from_analyses(
     for analysis in db.query(Analysis).all():
         spec = deepcopy(analysis.spec or {})
         changed = _strip_groups_from_selection(spec.get("selection"), removed_groups)
+        # Spec 133 E: a removed group leaves the sample panel's folders too.
+        if sample_folders.strip_keys(spec, (f"g{group_id}" for group_id in removed_groups)):
+            changed = True
         for plot in spec.get("saved_plots") or []:
             if isinstance(plot, dict) and _strip_groups_from_selection(
                 plot.get("selection"), removed_groups
@@ -362,6 +365,31 @@ def strip_replicate_groups_from_analyses(
         analysis.spec = spec
         modified.append(int(analysis.id))
     return {"modified_analysis_ids": modified}
+
+
+def strip_samples_from_sample_folders(
+    db: Session,
+    cell_ids: Iterable[int] | None,
+    group_ids: Iterable[int] | None = None,
+) -> list[int]:
+    """Drop deleted Cells and groups from every analysis's sample folders (Spec 133 E).
+
+    Only `sample_folders` changes: a deleted Cell's selection entry stays as it always has.
+    Caller commits. Returns the ids of the analyses changed.
+    """
+    keys = [f"c{cell_id}" for cell_id in _as_id_set(cell_ids)]
+    keys += [f"g{group_id}" for group_id in _as_id_set(group_ids)]
+    if not keys:
+        return []
+    modified: list[int] = []
+    for analysis in db.query(Analysis).all():
+        if not isinstance((analysis.spec or {}).get("sample_folders"), dict):
+            continue
+        spec = deepcopy(analysis.spec)
+        if sample_folders.strip_keys(spec, keys):
+            analysis.spec = spec
+            modified.append(int(analysis.id))
+    return modified
 
 
 def purge_empty_candidates(

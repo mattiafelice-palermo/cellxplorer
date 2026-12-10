@@ -370,3 +370,64 @@ body {
   font-size: calc(var(--mantine-font-size-sm) * var(--cellxplorer-ui-zoom, 1));
   padding: calc(6px * var(--cellxplorer-ui-zoom, 1)) calc(10px * var(--cellxplorer-ui-zoom, 1));
 }
+
+/* Spec 133 C: "Ctrl + wheel to zoom" on small plots that leave the wheel to the page.
+   Drawn like a Mantine tooltip, centred on the plot, never in exports. */
+.cx-plot-wheel-hint {
+  --cx-hint-bg: var(--mantine-color-gray-9);
+  --cx-hint-color: var(--mantine-color-white);
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 3;
+  padding: 4px 10px;
+  border-radius: var(--mantine-radius-sm);
+  background: var(--cx-hint-bg);
+  color: var(--cx-hint-color);
+  box-shadow: var(--mantine-shadow-sm);
+  font-size: var(--mantine-font-size-xs);
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.cx-plot-wheel-hint[data-visible="true"] {
+  opacity: 0.92;
+}
+
+[data-mantine-color-scheme="dark"] .cx-plot-wheel-hint {
+  --cx-hint-bg: var(--mantine-color-gray-2);
+  --cx-hint-color: var(--mantine-color-black);
+}
+
+/* Spec 133 D: outlines of double-clickable plot elements. HTML over the plot, never part of the
+   figure, so exports, thumbnails and portable reports never show them. */
+.cx-plot-edit-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.cx-plot-edit-outline {
+  position: absolute;
+  display: none;
+  border-radius: var(--mantine-radius-xs);
+  pointer-events: none;
+}
+
+.cx-plot-edit-outline[data-visible="true"] {
+  display: block;
+}
+
+.cx-plot-edit-outline[data-kind="hover"] {
+  border: 1px solid color-mix(in srgb, var(--mantine-primary-color-filled) 45%, transparent);
+}
+
+.cx-plot-edit-outline[data-kind="selected"] {
+  border: 2px solid var(--mantine-primary-color-filled);
+}
+

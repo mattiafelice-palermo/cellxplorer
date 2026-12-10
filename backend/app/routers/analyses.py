@@ -588,6 +588,10 @@ class TimeCapacityRefinementRequest(BaseModel):
     origin_cycle_start: int | None = Field(default=None, ge=1, le=10_000_000)
     origin_cycle_end: int | None = Field(default=None, ge=1, le=10_000_000)
     request_generation: str = Field(min_length=1, max_length=200)
+    # Spec 133 C: the point budget's width when a request covers more than the view (the
+    # loaded margin of Continuous time). ``viewport_width`` stays the overview's own width,
+    # which identifies the overview this refinement belongs to. Display only.
+    detail_width: int | None = Field(default=None, ge=240, le=30000)
 
 
 def _capacity_refinement_origins(
@@ -1920,6 +1924,8 @@ def refine_time_capacity_analysis(
         raise HTTPException(422, "viewport_x_max must be greater than viewport_x_min")
     if req.cycle_end < req.cycle_start:
         raise HTTPException(422, "cycle_end must be greater than or equal to cycle_start")
+    if req.detail_width is not None and req.detail_width > 3 * req.viewport_width:
+        raise HTTPException(422, "detail_width may be at most three times viewport_width")
     capacity_origin_cycle_start = req.origin_cycle_start or req.cycle_start
     capacity_origin_cycle_end = req.origin_cycle_end or req.cycle_end
     if capacity_origin_cycle_end < capacity_origin_cycle_start:
@@ -1988,7 +1994,7 @@ def refine_time_capacity_analysis(
             spec,
             analysis.provenance,
             use_current_versions=False,
-            viewport_width=req.viewport_width,
+            viewport_width=req.detail_width or req.viewport_width,
             precision="standard",
             compact=True,
             display_origin_cycle_start=origin_cycle_start,

@@ -16,7 +16,12 @@ import {
 import {
   disposePlotlyCssZoomHoverCompensation,
   installPlotlyCssZoomHoverCompensation,
+  plotlyGuiRelayout,
 } from "../features/analyses/editor/plotting/plotRuntime";
+import { settledRelayoutEvent, type NavigationRanges } from "../features/analyses/editor/plotting/plotNavigation";
+import { attachPlotNavigation, type PlotNavigationOptions } from "../features/analyses/editor/plotting/plotNavigationRuntime";
+import { attachPlotEditing } from "../features/analyses/editor/plotting/plotEditRuntime";
+import type { PlotEditTarget } from "../features/analyses/editor/plotting/plotEditTargets";
 import {
   blockPlotlyLegendVisibility,
   disablePlotlyLegendVisibility,
@@ -131,6 +136,31 @@ type PlotProps = PlotParams & {
    * surface mounts; only the live plot of an analysis family card passes it.
    */
   entrance?: boolean;
+  /**
+   * Spec 133 C: the app's own pan (Shift + drag, the Pan tool, Alt + drag along one axis) and
+   * wheel zoom. Plotly's relayouts during a gesture are withheld; `onRelayout` hears one event,
+   * in the shape of Plotly's own zoom, when it ends.
+   */
+  navigation?: PlotNavigation;
+  /**
+   * Spec 133 D: double-click a title, axis, legend, series or reference line to open its
+   * settings. Its outlines are drawn over the plot, never into the figure.
+   */
+  editing?: PlotEditing;
+};
+
+export type PlotEditing = {
+  onEdit: (target: PlotEditTarget) => void;
+  onClear: () => void;
+  /** The target whose settings are open. */
+  selected: PlotEditTarget | null;
+};
+
+export type PlotNavigation = PlotNavigationOptions & {
+  /** Arm the card's zoom memory just before the finished gesture is reported (wheel has no press). */
+  armUserZoom?: () => void;
+  /** The ranges of each frame drawn during a gesture. */
+  onFrame?: (ranges: NavigationRanges) => void;
 };
 
 /**
@@ -145,7 +175,7 @@ export function isOwnRelayout(event: Record<string, unknown>, applying: Record<s
     key in applying && JSON.stringify(event[key]) === JSON.stringify(applying[key]));
 }
 
-function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLayoutKey, onReferenceLabelMove, entrance, ...props }: PlotProps) {
+function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLayoutKey, onReferenceLabelMove, entrance, navigation, editing, ...props }: PlotProps) {
   const graphDivRef = useRef<HTMLElement | null>(null);
   const shadeScope = "cxplot" + useId().replace(/[^a-zA-Z0-9_-]/g, "");
   // Spec 122: decided once per mounted surface. The surface is hidden before the browser can paint
@@ -222,6 +252,58 @@ function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLay
   } | null>(null);
   const figureUpdatePendingRef = useRef(false);
   const [plotGeneration, setPlotGeneration] = useState(0);
+  // Spec 133 C: navigation attaches to the drawn graph div and stays through figure updates.
+  const [navigationGraph, setNavigationGraph] = useState<HTMLElement | null>(null);
+  const navigatingRef = useRef(false);
+  const navigationRef = useRef(navigation);
+  navigationRef.current = navigation;
+  const onRelayoutRef = useRef(props.onRelayout);
+  onRelayoutRef.current = props.onRelayout;
+  const navigationWheel = navigation?.wheel;
+  useEffect(() => {
+    if (!navigationGraph || !navigationWheel) return;
+    return attachPlotNavigation(navigationGraph, { wheel: navigationWheel }, {
+      onGestureStart: () => {
+        navigatingRef.current = true;
+      },
+      onFrame: (ranges) => navigationRef.current?.onFrame?.(ranges),
+      onSettle: (ranges) => {
+        navigatingRef.current = false;
+        navigationRef.current?.armUserZoom?.();
+        onRelayoutRef.current?.(settledRelayoutEvent(ranges) as Plotly.PlotRelayoutEvent);
+        // The one update the frames' relayouts would have reported.
+        const graph = navigationGraph as HTMLElement & { data?: Plotly.Data[]; layout?: Partial<Plotly.Layout> };
+        if (graph.isConnected) {
+          plotUpdatedRef.current?.({ data: graph.data ?? [], layout: graph.layout ?? {}, frames: [] } as Figure, graph);
+        }
+      },
+      onAbandon: () => {
+        navigatingRef.current = false;
+      },
+    }, { relayout: plotlyGuiRelayout });
+  }, [navigationGraph, navigationWheel]);
+
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
+  const editingHandleRef = useRef<{ refresh: () => void } | null>(null);
+  const editingEnabled = Boolean(editing);
+  useEffect(() => {
+    if (!navigationGraph || !editingEnabled) return;
+    const handle = attachPlotEditing(navigationGraph, {
+      onEdit: (target) => editingRef.current?.onEdit(target),
+      onClear: () => editingRef.current?.onClear(),
+      selected: () => editingRef.current?.selected ?? null,
+    });
+    editingHandleRef.current = handle;
+    return () => {
+      editingHandleRef.current = null;
+      handle.detach();
+    };
+  }, [navigationGraph, editingEnabled]);
+  const editingSelected = editing?.selected ?? null;
+  useEffect(() => {
+    editingHandleRef.current?.refresh();
+  }, [editingSelected]);
 
   // Plot cards deliberately memoize layout objects because react-plotly.js
   // treats reference changes as update/relayout signals. Add the passive
@@ -407,6 +489,7 @@ function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLay
     for (const frameHold of frameHoldsRef.current) frameHold.remove();
     frameHoldsRef.current.clear();
     setPlotGeneration((generation) => generation + 1);
+    setNavigationGraph(graphDiv as HTMLElement);
     installPlotlyCssZoomHoverCompensation(graphDiv as HTMLElement);
     beginEntrance(graphDiv as HTMLElement);
     props.onInitialized?.(figure, graphDiv);
@@ -419,6 +502,9 @@ function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLay
     if (internalVisibilityUpdateDepthRef.current > 0 && !completesReplacement) {
       return;
     }
+    // Spec 133 C: each frame of a pan or wheel zoom is a relayout, which react-plotly.js
+    // reports as an update. The card hears one update when the gesture ends, not one a frame.
+    if (navigatingRef.current && !completesReplacement) return;
     graphDivRef.current = graphDiv as HTMLElement;
     figureUpdatePendingRef.current = false;
     figureVersionRef.current += 1;
@@ -434,14 +520,19 @@ function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLay
     for (const frameHold of frameHoldsRef.current) frameHold.remove();
     frameHoldsRef.current.clear();
     setPlotGeneration((generation) => generation + 1);
+    setNavigationGraph(graphDiv as HTMLElement);
     installPlotlyCssZoomHoverCompensation(graphDiv as HTMLElement);
     props.onUpdate?.(figure, graphDiv);
   };
+
+  const plotUpdatedRef = useRef(handlePlotUpdated);
+  plotUpdatedRef.current = handlePlotUpdated;
 
   const handlePlotPurged = (figure: Readonly<Figure>, graphDiv: Readonly<HTMLElement>) => {
     endEntrance();
     figureVersionRef.current += 1;
     graphDivRef.current = null;
+    setNavigationGraph(null);
     appliedVisibilityRef.current = null;
     appliedVisibilityLayoutRef.current = undefined;
     appliedVisibilityLayoutKeyRef.current = undefined;
@@ -462,6 +553,8 @@ function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLay
       onRelayout={(event) => {
         // Spec 123 D3: the wrapper's own visibility refit is not a user zoom.
         if (isOwnRelayout(event as Record<string, unknown>, internalRelayoutRef.current)) return;
+        // Spec 133 C: a pan or wheel zoom in progress reports once, when it ends.
+        if (navigatingRef.current) return;
         props.onRelayout?.(event);
         const graphDiv = graphDivRef.current as PlotlyGraphDiv | null;
         if (!onReferenceLabelMove || !graphDiv || internalVisibilityUpdateDepthRef.current > 0 || figureUpdatePendingRef.current) return;

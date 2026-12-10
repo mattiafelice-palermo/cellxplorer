@@ -5,6 +5,7 @@ import { useState } from "react";
 
 import { get, SourceFile } from "../api";
 import Plot from "./Plot";
+import { PREVIEW_PLOT_NAVIGATION } from "../features/analyses/editor/plotting/plotNavigation";
 
 interface RawPreview {
   kind: "raw";
@@ -58,6 +59,7 @@ export function FilePreviewModal({
         )}
         {preview.data?.kind === "cycles" && (
           <Plot
+            navigation={PREVIEW_PLOT_NAVIGATION}
             data={[
               {
                 x: preview.data.rows.map((r) => r.cycle as number),
@@ -91,6 +93,7 @@ export function FilePreviewModal({
         )}
         {preview.data?.kind === "raw" && (
           <Plot
+            navigation={PREVIEW_PLOT_NAVIGATION}
             data={[
               {
                 x: preview.data.time_s,

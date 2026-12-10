@@ -25,9 +25,11 @@ from sqlalchemy.orm import Session, selectinload
 from ..config import CALC_VERSION
 from ..db import SessionLocal, get_db
 from ..models import (
+    Analysis,
     Cell,
     CellMetadata,
     CellTag,
+    Folder,
     FolderCell,
     FolderReplicateGroup,
     GroupCell,
@@ -112,6 +114,18 @@ parsing = LazyModule(_load_parsing)
 protocol = LazyModule(_load_protocol)
 scanner = LazyModule(_load_scanner)
 stitch = LazyModule(_load_stitch)
+
+
+
+def _load_analysis_usage():
+    # Lazy so importing this router does not pull analysis_engine -> pandas before uvicorn can
+    # bind (spec 031). Only Cell deletion needs it, to strip sample folders (Spec 133).
+    from ..services import analysis_usage
+
+    return analysis_usage
+
+
+analysis_usage = LazyModule(_load_analysis_usage)
 
 router = APIRouter(prefix="/api", tags=["library"])
 
@@ -432,6 +446,8 @@ def delete_cells_from_library(db: Session, cell_ids: list[int]) -> dict:
         db.delete(cells[cell_id])
 
     deleted_group_ids = delete_empty_replicate_groups(db)
+    # Spec 133 E: deleted Cells and emptied groups leave every analysis's sample folders.
+    analysis_usage.strip_samples_from_sample_folders(db, deleted_cell_ids, deleted_group_ids)
     return {
         "deleted_cell_ids": deleted_cell_ids,
         "deleted_replicate_group_ids": list(dict.fromkeys(deleted_group_ids)),
@@ -1201,6 +1217,162 @@ def _cell_picker_source_summaries(db: Session, cell_ids: list[int]) -> dict[int,
     return summaries
 
 
+# Spec 133 Part A: optional Cell picker columns, requested by set and only when
+# shown. Each set is one batched query for every listed Cell, never one per row.
+# Active mass, nominal capacity, source count, file type and notes need no set:
+# the picker list already carries them.
+CELL_PICKER_COLUMN_SETS = ("source_details", "membership", "analysis_use")
+
+
+def _parse_picker_column_sets(value: str | None) -> set[str]:
+    if not value:
+        return set()
+    requested = {part.strip() for part in value.split(",") if part.strip()}
+    unknown = requested - set(CELL_PICKER_COLUMN_SETS)
+    if unknown:
+        raise HTTPException(422, f"Unknown picker column set: {', '.join(sorted(unknown))}")
+    return requested
+
+
+def _clean_text(value: object, limit: int = 255) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text[:limit] if text else None
+
+
+def _cell_picker_source_details(db: Session, cell_ids: list[int]) -> dict[int, dict]:
+    """Instrument, channel and barcode of the tail source; test start of the first.
+
+    Reads four short text columns of ``source_files`` in one query. They are
+    stored before ``header_meta`` in the row, so SQLite reads them without
+    walking the header's overflow pages.
+    """
+    details: dict[int, dict] = {
+        cell_id: {"instrument": None, "channel": None, "barcode": None, "test_start": None}
+        for cell_id in cell_ids
+    }
+    if not cell_ids:
+        return details
+    rows = (
+        db.query(
+            Test.cell_id.label("cell_id"),
+            SourceFile.device_info,
+            SourceFile.channel,
+            SourceFile.barcode,
+            SourceFile.start_time,
+        )
+        .join(TestFile, TestFile.test_id == Test.id)
+        .join(SourceFile, SourceFile.id == TestFile.file_id)
+        .filter(Test.cell_id.in_(cell_ids))
+        .order_by(Test.cell_id, TestFile.position)
+        .all()
+    )
+    first_seen: set[int] = set()
+    for row in rows:
+        cell_id = int(row.cell_id)
+        entry = details[cell_id]
+        if cell_id not in first_seen:
+            first_seen.add(cell_id)
+            entry["test_start"] = _clean_text(row.start_time, 50)
+        # Rows are in source order, so the last row is the tracked tail.
+        entry["instrument"] = _clean_text(row.device_info)
+        entry["channel"] = _clean_text(row.channel, 50)
+        entry["barcode"] = _clean_text(row.barcode)
+    return details
+
+
+def _cell_picker_membership(db: Session, cell_ids: list[int]) -> dict[int, dict]:
+    """Library folder and replicate group names holding each Cell (two queries)."""
+    membership: dict[int, dict] = {
+        cell_id: {"folder_names": [], "replicate_group_names": []} for cell_id in cell_ids
+    }
+    if not cell_ids:
+        return membership
+    for cell_id, name in (
+        db.query(FolderCell.cell_id, Folder.name)
+        .join(Folder, Folder.id == FolderCell.folder_id)
+        .filter(FolderCell.cell_id.in_(cell_ids))
+        .all()
+    ):
+        membership[int(cell_id)]["folder_names"].append(str(name))
+    for cell_id, name in (
+        db.query(ReplicateGroupCell.cell_id, ReplicateGroup.name)
+        .join(ReplicateGroup, ReplicateGroup.id == ReplicateGroupCell.group_id)
+        .filter(ReplicateGroupCell.cell_id.in_(cell_ids))
+        .all()
+    ):
+        membership[int(cell_id)]["replicate_group_names"].append(str(name))
+    for entry in membership.values():
+        entry["folder_names"] = sorted(set(entry["folder_names"]), key=str.casefold)
+        entry["replicate_group_names"] = sorted(set(entry["replicate_group_names"]), key=str.casefold)
+    return membership
+
+
+def _cell_picker_analysis_use(db: Session, cell_ids: list[int]) -> dict[int, int]:
+    """How many analyses use each Cell, directly or through a replicate group.
+
+    One query reads only ``selection.entries`` of every analysis (SQLite
+    extracts it, so the rest of each spec is not sent to Python); one more
+    resolves the replicate groups those entries name.
+    """
+    counts = {cell_id: 0 for cell_id in cell_ids}
+    if not cell_ids:
+        return counts
+    wanted = set(cell_ids)
+    direct: dict[int, set[int]] = {}
+    via_groups: dict[int, set[int]] = {}
+    for analysis_id, raw_entries in db.query(
+        Analysis.id, func.json_extract(Analysis.spec, "$.selection.entries")
+    ).all():
+        try:
+            entries = json.loads(raw_entries) if isinstance(raw_entries, str) else raw_entries
+        except ValueError:
+            continue
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            try:
+                ref_id = int(entry.get("ref_id"))
+            except (TypeError, ValueError):
+                continue
+            if entry.get("kind") == "cell":
+                direct.setdefault(int(analysis_id), set()).add(ref_id)
+            elif entry.get("kind") == "replicate_group":
+                via_groups.setdefault(ref_id, set()).add(int(analysis_id))
+    users: dict[int, set[int]] = {}
+    for analysis_id, referenced in direct.items():
+        for cell_id in referenced & wanted:
+            users.setdefault(cell_id, set()).add(analysis_id)
+    if via_groups:
+        for group_id, cell_id in (
+            db.query(ReplicateGroupCell.group_id, ReplicateGroupCell.cell_id)
+            .filter(ReplicateGroupCell.group_id.in_(list(via_groups)))
+            .all()
+        ):
+            if int(cell_id) in wanted:
+                users.setdefault(int(cell_id), set()).update(via_groups[int(group_id)])
+    for cell_id, analyses in users.items():
+        counts[cell_id] = len(analyses)
+    return counts
+
+
+def _cell_picker_optional_columns(db: Session, cell_ids: list[int], sets: set[str]) -> dict[int, dict]:
+    columns: dict[int, dict] = {cell_id: {} for cell_id in cell_ids}
+    if "source_details" in sets:
+        for cell_id, values in _cell_picker_source_details(db, cell_ids).items():
+            columns[cell_id].update(values)
+    if "membership" in sets:
+        for cell_id, values in _cell_picker_membership(db, cell_ids).items():
+            columns[cell_id].update(values)
+    if "analysis_use" in sets:
+        for cell_id, count in _cell_picker_analysis_use(db, cell_ids).items():
+            columns[cell_id]["analysis_count"] = count
+    return columns
+
+
 def _cell_source_scientific_values(
     db: Session, cell_ids: list[int]
 ) -> dict[int, tuple[float | None, float | None]]:
@@ -1352,8 +1524,10 @@ def list_cells(
     project_id: int | None = None,
     include_archived: bool = False,
     include_picker_metadata: bool = False,
+    picker_columns: str | None = None,
     db: Session = Depends(get_db),
 ):
+    column_sets = _parse_picker_column_sets(picker_columns)
     q = db.query(Cell)
     if not include_archived:
         q = q.filter(Cell.archived == False)  # noqa: E712
@@ -1375,6 +1549,9 @@ def list_cells(
     file_summaries, source_values = _cell_list_source_summaries(db, cell_ids)
     picker_source_summaries = (
         _cell_picker_source_summaries(db, cell_ids) if include_picker_metadata else {}
+    )
+    optional_columns = (
+        _cell_picker_optional_columns(db, cell_ids, column_sets) if column_sets else {}
     )
     if cells:
         tag_rows = (
@@ -1433,6 +1610,7 @@ def list_cells(
                     if picker_sources is not None
                     else {}
                 ),
+                **optional_columns.get(cell.id, {}),
             }
         )
     return result
