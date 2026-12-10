@@ -4,6 +4,9 @@ This changelog is based on the git history after the initial CellXplorer baselin
 (`81b79a1`). Technical-only changes and test updates are summarized in terms of their
 user-facing impact.
 
+For 0.29.0, Alpha.70–79 are unpublished development checkpoints. Alpha.80
+summarizes their accumulated changes since published Alpha.69.
+
 For 0.29.0, Alpha.62–68 are unpublished development checkpoints. Alpha.69
 summarizes their accumulated changes since published Alpha.61.
 
@@ -27,12 +30,37 @@ summarizes their accumulated changes since published Alpha.3.
 
 ## 0.29.0-alpha.80 - 2026-12-10
 
-- **Cell adder columns.** A Columns menu chooses which details the Cell adder lists: active mass, nominal capacity, sources, file type, instrument, channel, barcode, test start, folder, replicate group, analyses and notes can be added to the default columns, and a new Added column shows when each Cell entered the library. Your choice is remembered; Reset returns to the defaults.
+### New features
+
+- **Live panning and wheel zoom.** Plots move with the pointer while you pan (Shift + drag, or the Pan tool), the mouse wheel zooms where the pointer is (over an axis it zooms only that axis), and Alt + drag pans along one axis. Small previews zoom with Ctrl + wheel, so the page still scrolls.
 - **One simpler plot toolbar.** Every analysis plot has the same toolbar: Zoom, Pan, Zoom in, Zoom out, Fit to data and Back to my axis ranges, then the plot's own buttons.
-- **Live panning and wheel zoom.** Plots now move with the pointer while you pan (Shift + drag, or the Pan tool), the mouse wheel zooms where the pointer is (over an axis it zooms only that axis), and Alt + drag pans along one axis. Continuous time keeps detail on both sides of the view, so panning never shows a blank region. Small previews zoom with Ctrl + wheel, so the page still scrolls.
-- **Double-click to edit.** Double-click a plot's title, an axis, the legend, a series or a reference line to open its setting; an outline shows what is being edited. A double-click on empty plot area still resets the zoom.
-- **Folders in Analysis samples.** Group samples into folders, drag samples and folders into any order, and show or hide a whole folder with one eye. Search, selection and bulk actions (including Move to folder) now work on every tab. Folders only change the panel: nothing is recalculated. Long sample lists open and search much faster.
-- **Tidier samples header.** The samples panel header fits on one row: Samples, its count, a search button that opens a field showing how many samples match, an order menu (Panel order, Name A to Z, Name Z to A, Visible first, Hidden first) and an icon-only Add. The selection bar keeps Show, Hide, Move to and a red Delete on one line.
+- **Double-click to edit.** Double-click a plot's title, an axis, the legend, a series or a reference line to open its setting. A double-click on empty plot area still resets the zoom.
+- **Folders in Analysis samples.** Group samples into folders, drag samples and folders into any order, and show or hide a whole folder at once. Search, selection and bulk actions work on every tab, and the samples header fits on one row with a search button and an order menu. Long sample lists open and search much faster.
+- **Cell adder columns.** Choose which details the Cell adder lists (such as active mass, nominal capacity, instrument, channel, barcode, test start, folder or notes), including a new Added column showing when each Cell entered the library.
+- **New analysis from the Cell Database.** Create an analysis from the selected Cells and open it in one step.
+- **BioLogic CV current.** The Time/Capacity voltage/current plot of BioLogic GCPL files shows the current during constant-voltage holds, computed from the instrument's charge increments and labelled as such. It is for display and export only and changes no cycle, step, DCIR, chargeability or rate result.
+- **Online-only cloud files.** OneDrive and SharePoint files stored online only are marked with a cloud and are never downloaded silently by browsing, file search, previews, source checks, folder tracking or the AI connection; importing or previewing one asks first and shows the download size, unless Download without asking is turned on in Settings → File search.
+- **Load cells.** A Forward button beside Back, a path that keeps its end visible, Shift+click range selection of folders and review cards, Remove duplicates and Remove conflicting files with Undo, and a refresh button on Quick access.
+- **Files that need attention.** Settings → File search lists the files that are not fully indexed, grouped by reason, with Retry where it can help; damaged or unsupported files are listed apart and no longer count as needing attention.
+
+### Improvements
+
+- **Check and update is much faster**, especially on network shares: each changed file is read once, unchanged files are skipped by size and date, files are updated while the next ones are still copying (on mains power, when the computer is otherwise idle), and a grown Neware file reprocesses only its new records with exactly the same result as a full rebuild. On a simulated library of 72 growing network files it took 38 s instead of 214 s. A Check and update started while the automatic check runs takes over from it instead of running alongside it.
+- **Network imports and indexing are faster**: checking network files after Continue costs fewer round trips and runs 64 files at a time, and file search reads Excel workbooks and Neware `.ndax` details with fewer requests.
+- **Saved-plot thumbnails and portable images** are made several times faster, whatever the plot style, and look the same. The previous thumbnail stays in place while a new one is drawn, and the Analysis Database hover preview is made the first time you hover a plot.
+- Opening an analysis on a network share checks each source file once instead of once per plot.
+- The analysis header shows one plain notice per kind (for example source files that can't be found) instead of one badge per source.
+
+### Bug fixes
+
+- Load cells opens at once, even when the last folder used is on an unreachable drive or share; it shows the default folder, names the unreachable path and offers Retry, and it never opens on a red error.
+- Load cells stays responsive with folders of thousands of files, no longer flashes the previous folder's files or shows Excel and text files that then vanish, keeps separate selections for This folder and Search indexed locations, and no longer checks files again after Continue. The address bar no longer lags while typing.
+- While Cells are being registered, Import and Back are disabled and Cancel becomes Close; afterwards the Cell Database offers Show imported Cells instead of jumping to another page.
+- The Load cells preview of older Neware `.ndax` files appears at once.
+- Check and update no longer says a skipped file "matches the registered checksum", and a check copy held for over an hour no longer makes an update fail.
+- A source marked offline while its drive was briefly unreachable returns to online once found.
+- File search indexing no longer occasionally stops when a header reader exits right after finishing a file.
+- Fixed layout differences in the installed app, including scrollbars covering Load cells content and Cell Database rows running under the Actions column. What's new appears only at startup.
 
 ## 0.29.0-alpha.79 - 2026-12-10
 
