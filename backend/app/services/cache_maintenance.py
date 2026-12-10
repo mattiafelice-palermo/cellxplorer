@@ -144,8 +144,9 @@ def _scientific_directories() -> list[Path]:
     return [
         directory
         for prefix in CACHE_DIR.iterdir()
-        # "tmp" holds Spec 128 staging copies (cache.STAGING_DIR_NAME), not hashes.
-        if prefix.is_dir() and prefix.name not in {"analysis", "tmp"}
+        # "tmp" holds Spec 128 staging copies (cache.STAGING_DIR_NAME) and
+        # "incremental" Spec 132.4's previous-cache pointers, not hashes.
+        if prefix.is_dir() and prefix.name not in {"analysis", "tmp", "incremental"}
         for directory in prefix.iterdir()
         if directory.is_dir()
     ]
@@ -333,6 +334,7 @@ def cleanup_eligible_scientific(db: Session) -> dict[str, int]:
             continue
         removed += cache.remove_hash_cache(directory.name, cache_dir=CACHE_DIR)
         cleaned += 1
+    _prune_incremental_pointers()
     return {
         "bytes_removed": removed,
         "items_removed": cleaned,
@@ -1205,6 +1207,19 @@ def _sweep_staging_copies() -> None:
         logger.info("removed %d expired inspection copies", expired)
 
 
+def _prune_incremental_pointers() -> None:
+    """Spec 132.4: pointers of grown sources whose cache is gone, and crash leftovers."""
+    try:
+        from . import incremental_build
+
+        pruned = incremental_build.prune_pointers()
+    except Exception:
+        logger.exception("could not prune incremental build pointers")
+        return
+    if pruned:
+        logger.info("removed %d stale incremental build pointers", pruned)
+
+
 def _idle_database_maintenance() -> None:
     """Bounded incremental vacuum once auto_vacuum is incremental (Spec 128)."""
     from ..db import engine
@@ -1218,9 +1233,11 @@ def _maintenance_loop() -> None:
 
     apply_background_thread_priority()
     _sweep_staging_copies()
+    _prune_incremental_pointers()
     configure_from_database()
     while not _maintenance_stop.wait(300):
         _sweep_staging_copies()
+        _prune_incremental_pointers()
         _idle_database_maintenance()
         db = SessionLocal()
         try:

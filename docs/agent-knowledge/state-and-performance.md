@@ -1736,6 +1736,36 @@ may be converted without their original path, while layout-only failures do not 
 compact raw-layout candidates for the already existing bounded background preparation worker; it
 does not rewrite Parquet on a list/request path.
 
+**Incremental build of a grown Neware source (Spec 132.4).** The scientific cache is keyed by
+content hash, so a grown file gets a new, empty directory while the previous hash's cache of the
+same file is still on disk (the update still holds the old `SourceFile.hash` while it builds).
+`incremental_build.py` finds that cache through a pointer per source path,
+`cache/incremental/<sha256 of the normalized path>.json` (no path in clear; skipped by
+`cache_maintenance._scientific_directories`), and recomputes only rows from the *joint*, the first
+row of the previous cache's last cycle. That is exact because Neware's software cycle and step
+numbers are counters that a run started at a cycle's first row reproduces minus a constant,
+`calc.per_cycle` is cycle-local, and the Time/Capacity carry restarts at every (cycle, phase)
+change. Raw Parquet, its index and the derived Parquet are still written whole (Parquet cannot be
+appended). Level A parses everything and proves rows before the joint equal by value (any Neware
+layout); level B reads a one-member `data.ndc` v5 directly, proves the old records unchanged by a
+SHA-256 of their plain 87-byte images, and decodes only pages from the joint on. Hash the plain
+bytes: copying `fast_neware._REC_DTYPE`'s structured view keeps only its named fields and leaves
+the gaps undefined, so a digest of it is not stable. B's digest is recorded only after an
+incremental build, so a file that never grows pays only the pointer write. Every mismatch (no
+pointer, other parser identity or cache versions, missing or unreadable previous cache, a single
+previous cycle, changed earlier rows, non-Neware, `force`) is a full build; outcomes are counted in
+`incremental_build.statistics()`. A digest recorded after an A build needs a second read of the
+file; it is kept only when that read saw the parsed record count and indexes and a direct source
+still has the build's size and modification time, or a file rewritten in that moment would let
+the next growth join old rows to new bytes. `cache.protect_hash_from_cleanup` counts protectors per
+hash, because the incremental read protects a hash other threads may also protect. Cache
+maintenance prunes pointers whose cache folder is gone (`incremental_build.prune_pointers`).
+`tests/test_incremental_cache.py` proves byte equality on every
+golden source at many growth points; `scripts/profile_incremental_build.py` measures it. The
+remaining build cost is mostly per-row Python loops (`time_capacity_derived.phase_capacity`,
+`encode_phases`, the layout index's `_consecutive_time_metadata` and step sets) plus the whole
+Parquet writes.
+
 Spec 050.3 consumes that sidecar through `time_capacity_path.py`. Time/Capacity first builds the
 dense global continuation map from each ordered source's observed-cycle list, then resolves the
 requested global cycles before reading raw records. The indexed path calls `cache.load_raw_cycles`

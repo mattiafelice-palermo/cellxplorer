@@ -20,7 +20,7 @@ import shutil
 import threading
 import time
 import uuid
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Callable, Iterable
 from concurrent.futures import Future, wait
 from contextlib import contextmanager
@@ -33,7 +33,7 @@ import numpy as np
 import pandas as pd
 
 from ..config import CACHE_DIR, CALC_VERSION
-from . import calc, canonical_cycling, lean_reads, parsing, time_capacity_derived
+from . import calc, canonical_cycling, incremental_build, lean_reads, parsing, time_capacity_derived
 from .biologic_quantities import UNRESOLVED_CYCLE_SOURCE
 from .scientific_cache_compatibility import compatible_calculation_versions
 from .source_paths import rename_paths_in_exception, source_io_path
@@ -282,7 +282,13 @@ class _CacheBuild:
     finished: Future[dict] = field(default_factory=Future)
     skipped_time_capacity: bool = False
 
-    def prepare_derived(self, file_hash: str, parser_identity: str, raw: pd.DataFrame | None = None) -> None:
+    def prepare_derived(
+        self,
+        file_hash: str,
+        parser_identity: str,
+        raw: pd.DataFrame | None = None,
+        extension: "incremental_build.Extension | None" = None,
+    ) -> None:
         with _pending_lock:
             if not self.prepare_time_capacity:
                 # A later request for this artifact must wait for publication
@@ -290,14 +296,20 @@ class _CacheBuild:
                 self.skipped_time_capacity = True
                 return
         try:
-            prepare_time_capacity_derived(file_hash, parser_identity, raw_frame=raw)
+            prepare_time_capacity_derived(
+                file_hash, parser_identity, raw_frame=raw,
+                previous_rows=extension.phase_rows if extension is not None else None,
+            )
         except Exception:
             logger.exception("prepared Time/Capacity cache build failed for %s", file_hash[:12])
 
 
 _pending_lock = threading.Lock()
 _pending: dict[tuple[str, str, str], _CacheBuild] = {}
-_protected_hashes: set[str] = set()
+# A count per hash: two protectors of one hash (Spec 132.4 reads the previous
+# cache of a grown source while another thread may prepare it) must not end
+# each other's protection.
+_protected_hashes: Counter[str] = Counter()
 
 # Continuation inspection can be repeated while a source cache is preparing. Keep
 # those builds on one process-local, content/version keyed path so repeated reads
@@ -385,7 +397,7 @@ def wait_for_pending(file_hash: str) -> None:
 def pending_hashes() -> set[str]:
     """Return hashes whose Parquet files are currently being written."""
     with _pending_lock:
-        return {key[0] for key in _pending} | _protected_hashes
+        return {key[0] for key in _pending} | set(_protected_hashes)
 
 
 def schedule_build(
@@ -479,12 +491,14 @@ def schedule_build(
 def protect_hash_from_cleanup(file_hash: str):
     """Keep category cleanup away from a synchronous cache build."""
     with _pending_lock:
-        _protected_hashes.add(file_hash)
+        _protected_hashes[file_hash] += 1
     try:
         yield
     finally:
         with _pending_lock:
-            _protected_hashes.discard(file_hash)
+            _protected_hashes[file_hash] -= 1
+            if _protected_hashes[file_hash] <= 0:
+                del _protected_hashes[file_hash]
 
 
 def remove_hash_cache(file_hash: str, *, cache_dir: Path | None = None) -> int:
@@ -1958,12 +1972,15 @@ def prepare_time_capacity_derived(
     parser_version: str,
     *,
     raw_frame: pd.DataFrame | None = None,
+    previous_rows: Callable[[pd.DataFrame], tuple[np.ndarray, np.ndarray] | None] | None = None,
 ) -> dict[str, Any]:
     """Publish exact source-local phase/capacity values from raw cache bytes.
 
     The caller may provide the complete in-memory frame from a current cache
     build.  Otherwise this function reads the already validated raw Parquet;
-    it never opens or reparses the original source file.
+    it never opens or reparses the original source file. ``previous_rows``
+    (Spec 132.4) returns the phase codes and capacity in raw order, reusing a
+    grown source's previous cache, or None for the full computation here.
     """
 
     _wait_for_pending(file_hash)
@@ -2003,108 +2020,137 @@ def prepare_time_capacity_derived(
             if not raw["record_index"].is_unique:
                 raise RawLayoutError("prepared derived raw record indexes are not unique")
 
-            ordered = raw.sort_values(["cycle", "record_index"], kind="stable").reset_index(drop=True)
-            phases = time_capacity_derived.phase_from_raw(ordered)
-            capacity = time_capacity_derived.phase_capacity(ordered, phases)
-            by_record = pd.DataFrame(
-                {
-                    "record_index": ordered["record_index"].to_numpy(),
-                    "cycle": ordered["cycle"].to_numpy(),
-                    "phase_code": time_capacity_derived.encode_phases(phases),
-                    "phase_capacity_mah": np.asarray(capacity, dtype="float64"),
-                }
-            ).set_index("record_index")
-            prepared = pd.DataFrame(
-                {
-                    "record_index": raw["record_index"].to_numpy(),
-                    "cycle": raw["cycle"].to_numpy(),
-                }
-            )
-            aligned = by_record.reindex(prepared["record_index"])
-            if aligned["phase_code"].isna().any():
-                raise RawLayoutError("prepared derived values could not align to raw records")
-            prepared["phase_code"] = aligned["phase_code"].to_numpy(dtype="int8")
-            prepared["phase_capacity_mah"] = aligned["phase_capacity_mah"].to_numpy(dtype="float64")
+            incremental = previous_rows(raw) if previous_rows is not None and raw_frame is not None else None
+            if incremental is not None:
+                prepared = pd.DataFrame(
+                    {
+                        "record_index": raw["record_index"].to_numpy(),
+                        "cycle": raw["cycle"].to_numpy(),
+                        "phase_code": incremental[0],
+                        "phase_capacity_mah": incremental[1],
+                    }
+                )
+            else:
+                prepared = _phase_rows_in_full(raw)
 
             target = time_capacity_derived_path(file_hash, parser_version)
             index_target = time_capacity_derived_index_path(file_hash, parser_version)
-            # Keep the staging basename independent of the long versioned
-            # target name; repeating it can exceed Windows' legacy path limit
-            # in temporary worktrees.
-            candidate = target.with_name(f".{uuid.uuid4().hex}.tmp")
-            index_tmp: Path | None = None
-            published_payload = False
-            published_index = False
-            try:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                import pyarrow as pa
-                import pyarrow.parquet as pq
+            return _publish_time_capacity_derived(prepared, raw_index, file_hash, parser_version, target, index_target)
 
-                table = pa.Table.from_pandas(prepared, preserve_index=False)
-                pq.write_table(
-                    table,
-                    candidate,
-                    compression="snappy",
-                    row_group_size=RAW_CACHE_ROW_GROUP_SIZE,
-                )
-                parquet = pq.ParquetFile(candidate)
-                row_group_counts = [
-                    int(parquet.metadata.row_group(group).num_rows)
-                    for group in range(parquet.metadata.num_row_groups)
-                ]
-                expected_counts = [int(item["row_count"]) for item in raw_index["row_groups"]]
-                if row_group_counts != expected_counts:
-                    raise RawLayoutError("prepared derived row groups do not align with raw layout")
-                close_parquet = getattr(parquet, "close", None)
-                if callable(close_parquet):
-                    close_parquet()
-                del parquet
-                derived_file_size = candidate.stat().st_size
-                index = {
-                    "derived_cache_version": TIME_CAPACITY_DERIVED_CACHE_VERSION,
-                    "parser_version": parser_version,
-                    "calc_version": CALC_VERSION,
-                    "canonical_raw_version": canonical_cycling.CANONICAL_RAW_VERSION,
-                    "raw_layout_version": RAW_CACHE_LAYOUT_VERSION,
-                    "raw_shape_fingerprint": raw_index["raw_shape_fingerprint"],
-                    "raw_row_count": int(raw_index["raw_row_count"]),
-                    "raw_row_group_count": int(raw_index["raw_row_group_count"]),
-                    "row_count": len(prepared),
-                    "row_group_count": len(row_group_counts),
-                    "row_groups": raw_index["row_groups"],
-                    "cycle_to_row_groups": raw_index["cycle_to_row_groups"],
-                    "prepared_column_names": list(_TIME_CAPACITY_DERIVED_COLUMNS),
-                    "derived_file_size": int(derived_file_size),
-                    "derived_shape_fingerprint": _derived_shape_fingerprint(
-                        row_count=len(prepared),
-                        column_names=list(_TIME_CAPACITY_DERIVED_COLUMNS),
-                        row_group_counts=row_group_counts,
-                        file_size=derived_file_size,
-                    ),
-                }
-                index_tmp = _write_index_temp(index, index_target)
-                # The old sidecar is never allowed to remain paired with a
-                # replacement raw layout.  The caller already holds the
-                # shared consistency boundary.
-                _invalidate_time_capacity_derived_unlocked(file_hash, parser_version)
-                os.replace(candidate, target)
-                published_payload = True
-                os.replace(index_tmp, index_target)
-                published_index = True
-                index_tmp = None
-                return {
-                    "status": "ready",
-                    "prepared": True,
-                    "rows": len(prepared),
-                    "row_groups": len(row_group_counts),
-                }
-            finally:
-                candidate.unlink(missing_ok=True)
-                if index_tmp is not None:
-                    index_tmp.unlink(missing_ok=True)
-                if published_payload and not published_index:
-                    target.unlink(missing_ok=True)
-                    index_target.unlink(missing_ok=True)
+
+def _phase_rows_in_full(raw: pd.DataFrame) -> pd.DataFrame:
+    """Phase codes and capacity of every row, in raw order (the full path)."""
+    ordered = raw.sort_values(["cycle", "record_index"], kind="stable").reset_index(drop=True)
+    phases = time_capacity_derived.phase_from_raw(ordered)
+    capacity = time_capacity_derived.phase_capacity(ordered, phases)
+    by_record = pd.DataFrame(
+        {
+            "record_index": ordered["record_index"].to_numpy(),
+            "cycle": ordered["cycle"].to_numpy(),
+            "phase_code": time_capacity_derived.encode_phases(phases),
+            "phase_capacity_mah": np.asarray(capacity, dtype="float64"),
+        }
+    ).set_index("record_index")
+    prepared = pd.DataFrame(
+        {
+            "record_index": raw["record_index"].to_numpy(),
+            "cycle": raw["cycle"].to_numpy(),
+        }
+    )
+    aligned = by_record.reindex(prepared["record_index"])
+    if aligned["phase_code"].isna().any():
+        raise RawLayoutError("prepared derived values could not align to raw records")
+    prepared["phase_code"] = aligned["phase_code"].to_numpy(dtype="int8")
+    prepared["phase_capacity_mah"] = aligned["phase_capacity_mah"].to_numpy(dtype="float64")
+    return prepared
+
+
+def _publish_time_capacity_derived(
+    prepared: pd.DataFrame,
+    raw_index: dict[str, Any],
+    file_hash: str,
+    parser_version: str,
+    target: Path,
+    index_target: Path,
+) -> dict[str, Any]:
+    """Write and publish the prepared derived rows; the caller holds the layout lock."""
+    # Keep the staging basename independent of the long versioned
+    # target name; repeating it can exceed Windows' legacy path limit
+    # in temporary worktrees.
+    candidate = target.with_name(f".{uuid.uuid4().hex}.tmp")
+    index_tmp: Path | None = None
+    published_payload = False
+    published_index = False
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        table = pa.Table.from_pandas(prepared, preserve_index=False)
+        pq.write_table(
+            table,
+            candidate,
+            compression="snappy",
+            row_group_size=RAW_CACHE_ROW_GROUP_SIZE,
+        )
+        parquet = pq.ParquetFile(candidate)
+        row_group_counts = [
+            int(parquet.metadata.row_group(group).num_rows)
+            for group in range(parquet.metadata.num_row_groups)
+        ]
+        expected_counts = [int(item["row_count"]) for item in raw_index["row_groups"]]
+        if row_group_counts != expected_counts:
+            raise RawLayoutError("prepared derived row groups do not align with raw layout")
+        close_parquet = getattr(parquet, "close", None)
+        if callable(close_parquet):
+            close_parquet()
+        del parquet
+        derived_file_size = candidate.stat().st_size
+        index = {
+            "derived_cache_version": TIME_CAPACITY_DERIVED_CACHE_VERSION,
+            "parser_version": parser_version,
+            "calc_version": CALC_VERSION,
+            "canonical_raw_version": canonical_cycling.CANONICAL_RAW_VERSION,
+            "raw_layout_version": RAW_CACHE_LAYOUT_VERSION,
+            "raw_shape_fingerprint": raw_index["raw_shape_fingerprint"],
+            "raw_row_count": int(raw_index["raw_row_count"]),
+            "raw_row_group_count": int(raw_index["raw_row_group_count"]),
+            "row_count": len(prepared),
+            "row_group_count": len(row_group_counts),
+            "row_groups": raw_index["row_groups"],
+            "cycle_to_row_groups": raw_index["cycle_to_row_groups"],
+            "prepared_column_names": list(_TIME_CAPACITY_DERIVED_COLUMNS),
+            "derived_file_size": int(derived_file_size),
+            "derived_shape_fingerprint": _derived_shape_fingerprint(
+                row_count=len(prepared),
+                column_names=list(_TIME_CAPACITY_DERIVED_COLUMNS),
+                row_group_counts=row_group_counts,
+                file_size=derived_file_size,
+            ),
+        }
+        index_tmp = _write_index_temp(index, index_target)
+        # The old sidecar is never allowed to remain paired with a
+        # replacement raw layout.  The caller already holds the
+        # shared consistency boundary.
+        _invalidate_time_capacity_derived_unlocked(file_hash, parser_version)
+        os.replace(candidate, target)
+        published_payload = True
+        os.replace(index_tmp, index_target)
+        published_index = True
+        index_tmp = None
+        return {
+            "status": "ready",
+            "prepared": True,
+            "rows": len(prepared),
+            "row_groups": len(row_group_counts),
+        }
+    finally:
+        candidate.unlink(missing_ok=True)
+        if index_tmp is not None:
+            index_tmp.unlink(missing_ok=True)
+        if published_payload and not published_index:
+            target.unlink(missing_ok=True)
+            index_target.unlink(missing_ok=True)
 
 
 def load_time_capacity_derived(
@@ -3388,16 +3434,35 @@ def _build_verified(
     # reuse the parser-identity-versioned raw cache and derive only the new
     # cycle cache.
     parsed_from_source = reparse_for_biologic_provenance or not (rp.exists() and not force)
+    # Spec 132.4: a grown Neware source may be joined from its previous cache;
+    # the incremental read takes the place of the parse between the same guards.
+    extension: incremental_build.Extension | None = None
     if parsed_from_source:
+        incremental_read = dict(
+            source_path=source_path, file_hash=file_hash, parser_identity=parser_identity,
+            read_mode=read_mode, force=force or reparse_for_biologic_provenance,
+        )
         if staged:
-            raw = parsing.parse_timeseries(
+            raw, extension = incremental_build.parse(
                 parse_path,
-                read_mode=read_mode,
+                full_parse=lambda: parsing.parse_timeseries(
+                    parse_path,
+                    read_mode=read_mode,
+                    staged_from=(source_path, expected_source_fingerprint),
+                ),
                 staged_from=(source_path, expected_source_fingerprint),
+                **incremental_read,
             )
         else:
             _require_source_fingerprint(source_path, expected_source_fingerprint)
-            raw = parsing.parse_timeseries(source_path, read_mode=read_mode) if read_mode != "safe" else parsing.parse_timeseries(source_path)
+            raw, extension = incremental_build.parse(
+                source_path,
+                full_parse=lambda: (
+                    parsing.parse_timeseries(source_path, read_mode=read_mode)
+                    if read_mode != "safe" else parsing.parse_timeseries(source_path)
+                ),
+                **incremental_read,
+            )
         # Full-parse / cache-build boundary (Spec 040.1): a frame already on
         # disk was validated when it was first written, so this only runs on
         # an actual new parse, never on every cache read.
@@ -3406,7 +3471,7 @@ def _build_verified(
             _require_source_fingerprint(source_path, expected_source_fingerprint)
     else:
         raw = pd.read_parquet(rp)
-    cycles = calc.per_cycle(raw)
+    cycles = extension.cycles() if extension is not None else calc.per_cycle(raw)
     if parsed_from_source:
         parsing.validate_parsed_output(read_path, raw, cycles)
         _write_parser_diagnostics(file_hash, parser_identity, raw)
@@ -3424,7 +3489,7 @@ def _build_verified(
         if parsed_from_source:
             _publish_optimized_raw(raw, rp, parser_identity)
         _write_atomic(cycles, cp)
-        work.prepare_derived(file_hash, parser_identity, raw)
+        work.prepare_derived(file_hash, parser_identity, raw, extension)
         _require_source_fingerprint(source_path, expected_source_fingerprint)
     except Exception:
         if not raw_was_present:
@@ -3433,6 +3498,11 @@ def _build_verified(
         if not cycles_was_present:
             cp.unlink(missing_ok=True)
         raise
+    if parsed_from_source:
+        incremental_build.remember(
+            source_path, file_hash, parser_identity, raw, extension, read_path,
+            staged=staged, expected_fingerprint=expected_source_fingerprint,
+        )
     biologic_attrs = raw.attrs.get("biologic_gcpl") if hasattr(raw, "attrs") else None
     cycle_identity_source = (
         str(biologic_attrs.get("cycle_source"))

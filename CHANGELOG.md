@@ -25,6 +25,12 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.76 - 2026-12-10
+
+### Improvements
+
+- Updating a Neware test file that has grown since the last check is faster: only the newest cycle and the new records are processed again, and the earlier part is taken from the previous update. The result is exactly the same as a full rebuild, and anything that does not match (an earlier record changed, a new app version, another format) still rebuilds the whole file. For a test file that grew by a tenth, rebuilding its cached data took 42 % less time on a 71,000-record file and 56 % less on a 570,000-record file, from the second update after an upgrade on. This is one part of Check and update; copying and checking the file take as long as before, so the whole Check and update gains less.
+
 ## 0.29.0-alpha.75 - 2026-12-10
 
 ### Improvements

@@ -269,6 +269,7 @@ Cellxplorer/
 │           ├── rate_capability.py  Rate-sweep recognition and CC capacity extraction
 │           ├── canonical_cycling.py Canonical raw cycling-data contract/validation (Spec 040.1)
 │           ├── time_capacity_derived.py Shared exact Time/Capacity transforms/prepared-row contract (Spec 050.6)
+│           ├── incremental_build.py Grown Neware source built from its previous cache: path pointer, joint, record reads, fall-backs (Spec 132.4)
 │           ├── analysis_family_workers.py Compact cross-family worker boundary and merge (Spec 050.23)
 │           ├── time_capacity_workers.py Owner-resolved ordinary Time/Capacity execution and bounded pool (Spec 050.14)
 │           ├── time_capacity_reusable.py Bounded immutable per-Cell navigation arrays (Spec 058)
@@ -519,6 +520,7 @@ Cellxplorer/
 │   ├── test_lean_reads.py          Lean opens: identity equals stat, same bytes and errors, one open per copy and preview (Spec 132.1)
 │   ├── test_check_and_update.py    Check copy reused by the update, size-and-date skip, held-copy budget, once-per-job plot queue (Spec 132.2);
 │   │                               share checks per file, updates while copying, takeover of the scheduled check (Spec 132.3)
+│   ├── test_incremental_cache.py   Incremental build of a grown source equals a full rebuild byte for byte; every fall-back (Spec 132.4)
 │   ├── test_sample_running_backend.py The running-backend sampler summarises code locations only (Spec 132.1)
 │   ├── test_workbook_index.py      One open per indexed workbook: opens/requests before and after, parity gate (Spec 130 C)
 │   ├── test_benchmark_network_reads.py The network-read benchmark stays read-only, private and disposable (Spec 130 A1)
@@ -611,6 +613,7 @@ Cellxplorer/
 │   ├── benchmark_network_reads.py   Link ceiling vs import inspection, .ndax header, workbook reads, per-file open/stat costs, copy variants and phase reads on a real folder (Specs 130/132.1)
 │   ├── sample_running_backend.py    Read-only stack and I/O sampler of a running backend (Spec 132.1)
 │   ├── profile_check_and_update.py  Disposable 72-Cell library: Check and update of grown network sources and reopening analyses, per-phase time/CPU/stack profile and file-info check call sites (Specs 132.2/132.3)
+│   ├── profile_incremental_build.py Disposable grown-source builds: full vs incremental per stage, prototype and implementation parity (Spec 132.4)
 │   ├── capture_import_search_parity.py Captures the indexing parity snapshot on a reference commit (Spec 127)
 │   ├── profile_import_search_filters.py Disposable whole-catalog filter/relationship benchmark (Spec 064)
 │   ├── smoke_import_search.py       Frozen-backend indexing/recovery smoke in disposable data
