@@ -7,10 +7,11 @@
   element to open its settings, and folders that organise an analysis's sample list.
   Branch `feature/plot-navigation-and-cell-columns`.
 - [132 — Performance improvements](132-performance-improvements.md).
-  **Open (parent).** An umbrella for measured performance work, one child at a time: each child
-  proves one slowness, fixes it with scientific parity, and shows the gain. Children are added as
-  the owner chooses them; the owner decides when the parent closes and merges. Branch
-  `feature/performance-improvements`.
+  **Open (parent); children 132.1–132.6 merged to main as 0.29.0-alpha.79 (2026-12-10).** An
+  umbrella for measured performance work, one child at a time: each child proves one slowness,
+  fixes it with scientific parity, and shows the gain. Children are added as the owner chooses
+  them; the owner decides when the parent closes. A later child starts on a new branch from
+  `main`. Branch so far: `feature/performance-improvements`.
   - [132.1 — Fewer network round trips in the file check](132.1-fewer-round-trips-in-the-file-check.md).
     **Implemented and reviewed** ([review](reviews/132.1-fewer-round-trips-in-the-file-check-review.md)). Continue with 1355 network files took 148 s, almost all
     waiting on per-file round trips. Sources now open without CPython's extra handle query, the
