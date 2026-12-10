@@ -1,6 +1,8 @@
 import type { SelectionEntry } from "../../../../../api";
 
 export type DcirSampleSort =
+  /** Spec 133 E: the panel's own order (folders and dragging). */
+  | "panel"
   | "name_asc"
   | "name_desc"
   | "visible_first_asc"
@@ -28,6 +30,7 @@ export function filterAndSortDcirSampleItems(
   const filtered = items.filter((item) =>
     needle ? item.label.toLocaleLowerCase().includes(needle) : true,
   );
+  if (sort === "panel") return filtered;
   const direction = sort.endsWith("desc") ? -1 : 1;
   const visibleFirst = sort.startsWith("visible_first");
 

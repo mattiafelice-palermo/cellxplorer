@@ -419,3 +419,48 @@ folders are for).
 - **Seen, not changed:** Series appearance takes about 1 s to appear with 144 series, from its
   button as from a double-click (the editor's own opening cost). Listed for the owner.
 
+
+**Part E**
+
+- **Storage.** `spec.sample_folders = {folders: [{id, name, collapsed, members}], order}` with
+  sample keys `c<id>` / `g<id>` (the colour-slot keys) and `f:<id>` for a folder in `order`.
+  Missing or invalid values read as no folders. `SPEC_VERSION` is not bumped: folders are display
+  only, and an older app keeps the key untouched and ignores it.
+- **New folder** goes first in the panel, with its name selected for typing ("New folder",
+  "New folder 2", …). From the selection bar, **Move to → New folder…** creates it holding the
+  selected samples.
+- **Panel order** is a new sort and the default on every tab. It follows `sample_folders.order`;
+  DCIR's sort used to default to A/Z, and A/Z, Z/A and the eye sorts are still there. In those
+  sorts folders come first by name, and members are sorted inside each folder.
+- **Dragging** works only in Panel order, with no search and selection mode off, so a drop
+  always means one place. It starts after a 6 px move, so clicks, eyes and checkboxes keep
+  working. Over a folder header, the top quarter places a sample above the folder and the rest
+  puts it inside; elsewhere the row's upper or lower half decides before or after. Move to
+  folder is the keyboard route.
+- **Selecting a folder** in selection mode selects its shown members. The folder's eye uses the
+  existing bulk Show/Hide, so it changes only the current plot's visibility.
+- **Removals.** Removing a sample in the panel prunes its key. Deleting a Cell or replicate group
+  from the library strips its key from every analysis's `sample_folders`; it never touches any
+  other part of a spec. A replicate group removed because it became empty is stripped the same
+  way. Empty folders stay.
+- **MCP.** `get_analysis` adds a sample's `folder` name only when the sample is in a folder and
+  within the client's scope; hidden names are scrubbed as elsewhere.
+- **Many samples (measured).** On a disposable 500-sample analysis, drawing every row made the
+  panel slow, so rows now draw only within 900 px of the screen, and a row off the screen keeps
+  its last height. Turning dragging off (search, selection mode) used to swap the drag context
+  for a plain fragment and remount every row; it now stays the same element. Production build,
+  headless Edge, 1440×900 (`frontend/scripts/benchmark_sample_panel_run.mjs`), every row drawn
+  → lazy rows:
+
+  | Action | Every row drawn | Lazy rows |
+  |---|---|---|
+  | Panel shows all 500 | 5.0–5.6 s | 2.5–3.1 s |
+  | Select all shown | 0.86–0.92 s | 67 ms |
+  | Search "cell 01" | 0.40 s | 44 ms |
+  | Clear search | 2.1 s | 0.20 s |
+  | Page scroll, frame median / p95 | 16.7 / 24–40 ms | 16.6–25 / 22–35 ms |
+
+  Each run had one slow scroll frame (279 ms with every row drawn, 281–581 ms lazy) at a
+  different place each time; it looks like background work on the page, not row drawing. Search
+  matches stay in the page; the browser's own find sees only drawn rows. A related-analyses
+  popover closes if its row scrolls far off the screen.

@@ -41,7 +41,7 @@ from ..models import (
     Test,
     TestFile,
 )
-from ..services import background_jobs
+from ..services import analysis_usage, background_jobs
 from ..services import database_maintenance, network_paths
 from ..services.activity_log import record_activity
 from ..services import maccor_metadata
@@ -434,6 +434,8 @@ def delete_cells_from_library(db: Session, cell_ids: list[int]) -> dict:
         db.delete(cells[cell_id])
 
     deleted_group_ids = delete_empty_replicate_groups(db)
+    # Spec 133 E: deleted Cells and emptied groups leave every analysis's sample folders.
+    analysis_usage.strip_samples_from_sample_folders(db, deleted_cell_ids, deleted_group_ids)
     return {
         "deleted_cell_ids": deleted_cell_ids,
         "deleted_replicate_group_ids": list(dict.fromkeys(deleted_group_ids)),

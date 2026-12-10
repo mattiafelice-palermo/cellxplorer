@@ -37,7 +37,7 @@ from ..models import (
     Test,
     TestFile,
 )
-from . import mcp_access, mcp_cycles
+from . import mcp_access, mcp_cycles, sample_folders
 from .mcp_cycles import ToolInputError, _Strict
 
 logger = logging.getLogger(__name__)
@@ -871,7 +871,15 @@ def _get_analysis(db: Session, args: GetAnalysisInput) -> dict:
     spec = analysis.spec or {}
     folder = db.get(Folder, analysis.folder_id) if analysis.folder_id else None
     plots = [p for p in (spec.get("saved_plots") or []) if isinstance(p, dict) and p.get("id")]
-    samples = _sample_names(db, (spec.get("selection") or {}).get("entries") or [])
+    entries = (spec.get("selection") or {}).get("entries") or []
+    samples = _sample_names(db, entries)
+    # Spec 133 E: the folder a sample sits in, in the analysis's sample panel, for samples in one.
+    # A sample outside the shared folders shows no folder either.
+    folder_names = sample_folders.folder_names_by_key(spec)
+    for entry, sample in zip(entries, samples):
+        key = sample_folders.sample_key(entry)
+        if key in folder_names and not sample.get("outside_shared_folders"):
+            sample["folder"] = folder_names[key]
     for sample in samples:
         sample["visible_in"] = {}
         for plot in plots:

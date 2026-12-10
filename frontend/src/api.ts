@@ -1799,6 +1799,11 @@ export interface AnalysisSpec {
   };
   /** Palette position owned by each sample, keyed `c<id>`/`g<id>`. Analysis-wide; see plotting/colorSlots.ts. */
   color_slots?: Record<string, number>;
+  /**
+   * Folders of the Analysis samples panel (Spec 133 E): display only, outside `selection` so they
+   * never enter a cache identity. Keys `c<id>`/`g<id>`; a folder is `f:<id>` in `order`.
+   */
+  sample_folders?: { folders: { id: string; name: string; collapsed: boolean; members: string[] }[]; order: string[] };
   protocol_segments?: ProtocolSegment[];
   /** User-reviewed protocol-family groupings used by the protocol editor. */
   protocol_groups?: ProtocolFamilyGroup[];

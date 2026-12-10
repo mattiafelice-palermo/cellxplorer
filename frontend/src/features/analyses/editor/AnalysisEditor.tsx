@@ -65,6 +65,7 @@ import {
   IconColumns3,
   IconFilter,
   IconFolder,
+  IconFolderPlus,
   IconGauge,
   IconGripVertical,
   IconInfoCircle,
@@ -283,8 +284,32 @@ import {
   dcirSampleEntryKey,
   dcirSampleKeysInRange,
   filterAndSortDcirSampleItems,
+  type DcirSampleListItem,
   type DcirSampleSort,
 } from "./families/dcir/dcirSampleListPolicy";
+import {
+  createSampleFolder,
+  deleteSampleFolder,
+  folderEyeShows,
+  folderVisibility,
+  isFolderKey,
+  moveSampleItem,
+  moveSamplesToFolder,
+  nextFolderName,
+  pruneSampleFolders,
+  renameSampleFolder,
+  sampleFolderLayout,
+  sampleKey,
+  setSampleFolderCollapsed,
+  type SampleFolder,
+  type SampleFolders,
+} from "./policies/sampleFolders";
+import {
+  SampleDragContext,
+  SampleDragRow,
+  SampleFolderHeader,
+  type SampleDropTarget,
+} from "./SampleFolderRows";
 import { dcirQuantityLabel, dcirUnitOf } from "./families/dcir/dcirUnitPolicy";
 import { normalizeProtocolGroups } from "./protocol/protocolGroupPolicy";
 import {
@@ -3301,6 +3326,20 @@ function setCellVisibilityInDraft(
   }
 }
 
+/** One row of the Analysis samples panel (Spec 133 E). */
+type SamplePanelRow =
+  | { type: "sample"; key: string; item: DcirSampleListItem }
+  | {
+      type: "folder";
+      key: string;
+      folder: SampleFolder;
+      /** Every member, for the count and the eye. */
+      allMembers: DcirSampleListItem[];
+      /** The members shown: search matches, in the chosen order. */
+      members: DcirSampleListItem[];
+      open: boolean;
+    };
+
 function SamplePanelView({
   selection,
   groups,
@@ -3315,6 +3354,8 @@ function SamplePanelView({
   bulkActionsEnabled = false,
   onSetEntriesVisibility,
   onRemoveEntries,
+  sampleFolders,
+  onSampleFoldersChange,
 }: {
   selection: AnalysisSpec["selection"];
   groups: {
@@ -3334,6 +3375,9 @@ function SamplePanelView({
   bulkActionsEnabled?: boolean;
   onSetEntriesVisibility?: (entries: SelectionEntry[], visible: boolean) => void;
   onRemoveEntries?: (entries: SelectionEntry[]) => void;
+  /** Spec 133 E: the panel's folders (display only, outside `selection`). */
+  sampleFolders?: SampleFolders;
+  onSampleFoldersChange?: (next: SampleFolders) => void;
 }) {
   const hiddenGroups = new Set(selection.hidden_replicate_group_ids ?? []);
   const groupById = new Map(groups.map((g) => [g.id, g]));
@@ -3394,11 +3438,13 @@ function SamplePanelView({
 
   const [collapsed, setCollapsed] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
-  const [sortMode, setSortMode] = useState<DcirSampleSort>("name_asc");
+  const [sortMode, setSortMode] = useState<DcirSampleSort>("panel");
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
   const [selectionAnchorKey, setSelectionAnchorKey] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState(false);
+  const [dropTarget, setDropTarget] = useState<SampleDropTarget | null>(null);
+  const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
 
   const dcirSampleItems = selection.entries.map((entry) => {
     if (entry.kind === "replicate_group") {
@@ -3421,16 +3467,80 @@ function SamplePanelView({
       entry,
     };
   });
-  const filteredDcirSampleItems = filterAndSortDcirSampleItems(
-    dcirSampleItems,
-    searchTerm,
-    sortMode,
+  // Spec 133 E: the panel's rows, in folders. Search keeps the folders and opens the ones that hold
+  // a match; the name and eye sorts order folders by name, then samples, within each container.
+  const folderLayout = useMemo(
+    () => sampleFolderLayout(selection.entries, sampleFolders),
+    [selection.entries, sampleFolders],
   );
+  const itemBySlotKey = new Map(dcirSampleItems.map((item) => [sampleKey(item.entry), item]));
+  const needle = searchTerm.trim().toLocaleLowerCase();
+  const folderItems = folderLayout.items.flatMap((item) => (item.type === "folder" ? [item] : []));
+  const panelRows: SamplePanelRow[] = [];
+  {
+    const topSamples = folderLayout.items.flatMap((item) =>
+      item.type === "sample" ? [itemBySlotKey.get(item.key)!].filter(Boolean) : []);
+    const folderRows: SamplePanelRow[] = [];
+    for (const item of folderItems) {
+      const allMembers = item.members.flatMap((entry) => [itemBySlotKey.get(sampleKey(entry))!].filter(Boolean));
+      const nameMatches = Boolean(needle) && item.folder.name.toLocaleLowerCase().includes(needle);
+      const members = filterAndSortDcirSampleItems(allMembers, nameMatches ? "" : searchTerm, sortMode);
+      if (needle && members.length === 0) continue;
+      folderRows.push({
+        type: "folder",
+        key: item.key,
+        folder: item.folder,
+        allMembers,
+        members,
+        open: needle ? true : !item.folder.collapsed,
+      });
+    }
+    if (sortMode !== "panel") {
+      const direction = sortMode.endsWith("desc") ? -1 : 1;
+      folderRows.sort((a, b) => a.type === "folder" && b.type === "folder"
+        ? a.folder.name.localeCompare(b.folder.name, undefined, { sensitivity: "base" }) * direction : 0);
+      panelRows.push(...folderRows);
+      for (const item of filterAndSortDcirSampleItems(topSamples, searchTerm, sortMode)) {
+        panelRows.push({ type: "sample", key: sampleKey(item.entry), item });
+      }
+    } else {
+      const shownTop = new Set(filterAndSortDcirSampleItems(topSamples, searchTerm, sortMode).map((item) => item.key));
+      const folderRowByKey = new Map(folderRows.map((row) => [row.key, row]));
+      for (const item of folderLayout.items) {
+        if (item.type === "folder") {
+          const row = folderRowByKey.get(item.key);
+          if (row) panelRows.push(row);
+          continue;
+        }
+        const sample = itemBySlotKey.get(item.key);
+        if (sample && shownTop.has(sample.key)) panelRows.push({ type: "sample", key: item.key, item: sample });
+      }
+    }
+  }
+  // The samples on screen, in display order: the range and select-all scope.
+  const filteredDcirSampleItems = panelRows.flatMap((row) =>
+    row.type === "sample" ? [row.item] : row.open ? row.members : []);
   const shownDcirKeys = filteredDcirSampleItems.map((item) => item.key);
+  const dragEnabled = Boolean(onSampleFoldersChange) && sortMode === "panel" && !needle && !selectionMode;
+  const changeFolders = (next: SampleFolders) => onSampleFoldersChange?.(next);
+  const createFolder = (keys: string[] = []) => {
+    const created = createSampleFolder(selection.entries, sampleFolders, nextFolderName(sampleFolders), keys);
+    changeFolders(created.value);
+    setRenamingFolderId(created.id);
+  };
+  const slotKeysOf = (entries: SelectionEntry[]) => entries.map(sampleKey);
+  const moveSelectedTo = (folderId: string | null) => {
+    changeFolders(moveSamplesToFolder(selection.entries, sampleFolders, slotKeysOf(selectedDcirEntries), folderId));
+  };
+  const labelForKey = (key: string) =>
+    isFolderKey(key)
+      ? folderItems.find((item) => item.key === key)?.folder.name || "Folder"
+      : itemBySlotKey.get(key)?.label ?? key;
   const selectedShownCount = shownDcirKeys.filter((key) => selectedKeys.has(key)).length;
   const allShownSelected = shownDcirKeys.length > 0 && selectedShownCount === shownDcirKeys.length;
   const someShownSelected = selectedShownCount > 0 && !allShownSelected;
   const dcirSortOptions = [
+    { value: "panel", label: "Panel order" },
     { value: "name_asc", label: "A/Z \u2191" },
     { value: "name_desc", label: "A/Z \u2193" },
     { value: "visible_first_asc", label: "\u{1F441} \u2191" },
@@ -3442,12 +3552,6 @@ function SamplePanelView({
   const entryIndexByKey = new Map(
     selection.entries.map((entry, index) => [dcirSampleEntryKey(entry), index]),
   );
-  const entriesForRender = bulkActionsEnabled
-    ? filteredDcirSampleItems.map((item) => ({
-        entry: item.entry,
-        index: entryIndexByKey.get(item.key) ?? -1,
-      }))
-    : selection.entries.map((entry, index) => ({ entry, index }));
 
   useEffect(() => {
     if (bulkActionsEnabled) return;
@@ -3456,7 +3560,7 @@ function SamplePanelView({
     setSelectionAnchorKey(null);
     setPendingDelete(false);
     setSearchTerm("");
-    setSortMode("name_asc");
+    setSortMode("panel");
   }, [bulkActionsEnabled]);
 
   useEffect(() => {
@@ -3549,6 +3653,243 @@ function SamplePanelView({
     onToggleCell(cellId, context);
   };
 
+  const renderEntry = (entry: SelectionEntry, index: number) => {
+    if (entry.kind === "replicate_group") {
+      const group = groupById.get(entry.ref_id);
+      const groupHidden = hiddenGroups.has(entry.ref_id);
+      const selected = selectedKeys.has(dcirSampleEntryKey(entry));
+      return (
+        <Box key={`${entry.kind}-${entry.ref_id}`}>
+          <Group
+            justify="space-between"
+            gap={6}
+            wrap="nowrap"
+            bg={selected ? "light-dark(var(--mantine-primary-color-0), var(--mantine-primary-color-9))" : undefined}
+            px={4}
+            py={2}
+            style={{ borderRadius: "var(--mantine-radius-sm)" }}
+          >
+            <Group gap={6} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
+              {selectionMode && (
+                <Checkbox
+                  size="xs"
+                  radius="xl"
+                  checked={selected}
+                  style={{ flex: "0 0 auto" }}
+                  onChange={(event) => {
+                    const nativeEvent = event.nativeEvent as Event & { shiftKey?: boolean };
+                    toggleSelectedEntry(
+                      entry,
+                      event.currentTarget.checked,
+                      Boolean(nativeEvent.shiftKey),
+                    );
+                  }}
+                  aria-label={`Select ${group?.name ?? `replicate #${entry.ref_id}`}`}
+                />
+              )}
+              <Box style={{ minWidth: 0, flex: "1 1 auto" }}>
+                <Text
+                  size="sm"
+                  fw={700}
+                  c={selected ? CELL_PICKER_SELECTED_TEXT_COLOR : groupHidden ? "dimmed" : undefined}
+                  truncate
+                  title={group?.name ?? `replicate #${entry.ref_id}`}
+                >
+                  {group?.name ?? `replicate #${entry.ref_id}`}
+                </Text>
+                <Text size="10px" c={selected ? CELL_PICKER_SELECTED_TEXT_COLOR : "dimmed"} tt="uppercase">
+                  Replicate
+                </Text>
+              </Box>
+            </Group>
+            <Group gap={2} wrap="nowrap" style={{ flex: "0 0 auto" }}>
+              {!selectionMode && (
+                <Tooltip label={groupHidden ? "Show replicate in plot" : "Hide replicate from plot"}>
+                  <ActionIcon
+                    size="sm"
+                    variant="subtle"
+                    color={groupHidden ? "gray" : "var(--mantine-primary-color-6)"}
+                    onClick={() => onToggleReplicate(entry.ref_id)}
+                    aria-label={groupHidden ? "Show replicate in plot" : "Hide replicate from plot"}
+                  >
+                    {groupHidden ? <IconEyeOff size={14} /> : <IconEye size={14} />}
+                  </ActionIcon>
+                </Tooltip>
+              )}
+              {!selectionMode && (
+                <Tooltip label="Remove replicate from this analysis">
+                  <ActionIcon
+                    size="sm"
+                    variant="subtle"
+                    color="red"
+                    onClick={() => onRemoveEntry(index)}
+                  >
+                    <IconX size={14} />
+                  </ActionIcon>
+                </Tooltip>
+              )}
+            </Group>
+          </Group>
+          <Stack gap={2} mt={4} pl="md">
+            {(group?.cells ?? []).map((cell) => {
+              const context = { kind: "replicate_group" as const, ref_id: entry.ref_id };
+              const isHidden = selection.exclusions.some((exclusion) =>
+                exclusionAppliesToContext(exclusion, cell.id, context)
+              );
+              return (
+                <Group
+                  key={cell.id}
+                  justify="space-between"
+                  gap={6}
+                  wrap="nowrap"
+                  onDoubleClick={
+                    selectionMode && !groupHidden
+                      ? (event) =>
+                          toggleCellVisibilityOnDoubleClick(event, cell.id, context)
+                      : undefined
+                  }
+                  style={{ cursor: selectionMode && !groupHidden ? "pointer" : undefined }}
+                >
+                  <Box style={{ minWidth: 0, flex: "1 1 auto" }}>
+                    <CellHoverCard cell={cellFactsById.get(cell.id) ?? cell} result={result}>
+                      <Text
+                        size="xs"
+                        c={groupHidden || isHidden ? "dimmed" : undefined}
+                        truncate
+                        title={cell.name}
+                      >
+                        {cell.name}
+                      </Text>
+                    </CellHoverCard>
+                  </Box>
+                  <RelatedAnalysesPopover
+                    related={relatedFor(cell.id)}
+                    onImport={onImportEntries}
+                    label={`Other analyses using ${cell.name}`}
+                  />
+                  {!selectionMode && (
+                    <Tooltip label={groupHidden ? "Show the replicate before changing member visibility" : isHidden ? "Show in plot" : "Hide from plot"}>
+                      <ActionIcon
+                        size="xs"
+                        variant="subtle"
+                        color={isHidden ? "gray" : "var(--mantine-primary-color-6)"}
+                        disabled={groupHidden}
+                        onClick={() => onToggleCell(cell.id, context)}
+                        aria-label={`${isHidden ? "Show" : "Hide"} ${cell.name} in replicate ${group?.name ?? entry.ref_id}`}
+                      >
+                        {isHidden ? <IconEyeOff size={13} /> : <IconEye size={13} />}
+                      </ActionIcon>
+                    </Tooltip>
+                  )}
+                </Group>
+              );
+            })}
+          </Stack>
+        </Box>
+      );
+    }
+    const cell = cellById.get(entry.ref_id);
+    const context = { kind: "cell" as const, ref_id: entry.ref_id };
+    const isHidden = selection.exclusions.some((exclusion) =>
+      exclusionAppliesToContext(exclusion, entry.ref_id, context)
+    );
+    const selected = selectedKeys.has(dcirSampleEntryKey(entry));
+    return (
+      <Group
+        key={`${entry.kind}-${entry.ref_id}`}
+        justify="space-between"
+        gap={6}
+        wrap="nowrap"
+        bg={selected ? "light-dark(var(--mantine-primary-color-0), var(--mantine-primary-color-9))" : undefined}
+        px={4}
+        py={2}
+        onDoubleClick={
+          selectionMode
+            ? (event) =>
+                toggleCellVisibilityOnDoubleClick(event, entry.ref_id, context)
+            : undefined
+        }
+        style={{
+          borderRadius: "var(--mantine-radius-sm)",
+          cursor: selectionMode ? "pointer" : undefined,
+        }}
+      >
+        <Group gap={6} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
+          {selectionMode && (
+            <Checkbox
+              size="xs"
+              radius="xl"
+              checked={selected}
+              style={{ flex: "0 0 auto" }}
+              onChange={(event) => {
+                const nativeEvent = event.nativeEvent as Event & { shiftKey?: boolean };
+                toggleSelectedEntry(
+                  entry,
+                  event.currentTarget.checked,
+                  Boolean(nativeEvent.shiftKey),
+                );
+              }}
+              aria-label={`Select ${cell?.name ?? `cell #${entry.ref_id}`}`}
+            />
+          )}
+          <Box style={{ minWidth: 0, flex: "1 1 auto" }}>
+            <CellHoverCard
+              cell={cellFactsById.get(entry.ref_id) ?? cell ?? { id: entry.ref_id, name: `cell #${entry.ref_id}` }}
+              result={result}
+            >
+              <Box style={{ minWidth: 0 }}>
+                <Text
+                  size="sm"
+                  fw={700}
+                  c={selected ? CELL_PICKER_SELECTED_TEXT_COLOR : isHidden ? "dimmed" : undefined}
+                  truncate
+                  title={cell?.name ?? `cell #${entry.ref_id}`}
+                >
+                  {cell?.name ?? `cell #${entry.ref_id}`}
+                </Text>
+                <Text size="10px" c={selected ? CELL_PICKER_SELECTED_TEXT_COLOR : "dimmed"} tt="uppercase">
+                  Cell
+                </Text>
+              </Box>
+            </CellHoverCard>
+          </Box>
+        </Group>
+        <Group gap={2} wrap="nowrap" style={{ flex: "0 0 auto" }}>
+          <RelatedAnalysesPopover
+            related={relatedFor(entry.ref_id)}
+            onImport={onImportEntries}
+            label={`Other analyses using ${cell?.name ?? entry.ref_id}`}
+          />
+          {!selectionMode && (
+            <Tooltip label={isHidden ? "Show in plot" : "Hide from plot"}>
+              <ActionIcon
+                size="sm"
+                variant="subtle"
+                color={isHidden ? "gray" : "var(--mantine-primary-color-6)"}
+                onClick={() => onToggleCell(entry.ref_id, context)}
+                aria-label={`${isHidden ? "Show" : "Hide"} standalone cell ${cell?.name ?? entry.ref_id}`}
+              >
+                {isHidden ? <IconEyeOff size={14} /> : <IconEye size={14} />}
+              </ActionIcon>
+            </Tooltip>
+          )}
+          {!selectionMode && (
+            <Tooltip label="Remove cell from this analysis">
+              <ActionIcon
+                size="sm"
+                variant="subtle"
+                color="red"
+                onClick={() => onRemoveEntry(index)}
+              >
+                <IconX size={14} />
+              </ActionIcon>
+            </Tooltip>
+          )}
+        </Group>
+      </Group>
+    );
+  };
+
   return (
     <Paper p="sm" withBorder>
       <Group
@@ -3592,6 +3933,13 @@ function SamplePanelView({
               </ActionIcon>
             </Tooltip>
           )}
+          {onSampleFoldersChange && selection.entries.length > 0 && (
+            <Tooltip label="New folder">
+              <ActionIcon size="sm" variant="subtle" color="gray" aria-label="New folder" onClick={() => createFolder()}>
+                <IconFolderPlus size={16} />
+              </ActionIcon>
+            </Tooltip>
+          )}
           <Button size="compact-xs" leftSection={<IconPlus size={12} />} onClick={onAdd}>
             Add
           </Button>
@@ -3623,7 +3971,7 @@ function SamplePanelView({
                   data={dcirSortOptions}
                   aria-label="Order analysis samples by name or visibility"
                   allowDeselect={false}
-                  style={{ flex: "0 0 112px", width: 112, minWidth: 0 }}
+                  style={{ flex: "0 0 124px", width: 124, minWidth: 0 }}
                 />
               </Group>
               {selectionMode && (
@@ -3669,6 +4017,45 @@ function SamplePanelView({
                     >
                       Hide
                     </Button>
+                    {onSampleFoldersChange && (
+                      <Menu position="bottom-start" withinPortal shadow="sm">
+                        <Menu.Target>
+                          <Button
+                            size="compact-xs"
+                            variant="default"
+                            leftSection={<IconFolder size={13} />}
+                            disabled={selectedKeys.size === 0}
+                            style={{ flex: "1 1 72px" }}
+                          >
+                            Move to
+                          </Button>
+                        </Menu.Target>
+                        <Menu.Dropdown>
+                          {folderItems.map((item) => (
+                            <Menu.Item
+                              key={item.key}
+                              leftSection={<IconFolder size={14} />}
+                              onClick={() => moveSelectedTo(item.folder.id)}
+                            >
+                              {item.folder.name || "Folder"}
+                            </Menu.Item>
+                          ))}
+                          <Menu.Item
+                            leftSection={<IconFolderPlus size={14} />}
+                            onClick={() => createFolder(slotKeysOf(selectedDcirEntries))}
+                          >
+                            New folder…
+                          </Menu.Item>
+                          <Menu.Divider />
+                          <Menu.Item
+                            disabled={!selectedDcirEntries.some((entry) => folderLayout.folderOf.has(sampleKey(entry)))}
+                            onClick={() => moveSelectedTo(null)}
+                          >
+                            Remove from folder
+                          </Menu.Item>
+                        </Menu.Dropdown>
+                      </Menu>
+                    )}
                     <Button
                       size="compact-xs"
                       variant="default"
@@ -3711,246 +4098,88 @@ function SamplePanelView({
               )}
             </>
           )}
-          {bulkActionsEnabled && filteredDcirSampleItems.length === 0 ? (
+          {bulkActionsEnabled && panelRows.length === 0 ? (
             <Text size="xs" c="dimmed" ta="center" py={"xs"}>
               No matching samples.
             </Text>
-          ) : entriesForRender.map(({ entry, index }) => {
-            if (entry.kind === "replicate_group") {
-              const group = groupById.get(entry.ref_id);
-              const groupHidden = hiddenGroups.has(entry.ref_id);
-              const selected = selectedKeys.has(dcirSampleEntryKey(entry));
-              return (
-                <Box key={`${entry.kind}-${entry.ref_id}`}>
-                  <Group
-                    justify="space-between"
-                    gap={6}
-                    wrap="nowrap"
-                    bg={selected ? "light-dark(var(--mantine-primary-color-0), var(--mantine-primary-color-9))" : undefined}
-                    px={4}
-                    py={2}
-                    style={{ borderRadius: "var(--mantine-radius-sm)" }}
-                  >
-                    <Group gap={6} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
-                      {selectionMode && (
-                        <Checkbox
-                          size="xs"
-                          radius="xl"
-                          checked={selected}
-                          style={{ flex: "0 0 auto" }}
-                          onChange={(event) => {
-                            const nativeEvent = event.nativeEvent as Event & { shiftKey?: boolean };
-                            toggleSelectedEntry(
-                              entry,
-                              event.currentTarget.checked,
-                              Boolean(nativeEvent.shiftKey),
-                            );
-                          }}
-                          aria-label={`Select ${group?.name ?? `replicate #${entry.ref_id}`}`}
-                        />
-                      )}
-                      <Box style={{ minWidth: 0, flex: "1 1 auto" }}>
-                        <Text
-                          size="sm"
-                          fw={700}
-                          c={selected ? CELL_PICKER_SELECTED_TEXT_COLOR : groupHidden ? "dimmed" : undefined}
-                          truncate
-                          title={group?.name ?? `replicate #${entry.ref_id}`}
-                        >
-                          {group?.name ?? `replicate #${entry.ref_id}`}
-                        </Text>
-                        <Text size="10px" c={selected ? CELL_PICKER_SELECTED_TEXT_COLOR : "dimmed"} tt="uppercase">
-                          Replicate
-                        </Text>
-                      </Box>
-                    </Group>
-                    <Group gap={2} wrap="nowrap" style={{ flex: "0 0 auto" }}>
-                      {!selectionMode && (
-                        <Tooltip label={groupHidden ? "Show replicate in plot" : "Hide replicate from plot"}>
-                          <ActionIcon
-                            size="sm"
-                            variant="subtle"
-                            color={groupHidden ? "gray" : "var(--mantine-primary-color-6)"}
-                            onClick={() => onToggleReplicate(entry.ref_id)}
-                            aria-label={groupHidden ? "Show replicate in plot" : "Hide replicate from plot"}
-                          >
-                            {groupHidden ? <IconEyeOff size={14} /> : <IconEye size={14} />}
-                          </ActionIcon>
-                        </Tooltip>
-                      )}
-                      {!selectionMode && (
-                        <Tooltip label="Remove replicate from this analysis">
-                          <ActionIcon
-                            size="sm"
-                            variant="subtle"
-                            color="red"
-                            onClick={() => onRemoveEntry(index)}
-                          >
-                            <IconX size={14} />
-                          </ActionIcon>
-                        </Tooltip>
-                      )}
-                    </Group>
-                  </Group>
-                  <Stack gap={2} mt={4} pl="md">
-                    {(group?.cells ?? []).map((cell) => {
-                      const context = { kind: "replicate_group" as const, ref_id: entry.ref_id };
-                      const isHidden = selection.exclusions.some((exclusion) =>
-                        exclusionAppliesToContext(exclusion, cell.id, context)
-                      );
-                      return (
-                        <Group
-                          key={cell.id}
-                          justify="space-between"
-                          gap={6}
-                          wrap="nowrap"
-                          onDoubleClick={
-                            selectionMode && !groupHidden
-                              ? (event) =>
-                                  toggleCellVisibilityOnDoubleClick(event, cell.id, context)
-                              : undefined
-                          }
-                          style={{ cursor: selectionMode && !groupHidden ? "pointer" : undefined }}
-                        >
-                          <Box style={{ minWidth: 0, flex: "1 1 auto" }}>
-                            <CellHoverCard cell={cellFactsById.get(cell.id) ?? cell} result={result}>
-                              <Text
-                                size="xs"
-                                c={groupHidden || isHidden ? "dimmed" : undefined}
-                                truncate
-                                title={cell.name}
-                              >
-                                {cell.name}
-                              </Text>
-                            </CellHoverCard>
-                          </Box>
-                          <RelatedAnalysesPopover
-                            related={relatedFor(cell.id)}
-                            onImport={onImportEntries}
-                            label={`Other analyses using ${cell.name}`}
-                          />
-                          {!selectionMode && (
-                            <Tooltip label={groupHidden ? "Show the replicate before changing member visibility" : isHidden ? "Show in plot" : "Hide from plot"}>
-                              <ActionIcon
-                                size="xs"
-                                variant="subtle"
-                                color={isHidden ? "gray" : "var(--mantine-primary-color-6)"}
-                                disabled={groupHidden}
-                                onClick={() => onToggleCell(cell.id, context)}
-                                aria-label={`${isHidden ? "Show" : "Hide"} ${cell.name} in replicate ${group?.name ?? entry.ref_id}`}
-                              >
-                                {isHidden ? <IconEyeOff size={13} /> : <IconEye size={13} />}
-                              </ActionIcon>
-                            </Tooltip>
-                          )}
-                        </Group>
-                      );
-                    })}
-                  </Stack>
-                </Box>
-              );
-            }
-            const cell = cellById.get(entry.ref_id);
-            const context = { kind: "cell" as const, ref_id: entry.ref_id };
-            const isHidden = selection.exclusions.some((exclusion) =>
-              exclusionAppliesToContext(exclusion, entry.ref_id, context)
-            );
-            const selected = selectedKeys.has(dcirSampleEntryKey(entry));
-            return (
-              <Group
-                key={`${entry.kind}-${entry.ref_id}`}
-                justify="space-between"
-                gap={6}
-                wrap="nowrap"
-                bg={selected ? "light-dark(var(--mantine-primary-color-0), var(--mantine-primary-color-9))" : undefined}
-                px={4}
-                py={2}
-                onDoubleClick={
-                  selectionMode
-                    ? (event) =>
-                        toggleCellVisibilityOnDoubleClick(event, entry.ref_id, context)
-                    : undefined
+          ) : (
+            <SampleDragContext
+              enabled={dragEnabled}
+              labelFor={labelForKey}
+              target={dropTarget}
+              onTargetChange={setDropTarget}
+              onMove={(activeKey, overKey, placement) =>
+                changeFolders(moveSampleItem(selection.entries, sampleFolders, activeKey, overKey, placement))}
+            >
+              {panelRows.map((row) => {
+                if (row.type === "sample") {
+                  return (
+                    <SampleDragRow key={row.key} id={row.key} enabled={dragEnabled} target={dropTarget}>
+                      {() => renderEntry(row.item.entry, entryIndexByKey.get(row.item.key) ?? -1)}
+                    </SampleDragRow>
+                  );
                 }
-                style={{
-                  borderRadius: "var(--mantine-radius-sm)",
-                  cursor: selectionMode ? "pointer" : undefined,
-                }}
-              >
-                <Group gap={6} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
-                  {selectionMode && (
-                    <Checkbox
-                      size="xs"
-                      radius="xl"
-                      checked={selected}
-                      style={{ flex: "0 0 auto" }}
-                      onChange={(event) => {
-                        const nativeEvent = event.nativeEvent as Event & { shiftKey?: boolean };
-                        toggleSelectedEntry(
-                          entry,
-                          event.currentTarget.checked,
-                          Boolean(nativeEvent.shiftKey),
-                        );
-                      }}
-                      aria-label={`Select ${cell?.name ?? `cell #${entry.ref_id}`}`}
-                    />
-                  )}
-                  <Box style={{ minWidth: 0, flex: "1 1 auto" }}>
-                    <CellHoverCard
-                      cell={cellFactsById.get(entry.ref_id) ?? cell ?? { id: entry.ref_id, name: `cell #${entry.ref_id}` }}
-                      result={result}
-                    >
-                      <Box style={{ minWidth: 0 }}>
-                        <Text
-                          size="sm"
-                          fw={700}
-                          c={selected ? CELL_PICKER_SELECTED_TEXT_COLOR : isHidden ? "dimmed" : undefined}
-                          truncate
-                          title={cell?.name ?? `cell #${entry.ref_id}`}
-                        >
-                          {cell?.name ?? `cell #${entry.ref_id}`}
-                        </Text>
-                        <Text size="10px" c={selected ? CELL_PICKER_SELECTED_TEXT_COLOR : "dimmed"} tt="uppercase">
-                          Cell
-                        </Text>
-                      </Box>
-                    </CellHoverCard>
+                const memberKeys = row.members.map((item) => item.key);
+                const selectedMembers = memberKeys.filter((key) => selectedKeys.has(key)).length;
+                return (
+                  <Box key={row.key}>
+                    <SampleDragRow id={row.key} enabled={dragEnabled} target={dropTarget}>
+                      <SampleFolderHeader
+                        folder={row.folder}
+                        count={row.allMembers.length}
+                        open={row.open}
+                        visibility={folderVisibility(row.allMembers.map((item) => item.visible))}
+                        selectionMode={selectionMode}
+                        selection={
+                          selectedMembers === 0 ? "none" : selectedMembers === memberKeys.length ? "all" : "some"
+                        }
+                        onToggleOpen={() =>
+                          changeFolders(setSampleFolderCollapsed(selection.entries, sampleFolders, row.folder.id, row.open))}
+                        onToggleVisibility={() =>
+                          onSetEntriesVisibility?.(
+                            row.allMembers.map((item) => item.entry),
+                            folderEyeShows(folderVisibility(row.allMembers.map((item) => item.visible))),
+                          )}
+                        onToggleSelect={(checked) => {
+                          setSelectedKeys((current) => {
+                            const next = new Set(current);
+                            memberKeys.forEach((key) => (checked ? next.add(key) : next.delete(key)));
+                            return next;
+                          });
+                          setPendingDelete(false);
+                        }}
+                        onRename={(name) =>
+                          changeFolders(renameSampleFolder(selection.entries, sampleFolders, row.folder.id, name))}
+                        onDelete={() => changeFolders(deleteSampleFolder(selection.entries, sampleFolders, row.folder.id))}
+                        renaming={renamingFolderId === row.folder.id}
+                        onRenamingChange={(renaming) => setRenamingFolderId(renaming ? row.folder.id : null)}
+                      />
+                    </SampleDragRow>
+                    {row.open && row.members.length > 0 && (
+                      <Stack
+                        gap="xs"
+                        mt={2}
+                        ml={11}
+                        pl={8}
+                        style={{ borderLeft: "1px solid var(--mantine-color-default-border)" }}
+                      >
+                        {row.members.map((item) => (
+                          <SampleDragRow key={item.key} id={sampleKey(item.entry)} enabled={dragEnabled} target={dropTarget}>
+                            {() => renderEntry(item.entry, entryIndexByKey.get(item.key) ?? -1)}
+                          </SampleDragRow>
+                        ))}
+                      </Stack>
+                    )}
+                    {row.open && row.allMembers.length === 0 && (
+                      <Text size="xs" c="dimmed" ml={30} mt={2}>
+                        Empty folder. Drag samples here or use Move to folder.
+                      </Text>
+                    )}
                   </Box>
-                </Group>
-                <Group gap={2} wrap="nowrap" style={{ flex: "0 0 auto" }}>
-                  <RelatedAnalysesPopover
-                    related={relatedFor(entry.ref_id)}
-                    onImport={onImportEntries}
-                    label={`Other analyses using ${cell?.name ?? entry.ref_id}`}
-                  />
-                  {!selectionMode && (
-                    <Tooltip label={isHidden ? "Show in plot" : "Hide from plot"}>
-                      <ActionIcon
-                        size="sm"
-                        variant="subtle"
-                        color={isHidden ? "gray" : "var(--mantine-primary-color-6)"}
-                        onClick={() => onToggleCell(entry.ref_id, context)}
-                        aria-label={`${isHidden ? "Show" : "Hide"} standalone cell ${cell?.name ?? entry.ref_id}`}
-                      >
-                        {isHidden ? <IconEyeOff size={14} /> : <IconEye size={14} />}
-                      </ActionIcon>
-                    </Tooltip>
-                  )}
-                  {!selectionMode && (
-                    <Tooltip label="Remove cell from this analysis">
-                      <ActionIcon
-                        size="sm"
-                        variant="subtle"
-                        color="red"
-                        onClick={() => onRemoveEntry(index)}
-                      >
-                        <IconX size={14} />
-                      </ActionIcon>
-                    </Tooltip>
-                  )}
-                </Group>
-              </Group>
-            );
-          })}
+                );
+              })}
+            </SampleDragContext>
+          )}
           {bulkActionsEnabled && searchTerm.trim() && (
             <Text size="xs" c="dimmed">
               {`${filteredDcirSampleItems.length} of ${selection.entries.length} samples match`}
@@ -5017,6 +5246,16 @@ function AnalysisEditorView({
       s.selection.hidden_replicate_group_ids = (
         s.selection.hidden_replicate_group_ids ?? []
       ).filter((id) => !removedGroupIds.has(id));
+      // Spec 133 E: a removed sample leaves its folder; an empty folder stays.
+      const prunedFolders = pruneSampleFolders(s.sample_folders, removed.map(sampleKey));
+      if (prunedFolders) s.sample_folders = prunedFolders;
+    });
+  };
+
+  // Spec 133 E: the panel's folders. Display only: never `selection`, so nothing recomputes.
+  const changeSampleFolders = (next: SampleFolders) => {
+    update((s) => {
+      s.sample_folders = next;
     });
   };
 
@@ -5669,9 +5908,12 @@ function AnalysisEditorView({
         onToggleCell={toggleCellVisibility}
         onToggleReplicate={toggleReplicateVisibility}
         onImportEntries={importAnalysisEntries}
-        bulkActionsEnabled={activeTab === "dcir"}
+        // Spec 133 E: search, selection and bulk actions on every tab.
+        bulkActionsEnabled
         onSetEntriesVisibility={setAnalysisEntriesVisibility}
         onRemoveEntries={removeAnalysisEntries}
+        sampleFolders={spec.sample_folders}
+        onSampleFoldersChange={changeSampleFolders}
       />
       {(["cycles", "steps", "recap", "time_capacity"] as AnalysisTabKey[]).includes(activeTab) &&
         !hasMetadataOnlySources &&

@@ -6,6 +6,7 @@
  */
 import type { AnalysisSpec } from "../../../../api";
 import { carryColorSlots, effectiveColorSlots, withColorSlots } from "../plotting/colorSlots.ts";
+import { pruneSampleFolders } from "./sampleFolders.ts";
 
 function clone<T>(value: T): T {
   if (typeof structuredClone === "function") return structuredClone(value);
@@ -54,6 +55,9 @@ function withoutDeadGroups(
     next.selection = clone(serverSpec.selection);
     next.saved_plots = clone(serverSpec.saved_plots ?? []);
     next.color_slots = effectiveColorSlots(serverSpec);
+    // Spec 133 E: the server stripped the groups from the sample folders too.
+    if (serverSpec.sample_folders) next.sample_folders = clone(serverSpec.sample_folders);
+    else delete next.sample_folders;
     return { spec: next, serverAlreadyClean };
   }
   const keepsExclusion = (exclusion: AnalysisSpec["selection"]["exclusions"][number]) =>
@@ -74,6 +78,8 @@ function withoutDeadGroups(
     },
   }));
   carryColorSlots(current, next);
+  const pruned = pruneSampleFolders(next.sample_folders, [...dead].map((groupId) => `g${groupId}`));
+  if (pruned) next.sample_folders = pruned;
   return { spec: next, serverAlreadyClean };
 }
 
