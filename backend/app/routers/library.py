@@ -41,7 +41,7 @@ from ..models import (
     Test,
     TestFile,
 )
-from ..services import analysis_usage, background_jobs
+from ..services import background_jobs
 from ..services import database_maintenance, network_paths
 from ..services.activity_log import record_activity
 from ..services import maccor_metadata
@@ -114,6 +114,18 @@ parsing = LazyModule(_load_parsing)
 protocol = LazyModule(_load_protocol)
 scanner = LazyModule(_load_scanner)
 stitch = LazyModule(_load_stitch)
+
+
+
+def _load_analysis_usage():
+    # Lazy so importing this router does not pull analysis_engine -> pandas before uvicorn can
+    # bind (spec 031). Only Cell deletion needs it, to strip sample folders (Spec 133).
+    from ..services import analysis_usage
+
+    return analysis_usage
+
+
+analysis_usage = LazyModule(_load_analysis_usage)
 
 router = APIRouter(prefix="/api", tags=["library"])
 
