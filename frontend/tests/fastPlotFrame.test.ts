@@ -36,6 +36,16 @@ test("only identical-looking numeric marker traces are reduced", () => {
   assert.equal(isUniformMarkerTrace(markers(10, { text: Array(10).fill("a") })), true);
 });
 
+test("traces Plotly would draw differently from a frame keep Plotly's own export", () => {
+  // Spec 132.3 review L8.
+  assert.equal(isUniformMarkerTrace(markers(10, { stackgroup: "one" })), false);
+  assert.equal(isUniformMarkerTrace(markers(10, { cliponaxis: false })), false);
+  assert.equal(isUniformMarkerTrace(markers(10, { marker: { maxdisplayed: 5 } })), false);
+  const shorter = markers(10);
+  shorter.y = (shorter.y as number[]).slice(0, 8);
+  assert.equal(isUniformMarkerTrace(shorter), false);
+});
+
 test("each axis keeps its own extremes, also of points not drawn", () => {
   // x = 9 has no y: Plotly still widens the x axis to it.
   const x = [3, 1, 5, 9, 2];

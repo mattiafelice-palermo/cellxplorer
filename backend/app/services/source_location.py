@@ -89,14 +89,22 @@ NETWORK_STAT_WORKERS = 8
 
 _recent_lock = threading.Lock()
 _recent_stats: dict[str, tuple[Future, list[float | None]]] = {}
-_stat_pool: ThreadPoolExecutor | None = None
+_stat_pools: dict[str, ThreadPoolExecutor] = {}
 
 
-def _pool() -> ThreadPoolExecutor:
-    global _stat_pool
-    if _stat_pool is None:
-        _stat_pool = ThreadPoolExecutor(max_workers=NETWORK_STAT_WORKERS, thread_name_prefix="source-stat")
-    return _stat_pool
+def _pool(key: str) -> ThreadPoolExecutor:
+    """The stat pool of one share or drive (review L5).
+
+    A hung share then holds only its own threads: badge checks of files on
+    other shares never queue behind its stuck stats. Called with
+    ``_recent_lock`` held.
+    """
+    root = os.path.splitdrive(key)[0] or key[:1]
+    pool = _stat_pools.get(root)
+    if pool is None:
+        pool = ThreadPoolExecutor(max_workers=NETWORK_STAT_WORKERS, thread_name_prefix="source-stat")
+        _stat_pools[root] = pool
+    return pool
 
 
 def recent_network_stat(path: str) -> Future:
@@ -114,7 +122,7 @@ def recent_network_stat(path: str) -> Future:
             if answered_at[0] is None or now - answered_at[0] <= RECENT_STAT_SECONDS:
                 return future
         answered: list[float | None] = [None]
-        future = _pool().submit(stat_or_none, path)
+        future = _pool(key).submit(stat_or_none, path)
         _recent_stats[key] = (future, answered)
         if len(_recent_stats) > 4096:
             for old in [k for k, (f, at) in _recent_stats.items() if at[0] is not None][:2048]:

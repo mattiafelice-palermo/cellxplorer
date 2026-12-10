@@ -17,6 +17,9 @@ import time
 # the interval since the previous sample (at least MIN_SAMPLE_SECONDS).
 BUSY_LIMIT = 0.5
 MIN_SAMPLE_SECONDS = 0.25
+# Review L4: an average over a longer gap says little about now, so a
+# previous sample older than this is replaced by a fresh short sample.
+MAX_SAMPLE_AGE_SECONDS = 5.0
 
 _lock = threading.Lock()
 _previous: tuple[float, int, int] | None = None  # (monotonic, idle, total) in 100 ns ticks
@@ -116,8 +119,9 @@ def _system_times() -> tuple[int, int] | None:
 def processor_busy_share() -> float | None:
     """The processor's busy share since the previous sample, or None when unknown.
 
-    The first call (or one sooner than ``MIN_SAMPLE_SECONDS`` after the last
-    sample) takes a short sample of its own.
+    The first call, or one more than ``MAX_SAMPLE_AGE_SECONDS`` after the last
+    sample, takes a short sample of its own; one sooner than
+    ``MIN_SAMPLE_SECONDS`` reuses the last answer.
     """
     global _previous, _last_busy
     with _lock:
@@ -125,8 +129,9 @@ def processor_busy_share() -> float | None:
         current = _system_times()
         if current is None:
             return None
-        if _previous is None or now - _previous[0] < MIN_SAMPLE_SECONDS:
-            if _previous is not None and _last_busy is not None:
+        stale = _previous is not None and now - _previous[0] > MAX_SAMPLE_AGE_SECONDS
+        if _previous is None or stale or now - _previous[0] < MIN_SAMPLE_SECONDS:
+            if not stale and _previous is not None and _last_busy is not None:
                 return _last_busy
             start = current
             time.sleep(MIN_SAMPLE_SECONDS)

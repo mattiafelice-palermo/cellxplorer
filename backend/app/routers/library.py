@@ -1956,8 +1956,8 @@ def _online_only_unread_result(source_job: dict, size: int, mtime_ns: int) -> di
 
 def _source_check_worker(job: dict) -> dict:
     path = Path(job["path"])
-    if not path.exists():
-        return {"id": job["id"], "location_status": "offline", "hash": None}
+    # Review L6: one stat answers "is it there" too; a separate exists() was
+    # another round trip to the share (Python 3.14 does not route it via stat).
     try:
         stat = path.stat()
     except OSError:
@@ -2120,6 +2120,7 @@ def _update_source_check_job(job_id: int, **values) -> None:
 # library as it then is, so no source is updated by both.
 SCHEDULED_STOP_WAIT_SECONDS = 120.0
 SUPERSEDED_MESSAGE = "Stopped for the check you started"
+STOPPING_MESSAGE = "Stopping for the check you started"
 
 
 _wake_condition = threading.Condition()
@@ -2205,10 +2206,14 @@ def _request_scheduled_source_check_stop(params: dict | None = None) -> int | No
                 if params is not None and not _check_covers_scheduled(params, job):
                     return None
                 job["stop_requested"] = True
+                background_job_id = job.get("background_job_id")
                 break
         else:
             return None
     _wake_sleepers()
+    if background_job_id is not None:
+        # Review L1: Activity shows the handover while the check stops.
+        background_jobs.update_job(background_job_id, description=STOPPING_MESSAGE)
     return job_id
 
 
@@ -2220,21 +2225,39 @@ def _wait_for_source_check_to_stop(job_id: int, timeout: float) -> None:
             job = _source_check_jobs.get(job_id)
             if not job or job.get("status") != "running":
                 return
+        # Wake again each step: a stop request that landed between the
+        # sleeper's flag check and the start of its wait (review L2) is then
+        # seen 0.2 s later instead of after its whole delay.
+        _wake_sleepers()
         _sleep(0.2)
         waited += 0.2  # counted, not timed: a test's stand-in returns at once
 
 
-def _close_stopped_source_check(job_id: int) -> None:
-    """Mark what a stopped check left unfinished; the check that took over covers it."""
+def _close_stopped_source_check(job_id: int, *, updates_stopped: bool = False) -> None:
+    """Mark what a stopped check left unfinished; the check that took over covers it.
+
+    Review L7: only a check that really left work undone counts as stopped,
+    and its unfinished Activity items say so instead of staying "processing".
+    """
+    unfinished: list[int] = []
     with _source_check_job_lock:
         job = _source_check_jobs.get(job_id)
         if not job or not job.get("stop_requested"):
             return
         for row in job["files"]:
-            if row["status"] in {"queued", "checking", "waiting_retry"}:
+            if row["status"] in {"queued", "checking", "waiting_retry", "updating"}:
                 row["status"] = "skipped"
                 row["error"] = SUPERSEDED_MESSAGE
+                unfinished.append(row["file_id"])
+        if not unfinished and not updates_stopped:
+            return  # it had finished everything before the request arrived
         job["superseded"] = True
+        background_job_id = job.get("background_job_id")
+    if background_job_id is not None:
+        for file_id in unfinished:
+            background_jobs.update_item(
+                background_job_id, file_id, status="skipped", detail=SUPERSEDED_MESSAGE,
+            )
 
 
 def _update_source_check_file(job_id: int, file_id: int, **values) -> None:
@@ -2796,18 +2819,37 @@ def _run_source_check_job(
     apply_background_thread_priority()
     source_location.forget_recent_stats()  # Spec 132.3 P5
     db = SessionLocal()
+    ready_cell_ids: set[int] = set()
+    updated_file_ids: list[int] = []
+    update_errors: list[dict] = []
+    update_batch_key = uuid4().hex
+    # Spec 132.2 U4: the analyses whose saved plots the updates made
+    # stale, queued for preparation once after the loop.
+    deferred_warmup: set[int] = set()
+    update_done: set[int] = set()
+    update_state = {
+        "background_job_id": (_source_check_job_snapshot(job_id) or {}).get("background_job_id"),
+    }
+
+    def queue_deferred_warmup() -> None:
+        if not deferred_warmup:
+            return
+        try:
+            _load_cache_maintenance().queue_warmup_for_analyses(db, set(deferred_warmup))
+            deferred_warmup.clear()
+        except Exception:  # the updates stand; preparation also runs when idle
+            logger.exception("could not queue saved plots after the source update")
+
+    def record_update_results() -> None:
+        _update_source_check_job(
+            job_id,
+            updated=len(updated_file_ids),
+            updated_file_ids=updated_file_ids,
+            ready_cell_ids=sorted(ready_cell_ids),
+            update_errors=update_errors,
+        )
+
     try:
-        ready_cell_ids: set[int] = set()
-        updated_file_ids: list[int] = []
-        update_errors: list[dict] = []
-        update_batch_key = uuid4().hex
-        # Spec 132.2 U4: the analyses whose saved plots the updates made
-        # stale, queued for preparation once after the loop.
-        deferred_warmup: set[int] = set()
-        update_done: set[int] = set()
-        update_state = {
-            "background_job_id": (_source_check_job_snapshot(job_id) or {}).get("background_job_id"),
-        }
 
         def update_changed_source(file_id: int) -> None:
             """Adopt one changed source (Spec 132.3 P1: also while other files are still copied)."""
@@ -2901,6 +2943,12 @@ def _run_source_check_job(
                 return
             except Exception as exc:  # preserve the remaining updates
                 error = str(exc)
+                # Review L3: a failed commit must not leave the session
+                # unusable for the check's next result or the next update.
+                try:
+                    db.rollback()
+                except Exception:
+                    logger.exception("could not roll back after a failed source update")
 
             with _source_check_job_lock:
                 live = _source_check_jobs.get(job_id)
@@ -3022,12 +3070,14 @@ def _run_source_check_job(
                             and not source_job.get("recheck_only")
                         ):
                             ready_to_update.append(source_job["id"])
-                    if ready_to_update and futures and not _source_check_stop_requested(job_id):
-                        if power_state.boost_allowed():
+                    if ready_to_update and futures:
+                        if not _source_check_stop_requested(job_id) and power_state.boost_allowed():
                             _start_early_update(job_id, update_state)
                             update_changed_source(ready_to_update.pop(0))
                         else:
-                            ready_to_update.clear()  # left to the update pass
+                            # Left to the update pass; never wait with a zero
+                            # timeout on a list that is not drained.
+                            ready_to_update.clear()
 
         snapshot = _source_check_job_snapshot(job_id)
         if snapshot and snapshot["status"] == "running" and snapshot.get("update_after_check"):
@@ -3059,6 +3109,9 @@ def _run_source_check_job(
             try:
                 for file_id in changed_ids:
                     if _source_check_stop_requested(job_id):
+                        update_state["updates_stopped"] = any(
+                            pending not in update_done for pending in changed_ids
+                        )
                         break
                     if file_id in update_done:
                         continue
@@ -3067,20 +3120,10 @@ def _run_source_check_job(
             finally:
                 # Spec 132.2 review M2: queued even when the loop stops early,
                 # so the analyses it already invalidated are prepared.
-                if deferred_warmup:
-                    try:
-                        _load_cache_maintenance().queue_warmup_for_analyses(db, deferred_warmup)
-                    except Exception:  # the updates stand; preparation also runs when idle
-                        logger.exception("could not queue saved plots after the source update")
-            _update_source_check_job(
-                job_id,
-                updated=len(updated_file_ids),
-                updated_file_ids=updated_file_ids,
-                ready_cell_ids=sorted(ready_cell_ids),
-                update_errors=update_errors,
-            )
+                queue_deferred_warmup()
+            record_update_results()
             snapshot = _source_check_job_snapshot(job_id)
-        _close_stopped_source_check(job_id)
+        _close_stopped_source_check(job_id, updates_stopped=bool(update_state.get("updates_stopped")))
         snapshot = _source_check_job_snapshot(job_id)
         if snapshot and snapshot["status"] == "running":
             _update_source_check_job(
@@ -3118,7 +3161,10 @@ def _run_source_check_job(
                 category="source",
                 action="check_update_sources" if snapshot.get("update_after_check") else "check_sources",
                 message=(
-                    f"Checked {_source_scope_subject(snapshot)} and updated "
+                    f"{SUPERSEDED_MESSAGE} after checking {snapshot['completed']} and updating "
+                    f"{snapshot.get('updated', 0)} sources"
+                    if snapshot.get("superseded")
+                    else f"Checked {_source_scope_subject(snapshot)} and updated "
                     f"{snapshot.get('updated', 0)} changed sources"
                     if snapshot.get("update_after_check")
                     else (
@@ -3151,6 +3197,7 @@ def _run_source_check_job(
                     "updated_file_ids": snapshot.get("updated_file_ids", []),
                     "ready_cell_ids": snapshot.get("ready_cell_ids", []),
                     "update_errors": snapshot.get("update_errors", []),
+                    "superseded": bool(snapshot.get("superseded")),
                     "source_scope": snapshot.get("source_scope", "all_ordered_sources"),
                     "source_cell_ids": snapshot.get("source_cell_ids", []),
                     "skipped_detached_source_ids": snapshot.get("skipped_detached_source_ids", []),
@@ -3163,6 +3210,15 @@ def _run_source_check_job(
             )
             db.commit()
     except Exception as exc:
+        # Review L3: files updated early (Spec 132.3 P1) before the check
+        # failed keep their follow-up: plots queued, updated Cells reported.
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        queue_deferred_warmup()
+        if updated_file_ids or update_errors:
+            record_update_results()
         _update_source_check_job(
             job_id,
             status="failed",
@@ -3339,6 +3395,9 @@ def _start_after_scheduled_check_stops(superseded_id: int, params: dict) -> dict
             job_id, [], params, now=now, background_job_id=None, worker_count=1,
             skipped_complete=0, source_cell_ids=[],
         )
+        # Review L1: the files are counted once the automatic check stopped;
+        # until then the app says it is waiting instead of "0 files".
+        _source_check_jobs[job_id]["waiting_for_job_id"] = superseded_id
         _latest_source_check_job_id = job_id
 
     def wait_then_run() -> None:

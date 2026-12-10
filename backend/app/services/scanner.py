@@ -1582,7 +1582,11 @@ def _update_source_from_path(
     previous_hash = sf.hash
     previous_cycles = sf.cycle_count
     p = Path(sf.path)
-    if not p.exists():
+    # Review L6: when the adoption check has just found the source at the
+    # copy's size and date, asking the share again whether it exists is a
+    # wasted round trip; a file gone since then still fails the guards.
+    confirmed = check_copy is not None and check_copy.source_confirmed
+    if not confirmed and not p.exists():
         source_location.set_location_status(sf, "offline")
         db.commit()
         return sf

@@ -30,7 +30,7 @@ summarizes their accumulated changes since published Alpha.3.
 ### Improvements
 
 - Check and update is faster again: a changed file is updated as soon as it has been copied, while the next files are still being copied (only on mains power, outside energy saving, with the computer otherwise idle), and each changed network file is asked about 4 times instead of 6. On the simulated library of 72 growing test files it took 38 s instead of 54 s, with the same processor time.
-- A Check and update of the whole library started while the automatic check is running now takes over from it instead of running alongside it, so the two no longer update the same files. The automatic check then runs again once yours has finished, so its retries of still-growing files are not lost.
+- A Check and update of the whole library started while the automatic check is running now takes over from it instead of running alongside it, so the two no longer update the same files. The automatic check then runs again once yours has finished, so its retries of still-growing files are not lost. While it waits for the automatic check to stop, the message says so, and Activity shows the automatic check stopping.
 - Saved-plot thumbnails and portable images are made about four times faster and look the same. On mains power with the computer idle, the next plot starts at once instead of after a 2 s pause.
 - Opening an analysis on a network share is faster: its plots share one check of each source file instead of checking every file once per plot.
 

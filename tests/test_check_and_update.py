@@ -332,7 +332,7 @@ class ReviewFixTests(_UpdateCase):
         cache.discard_registration_copy(copy)
 
 
-class CheckAndUpdateJobTests(_UpdateCase):
+class _JobCase(_UpdateCase):
     """The real job over a network folder (review L7/M2)."""
 
     def setUp(self):
@@ -396,6 +396,8 @@ class CheckAndUpdateJobTests(_UpdateCase):
             background_jobs.clear_jobs()
         return job, enqueue, unchanged_io
 
+
+class CheckAndUpdateJobTests(_JobCase):
     def test_each_grown_file_is_read_once_and_plots_are_queued_once(self):
         reads = []
         real_copy = cache.copy_source_to_staging
@@ -419,13 +421,15 @@ class CheckAndUpdateJobTests(_UpdateCase):
 
     def test_a_grown_file_is_asked_about_four_times_in_the_whole_job(self):
         """Spec 132.3 P2: the check's stat, the copy's closing stat, the adoption
-        check and the build's post-write guard (it was six)."""
+        check and the build's post-write guard (it was six), and no separate
+        existence checks (review L6: two more reached the share before)."""
         with _SourceIO(self.paths[0]) as grown_io:
             job, _enqueue, _unchanged = self.run_job()
         self.assertEqual(job["status"], "completed", job.get("error"))
         self.assertEqual(job["updated"], 2)
         self.assertEqual(grown_io.opens, 1)
         self.assertEqual(grown_io.stats, 4)
+        self.assertEqual(grown_io.exists, 0)
 
     def test_a_scheduled_check_asked_to_stop_updates_nothing_and_says_so(self):
         """Spec 132.3 P3: the automatic check stops at its next boundary."""
@@ -607,6 +611,176 @@ class CheckAndUpdateJobTests(_UpdateCase):
         self.assertEqual(enqueue.call_args.args[1], {self.analysis.id})
         self.assertEqual(library._check_copies, {})
         self.assertEqual(self.staging_entries(), [])
+
+
+class ReviewLowFixTests(_JobCase):
+    """Spec 132.3 review round 1, Low findings fixed at the owner's request."""
+
+    def _params(self, **overrides):
+        params = dict(
+            cell_ids=None, include_complete=False, update_after_check=True, scan_mode="checksum",
+            batch_size=100, stability_seconds=5.0, trigger="manual", source_scope="all_ordered_sources",
+            low_impact=True, retry_count=0, retry_delay_seconds=300, retry_deadline_at=None, contract="mine",
+        )
+        params.update(overrides)
+        return params
+
+    def _install_scheduled(self, **values):
+        scheduled = {"id": 900, "status": "running", "trigger": "scheduled", "files": [],
+                     "update_after_check": True, **values}
+        with library._source_check_job_lock:
+            library._source_check_jobs.clear()
+            library._source_check_jobs[900] = scheduled
+        return scheduled
+
+    def tearDown(self):
+        with library._source_check_job_lock:
+            library._source_check_jobs.clear()
+            library._latest_source_check_job_id = None
+        background_jobs.clear_jobs()
+        super().tearDown()
+
+    def test_l1_a_waiting_check_says_it_waits_and_activity_shows_the_handover(self):
+        background_jobs.clear_jobs()
+        background_id = background_jobs.create_job(
+            kind="source_check_update", title="Checking and updating sources",
+            description="Checking current source for 3 cells", total=3,
+        )
+        scheduled = self._install_scheduled(background_job_id=background_id)
+
+        class NotStarted:
+            def __init__(self, **_):
+                pass
+
+            def start(self):
+                pass
+
+        params = self._params()
+        with patch.object(library, "_JobThread", NotStarted):
+            stopped = library._request_scheduled_source_check_stop(params)
+            waiting = library._start_after_scheduled_check_stops(stopped, params)
+        self.assertTrue(scheduled["stop_requested"])
+        self.assertEqual(waiting["waiting_for_job_id"], 900)
+        self.assertEqual(background_jobs.get_job(background_id)["description"], library.STOPPING_MESSAGE)
+
+    def test_l2_a_stop_request_missed_by_a_sleeper_is_repeated(self):
+        """The sleeper read its generation after the wake: it would sleep its
+        whole delay. The waiting check wakes it again within a step."""
+        import threading
+        import time as _time
+
+        scheduled = self._install_scheduled(stop_requested=True)
+        slept: list[float] = []
+
+        def sleeper():
+            started = _time.monotonic()
+            library._sleep(30)  # began after the first wake: misses it
+            slept.append(_time.monotonic() - started)
+            scheduled["status"] = "completed"
+
+        thread = threading.Thread(target=sleeper, daemon=True)
+        thread.start()
+        _time.sleep(0.05)
+        library._wait_for_source_check_to_stop(900, 10.0)
+        thread.join(5)
+        self.assertTrue(slept, "the sleeper was never woken")
+        self.assertLess(slept[0], 5.0)
+
+    def test_l3_a_check_that_fails_after_early_updates_keeps_their_follow_up(self):
+        real_record = library._record_source_check_result
+        slow = str(self.paths[2])
+
+        def record(job_id, db, source_job, result):
+            if source_job["path"] == slow:
+                raise RuntimeError("database is locked")
+            return real_record(job_id, db, source_job, result)
+
+        import threading
+
+        first_update = threading.Event()
+        real_worker = library._source_check_worker
+        real_update = scanner.update_source_from_path
+
+        def worker(source_job):
+            if source_job["path"] == slow:
+                first_update.wait(30)
+            return real_worker(source_job)
+
+        def update(db, sf, **kwargs):
+            try:
+                return real_update(db, sf, **kwargs)
+            finally:
+                first_update.set()
+
+        job, enqueue, _unchanged = self.run_job([
+            patch.object(library, "_source_check_worker", worker),
+            patch.object(scanner, "update_source_from_path", update),
+            patch.object(library, "_record_source_check_result", record),
+            patch.object(library.power_state, "boost_allowed", lambda: True),
+            patch.object(library, "cell_source_check_worker_count", lambda *a, **k: 3),
+        ])
+        self.assertEqual(job["status"], "failed")
+        self.assertGreaterEqual(len(job["updated_file_ids"]), 1, job)
+        self.assertTrue(job["ready_cell_ids"])
+        self.assertEqual(enqueue.call_count, 1, "plots of the early updates are still queued")
+
+    def test_l7_a_check_that_finished_before_the_request_is_not_called_stopped(self):
+        scheduled = self._install_scheduled(
+            stop_requested=True,
+            files=[{"file_id": 1, "status": "ready", "error": None}],
+        )
+        library._close_stopped_source_check(900)
+        self.assertFalse(scheduled.get("superseded"))
+        library._close_stopped_source_check(900, updates_stopped=True)
+        self.assertTrue(scheduled.get("superseded"))
+
+    def test_l7_unfinished_activity_items_say_why(self):
+        background_jobs.clear_jobs()
+        background_id = background_jobs.create_job(
+            kind="source_check", title="Checking sources", description="Checking", total=2,
+            items=[{"id": 1, "label": "a"}, {"id": 2, "label": "b"}],
+        )
+        background_jobs.update_item(background_id, 2, status="processing")
+        scheduled = self._install_scheduled(
+            stop_requested=True, background_job_id=background_id,
+            files=[{"file_id": 1, "status": "ready", "error": None},
+                   {"file_id": 2, "status": "checking", "error": None}],
+        )
+        library._close_stopped_source_check(900)
+        self.assertTrue(scheduled["superseded"])
+        items = {item["id"]: item for item in background_jobs.get_job(background_id)["items"]}
+        self.assertEqual(items["2"]["status"], "skipped")
+        self.assertEqual(items["2"]["detail"], library.SUPERSEDED_MESSAGE)
+        self.assertNotEqual(items["1"]["status"], "skipped")
+
+
+class PowerAndStatPoolTests(unittest.TestCase):
+    def test_l4_an_old_processor_sample_is_replaced_by_a_fresh_one(self):
+        from app.services import power_state
+
+        clock = [1000.0]
+        times = iter([(500, 1000), (500, 2000)])  # idle, total ticks
+
+        with patch.object(power_state.time, "monotonic", lambda: clock[0]), \
+                patch.object(power_state.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds)), \
+                patch.object(power_state, "_system_times", lambda: next(times)), \
+                patch.object(power_state, "_previous", (0.0, 0, 0)), \
+                patch.object(power_state, "_last_busy", 0.0):
+            # The previous sample is 1000 s old: averaging since then would say
+            # 50 % busy; a fresh sample over the last 0.25 s sees 100 % busy.
+            busy = power_state.processor_busy_share()
+        self.assertEqual(busy, 1.0)
+
+    def test_l5_each_share_has_its_own_stat_threads(self):
+        from app.services import source_location
+
+        first = source_location._pool(os.path.normcase(r"\\server-a\share\x.ndax"))
+        same = source_location._pool(os.path.normcase(r"\\server-a\share\y.ndax"))
+        other = source_location._pool(os.path.normcase(r"\\server-b\share\x.ndax"))
+        drive = source_location._pool(os.path.normcase(r"Z:\data\x.ndax"))
+        self.assertIs(first, same)
+        self.assertIsNot(first, other)
+        self.assertIsNot(first, drive)
 
 
 class DeferredWarmupTests(_UpdateCase):

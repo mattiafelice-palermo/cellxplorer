@@ -1604,7 +1604,9 @@ export function LibraryPage() {
       qc.setQueryData(["source-check-job"], job);
       qc.invalidateQueries({ queryKey: ["background-jobs"] });
       notifications.show({
-        message: variables.updateAfterCheck
+        message: job.waiting_for_job_id != null
+          ? "Starting once the automatic check has stopped."
+          : variables.updateAfterCheck
           ? `Checking and updating ${job.total} source file${job.total === 1 ? "" : "s"}.`
           : `Checking ${job.total} source file${job.total === 1 ? "" : "s"}.`,
         color: "teal",
@@ -1615,7 +1617,10 @@ export function LibraryPage() {
 
   useEffect(() => {
     const job = sourceCheckJob.data;
-    if (!job || job.status !== "completed" || handledSourceCheckJob.current === job.id) return;
+    // A check that failed after it had already updated files (Spec 132.3 P1)
+    // still refreshes what those updates changed.
+    const failedAfterUpdates = job?.status === "failed" && (job.updated_file_ids?.length ?? 0) > 0;
+    if (!job || (job.status !== "completed" && !failedAfterUpdates) || handledSourceCheckJob.current === job.id) return;
     handledSourceCheckJob.current = job.id;
 
     if (job.update_after_check) {

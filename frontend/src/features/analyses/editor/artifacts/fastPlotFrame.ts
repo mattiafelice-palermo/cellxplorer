@@ -25,12 +25,19 @@ export function isUniformMarkerTrace(trace: Trace): boolean {
   if ((trace.type ?? "scatter") !== "scatter" || trace.mode !== "markers") return false;
   if (trace.visible !== undefined && trace.visible !== true) return false;
   if (trace.fill !== undefined && trace.fill !== "none") return false;
+  // Review L8: a stack group is filled by Plotly even without "fill", and
+  // clipping off the axes hides points the frame cannot know about.
+  if (trace.stackgroup !== undefined && trace.stackgroup !== null && trace.stackgroup !== "") return false;
+  if (trace.cliponaxis === false) return false;
   const { x, y } = trace;
   if (!Array.isArray(x) || !Array.isArray(y)) return false;
+  // Plotly sizes the axes over the shorter of the two; keep to the plain case.
+  if (x.length !== y.length) return false;
   if (!x.every(isNumberOrMissing) || !y.every(isNumberOrMissing)) return false;
   const marker = (trace.marker ?? {}) as Record<string, unknown>;
   if (PER_POINT_MARKER_KEYS.some((key) => Array.isArray(marker[key]))) return false;
   if (marker.colorscale !== undefined || marker.gradient !== undefined) return false;
+  if (marker.maxdisplayed !== undefined && marker.maxdisplayed !== 0) return false;
   const line = (marker.line ?? {}) as Record<string, unknown>;
   if (Array.isArray(line.color) || Array.isArray(line.width)) return false;
   if (PER_POINT_TRACE_KEYS.some((key) => trace[key] !== undefined && trace[key] !== null)) return false;

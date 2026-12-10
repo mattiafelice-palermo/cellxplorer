@@ -564,6 +564,9 @@ class _SourceIO:
         self.stats = 0
         self.opens = 0
         self.lean_opens = 0
+        # Spec 132.3 review L6: on Python 3.14 Path.exists() does not go
+        # through os.stat, so existence checks are counted on their own.
+        self.exists = 0
         self._patches = []
 
     def _matches(self, value) -> bool:
@@ -578,6 +581,12 @@ class _SourceIO:
 
     def __enter__(self):
         real_stat, real_open, real_os_open = os.stat, builtins.open, os.open
+        real_exists = os.path.exists
+
+        def counting_exists(path, *args, **kwargs):
+            if self._matches(path):
+                self.exists += 1
+            return real_exists(path, *args, **kwargs)
 
         def counting_stat(path, *args, **kwargs):
             if self._matches(path):
@@ -601,6 +610,7 @@ class _SourceIO:
             patch.object(builtins, "open", counting_open),
             patch.object(io, "open", counting_open),
             patch.object(os, "open", counting_os_open),
+            patch.object(os.path, "exists", counting_exists),
         ]
         for item in self._patches:
             item.start()

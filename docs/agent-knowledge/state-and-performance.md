@@ -841,8 +841,11 @@ Local imports keep the serial, direct-read paths.
   file costs four file-info checks in the whole job (check, copy, adoption check, the build's
   post-write guard). A staged build skips the pre-write guard (its cache is keyed by the copy's
   verified hash), and `scanner.CheckCopy(source_confirmed=True)` lets the reuse test skip its stat
-  when the adoption check just found the same size and date; `tests/test_check_and_update.py` counts
-  them. With `update_after_check` (checksum mode) a changed file is adopted as soon as its copy
+  when the adoption check just found the same size and date (and `scanner` then skips its
+  `exists()`); `tests/test_check_and_update.py` counts them. On Python 3.14 for Windows
+  `Path.exists()` calls `nt._path_exists`, not `os.stat`, so a stat counter misses it:
+  `test_network_import._SourceIO` counts `os.path.exists` separately (`exists`), and a worker that
+  needs "is it there" should catch `OSError` from its one `stat()` instead of asking twice. With `update_after_check` (checksum mode) a changed file is adopted as soon as its copy
   arrives, still one update at a time on the job thread, but only while
   `services/power_state.boost_allowed()` (mains power, energy saver, "Power saver" plan and "Best
   power efficiency" mode off, processor under 50 % busy, per Spec 132.2 D3); otherwise updates wait
@@ -851,15 +854,20 @@ Local imports keep the serial, direct-read paths.
   `_request_scheduled_source_check_stop` wakes), waits for it to stop, then builds its file list from
   a fresh session; the stopped job ends `superseded`, and `source_monitor` records that status and
   makes the run due again at once (it starts after the user's check, through the idle gate). Request-path badge stats share each network
-  path's answer for `source_location.RECENT_STAT_SECONDS` (5 s) through one pool; any
-  `set_location_status`, source check or source update forgets it.
+  path's answer for `source_location.RECENT_STAT_SECONDS` (5 s) through one pool of 8 threads per
+  share or drive (a hung share holds only its own threads); any `set_location_status`, source check
+  or source update forgets it. A user's check waiting for the scheduled one has `waiting_for_job_id`
+  (the toast says it waits); `_wait_for_source_check_to_stop` wakes the sleepers on every 0.2 s step,
+  so a stop request that lands just before a sleeper starts its wait is not missed.
 - **Saved-plot images (Spec 132.3 P4).** `artifacts/fastPlotImages.ts` builds the portable SVG and
   both thumbnails from a Plotly frame (`fastPlotFrame.ts`: each uniform numeric marker trace keeps
   only its per-axis extremes, so autorange is unchanged) and places the other points with
   `_fullLayout[axis].c2p`, rounded to two decimals, after checking every frame point sits exactly
   there and looks the same. The SVG is pixel-identical to `Plotly.toImage`; thumbnails paint filled
   points on a canvas, stroked traces as their own SVG layer. Any failed check (non-linear axis,
-  per-point styles, unexpected elements, too few points) returns null and the caller uses
+  per-point styles, stack groups, `cliponaxis: false`, `marker.maxdisplayed`, x/y of unequal
+  length, hidden elements or `url(...)` fills on the canvas, unexpected elements, too few points)
+  returns null and the caller uses
   `plotImages.portableSvg` as before. Verify changes with the 36-plot pixel comparison described in
   the 132.3 spec, not by eye. `CacheWarmupCoordinator` starts the next task at once when
   `/warmup/complete` returns `continue_now`.

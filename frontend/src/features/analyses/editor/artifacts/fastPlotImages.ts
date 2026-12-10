@@ -36,7 +36,26 @@ type PlotlyInternals = {
   Snapshot: { toSVG(root: HTMLElement, format: string, scale: number): string };
 };
 
-type FullTrace = { index: number; visible: unknown; type: string; xaxis: string; yaxis: string };
+type FullTrace = {
+  index: number;
+  visible: unknown;
+  type: string;
+  xaxis: string;
+  yaxis: string;
+  cliponaxis?: boolean;
+  fill?: string;
+  stackgroup?: string;
+  marker?: { maxdisplayed?: number };
+};
+
+/** Review L8: an axis declared log, date or category cannot use the frame. */
+function declaresOtherAxisType(layout: Record<string, unknown> | undefined): boolean {
+  return Object.entries(layout ?? {}).some(([key, value]) => {
+    if (!/^[xy]axis\d*$/.test(key) || !value || typeof value !== "object") return false;
+    const type = (value as { type?: unknown }).type;
+    return type !== undefined && type !== "linear" && type !== "-";
+  });
+}
 type Axis = { c2p(value: number): number; type?: string };
 type Graph = HTMLElement & { _fullData?: FullTrace[]; _fullLayout?: Record<string, unknown> };
 
@@ -75,6 +94,7 @@ async function drawFrame(
   height: number,
 ): Promise<{ doc: Document; groups: PointGroup[] } | null> {
   const data = figure.data as unknown as Record<string, unknown>[];
+  if (declaresOtherAxisType(figure.layout as Record<string, unknown> | undefined)) return null;
   const frame = plotFrame(data);
   if (!frame) return null;
   const root = document.createElement("div") as Graph;
@@ -99,6 +119,16 @@ async function drawFrame(
     const bySubplot = new Map<string, FullTrace[]>();
     for (const trace of fullData) {
       if (trace.visible !== true || trace.type !== "scatter") continue;
+      // Review L8: with points not clipped to the axes Plotly hides those off
+      // the axes one by one; the frame's placed points would not be hidden.
+      if (trace.cliponaxis === false) return null;
+      if (frame.kept[trace.index] && (
+        (trace.fill !== undefined && trace.fill !== "none") ||
+        trace.stackgroup ||
+        (trace.marker?.maxdisplayed ?? 0) > 0
+      )) {
+        return null;
+      }
       const key = `${trace.xaxis}${trace.yaxis}`;
       bySubplot.set(key, [...(bySubplot.get(key) ?? []), trace]);
     }
@@ -254,6 +284,11 @@ function canvasGroups(doc: Document, groups: PointGroup[]): CanvasGroup[] | null
       if (element.localName !== "path") return null;
       const trace = element.closest("g.trace");
       if (!trace || !traceSet.has(trace)) return null;
+      // Review L8: the canvas cannot paint a hidden element or a gradient or
+      // pattern fill; such plots keep the exact SVG raster.
+      if (element.getAttribute("display") || styleOf(element).display) return null;
+      const fill = styleOf(element).fill || element.getAttribute("fill") || "";
+      if (fill.includes("url(")) return null;
       if (strokeShows(element)) stroked.add(trace);
       if (element.getAttribute("clip-path") || element.getAttribute("mask") || element.getAttribute("filter")) {
         return null;
@@ -370,11 +405,23 @@ async function canvasThumbnail(
   if (!parts) return null;
   const layerSvgs = work.map((group) => (group.layer ? traceLayerSvg(doc, group.layer, groups) : null));
   if (work.some((group, index) => group.layer && !layerSvgs[index])) return null;
-  const [below, above, ...layers] = await Promise.all([
+  // Review L9: every image that did load is released, also when another
+  // failed to load.
+  const settled = await Promise.allSettled([
     loadSvgImage(parts.below),
     loadSvgImage(parts.above),
     ...layerSvgs.map((svg) => (svg ? loadSvgImage(svg) : Promise.resolve(null))),
   ]);
+  const loaded = settled.map((result) => (result.status === "fulfilled" ? result.value : null));
+  if (settled.some((result) => result.status === "rejected")) {
+    loaded.forEach((image) => image?.release());
+    return null;
+  }
+  const [below, above, ...layers] = loaded as [
+    NonNullable<(typeof loaded)[number]>,
+    NonNullable<(typeof loaded)[number]>,
+    ...(typeof loaded)[number][],
+  ];
   try {
     const { canvas, context } = whiteCanvas(width, height);
     const fit = fitInto(width, height, sourceWidth, sourceHeight);
