@@ -25,6 +25,13 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.78 - 2026-12-10
+
+### Fixes
+
+- Check and update no longer says a file "matches the registered checksum" when it skipped the file because its size and date had not changed; it now says the file was not read. A recorded size and date that do not belong to the registered file no longer let a file be skipped.
+- An update from a check copy held for over an hour no longer fails because the copy was cleaned up meanwhile.
+
 ## 0.29.0-alpha.77 - 2026-12-10
 
 ### Improvements

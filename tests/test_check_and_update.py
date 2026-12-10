@@ -109,6 +109,40 @@ class CheckCopyUpdateTests(_UpdateCase):
         self.assertLessEqual(io_count.stats, 4)
         self.assertEqual(self.staging_entries(), [])
 
+    def test_a_check_copy_held_over_an_hour_survives_the_staging_sweep(self):
+        # Spec 132.2 review L4a: the sweep used to be able to remove a reused
+        # copy between the reuse decision and the header read.
+        path = _write_source(self.share / "cell.ndax", "cycles_time_steps.ndax", "grown-old")
+        source = self.register(path)
+        real_header = parsing.read_header_metadata
+
+        def sweep_then_read(header_path, *args, **kwargs):
+            cache.sweep_staging()
+            return real_header(header_path, *args, **kwargs)
+
+        with network_paths.treat_as_network(self.share):
+            held = self.check_copy(path)
+            two_hours_ago = time.time() - 7200
+            os.utime(held.path, (two_hours_ago, two_hours_ago))
+            os.utime(held.path.parent, (two_hours_ago, two_hours_ago))
+            with patch.object(parsing, "read_header_metadata", sweep_then_read), _SourceIO(path) as io_count:
+                updated = scanner.update_source_from_path(self.db, source, check_copy=held)
+        self.assertEqual(updated.parse_status, "parsed", updated.parse_error)
+        self.assertEqual(updated.hash, held.fingerprint.hash)
+        self.assertEqual(io_count.opens, 0, "the claimed copy is parsed; the share is not read again")
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_a_check_copy_the_sweep_already_removed_is_copied_again(self):
+        path = _write_source(self.share / "cell.ndax", "cycles_time_steps.ndax", "grown-gone")
+        source = self.register(path)
+        with network_paths.treat_as_network(self.share):
+            held = self.check_copy(path)
+            cache.discard_registration_copy(held.path)
+            updated = scanner.update_source_from_path(self.db, source, check_copy=held)
+        self.assertEqual(updated.parse_status, "parsed", updated.parse_error)
+        self.assertEqual(updated.hash, parsing.compute_hash(path))
+        self.assertEqual(self.staging_entries(), [])
+
     def test_a_confirmed_check_copy_asks_the_share_only_after_the_writes(self):
         """Spec 132.3 P2: with the source just confirmed by the caller, the update
         reuses the copy without a stat and the build skips its pre-write guard;
@@ -229,7 +263,20 @@ class CheckWorkerTests(_UpdateCase):
             result = library._source_check_worker(self.job(source, skip_unchanged=True))
         self.assertEqual(result["location_status"], "online")
         self.assertNotIn("hashed", result)
+        self.assertTrue(result["not_read"])
         self.assertEqual(io_count.opens, 0)
+
+    def test_a_recorded_stat_that_is_not_the_registered_contents_is_hashed(self):
+        # Spec 132.2 review L3: the stored stat must agree with the registered size.
+        path = _write_source(self.share / "cell.ndax", "cycles_time_steps.ndax", "other")
+        stat = path.stat()
+        source = self.register(path)
+        source.observed_size, source.observed_mtime_ns = stat.st_size, stat.st_mtime_ns
+        result = library._source_check_worker(
+            self.job(source, skip_unchanged=True, registered_size=stat.st_size + 1)
+        )
+        self.assertTrue(result["hashed"])
+        self.assertNotIn("not_read", result)
 
     def test_a_moved_date_is_hashed(self):
         path = _write_source(self.share / "cell.ndax", "cycles_time_steps.ndax", "moved")
@@ -398,6 +445,15 @@ class _JobCase(_UpdateCase):
 
 
 class CheckAndUpdateJobTests(_JobCase):
+    def test_the_unchanged_file_says_it_was_not_read(self):
+        # Spec 132.2 review L2: Activity does not claim a checksum that was not computed.
+        with patch.object(background_jobs, "record_result", wraps=background_jobs.record_result) as record:
+            job, _enqueue, _io = self.run_job()
+        self.assertEqual(job["status"], "completed", job.get("error"))
+        details = {call.args[1]: call.kwargs.get("detail") for call in record.call_args_list}
+        self.assertEqual(details[self.sources[2].id], library.UNCHANGED_NOT_READ_DETAIL)
+        self.assertNotEqual(details.get(self.sources[0].id), library.UNCHANGED_NOT_READ_DETAIL)
+
     def test_each_grown_file_is_read_once_and_plots_are_queued_once(self):
         reads = []
         real_copy = cache.copy_source_to_staging

@@ -1954,6 +1954,9 @@ def _online_only_unread_result(source_job: dict, size: int, mtime_ns: int) -> di
     return {"id": source_job["id"], "location_status": ONLINE_ONLY_CHECK_STATUS, "hash": None}
 
 
+# Spec 132.2 review L2: what a source skipped for an unchanged size and date shows.
+UNCHANGED_NOT_READ_DETAIL = "Size and date unchanged since the last check; not read"
+
 def _source_check_worker(job: dict) -> dict:
     path = Path(job["path"])
     # Review L6: one stat answers "is it there" too; a separate exists() was
@@ -1964,9 +1967,17 @@ def _source_check_worker(job: dict) -> dict:
         return {"id": job["id"], "location_status": "offline", "hash": None}
     if (
         job.get("skip_unchanged")
-        and job.get("location_status") not in {"changed", "offline", "changing"}
-        and job.get("observed_mtime_ns") is not None
-        and (job.get("observed_size"), job.get("observed_mtime_ns")) == (stat.st_size, stat.st_mtime_ns)
+        and job.get("location_status") not in {"offline", "changing"}
+        and source_location.snapshot_matches_registered(
+            # Spec 132.2 review L3: the stored stat counts only when it is the
+            # registered content's (its size agrees), as for metadata checks.
+            status=job.get("location_status"),
+            observed_size=job.get("observed_size"),
+            observed_mtime_ns=job.get("observed_mtime_ns"),
+            registered_size=job.get("registered_size"),
+            size=stat.st_size,
+            mtime_ns=stat.st_mtime_ns,
+        )
     ):
         # Spec 132.2 D4: the size and date the last check recorded are
         # unchanged, so the source is not read; the rule automatic checks use.
@@ -1976,6 +1987,7 @@ def _source_check_worker(job: dict) -> dict:
             "hash": job["hash"],
             "size": stat.st_size,
             "mtime_ns": stat.st_mtime_ns,
+            "not_read": True,
         }
     if stat_cloud_only(stat):
         unread = _online_only_unread_result(job, stat.st_size, stat.st_mtime_ns)
@@ -2391,7 +2403,10 @@ def _record_source_check_result(job_id: int, db: Session, source_job: dict, resu
             source_job["id"],
             status=display_status,
             detail=(
-                "Source matches the registered checksum"
+                # Spec 132.2 review L2: a source skipped by D4 was not read.
+                UNCHANGED_NOT_READ_DETAIL
+                if status == "online" and result.get("not_read")
+                else "Source matches the registered checksum"
                 if status == "online"
                 else "Source was still changing and will be checked again"
                 if status == "deferred"
@@ -2466,7 +2481,9 @@ def _record_source_retry_result(
                 else status
             ),
             detail=(
-                "Source is stable and matches the registered checksum"
+                UNCHANGED_NOT_READ_DETAIL
+                if status == "online" and result.get("not_read")
+                else "Source is stable and matches the registered checksum"
                 if status == "online"
                 else "Source is still changing"
                 if status == "deferred"

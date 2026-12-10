@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import threading
 import traceback
 from collections import deque
@@ -1540,6 +1541,28 @@ def _check_copy_reusable(source: Path, check_copy: CheckCopy) -> bool:
     return (current.st_size, current.st_mtime_ns) == (fingerprint.size, fingerprint.mtime_ns)
 
 
+def _claim_check_copy(copy: Path) -> Path | None:
+    """Move a reused check copy where the staging sweep cannot remove it.
+
+    Spec 132.2 review L4a: the sweep removes staging folders untouched for an
+    hour, so a copy held that long could vanish between the reuse decision and
+    the header read, failing the update. As the build does with a
+    registration copy, the folder is touched and the file moved into a fresh
+    folder; when either fails (the sweep got there first) the update makes a
+    fresh copy instead. Returns the copy's new path, or None.
+    """
+    folder = cache.registration_copy_owner(copy)
+    if folder is None:
+        return None
+    try:
+        os.utime(folder)
+        claimed = cache.move_into_new_staging_dir(copy)
+    except OSError:
+        return None
+    shutil.rmtree(folder, ignore_errors=True)
+    return claimed
+
+
 def _copy_network_source(source: Path) -> tuple[parsing.SourceFingerprint, Path] | None:
     """Hash a network source into a local copy; None to hash it in place."""
     if not network_paths.is_network_path(source):
@@ -1597,8 +1620,13 @@ def _update_source_from_path(
         )
     copy: Path | None = None
     try:
-        if check_copy is not None and _check_copy_reusable(p, check_copy):
-            fingerprint, copy = check_copy.fingerprint, check_copy.path
+        claimed = (
+            _claim_check_copy(check_copy.path)
+            if check_copy is not None and _check_copy_reusable(p, check_copy)
+            else None
+        )
+        if claimed is not None:
+            fingerprint, copy = check_copy.fingerprint, claimed
         else:
             staged = _copy_network_source(p)
             if staged is not None:
@@ -1625,6 +1653,7 @@ def _update_source_from_path(
         metadata_only = parsing.source_metadata_only(meta)
         pending_biologic_candidate = parsing.source_metadata_cycling_pending(meta)
         read_mode = {"read_mode": parsing.source_read_mode(sf)} if parsing.source_read_mode(sf) != "safe" else {}
+        handed_over: Path | None = None
         try:
             if metadata_only:
                 info = None
@@ -1641,6 +1670,10 @@ def _update_source_from_path(
                 parsing.assert_source_fingerprint(p, fingerprint, verify_hash=False)
                 info = cache.build(new_hash, p, expected_fingerprint=fingerprint, **read_mode)
         except Exception as exc:
+            # The build removes the copy it was handed; a build that failed
+            # before taking it (or a claimed copy's new folder) must not leak.
+            if handed_over is not None:
+                cache.discard_registration_copy(handed_over)
             # Do not replace a usable SourceFile identity until its replacement
             # cache was built against the same stable fingerprint.
             logger.error("update parse failed for %s\n%s", sf.path, traceback.format_exc())
