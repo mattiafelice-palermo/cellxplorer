@@ -1746,7 +1746,13 @@ the gaps undefined, so a digest of it is not stable. B's digest is recorded only
 incremental build, so a file that never grows pays only the pointer write. Every mismatch (no
 pointer, other parser identity or cache versions, missing or unreadable previous cache, a single
 previous cycle, changed earlier rows, non-Neware, `force`) is a full build; outcomes are counted in
-`incremental_build.statistics()`. `tests/test_incremental_cache.py` proves byte equality on every
+`incremental_build.statistics()`. A digest recorded after an A build needs a second read of the
+file; it is kept only when that read saw the parsed record count and indexes and a direct source
+still has the build's size and modification time, or a file rewritten in that moment would let
+the next growth join old rows to new bytes. `cache.protect_hash_from_cleanup` counts protectors per
+hash, because the incremental read protects a hash other threads may also protect. Cache
+maintenance prunes pointers whose cache folder is gone (`incremental_build.prune_pointers`).
+`tests/test_incremental_cache.py` proves byte equality on every
 golden source at many growth points; `scripts/profile_incremental_build.py` measures it. The
 remaining build cost is mostly per-row Python loops (`time_capacity_derived.phase_capacity`,
 `encode_phases`, the layout index's `_consecutive_time_metadata` and step sets) plus the whole

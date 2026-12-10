@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import sys
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -129,14 +130,18 @@ class IncrementalCacheTests(unittest.TestCase):
         return file_hash
 
     def _fresh(self, version: Path, file_hash: str) -> None:
-        other = self.root / "fresh-source" / version.name
-        other.parent.mkdir(exist_ok=True)
+        # Its own folder per content, so no earlier fresh build left a pointer for it.
+        other = self.root / "fresh-source" / file_hash[:16] / version.name
+        other.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(version, other)
-        # A fresh build of a path never built before; its outcome is not counted.
+        # A fresh build of a path never built before: a full build, counted apart.
+        outcomes: list[str] = []
+        already_built = (self.fresh_cache / file_hash[:2] / file_hash).exists()
         with patch.object(cache, "CACHE_DIR", self.fresh_cache), \
-                patch.object(incremental_build, "_count", lambda outcome: None):
+                patch.object(incremental_build, "_count", outcomes.append):
             cache.build(file_hash, other)
-        self.assertFalse(incremental_build.pointer_path(other).with_name("x").exists())
+        self.assertEqual(outcomes[:1], [] if already_built else ["full:no_previous"])
+        self.assertFalse(incremental_build.pointer_path(other).exists(), "no pointer in the live cache")
 
     def assertSameCache(self, file_hash: str) -> None:
         live = self.live_cache / file_hash[:2] / file_hash
@@ -256,8 +261,10 @@ class IncrementalCacheTests(unittest.TestCase):
                 self._two_growths(corpus, live)
                 counts = self._last_then_compare(corpus.version(corpus.count, edit=5000), live)
                 self.assertEqual(counts, {"full:earlier_rows_differ": 1})
+                # The next round builds the same files again, from an empty cache.
                 shutil.rmtree(corpus.folder)
-                shutil.rmtree(self.live_cache / incremental_build.POINTER_DIR_NAME)
+                shutil.rmtree(self.live_cache)
+                self.live_cache.mkdir()
 
     def test_record_reads_check_the_overlap_with_the_previous_cache(self) -> None:
         # Rows from the joint to the old end are decoded again and must equal the
@@ -312,6 +319,29 @@ class IncrementalCacheTests(unittest.TestCase):
         self.assertIsNone(digest(version, shifted, source_path=version, expected_fingerprint=None, staged=True))
         # A direct read without the build's fingerprint keeps no digest.
         self.assertIsNone(digest(version, raw, source_path=version, expected_fingerprint=None, staged=False))
+
+    def test_each_refusal_of_the_joined_rows_has_its_own_reason(self) -> None:
+        import pandas as pd
+
+        old = pd.DataFrame({"record_index": [1, 2, 3, 4], "cycle": [1, 1, 2, 2], "voltage_v": [3.0] * 4})
+        previous = incremental_build.Previous("a" * 64, "nb:x:r1", 4, None, None, raw=old, joint=2)
+        grown = pd.DataFrame({"record_index": [1, 2, 3, 4, 5], "cycle": [1, 1, 2, 2, 3], "voltage_v": [3.0] * 5})
+        self.assertIsNone(incremental_build._checked(grown, previous))
+        self.assertEqual(incremental_build._checked(grown.iloc[:2], previous), "ends_before_joint")
+        self.assertEqual(incremental_build._checked(grown.drop(columns="voltage_v"), previous), "columns_differ")
+        self.assertEqual(incremental_build._checked(grown.assign(cycle=[1, 1, 1, 2, 3]), previous), "cycle_order")
+        self.assertEqual(incremental_build._checked(grown.assign(record_index=[1, 2, 2, 4, 5]), previous),
+                         "record_order")
+        self.assertEqual(incremental_build._level_a(grown.assign(voltage_v=[3.1] + [3.0] * 4), previous),
+                         "earlier_rows_differ")
+
+    def test_an_error_in_the_joint_check_is_counted_as_such(self) -> None:
+        corpus, live = self._small()
+        self._two_growths(corpus, live)
+        with patch.object(incremental_build, "RECORD_READS_ENABLED", False), \
+                patch.object(incremental_build, "_level_a", side_effect=RuntimeError("broken")):
+            counts = self._last_then_compare(corpus.version(corpus.count), live)
+        self.assertEqual(counts, {"full:joint_check_failed": 1})
 
     def test_changed_record_near_the_end_uses_parse_but_not_record_reads(self) -> None:
         # A change after the joint is recomputed anyway; B refuses it, A proves the rest.
@@ -381,15 +411,31 @@ class IncrementalCacheTests(unittest.TestCase):
         counts = self._last_then_compare(corpus.version(corpus.count), live)
         self.assertEqual(counts, {"full:nothing_to_reuse": 1})
 
-    def test_source_changed_during_build_is_still_rejected(self) -> None:
+    def test_source_changed_during_the_record_read_is_still_rejected(self) -> None:
+        # The file grows again while B reads it: the guard after the read rejects
+        # the build, nothing is published and the pointer keeps the previous cache.
         corpus, live = self._small()
-        self._grow(corpus.version(corpus.count // 3), live)
-        shutil.copyfile(corpus.version(corpus.count // 2), live)
-        stale = parsing.capture_source_fingerprint(live)
-        shutil.copyfile(corpus.version(corpus.count), live)  # changed after the check
-        with self.assertRaises(parsing.SourceIdentityError):
-            cache.build(stale.hash, live, expected_fingerprint=stale)
-        self.assertFalse(cache.raw_path(stale.hash, parsing.parser_identity(live)).exists())
+        self._two_growths(corpus, live)
+        before = json.loads(incremental_build.pointer_path(live).read_text(encoding="utf-8"))
+        shutil.copyfile(corpus.version(corpus.count * 2 // 3), live)
+        expected = parsing.capture_source_fingerprint(live)
+        grown_again = corpus.version(corpus.count)
+        record_view = incremental_build._record_view
+
+        def grows_while_read(read_path):
+            shutil.copyfile(grown_again, live)
+            stamp = live.stat().st_mtime + 5
+            os.utime(live, (stamp, stamp))
+            return record_view(read_path)
+
+        incremental_build.reset_statistics()
+        with patch.object(incremental_build, "_record_view", grows_while_read), \
+                self.assertRaises(cache.SourceChangedDuringBuild):
+            cache.build(expected.hash, live, expected_fingerprint=expected)
+        self.assertEqual(self._counts(), {"incremental:B": 1}, "B read the file")
+        self.assertFalse(cache.raw_path(expected.hash, parsing.parser_identity(live)).exists())
+        after = json.loads(incremental_build.pointer_path(live).read_text(encoding="utf-8"))
+        self.assertEqual(after, before)
 
     def test_non_neware_source_is_never_incremental(self) -> None:
         marker = object()
@@ -435,6 +481,57 @@ class IncrementalCacheTests(unittest.TestCase):
             self.assertIn(file_hash, cache.pending_hashes())
         self.assertNotIn(file_hash, cache.pending_hashes())
 
+    def test_malformed_pointer_hash_counts_as_no_pointer(self) -> None:
+        corpus, live = self._small()
+        self._grow(corpus.version(corpus.count // 3), live)
+        pointer = incremental_build.pointer_path(live)
+        value = json.loads(pointer.read_text(encoding="utf-8"))
+        for bad in ("..\\..\\x", value["file_hash"].upper(), value["file_hash"][:63], 7):
+            with self.subTest(file_hash=bad):
+                pointer.write_text(json.dumps({**value, "file_hash": bad}), encoding="utf-8")
+                self.assertEqual(incremental_build._find_previous(live, "f" * 64, value["parser_identity"]),
+                                 "no_previous")
+
+    def test_cleanup_prunes_pointers_whose_cache_is_gone(self) -> None:
+        corpus, live = self._small()
+        kept = self._grow(corpus.version(corpus.count // 3), live)
+        folder = self.live_cache / incremental_build.POINTER_DIR_NAME
+        kept_pointer = incremental_build.pointer_path(live)
+        gone = corpus.folder / "removed-test.ndax"
+        shutil.copyfile(corpus.version(corpus.count // 2), gone)
+        gone_hash = parsing.compute_hash(gone)
+        cache.build(gone_hash, gone)
+        gone_pointer = incremental_build.pointer_path(gone)
+        cache.remove_hash_cache(gone_hash)
+        malformed = folder / ("0" * 40 + ".json")
+        malformed.write_text("{not json", encoding="utf-8")
+        fresh_temporary = folder / ".fresh.tmp"
+        old_temporary = folder / ".crashed.tmp"
+        for path in (fresh_temporary, old_temporary):
+            path.write_text("{}", encoding="utf-8")
+        stamp = old_temporary.stat().st_mtime - 2 * incremental_build._STALE_TEMPORARY_SECONDS
+        os.utime(old_temporary, (stamp, stamp))
+        unrelated = folder / "notes.txt"
+        unrelated.write_text("x", encoding="utf-8")
+
+        with patch.object(cache_maintenance, "CACHE_DIR", self.live_cache):
+            cache_maintenance._prune_incremental_pointers()
+        self.assertEqual(
+            sorted(path.name for path in folder.iterdir()),
+            sorted([kept_pointer.name, fresh_temporary.name, unrelated.name]),
+        )
+        self.assertEqual(json.loads(kept_pointer.read_text(encoding="utf-8"))["file_hash"], kept)
+        self.assertFalse(gone_pointer.exists())
+
+    def test_removing_eligible_caches_also_prunes_their_pointers(self) -> None:
+        corpus, live = self._small()
+        self._grow(corpus.version(corpus.count // 3), live)
+        with patch.object(cache_maintenance, "CACHE_DIR", self.live_cache), \
+                patch.object(cache_maintenance, "_source_labels", lambda db: {}):
+            result = cache_maintenance.cleanup_eligible_scientific(None)
+        self.assertEqual(result["items_removed"], 1)
+        self.assertFalse(incremental_build.pointer_path(live).exists())
+
     def test_cache_inventory_ignores_the_pointer_folder(self) -> None:
         corpus, live = self._small()
         file_hash = self._grow(corpus.version(corpus.count // 3), live)
@@ -442,6 +539,136 @@ class IncrementalCacheTests(unittest.TestCase):
         with patch.object(cache_maintenance, "CACHE_DIR", self.live_cache):
             names = {directory.name for directory in cache_maintenance._scientific_directories()}
         self.assertEqual(names, {file_hash})
+
+
+class CheckAndUpdateGrowthTests(unittest.TestCase):
+    """Review L1: a running test's file grows twice and the real Check and update
+    job (``library.start_source_check_job``) takes A, then B, and publishes the
+    same cache bytes as a full build."""
+
+    def setUp(self) -> None:
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        from sqlalchemy.pool import StaticPool
+
+        from app.db import Base
+
+        self.temp = TemporaryDirectory()
+        self.root = Path(self.temp.name).resolve()
+        self.live_cache = self.root / "cache"
+        self.fresh_cache = self.root / "cache-full"
+        self.cache_patch = patch.object(cache, "CACHE_DIR", self.live_cache)
+        self.cache_patch.start()
+        cache.clear_raw_layout_index_cache()
+        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        Base.metadata.create_all(engine)
+        self.factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+        self.db = self.factory()
+        self.share = self.root / "share"
+        self.share.mkdir()
+        incremental_build.reset_statistics()
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self.cache_patch.stop()
+        cache.clear_raw_layout_index_cache()
+        incremental_build.reset_statistics()
+        self.temp.cleanup()
+
+    def _place(self, version: Path, live: Path) -> None:
+        """The instrument's file at the share path, settled ten minutes ago."""
+        shutil.copyfile(version, live)
+        stamp = time.time() - 600
+        os.utime(live, (stamp, stamp))
+
+    def _register(self, live: Path):
+        from app.models import Cell, SourceFile, Test, TestFile
+
+        fingerprint = parsing.capture_source_fingerprint(live)
+        cache.build(fingerprint.hash, live, expected_fingerprint=fingerprint, network_source=True)
+        cell = Cell(name="running")
+        source = SourceFile(
+            hash=fingerprint.hash, path=str(live), filename=live.name, size=fingerprint.size, ext="ndax",
+            parse_status="parsed", location_status="online",
+            observed_size=fingerprint.size, observed_mtime_ns=fingerprint.mtime_ns,
+        )
+        self.db.add_all([cell, source])
+        self.db.flush()
+        test = Test(cell_id=cell.id, name="running")
+        self.db.add(test)
+        self.db.flush()
+        self.db.add(TestFile(test_id=test.id, file_id=source.id, position=0))
+        self.db.commit()
+        return source
+
+    def _check_and_update(self) -> dict:
+        from concurrent.futures import ThreadPoolExecutor
+
+        from app.routers import library
+        from app.services import background_jobs
+
+        class ImmediateThread:
+            def __init__(self, *, target, args=(), kwargs=None, **_):
+                self.target, self.args, self.kwargs = target, args, kwargs or {}
+
+            def start(self):
+                self.target(*self.args, **self.kwargs)
+
+        background_jobs.clear_jobs()
+        with library._source_check_job_lock:
+            library._source_check_jobs.clear()
+            library._latest_source_check_job_id = None
+        try:
+            with patch.object(library, "_JobThread", ImmediateThread), \
+                    patch.object(library, "SessionLocal", self.factory), \
+                    patch.object(library, "process_pool_executor", lambda workers: ThreadPoolExecutor(workers)), \
+                    patch.object(cache_maintenance, "warmup", cache_maintenance.WarmupCoordinator()):
+                return library.start_source_check_job(self.db, update_after_check=True)
+        finally:
+            with library._source_check_job_lock:
+                library._source_check_jobs.clear()
+                library._latest_source_check_job_id = None
+            background_jobs.clear_jobs()
+
+    def _same_as_full_build(self, version: Path, file_hash: str) -> None:
+        other = self.root / "fresh-source" / version.name
+        other.parent.mkdir(exist_ok=True)
+        shutil.copyfile(version, other)
+        with patch.object(cache, "CACHE_DIR", self.fresh_cache), \
+                patch.object(incremental_build, "_count", lambda outcome: None):
+            cache.build(file_hash, other)
+        live = self.live_cache / file_hash[:2] / file_hash
+        fresh = self.fresh_cache / file_hash[:2] / file_hash
+        names = sorted(path.name for path in live.iterdir())
+        self.assertEqual(names, sorted(path.name for path in fresh.iterdir()))
+        for name in names:
+            self.assertEqual((live / name).read_bytes(), (fresh / name).read_bytes(), name)
+
+    def test_two_growths_through_check_and_update(self) -> None:
+        corpus = _Corpus(_distinct_golden()[0], self.root / "versions")
+        corpus.folder.mkdir()
+        live = self.share / "running-test.ndax"
+        with network_paths.treat_as_network(self.share):
+            self._place(corpus.version(corpus.count // 3), live)
+            source = self._register(live)
+            for keep, outcome in ((corpus.count // 2, "incremental:A:no_record_digest"),
+                                  (corpus.count, "incremental:B")):
+                with self.subTest(outcome=outcome):
+                    version = corpus.version(keep)
+                    self._place(version, live)
+                    incremental_build.reset_statistics()
+                    job = self._check_and_update()
+                    self.assertEqual(job["status"], "completed", job.get("error"))
+                    self.assertEqual(job["updated"], 1, job)
+                    self.db.expire_all()
+                    self.db.refresh(source)
+                    self.assertEqual(source.hash, parsing.compute_hash(version))
+                    self.assertEqual(source.parse_status, "parsed", source.parse_error)
+                    counts = incremental_build.statistics()
+                    self.assertEqual(counts.get(outcome), 1, counts)
+                    self.assertEqual(counts.get("part:cycles:incremental"), 1, counts)
+                    self.assertEqual(counts.get("part:time_capacity:incremental"), 1, counts)
+                    self._same_as_full_build(version, source.hash)
 
 
 if __name__ == "__main__":

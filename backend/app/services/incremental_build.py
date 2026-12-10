@@ -39,7 +39,9 @@ import hashlib
 import json
 import logging
 import os
+import re
 import threading
+import time
 import uuid
 from collections import Counter
 from dataclasses import dataclass, field
@@ -108,12 +110,63 @@ def pointer_path(source_path: str | Path) -> Path:
     return cache.CACHE_DIR / POINTER_DIR_NAME / f"{key}.json"
 
 
-def _read_pointer(source_path: str | Path) -> dict[str, Any] | None:
+def _valid_hash(value: Any) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def _read_pointer_file(path: Path) -> dict[str, Any] | None:
+    """A pointer's contents, or None when it is unreadable, of another version or malformed."""
     try:
-        value = json.loads(pointer_path(source_path).read_text(encoding="utf-8"))
+        value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return value if isinstance(value, dict) and value.get("version") == POINTER_VERSION else None
+    if not isinstance(value, dict) or value.get("version") != POINTER_VERSION:
+        return None
+    return value if _valid_hash(value.get("file_hash")) else None
+
+
+def _read_pointer(source_path: str | Path) -> dict[str, Any] | None:
+    return _read_pointer_file(pointer_path(source_path))
+
+
+# A temporary pointer older than this was left by a crash; a build writes and
+# renames its temporary file within milliseconds.
+_STALE_TEMPORARY_SECONDS = 3600
+
+
+def prune_pointers(*, now: float | None = None) -> int:
+    """Remove pointers whose cache is gone, malformed ones and crash leftovers.
+
+    Run by the periodic cache maintenance. A pointer only ever saves work, so a
+    pointer removed while its path is rebuilt costs that path one full build.
+    """
+    from . import cache
+
+    folder = cache.CACHE_DIR / POINTER_DIR_NAME
+    try:
+        entries = list(os.scandir(folder))
+    except OSError:
+        return 0
+    current = time.time() if now is None else now
+    removed = 0
+    for entry in entries:
+        try:
+            if not entry.is_file(follow_symlinks=False):
+                continue
+            path = Path(entry.path)
+            if entry.name.endswith(".tmp"):
+                stale = current - entry.stat(follow_symlinks=False).st_mtime > _STALE_TEMPORARY_SECONDS
+            elif entry.name.endswith(".json"):
+                pointer = _read_pointer_file(path)
+                stale = pointer is None or not cache._dir(pointer["file_hash"]).is_dir()
+            else:
+                continue
+            if stale:
+                path.unlink(missing_ok=True)
+                removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 # --------------------------------------------------------------------------- previous cache
@@ -206,8 +259,8 @@ def _find_previous(source_path, file_hash: str, parser_identity: str) -> Previou
     pointer = _read_pointer(source_path)
     if pointer is None:
         return "no_previous"
-    old_hash = pointer.get("file_hash")
-    if not isinstance(old_hash, str) or old_hash == file_hash:
+    old_hash = pointer["file_hash"]
+    if old_hash == file_hash:
         return "no_previous"
     if pointer.get("parser_identity") != parser_identity:
         return "parser_identity_changed"
@@ -304,23 +357,29 @@ class Extension:
         return codes.astype("int8"), values
 
 
-def _checked(raw: pd.DataFrame, previous: Previous) -> bool:
+def _checked(raw: pd.DataFrame, previous: Previous) -> str | None:
+    """Why the joined rows cannot be used, or None."""
     joint = previous.joint
-    if len(raw) <= joint or list(raw.columns) != list(previous.raw.columns):
-        return False
+    if len(raw) <= joint:
+        return "ends_before_joint"
+    if list(raw.columns) != list(previous.raw.columns):
+        return "columns_differ"
     cycles = raw["cycle"].to_numpy()
     if not np.all(cycles[1:] >= cycles[:-1]) or cycles[joint] == cycles[joint - 1]:
-        return False
+        return "cycle_order"
     records = pd.to_numeric(raw["record_index"], errors="coerce").to_numpy(dtype="float64")
-    return bool(np.all(records[1:] > records[:-1]))
+    if not np.all(records[1:] > records[:-1]):
+        return "record_order"
+    return None
 
 
-def _level_a(raw: pd.DataFrame, previous: Previous) -> Extension | None:
+def _level_a(raw: pd.DataFrame, previous: Previous) -> Extension | str:
     joint = previous.joint
-    if not _checked(raw, previous):
-        return None
+    reason = _checked(raw, previous)
+    if reason is not None:
+        return reason
     if not _frames_equal(raw.iloc[:joint], previous.raw.iloc[:joint]):
-        return None
+        return "earlier_rows_differ"
     return Extension("A", raw, joint, previous)
 
 
@@ -446,7 +505,10 @@ def _level_b(read_path, previous: Previous) -> Extension | str:
         return "joint_rows_differ"
     raw = pd.concat([previous.raw.iloc[:joint], tail], ignore_index=True)
     raw.attrs = dict(tail.attrs)
-    if not _checked(raw, previous) or list(raw.dtypes) != list(tail.dtypes):
+    reason = _checked(raw, previous)
+    if reason is not None:
+        return reason
+    if list(raw.dtypes) != list(tail.dtypes):
         return "joint_not_aligned"
     return Extension("B", raw, joint, previous, digest.hexdigest(), RECORD_LAYOUT_NDC5)
 
@@ -509,9 +571,9 @@ def parse(
         extension = _level_a(raw, previous)
     except Exception:  # noqa: BLE001
         logger.exception("joint check of %s failed", file_hash[:12])
-        extension = None
-    if extension is None:
-        _count("full:earlier_rows_differ")
+        extension = "joint_check_failed"
+    if isinstance(extension, str):
+        _count(f"full:{extension}")
         return raw, None
     _count(f"incremental:A:{reason}")
     return raw, extension
