@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import struct
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -104,10 +105,28 @@ class BuildBetaIconsTests(unittest.TestCase):
                 BETA_DIR / "icon-256.rgba",
             )
         }
-        self.assertEqual(module.main(), 0)
-        for path, original in before.items():
-            with self.subTest(path=path.as_posix()):
-                self.assertEqual(path.read_bytes(), original)
+        # Regenerate into a temporary folder: writing the committed icons in place raced with the
+        # Alpha icon test, which reads them, when the preflight pool ran both at once.
+        with tempfile.TemporaryDirectory() as scratch:
+            out_public = Path(scratch) / "app-icon-beta.png"
+            out_dir = Path(scratch) / "icons-beta"
+            module.BETA_PUBLIC = out_public
+            module.BETA_DIR = out_dir
+            self.assertEqual(module.main(), 0)
+            self.assertEqual(
+                sorted(path.name for path in out_dir.iterdir()),
+                ["icon-256.rgba", "icon.ico", "icon.png"],
+            )
+            generated = {
+                BETA_PUBLIC: out_public,
+                BETA_DIR / "icon.png": out_dir / "icon.png",
+                BETA_DIR / "icon.ico": out_dir / "icon.ico",
+                BETA_DIR / "icon-256.rgba": out_dir / "icon-256.rgba",
+            }
+            for path, original in before.items():
+                with self.subTest(path=path.as_posix()):
+                    self.assertEqual(generated[path].read_bytes(), original)
+                    self.assertEqual(path.read_bytes(), original)
 
 
 if __name__ == "__main__":
