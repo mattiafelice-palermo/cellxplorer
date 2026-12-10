@@ -403,3 +403,31 @@ body {
   --cx-hint-color: var(--mantine-color-black);
 }
 
+/* Spec 133 D: outlines of double-clickable plot elements. HTML over the plot, never part of the
+   figure, so exports, thumbnails and portable reports never show them. */
+.cx-plot-edit-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.cx-plot-edit-outline {
+  position: absolute;
+  display: none;
+  border-radius: var(--mantine-radius-xs);
+  pointer-events: none;
+}
+
+.cx-plot-edit-outline[data-visible="true"] {
+  display: block;
+}
+
+.cx-plot-edit-outline[data-kind="hover"] {
+  border: 1px solid color-mix(in srgb, var(--mantine-primary-color-filled) 45%, transparent);
+}
+
+.cx-plot-edit-outline[data-kind="selected"] {
+  border: 2px solid var(--mantine-primary-color-filled);
+}
+

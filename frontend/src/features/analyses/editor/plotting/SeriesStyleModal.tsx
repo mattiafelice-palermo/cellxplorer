@@ -270,6 +270,7 @@ function palettesDiffer(a: string[], b: string[]): boolean {
 export function SeriesStyleModal({
   opened,
   onClose,
+  initialKey = null,
   descriptors,
   overrides,
   rules,
@@ -291,6 +292,8 @@ export function SeriesStyleModal({
 }: {
   opened: boolean;
   onClose: () => void;
+  /** Spec 133 D: the series to select when the editor opens (a double-clicked series). */
+  initialKey?: string | null;
   descriptors: SeriesDescriptor[];
   overrides: Record<string, SeriesStyleOverride>;
   rules: SeriesStyleRule[];
@@ -416,9 +419,10 @@ export function SeriesStyleModal({
     setDraftRules(rules);
     setDraftBaseStyle(baseStyle);
     setScratchShading(normalizeCycleShading(baseStyle.cycle_shading));
-    setSelectedKeys(new Set());
-    setSelectionAnchor(null);
-    setActiveKey(ALL_SERIES_KEY);
+    const opening = initialKey && descriptors.some((descriptor) => descriptor.key === initialKey) ? initialKey : null;
+    setSelectedKeys(opening ? new Set([opening]) : new Set());
+    setSelectionAnchor(opening);
+    setActiveKey(opening ?? ALL_SERIES_KEY);
     setScratchColors(plotPalette(baseStyle));
     setSwatchIds(genSwatchIds(plotPalette(baseStyle).length));
     setPaletteSelection(currentPaletteSelection(baseStyle, palettes));
@@ -447,14 +451,11 @@ export function SeriesStyleModal({
     const validSelectedKeys = new Set(
       Array.from(selectedKeys).filter((key) => descriptorKeySet.has(key)),
     );
+    // Prune the current selection, not this render's copy: the open effect may have just set
+    // one (Spec 133 D: a double-clicked series) in the same commit.
     setSelectedKeys((current) => {
-      if (
-        validSelectedKeys.size === current.size &&
-        Array.from(validSelectedKeys).every((key) => current.has(key))
-      ) {
-        return current;
-      }
-      return validSelectedKeys;
+      const valid = Array.from(current).filter((key) => descriptorKeySet.has(key));
+      return valid.length === current.size ? current : new Set(valid);
     });
     setSelectionAnchor((current) => (current && descriptorKeySet.has(current) ? current : null));
     setActiveKey((current) => {

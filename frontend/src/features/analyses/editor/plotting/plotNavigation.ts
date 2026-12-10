@@ -320,3 +320,13 @@ export function wheelAction(
   if (ctrlKey || mode === "plain") return "zoom";
   return "hint";
 }
+
+/**
+ * The CSS zoom between the screen and an element's own pixels (the app scales its surface
+ * with CSS `zoom`). Plotly's axis offsets and lengths are in the element's own pixels, while
+ * pointer and bounding-box positions are on screen.
+ */
+export function cssZoomScale(screenWidth: number, ownWidth: number): number {
+  return screenWidth > 0 && ownWidth > 0 ? screenWidth / ownWidth : 1;
+}
+

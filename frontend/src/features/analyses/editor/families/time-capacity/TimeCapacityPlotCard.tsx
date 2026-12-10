@@ -250,6 +250,7 @@ import {
 import { PlotStylePanel } from "../../plotting/PlotStylePanel";
 import { hasManualAxisRanges, snapshotAxisRanges, type AxisRangeSnapshot, type PlotToolbarButton } from "../../plotting/plotToolbar";
 import { ANALYSIS_PLOT_NAVIGATION, usePlotToolbarConfig } from "../../plotting/usePlotToolbar";
+import { usePlotEditing } from "../../plotting/usePlotEditing";
 import {
   DERIVED_CV_CURRENT_LABEL,
   convertDerivedCvCurrent,
@@ -3306,6 +3307,8 @@ function TimeCapacityPlotCardView({
   visibleFitRef.current = !cfg.stacked && plotTraceVisibility.some((visible) => visible === false)
     ? Object.fromEntries(Object.entries(traceVisibilityLayoutUpdate).filter(([key]) => key.endsWith(".range")))
     : null;
+  // Spec 133 D: double-click a plot element to open its settings.
+  const plotEditing = usePlotEditing();
   const plotConfig = usePlotToolbarConfig({
     manualRanges: hasManualAxisRanges(plotAxisStyle, homeAxesRef.current),
     homeAxes: () => homeAxesRef.current,
@@ -4256,6 +4259,7 @@ function TimeCapacityPlotCardView({
                 entrance
                 {...(heldFigure ?? figure)}
                 navigation={{ ...ANALYSIS_PLOT_NAVIGATION, armUserZoom: zoom.armOnPointerDown, onFrame: handleNavigationFrame }}
+                editing={plotEditing.plotEditing}
                 onReferenceLabelMove={(moves) => update((draft) => writeScopedStyle(draft, "time_capacity", (next) => applyReferenceLabelMoves(next, moves)))}
                 style={{ width: "100%" }}
                 onRelayout={heldFigure ? undefined : handlePlotRelayout}
@@ -4292,6 +4296,8 @@ function TimeCapacityPlotCardView({
         )}
       </Paper>
       <PlotStylePanel
+        editRequest={plotEditing.editRequest}
+        onEditSelectionEnd={plotEditing.clearEditSelection}
         opened={stylePanelOpen}
         spec={spec}
          result={currentResult}

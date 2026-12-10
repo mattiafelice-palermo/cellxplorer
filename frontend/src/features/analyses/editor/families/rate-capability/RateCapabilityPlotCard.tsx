@@ -56,6 +56,7 @@ import { PlotHeader } from "../../plotting/PlotHeader";
 import { PlotStylePanel } from "../../plotting/PlotStylePanel";
 import { hasManualAxisRanges, snapshotAxisRanges } from "../../plotting/plotToolbar";
 import { ANALYSIS_PLOT_NAVIGATION, usePlotToolbarConfig } from "../../plotting/usePlotToolbar";
+import { usePlotEditing } from "../../plotting/usePlotEditing";
 import { usePlotSizeSync } from "../../plotting/plotRuntime";
 import {
   currentPlotStyle,
@@ -566,6 +567,8 @@ export function rateCapabilityTracesForResult(
       const actualX = points.map((point) => point.rate_c);
       const common = {
         name: resolved.name,
+        // Spec 133 D: the series a double-click on this trace edits.
+        cellxplorer_series: descriptor.key,
         showlegend: resolved.showInLegend,
         legendrank: legendRanks.get(descriptor.key),
         opacity: resolved.opacity,
@@ -657,6 +660,8 @@ export function rateCapabilityTracesForResult(
       const actualX = points.map((point) => pointX(point, view)!);
       const common = {
         name: resolved.name,
+        // Spec 133 D: the series a double-click on this trace edits.
+        cellxplorer_series: descriptor.key,
         showlegend: resolved.showInLegend,
         legendrank: legendRanks.get(descriptor.key),
         opacity: resolved.opacity,
@@ -1480,6 +1485,8 @@ export function RateCapabilityPlotCard({
   // Spec 133 B: the shared toolbar; Back to my axis ranges returns to this figure.
   // Copied before Plotly sees the figure: Plotly writes later zooms into it.
   const homeAxes = useMemo(() => snapshotAxisRanges(layout as Record<string, unknown>), [layout]);
+  // Spec 133 D: double-click a plot element to open its settings.
+  const plotEditing = usePlotEditing();
   const plotConfig = usePlotToolbarConfig({
     manualRanges: hasManualAxisRanges(style, homeAxes),
     homeAxes: () => homeAxes,
@@ -1764,6 +1771,7 @@ export function RateCapabilityPlotCard({
               <Plot
                 entrance
                 navigation={ANALYSIS_PLOT_NAVIGATION}
+                editing={plotEditing.plotEditing}
                 data={traces}
                 layout={layout}
                 config={plotConfig}
@@ -1784,6 +1792,8 @@ export function RateCapabilityPlotCard({
         )}
       </Paper>
       <PlotStylePanel
+        editRequest={plotEditing.editRequest}
+        onEditSelectionEnd={plotEditing.clearEditSelection}
         opened={stylePanelOpen}
         spec={spec}
         result={undefined}

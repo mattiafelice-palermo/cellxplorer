@@ -26,7 +26,7 @@ import {
   IconPlus,
   IconRefresh,
 } from "@tabler/icons-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   AnalysisSpec,
@@ -53,6 +53,7 @@ import { type SeriesDescriptor } from "./seriesStyling";
 import { SeriesStyleModal, type SeriesPreviewBuilder } from "./SeriesStyleModal";
 import { shadeCoordinate } from "./seriesShades";
 import { ReferenceLinesEditor } from "./ReferenceLinesEditor";
+import { plotEditDestination, type PlotEditRequest } from "./plotEditTargets";
 import {
   PLOT_PALETTES,
   applyPaletteToStyle,
@@ -117,6 +118,8 @@ export function PlotStylePanel({
   seriesBaseFor: seriesBaseForStyle,
   cycleShadingSupported = false,
   availableCycleMaximum = null,
+  editRequest = null,
+  onEditSelectionEnd,
 }: {
   opened: boolean;
   spec: AnalysisSpec;
@@ -155,6 +158,10 @@ export function PlotStylePanel({
   cycleShadingSupported?: boolean;
   /** Full selected-sample scientific extent, never the navigated window. */
   availableCycleMaximum?: number | null;
+  /** Spec 133 D: a double-clicked plot element whose settings to show. */
+  editRequest?: PlotEditRequest | null;
+  /** The settings of the double-clicked element were closed (panel, series or line editor). */
+  onEditSelectionEnd?: () => void;
 }) {
   const queryClient = useQueryClient();
   const presetQuery = useQuery({
@@ -181,6 +188,11 @@ export function PlotStylePanel({
   const [presetDefault, setPresetDefault] = useState(false);
   const [seriesStyleOpen, setSeriesStyleOpen] = useState(false);
   const [referenceLinesOpen, setReferenceLinesOpen] = useState(false);
+  // Spec 133 D: what a double-click opened, and the field to bring into view.
+  const [seriesInitialKey, setSeriesInitialKey] = useState<string | null>(null);
+  const [referenceInitialId, setReferenceInitialId] = useState<string | null>(null);
+  const [pendingAnchor, setPendingAnchor] = useState<{ anchor: string; nonce: number } | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
   const [expandedSections, setExpandedSections] = useState<string[]>(() =>
     readRememberedPlotStyleSections(plotKey),
   );
@@ -203,6 +215,53 @@ export function PlotStylePanel({
   useEffect(() => {
     setPresetFamily(plotStylePresetFamilyForTab(axisScope));
   }, [axisScope]);
+  // Spec 133 D: open what a double-click asked for. The panel opens first when collapsed; the
+  // series and reference-line editors live inside it.
+  const editNonce = editRequest?.nonce ?? null;
+  useEffect(() => {
+    if (!editRequest) return;
+    const destination = plotEditDestination(editRequest.target);
+    if (!opened) onToggle();
+    if (destination.place === "series_editor") {
+      if (!buildSeriesPreview) return;
+      setSeriesInitialKey(destination.key);
+      setSeriesStyleOpen(true);
+      return;
+    }
+    if (destination.place === "reference_lines") {
+      if (!buildSeriesPreview) return;
+      setReferenceInitialId(destination.id);
+      setReferenceLinesOpen(true);
+      return;
+    }
+    setExpandedSections((current) => {
+      if (current.includes(destination.section)) return current;
+      const next = [...current, destination.section];
+      rememberPlotStyleSections(plotKey, next);
+      return next;
+    });
+    setPendingAnchor({ anchor: destination.anchor, nonce: editRequest.nonce });
+    // Only a new request acts; a re-render with the same one must not reopen anything.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editNonce]);
+  useEffect(() => {
+    if (!pendingAnchor || !opened) return;
+    // After the accordion has expanded (Mantine animates it over 200 ms).
+    const timer = window.setTimeout(() => {
+      const element = panelRef.current?.querySelector<HTMLElement>(`[data-edit-anchor="${pendingAnchor.anchor}"]`);
+      if (!element) return;
+      element.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      if (element instanceof HTMLInputElement) element.focus({ preventScroll: true });
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [pendingAnchor, opened]);
+  const editSelectionEndRef = useRef(onEditSelectionEnd);
+  editSelectionEndRef.current = onEditSelectionEnd;
+  const wasOpenedRef = useRef(opened);
+  useEffect(() => {
+    if (wasOpenedRef.current && !opened) editSelectionEndRef.current?.();
+    wasOpenedRef.current = opened;
+  }, [opened]);
   const setStyle = (fn: (style: PlotStyle) => void) => {
     update((s) => writeScopedStyle(s, axisScope, fn));
   };
@@ -387,6 +446,7 @@ export function PlotStylePanel({
 
   return (
     <Paper
+      ref={panelRef}
       withBorder
       p="sm"
       style={{ width: 310, flexShrink: 0, minHeight: 0, maxHeight: 590, display: "flex", flexDirection: "column", overflow: "hidden" }}
@@ -562,18 +622,21 @@ export function PlotStylePanel({
             <Stack gap="xs">
               <DebouncedTextInput
                 label="Plot title"
+                data-edit-anchor="plot_title"
                 placeholder="None"
                 value={style.plot_title ?? ""}
                 onCommit={(value) => setStyle((next) => void (next.plot_title = value.trim() ? value : null))}
               />
               <DebouncedTextInput
                 label="X title"
+                data-edit-anchor="axis_x"
                 placeholder={xTitlePlaceholder ?? (axisScope === "time_capacity" ? "Time / capacity" : "Cycle")}
                 value={style.x_title ?? ""}
                 onCommit={(value) => setAxisTitle("x_title", value)}
               />
               <DebouncedTextInput
                 label="Y title"
+                data-edit-anchor="axis_y"
                 placeholder={yTitlePlaceholder}
                 value={style.y_title ?? ""}
                 onCommit={(value) => setAxisTitle("y_title", value)}
@@ -842,6 +905,7 @@ export function PlotStylePanel({
                   <Divider label={ceOverlayActive ? "Right axis (CE)" : "Second current axis"} labelPosition="left" />
                   <DebouncedTextInput
                     label="Right axis title"
+                    data-edit-anchor="axis_y2"
                     placeholder={ceOverlayActive ? "CE (%)" : "Current / C-rate"}
                     value={style.y2_title ?? ""}
                     onCommit={(value) => setAxisTitle("y2_title", value)}
@@ -1101,7 +1165,7 @@ export function PlotStylePanel({
           </Accordion.Panel>
         </Accordion.Item>
 
-        <Accordion.Item value="legend">
+        <Accordion.Item value="legend" data-edit-anchor="legend">
           <Accordion.Control>
             <Text fw={700} size="sm">
               Legend
@@ -1216,7 +1280,12 @@ export function PlotStylePanel({
       {buildSeriesPreview && (
         <SeriesStyleModal
           opened={seriesStyleOpen}
-          onClose={() => setSeriesStyleOpen(false)}
+          onClose={() => {
+            setSeriesStyleOpen(false);
+            setSeriesInitialKey(null);
+            onEditSelectionEnd?.();
+          }}
+          initialKey={seriesInitialKey}
           descriptors={seriesDescriptors}
           overrides={style.series_overrides ?? {}}
           rules={style.series_rules ?? []}
@@ -1244,7 +1313,7 @@ export function PlotStylePanel({
           onRenamePalette={(id, name) => renamePalette.mutate({ id, name })}
         />
       )}
-      {buildSeriesPreview && <ReferenceLinesEditor opened={referenceLinesOpen} onClose={() => setReferenceLinesOpen(false)} style={style} buildPreview={buildSeriesPreview} onApply={(lines) => setStyle((next) => { next.reference_lines = lines; })} />}
+      {buildSeriesPreview && <ReferenceLinesEditor opened={referenceLinesOpen} onClose={() => { setReferenceLinesOpen(false); setReferenceInitialId(null); onEditSelectionEnd?.(); }} initialId={referenceInitialId} style={style} buildPreview={buildSeriesPreview} onApply={(lines) => setStyle((next) => { next.reference_lines = lines; })} />}
       <Modal
         opened={savePresetOpen}
         onClose={() => setSavePresetOpen(false)}

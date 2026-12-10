@@ -15,6 +15,7 @@
 
 import {
   createFrameScheduler,
+  cssZoomScale,
   panGestureFor,
   panLockDirection,
   panRanges,
@@ -144,9 +145,11 @@ function currentRanges(subplot: NavigationSubplot): NavigationRanges {
   return out;
 }
 
+/** A pointer position in the graph's own pixels, the units of Plotly's axis offsets. */
 function graphPoint(graphDiv: HTMLElement, event: { clientX: number; clientY: number }) {
   const rect = graphDiv.getBoundingClientRect();
-  return { px: event.clientX - rect.left, py: event.clientY - rect.top };
+  const scale = cssZoomScale(rect.width, graphDiv.offsetWidth);
+  return { px: (event.clientX - rect.left) / scale, py: (event.clientY - rect.top) / scale };
 }
 
 function showWheelHint(graphDiv: HTMLElement, previous: HTMLElement | null): HTMLElement {
@@ -285,8 +288,10 @@ export function attachPlotNavigation(
 
   const onPointerMove = (event: PointerEvent) => {
     if (!pan || event.pointerId !== pan.pointerId) return;
-    const dx = event.clientX - pan.startX;
-    const dy = event.clientY - pan.startY;
+    // Screen pixels to the graph's own (CSS zoom), so the data follows the pointer exactly.
+    const scale = cssZoomScale(graphDiv.getBoundingClientRect().width, graphDiv.offsetWidth);
+    const dx = (event.clientX - pan.startX) / scale;
+    const dy = (event.clientY - pan.startY) / scale;
     if (!pan.moved) {
       if (Math.hypot(dx, dy) < PAN_LOCK_THRESHOLD_PX) return;
       pan.moved = true;

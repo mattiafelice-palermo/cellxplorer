@@ -117,6 +117,8 @@ function makePlotHarness() {
     // Spec 133 C: navigation attaches only when a surface asks for it (tested in plotNavigation.test.ts).
     "../features/analyses/editor/plotting/plotNavigation": { settledRelayoutEvent: () => ({}) },
     "../features/analyses/editor/plotting/plotNavigationRuntime": { attachPlotNavigation: () => () => undefined },
+    // Spec 133 D: editing attaches only when a card asks for it (tested in plotEditTargets.test.ts).
+    "../features/analyses/editor/plotting/plotEditRuntime": { attachPlotEditing: () => ({ detach() {}, refresh() {} }) },
     "../features/analyses/editor/plotting/plotEntrance": {
       prefersReducedMotion: () => entrance.reducedMotion,
       holdPlotOpening() {

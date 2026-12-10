@@ -375,3 +375,47 @@ folders are for).
   consecutive display facts are unavailable"; the plot keeps the overview there. Listed for the
   owner.
 
+**Part D**
+- **Modules.** `plotting/plotEditTargets.ts` holds the pure rules (the targets, where each one
+  opens, the double-click test, which Plotly axis is which style axis, a trace's series key);
+  `plotting/plotEditRuntime.ts` finds the target under the pointer in the drawn graph and draws
+  the outlines; `plotting/usePlotEditing.ts` is the card's state; `components/Plot.tsx` takes an
+  `editing` prop. All six analysis cards use it; the small previews do not (they have no style
+  panel).
+- **Where each target opens.** Title → Axes, "Plot title" focused; an axis, its title or tick
+  labels → Axes, that axis's title field focused ("Right axis title" for the CE or second
+  current axis; every x of a stacked Time/Capacity plot is "X"); legend background → Legend;
+  a series in the plot or its legend entry → Series appearance with that series selected; a
+  reference line or its label → Reference lines with that line selected. A collapsed panel opens
+  first. A series without a style key (none today) opens Series appearance on All series.
+- **Which series a trace is.** Cycles, Chargeability, DCIR, C-rate and Steps traces carry
+  `cellxplorer_series` (the style key, a display-only field Plotly ignores and exports never
+  read); Time/Capacity traces already carry the key as their legend group. A press in the plot
+  area is on a series when Plotly's hovered point is within Plotly's own hover distance (20 px),
+  so a double-click edits a series wherever its hover label shows. Plotly clears its hover data
+  when a press starts, so the second press of a double-click within 4 px of the first keeps the
+  first press's target.
+- **Double-click.** Two presses on the same target within Plotly's 300 ms window. The second
+  press is taken in the capture phase on the plot's parent and stopped there, so neither Plotly
+  (zoom reset, axis autorange, legend click) nor the app's pan sees it. A double-click on empty
+  plot area is left to Plotly: it resets the zoom. Where shapes or labels overlap, the one drawn
+  on top wins.
+- **Outlines** are HTML boxes over the plot (`.cx-plot-edit-outline`, a 1 px half-strength
+  primary border on hover, a 2 px primary border while the settings are open), never part of the
+  figure, so exports, thumbnails and portable reports cannot show them. A series hovered in the
+  plot area gets no hover outline (Plotly's hover label already names it); its selection
+  outline is its legend entry. The selection clears on Escape, a click on empty plot area,
+  closing the panel, or closing the series or reference-line editor.
+- **Cycles.** A plain click selects its point only once the double-click window (300 ms) has
+  passed; the second press of a double-click cancels it. So a double-click never selects a
+  point or opens the inspector, and a single click selects as before, 300 ms later.
+- **CSS zoom.** The app scales its surface with CSS `zoom` (1.1 at this width). Plotly's axis
+  offsets are in the plot's own pixels while pointer and box positions are on screen, so both
+  editing and Part C's pan divide by the scale (`cssZoomScale`). Before this, a pan moved the
+  data about 10% further than the pointer at that zoom.
+- **Fixed on the way:** the series editor's selection prune ran in the same commit as its open
+  effect with the old, empty selection and undid the selection the open set; it now prunes the
+  current selection.
+- **Seen, not changed:** Series appearance takes about 1 s to appear with 144 series, from its
+  button as from a double-click (the editor's own opening cost). Listed for the owner.
+

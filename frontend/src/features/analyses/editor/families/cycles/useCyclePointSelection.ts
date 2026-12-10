@@ -20,6 +20,7 @@ import {
   type CyclePointSelectionShape,
   type CycleSelectableTraceLike,
 } from "./cyclePointSelectionPolicy";
+import { PLOT_EDIT_DOUBLE_CLICK_MS } from "../../plotting/plotEditTargets";
 
 type PlotlyAxis = {
   range?: unknown[];
@@ -65,6 +66,11 @@ export type CyclePointSelectionController = {
   invalidateGeometry: () => void;
   onOutsidePointerDown: (event: PointerEvent) => void;
   onPointerDownCapture: (event: ReactPointerEvent<HTMLElement>) => void;
+  /**
+   * Spec 133 D: the press under way is the second of a double-click. Neither click selects:
+   * a plain click selects only once the double-click window has passed.
+   */
+  cancelPlainClick: () => void;
   onPointerMoveCapture: (event: ReactPointerEvent<HTMLElement>) => void;
   onPointerUpCapture: (event: ReactPointerEvent<HTMLElement>) => void;
   onPointerCancelCapture: (event: ReactPointerEvent<HTMLElement>) => void;
@@ -144,6 +150,8 @@ export function useCyclePointSelection({
   const [overlayRevision, setOverlayRevision] = useState(0);
   const activePointerRef = useRef<ActivePointer | null>(null);
   const plainPointerRef = useRef<{ pointerId: number; start: CyclePoint; dragged: boolean } | null>(null);
+  // Spec 133 D: a plain click selects once the double-click window has passed.
+  const plainCommitTimerRef = useRef<number | null>(null);
   const constructionVerticesRef = useRef<CyclePoint[]>([]);
   const lastAnchorBoundsRef = useRef<CyclePointOverlayBounds | null>(null);
 
@@ -385,7 +393,13 @@ export function useCyclePointSelection({
       const end = localPoint(event, container);
       if (cyclePointGestureIsRectangle(plain.start, end)) return;
       const shape: CyclePointSelectionShape = { kind: "polygon", vertices: [end] };
-      if (cyclePointRecordsForShape(candidates(), shape).length > 0) commit(shape);
+      if (cyclePointRecordsForShape(candidates(), shape).length > 0) {
+        if (plainCommitTimerRef.current !== null) window.clearTimeout(plainCommitTimerRef.current);
+        plainCommitTimerRef.current = window.setTimeout(() => {
+          plainCommitTimerRef.current = null;
+          commit(shape);
+        }, PLOT_EDIT_DOUBLE_CLICK_MS);
+      }
     };
     const onCancel = () => { plainPointerRef.current = null; };
     window.addEventListener("pointermove", onMove, true);
@@ -457,6 +471,15 @@ export function useCyclePointSelection({
     if (records.length === 0) setCompletedShape(null);
   }, [records.length]);
 
+  const cancelPlainClick = useCallback(() => {
+    plainPointerRef.current = null;
+    if (plainCommitTimerRef.current !== null) window.clearTimeout(plainCommitTimerRef.current);
+    plainCommitTimerRef.current = null;
+  }, []);
+  useEffect(() => () => {
+    if (plainCommitTimerRef.current !== null) window.clearTimeout(plainCommitTimerRef.current);
+  }, []);
+
   const screenCandidates = useMemo(() => {
     void overlayRevision;
     return candidates();
@@ -493,6 +516,7 @@ export function useCyclePointSelection({
     invalidateGeometry,
     onOutsidePointerDown,
     onPointerDownCapture,
+    cancelPlainClick,
     onPointerMoveCapture,
     onPointerUpCapture,
     onPointerCancelCapture,

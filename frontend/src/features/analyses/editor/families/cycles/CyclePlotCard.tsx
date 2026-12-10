@@ -49,6 +49,7 @@ import { PlotHeader, ComputeProgress } from "../../plotting/PlotHeader";
 import { PlotStylePanel } from "../../plotting/PlotStylePanel";
 import { hasManualAxisRanges, snapshotAxisRanges } from "../../plotting/plotToolbar";
 import { ANALYSIS_PLOT_NAVIGATION, usePlotToolbarConfig } from "../../plotting/usePlotToolbar";
+import { usePlotEditing } from "../../plotting/usePlotEditing";
 import {
   axisLayout,
   numericTraceExtent,
@@ -767,6 +768,7 @@ export function cycleTracesForResult(
         opacity: aggResolved.opacity,
         showlegend: aggResolved.showInLegend,
         legendrank: legendRanks.get(aggKey),
+        cellxplorer_series: aggKey,
         type: "scatter",
         mode: primaryAppearance.mode,
         ...(includePointSelectionMetadata ? { meta: primarySelectionMeta } : {}),
@@ -855,6 +857,7 @@ export function cycleTracesForResult(
         opacity: ceResolved.opacity,
         showlegend: ceResolved.showInLegend,
         legendrank: legendRanks.get(ceKey),
+        cellxplorer_series: ceKey,
         ...(includePointSelectionMetadata ? { meta: ceSelectionMeta } : {}),
         customdata: scientificCycles,
         cellxplorer_export_columns: groupExportColumns,
@@ -954,6 +957,7 @@ export function cycleTracesForResult(
         mode: primaryAppearance.mode,
         showlegend: !compact && !grouped && resolved.showInLegend,
         legendrank: legendRanks.get(cellKey),
+        cellxplorer_series: cellKey,
         ...(includePointSelectionMetadata ? { meta: primarySelectionMeta } : {}),
         customdata,
         cellxplorer_export_columns: sourceColumns,
@@ -1026,6 +1030,7 @@ export function cycleTracesForResult(
         opacity: ceResolved.opacity,
         showlegend: ceResolved.showInLegend,
         legendrank: legendRanks.get(ceKey),
+        cellxplorer_series: ceKey,
         ...(includePointSelectionMetadata ? { meta: ceSelectionMeta } : {}),
       } as Plotly.Data);
     }
@@ -1643,6 +1648,8 @@ export function CyclePlotCard({
   // Copied before Plotly sees the figure: Plotly writes later zooms into it.
   const homeAxes = useMemo(() => snapshotAxisRanges(homeLayout as Record<string, unknown>), [homeLayout]);
   const style = currentPlotStyle(spec, "cycles");
+  // Spec 133 D: double-click a plot element to open its settings.
+  const plotEditing = usePlotEditing({ beforeEdit: () => pointSelection.cancelPlainClick() });
   const plotConfig = usePlotToolbarConfig({
     manualRanges: hasManualAxisRanges(style, homeAxes),
     homeAxes: () => homeAxes,
@@ -1913,6 +1920,7 @@ export function CyclePlotCard({
             <Plot
               entrance
               navigation={{ ...ANALYSIS_PLOT_NAVIGATION, armUserZoom: zoom.armOnPointerDown }}
+              editing={plotEditing.plotEditing}
               data={traces}
               layout={layout}
               config={plotConfig}
@@ -1978,6 +1986,8 @@ export function CyclePlotCard({
         )}
       </Paper>
       <PlotStylePanel
+        editRequest={plotEditing.editRequest}
+        onEditSelectionEnd={plotEditing.clearEditSelection}
         opened={stylePanelOpen}
         spec={spec}
         result={result}

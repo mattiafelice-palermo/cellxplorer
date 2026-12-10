@@ -20,6 +20,8 @@ import {
 } from "../features/analyses/editor/plotting/plotRuntime";
 import { settledRelayoutEvent, type NavigationRanges } from "../features/analyses/editor/plotting/plotNavigation";
 import { attachPlotNavigation, type PlotNavigationOptions } from "../features/analyses/editor/plotting/plotNavigationRuntime";
+import { attachPlotEditing } from "../features/analyses/editor/plotting/plotEditRuntime";
+import type { PlotEditTarget } from "../features/analyses/editor/plotting/plotEditTargets";
 import {
   blockPlotlyLegendVisibility,
   disablePlotlyLegendVisibility,
@@ -140,6 +142,18 @@ type PlotProps = PlotParams & {
    * in the shape of Plotly's own zoom, when it ends.
    */
   navigation?: PlotNavigation;
+  /**
+   * Spec 133 D: double-click a title, axis, legend, series or reference line to open its
+   * settings. Its outlines are drawn over the plot, never into the figure.
+   */
+  editing?: PlotEditing;
+};
+
+export type PlotEditing = {
+  onEdit: (target: PlotEditTarget) => void;
+  onClear: () => void;
+  /** The target whose settings are open. */
+  selected: PlotEditTarget | null;
 };
 
 export type PlotNavigation = PlotNavigationOptions & {
@@ -161,7 +175,7 @@ export function isOwnRelayout(event: Record<string, unknown>, applying: Record<s
     key in applying && JSON.stringify(event[key]) === JSON.stringify(applying[key]));
 }
 
-function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLayoutKey, onReferenceLabelMove, entrance, navigation, ...props }: PlotProps) {
+function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLayoutKey, onReferenceLabelMove, entrance, navigation, editing, ...props }: PlotProps) {
   const graphDivRef = useRef<HTMLElement | null>(null);
   const shadeScope = "cxplot" + useId().replace(/[^a-zA-Z0-9_-]/g, "");
   // Spec 122: decided once per mounted surface. The surface is hidden before the browser can paint
@@ -268,6 +282,28 @@ function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLay
       },
     }, { relayout: plotlyGuiRelayout });
   }, [navigationGraph, navigationWheel]);
+
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
+  const editingHandleRef = useRef<{ refresh: () => void } | null>(null);
+  const editingEnabled = Boolean(editing);
+  useEffect(() => {
+    if (!navigationGraph || !editingEnabled) return;
+    const handle = attachPlotEditing(navigationGraph, {
+      onEdit: (target) => editingRef.current?.onEdit(target),
+      onClear: () => editingRef.current?.onClear(),
+      selected: () => editingRef.current?.selected ?? null,
+    });
+    editingHandleRef.current = handle;
+    return () => {
+      editingHandleRef.current = null;
+      handle.detach();
+    };
+  }, [navigationGraph, editingEnabled]);
+  const editingSelected = editing?.selected ?? null;
+  useEffect(() => {
+    editingHandleRef.current?.refresh();
+  }, [editingSelected]);
 
   // Plot cards deliberately memoize layout objects because react-plotly.js
   // treats reference changes as update/relayout signals. Add the passive

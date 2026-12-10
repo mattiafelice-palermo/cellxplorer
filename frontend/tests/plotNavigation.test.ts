@@ -224,3 +224,9 @@ test("the Continuous margin keeps the overview's identity and never shows a part
   assert.match(source, /if \(!x \|\| !panMarginEligible \|\| cfg\.stacked \|\| heldFigure\) return;/);
 });
 
+
+test("CSS zoom between screen and the plot's own pixels", async () => {
+  const { cssZoomScale } = await import("../src/features/analyses/editor/plotting/plotNavigation.ts");
+  assert.equal(cssZoomScale(550, 500), 1.1);
+  assert.equal(cssZoomScale(500, 0), 1, "an unmeasured element is not scaled");
+});
