@@ -2775,6 +2775,7 @@ def _run_source_check_job(
     retry_deadline_at: str | None = None,
 ) -> None:
     apply_background_thread_priority()
+    source_location.forget_recent_stats()  # Spec 132.3 P5
     db = SessionLocal()
     try:
         ready_cell_ids: set[int] = set()
@@ -3158,6 +3159,7 @@ def _run_source_check_job(
             )
     finally:
         _discard_check_copies(job_id)
+        source_location.forget_recent_stats()
         db.close()
 
 

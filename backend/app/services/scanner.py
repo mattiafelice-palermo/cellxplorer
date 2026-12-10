@@ -1567,6 +1567,7 @@ def update_source_from_path(
     try:
         return _update_source_from_path(db, sf, update_batch_key, check_copy, deferred_warmup)
     finally:
+        source_location.forget_recent_stats(sf.path)  # Spec 132.3 P5
         if check_copy is not None:
             cache.discard_registration_copy(check_copy.path)
 
