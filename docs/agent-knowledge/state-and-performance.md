@@ -844,11 +844,13 @@ Local imports keep the serial, direct-read paths.
   when the adoption check just found the same size and date; `tests/test_check_and_update.py` counts
   them. With `update_after_check` (checksum mode) a changed file is adopted as soon as its copy
   arrives, still one update at a time on the job thread, but only while
-  `services/power_state.boost_allowed()` (mains power, energy saver off, processor under 50 % busy,
-  per Spec 132.2 D3); otherwise updates wait for the check. A non-scheduled check started while the
-  scheduled one runs sets that job's `stop_requested` (its waits sleep on a condition that
+  `services/power_state.boost_allowed()` (mains power, energy saver, "Power saver" plan and "Best
+  power efficiency" mode off, processor under 50 % busy, per Spec 132.2 D3); otherwise updates wait
+  for the check. A non-scheduled check that covers the scheduled one (`_check_covers_scheduled`:
+  every Cell, and updating when it would) started while it runs sets that job's `stop_requested` (its waits sleep on a condition that
   `_request_scheduled_source_check_stop` wakes), waits for it to stop, then builds its file list from
-  a fresh session; the stopped job ends `superseded`. Request-path badge stats share each network
+  a fresh session; the stopped job ends `superseded`, and `source_monitor` records that status and
+  makes the run due again at once (it starts after the user's check, through the idle gate). Request-path badge stats share each network
   path's answer for `source_location.RECENT_STAT_SECONDS` (5 s) through one pool; any
   `set_location_status`, source check or source update forgets it.
 - **Saved-plot images (Spec 132.3 P4).** `artifacts/fastPlotImages.ts` builds the portable SVG and

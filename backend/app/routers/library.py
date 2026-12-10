@@ -2180,11 +2180,30 @@ def _sleep_unless_stopped(job_id: int, seconds: float) -> bool:
             return _source_check_stop_requested(job_id)
 
 
-def _request_scheduled_source_check_stop() -> int | None:
-    """Ask a running scheduled check to stop; its id, or None when none runs."""
+def _check_covers_scheduled(params: dict, scheduled: dict) -> bool:
+    """Spec 132.3 review M1: the user's check does all the scheduled one would.
+
+    It checks every Cell (the scheduled check's tracked tails are among all
+    ordered sources) and updates when the scheduled check would update.
+    Otherwise both run, as before.
+    """
+    if params.get("cell_ids") is not None:
+        return False
+    if params.get("source_scope") not in {"all_ordered_sources", "tracked_tails"}:
+        return False
+    return bool(params.get("update_after_check")) or not scheduled.get("update_after_check")
+
+
+def _request_scheduled_source_check_stop(params: dict | None = None) -> int | None:
+    """Ask a running scheduled check to stop; its id, or None when none runs.
+
+    With ``params`` (the user's check), only when that check covers it.
+    """
     with _source_check_job_lock:
         for job_id, job in _source_check_jobs.items():
             if job.get("status") == "running" and job.get("trigger") == "scheduled":
+                if params is not None and not _check_covers_scheduled(params, job):
+                    return None
                 job["stop_requested"] = True
                 break
         else:
@@ -3303,7 +3322,7 @@ def start_source_check_job(
         contract=contract,
     )
     if trigger != "scheduled":
-        superseded_id = _request_scheduled_source_check_stop()
+        superseded_id = _request_scheduled_source_check_stop(params)
         if superseded_id is not None:
             return _start_after_scheduled_check_stops(superseded_id, params)
     return _launch_source_check_job(db, params)

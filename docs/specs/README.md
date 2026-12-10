@@ -16,9 +16,11 @@
     72 grown network sources: 214 s → 54 s in a simulation (3–4 min reported), a third less CPU. Each
     changed file is read from the share once (the check's copy is reused), unchanged size and date are
     not read, and saved plots are queued once per update.
-  - [132.3 — What is left after Check and update](132.3-what-is-left-after-check-and-update.md). **Draft.** Profile after 132.2:
-    54 s = 15 s copying + 27 s update CPU + 10 s file-info checks; thumbnails wait a fixed 2 s between
-    tasks; a manual check runs alongside the automatic one. Proposals P1–P6 await the owner's choice.
+  - [132.3 — What is left after Check and update](132.3-what-is-left-after-check-and-update.md). **Implemented, reviewed.**
+    Updates overlap the copying on mains power when idle, fewer share checks, a check covering the
+    automatic one takes over, badge stats shared per opening, saved-plot images from a Plotly frame
+    with points placed by Plotly's mapping: 54 s → 38 s; 36 plot images 21 s → 5.6 s.
+    Review document: [reviews/132.3-what-is-left-after-check-and-update-review.md](reviews/132.3-what-is-left-after-check-and-update-review.md).
 - [131 — BioLogic CV current, honest source warnings and import fixes](131-cv-current-and-backlog-fixes.md).
   **Merged to main as 0.29.0-alpha.72 (2026-12-09).** Show the BioLogic charge-CV current reconstructed from ΔQ/Δt (display and export
   only, EC-Lab parity pending an owner export), one plain notice instead of a "source offline"

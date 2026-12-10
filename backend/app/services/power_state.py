@@ -34,8 +34,49 @@ class _PowerStatus(ctypes.Structure):
     ]
 
 
+class _Guid(ctypes.Structure):
+    _fields_ = [
+        ("Data1", ctypes.c_ulong),
+        ("Data2", ctypes.c_ushort),
+        ("Data3", ctypes.c_ushort),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+    def text(self) -> str:
+        tail = bytes(self.Data4).hex()
+        return f"{self.Data1:08x}-{self.Data2:04x}-{self.Data3:04x}-{tail[:4]}-{tail[4:]}"
+
+
+# The "Power saver" plan, and the Windows 10/11 "Best power efficiency" mode
+# (Spec 132.2 D3: no overlap on battery saver or the power-saving plan).
+POWER_SAVER_SCHEME = "a1841308-3541-4fab-bc81-f71556f20b4a"
+BEST_EFFICIENCY_OVERLAY = "961cc777-2547-4f9d-8174-7d86181b8a7a"
+
+
+def _power_saving_plan() -> bool | None:
+    """True when the power-saving plan or efficiency mode is on; None when unknown."""
+    try:
+        powrprof = ctypes.windll.powrprof
+        scheme = ctypes.POINTER(_Guid)()
+        if powrprof.PowerGetActiveScheme(None, ctypes.byref(scheme)) != 0 or not scheme:
+            return None
+        try:
+            if scheme.contents.text() == POWER_SAVER_SCHEME:
+                return True
+        finally:
+            ctypes.windll.kernel32.LocalFree(scheme)
+        overlay_reader = getattr(powrprof, "PowerGetEffectiveOverlayScheme", None)
+        if overlay_reader is not None:
+            overlay = _Guid()
+            if overlay_reader(ctypes.byref(overlay)) == 0 and overlay.text() == BEST_EFFICIENCY_OVERLAY:
+                return True
+        return False
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
 def on_mains_without_energy_saver() -> bool:
-    """True on AC power with Windows energy (battery) saver off."""
+    """True on AC power with energy (battery) saver off and no power-saving plan."""
     if sys.platform != "win32":
         return False
     status = _PowerStatus()
@@ -45,7 +86,9 @@ def on_mains_without_energy_saver() -> bool:
     except (AttributeError, OSError):
         return False
     # ACLineStatus 1 = online; SystemStatusFlag bit 0 = battery saver on.
-    return status.ACLineStatus == 1 and not (status.SystemStatusFlag & 1)
+    if status.ACLineStatus != 1 or status.SystemStatusFlag & 1:
+        return False
+    return _power_saving_plan() is False
 
 
 def _system_times() -> tuple[int, int] | None:
@@ -102,7 +145,7 @@ def processor_busy_share() -> float | None:
 
 
 def boost_allowed() -> bool:
-    """Mains power, energy saver off and the processor mostly idle (Spec 132.2 D3)."""
+    """Mains power, energy saver and the power-saving plan off, processor mostly idle (Spec 132.2 D3)."""
     if not on_mains_without_energy_saver():
         return False
     busy = processor_busy_share()

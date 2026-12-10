@@ -464,9 +464,9 @@ class CheckAndUpdateJobTests(_UpdateCase):
 
         real_request = library._request_scheduled_source_check_stop
 
-        def request_after_install():
+        def request_after_install(params=None):
             install_scheduled()
-            return real_request()
+            return real_request(params)
 
         reads = []
         real_copy = cache.copy_source_to_staging
@@ -536,6 +536,40 @@ class CheckAndUpdateJobTests(_UpdateCase):
         self.assertEqual(job["updated"], 2)
         first_update = min(i for i, event in enumerate(events) if event.startswith("update"))
         self.assertGreater(first_update, events.index("checked c2.ndax"), events)
+
+    def test_only_a_check_that_covers_the_scheduled_one_takes_over(self):
+        """Spec 132.3 review M1: a check of some Cells, or one that does not
+        update while the scheduled one would, leaves it running."""
+        scheduled = {"id": 902, "status": "running", "trigger": "scheduled", "files": [],
+                     "update_after_check": True}
+        cases = [
+            ({"cell_ids": None, "source_scope": "all_ordered_sources", "update_after_check": True}, True),
+            ({"cell_ids": None, "source_scope": "tracked_tails", "update_after_check": True}, True),
+            ({"cell_ids": [1], "source_scope": "all_ordered_sources", "update_after_check": True}, False),
+            ({"cell_ids": None, "source_scope": "all_ordered_sources", "update_after_check": False}, False),
+        ]
+        for params, takes_over in cases:
+            with self.subTest(params=params):
+                live = dict(scheduled)
+                with library._source_check_job_lock:
+                    library._source_check_jobs[902] = live
+                try:
+                    stopped = library._request_scheduled_source_check_stop(params)
+                finally:
+                    with library._source_check_job_lock:
+                        library._source_check_jobs.pop(902, None)
+                self.assertEqual(stopped == 902, takes_over)
+                self.assertEqual(bool(live.get("stop_requested")), takes_over)
+        # A plain Check covers a scheduled check that would not update.
+        live = {**scheduled, "update_after_check": False}
+        with library._source_check_job_lock:
+            library._source_check_jobs[902] = live
+        try:
+            self.assertEqual(library._request_scheduled_source_check_stop(
+                {"cell_ids": None, "source_scope": "all_ordered_sources", "update_after_check": False}), 902)
+        finally:
+            with library._source_check_job_lock:
+                library._source_check_jobs.pop(902, None)
 
     def test_a_stop_request_wakes_a_waiting_scheduled_check(self):
         """Spec 132.3 P3: a scheduled check waiting (stability or retry delay)
