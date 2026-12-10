@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ..db import get_db
+from ..services import power_state
 from ..services.activity_log import record_activity
 from ..services.lazy_module import LazyModule
 
@@ -179,10 +180,14 @@ def resume_cache_warmup():
 
 @router.post("/warmup/complete")
 def complete_cache_warmup(payload: WarmupCompletion, db: Session = Depends(get_db)):
-    return cache_maintenance.warmup.complete(
+    result = cache_maintenance.warmup.complete(
         payload.task_id,
         status=payload.status,
         detail=payload.detail,
         error=payload.error,
         db=db,
     )
+    # Spec 132.3 P4: on mains power, energy saver off and the processor
+    # mostly idle, the window asks for the next plot without its usual pause.
+    result["continue_now"] = bool(result.get("ok")) and not result.get("finished") and power_state.boost_allowed()
+    return result

@@ -925,6 +925,52 @@ class ReviewRoundNineTests(unittest.TestCase):
                     self.assertEqual([db.get(type(item), item.id).location_status for item in sources],
                                      ["offline", "changed", "online", "online"])
 
+    def test_p5_plots_of_one_opening_share_each_network_stat(self):
+        """Spec 132.3 P5: three plots opened together stat each network source
+        once; a source check, update or status change makes the next one ask."""
+        from types import SimpleNamespace
+
+        from app.services import network_paths, source_location
+
+        paths = [str(Path(self.root) / f"p5-{index}.ndax") for index in range(3)]
+        for path in paths:
+            Path(path).write_bytes(b"x")
+        files = [SimpleNamespace(path=path, location_status="online") for path in paths]
+        real_stat = source_location.stat_or_none
+        stated: list[str] = []
+
+        def counting_stat(path):
+            stated.append(str(path))
+            return real_stat(path)
+
+        source_location.forget_recent_stats()
+        self.addCleanup(source_location.forget_recent_stats)
+        with (network_paths.treat_as_network(self.root),
+              patch.object(source_location, "stat_or_none", side_effect=counting_stat)):
+            for _plot in range(3):
+                stats = analysis_engine._bounded_source_stats(files, analysis_engine.SourceStatBudget())
+                self.assertEqual([stat.st_size for stat in stats], [1, 1, 1])
+            self.assertEqual(sorted(stated), sorted(paths))
+
+            source_location.forget_recent_stats()  # a source check started or ended
+            Path(paths[0]).write_bytes(b"grown")
+            stats = analysis_engine._bounded_source_stats(files, analysis_engine.SourceStatBudget())
+            self.assertEqual(stats[0].st_size, 5)
+            self.assertEqual(len(stated), 6)
+
+            row = SimpleNamespace(path=paths[1], location_status="online",
+                                  observed_size=None, observed_mtime_ns=None)
+            source_location.set_location_status(row, "changed")  # forgets that path only
+            analysis_engine._bounded_source_stats(files, analysis_engine.SourceStatBudget())
+            self.assertEqual(len(stated), 7)
+            self.assertEqual(stated[-1], paths[1])
+
+            with patch.object(source_location, "RECENT_STAT_SECONDS", 0.0):
+                import time
+                time.sleep(0.01)
+                analysis_engine._bounded_source_stats(files, analysis_engine.SourceStatBudget())
+            self.assertEqual(len(stated), 10, "an old answer is asked again")
+
     def test_m2_local_sources_are_checked_as_before(self):
         db, cells, sources, spec = self.seed_cells(4)
         missing = Path(sources[3].path)

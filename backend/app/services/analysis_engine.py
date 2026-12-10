@@ -2815,11 +2815,11 @@ def _source_offline_badge(cell, source) -> dict:
 # Spec 131 review round 9 (M2): the request-path source check never waits long
 # on a network share. A network source already marked offline is not stat'ed
 # (it stays offline until a source check); the other network sources are
-# stat'ed together on a small pool, and the waiting is bounded per request.
+# stat'ed together on a small shared pool (Spec 132.3 P5), and the waiting is
+# bounded per request.
 # A source not answered in time keeps its stored status and badge. Local paths
 # are stat'ed inline as before.
 SOURCE_STAT_BUDGET_SECONDS = 2.0
-SOURCE_STAT_WORKERS = 4
 _STAT_UNANSWERED = object()
 
 
@@ -2832,7 +2832,7 @@ class SourceStatBudget:
 
 def _bounded_source_stats(files, budget: SourceStatBudget) -> list[Any]:
     """Each source's stat, ``None`` when it can't be found, or ``_STAT_UNANSWERED``."""
-    from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
+    from concurrent.futures import wait as wait_futures
 
     from . import network_paths
 
@@ -2846,19 +2846,17 @@ def _bounded_source_stats(files, budget: SourceStatBudget) -> list[Any]:
         results[index] = source_location.stat_or_none(f.path)
     if not remote or budget.remaining <= 0:
         return results
-    pool = ThreadPoolExecutor(
-        max_workers=min(SOURCE_STAT_WORKERS, len(remote)), thread_name_prefix="source-stat",
-    )
-    try:
-        futures = {pool.submit(source_location.stat_or_none, files[index].path): index for index in remote}
-        started = perf_counter()
-        done, _pending = wait_futures(futures, timeout=budget.remaining)
-        budget.remaining = max(0.0, budget.remaining - (perf_counter() - started))
-        for future in done:
-            results[futures[future]] = future.result()
-    finally:
-        # A stat stuck on an unreachable share is left to finish on its own.
-        pool.shutdown(wait=False, cancel_futures=True)
+    # Spec 132.3 P5: the plots of one opening share each path's stat; a stat
+    # stuck on an unreachable share is left to finish on its own.
+    futures: dict = {}
+    for index in remote:
+        futures.setdefault(source_location.recent_network_stat(files[index].path), []).append(index)
+    started = perf_counter()
+    done, _pending = wait_futures(futures, timeout=budget.remaining)
+    budget.remaining = max(0.0, budget.remaining - (perf_counter() - started))
+    for future in done:
+        for index in futures[future]:
+            results[index] = future.result()
     return results
 
 

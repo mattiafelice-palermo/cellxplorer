@@ -65,7 +65,17 @@ import {
   afterPaint,
   useDelayedFlag,
 } from "../plotting/plotRuntime";
-import { textFromDataUrl } from "../plotting/plotExport";
+import { fastPlotImages } from "./fastPlotImages";
+import {
+  HOVER_SIZE,
+  HOVER_THUMBNAIL,
+  PORTABLE_SIZE,
+  ROW_THUMBNAIL,
+  hoverFigure,
+  portableSvg,
+  rasterThumbnail,
+  type PortableFigure,
+} from "./plotImages";
 import { resolveWarmup } from "./warmupCompletion";
 import { whenPlotOpeningsSettle } from "../plotting/plotEntrance";
 
@@ -74,11 +84,7 @@ function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
-export type PortableFigure = {
-  data: unknown[];
-  layout: Record<string, unknown>;
-  config: Record<string, unknown>;
-};
+export type { PortableFigure };
 
 type PortableSummaryRow = { label: string; cycles: number | null; status: string };
 
@@ -966,122 +972,11 @@ function portableFigure(
   ) as NonNullable<PortablePlotSnapshot["figure"]>;
 }
 
-async function portableSvg(
-  figure: NonNullable<PortablePlotSnapshot["figure"]>,
-  options: { width?: number; height?: number; hideLegend?: boolean } = {}
-): Promise<string> {
-  const width = options.width ?? 1200;
-  const height = options.height ?? 720;
-  const sourceLayout = figure.layout as Record<string, unknown>;
-  const sourceMargin = (sourceLayout.margin ?? {}) as Record<string, number>;
-  const renderFigure = options.hideLegend
-    ? {
-        ...figure,
-        layout: {
-          ...sourceLayout,
-          autosize: false,
-          width,
-          height,
-          showlegend: false,
-          margin: {
-            ...sourceMargin,
-            l: Math.max(70, Math.min(sourceMargin.l ?? 80, 110)),
-            r: Math.max(55, Math.min(sourceMargin.r ?? 70, 110)),
-            t: Math.max(28, Math.min(sourceMargin.t ?? 40, 70)),
-            b: Math.max(62, Math.min(sourceMargin.b ?? 75, 100)),
-          },
-        },
-      }
-    : figure;
-  const toImage = (
-    PlotlyLib as unknown as { toImage: (fig: unknown, options: unknown) => Promise<string> }
-  ).toImage;
-  const dataUrl = await toImage(renderFigure, {
-    format: "svg",
-    width,
-    height,
-  });
-  return textFromDataUrl(dataUrl);
-}
-
-async function rasterThumbnail(
-  svg: string,
-  width: number,
-  height: number,
-  sourceFontFloor: number,
-): Promise<string> {
-  const documentNode = new DOMParser().parseFromString(svg, "image/svg+xml");
-  documentNode.querySelectorAll("g.legend").forEach((node) => node.remove());
-  documentNode.querySelectorAll("text").forEach((node) => {
-    const current = Number.parseFloat(node.style.fontSize || node.getAttribute("font-size") || "12");
-    node.style.fontSize = `${Math.max(sourceFontFloor, current * 1.5)}px`;
-  });
-  documentNode.querySelectorAll(".scatterlayer path.js-line").forEach((node) => {
-    const path = node as SVGPathElement;
-    const rawWidth = path.style.strokeWidth || path.getAttribute("stroke-width");
-    const current = rawWidth ? Number.parseFloat(rawWidth) : Number.NaN;
-    const rawOpacity = path.style.strokeOpacity || path.getAttribute("stroke-opacity");
-    const opacity = rawOpacity ? Number.parseFloat(rawOpacity) : 1;
-    if (
-      !Number.isFinite(current) ||
-      current <= 0 ||
-      (Number.isFinite(opacity) && opacity <= 0) ||
-      path.style.stroke === "none" ||
-      path.getAttribute("stroke") === "none"
-    ) {
-      return;
-    }
-    path.style.strokeWidth = `${Math.max(2.5, current * 1.4)}px`;
-  });
-  documentNode
-    .querySelectorAll("path.xlines-above, path.ylines-above, path.xlines-below, path.ylines-below")
-    .forEach((node) => {
-      (node as SVGPathElement).style.strokeWidth = "3.5px";
-    });
-  const thumbnailSvg = new XMLSerializer().serializeToString(documentNode.documentElement);
-  const url = URL.createObjectURL(
-    new Blob([thumbnailSvg], { type: "image/svg+xml;charset=utf-8" })
-  );
-  try {
-    const image = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const element = new Image();
-      element.onload = () => resolve(element);
-      element.onerror = () => reject(new Error("Could not render the cached SVG preview."));
-      element.src = url;
-    });
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const context = canvas.getContext("2d");
-    if (!context) throw new Error("Could not create the thumbnail canvas.");
-    context.fillStyle = "#ffffff";
-    context.fillRect(0, 0, width, height);
-    const sourceWidth = image.naturalWidth || 1200;
-    const sourceHeight = image.naturalHeight || 720;
-    const scale = Math.min(width / sourceWidth, height / sourceHeight);
-    const drawWidth = sourceWidth * scale;
-    const drawHeight = sourceHeight * scale;
-    context.drawImage(
-      image,
-      (width - drawWidth) / 2,
-      (height - drawHeight) / 2,
-      drawWidth,
-      drawHeight
-    );
-    const webp = canvas.toDataURL("image/webp", 0.84);
-    return webp.startsWith("data:image/webp;base64,")
-      ? webp
-      : canvas.toDataURL("image/png");
-  } finally {
-    URL.revokeObjectURL(url);
-  }
-}
-
 async function savedRowThumbnail(svg: string): Promise<string> {
   // The saved-plot list is deliberately compact and wide. It is derived from
   // the canonical portable SVG, so this path is cheap when only the small
   // row image needs rebuilding.
-  return rasterThumbnail(svg, 480, 288, 28);
+  return rasterThumbnail(svg, ROW_THUMBNAIL.width, ROW_THUMBNAIL.height, ROW_THUMBNAIL.fontFloor);
 }
 
 async function hoverPreviewThumbnail(
@@ -1089,8 +984,23 @@ async function hoverPreviewThumbnail(
 ): Promise<string> {
   // A wide plot scaled into a 4:3 bitmap remains a wide plot with whitespace.
   // Re-layout Plotly at 4:3 first so the hover panel receives a true preview.
-  const svg = await portableSvg(figure, { width: 640, height: 480, hideLegend: true });
-  return rasterThumbnail(svg, 480, 360, 18);
+  // Spec 132.3 P4: drawn fast when that is exact, else by Plotly's export.
+  const fast = await fastPlotImages(hoverFigure(figure), HOVER_SIZE, HOVER_THUMBNAIL, false).catch(
+    () => null,
+  );
+  if (fast) return fast.thumbnail;
+  const svg = await portableSvg(figure, { ...HOVER_SIZE, hideLegend: true });
+  return rasterThumbnail(svg, HOVER_THUMBNAIL.width, HOVER_THUMBNAIL.height, HOVER_THUMBNAIL.fontFloor);
+}
+
+/** The portable SVG and row thumbnail, fast when exact (Spec 132.3 P4). */
+async function portableSvgAndRowThumbnail(
+  figure: NonNullable<PortablePlotSnapshot["figure"]>
+): Promise<{ svg: string; thumbnail: string }> {
+  const fast = await fastPlotImages(figure, PORTABLE_SIZE, ROW_THUMBNAIL, true).catch(() => null);
+  if (fast?.svg) return { svg: fast.svg, thumbnail: fast.thumbnail };
+  const svg = await portableSvg(figure);
+  return { svg, thumbnail: await savedRowThumbnail(svg) };
 }
 
 // Plotly image export is synchronous-heavy even though it returns a promise.
@@ -1105,8 +1015,7 @@ function queuedPortableArtifactImages(
     // Spec 122: a plot that is opening gets its frames first; this runs once it is on screen.
     await whenPlotOpeningsSettle();
     await afterPaint();
-    const svg = await portableSvg(figure);
-    const thumbnail = await savedRowThumbnail(svg);
+    const { svg, thumbnail } = await portableSvgAndRowThumbnail(figure);
     const preview_thumbnail = await hoverPreviewThumbnail(figure);
     return { svg, thumbnail, preview_thumbnail };
   });

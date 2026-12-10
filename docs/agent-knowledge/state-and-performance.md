@@ -837,6 +837,32 @@ Local imports keep the serial, direct-read paths.
   `WarmupCoordinator.enqueue_analyses` retires an older queued task of the same plot at once instead
   of walking its signature when reached. The benchmark is `scripts/profile_check_and_update.py`
   (disposable; its link model counts `os.readinto`, which the lean reads use).
+- **What Check and update and an analysis opening ask the share (Spec 132.3).** A changed network
+  file costs four file-info checks in the whole job (check, copy, adoption check, the build's
+  post-write guard). A staged build skips the pre-write guard (its cache is keyed by the copy's
+  verified hash), and `scanner.CheckCopy(source_confirmed=True)` lets the reuse test skip its stat
+  when the adoption check just found the same size and date; `tests/test_check_and_update.py` counts
+  them. With `update_after_check` (checksum mode) a changed file is adopted as soon as its copy
+  arrives, still one update at a time on the job thread, but only while
+  `services/power_state.boost_allowed()` (mains power, energy saver, "Power saver" plan and "Best
+  power efficiency" mode off, processor under 50 % busy, per Spec 132.2 D3); otherwise updates wait
+  for the check. A non-scheduled check that covers the scheduled one (`_check_covers_scheduled`:
+  every Cell, and updating when it would) started while it runs sets that job's `stop_requested` (its waits sleep on a condition that
+  `_request_scheduled_source_check_stop` wakes), waits for it to stop, then builds its file list from
+  a fresh session; the stopped job ends `superseded`, and `source_monitor` records that status and
+  makes the run due again at once (it starts after the user's check, through the idle gate). Request-path badge stats share each network
+  path's answer for `source_location.RECENT_STAT_SECONDS` (5 s) through one pool; any
+  `set_location_status`, source check or source update forgets it.
+- **Saved-plot images (Spec 132.3 P4).** `artifacts/fastPlotImages.ts` builds the portable SVG and
+  both thumbnails from a Plotly frame (`fastPlotFrame.ts`: each uniform numeric marker trace keeps
+  only its per-axis extremes, so autorange is unchanged) and places the other points with
+  `_fullLayout[axis].c2p`, rounded to two decimals, after checking every frame point sits exactly
+  there and looks the same. The SVG is pixel-identical to `Plotly.toImage`; thumbnails paint filled
+  points on a canvas, stroked traces as their own SVG layer. Any failed check (non-linear axis,
+  per-point styles, unexpected elements, too few points) returns null and the caller uses
+  `plotImages.portableSvg` as before. Verify changes with the 36-plot pixel comparison described in
+  the 132.3 spec, not by eye. `CacheWarmupCoordinator` starts the next task at once when
+  `/warmup/complete` returns `continue_now`.
 - **Registration copies (Spec 128.1).** Registration's final hash pass hashes each network source
   that will get a cache job into a staging copy (`files.RegistrationCopies`, at most 2 GiB per
   registration, the same fallbacks as above). Free space must cover the new copy, every copy still

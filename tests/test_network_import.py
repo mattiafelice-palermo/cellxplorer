@@ -731,8 +731,10 @@ class StagedCacheBuildTests(_StagedBuildCase):
         self.assertEqual(io_count.opens, 1)
         self.assertEqual(io_count.lean_opens, 1)
         # Copy post stat (Spec 132.1: the pre-read identity comes from the open
-        # handle), pre-publish guard and post-write guard.
-        self.assertEqual(io_count.stats, 3)
+        # handle) and the post-write guard. Spec 132.3 P2: a staged build no
+        # longer asks the share before its writes; its cache is keyed by the
+        # copy's hash, and the post-write guard decides for the original.
+        self.assertEqual(io_count.stats, 2)
         self.assertEqual(cache.staging_statistics(), {"staged": 1})
         self.assertEqual(self.staging_entries(), [])
 
@@ -1442,8 +1444,9 @@ class RegistrationCopyBuildTests(_StagedBuildCase):
             info = self.build(path, fingerprint, registration_copy=copy)
         self.assertFalse(info.get("cached"))
         self.assertEqual(io_count.opens, 0)
-        # Only the pre-publish and post-write guards touch the original.
-        self.assertEqual(io_count.stats, 2)
+        # Only the post-write guard touches the original (Spec 132.3 P2: the
+        # pre-publish guard of a staged build was dropped).
+        self.assertEqual(io_count.stats, 1)
         # One hash, of the local copy (moved to its claimed folder).
         hashed = [Path(call.args[0]) for call in digest.call_args_list]
         self.assertEqual(len(hashed), 1)

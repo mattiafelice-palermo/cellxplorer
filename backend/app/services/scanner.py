@@ -1512,6 +1512,10 @@ class CheckCopy:
     fingerprint: parsing.SourceFingerprint
     path: Path
     copied_at_ns: int
+    # Spec 132.3 P2: the caller stat'ed the source just before the update and
+    # found this fingerprint's size and date, so the reuse test need not ask
+    # the share again. The build's final guard still checks the original.
+    source_confirmed: bool = False
 
 
 def _check_copy_reusable(source: Path, check_copy: CheckCopy) -> bool:
@@ -1528,6 +1532,8 @@ def _check_copy_reusable(source: Path, check_copy: CheckCopy) -> bool:
     try:
         if check_copy.path.stat().st_size != fingerprint.size:
             return False
+        if check_copy.source_confirmed:
+            return True
         current = source.stat()
     except OSError:
         return False
@@ -1561,6 +1567,7 @@ def update_source_from_path(
     try:
         return _update_source_from_path(db, sf, update_batch_key, check_copy, deferred_warmup)
     finally:
+        source_location.forget_recent_stats(sf.path)  # Spec 132.3 P5
         if check_copy is not None:
             cache.discard_registration_copy(check_copy.path)
 
