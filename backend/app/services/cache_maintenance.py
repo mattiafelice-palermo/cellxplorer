@@ -489,14 +489,9 @@ class WarmupCoordinator:
                         expected_data_signature=expected_signature,
                     )
                     is not None
-                    and analysis_cache.load_latest_thumbnail(
-                        analysis.id,
-                        str(plot.get("id")),
-                        "preview",
-                        expected_data_signature=expected_signature,
-                    )
-                    is not None
                 ):
+                    # Spec 132.6 D2: the row thumbnail is the prepared state;
+                    # the hover thumbnail is made on first hover.
                     continue
                 tasks.append(
                     {
@@ -962,16 +957,11 @@ class WarmupCoordinator:
                     "saved",
                     expected_data_signature=completed_task["expected_data_signature"],
                 )
-                has_preview = analysis_cache.load_latest_thumbnail(
-                    completed_task["analysis_id"],
-                    completed_task["plot_id"],
-                    "preview",
-                    expected_data_signature=completed_task["expected_data_signature"],
-                )
-                if has_saved is None or has_preview is None:
+                # Spec 132.6 D2: the hover thumbnail is made on first hover.
+                if has_saved is None:
                     status = "failed"
-                    detail = "Thumbnail pair was not persisted"
-                    error = "Saved-row and hover thumbnails are both required"
+                    detail = "Thumbnail was not persisted"
+                    error = "The saved-row thumbnail is required"
             if error:
                 # A completed scan is only reusable when every item actually
                 # reached durable storage. Let the next idle pass rebuild the

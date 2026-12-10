@@ -25,6 +25,10 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.79 - 2026-12-10
+
+- Saved-plot thumbnails are drawn faster: they are stored as PNG and the Analysis Database hover preview is made the first time you hover a plot. While a thumbnail is redrawn, the previous one stays in place, greyed and gently fading, until the new one replaces it.
+
 ## 0.29.0-alpha.78 - 2026-12-10
 
 ### Fixes

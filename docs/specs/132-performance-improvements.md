@@ -6,7 +6,8 @@
 [132.2 — Faster Check and update](132.2-faster-check-and-update.md) (implemented, reviewed);
 [132.3 — What is left after Check and update](132.3-what-is-left-after-check-and-update.md) (implemented, reviewed);
 [132.4 — Incremental cache update for a grown source](132.4-incremental-cache-update.md) (implemented, reviewed);
-[132.5 — Fast saved-plot images for every point style](132.5-general-fast-plot-images.md) (implemented). Each further child is added as `132.N-<name>.md` when the owner chooses the next
+[132.5 — Fast saved-plot images for every point style](132.5-general-fast-plot-images.md) (implemented, reviewed);
+[132.6 — Lighter saved-plot thumbnails](132.6-lighter-saved-plot-thumbnails.md) (implemented). Each further child is added as `132.N-<name>.md` when the owner chooses the next
 performance problem to work on.
 **Branch:** `feature/performance-improvements`, from `main` at the commit that adds this spec. All
 children share it.

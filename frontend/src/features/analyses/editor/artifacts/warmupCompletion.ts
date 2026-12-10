@@ -14,8 +14,8 @@
 export interface WarmupSignals {
   /** Thumbnail rendering was attempted and failed. */
   generationFailed: boolean;
-  /** Both the saved-row and hover thumbnails exist — the success case. */
-  thumbnailPairReady: boolean;
+  /** The saved-row thumbnail exists — the success case (Spec 132.6 D2: the hover one is made on first hover). */
+  thumbnailReady: boolean;
   /** The thumbnail lookup request itself failed (404 is not a failure). */
   thumbnailErrored: boolean;
   thumbnailError?: unknown;
@@ -57,7 +57,7 @@ export function resolveWarmup(signals: WarmupSignals): WarmupResolution {
   if (signals.generationFailed) {
     return { status: "done", error: "Thumbnail generation failed" };
   }
-  if (signals.thumbnailPairReady) {
+  if (signals.thumbnailReady) {
     return {
       status: "done",
       detail: signals.renderedFresh

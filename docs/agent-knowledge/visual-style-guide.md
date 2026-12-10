@@ -444,6 +444,11 @@ preview surfaces preserve the same axes, borders, spacing, markers, and CE behav
   navigation, zoom, thumbnails, exports or previews, and never with reduced motion. Use
   `<Plot entrance>` for it; do not add other entrance effects. A per-series fade was tried and
   removed by the owner: it was not visible enough.
+- **Owner exception (spec 132.6, 2026-12-10):** a saved-plot thumbnail being redrawn keeps its
+  previous image, desaturated and dimmed, with a slow low-contrast breathing of its opacity
+  (`cx-plot-thumbnail-waiting`); the colour fades back (240 ms) when the new image replaces it. With
+  reduced motion it is only desaturated. It is never shown for a failed drawing. Do not reuse it for
+  other loading states.
 - Maintain usable contrast in Auto, Light, and Dark. Selected, disabled, warning, and error states
   all need to remain legible in both schemes.
 

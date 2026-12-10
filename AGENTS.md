@@ -373,7 +373,9 @@ Cellxplorer/
 │   │   │       │   │               savedPlotExportSource.ts (headless export figures) (Spec 125);
 │   │   │       │   │               plotImages.ts (portable SVG and thumbnails), fastPlotFrame.ts and
 │   │   │       │   │               fastPlotImages.ts (frame-and-place fast path for points, lines and
-│   │   │       │   │               points, and per-point looks) (Specs 132.3/132.5)
+│   │   │       │   │               points, and per-point looks) (Specs 132.3/132.5), hoverThumbnail.ts
+│   │   │       │   │               (hover thumbnail made on first hover) and thumbnailMemory.ts (last
+│   │   │       │   │               image a card showed, for the waiting look) (Spec 132.6)
 │   │   │       │   ├── families/   Analysis-family adapters and diagnostic-cycle policy
 │   │   │       │   │   ├── time-capacity/ Time/Capacity navigation includes
 │   │   │       │   │   │                   timeCapacityWarmupPolicy.ts and
@@ -448,7 +450,8 @@ Cellxplorer/
 │                                   mantineCascadeLayer.test.ts keeps Mantine in its cascade layer (Spec 129.1);
 │                                   importAddressBar.test.ts (key presses never re-render the picker), sourceAvailabilityNotice.test.ts,
 │                                   timeCapacityDerivedCurrent.test.ts and importNoticeColors.test.ts (Spec 131);
-│                                   fastPlotFrame.test.ts (which traces the fast image path reduces and splits, Specs 132.3/132.5)
+│                                   fastPlotFrame.test.ts (which traces the fast image path reduces and splits, Specs 132.3/132.5);
+│                                   thumbnailMemory.test.ts (bounded last-shown thumbnails, Spec 132.6)
 ├── tests/                          Python backend and domain tests
 │   ├── biologic_mpr_fixture.py     Synthetic BioLogic MPR/GCPL byte fixtures (Specs 041.1/041.2)
 │   ├── golden_analysis_support.py  Golden corpus harness, comparator, fixture installer
@@ -522,6 +525,7 @@ Cellxplorer/
 │   ├── test_lean_reads.py          Lean opens: identity equals stat, same bytes and errors, one open per copy and preview (Spec 132.1)
 │   ├── test_check_and_update.py    Check copy reused by the update, size-and-date skip, held-copy budget, once-per-job plot queue (Spec 132.2);
 │   │                               share checks per file, updates while copying, takeover of the scheduled check (Spec 132.3)
+│   ├── test_hover_thumbnail_routes.py Hover thumbnail on first hover, stale thumbnails, row-only prepared state (Spec 132.6)
 │   ├── test_incremental_cache.py   Incremental build of a grown source equals a full rebuild byte for byte; every fall-back (Spec 132.4)
 │   ├── test_sample_running_backend.py The running-backend sampler summarises code locations only (Spec 132.1)
 │   ├── test_workbook_index.py      One open per indexed workbook: opens/requests before and after, parity gate (Spec 130 C)

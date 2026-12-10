@@ -138,9 +138,9 @@ export function whiteCanvas(width: number, height: number): {
   return { canvas, context };
 }
 
+/** Spec 132.6 D1: PNG encodes in about 5 ms where WebP took 20-30 ms; size does not matter here. */
 export function encodeThumbnail(canvas: HTMLCanvasElement): string {
-  const webp = canvas.toDataURL("image/webp", 0.84);
-  return webp.startsWith("data:image/webp;base64,") ? webp : canvas.toDataURL("image/png");
+  return canvas.toDataURL("image/png");
 }
 
 export async function rasterThumbnail(

@@ -2126,6 +2126,9 @@ def lookup_plot_thumbnail(
         current_data_signature,
     )
     if thumbnail is not None:
+        analysis_cache.touch_thumbnail_record(
+            analysis_id, plot_id, f"{req.signature}:{current_data_signature}"
+        )
         return {
             "signature": req.signature,
             "thumbnail": thumbnail,
@@ -2204,13 +2207,30 @@ def latest_plot_thumbnail(
     analysis_id: int,
     plot_id: str,
     variant: Literal["saved", "preview"] = "saved",
+    stale: bool = False,
     db: Session = Depends(get_db),
 ):
-    """Return an already-rendered saved-plot thumbnail without computing data."""
+    """Return an already-rendered saved-plot thumbnail without computing data.
+
+    ``stale=true`` (Spec 132.6 D3) returns the newest stored thumbnail without
+    checking it against the plot's current data (``stale`` is then true: it
+    may be older). It is only for showing in the waiting look while the
+    current one is drawn, never as the current image, and it skips the data
+    signature so it adds no work while the plots are being computed.
+    """
     analysis = db.get(Analysis, analysis_id)
     if analysis is None:
         raise HTTPException(404, "No such analysis")
     saved_plot = _guard_saved_plot_protocol_analysis(db, analysis, plot_id)
+    if stale:
+        thumbnail = analysis_cache.load_latest_thumbnail(analysis_id, plot_id, variant)
+        if thumbnail is None:
+            raise HTTPException(404, "No cached plot thumbnail")
+        return {
+            "thumbnail": thumbnail,
+            "plot_modified_at": saved_plot.get("modified_at"),
+            "stale": True,
+        }
     current_data_signature = analysis_cache.saved_plot_data_signature(
         db, analysis, saved_plot
     )
@@ -2226,7 +2246,71 @@ def latest_plot_thumbnail(
         "thumbnail": thumbnail,
         "data_signature": current_data_signature,
         "plot_modified_at": saved_plot.get("modified_at"),
+        "stale": False,
     }
+
+
+@router.get("/analyses/{analysis_id}/plot-artifacts/{plot_id}/figure/latest")
+def latest_plot_figure(
+    analysis_id: int,
+    plot_id: str,
+    db: Session = Depends(get_db),
+):
+    """Spec 132.6 D2: the stored figure the hover thumbnail is made from."""
+    analysis = db.get(Analysis, analysis_id)
+    if analysis is None:
+        raise HTTPException(404, "No such analysis")
+    saved_plot = _guard_saved_plot_protocol_analysis(db, analysis, plot_id)
+    current_data_signature = analysis_cache.saved_plot_data_signature(
+        db, analysis, saved_plot
+    )
+    found = analysis_cache.load_latest_figure(
+        analysis_id, plot_id, expected_data_signature=current_data_signature
+    )
+    if found is None:
+        raise HTTPException(404, "No cached plot figure")
+    record, figure = found
+    return fast_json(
+        {"record": record, "data_signature": current_data_signature, "figure": figure}
+    )
+
+
+class PreviewThumbnailRequest(BaseModel):
+    record: str = Field(min_length=64, max_length=64)
+    data_signature: str = Field(min_length=1, max_length=128)
+    preview_thumbnail: str = Field(min_length=1, max_length=2_500_000)
+
+
+@router.post("/analyses/{analysis_id}/plot-artifacts/{plot_id}/preview-thumbnail")
+def store_preview_thumbnail(
+    analysis_id: int,
+    plot_id: str,
+    req: PreviewThumbnailRequest,
+    db: Session = Depends(get_db),
+):
+    """Spec 132.6 D2: add the hover thumbnail made on first hover."""
+    if not req.preview_thumbnail.startswith(
+        ("data:image/webp;base64,", "data:image/png;base64,")
+    ):
+        raise HTTPException(422, "Only WebP or PNG plot previews are accepted")
+    analysis = db.get(Analysis, analysis_id)
+    if analysis is None:
+        raise HTTPException(404, "No such analysis")
+    saved_plot = _guard_saved_plot_protocol_analysis(db, analysis, plot_id)
+    current_data_signature = analysis_cache.saved_plot_data_signature(
+        db, analysis, saved_plot
+    )
+    if req.data_signature != current_data_signature:
+        raise HTTPException(409, "This preview was drawn for older source data")
+    if not analysis_cache.add_preview_thumbnail(
+        analysis_id,
+        plot_id,
+        req.record,
+        req.preview_thumbnail,
+        expected_data_signature=current_data_signature,
+    ):
+        raise HTTPException(409, "This preview's plot record is no longer the current one")
+    return {"stored": True}
 
 
 @router.post("/analyses/{analysis_id}/plot-artifacts/{plot_id}")
@@ -2294,7 +2378,9 @@ def store_plot_artifact(
     )
     # This plot is now prepared for its current data signature and revision;
     # idle warmup can leave it out of future queues.
-    if req.thumbnail is not None and req.preview_thumbnail is not None:
+    # Spec 132.6 D2: the row thumbnail makes the plot prepared; its hover
+    # thumbnail is made on first hover.
+    if req.thumbnail is not None:
         analysis_cache.store_prepared_marker(
             analysis_id,
             plot_id,

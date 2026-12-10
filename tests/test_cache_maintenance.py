@@ -943,6 +943,35 @@ class CacheMaintenanceTests(unittest.TestCase):
         self.assertEqual(started["total"], 1)
         self.assertEqual(coordinator.next_task(db)["plot_id"], "old")
 
+    def test_a_prepared_plot_without_a_hover_thumbnail_is_not_requeued(self):
+        # Spec 132.6 D2: the hover thumbnail is made on first hover, so a
+        # plot with only its row thumbnail is prepared.
+        db = self.make_session()
+        analysis = Analysis(
+            title="Row only",
+            spec={
+                "selection": {"entries": []},
+                "saved_plots": [{"id": "row", "name": "Row plot"}],
+            },
+        )
+        db.add(analysis)
+        db.commit()
+        plot = analysis.spec["saved_plots"][0]
+        signature = cache_maintenance.analysis_cache.saved_plot_data_signature(
+            db, analysis, plot
+        )
+        cache_maintenance.analysis_cache.store_prepared_marker(
+            analysis.id, "row", signature, None
+        )
+        cache_maintenance.analysis_cache.store_thumbnail(
+            analysis.id, "row", "row-only", self._THUMBNAIL, None, signature
+        )
+
+        coordinator = cache_maintenance.WarmupCoordinator()
+        started = coordinator.start(db)
+
+        self.assertEqual(started["total"], 0)
+
     def test_completed_probe_is_invalidated_by_thumbnail_renderer_upgrade(self):
         db = self.make_session()
         analysis = Analysis(
@@ -1028,7 +1057,7 @@ class CacheMaintenanceTests(unittest.TestCase):
         again = coordinator.start(db)
         self.assertEqual(again["id"], started["id"])
 
-    def test_prepared_marker_without_thumbnail_pair_requeues_plot(self):
+    def test_prepared_marker_without_row_thumbnail_requeues_plot(self):
         db = self.make_session()
         analysis = Analysis(
             title="Incomplete preview",
@@ -1056,7 +1085,7 @@ class CacheMaintenanceTests(unittest.TestCase):
         self.assertEqual(started["total"], 1)
         self.assertEqual(coordinator.next_task(db)["plot_id"], "plot")
 
-    def test_ready_completion_without_thumbnail_pair_is_rejected(self):
+    def test_ready_completion_without_row_thumbnail_is_rejected(self):
         db = self.make_session()
         analysis = Analysis(
             title="Incomplete completion",

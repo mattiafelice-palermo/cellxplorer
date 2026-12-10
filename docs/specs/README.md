@@ -34,6 +34,10 @@
     12 Cycles plots drawn as lines and points: 18.0 s → 6.7–7.2 s for all their images (same session);
     portable SVG still pixel-identical.
     Review document: [reviews/132.5-general-fast-plot-images-review.md](reviews/132.5-general-fast-plot-images-review.md).
+  - [132.6 — Lighter saved-plot thumbnails](132.6-lighter-saved-plot-thumbnails.md). **Implemented, reviewed.**
+    PNG thumbnails, the Analysis Database hover thumbnail made on first hover, and the previous
+    thumbnail kept in a desaturated waiting look while a plot is redrawn.
+    Review document: [reviews/132.6-lighter-saved-plot-thumbnails-review.md](reviews/132.6-lighter-saved-plot-thumbnails-review.md).
 - [131 — BioLogic CV current, honest source warnings and import fixes](131-cv-current-and-backlog-fixes.md).
   **Merged to main as 0.29.0-alpha.72 (2026-12-09).** Show the BioLogic charge-CV current reconstructed from ΔQ/Δt (display and export
   only, EC-Lab parity pending an owner export), one plain notice instead of a "source offline"

@@ -16,8 +16,11 @@
  * (``fastPlotImages``, falling back to the export as the app does), after one
  * warm-up run each; times are the median of ``repeats`` runs. The result
  * lists the times and, per image, how many pixels differ from Plotly's export
- * and by how much at most (0-255). Thumbnails are compared before WebP
- * encoding (PNG is forced for the comparison, then restored).
+ * and by how much at most (0-255). Thumbnails are PNG (Spec 132.6 D1).
+ *
+ * Spec 132.6 D2: the app makes the portable SVG and row thumbnail with each
+ * saved plot (``appMs``) and the hover thumbnail on first hover
+ * (``hoverMs``, timed apart).
  *
  * Only timings and pixel counts are returned: no names, paths or values.
  */
@@ -85,6 +88,7 @@ export async function run({
   const source = await import(`${ARTIFACTS}/savedPlotExportSource.ts`);
   const images = await import(`${ARTIFACTS}/plotImages.ts`);
   const fast = await import(`${ARTIFACTS}/fastPlotImages.ts`);
+  const hoverModule = await import(`${ARTIFACTS}/hoverThumbnail.ts`);
   const analysis = await api.get(`/api/analyses/${analysisId}`);
 
   async function plotlyExport(figure) {
@@ -104,15 +108,11 @@ export async function run({
       svg = await images.portableSvg(figure);
       row = row ?? (await images.rasterThumbnail(svg, images.ROW_THUMBNAIL.width, images.ROW_THUMBNAIL.height, images.ROW_THUMBNAIL.fontFloor));
     }
-    const second = await fast.fastPlotImages(images.hoverFigure(figure), images.HOVER_SIZE, images.HOVER_THUMBNAIL, false).catch(() => null);
-    const hover =
-      second?.thumbnail ??
-      (await images.rasterThumbnail(
-        await images.portableSvg(figure, { ...images.HOVER_SIZE, hideLegend: true }),
-        images.HOVER_THUMBNAIL.width, images.HOVER_THUMBNAIL.height, images.HOVER_THUMBNAIL.fontFloor,
-      ));
-    return { svg, row, hover, fast: Boolean(first), fastSvg: Boolean(first?.svg), fastHover: Boolean(second) };
+    return { svg, row, fast: Boolean(first), fastSvg: Boolean(first?.svg) };
   }
+
+  // On first hover in the Analysis Database (Spec 132.6 D2).
+  const hoverPath = (figure) => hoverModule.hoverPreviewThumbnail(figure);
 
   const timed = async (work) => {
     const times = [];
@@ -131,6 +131,7 @@ export async function run({
     const spec = withPointStyle(analysis.spec, mode);
     let exportMs = 0;
     let appMs = 0;
+    let hoverMs = 0;
     const plots = [];
     for (const plot of spec.saved_plots ?? []) {
       const built = await source.buildSavedPlotExportSource(analysisId, spec, plot, null);
@@ -140,37 +141,32 @@ export async function run({
       // One warm-up run each, then the timed run.
       await plotlyExport(figure);
       await appPath(figure);
+      await hoverPath(figure);
       const reference = await timed(() => plotlyExport(figure));
       const app = await timed(() => appPath(figure));
+      const hover = await timed(() => hoverPath(figure));
       exportMs += reference.ms;
       appMs += app.ms;
+      hoverMs += hover.ms;
       const entry = {
         tab: plot.tab,
         points,
         exportMs: Math.round(reference.ms),
         appMs: Math.round(app.ms),
+        hoverMs: Math.round(hover.ms),
         fast: app.value.fast,
         fastSvg: app.value.fastSvg,
-        fastHover: app.value.fastHover,
       };
       if (parity) {
-        const original = HTMLCanvasElement.prototype.toDataURL;
-        HTMLCanvasElement.prototype.toDataURL = function (_type, quality) {
-          return original.call(this, "image/png", quality);
-        };
-        try {
-          const a = await plotlyExport(figure);
-          const b = await appPath(figure);
-          entry.svg = difference(await pixels(a.svg, 1200, 720, true), await pixels(b.svg, 1200, 720, true));
-          entry.row = difference(await pixels(a.row, 480, 288), await pixels(b.row, 480, 288));
-          entry.hover = difference(await pixels(a.hover, 480, 360), await pixels(b.hover, 480, 360));
-        } finally {
-          HTMLCanvasElement.prototype.toDataURL = original;
-        }
+        const a = await plotlyExport(figure);
+        const b = await appPath(figure);
+        entry.svg = difference(await pixels(a.svg, 1200, 720, true), await pixels(b.svg, 1200, 720, true));
+        entry.row = difference(await pixels(a.row, 480, 288), await pixels(b.row, 480, 288));
+        entry.hover = difference(await pixels(a.hover, 480, 360), await pixels(await hoverPath(figure), 480, 360));
       }
       plots.push(entry);
     }
-    results.push({ mode, plots: plots.length, exportMs: Math.round(exportMs), appMs: Math.round(appMs), detail: plots });
+    results.push({ mode, plots: plots.length, exportMs: Math.round(exportMs), appMs: Math.round(appMs), hoverMs: Math.round(hoverMs), detail: plots });
   }
   return results;
 }

@@ -888,7 +888,11 @@ Local imports keep the serial, direct-read paths.
   and the caller uses `plotImages.portableSvg` as before. Verify changes with
   `frontend/scripts/benchmark_plot_images.js` (in-page; pixel counts against Plotly's export with PNG
   forced), not by eye. `CacheWarmupCoordinator` starts the next task at once when
-  `/warmup/complete` returns `continue_now`.
+  `/warmup/complete` returns `continue_now`. Thumbnails are PNG since Spec 132.6 (about 5 ms to
+  encode instead of 20–30 ms for WebP; stored WebP ones stay valid). A card being redrawn keeps its
+  last image in the `cx-plot-thumbnail-waiting` look (`thumbnailMemory.ts`, else
+  `thumbnail/latest?stale=true`); both branches render `PlotThumbnailImage` so React keeps the same
+  `<img>` and the colour fades back.
 - **Registration copies (Spec 128.1).** Registration's final hash pass hashes each network source
   that will get a cache job into a staging copy (`files.RegistrationCopies`, at most 2 GiB per
   registration, the same fallbacks as above). Free space must cover the new copy, every copy still
@@ -1991,8 +1995,16 @@ all-prepared scan must not spawn an empty job. Markers are wiped by
 cleanups (but not by cleaning computed results, which does not affect plot preparedness).
 
 Treat prepared markers as hints rather than proof that the image payloads exist. Queue discovery
-must verify that both the saved-row thumbnail and 4:3 hover preview are physically readable before
-skipping a plot. On the frontend, do not publish a newly rendered warmup thumbnail into React Query
+must verify that the saved-row thumbnail is physically readable before skipping a plot. Since Spec
+132.6 the 4:3 hover preview is not part of the prepared state: the editor, warmup and portable export
+make only the SVG and row thumbnail, and the Analysis Database/Projects hover panel makes the hover
+preview on first hover from `GET …/figure/latest` (newest record for the current data, with its
+record name) and stores it with `POST …/preview-thumbnail`, which writes only to that record while
+its data is current, and to the signature-indexed copy named by the record's `client_signature`.
+A row-only thumbnail record is complete; only the hover variant still needs its row counterpart. The
+hover variant and `figure/latest` answer from the **newest** record for the current data only (mtime;
+an older record may hold an older style), `add_preview_thumbnail` refuses a record that is no longer
+the newest and rewrites keeping the mtime, and an indexed editor lookup hit touches its record. On the frontend, do not publish a newly rendered warmup thumbnail into React Query
 or report the task complete until the authorized backend artifact write succeeds. Publishing it
 first creates a race where completion retires the warmup token and the following store request is
 rejected, leaving a matching marker with no persisted images.

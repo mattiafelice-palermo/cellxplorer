@@ -312,6 +312,38 @@ body {
   overflow: hidden;
 }
 
+/* Spec 132.6 D3 (owner exception to the motion rules): a thumbnail being
+   redrawn keeps the previous image, desaturated and dimmed, breathing slowly;
+   the colour fades back when the new image replaces it. */
+.cx-plot-thumbnail {
+  transition: filter 240ms ease, opacity 240ms ease;
+}
+
+.cx-plot-thumbnail-waiting {
+  filter: grayscale(1);
+  opacity: 0.5;
+  animation: cx-plot-thumbnail-waiting 1.6s ease-in-out infinite alternate;
+}
+
+@keyframes cx-plot-thumbnail-waiting {
+  from {
+    opacity: 0.55;
+  }
+  to {
+    opacity: 0.3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cx-plot-thumbnail {
+    transition: none;
+  }
+
+  .cx-plot-thumbnail-waiting {
+    animation: none;
+  }
+}
+
 /* Plotly hover labels are SVG paths rather than Mantine surfaces. Rounded
    joins soften their small pointer box without affecting exported figures. */
 .js-plotly-plot .hovertext > path {
