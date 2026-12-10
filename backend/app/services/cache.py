@@ -3410,7 +3410,11 @@ def _build_verified(
     if parsed_from_source:
         parsing.validate_parsed_output(read_path, raw, cycles)
         _write_parser_diagnostics(file_hash, parser_identity, raw)
-    _require_source_fingerprint(source_path, expected_source_fingerprint)
+    if not staged:
+        # Spec 132.3 P2: a staged build parsed a verified copy, and its cache is
+        # keyed by that copy's hash; only the guard after the writes, which
+        # decides whether the build stands for the original, asks the share.
+        _require_source_fingerprint(source_path, expected_source_fingerprint)
     d = _dir(file_hash)
     d.mkdir(parents=True, exist_ok=True)
     raw_was_present = rp.exists()

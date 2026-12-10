@@ -109,6 +109,46 @@ class CheckCopyUpdateTests(_UpdateCase):
         self.assertLessEqual(io_count.stats, 4)
         self.assertEqual(self.staging_entries(), [])
 
+    def test_a_confirmed_check_copy_asks_the_share_only_after_the_writes(self):
+        """Spec 132.3 P2: with the source just confirmed by the caller, the update
+        reuses the copy without a stat and the build skips its pre-write guard;
+        only the post-write guard asks the share."""
+        path = _write_source(self.share / "cell.ndax", "cycles_time_steps.ndax", "grown-2")
+        source = self.register(path)
+        with network_paths.treat_as_network(self.share):
+            held = self.check_copy(path)
+            confirmed = scanner.CheckCopy(held.fingerprint, held.path, held.copied_at_ns, source_confirmed=True)
+            with _SourceIO(path) as io_count:
+                updated = scanner.update_source_from_path(self.db, source, check_copy=confirmed)
+        self.assertEqual(updated.parse_status, "parsed", updated.parse_error)
+        self.assertEqual(updated.hash, held.fingerprint.hash)
+        self.assertEqual(io_count.opens, 0)
+        self.assertEqual(io_count.stats, 1, "only the post-write guard")
+        self.assertEqual(self.staging_entries(), [])
+
+    def test_a_change_after_a_confirmed_copy_is_still_caught_after_the_writes(self):
+        path = _write_source(self.share / "cell.ndax", "cycles_time_steps.ndax", "grown-3")
+        source = self.register(path)
+        old_hash = source.hash
+        real_write = cache._write_atomic
+
+        def write_then_grow(frame, target):
+            real_write(frame, target)
+            if target.name.startswith("cycles__"):
+                with open(path, "ab") as handle:
+                    handle.write(b"grew-again")
+
+        with network_paths.treat_as_network(self.share):
+            held = self.check_copy(path)
+            confirmed = scanner.CheckCopy(held.fingerprint, held.path, held.copied_at_ns, source_confirmed=True)
+            with patch.object(cache, "_write_atomic", side_effect=write_then_grow):
+                with self.assertRaises((ValueError, scanner.SourceChangedDuringRead)):
+                    scanner.update_source_from_path(self.db, source, check_copy=confirmed)
+        self.db.rollback()
+        self.db.refresh(source)
+        self.assertEqual(source.hash, old_hash, "the build must not be adopted for the moved original")
+        self.assertEqual(self.staging_entries(), [])
+
     def test_the_update_from_the_copy_publishes_the_same_cache_as_a_direct_update(self):
         path = _write_source(self.share / "cell.ndax", "dcir_source.ndax", "grown-2")
         source = self.register(path)
@@ -318,7 +358,7 @@ class CheckAndUpdateJobTests(_UpdateCase):
         for index in (0, 1):
             _write_source(self.paths[index], "cycles_time_steps.ndax", f"new{index}")
 
-    def run_job(self, extra_patches=()):
+    def run_job(self, extra_patches=(), **job_kwargs):
         from concurrent.futures import ThreadPoolExecutor
 
         class ImmediateThread:
@@ -346,7 +386,7 @@ class CheckAndUpdateJobTests(_UpdateCase):
         try:
             with network_paths.treat_as_network(self.share), _SourceIO(self.paths[2]) as unchanged_io, \
                     patch.object(coordinator, "enqueue_analyses", wraps=coordinator.enqueue_analyses) as enqueue:
-                job = library.start_source_check_job(self.db, update_after_check=True)
+                job = library.start_source_check_job(self.db, **({"update_after_check": True} | job_kwargs))
         finally:
             for item in reversed(patches):
                 item.stop()
@@ -376,6 +416,95 @@ class CheckAndUpdateJobTests(_UpdateCase):
         self.db.expire_all()
         for index in (0, 1):
             self.assertEqual(self.db.get(SourceFile, self.sources[index].id).hash, parsing.compute_hash(self.paths[index]))
+
+    def test_a_grown_file_is_asked_about_four_times_in_the_whole_job(self):
+        """Spec 132.3 P2: the check's stat, the copy's closing stat, the adoption
+        check and the build's post-write guard (it was six)."""
+        with _SourceIO(self.paths[0]) as grown_io:
+            job, _enqueue, _unchanged = self.run_job()
+        self.assertEqual(job["status"], "completed", job.get("error"))
+        self.assertEqual(job["updated"], 2)
+        self.assertEqual(grown_io.opens, 1)
+        self.assertEqual(grown_io.stats, 4)
+
+    def test_a_scheduled_check_asked_to_stop_updates_nothing_and_says_so(self):
+        """Spec 132.3 P3: the automatic check stops at its next boundary."""
+        def stop_on_first_wait(_seconds):
+            with library._source_check_job_lock:
+                for live in library._source_check_jobs.values():
+                    live["stop_requested"] = True
+
+        job, _enqueue, _unchanged = self.run_job(
+            [patch.object(library, "_sleep", stop_on_first_wait)],
+            scan_mode="metadata", trigger="scheduled", source_scope="tracked_tails",
+        )
+        self.assertEqual(job["status"], "completed", job.get("error"))
+        self.assertTrue(job.get("superseded"))
+        self.assertEqual(job["updated"], 0)
+        self.assertTrue(any(row["error"] == library.SUPERSEDED_MESSAGE for row in job["files"]))
+        self.db.expire_all()
+        for index in (0, 1):
+            self.assertNotEqual(self.db.get(SourceFile, self.sources[index].id).hash,
+                                parsing.compute_hash(self.paths[index]))
+
+    def test_a_manual_check_takes_over_from_a_running_scheduled_one(self):
+        """Spec 132.3 P3: the manual check asks the scheduled one to stop, waits,
+        then checks the library as it is, so each grown file is updated once."""
+        with library._source_check_job_lock:
+            library._source_check_jobs.clear()
+        scheduled = {"id": 900, "status": "running", "trigger": "scheduled", "files": [], "contract": "other"}
+
+        def scheduled_stops_when_asked(_seconds):
+            if scheduled.get("stop_requested"):
+                scheduled["status"] = "completed"
+
+        def install_scheduled():
+            with library._source_check_job_lock:
+                library._source_check_jobs[900] = scheduled
+
+        real_request = library._request_scheduled_source_check_stop
+
+        def request_after_install():
+            install_scheduled()
+            return real_request()
+
+        reads = []
+        real_copy = cache.copy_source_to_staging
+
+        def counting_copy(source_path, *args, **kwargs):
+            reads.append(Path(source_path).name)
+            return real_copy(source_path, *args, **kwargs)
+
+        with patch.object(cache, "copy_source_to_staging", counting_copy):
+            job, _enqueue, _unchanged = self.run_job([
+                patch.object(library, "_sleep", scheduled_stops_when_asked),
+                patch.object(library, "_request_scheduled_source_check_stop", request_after_install),
+            ])
+        self.assertTrue(scheduled.get("stop_requested"))
+        self.assertEqual(scheduled["status"], "completed")
+        self.assertEqual(job["status"], "completed", job.get("error"))
+        self.assertEqual(job["updated"], 2)
+        self.assertEqual(sorted(reads), ["c0.ndax", "c1.ndax"])
+
+    def test_a_stop_request_wakes_a_waiting_scheduled_check(self):
+        """Spec 132.3 P3: a scheduled check waiting (stability or retry delay)
+        wakes as soon as a check the user started asks it to stop."""
+        import threading
+
+        with library._source_check_job_lock:
+            library._source_check_jobs[901] = {"id": 901, "status": "running", "trigger": "scheduled", "files": []}
+        try:
+            timer = threading.Timer(0.2, library._request_scheduled_source_check_stop)
+            started = time.monotonic()
+            timer.start()
+            stopped = library._sleep_unless_stopped(901, 30)
+            elapsed = time.monotonic() - started
+            timer.join()
+        finally:
+            with library._source_check_job_lock:
+                library._source_check_jobs.pop(901, None)
+        self.assertTrue(stopped)
+        self.assertLess(elapsed, 5)
 
     def test_plots_already_invalidated_are_queued_when_the_loop_stops(self):
         real = library._source_adoption_skip_reason
