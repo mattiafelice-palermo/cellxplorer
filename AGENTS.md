@@ -299,6 +299,7 @@ Cellxplorer/
 │           ├── filesystem_cleanup.py Bounded strict cleanup for owned disposable trees
 │           ├── network_paths.py    Network-location classification (UNC, mapped drives) and its test seam (Spec 128)
 │           ├── cloud_files.py      OneDrive/SharePoint online-only placeholder detection from stat attributes; Download without asking setting (Specs 129/131)
+│           ├── power_state.py      Mains power, energy saver and processor idle: when background work may overlap (Spec 132.3)
 │           ├── source_location.py  Stored location status and the stored stat that proves the registered file (Spec 131 review round 2)
 │           ├── database_maintenance.py SQLite freelist VACUUM/incremental vacuum and list-index statistics (Spec 128)
 │           ├── data_path_length.py Startup/Settings check that the data folder leaves room for the longest cache path (Spec 128)
@@ -367,7 +368,9 @@ Cellxplorer/
 │   │   │       │   ├── artifacts/  Saved previews, artifacts, draft cards, and cache warmup;
 │   │   │       │   │               SavedPlotsPanel.tsx (scrolling list, selection, batch actions),
 │   │   │       │   │               ApplyStyleToPlotsModal.tsx, BatchImageExportModal.tsx and
-│   │   │       │   │               savedPlotExportSource.ts (headless export figures) (Spec 125)
+│   │   │       │   │               savedPlotExportSource.ts (headless export figures) (Spec 125);
+│   │   │       │   │               plotImages.ts (portable SVG and thumbnails), fastPlotFrame.ts and
+│   │   │       │   │               fastPlotImages.ts (frame-and-place fast path) (Spec 132.3)
 │   │   │       │   ├── families/   Analysis-family adapters and diagnostic-cycle policy
 │   │   │       │   │   ├── time-capacity/ Time/Capacity navigation includes
 │   │   │       │   │   │                   timeCapacityWarmupPolicy.ts and
@@ -441,7 +444,8 @@ Cellxplorer/
 │   └── tests/                      TypeScript policy, trace-renderer and Plot visibility-lifecycle regressions;
 │                                   mantineCascadeLayer.test.ts keeps Mantine in its cascade layer (Spec 129.1);
 │                                   importAddressBar.test.ts (key presses never re-render the picker), sourceAvailabilityNotice.test.ts,
-│                                   timeCapacityDerivedCurrent.test.ts and importNoticeColors.test.ts (Spec 131)
+│                                   timeCapacityDerivedCurrent.test.ts and importNoticeColors.test.ts (Spec 131);
+│                                   fastPlotFrame.test.ts (which traces the fast image path reduces, Spec 132.3)
 ├── tests/                          Python backend and domain tests
 │   ├── biologic_mpr_fixture.py     Synthetic BioLogic MPR/GCPL byte fixtures (Specs 041.1/041.2)
 │   ├── golden_analysis_support.py  Golden corpus harness, comparator, fixture installer
@@ -513,7 +517,8 @@ Cellxplorer/
 │   ├── test_header_io.py Header I/O fallbacks, source-change guards and resource ownership
 │   ├── test_range_reads.py         Read-through reader, `.ndax` header parity and read-request counts (Spec 130 B)
 │   ├── test_lean_reads.py          Lean opens: identity equals stat, same bytes and errors, one open per copy and preview (Spec 132.1)
-│   ├── test_check_and_update.py    Check copy reused by the update, size-and-date skip, held-copy budget, once-per-job plot queue (Spec 132.2)
+│   ├── test_check_and_update.py    Check copy reused by the update, size-and-date skip, held-copy budget, once-per-job plot queue (Spec 132.2);
+│   │                               share checks per file, updates while copying, takeover of the scheduled check (Spec 132.3)
 │   ├── test_sample_running_backend.py The running-backend sampler summarises code locations only (Spec 132.1)
 │   ├── test_workbook_index.py      One open per indexed workbook: opens/requests before and after, parity gate (Spec 130 C)
 │   ├── test_benchmark_network_reads.py The network-read benchmark stays read-only, private and disposable (Spec 130 A1)
