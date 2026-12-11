@@ -31,6 +31,7 @@ os.environ.setdefault("CELLXPLORER_DATA", str(ROOT / ".test-cellxplorer"))
 sys.path.insert(0, str(ROOT / "backend"))
 
 from app.db import Base  # noqa: E402
+from tests.db_template import copy_schema  # noqa: E402
 from app.models import Cell, SourceFile, Test, TestFile  # noqa: E402
 from app.routers import files  # noqa: E402
 from app.services import cache, cache_maintenance, import_inspection, lean_reads, mcp_file_inspect, network_paths, parsing, source_paths, source_readability  # noqa: E402
@@ -85,7 +86,7 @@ def _file_session(root: Path):
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()
 
-    Base.metadata.create_all(engine)
+    copy_schema(engine, Base.metadata)
     return engine, sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 

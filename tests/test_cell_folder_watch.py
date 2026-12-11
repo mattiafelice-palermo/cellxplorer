@@ -1184,7 +1184,7 @@ class FolderWatchWriteTransactionTests(unittest.TestCase):
                 f"sqlite:///{database.as_posix()}",
                 connect_args={"check_same_thread": False, "timeout": 0.2},
             )
-            Base.metadata.create_all(engine)
+            copy_schema(engine, Base.metadata)
             factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
             try:
                 db = factory()

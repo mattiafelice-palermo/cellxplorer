@@ -397,7 +397,7 @@ class CpElectrodeMappingTests(unittest.TestCase):
                     document['sources'][0]['read_mode'] = mode
                     document['sources'][0]['parser_version'] = identity
                     destination.write_text(json.dumps(document), encoding='utf-8')
-            rejected_engine = create_engine('sqlite://'); Base.metadata.create_all(rejected_engine)
+            rejected_engine = create_engine('sqlite://'); copy_schema(rejected_engine, Base.metadata)
             try:
                 with sessionmaker(bind=rejected_engine)() as rejected_db, \
                     patch.object(portable_analysis, '_decode_payload', side_effect=contradictory_report), \
@@ -416,7 +416,7 @@ class CpElectrodeMappingTests(unittest.TestCase):
             if descriptor['id'] == 'raw_cache': old.to_parquet(destination, index=False)
             elif descriptor['id'] == 'cycle_cache': calc.per_cycle(old).to_parquet(destination, index=False)
             else: return original_decode(html, descriptor, destination, *args)
-        imported_engine = create_engine('sqlite://'); Base.metadata.create_all(imported_engine)
+        imported_engine = create_engine('sqlite://'); copy_schema(imported_engine, Base.metadata)
         try:
             with sessionmaker(bind=imported_engine, expire_on_commit=False)() as imported_db, \
                 patch.object(cache, 'CACHE_DIR', self.root / 'imported-cache'), \

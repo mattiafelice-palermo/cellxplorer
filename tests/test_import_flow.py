@@ -1082,7 +1082,7 @@ class ImportFlowTests(unittest.TestCase):
                 f"sqlite:///{database_path.as_posix()}",
                 connect_args={"check_same_thread": False},
             )
-            Base.metadata.create_all(engine)
+            copy_schema(engine, Base.metadata)
             factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
             db = factory()
             request = files.ImportCellsRequest(
@@ -1386,7 +1386,7 @@ class ImportFlowTests(unittest.TestCase):
                 f"sqlite:///{database_path.as_posix()}",
                 connect_args={"check_same_thread": False},
             )
-            Base.metadata.create_all(engine)
+            copy_schema(engine, Base.metadata)
             factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
             source_path = root / "cold.ndax"
             source_path.write_bytes(b"cold-cache-registration")
@@ -1462,7 +1462,7 @@ class ImportFlowTests(unittest.TestCase):
                 f"sqlite:///{database_path.as_posix()}",
                 connect_args={"check_same_thread": False},
             )
-            Base.metadata.create_all(engine)
+            copy_schema(engine, Base.metadata)
             factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
             first = root / "first.ndax"
             second = root / "second.ndax"
@@ -1589,7 +1589,7 @@ class ImportFlowTests(unittest.TestCase):
                 f"sqlite:///{database_path.as_posix()}",
                 connect_args={"check_same_thread": False},
             )
-            Base.metadata.create_all(engine)
+            copy_schema(engine, Base.metadata)
             factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
             source_path = root / "already-loaded.ndax"
             source_path.write_bytes(b"already-loaded-source")
@@ -1636,7 +1636,7 @@ class ImportFlowTests(unittest.TestCase):
                 f"sqlite:///{database_path.as_posix()}",
                 connect_args={"check_same_thread": False},
             )
-            Base.metadata.create_all(engine)
+            copy_schema(engine, Base.metadata)
             factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
             source_path = root / "inspection-backed.ndax"
             source_path.write_bytes(b"inspection-backed-source")

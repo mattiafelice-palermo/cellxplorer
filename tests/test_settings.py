@@ -91,7 +91,7 @@ class SettingsTests(unittest.TestCase):
     def test_concurrent_inline_additions_do_not_replace_each_other(self):
         with TemporaryDirectory() as folder:
             engine = create_engine(f"sqlite:///{Path(folder) / 'settings.db'}", connect_args={"timeout": 10})
-            Base.metadata.create_all(engine)
+            copy_schema(engine, Base.metadata)
             make_session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
             def add(name):

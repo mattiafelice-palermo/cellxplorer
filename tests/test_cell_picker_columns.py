@@ -15,6 +15,7 @@ os.environ.setdefault("CELLXPLORER_DATA", str(ROOT / ".test-cellxplorer"))
 sys.path.insert(0, str(ROOT / "backend"))
 
 from app.db import Base  # noqa: E402
+from tests.db_template import copy_schema  # noqa: E402
 from app.migrations.versions import v0008_source_list_index, v0009_source_picker_index  # noqa: E402
 from app.models import (  # noqa: E402
     Analysis,
@@ -42,7 +43,7 @@ class CellPickerColumnTests(unittest.TestCase):
         self._tmp = TemporaryDirectory()
         path = Path(self._tmp.name).resolve() / "library.db"
         self.engine = create_engine(f"sqlite:///{path.as_posix()}", connect_args={"check_same_thread": False})
-        Base.metadata.create_all(self.engine)
+        copy_schema(self.engine, Base.metadata)
         with self.engine.begin() as connection:
             connection.exec_driver_sql(
                 f"CREATE INDEX {database_maintenance.SOURCE_LIST_INDEX} ON source_files "

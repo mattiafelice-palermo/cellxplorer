@@ -28,6 +28,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.models import ActivityEvent, Analysis, Base, Cell, ImportSubmission, Folder, FolderCell, ReplicateGroup, ReplicateGroupCell, SourceFile
+from tests.db_template import copy_schema  # noqa: E402
 from app.routers import files as files_router
 from app.services import (
     analysis_updates,
@@ -103,7 +104,7 @@ class Env:
         for name, golden in COPIES.items():
             shutil.copy(GOLDEN / golden, self.src / name)
         self.engine = create_engine(f"sqlite:///{(self.root / 'e.db').as_posix()}", connect_args={"check_same_thread": False})
-        Base.metadata.create_all(self.engine)
+        copy_schema(self.engine, Base.metadata)
         test.addCleanup(self.engine.dispose)
         self.factory = sessionmaker(bind=self.engine, autoflush=False, expire_on_commit=False)
         self.db = self.factory()

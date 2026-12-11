@@ -957,7 +957,11 @@ class GoldenFixtureEnvironment:
             cursor.execute("PRAGMA foreign_keys=ON")
             cursor.close()
 
-        Base.metadata.create_all(eng)
+        try:
+            from tests.db_template import copy_schema
+        except ImportError:  # imported by bare name with tests/ on sys.path
+            from db_template import copy_schema
+        copy_schema(eng, Base.metadata)
         return sessionmaker(bind=eng, autoflush=False, expire_on_commit=False)()
 
     def close(self) -> None:

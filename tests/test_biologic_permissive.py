@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault("CELLXPLORER_DATA", str(ROOT / ".test-cellxplorer"))
 sys.path.insert(0, str(ROOT / "backend"))
 from app.db import Base
+from tests.db_template import copy_schema  # noqa: E402
 from app.models import SourceFile, Cell
 from app.routers import files
 from app.services import analysis_engine, cache, calc, canonical_cycling, import_inspection, parsing, scanner, source_readability
@@ -117,7 +118,7 @@ class PermissiveMprTests(unittest.TestCase):
 
     def test_registered_mode_survives_rebuild_and_current_identity(self):
         engine = create_engine("sqlite:///:memory:")
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         session = sessionmaker(bind=engine)()
         self.addCleanup(engine.dispose)
         self.addCleanup(session.close)
@@ -137,7 +138,7 @@ class PermissiveMprTests(unittest.TestCase):
 
     def test_inspect_submit_and_worker_handoff_preserve_explicit_mode(self):
         engine = create_engine("sqlite:///:memory:")
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         session = sessionmaker(bind=engine)()
         self.addCleanup(engine.dispose)
         self.addCleanup(session.close)
@@ -192,7 +193,7 @@ class PermissiveMprTests(unittest.TestCase):
         metadata = parsing.metadata_for_read_mode(path, parsing.read_header_metadata(path), "permissive")
         self.assertEqual(parsing.source_interpretation(metadata), "pending")
         engine = create_engine("sqlite:///:memory:")
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         session = sessionmaker(bind=engine)()
         self.addCleanup(engine.dispose)
         self.addCleanup(session.close)

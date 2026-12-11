@@ -383,7 +383,7 @@ class FilterTests(unittest.TestCase):
     def test_relational_snapshot_spans_concurrent_change_and_releases_read(self):
         from sqlalchemy import event
         engine = create_engine(f"sqlite:///{Path(self.temp.name) / 'library.sqlite'}")
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         with engine.connect() as connection:
             connection.exec_driver_sql("PRAGMA journal_mode=WAL")
         with Session(engine) as db:

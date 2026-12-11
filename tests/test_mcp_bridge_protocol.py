@@ -32,6 +32,7 @@ sys.path.insert(0, str(ROOT))
 
 from app import config, mcp_bridge
 from app.db import Base, get_db
+from tests.db_template import copy_schema  # noqa: E402
 from app.models import ActivityEvent
 from app.routers import mcp as mcp_router
 from app.services import (
@@ -984,7 +985,7 @@ class RealBackendCase(BridgeCase):
         engine = create_engine(
             f"sqlite:///{Path(self.temp.name) / 'library.db'}", connect_args={"check_same_thread": False}
         )
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         self.addCleanup(engine.dispose)
         self.factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
         for module in (mcp_approvals, mcp_calls, mcp_render_queue, mcp_sent_record, mcp_sessions):
