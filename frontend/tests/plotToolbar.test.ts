@@ -63,6 +63,28 @@ test("the config is explicit, names the pan shortcut and only sets legend editin
   assert.equal(dictionary.Pan, "Pan — or Shift + drag (Alt + drag: one direction)");
   assert.equal(dictionary["Zoom in"], "Zoom in — or wheel up");
   assert.deepEqual(plotToolbarConfig({ groups, legendEditable: true }).edits, { legendPosition: true });
+  assert.equal(config.responsive, true);
+  assert.equal(plotToolbarConfig({ groups, responsive: false }).responsive, false);
+});
+
+test("a plot card without a CSS plot height keeps Plotly's responsive mode off", () => {
+  // Responsive mode fills the graph div; with no CSS height the first resize (page zoom, the
+  // Style panel opening) collapsed the Time/Capacity plot to nothing.
+  const root = new URL("../src/features/analyses/editor/families/", import.meta.url);
+  const cards = readdirSync(root, { recursive: true })
+    .map(String)
+    .filter((path) => path.endsWith("PlotCard.tsx"));
+  let checked = 0;
+  for (const card of cards) {
+    const source = readFileSync(new URL(card.replaceAll("\\", "/"), root), "utf8");
+    if (!/usePlotToolbarConfig\(/.test(source)) continue;
+    checked += 1;
+    const sized = /useResizeHandler/.test(source) && /style=\{\{ width: "100%", height: \d+ \}\}/.test(source);
+    if (!sized) assert.match(source, /responsive: false/, card);
+  }
+  assert.ok(checked >= 6);
+  const timeCapacity = readFileSync(new URL("time-capacity/TimeCapacityPlotCard.tsx", root), "utf8");
+  assert.match(timeCapacity, /responsive: false/);
 });
 
 test("manual ranges: a bound on x or y counts; the right axis only when the figure draws it", () => {

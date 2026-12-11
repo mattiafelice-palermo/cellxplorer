@@ -3319,6 +3319,9 @@ function TimeCapacityPlotCardView({
     },
     familyButtons: familyModebarButtons as unknown as PlotToolbarButton[],
     legendEditable: style.legend_mode !== "outside",
+    // The graph div has no CSS height; the figure's layout sizes it. Responsive mode would
+    // collapse it to nothing on the first resize (page zoom, the Style panel opening).
+    responsive: false,
   });
   // Keep the complete previous figure together while a different scientific request loads.
   // It is display-only. Exports, navigation and styling continue to use the requested result.

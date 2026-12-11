@@ -26,6 +26,11 @@ SORT_FIELDS = NUMBER_FIELDS + DATE_FIELDS + ("filename", "path", "folder", "barc
 SORTS = ("relevance", "name", "modified", "created", "indexed", "started") + tuple(
     f"{field}_{direction}" for field in SORT_FIELDS for direction in ("asc", "desc"))
 REGEX_SLOTS = threading.BoundedSemaphore(2)
+# The pattern limit counts only the child's search, from its ready signal; process start-up has its own,
+# generous allowance so a busy PC never turns an ordinary pattern into a wrongful "exceeded" refusal.
+REGEX_SECONDS = 3
+REGEX_STARTUP_SECONDS = 30
+_REGEX_READY = "ready"
 
 
 def validate_filters(value):
@@ -383,10 +388,30 @@ def _query(catalog_path, config, q, filters, offset, limit, library):
 def _regex_job(output, args):
     from .process_priority import install_parent_death_watchdog
     install_parent_death_watchdog()  # never outlive a killed backend
+    # Start-up (interpreter, module imports) is done: the parent starts the pattern deadline from here.
+    output.put(_REGEX_READY)
     try:
         output.put((True, _query(*args)))
     except Exception as exc:
         output.put((False, str(exc)))
+
+
+def _next_message(output, process, timeout):
+    """The child's next message, or None once ``timeout`` passes; raises if the child has gone."""
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        try:
+            return output.get(timeout=max(0.0, min(0.25, remaining)))
+        except queue.Empty:
+            pass
+        if not process.is_alive():
+            try:  # whatever it sent before exiting is already in the pipe
+                return output.get(timeout=0.25)
+            except queue.Empty:
+                raise ValueError("Pattern search stopped unexpectedly. Try again shortly.") from None
+        if remaining <= 0:
+            return None
 
 
 def filtered_search(catalog, config, query, filters, offset, limit, library):
@@ -397,15 +422,17 @@ def filtered_search(catalog, config, query, filters, offset, limit, library):
     if not REGEX_SLOTS.acquire(blocking=False):
         raise ValueError("Two pattern searches are already running. Try again shortly.")
     context = multiprocessing.get_context("spawn")
-    output = context.Queue(1)
+    output = context.Queue(2)
     process = context.Process(target=_regex_job, args=(output, args), daemon=True)
     try:
-        started = time.monotonic()
         process.start()
-        try:
-            success, result = output.get(timeout=max(0.01, 3 - (time.monotonic() - started)))
-        except queue.Empty as exc:
-            raise ValueError("Pattern search exceeded three seconds. Narrow the search or simplify the expression.") from exc
+        # Spawning a Python process can take many seconds on a busy PC; that is not the pattern's time.
+        if _next_message(output, process, REGEX_STARTUP_SECONDS) != _REGEX_READY:
+            raise ValueError("Pattern search could not start in time. The computer may be busy; try again shortly.")
+        message = _next_message(output, process, REGEX_SECONDS)
+        if message is None:
+            raise ValueError("Pattern search exceeded three seconds. Narrow the search or simplify the expression.")
+        success, result = message
         if not success:
             raise ValueError(result)
         return result
