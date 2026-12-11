@@ -501,8 +501,9 @@ dev-only branding as final proof.
 The main `preflight.yml` workflow always runs its named Windows preflight for a pushed `main`
 commit, including commits that receive a release tag. Before a tagged release publishes, the
 release workflow verifies that the exact SHA has a trusted main-push preflight whose named Windows
-job completed successfully. A failed canonical job blocks the release; a missing, skipped, or
-cancelled result runs the complete local `preflight.py --no-cache` fallback. The fallback passes
+job completed successfully. A failed canonical job blocks the release. Without a usable run for the
+exact SHA, the newest green run on an ancestor is reused when only documentation changed since
+(Spec 134); otherwise the complete local `preflight.py --no-cache` fallback runs. The fallback passes
 the selected channel into Vite and stamps that already-verified `frontend/dist` instead of building
 the frontend a second time.
 

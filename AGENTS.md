@@ -588,6 +588,7 @@ Cellxplorer/
 │   ├── test_release_notes_script.py Release-note parser tests (Spec 019)
 │   ├── test_release_tag_script.py  Exact Stable/Beta/Alpha tag parser tests
 │   ├── test_release_workflow.py    Release/channel workflow contract tests
+│   ├── test_docs_only_changes.py   Documentation-only pushes and release reuse across them (Spec 134 I)
 │   ├── test_preflight_script.py    Preflight command unit tests
 │   ├── test_profile_test_suite.py  Exhaustive profiler regression tests (Spec 048.2)
 │   ├── test_profile_analysis_families.py Cross-family route profiler contract tests (Spec 050.17)
@@ -654,6 +655,8 @@ Cellxplorer/
 │   ├── compare_eclab_cv_current.py EC-Lab text export vs derived CV current, per hold and interval (Spec 131)
 │   ├── release_channel_policy.py   Future-Stable Beta/Alpha release gate (Specs 023/053.2)
 │   ├── release_channels.py         Manifest-only three-channel branch contract gate (Specs 023/053.2)
+│   ├── resolve_preflight_reuse.py  Release reuse of the exact-SHA or documentation-only-distance main preflight
+│   ├── docs_only_changes.py        Whether a commit differs from the newest green preflight only in documentation (Spec 134 I)
 │   ├── verify_updater_manifest.py  Channel-aware latest.json validation
 │   ├── run_backend_tests.py        Unified bounded backend/frontend test runner for preflight; deep checkouts get a short temp data root;
 │   │                               per-test timing report, time budget, coverage option and long-lived module workers (Spec 134)
@@ -770,7 +773,9 @@ isolated and uses the same signed draft-verify-publish workflow with an exact do
    README and valid channel manifests. Before the first published Alpha release, Alpha may be the
    sole absent pointer; once Alpha is published all three pointers are required. Never initialize
    the branch from `main`.
-5. Run `python scripts\preflight.py --no-cache` and report the exact result.
+5. Do not run a local `--no-cache` preflight for the release (Spec 134). The GitHub `main` run is the
+   release gate: the release reuses the tagged commit's green run, or the newest green run on an
+   ancestor when only documentation changed since, and otherwise runs its own `--no-cache` fallback.
 6. Commit the version bump on `main`, push `main`, then create and push the tag:
    ```powershell
    git tag -a v<version> -m "CellXplorer <version>"

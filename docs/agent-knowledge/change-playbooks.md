@@ -513,8 +513,11 @@ explicit download/launch. Beta installations update themselves.
 On release days, `preflight.yml` always runs its named Windows preflight for a pushed `main`
 commit, even when a release tag is created for that SHA. `release.yml` verifies the exact-SHA
 trusted `main` push result and reuses it only when the named Windows job completed successfully;
-failed results block publication, while missing, skipped, or cancelled results use the complete
-release-local `--no-cache` fallback. The independent main workflow also owns the shared production
+failed results block publication. Without a usable run of its own, the newest green run on an
+ancestor is reused when only documentation changed since (`scripts/docs_only_changes.py`, Spec 134);
+otherwise the complete release-local `--no-cache` fallback runs. A newer push to `main` cancels an
+older preflight still running, and a documentation-only push records a quick pass without the suite.
+Markdown that tests read is listed in `TEST_READ_DOCS` and never counts as documentation. The independent main workflow also owns the shared production
 Rust dependency cache; release jobs restore it without saving a tag-scoped replacement.
 
 ### Tag and release checklist
@@ -601,8 +604,9 @@ multi-spec release train), operate on `main` after the relevant features are mer
    `stable/latest.json` and `beta/latest.json`; the Alpha workflow creates the first verified
    `alpha/latest.json` pointer safely. Thereafter it contains exactly all three manifests and the
    README. A published-Alpha release-history result is the authoritative transition evidence.
-3. Run `python scripts/check_versions.py --expected-version <version>` and
-   `python scripts/preflight.py --no-cache` locally. Report the exact preflight result.
+3. Run `python scripts/check_versions.py --expected-version <version>`. Do not run a local
+   `--no-cache` preflight (Spec 134): the finished feature already ran its one full preflight, and the
+   GitHub `main` run is the release gate.
 4. Confirm `TAURI_SIGNING_PRIVATE_KEY` and password are configured in GitHub repository secrets.
 5. Commit the version bump on `main`, push `main`, then tag and push:
    ```powershell

@@ -21,6 +21,14 @@ on:
 
 permissions:
   contents: read
+  actions: read
+
+# Spec 134 Part I: a newer push to main cancels an older preflight still running.
+# A release reuses only its tagged commit's run (or a green ancestor with a
+# documentation-only distance), so a superseded run has nothing left to prove.
+concurrency:
+  group: preflight-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
 
 jobs:
   relay-diagnostics:
@@ -68,7 +76,29 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
 
+      # Spec 134 Part I: a push that changed only documentation since the newest
+      # green preflight on an ancestor records a quick pass. Anything uncertain
+      # runs the suite.
+      - name: Check for a documentation-only push
+        id: docs
+        if: github.event_name == 'push'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python scripts/docs_only_changes.py `
+            --repository "$env:GITHUB_REPOSITORY" `
+            --sha "$env:GITHUB_SHA" `
+            --run-id "$env:GITHUB_RUN_ID" `
+            --output "$env:GITHUB_OUTPUT"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Documentation-only quick pass
+        if: steps.docs.outputs.docs_only == 'true'
+        run: echo "Only documentation changed since preflight run ${{ steps.docs.outputs.green_run_id }}; the suite was not run again."
+
       - name: Set up Node.js
+        if: steps.docs.outputs.docs_only != 'true'
         uses: actions/setup-node@v6
         with:
           node-version: "22"
@@ -77,6 +107,7 @@ jobs:
 
       - parallel:
           - name: Install backend dependencies
+            if: steps.docs.outputs.docs_only != 'true'
             shell: pwsh
             run: |
               python -m pip install --upgrade pip uv==0.13.6
@@ -87,10 +118,12 @@ jobs:
               python -m pip check
 
           - name: Install frontend dependencies
+            if: steps.docs.outputs.docs_only != 'true'
             shell: pwsh
             run: npm --prefix frontend ci
 
       - name: Run CellXplorer preflight
+        if: steps.docs.outputs.docs_only != 'true'
         run: python scripts/preflight.py
 
   dependency-installer-equivalence:

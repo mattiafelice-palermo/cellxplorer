@@ -13,6 +13,8 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 
 DEFAULT_WORKFLOW_PATH = ".github/workflows/preflight.yml"
 DEFAULT_WORKFLOW_NAME = "CellXplorer preflight"
@@ -166,8 +168,14 @@ def resolve_preflight(
     api_call: ApiCall,
     sleep: Sleep = time.sleep,
     clock: Clock = time.monotonic,
+    accept_docs_only_distance: bool = True,
 ) -> dict[str, str | int]:
-    """Resolve the exact-SHA reuse decision, waiting only for an active run."""
+    """Resolve the reuse decision, waiting only for an active run.
+
+    The exact commit's own canonical run decides when there is one. Without a
+    usable one, the newest green run on an ancestor is reused when only
+    documentation changed since (``docs_only_changes``).
+    """
 
     if not repository or not sha:
         raise PreflightResolutionError("Repository and exact commit SHA are required.")
@@ -203,6 +211,25 @@ def resolve_preflight(
         raise PreflightResolutionError(
             f"The exact-SHA canonical Windows preflight failed; release is blocked ({reason})."
         )
+
+    if outcome == "fallback" and accept_docs_only_distance:
+        # Spec 134 Part I: the newest green run on an ancestor also covers the tag
+        # when everything between them is documentation.
+        from docs_only_changes import docs_only_since_green  # noqa: PLC0415 - imports this module
+
+        try:
+            reused, docs_reason, docs_run = docs_only_since_green(
+                repository=repository, sha=sha, api_call=api_call, job_name=job_name
+            )
+        except (PreflightResolutionError, KeyError, TypeError, ValueError) as error:
+            reused, docs_reason, docs_run = False, f"documentation-only check failed ({error})", None
+        if reused:
+            return {
+                "reuse_preflight": "true",
+                "preflight_run_id": str(docs_run or ""),
+                "preflight_reason": f"{reason}; {docs_reason}",
+            }
+        reason = f"{reason}; {docs_reason}"
 
     return {
         "reuse_preflight": "true" if outcome == "success" else "false",
