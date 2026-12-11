@@ -155,6 +155,7 @@ def run_single(module: str, report_path: Path) -> int:
     sys.path.insert(0, str(ROOT))
     os.chdir(ROOT)
     measured = start_coverage()
+    switch_coverage_context(measured, module)
     try:
         report = run_module_in_process(module, sys.stderr)
     finally:
@@ -179,6 +180,12 @@ def start_coverage():
     )
     measured.start()
     return measured
+
+
+def switch_coverage_context(measured, module: str) -> None:
+    """Label what runs next with its module, for the quick preflight's test map (Part H.3)."""
+    if measured is not None:
+        measured.switch_context(module)
 
 
 def stop_coverage(measured) -> None:
@@ -269,6 +276,7 @@ def serve(report_dir: Path) -> int:
         with _captured_descriptors(capture_path) as stream:
             try:
                 state.before_module(data_dir, payload.get("env", {}))
+                switch_coverage_context(measured, module)
                 context = clean_context.run(contextvars.copy_context)
                 report = context.run(run_module_in_process, module, stream)
             except BaseException:  # noqa: BLE001 - keep serving other modules

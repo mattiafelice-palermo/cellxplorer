@@ -742,6 +742,16 @@ file, frontend files included:
 python scripts\run_backend_tests.py tests.test_cache tests\test_calc.py frontend\tests\colorSlots.test.ts
 ```
 
+Or let the quick preflight pick them: it type-checks the frontend and runs the test modules
+mapped to the files changed since `main` (plus uncommitted and new files). Anything it cannot map
+(models, migrations, config, the runner, test helpers, a file outside the map) runs the full
+preflight instead. The map comes from a coverage run; build or refresh it with
+`python scripts\run_backend_tests.py --coverage .test-cellxplorer\coverage.json`:
+
+```powershell
+python scripts\preflight.py --quick
+```
+
 Run the full canonical preflight **once per finished spec child** (or standalone spec, or review
 tranche), not after every edit:
 

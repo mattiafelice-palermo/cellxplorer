@@ -380,6 +380,35 @@ class TimeBudgetTests(unittest.TestCase):
         self.assertEqual(budget.module_ms, 2000)
 
 
+class TestMapTests(unittest.TestCase):
+    def test_the_map_lists_each_app_file_with_the_modules_that_ran_it(self):
+        app_a = str(ROOT / "backend" / "app" / "a.py")
+        app_b = str(ROOT / "backend" / "app" / "b.py")
+        ran = {"tests.test_one": {app_a: [1]}, "tests.test_two": {app_a: [3], app_b: []}, "": {app_b: [1]}}
+
+        class Data:
+            query = None
+
+            def measured_contexts(self):
+                return set(ran)
+
+            def set_query_contexts(self, contexts):
+                self.query = contexts
+
+            def measured_files(self):
+                return {app_a, app_b}
+
+            def lines(self, name):
+                return ran[self.query[0]].get(name) if self.query else None
+
+        with TemporaryDirectory() as temp_dir:
+            output = Path(temp_dir) / "map.json"
+            runner.write_test_map(ROOT, Data(), output)
+            files = json.loads(output.read_text(encoding="utf-8"))["files"]
+        # The worker's start-up context ("") and a file a module never ran are left out.
+        self.assertEqual(files, {"backend/app/a.py": ["tests.test_one", "tests.test_two"]})
+
+
 class WorkerTests(unittest.TestCase):
     def test_timed_result_records_every_test_and_its_outcome(self):
         class Sample(unittest.TestCase):

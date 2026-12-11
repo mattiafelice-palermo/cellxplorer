@@ -412,6 +412,178 @@ def print_preflight_timings(
     print(f"Total preflight wall time: {time.monotonic() - started:.2f} s")
 
 
+# --- Quick mode (Spec 134 Part H.3) -------------------------------------------
+
+# A change under any of these runs every backend module: they shape every test.
+QUICK_RUN_EVERYTHING = (
+    "backend/app/models.py",
+    "backend/app/config.py",
+    "backend/app/db.py",
+    "backend/app/main.py",
+    "backend/app/migrations/",
+    "backend/requirements",
+    "scripts/run_backend_tests.py",
+    "scripts/test_worker.py",
+    "scripts/test_worker_state.py",
+    "scripts/preflight",
+    "package.json",
+    "package-lock.json",
+)
+TEST_MAP_HINT = (
+    "build it once with: python scripts\\run_backend_tests.py --coverage "
+    ".test-cellxplorer\\coverage.json"
+)
+
+
+@dataclass(frozen=True)
+class QuickSelection:
+    """What a quick preflight runs; ``modules`` None means every backend module."""
+
+    modules: list[str] | None
+    frontend: bool
+    reasons: tuple[str, ...]
+
+
+def changed_files(root: Path, *, run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> list[str]:
+    """Files changed since this branch left ``main``, plus uncommitted and new files."""
+
+    def git(*args: str) -> list[str]:
+        completed = run(["git", *args], cwd=root, capture_output=True, text=True, check=False)
+        if completed.returncode != 0:
+            return []
+        return [line.strip() for line in completed.stdout.splitlines() if line.strip()]
+
+    base = next(iter(git("merge-base", "HEAD", "main") or git("merge-base", "HEAD", "origin/main")), "")
+    found: set[str] = set()
+    if base:
+        found.update(git("diff", "--name-only", base, "HEAD"))
+    found.update(git("diff", "--name-only", "HEAD"))
+    found.update(git("ls-files", "--others", "--exclude-standard"))
+    return sorted(path.replace("\\", "/") for path in found)
+
+
+def read_test_map(root: Path) -> dict[str, list[str]] | None:
+    try:
+        data = json.loads((root / ".test-cellxplorer" / "test-map.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    files = data.get("files") if isinstance(data, dict) else None
+    return files if isinstance(files, dict) else None
+
+
+def quick_selection(
+    changed: Iterable[str],
+    test_map: dict[str, list[str]] | None,
+    *,
+    test_modules: set[str],
+) -> QuickSelection:
+    """The modules the changed files need; any doubt runs everything."""
+    modules: set[str] = set()
+    frontend = False
+    everything: list[str] = []
+    for path in changed:
+        if path.startswith("docs/") or (path.endswith(".md") and not path.startswith("tests/")):
+            continue
+        if path.startswith("frontend/"):
+            frontend = True
+            continue
+        if path.startswith(QUICK_RUN_EVERYTHING):
+            everything.append(f"{path} shapes every test")
+            continue
+        name = path.rsplit("/", 1)[-1]
+        if path.startswith("tests/") and path.count("/") == 1 and name.startswith("test_") and name.endswith(".py"):
+            module = f"tests.{name[:-3]}"
+            if module in test_modules:
+                modules.add(module)
+            continue
+        if path.startswith("backend/app/") and path.endswith(".py"):
+            if test_map is None:
+                everything.append(f"no test map; {TEST_MAP_HINT}")
+            elif path in test_map:
+                modules.update(module for module in test_map[path] if module in test_modules)
+            else:
+                everything.append(f"{path} is not in the test map")
+            continue
+        if path.startswith("scripts/") and path.count("/") == 1 and path.endswith(".py"):
+            module = f"tests.test_{name[:-3]}"
+            if module in test_modules:
+                modules.add(module)
+                continue
+        everything.append(f"{path} has no mapped tests")
+    if everything:
+        return QuickSelection(None, True, tuple(dict.fromkeys(everything)))
+    return QuickSelection(sorted(modules), frontend, ())
+
+
+def run_quick_preflight(
+    root: Path | None = None,
+    *,
+    changed: list[str] | None = None,
+    python_executable: str | None = None,
+    npm_executable: str | None = None,
+    backend_jobs: int | None = None,
+    run_command: RunCommand | None = None,
+) -> int | None:
+    """Type check plus the tests the changed files need; None when everything must run."""
+    started = time.monotonic()
+    root = root or repo_root()
+    run_command = run_command or default_run_command
+    python_executable = python_executable or sys.executable
+    test_modules = {f"tests.{path.stem}" for path in (root / "tests").glob("test_*.py")}
+    selection = quick_selection(
+        changed if changed is not None else changed_files(root),
+        read_test_map(root),
+        test_modules=test_modules,
+    )
+    if selection.modules is None:
+        print("Quick preflight runs everything:")
+        for reason in selection.reasons:
+            print(f"- {reason}")
+        return None
+    npm_executable = npm_executable or find_npm_executable()
+    if npm_executable is None:
+        print("npm must be available for the quick preflight's type check.", file=sys.stderr)
+        return 1
+    names = list(selection.modules)
+    if selection.frontend:
+        names += [str(path.relative_to(root)) for path in discover_frontend_test_files(root)]
+    jobs = backend_jobs if backend_jobs is not None else default_backend_jobs()
+    stages = [
+        Stage(1, "Frontend type check", npm_exec_command(npm_executable, "tsc", "-b"), cwd=root / "frontend"),
+    ]
+    if names:
+        stages.append(
+            Stage(
+                2,
+                f"Tests the change needs ({len(selection.modules)} modules"
+                f"{', frontend files' if selection.frontend else ''})",
+                [python_executable, str(root / "scripts" / "run_backend_tests.py"), "--jobs", str(jobs), *names],
+            )
+        )
+    print("Quick preflight: " + (", ".join(selection.modules) or "no backend modules"))
+    stage_timings: list[tuple[Stage, float]] = []
+    failures: list[tuple[Stage, int]] = []
+    with tempfile.TemporaryDirectory(prefix="cellxplorer-preflight-") as temp_data_dir:
+        env = os.environ.copy()
+        env["CELLXPLORER_DATA"] = temp_data_dir
+        with ThreadPoolExecutor(max_workers=len(stages)) as pool:
+            futures = [
+                pool.submit(run_stage, stage, stage_count=len(stages), root=root, env=env, run_command=run_command)
+                for stage in stages
+            ]
+            for future in as_completed(futures):
+                stage, exit_code, duration = future.result()
+                stage_timings.append((stage, duration))
+                if exit_code != 0:
+                    failures.append((stage, exit_code))
+    print_preflight_timings(stage_timings, started=started)
+    if failures:
+        print("\nQuick preflight failed.", file=sys.stderr)
+        return next(code for _stage, code in failures if code != 0)
+    print("QUICK PREFLIGHT PASSED (the full preflight still runs once per finished spec child)")
+    return 0
+
+
 def run_preflight(
     root: Path | None = None,
     *,
@@ -557,9 +729,19 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Always run frontend policy tests, type-check, and bundle stages.",
     )
+    parser.add_argument(
+        "--quick",
+        action="store_true",
+        help="Type check plus the test modules mapped to the changed files (Spec 134 Part H.3).",
+    )
     args = parser.parse_args(argv)
     jobs = os.environ.get("CELLXPLORER_PREFLIGHT_JOBS")
     backend_jobs = int(jobs) if jobs else None
+    if args.quick:
+        # A quick run is a subset, so it does not wait for a full preflight's lock.
+        code = run_quick_preflight(backend_jobs=backend_jobs)
+        if code is not None:
+            return code
     # One full preflight at a time on this machine (Spec 134 Part H); the test
     # runner it starts inherits the lock.
     with preflight_lock(repo_root()):

@@ -364,5 +364,89 @@ class PreflightRepoRootTests(unittest.TestCase):
         self.assertEqual(preflight.repo_root(SCRIPT_PATH), ROOT)
 
 
+class QuickPreflightTests(unittest.TestCase):
+    MODULES = {"tests.test_cache", "tests.test_calc", "tests.test_benchmark_network_reads", "tests.test_x"}
+    MAP = {"backend/app/services/cache.py": ["tests.test_cache", "tests.test_calc", "tests.test_gone"]}
+
+    def select(self, *changed, test_map=MAP):
+        return preflight.quick_selection(changed, test_map, test_modules=self.MODULES)
+
+    def test_mapped_app_files_and_changed_test_modules_run_only_their_modules(self):
+        selection = self.select("backend/app/services/cache.py", "tests/test_x.py", "docs/a.md", "README.md")
+        self.assertEqual(selection.modules, ["tests.test_cache", "tests.test_calc", "tests.test_x"])
+        self.assertFalse(selection.frontend)
+
+    def test_a_script_runs_its_own_test_module(self):
+        self.assertEqual(self.select("scripts/benchmark_network_reads.py").modules, ["tests.test_benchmark_network_reads"])
+
+    def test_frontend_changes_run_the_frontend_files(self):
+        selection = self.select("frontend/src/App.tsx")
+        self.assertEqual(selection.modules, [])
+        self.assertTrue(selection.frontend)
+
+    def test_anything_in_doubt_runs_everything(self):
+        for path in (
+            "backend/app/models.py",
+            "backend/app/migrations/versions/0010.py",
+            "backend/app/services/new_file.py",
+            "tests/synthetic_neware.py",
+            "tests/fixtures/golden_analysis/manifest.json",
+            "scripts/test_worker_state.py",
+            "scripts/no_test_for_this.py",
+            "src-tauri/tauri.conf.json",
+        ):
+            with self.subTest(path=path):
+                selection = self.select(path)
+                self.assertIsNone(selection.modules)
+                self.assertTrue(selection.reasons)
+
+    def test_without_a_map_an_app_change_runs_everything_and_says_how_to_build_it(self):
+        selection = self.select("backend/app/services/cache.py", test_map=None)
+        self.assertIsNone(selection.modules)
+        self.assertIn("--coverage", selection.reasons[0])
+
+    def test_changed_files_joins_the_branch_uncommitted_and_new_files(self):
+        answers = {
+            ("merge-base", "HEAD", "main"): "abc\n",
+            ("diff", "--name-only", "abc", "HEAD"): "backend/app/a.py\n",
+            ("diff", "--name-only", "HEAD"): "tests\\test_b.py\nbackend/app/a.py\n",
+            ("ls-files", "--others", "--exclude-standard"): "frontend/c.ts\n",
+        }
+
+        def run(command, **_kwargs):
+            return subprocess.CompletedProcess(command, 0, answers.get(tuple(command[1:]), ""), "")
+
+        self.assertEqual(
+            preflight.changed_files(ROOT, run=run),
+            ["backend/app/a.py", "frontend/c.ts", "tests/test_b.py"],
+        )
+
+    def test_quick_run_type_checks_and_runs_the_selected_modules(self):
+        commands = []
+
+        def run_command(command, cwd, env):
+            commands.append(command)
+            return 0
+
+        with redirect_stdout(io.StringIO()):
+            code = preflight.run_quick_preflight(
+                ROOT,
+                changed=["tests/test_preflight_script.py"],
+                npm_executable="npm",
+                backend_jobs=2,
+                run_command=run_command,
+            )
+        self.assertEqual(code, 0)
+        self.assertTrue(any("tsc" in command for command in commands))
+        tests = next(command for command in commands if any("run_backend_tests.py" in part for part in command))
+        self.assertEqual(tests[-1], "tests.test_preflight_script")
+
+    def test_quick_run_hands_over_to_the_full_run_when_in_doubt(self):
+        with redirect_stdout(io.StringIO()) as printed:
+            code = preflight.run_quick_preflight(ROOT, changed=["backend/app/models.py"], run_command=lambda *a: 1)
+        self.assertIsNone(code)
+        self.assertIn("models.py shapes every test", printed.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

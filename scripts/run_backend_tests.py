@@ -453,6 +453,33 @@ def write_run_report(path: Path, results: list[TaskResult], *, wall_s: float, jo
     os.replace(temporary, path)
 
 
+def test_map_path(root: Path) -> Path:
+    """Where a coverage run leaves the quick preflight's map (Spec 134 Part H.3)."""
+    return root / ".test-cellxplorer" / "test-map.json"
+
+
+def write_test_map(root: Path, data, output: Path) -> None:
+    """``{app file: [test modules that ran a line of it]}`` from per-module coverage contexts."""
+    modules: dict[str, set[str]] = {}
+    for context in sorted(data.measured_contexts()):
+        if not context.startswith("tests."):
+            continue
+        data.set_query_contexts([context])
+        for name in data.measured_files():
+            if data.lines(name):
+                relative = Path(name).resolve().relative_to(root.resolve()).as_posix()
+                modules.setdefault(relative, set()).add(context)
+    data.set_query_contexts(None)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "_doc": "Written by run_backend_tests.py --coverage; read by preflight.py --quick.",
+        "files": {name: sorted(found) for name, found in sorted(modules.items())},
+    }
+    temporary = output.with_name(output.name + ".tmp")
+    temporary.write_text(json.dumps(payload, indent=0), encoding="utf-8")
+    os.replace(temporary, output)
+
+
 def write_coverage_summary(root: Path, parts: Path, output: Path) -> None:
     """Combine the workers' coverage data into ``{file: {"covered": [...], "missing": [...]}}``."""
     import coverage  # noqa: PLC0415 - development-only dependency
@@ -475,6 +502,7 @@ def write_coverage_summary(root: Path, parts: Path, output: Path) -> None:
             "covered": entry.get("executed_lines", []),
             "missing": entry.get("missing_lines", []),
         }
+    write_test_map(root, combined.get_data(), test_map_path(root))
     totals = data.get("totals", {})
     output.write_text(
         json.dumps({"totals": totals, "files": summary}, indent=0, sort_keys=True), encoding="utf-8"

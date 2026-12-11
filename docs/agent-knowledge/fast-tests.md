@@ -24,6 +24,11 @@ or changing a test.
 - `tests/test_time_budget.json` holds the per-test (100 ms) and per-module (2 s) limits and every
   justified exception with its reason. The runner warns locally and fails GitHub runs at ten
   times a limit.
+- `preflight.py --quick` runs the type check and the modules `.test-cellxplorer/test-map.json`
+  maps to the changed files. A `--coverage` run writes that map from per-module coverage contexts
+  (`switch_context` in `scripts/test_worker.py`). Lines run while the worker imports the app
+  belong to no module, so a change that only alters module-level constants can be missed: the
+  full preflight per finished child stays the gate.
 - One full suite at a time per machine (`scripts/preflight_lock.py`). Two at once doubled each
   other's time and made deadline tests fail.
 
