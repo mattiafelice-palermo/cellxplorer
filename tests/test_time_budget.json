@@ -1755,10 +1755,6 @@
       "ms": 400,
       "reason": "Not yet reduced (Spec 134 remaining work): real app work end to end."
     },
-    "tests.test_mcp_client_approvals.AcceptedFindingsTests.test_the_question_lists_the_accepted_findings_and_offers_once_or_deny": {
-      "ms": 20300,
-      "reason": "Not yet reduced (Spec 134 remaining work): real app work end to end."
-    },
     "tests.test_mcp_client_approvals.BindingTests.test_a_change_to_the_analysis_withdraws_the_waiting_question": {
       "ms": 1000,
       "reason": "Not yet reduced (Spec 134 remaining work): real app work end to end."

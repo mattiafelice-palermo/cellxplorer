@@ -3,7 +3,7 @@
 - [134 — Fast tests and one preflight](134-fast-tests-and-one-preflight.md).
   **Alpha.82 on main, parent open.** Three sequential follow-ups on `codex/134-preflight`
   target a 30 s local full preflight with the available scientific collections.
-  - [134.1 — Reliable preflight timings and scheduling](134.1-preflight-timings-and-scheduling.md).
+  - [134.1 — Reliable preflight timings and scheduling](134.1-preflight-timings-and-scheduling.md) — implemented, awaiting review.
   - [134.2 — Thirty-cycle scientific references and reusable test assets](134.2-thirty-cycle-references.md).
   - [134.3 — Reduce repeated work and qualify the full preflight](134.3-qualify-full-preflight.md).
 - [133 — Plot navigation, double-click editing, Cell adder columns and sample folders](133-plot-navigation-and-cell-adder-columns.md).

@@ -331,6 +331,7 @@ class PreflightScriptTests(unittest.TestCase):
     def test_successful_stages_return_zero(self):
         code, stdout, _stderr = self.run_preflight(no_cache=True)
         self.assertEqual(code, 0)
+        self.assertLess(stdout.index("temporary data cleanup:"), stdout.index("Total preflight wall time:"))
         self.assertIn("PREFLIGHT PASSED", stdout)
         self.assertIn("4/4 stages completed successfully", stdout)
 

@@ -539,6 +539,9 @@ class AcceptedFindingsTests(ClientApprovalBase):
 
     def test_the_question_lists_the_accepted_findings_and_offers_once_or_deny(self):
         # Change is Allow, yet a call that accepts findings is asked.
+        # ClientAnswers submits the invalid choice synchronously during emit.
+        # Only the unanswered wait after rejection needs to expire here.
+        self.short_waits(0.0)
         result = self.run_probe(["category"])
         self.assertEqual(len(self.answers.asked), 1)
         event = self.answers.asked[0]

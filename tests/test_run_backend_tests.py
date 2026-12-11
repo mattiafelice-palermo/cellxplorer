@@ -115,7 +115,8 @@ class RunnerMainTests(unittest.TestCase):
         self.root = Path(self.temp.name)
 
     def run_main(self, argv, *, isolated=""):
-        make_runner_repo(self.root, isolated=isolated)
+        if not (self.root / "tests").exists():
+            make_runner_repo(self.root, isolated=isolated)
         isolated_calls: list[dict] = []
 
         def fake_isolated(**kwargs):
@@ -172,6 +173,93 @@ class RunnerMainTests(unittest.TestCase):
         report = json.loads((self.root / "report.json").read_text(encoding="utf-8"))
         workers = {item["name"]: item.get("worker") for item in report["modules"] if item["kind"] == "backend"}
         self.assertTrue(all(isinstance(value, dict) and "slot" in value for value in workers.values()), workers)
+
+    def test_timeline_counts_one_node_process_and_includes_worker_lifetime(self):
+        code, out, _, _ = self.run_main(["--jobs", "1"])
+        self.assertEqual(code, 0)
+        self.assertIn("Last task:", out)
+        report = json.loads((self.root / "report.json").read_text())
+        events = report["timeline"]
+        self.assertEqual([e["kind"] for e in events], ["start", "backend", "backend", "frontend", "close"])
+        self.assertTrue(all(e["start_s"] <= e["end_s"] for e in events))
+        self.assertEqual(events[3]["process_s"], 0.01)
+        self.assertEqual(len(events[3]["files"]), 2)
+        self.assertEqual(len(report["idle_tail_s"]), 1)
+
+    def test_history_survives_targeted_failed_coverage_and_isolated_runs(self):
+        args = ["--jobs", "1"]
+        self.assertEqual(self.run_main(args)[0], 0)
+        path = runner.history_path(self.root, self.root / "report.json", 1)
+        before = path.read_bytes()
+        self.assertEqual(self.run_main(args + ["test_alpha"])[0], 0)
+        self.assertEqual(self.run_main(args + ["--isolation", "process"])[0], 0)
+        with mock.patch.object(runner, "write_coverage_summary") as summary:
+            self.assertEqual(self.run_main(args + ["--coverage", str(self.root / "cov.json")])[0], 0)
+            self.assertTrue(summary.call_args.kwargs["whole_suite"])
+        FakeWorker.failing = {"tests.test_alpha"}
+        self.assertEqual(self.run_main(args)[0], 1)
+        self.assertEqual(path.read_bytes(), before)
+        FakeWorker.failing.clear()
+        self.assertEqual(self.run_main(args + ["--skip-frontend-tests"])[0], 0)
+        samples = runner.read_history(path)
+        self.assertEqual(len(samples["frontend/tests/a.test.ts"]), 1)
+        self.assertEqual(len(samples["tests.test_beta"]), 2)
+
+    def test_median_history_is_bounded_and_separates_profiles(self):
+        path = runner.history_path(self.root, self.root / "report.json", 1)
+        history = {"tests.test_alpha": [2, 2, 2, 2, 900], "tests.test_beta": [3, 3, 3]}
+        runner.write_json(path, {"version": 1, "samples": history})
+        code, _, _, _ = self.run_main(["--jobs", "1", "--skip-frontend-tests"])
+        self.assertEqual(code, 0)
+        self.assertEqual(FakeWorker.ran[0][1], "tests.test_beta")
+        self.assertEqual(len(runner.read_history(path)["tests.test_alpha"]), 5)
+        self.assertNotEqual(path, runner.history_path(self.root, self.root / "report.json", 2))
+        (self.root / "data/maccor-audit").mkdir()
+        self.assertNotEqual(path, runner.history_path(self.root, self.root / "report.json", 1))
+
+    def test_corrupt_history_still_schedules_everything_and_starts_reference_early(self):
+        make_runner_repo(self.root)
+        (self.root / "tests/test_time_capacity_reference.py").touch()
+        path = runner.history_path(self.root, self.root / "report.json", 1)
+        path.write_text("invalid")
+        code, _, _, _ = self.run_main(["--jobs", "1"])
+        self.assertEqual(code, 0)
+        self.assertEqual(FakeWorker.ran[0][1], "tests.test_time_capacity_reference")
+        self.assertEqual(len(runner.read_history(path)), 5)
+
+    def test_slot_exception_fails_and_cannot_promote_a_coverage_map(self):
+        with mock.patch.object(FakeWorker, "run", side_effect=ValueError("broken worker")), \
+                mock.patch.object(runner, "write_coverage_summary") as summary:
+            code, out, err, _ = self.run_main(["--jobs", "1", "--coverage", str(self.root / "cov.json")])
+        self.assertEqual(code, 1)
+        self.assertIn("broken worker", err)
+        self.assertIn("tests.test_alpha", err)
+        self.assertNotIn("modules passed", out)
+        summary.assert_not_called()
+
+    def test_dropped_or_duplicate_shard_results_fail_closed(self):
+        original = runner.frontend_shard_results
+        for count in (0, 2):
+            def faulty(*args):
+                return original(*args)[:1] * count
+            with mock.patch.object(runner, "frontend_shard_results", side_effect=faulty):
+                code, _, err, _ = self.run_main(["--jobs", "1"])
+            self.assertEqual(code, 1)
+            self.assertIn("missing results", err)
+            self.assertIn("b.test.ts", err)
+            self.assertFalse(list(self.root.glob("*.history-*.json")))
+
+    def test_bad_report_identity_or_close_failure_cannot_pass(self):
+        wrong = module_report("tests.test_other", [("test_other", 0.1, "ok")])
+        with mock.patch.object(FakeWorker, "run", return_value=(0, "", wrong)):
+            code, _, err, _ = self.run_main(["--jobs", "1"])
+        self.assertEqual(code, 1)
+        self.assertIn("mismatched report", err)
+        with mock.patch.object(FakeWorker, "close", side_effect=OSError("close failed")):
+            code, _, err, _ = self.run_main(["--jobs", "1"])
+        self.assertEqual(code, 1)
+        self.assertIn("close failed", err)
+        self.assertFalse(list(self.root.glob("*.history-*.json")))
 
     def test_isolated_modules_get_their_own_process(self):
         code, _out, _err, isolated = self.run_main(["--jobs", "1", "--isolation", "worker"], isolated="ISOLATED_PROCESS = True\n")
@@ -476,6 +564,32 @@ class TestMapTests(unittest.TestCase):
 
 
 class WorkerTests(unittest.TestCase):
+    def test_phase_timings_preserve_cleanup_after_failed_setup_and_restore_hooks(self):
+        cleaned = []
+
+        class Sample(unittest.TestCase):
+            def setUp(self):
+                self.addCleanup(cleaned.append, self._testMethodName)
+                if self._testMethodName == "test_setup_error":
+                    raise ValueError("fixture")
+
+            def test_setup_error(self):
+                self.fail("unreachable")
+
+            def test_body(self):
+                pass
+
+        cases = [Sample("test_setup_error"), Sample("test_body")]
+        with mock.patch.object(worker.time, "perf_counter", side_effect=iter(range(100))):
+            result = unittest.TextTestRunner(stream=io.StringIO(), resultclass=worker.TimedResult).run(
+                unittest.TestSuite(cases)
+            )
+        self.assertEqual(len(result.errors), 1)
+        self.assertEqual(cleaned, ["test_setup_error", "test_body"])
+        self.assertEqual(result.phases[0], dict(setup_s=1, body_s=0, teardown_s=0, cleanup_s=1))
+        self.assertEqual(result.phases[1], dict(setup_s=1, body_s=1, teardown_s=1, cleanup_s=1))
+        self.assertTrue(all("_callSetUp" not in vars(case) for case in cases))
+
     def test_timed_result_records_every_test_and_its_outcome(self):
         class Sample(unittest.TestCase):
             def test_ok(self):

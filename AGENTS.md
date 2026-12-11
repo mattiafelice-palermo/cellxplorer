@@ -629,7 +629,7 @@ Cellxplorer/
 │   ├── check_local_installer.py    Signed harmless local-update verifier fixtures; never installs
 │   ├── check_mcp_question_set.py   Runs docs/mcp-question-set.json in-process over the golden library; renders the doc (Spec 126.15)
 │   ├── bump_version.py             Synchronized SemVer bump + CHANGELOG prepend
-│   ├── preflight.py                Canonical local verification command
+│   ├── preflight.py                Canonical local verification command and cleanup timing
 │   ├── preflight_lock.py           One full preflight at a time on a machine; preflight and the bare runner wait (Spec 134 H)
 │   ├── node_test_reporter.mjs      Per-file JSON-lines results when frontend files share a Node process (Spec 134)
 │   ├── profile_raw_cache_layout.py Diagnostic raw Parquet row-group benchmark (Spec 050.2)
@@ -669,8 +669,8 @@ Cellxplorer/
 │   ├── docs_only_changes.py        Whether a commit differs from the newest green preflight only in documentation (Spec 134 I)
 │   ├── verify_updater_manifest.py  Channel-aware latest.json validation
 │   ├── run_backend_tests.py        Unified bounded backend/frontend test runner for preflight; deep checkouts get a short temp data root;
-│   │                               per-test timing report, time budget, coverage option and long-lived module workers (Spec 134)
-│   ├── test_worker.py              Runs test modules and records each test's time; one module, or many in a long-lived worker (Spec 134)
+│   │                               slot timeline, scheduling history, time budget, coverage and long-lived workers (Spec 134.1)
+│   ├── test_worker.py              Runs test modules and records setup, body, teardown and cleanup times (Spec 134.1)
 │   └── test_worker_state.py        Process-wide state a long-lived worker resets between modules (Spec 134)
 ├── .github/workflows/              GitHub Actions CI and release automation
 │   ├── preflight.yml               Clean Windows preflight on main pushes

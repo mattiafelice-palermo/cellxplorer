@@ -55,6 +55,27 @@ or changing a test.
 - One full suite at a time per machine (`scripts/preflight_lock.py`). Two at once doubled each
   other's time and made deadline tests fail.
 
+## Interpreting timings and scheduling (Spec 134.1)
+
+- `.test-cellxplorer/test-report.json` describes the latest run. Each backend report's
+  `test_phases` aligns positionally with `tests`, including skips. The method budget
+  still includes setup, body, teardown and cleanup. An expensive class fixture can
+  dominate a module without appearing in the slowest-method list. Check `fixture_s`.
+  The reference matrix always runs Neware. Additional local collections change its cost.
+- `timeline` uses seconds since the test pool started. Group by slot. Start and close
+  events include worker lifecycle overhead. Multi-file Node shards have one actual
+  `process_s` each. File durations are test times and omit shared Node startup.
+  `idle_tail_s` measures time from each slot's last event to the end of the pool.
+  Overlapping wall times are not CPU seconds. The preflight total includes temporary
+  data cleanup and concurrent build stages.
+- A sibling `*.history-*.json` holds up to five samples per file for a given checkout,
+  worker count and presence of the optional collections. Successful complete worker
+  suites train longest-first ordering by median. A frontend cache hit retains previous
+  frontend samples. Targeted, failed, coverage and process-mode runs leave it alone.
+  A custom `--report` has independent history. No test selection depends on timings.
+- A slot exception or an incomplete result set fails the pool before publishing a
+  new history or coverage map. The last diagnostic report may then be from a prior run.
+
 ## Shared fixtures
 
 - `tests/db_template.py`: `copy_schema(engine, metadata)` copies a schema built once per process

@@ -734,27 +734,21 @@ def run_preflight(
             print("\nPreflight cancelled.")
             return 130
 
-        if failures:
-            write_preflight_cache(
-                root,
-                frontend_hash=frontend_build_input_hash(root),
-                frontend_policy_hash=frontend_policy_input_hash(root),
-                passed=False,
-            )
-            print("\nPreflight failed:", file=sys.stderr)
-            for stage, exit_code in sorted(failures, key=lambda item: item[0].number):
-                print(f"- {stage.name} (exit {exit_code})", file=sys.stderr)
-            print_preflight_timings(stage_timings, started=started)
-            return next(code for _stage, code in failures if code != 0)
-
         write_preflight_cache(
             root,
             frontend_hash=frontend_build_input_hash(root),
             frontend_policy_hash=frontend_policy_input_hash(root),
-            passed=True,
+            passed=not failures,
         )
+        cleanup_started = time.monotonic()
 
+    print(f"Preflight temporary data cleanup: {time.monotonic() - cleanup_started:.2f} s")
     print_preflight_timings(stage_timings, started=started)
+    if failures:
+        print("\nPreflight failed:", file=sys.stderr)
+        for stage, exit_code in sorted(failures, key=lambda item: item[0].number):
+            print(f"- {stage.name} (exit {exit_code})", file=sys.stderr)
+        return next(code for _stage, code in failures if code != 0)
     print("=" * 40)
     print("PREFLIGHT PASSED")
     print(f"{stage_count}/{stage_count} stages completed successfully")

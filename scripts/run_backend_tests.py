@@ -6,13 +6,16 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -314,15 +317,52 @@ def frontend_shard_results(
 
 
 def previous_durations(path: Path) -> dict[str, float]:
-    """Last run's duration per module or file, to start the longest ones first."""
+    """Bootstrap from an old runner report only. New reports may be targeted."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
+        if "timeline" in data or any(item.get("exit_code") for item in data["modules"]):
+            return {}
         return {
             str(item["name"]): float(item["duration_s"])
             for item in data.get("modules", [])
+            if 0 <= float(item["duration_s"]) < math.inf
         }
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
         return {}
+
+
+def history_path(root: Path, report: Path, jobs: int) -> Path:
+    """One local schedule per report, checkout, pool size and reference workload."""
+    private = Path(os.environ.get("CELLXPLORER_PRIVATE_CORPUS", root / ".local-regression/parser-corpus"))
+    chain = bool(os.environ.get("CELLXPLORER_REFERENCE_CHAIN")) or (
+        root / ".local-regression/time-capacity/cell-41/manifest.json"
+    ).is_file()
+    profile = (private.is_dir(), (root / "data/maccor-audit").is_dir(), chain)
+    flags = "".join(str(int(present)) for present in profile)
+    checkout = hashlib.sha256(os.fsencode(root.resolve())).hexdigest()[:10]
+    return report.with_name(f"{report.name}.history-{checkout}-{jobs}-{flags}.json")
+
+
+def read_history(path: Path) -> dict[str, list[float]]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("version") != 1:
+            return {}
+        return {
+            name: values for name, values in data["samples"].items()
+            if isinstance(values, list) and 1 <= len(values) <= 5
+            and all(type(v) in (float, int) and 0 <= v < 1e9 for v in values)
+        }
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return {}
+
+
+def write_history(path: Path, history: dict[str, list[float]], results: list[TaskResult],
+                  frontend_skipped: bool) -> None:
+    samples = {k: v for k, v in history.items() if frontend_skipped and k.startswith("frontend/")}
+    for item in results:
+        samples[item.name] = [*history.get(item.name, [])[-4:], round(item.duration, 6)]
+    write_json(path, {"version": 1, "samples": samples})
 
 
 def _print_slowest(results: list[TaskResult]) -> None:
@@ -451,10 +491,16 @@ def report_budget(findings: list[BudgetFinding], *, enforce: bool) -> int:
     return 0
 
 
-def write_run_report(path: Path, results: list[TaskResult], *, wall_s: float, jobs: int) -> None:
+def write_run_report(path: Path, results: list[TaskResult], *, wall_s: float, jobs: int, timeline: list) -> None:
+    last = max((event for event in timeline if "files" in event), key=lambda e: e["end_s"], default=None)
+    if last:
+        print(f"Last task: {last['name']} on slot {last['slot']} at {last['end_s']:.2f} s")
+    finished = {event["slot"]: event["end_s"] for event in timeline}
     payload = {
         "wall_s": round(wall_s, 3),
         "jobs": jobs,
+        "timeline": sorted(timeline, key=lambda e: e["start_s"]),
+        "idle_tail_s": [round(max(0, wall_s - finished.get(i, 0)), 6) for i in range(jobs)],
         "modules": [
             {
                 "name": result.name,
@@ -467,10 +513,18 @@ def write_run_report(path: Path, results: list[TaskResult], *, wall_s: float, jo
             for result in sorted(results, key=lambda item: item.name)
         ],
     }
+    write_json(path, payload)
+
+
+def write_json(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(payload, indent=1), encoding="utf-8")
-    os.replace(temporary, path)
+    # Named runs can finish at the same time as a whole suite.
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        temporary.write_text(json.dumps(payload, indent=1), encoding="utf-8")
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def test_map_path(root: Path) -> Path:
@@ -716,15 +770,18 @@ def print_result(result: TaskResult) -> None:
 
 
 def run_tasks(
-    task_specs: list[tuple[str, str, Path | None]],
+    task_specs: list[tuple[str, str, Path | list[Path] | None]],
     options: RunOptions,
     *,
     on_result,
-) -> list[TaskResult]:
+    run_started: float,
+) -> tuple[list[TaskResult], list[dict]]:
     """Run every task on ``options.jobs`` slots; each slot keeps one module worker."""
     pending = list(task_specs)
     lock = threading.Lock()
     results: list[TaskResult] = []
+    timeline: list[dict] = []
+    errors: list[str] = []
 
     def take():
         with lock:
@@ -733,15 +790,32 @@ def run_tasks(
     def slot(index: int) -> None:
         worker: ModuleWorker | None = None
         earlier: list[str] = []
+        name = "initialization"
+
+        def record(kind, label, start, **fields):
+            event = dict(slot=index, kind=kind, name=label, start_s=round(start - run_started, 6),
+                         end_s=round(time.monotonic() - run_started, 6), **fields)
+            with lock:
+                timeline.append(event)
+
+        def close_worker():
+            if worker is not None:
+                start = time.monotonic()
+                worker.close()
+                record("close", "worker close", start)
+
         try:
             while (task := take()) is not None:
                 kind, name, test_path = task
-                result = run_one(kind, name, test_path, options)
+                started = time.monotonic()
+                process_times = {}
+                result = run_one(kind, name, test_path, options, process_times)
                 if result is None:
                     if worker is None or not worker.ready:
-                        if worker is not None:
-                            worker.close()
+                        close_worker()
+                        launch = time.monotonic()
                         worker = ModuleWorker(options, index)
+                        record("start", "worker start", launch, ready=worker.ready)
                         earlier = []
                     started = time.monotonic()
                     exit_code, output, report = worker.run(name)
@@ -756,13 +830,21 @@ def run_tasks(
                         {"slot": index, "after": list(earlier)},
                     )
                     earlier.append(name)
+                items = result if isinstance(result, list) else [result]
+                record(kind, name, started, files=[item.name for item in items], **process_times)
                 with lock:
-                    for item in result if isinstance(result, list) else [result]:
+                    for item in items:
                         results.append(item)
                         on_result(item)
+        except BaseException as exc:
+            with lock:
+                errors.append(f"slot {index}, {name}: {type(exc).__name__}: {exc}")
         finally:
-            if worker is not None:
-                worker.close()
+            try:
+                close_worker()
+            except BaseException as exc:
+                with lock:
+                    errors.append(f"slot {index}, worker close: {type(exc).__name__}: {exc}")
 
     threads = [
         threading.Thread(target=slot, args=(index,), name=f"test-slot-{index}", daemon=True)
@@ -772,10 +854,25 @@ def run_tasks(
         thread.start()
     for thread in threads:
         thread.join()
-    return results
+    expected = Counter()
+    for kind, name, paths in task_specs:
+        if kind == "frontend":
+            for path in paths if isinstance(paths, list) else [paths]:
+                expected[kind, path.relative_to(options.root).as_posix()] += 1
+        else:
+            expected[kind, name] += 1
+    actual = Counter((item.kind, item.name) for item in results)
+    for item in results:
+        if item.exit_code == 0 and (item.report or {}).get("module") != item.name:
+            errors.append(f"{item.name}: missing or mismatched report")
+    if expected != actual:
+        errors.append(f"missing results {dict(expected - actual)}, unexpected results {dict(actual - expected)}")
+    if errors:
+        raise RuntimeError("Test pool incomplete: " + " | ".join(errors))
+    return results, timeline
 
 
-def run_one(kind, name, test_path, options: RunOptions) -> TaskResult | list[TaskResult] | None:
+def run_one(kind, name, test_path, options: RunOptions, process_times: dict) -> TaskResult | list[TaskResult] | None:
     """Frontend shards and isolated modules run in their own process; None for the rest."""
     if kind == "frontend":
         assert test_path is not None and options.node_executable is not None
@@ -784,6 +881,7 @@ def run_one(kind, name, test_path, options: RunOptions) -> TaskResult | list[Tas
         exit_code, output, duration = run_frontend_shard(
             node_executable=options.node_executable, root=options.root, files=files, results_path=results_path,
         )
+        process_times["process_s"] = round(duration, 6)
         return frontend_shard_results(options.root, files, results_path, exit_code, output, duration)
     if name in options.isolated or not options.serve:
         module, exit_code, output, data_dir, duration = run_module_timed(
@@ -793,6 +891,7 @@ def run_one(kind, name, test_path, options: RunOptions) -> TaskResult | list[Tas
             data_dir=options.data_dir(name),
             backend_jobs=options.jobs,
         )
+        process_times["process_s"] = round(duration, 6)
         report = read_module_report(module_report_path(Path(data_dir)))
         if report is None and exit_code == 0:
             exit_code = 1
@@ -953,8 +1052,16 @@ def _run(args: argparse.Namespace, root: Path) -> int:
     task_specs: list[tuple[str, str, Path | list[Path] | None]] = [
         ("backend", module, None) for module in modules
     ]
-    # Longest first (by the last run), so the slowest module never starts last.
-    last = previous_durations(args.report or root / REPORT_FILE)
+    report_path = args.report or root / REPORT_FILE
+    estimates_path = history_path(root, report_path, jobs)
+    history = read_history(estimates_path)
+    last = {key: statistics.median(values) for key, values in history.items()}
+    if not last:
+        last = previous_durations(report_path)
+    # Even on a new checkout the reference matrix must not be queued near the end.
+    reference = "tests.test_time_capacity_reference"
+    if reference in modules:
+        last.setdefault(reference, math.inf)
     shards = frontend_shards(frontend_files, last, jobs, root)
     shard_cost: dict[str, float] = {}
     for number, files in enumerate(shards, start=1):
@@ -962,7 +1069,8 @@ def _run(args: argparse.Namespace, root: Path) -> int:
         task_specs.append(("frontend", label, files))
         shard_cost[label] = sum(last.get(path.relative_to(root).as_posix(), 1.0) for path in files)
     if last:
-        task_specs.sort(key=lambda spec: -(shard_cost.get(spec[1]) or last.get(spec[1], 0.0)))
+        # An unknown module gets an ordinary cost, ahead of measured near-zero tasks.
+        task_specs.sort(key=lambda spec: -shard_cost.get(spec[1], last.get(spec[1], 1.0)))
     print(
         f"Running {len(modules)} backend modules and {len(frontend_files)} frontend test files "
         f"({len(shards)} Node processes) with {jobs} workers (CPU budget {cpu_budget()}, "
@@ -985,27 +1093,35 @@ def _run(args: argparse.Namespace, root: Path) -> int:
         isolated=isolated_modules(root, modules),
         serve=args.isolation == "worker",
     )
-    results = run_tasks(task_specs, options, on_result=print_result)
+    try:
+        results, timeline = run_tasks(task_specs, options, on_result=print_result, run_started=run_started)
+    except RuntimeError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
 
     _print_slowest(results)
-    report_path = args.report or root / REPORT_FILE
     try:
-        write_run_report(report_path, results, wall_s=time.monotonic() - run_started, jobs=jobs)
+        write_run_report(report_path, results, wall_s=time.monotonic() - run_started, jobs=jobs, timeline=timeline)
     except OSError as exc:
         print(f"Could not write the timing report: {exc}", file=sys.stderr)
+    budget_code = report_budget(
+        check_budget(results, budget),
+        enforce=os.environ.get("GITHUB_ACTIONS", "").lower() == "true",
+    )
+    passed = not budget_code and all(item.exit_code == 0 for item in results)
     if args.coverage is not None:
         write_coverage_summary(
             root,
             coverage_parts,
             args.coverage,
-            whole_suite=not args.modules
-            and all(result.exit_code == 0 for result in results if result.kind == "backend"),
+            whole_suite=not args.modules and passed,
             module_count=len(modules),
         )
-    budget_code = report_budget(
-        check_budget(results, budget),
-        enforce=os.environ.get("GITHUB_ACTIONS", "").lower() == "true",
-    )
+    elif passed and not args.modules and options.serve:
+        try:
+            write_history(estimates_path, history, results, args.skip_frontend_tests)
+        except OSError as exc:
+            print(f"Could not update scheduling history: {exc}", file=sys.stderr)
 
     failures = [result for result in results if result.exit_code != 0]
     if failures:
