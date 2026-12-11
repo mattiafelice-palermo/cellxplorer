@@ -18,10 +18,14 @@ from unittest.mock import patch
 os.environ.setdefault("CELLXPLORER_DATA", str(Path(__file__).resolve().parents[1] / ".test-cellxplorer"))
 from backend.app.services.import_search_catalog import Catalog, path_key
 from backend.app.services.import_search_index import SearchIndexer, validate_config
+from backend.app.services import import_search_live as live_module
 from backend.app.services.import_search_live import MAX_EVENTS, refresh_deadline
 from backend.app.services.import_search_transport import BatchSpool
 from backend.app.services.import_search_watch import decode_notifications, watch_root
 from backend.app.services.import_search_worker import scan_changes
+from tests.header_reader_doubles import (  # noqa: F401 - run in spawned children
+    blocked_watch, fast_identity_watch, sharing_locked_delta, slow_initial_scan, unsupported_watch,
+)
 
 
 def settings(path):
@@ -33,58 +37,6 @@ def fact(path):
     return dict(canonical=path_key(str(path)), path=str(path), name=Path(path).name, extension=".ndax",
         size=1, mtime_ns=1, modified_at="2026-01-01T00:00:00Z", recognition="recognized",
         metadata_state="disabled", metadata={}, metadata_version=0, supplier="Neware")
-
-
-def unsupported_watch(path, messages, stop, overflow):
-    messages.put(dict(kind="unsupported"))
-    stop.wait(10)
-
-
-def blocked_watch(path, messages, stop, overflow):
-    stop.wait(10)
-
-
-def fast_identity_watch(path, messages, stop, overflow):
-    watch_root(path, messages, stop, overflow, root_check_seconds=0.25)
-
-
-def sharing_locked_delta(root, config, catalog, directory):
-    """One actual Windows deny-delete handle races the first atomic publication."""
-    import ctypes
-    from ctypes import wintypes as w
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, ctypes.c_void_p, w.DWORD, w.DWORD, w.HANDLE]
-    kernel.CreateFileW.restype = w.HANDLE
-    kernel.CloseHandle.argtypes = [w.HANDLE]
-    original = os.replace
-    injected = False
-    def replace(source, destination):
-        nonlocal injected
-        if not injected:
-            injected = True
-            handle = kernel.CreateFileW(str(source), 0x80000000, 1, None, 3, 0, None)
-            if handle == ctypes.c_void_p(-1).value:
-                raise ctypes.WinError(ctypes.get_last_error())
-            try:
-                try:
-                    original(source, destination)
-                except PermissionError as error:
-                    if error.winerror != 32:
-                        raise AssertionError("Fixture did not exercise a sharing violation") from error
-                    raise
-                raise AssertionError("Fixture lock did not prevent publication")
-            finally:
-                kernel.CloseHandle(handle)
-        return original(source, destination)
-    with patch.object(os, "replace", replace):
-        scan_changes(root, config, catalog, directory)
-
-
-def slow_initial_scan(root, config, catalog, directory):
-    spool = BatchSpool(directory)
-    spool.put(dict(kind="traversed", complete=True, discovered=0))
-    time.sleep(2)
-    spool.put(dict(kind="done", warnings=0))
 
 
 def wait_until(predicate, timeout=12):
@@ -284,6 +236,15 @@ class DeltaTests(_LiveCase):
 
 
 class LifecycleTests(_LiveCase):
+    def setUp(self):
+        super().setUp()
+        # Spec 134 Part E: the real watchers still run; only the debounce windows
+        # (0.4 s quiet, 2 s batch) shrink, so each change is published sooner.
+        for name, value in (("QUIET_SECONDS", 0.05), ("BATCH_SECONDS", 0.25)):
+            patcher = patch.object(live_module, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def test_failed_delta_catalog_write_requires_recovery(self):
         source = self.root / "changed.ndax"
         source.write_bytes(b"source")

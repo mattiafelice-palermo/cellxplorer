@@ -1,9 +1,9 @@
-"""Header-reader doubles that the import-search tests run as real child processes (Spec 134 Part E).
+"""Reader, watcher and scan doubles that the import-search tests run as real child processes (Spec 134 Part E).
 
 A spawned child imports the module of the function it runs. These live apart from
 the test modules, which import the catalog, the indexer and the app, so a child
 starts in the time the interpreter takes rather than seconds under a busy machine.
-Keep the imports here to the spool alone.
+Keep the imports here to the spool, the watcher and the scan worker, which are light.
 """
 from __future__ import annotations
 
@@ -12,8 +12,11 @@ import queue
 import threading
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 from backend.app.services.import_search_transport import BatchSpool
+from backend.app.services.import_search_watch import watch_root
+from backend.app.services.import_search_worker import scan_changes
 
 # import_search_catalog.METADATA_VERSION, checked by test_import_search_headers.
 METADATA_VERSION = 2
@@ -111,3 +114,57 @@ def pool_reader(incoming, outgoing, metadata_enabled, threads=1):
             work.put(requests.get(timeout=0.1)["fact"])
         except queue.Empty:
             continue
+
+
+# --- live-search doubles (test_import_search_live) ---
+
+def unsupported_watch(path, messages, stop, overflow):
+    messages.put(dict(kind="unsupported"))
+    stop.wait(10)
+
+
+def blocked_watch(path, messages, stop, overflow):
+    stop.wait(10)
+
+
+def fast_identity_watch(path, messages, stop, overflow):
+    watch_root(path, messages, stop, overflow, root_check_seconds=0.25)
+
+
+def sharing_locked_delta(root, config, catalog, directory):
+    """One actual Windows deny-delete handle races the first atomic publication."""
+    import ctypes
+    from ctypes import wintypes as w
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, ctypes.c_void_p, w.DWORD, w.DWORD, w.HANDLE]
+    kernel.CreateFileW.restype = w.HANDLE
+    kernel.CloseHandle.argtypes = [w.HANDLE]
+    original = os.replace
+    injected = False
+    def replace(source, destination):
+        nonlocal injected
+        if not injected:
+            injected = True
+            handle = kernel.CreateFileW(str(source), 0x80000000, 1, None, 3, 0, None)
+            if handle == ctypes.c_void_p(-1).value:
+                raise ctypes.WinError(ctypes.get_last_error())
+            try:
+                try:
+                    original(source, destination)
+                except PermissionError as error:
+                    if error.winerror != 32:
+                        raise AssertionError("Fixture did not exercise a sharing violation") from error
+                    raise
+                raise AssertionError("Fixture lock did not prevent publication")
+            finally:
+                kernel.CloseHandle(handle)
+        return original(source, destination)
+    with patch.object(os, "replace", replace):
+        scan_changes(root, config, catalog, directory)
+
+
+def slow_initial_scan(root, config, catalog, directory):
+    spool = BatchSpool(directory)
+    spool.put(dict(kind="traversed", complete=True, discovered=0))
+    time.sleep(2)
+    spool.put(dict(kind="done", warnings=0))
