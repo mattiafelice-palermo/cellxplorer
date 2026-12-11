@@ -5,6 +5,10 @@ records (later record slots zeroed, later pages dropped), so the earlier
 records are the same bytes in every version, as when a running test's file
 grows. Each version is built in one cache folder after the previous one
 (incremental), and from scratch in another; every cache file must match.
+
+Spec 134 Part D: one golden source keeps the byte-identity chain with record
+reads as the real-data guard; every other test grows a small synthetic
+recording (``tests/synthetic_neware.py``) the same way.
 """
 from __future__ import annotations
 
@@ -25,6 +29,9 @@ ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault("CELLXPLORER_DATA", str(ROOT / ".test-cellxplorer"))
 sys.path.insert(0, str(ROOT / "backend"))
 
+sys.path.insert(0, str(ROOT / "tests"))
+
+import synthetic_neware  # noqa: E402
 from backend.app.services.filesystem_cleanup import TemporaryDirectory  # noqa: E402
 from app.services import cache, cache_maintenance, incremental_build, network_paths, parsing  # noqa: E402
 from tests.db_template import copy_schema  # noqa: E402
@@ -81,8 +88,26 @@ def _write(target: Path, members, data: bytes, label: str) -> Path:
     return target
 
 
+# Synthetic recordings (Spec 134 Part D). A cycle is rest, charge, discharge of POINTS
+# records each, and the parser starts a cycle at its charge, so cycles start at
+# POINTS + 3 * POINTS * k. SMALL (594 records) is chosen so every growth point of
+# ``_chain_points`` exists: cycles longer than 40 records (growth inside the last
+# cycle), a cycle start on a 45-record page boundary (180 and 450), and a third and
+# a half of the file ending mid-cycle, as a running test's file does. In LARGE
+# (10,800 records) half the file already passes the first Parquet row group (4096
+# rows), which the two row-group tests need.
+SMALL = synthetic_neware.Plan(cycles=11, points=18, efficiency=(0.99, 0.98, 0.97))
+LARGE = synthetic_neware.Plan(cycles=80, points=45, efficiency=(0.99, 0.98))
+OTHER = synthetic_neware.Plan(cycles=11, points=18, current_ma=2.0, rest_v=3.1)
+
+
+def _synthetic(folder: Path, plan: synthetic_neware.Plan, name: str) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    return synthetic_neware.write_ndax(folder / f"{name}.ndax", plan)
+
+
 class _Corpus:
-    """Versions of one golden source, written as one growing file."""
+    """Versions of one source, written as one growing file."""
 
     def __init__(self, source: Path, folder: Path):
         self.members = _members(source)
@@ -189,29 +214,33 @@ class IncrementalCacheTests(unittest.TestCase):
                 self.assertEqual(parsing.read_header_metadata(live), parsing.read_header_metadata(version))
         return self._counts()
 
-    def test_every_golden_source_grows_byte_identical_with_record_reads(self) -> None:
-        for source in _distinct_golden():
-            with self.subTest(source=source.stem):
-                incremental_build.reset_statistics()
-                counts = self._check_chain(source, record_reads=True)
-                self.assertEqual(counts.get("full:no_previous"), 1, counts)
-                self.assertEqual(counts.get("incremental:A:no_record_digest"), 1, counts)
-                self.assertGreaterEqual(counts.get("incremental:B", 0), 3, counts)
-                self.assertNotIn("part:cycles:full", counts)
-                self.assertNotIn("part:time_capacity:full", counts)
+    def test_a_golden_source_grows_byte_identical_with_record_reads(self) -> None:
+        """The real-data guard: a real recording, every growth point, every cache byte."""
+        source = min(_distinct_golden(), key=lambda path: path.stat().st_size)
+        counts = self._check_chain(source, record_reads=True)
+        self.assertEqual(counts.get("full:no_previous"), 1, counts)
+        self.assertEqual(counts.get("incremental:A:no_record_digest"), 1, counts)
+        self.assertGreaterEqual(counts.get("incremental:B", 0), 3, counts)
+        self.assertNotIn("part:cycles:full", counts)
+        self.assertNotIn("part:time_capacity:full", counts)
 
-    def test_every_golden_source_grows_byte_identical_parsing_everything(self) -> None:
-        for source in _distinct_golden():
-            with self.subTest(source=source.stem):
-                incremental_build.reset_statistics()
-                counts = self._check_chain(source, record_reads=False)
-                self.assertNotIn("incremental:B", counts)
-                self.assertGreaterEqual(counts.get("incremental:A:record_reads_off", 0), 4, counts)
-                self.assertNotIn("part:cycles:full", counts)
-                self.assertNotIn("part:time_capacity:full", counts)
+    def test_a_synthetic_source_grows_byte_identical_with_record_reads(self) -> None:
+        counts = self._check_chain(_synthetic(self.root / "made", SMALL, "small"), record_reads=True)
+        self.assertEqual(counts.get("full:no_previous"), 1, counts)
+        self.assertEqual(counts.get("incremental:A:no_record_digest"), 1, counts)
+        self.assertGreaterEqual(counts.get("incremental:B", 0), 3, counts)
+        self.assertNotIn("part:cycles:full", counts)
+        self.assertNotIn("part:time_capacity:full", counts)
+
+    def test_a_synthetic_source_grows_byte_identical_parsing_everything(self) -> None:
+        counts = self._check_chain(_synthetic(self.root / "made", SMALL, "small"), record_reads=False)
+        self.assertNotIn("incremental:B", counts)
+        self.assertGreaterEqual(counts.get("incremental:A:record_reads_off", 0), 4, counts)
+        self.assertNotIn("part:cycles:full", counts)
+        self.assertNotIn("part:time_capacity:full", counts)
 
     def test_staged_network_build_grows_incrementally(self) -> None:
-        corpus = _Corpus(_distinct_golden()[0], self.sources / "network")
+        corpus = _Corpus(_synthetic(self.root / "made", SMALL, "small"), self.sources / "network")
         corpus.folder.mkdir()
         live = corpus.folder / "running-test.ndax"
         with network_paths.treat_as_network(corpus.folder):
@@ -229,8 +258,9 @@ class IncrementalCacheTests(unittest.TestCase):
 
     # ------------------------------------------------------------------ fall-backs
 
-    def _small(self) -> tuple[_Corpus, Path]:
-        corpus = _Corpus(_distinct_golden()[0], self.sources / "small")
+    def _small(self, plan: synthetic_neware.Plan = SMALL) -> tuple[_Corpus, Path]:
+        name = "large" if plan is LARGE else "small"
+        corpus = _Corpus(_synthetic(self.root / "made", plan, name), self.sources / name)
         corpus.folder.mkdir()
         return corpus, corpus.folder / "running-test.ndax"
 
@@ -258,7 +288,7 @@ class IncrementalCacheTests(unittest.TestCase):
         for reads in (True, False):
             with self.subTest(record_reads=reads), \
                     patch.object(incremental_build, "RECORD_READS_ENABLED", reads):
-                corpus, live = self._small()
+                corpus, live = self._small(LARGE)
                 self._two_growths(corpus, live)
                 counts = self._last_then_compare(corpus.version(corpus.count, edit=5000), live)
                 self.assertEqual(counts, {"full:earlier_rows_differ": 1})
@@ -289,7 +319,7 @@ class IncrementalCacheTests(unittest.TestCase):
         # digest of the new bytes beside the cache of the old ones.
         corpus, live = self._small()
         self._grow(corpus.version(corpus.count // 3), live)
-        edited = corpus.version(corpus.count // 2, edit=5000)
+        edited = corpus.version(corpus.count // 2, edit=10)
         shutil.copyfile(corpus.version(corpus.count // 2), live)
         file_hash = parsing.compute_hash(live)
         record_view = incremental_build._record_view
@@ -306,7 +336,7 @@ class IncrementalCacheTests(unittest.TestCase):
         value = json.loads(incremental_build.pointer_path(live).read_text(encoding="utf-8"))
         self.assertEqual(value["file_hash"], file_hash)
         self.assertIsNone(value["record_digest"])
-        counts = self._last_then_compare(corpus.version(corpus.count, edit=5000), live)
+        counts = self._last_then_compare(corpus.version(corpus.count, edit=10), live)
         self.assertEqual(counts, {"full:earlier_rows_differ": 1})
 
     def test_digest_needs_the_parsed_record_indexes(self) -> None:
@@ -346,7 +376,9 @@ class IncrementalCacheTests(unittest.TestCase):
 
     def test_changed_record_near_the_end_uses_parse_but_not_record_reads(self) -> None:
         # A change after the joint is recomputed anyway; B refuses it, A proves the rest.
-        corpus, live = self._small()
+        # The cheap first check reads the whole first row group (4096 rows), so the
+        # joint must lie past it, as in a real recording: LARGE.
+        corpus, live = self._small(LARGE)
         self._two_growths(corpus, live)
         counts = self._last_then_compare(corpus.version(corpus.count, edit=corpus.count // 2 - 1), live)
         self.assertEqual(counts.get("incremental:A:earlier_records_changed"), 1, counts)
@@ -354,7 +386,7 @@ class IncrementalCacheTests(unittest.TestCase):
     def test_unrelated_file_at_the_same_path_does_not_read_the_previous_cache(self) -> None:
         corpus, live = self._small()
         self._two_growths(corpus, live)
-        other = _Corpus(_distinct_golden()[1], self.sources / "other")
+        other = _Corpus(_synthetic(self.root / "made", OTHER, "other"), self.sources / "other")
         other.folder.mkdir()
         with patch.object(incremental_build.Previous, "load", autospec=True,
                           side_effect=AssertionError("loaded")) as load:
@@ -646,7 +678,7 @@ class CheckAndUpdateGrowthTests(unittest.TestCase):
             self.assertEqual((live / name).read_bytes(), (fresh / name).read_bytes(), name)
 
     def test_two_growths_through_check_and_update(self) -> None:
-        corpus = _Corpus(_distinct_golden()[0], self.root / "versions")
+        corpus = _Corpus(_synthetic(self.root / "made", SMALL, "small"), self.root / "versions")
         corpus.folder.mkdir()
         live = self.share / "running-test.ndax"
         with network_paths.treat_as_network(self.share):
