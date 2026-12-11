@@ -181,66 +181,113 @@ def run_module_timed(**kwargs) -> tuple[str, int, str, str, float]:
     return module, exit_code, output, data_dir, time.monotonic() - started
 
 
-def run_frontend_test(
+# --- Frontend files in shared Node processes (Spec 134) ---------------------
+
+NODE_REPORTER = Path("scripts") / "node_test_reporter.mjs"
+FRONTEND_FILES_PER_SHARD = 12
+# A frontend file that must not share its Node process says so on a line of its own.
+FRONTEND_PROCESS_MARK = "// test-isolation: process"
+
+
+def frontend_shards(files: list[Path], last: dict[str, float], jobs: int, root: Path) -> list[list[Path]]:
+    """Group frontend files into a few Node processes, balanced by the last run's times.
+
+    ``node --test`` starts two processes per file; 180 files spent more time
+    starting Node than testing. Files that declare ``FRONTEND_PROCESS_MARK`` run alone.
+    """
+    alone, shared = [], []
+    for path in files:
+        try:
+            marked = FRONTEND_PROCESS_MARK in path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            marked = False
+        (alone if marked else shared).append(path)
+    count = max(1, min(max(1, jobs), -(-len(shared) // FRONTEND_FILES_PER_SHARD))) if shared else 0
+    shards: list[list[Path]] = [[] for _ in range(count)]
+    loads = [0.0] * count
+
+    def cost(path: Path) -> float:
+        return last.get(path.relative_to(root).as_posix(), 1.0)
+
+    for path in sorted(shared, key=lambda item: (-cost(item), item.name)):
+        index = min(range(count), key=lambda position: (loads[position], len(shards[position])))
+        shards[index].append(path)
+        loads[index] += cost(path)
+    return [[path] for path in alone] + [sorted(shard) for shard in shards if shard]
+
+
+def run_frontend_shard(
     *,
     node_executable: str,
     root: Path,
-    test_path: Path,
-    junit_path: Path | None = None,
-) -> tuple[str, int, str, float]:
-    label = test_path.relative_to(root).as_posix()
+    files: list[Path],
+    results_path: Path,
+) -> tuple[int, str, float]:
+    """Run ``files`` in one Node process; per-test results go to ``results_path`` as JSON lines."""
+    results_path.parent.mkdir(parents=True, exist_ok=True)
+    results_path.unlink(missing_ok=True)
+    command = [
+        node_executable,
+        "--test",
+        "--test-isolation=none",
+        f"--test-reporter={(root / NODE_REPORTER).as_uri()}",
+        f"--test-reporter-destination={results_path}",
+        "--test-reporter=spec",
+        "--test-reporter-destination=stdout",
+        *(str(path) for path in files),
+    ]
     started = time.monotonic()
-    command = [node_executable, "--test"]
-    if junit_path is not None:
-        junit_path.parent.mkdir(parents=True, exist_ok=True)
-        command += [
-            "--test-reporter=spec",
-            "--test-reporter-destination=stdout",
-            "--test-reporter=junit",
-            f"--test-reporter-destination={junit_path}",
-        ]
-    command.append(str(test_path))
     try:
         completed = subprocess.run(
-            command,
-            cwd=root,
-            env=os.environ.copy(),
-            capture_output=True,
-            text=True,
-            shell=False,
+            command, cwd=root, env=os.environ.copy(), capture_output=True, text=True,
+            encoding="utf-8", errors="replace", shell=False,
         )
-        output = _merge_output(completed.stdout, completed.stderr)
-        exit_code = completed.returncode
+        return completed.returncode, _merge_output(completed.stdout, completed.stderr), time.monotonic() - started
     except OSError as exc:
-        output = str(exc)
-        exit_code = 1
-    return label, exit_code, output, time.monotonic() - started
+        return 1, str(exc), time.monotonic() - started
 
 
-def read_junit_report(path: Path, label: str) -> dict | None:
-    """Per-test durations from Node's JUnit reporter, in the backend report's shape."""
-    import xml.etree.ElementTree as ElementTree  # noqa: PLC0415 - only when Node wrote one
-
-    try:
-        tree = ElementTree.parse(path)
-    except (OSError, ElementTree.ParseError):
-        return None
-    tests = []
-    for case in tree.iter("testcase"):
-        if case.find("testcase") is not None:
-            continue
-        outcome = "ok"
-        if case.find("failure") is not None or case.find("error") is not None:
-            outcome = "fail"
-        elif case.find("skipped") is not None:
-            outcome = "skip"
-        name = case.get("name", "")
+def frontend_shard_results(
+    root: Path, files: list[Path], results_path: Path, exit_code: int, output: str, duration: float
+) -> list[TaskResult]:
+    """One result per file from a shard's JSON lines; a crash fails every file without results."""
+    per_file: dict[str, list] = {path.resolve().as_posix().lower(): [] for path in files}
+    errors: dict[str, list[str]] = {key: [] for key in per_file}
+    for line in _read_text(results_path).splitlines():
         try:
-            seconds = float(case.get("time", "0") or 0)
+            item = json.loads(line)
         except ValueError:
-            seconds = 0.0
-        tests.append([f"{label}::{name}", round(seconds, 6), outcome])
-    return {"module": label, "tests": tests, "frontend": True}
+            continue
+        key = Path(item.get("file") or "").resolve().as_posix().lower()
+        if key not in per_file:
+            continue
+        per_file[key].append(item)
+        if item.get("outcome") == "fail" and item.get("error"):
+            errors[key].append(f"✖ {item.get('name')}\n{item['error']}")
+    results = []
+    for path in files:
+        key = path.resolve().as_posix().lower()
+        label = path.relative_to(root).as_posix()
+        items = per_file[key]
+        top = [item for item in items if item.get("nesting", 0) == 0]
+        failed = any(item.get("outcome") == "fail" for item in items)
+        missing = not items and exit_code != 0
+        file_exit = 1 if failed or missing else 0
+        text = "\n\n".join(errors[key])
+        if missing or (exit_code != 0 and not any(errors.values())):
+            text = (text + "\n\n" if text else "") + output
+        report = {
+            "module": label,
+            "frontend": True,
+            "tests": [
+                [f"{label}::{item.get('name')}", round(float(item.get("ms", 0)) / 1000, 6),
+                 {"todo": "skip"}.get(item.get("outcome"), item.get("outcome"))]
+                for item in top
+            ],
+        }
+        file_s = sum(float(item.get("ms", 0)) for item in top) / 1000 if len(files) > 1 else duration
+        results.append(TaskResult(label, "frontend", file_exit, text, file_s, report=report))
+    return results
 
 
 def previous_durations(path: Path) -> dict[str, float]:
@@ -635,8 +682,9 @@ def run_tasks(
                         report,
                     )
                 with lock:
-                    results.append(result)
-                    on_result(result)
+                    for item in result if isinstance(result, list) else [result]:
+                        results.append(item)
+                        on_result(item)
         finally:
             if worker is not None:
                 worker.close()
@@ -652,18 +700,16 @@ def run_tasks(
     return results
 
 
-def run_one(kind, name, test_path, options: RunOptions) -> TaskResult | None:
-    """Frontend files and isolated modules run in their own process; None for the rest."""
+def run_one(kind, name, test_path, options: RunOptions) -> TaskResult | list[TaskResult] | None:
+    """Frontend shards and isolated modules run in their own process; None for the rest."""
     if kind == "frontend":
         assert test_path is not None and options.node_executable is not None
-        junit = options.data_root / "_reports" / f"{test_path.name}.junit.xml"
-        label, exit_code, output, duration = run_frontend_test(
-            node_executable=options.node_executable,
-            root=options.root,
-            test_path=test_path,
-            junit_path=junit,
+        files = test_path if isinstance(test_path, list) else [test_path]
+        results_path = options.data_root / "_reports" / f"{name.replace('/', '_').replace(' ', '_')}.jsonl"
+        exit_code, output, duration = run_frontend_shard(
+            node_executable=options.node_executable, root=options.root, files=files, results_path=results_path,
         )
-        return TaskResult(label, kind, exit_code, output, duration, report=read_junit_report(junit, label))
+        return frontend_shard_results(options.root, files, results_path, exit_code, output, duration)
     if name in options.isolated or not options.serve:
         module, exit_code, output, data_dir, duration = run_module_timed(
             python_executable=options.python_executable,
@@ -828,24 +874,22 @@ def _run(args: argparse.Namespace, root: Path) -> int:
 
     task_count = len(modules) + len(frontend_files)
     jobs = effective_test_jobs(args.jobs, task_count)
-    task_specs: list[tuple[str, str, Path | None]] = [
+    task_specs: list[tuple[str, str, Path | list[Path] | None]] = [
         ("backend", module, None) for module in modules
     ]
-    task_specs.extend(
-        (
-            "frontend",
-            test_path.relative_to(root).as_posix(),
-            test_path,
-        )
-        for test_path in frontend_files
-    )
     # Longest first (by the last run), so the slowest module never starts last.
     last = previous_durations(args.report or root / REPORT_FILE)
+    shards = frontend_shards(frontend_files, last, jobs, root)
+    shard_cost: dict[str, float] = {}
+    for number, files in enumerate(shards, start=1):
+        label = files[0].relative_to(root).as_posix() if len(files) == 1 else f"frontend shard {number}"
+        task_specs.append(("frontend", label, files))
+        shard_cost[label] = sum(last.get(path.relative_to(root).as_posix(), 1.0) for path in files)
     if last:
-        task_specs.sort(key=lambda spec: -last.get(spec[1], 0.0))
+        task_specs.sort(key=lambda spec: -(shard_cost.get(spec[1]) or last.get(spec[1], 0.0)))
     print(
         f"Running {len(modules)} backend modules and {len(frontend_files)} frontend test files "
-        f"with {jobs} workers (CPU budget {cpu_budget()}, "
+        f"({len(shards)} Node processes) with {jobs} workers (CPU budget {cpu_budget()}, "
         f"NDAX cap {ndax_worker_budget(jobs)})."
     )
 

@@ -593,6 +593,7 @@ Cellxplorer/
 │   ├── test_preflight_script.py    Preflight command unit tests
 │   ├── test_preflight_lock.py      Machine-wide preflight lock: wait message, inheritance, release (Spec 134 H)
 │   ├── synthetic_neware.py         Tiny synthetic Neware .ndax writer for tests needing any valid source (Spec 134 D)
+│   ├── db_template.py              App schema built once per process and copied into each test engine (Spec 134 C)
 │   ├── test_synthetic_neware.py    The synthetic writer parses to the planned rows, cycles and header (Spec 134 D)
 │   ├── test_profile_test_suite.py  Exhaustive profiler regression tests (Spec 048.2)
 │   ├── test_profile_analysis_families.py Cross-family route profiler contract tests (Spec 050.17)

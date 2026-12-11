@@ -75,10 +75,23 @@ class FakeWorker:
         pass
 
 
-def fake_frontend(*, node_executable, root, test_path, junit_path=None):
-    label = test_path.relative_to(root).as_posix()
-    failing = "b.test.ts" in label and FAIL_FRONTEND
-    return label, (1 if failing else 0), ("frontend failure detail" if failing else ""), 0.01
+def fake_frontend(*, node_executable, root, files, results_path):
+    """Stands in for one shared Node process: writes the reporter's JSON lines."""
+    FRONTEND_SHARDS.append([path.name for path in files])
+    results_path.parent.mkdir(parents=True, exist_ok=True)
+    lines, failed = [], False
+    for path in files:
+        failing = path.name == "b.test.ts" and FAIL_FRONTEND
+        failed |= failing
+        item = {"file": str(path), "name": "works", "nesting": 0, "ms": 5.0, "outcome": "fail" if failing else "ok"}
+        if failing:
+            item["error"] = "frontend failure detail"
+        lines.append(json.dumps(item))
+    results_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return (1 if failed else 0), "spec reporter output", 0.01
+
+
+FRONTEND_SHARDS: list[list[str]] = []
 
 
 FAIL_FRONTEND = False
@@ -88,6 +101,7 @@ class RunnerMainTests(unittest.TestCase):
     def setUp(self):
         FakeWorker.started = []
         FakeWorker.ran = []
+        FRONTEND_SHARDS.clear()
         FakeWorker.failing = set()
         global FAIL_FRONTEND
         FAIL_FRONTEND = False
@@ -110,7 +124,7 @@ class RunnerMainTests(unittest.TestCase):
         with (
             mock.patch.object(runner, "repo_root", return_value=self.root),
             mock.patch.object(runner, "ModuleWorker", FakeWorker),
-            mock.patch.object(runner, "run_frontend_test", side_effect=fake_frontend),
+            mock.patch.object(runner, "run_frontend_shard", side_effect=fake_frontend),
             mock.patch.object(runner, "run_module_timed", side_effect=fake_isolated),
             # Its own lock file: a real preflight elsewhere on the machine must not block this.
             mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "", "CELLXPLORER_PREFLIGHT_LOCK_PATH": str(self.root / "lock")}),
@@ -200,6 +214,48 @@ class RunnerMainTests(unittest.TestCase):
         self.assertEqual([module for _index, module in FakeWorker.ran], ["tests.test_beta", "tests.test_alpha"])
 
 
+    def test_frontend_files_share_node_processes_and_keep_per_file_results(self):
+        code, out, _err, _isolated = self.run_main(["--jobs", "2", "--isolation", "worker"])
+        self.assertEqual(code, 0)
+        self.assertEqual(FRONTEND_SHARDS, [["a.test.ts", "b.test.ts"]])
+        self.assertIn("(1 Node processes)", out)
+        self.assertIn("PASS frontend/tests/b.test.ts", out)
+        report = json.loads((self.root / "report.json").read_text(encoding="utf-8"))
+        tests = {item["name"]: item["report"]["tests"] for item in report["modules"]}
+        self.assertEqual(tests["frontend/tests/a.test.ts"], [["frontend/tests/a.test.ts::works", 0.005, "ok"]])
+
+    def test_a_marked_frontend_file_gets_its_own_node_process(self):
+        make_runner_repo(self.root)
+        (self.root / "frontend" / "tests" / "a.test.ts").write_text(
+            "// test-isolation: process\n", encoding="utf-8")
+        files = sorted((self.root / "frontend" / "tests").glob("*.test.ts"))
+        shards = runner.frontend_shards(files, {}, 4, self.root)
+        self.assertEqual([[path.name for path in shard] for shard in shards], [["a.test.ts"], ["b.test.ts"]])
+
+    def test_shards_balance_by_last_time(self):
+        make_runner_repo(self.root)
+        for name in ("c.test.ts", "d.test.ts"):
+            (self.root / "frontend" / "tests" / name).write_text("", encoding="utf-8")
+        files = sorted((self.root / "frontend" / "tests").glob("*.test.ts"))
+        last = {"frontend/tests/a.test.ts": 9.0, "frontend/tests/b.test.ts": 5.0,
+                "frontend/tests/c.test.ts": 4.0, "frontend/tests/d.test.ts": 1.0}
+        with mock.patch.object(runner, "FRONTEND_FILES_PER_SHARD", 2):
+            shards = runner.frontend_shards(files, last, 4, self.root)
+        self.assertEqual([[path.name for path in shard] for shard in shards],
+                         [["a.test.ts", "d.test.ts"], ["b.test.ts", "c.test.ts"]])
+
+    def test_a_crashed_shard_fails_its_files_with_the_process_output(self):
+        make_runner_repo(self.root)
+        files = sorted((self.root / "frontend" / "tests").glob("*.test.ts"))
+        results_path = self.root / "r.jsonl"
+        results_path.write_text(json.dumps({"file": str(files[0]), "name": "one", "nesting": 0, "ms": 2,
+                                            "outcome": "ok"}) + "\n", encoding="utf-8")
+        results = runner.frontend_shard_results(self.root, files, results_path, 7, "SyntaxError in b", 1.0)
+        self.assertEqual([(item.name, item.exit_code) for item in results],
+                         [("frontend/tests/a.test.ts", 0), ("frontend/tests/b.test.ts", 1)])
+        self.assertIn("SyntaxError in b", results[1].output)
+
+
 class RunnerHelperTests(unittest.TestCase):
     def test_run_module_gives_the_worker_its_data_folder_and_report(self):
         observed = {}
@@ -251,28 +307,6 @@ class RunnerHelperTests(unittest.TestCase):
             self.assertEqual(runner.effective_backend_jobs(16, 20), 4)
         with mock.patch.dict(os.environ, {"CELLXPLORER_PREFLIGHT_CPU_BUDGET": "32"}, clear=False):
             self.assertEqual(runner.default_jobs(), 16)
-
-    def test_junit_report_gives_each_frontend_test_its_time(self):
-        with TemporaryDirectory() as temp_dir:
-            path = Path(temp_dir) / "a.xml"
-            path.write_text(
-                '<testsuites><testsuite name="s">'
-                '<testcase name="one" time="0.25"/>'
-                '<testcase name="two" time="0.001"><failure/></testcase>'
-                '<testcase name="three" time="0"><skipped/></testcase>'
-                "</testsuite></testsuites>",
-                encoding="utf-8",
-            )
-            report = runner.read_junit_report(path, "frontend/tests/a.test.ts")
-        self.assertEqual(
-            report["tests"],
-            [
-                ["frontend/tests/a.test.ts::one", 0.25, "ok"],
-                ["frontend/tests/a.test.ts::two", 0.001, "fail"],
-                ["frontend/tests/a.test.ts::three", 0.0, "skip"],
-            ],
-        )
-
 
 class TimeBudgetTests(unittest.TestCase):
     def write_budget(self, root: Path, payload: dict) -> None:

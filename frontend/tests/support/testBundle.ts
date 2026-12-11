@@ -19,7 +19,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const FRONTEND = fileURLToPath(new URL("../../", import.meta.url));
 const CACHE = join(FRONTEND, "node_modules", ".cache", "cellxplorer-tests");
-const ENTRY = "\0cellxplorer-test-entry";
+// A path inside `frontend/` (never written), so imports in the entry resolve from there.
+const ENTRY = join(FRONTEND, "__cellxplorer_test_entry__.ts");
 const STUB = "\0cellxplorer-test-stub:";
 // What Vite's dev server gave `import.meta.env` under `ssrLoadModule`.
 const ENV = { DEV: true, PROD: false, SSR: true, MODE: "development", BASE_URL: "/" };
@@ -107,7 +108,7 @@ async function build(options: BundleOptions, file: string, manifest: string, key
     plugins: [{
       name: "cellxplorer-test-bundle",
       resolveId(id: string) {
-        if (id === ENTRY) return ENTRY;
+        if (id === ENTRY || id.replaceAll("\\", "/") === ENTRY.replaceAll("\\", "/")) return ENTRY;
         const stub = stubFor(id, options);
         if (stub) return stub;
         if (id.endsWith(".css")) return STUB + "css";
