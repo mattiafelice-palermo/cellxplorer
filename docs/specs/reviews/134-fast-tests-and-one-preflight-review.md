@@ -18,7 +18,22 @@ test run or build on the machine. The per-test profile comes from the new timing
 
 | Run | 1 | 2 | 3 | 4 | 5 | Median |
 |---|---|---|---|---|---|---|
-| Wall time | _pending_ | | | | | |
+| Wall time | 439 s | 424 s | 410 s | 371 s | 381 s | **410 s** |
+| Result | failed | failed | failed | failed | failed | |
+
+Every run failed, each time only on load-sensitive tests, never on a product defect:
+
+| Run | Failed modules |
+|---|---|
+| 1 | `test_import_search_header_pool`, `test_import_search_filters`, `test_import_search_damaged`, `test_import_search_headers` |
+| 2 | `test_import_search_filters`, `test_import_search_headers` |
+| 3 | `test_import_search_damaged`, `test_import_search_header_pool`, `test_import_search_filters`, `test_import_search_headers` |
+| 4 | `test_import_search_damaged`, `test_import_search_filters`, `test_import_search_headers`, `test_mcp_access_guard` |
+| 5 | `test_import_search_header_pool`, `test_import_search_filters`, `test_import_search_damaged`, `test_import_search_headers` |
+
+The test stage alone took 410–430 s; the type check and bundle run beside it. During runs 2–5 a
+few single-process test runs of this branch shared the machine (one core of sixteen), so these
+numbers are, if anything, slightly high.
 
 ### GitHub preflight (push to `main`, 4 workers)
 
