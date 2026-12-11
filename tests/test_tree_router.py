@@ -16,6 +16,7 @@ from app.db import Base
 from app.models import (Analysis, Cell, CellMetadata, Folder, FolderCell, FolderReplicateGroup,
                         ReplicateGroup, ReplicateGroupCell, SourceFile, Test, TestFile)
 from app.routers import tree
+from tests.db_template import copy_schema  # noqa: E402
 
 
 class TreeRouterTests(unittest.TestCase):
@@ -25,7 +26,7 @@ class TreeRouterTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
 
     def test_folder_dict_includes_ordered_cells_and_unprojected_analyses(self):

@@ -26,10 +26,11 @@ from app.routers import files as files_router
 from app.routers import settings as settings_router
 from app.services import cloud_files, import_inspection, mcp_file_inspect, parsing
 from tests import test_mcp_sources_imports as sources
+from tests.db_template import copy_schema  # noqa: E402
 
 def memory_session():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    Base.metadata.create_all(engine)
+    copy_schema(engine, Base.metadata)
     return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)(), engine
 
 

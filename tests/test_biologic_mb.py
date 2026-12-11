@@ -20,6 +20,7 @@ from app.db import Base
 from app.models import Cell, Test, TestFile
 from app.services import analysis_engine, biologic_mpr, cache, calc, parsing, scanner
 from app.services.filesystem_cleanup import TemporaryDirectory
+from tests.db_template import copy_schema  # noqa: E402
 
 
 def write_mb(path, rows, *, classic=False, frequency=True, omit_columns=(), control_energy=False):
@@ -280,7 +281,7 @@ class BiologicMbTests(unittest.TestCase):
         path = write_mb(self.directory / "analysis.mpr", eis_rows(), classic=True)
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         session = sessionmaker(bind=engine)()
         self.addCleanup(session.close)
         source = scanner.ingest_path(session, path, parse_now=True)
@@ -328,7 +329,7 @@ class BiologicMbTests(unittest.TestCase):
         path = write_mb(self.directory / "navigation.mpr", rows)
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         session = sessionmaker(bind=engine)()
         self.addCleanup(session.close)
         source = scanner.ingest_path(session, path, parse_now=True)

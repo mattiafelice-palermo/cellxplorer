@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 from app.db import Base
 from app.routers import files
 from app.services import windows_known_folders as known_folders
+from tests.db_template import copy_schema  # noqa: E402
 
 
 class WindowsKnownFolderServiceTests(unittest.TestCase):
@@ -138,7 +139,7 @@ class QuickAccessKnownFolderTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
 
     def test_standard_duplicate_paths_are_not_repeated_and_pins_are_preserved(self):

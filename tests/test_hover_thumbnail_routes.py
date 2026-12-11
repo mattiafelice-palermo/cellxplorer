@@ -20,6 +20,7 @@ from app.db import Base  # noqa: E402
 from app.models import Analysis  # noqa: E402
 from app.routers import analyses as analyses_router  # noqa: E402
 from app.services import analysis_cache  # noqa: E402
+from tests.db_template import copy_schema  # noqa: E402
 
 ROW = "data:image/png;base64,iVBORw0KGgo="
 HOVER = "data:image/png;base64,AAAA"
@@ -34,7 +35,7 @@ class HoverThumbnailRouteTests(unittest.TestCase):
         engine = create_engine(
             "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
         )
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         self.db = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
         self.analysis = Analysis(
             title="Hover",

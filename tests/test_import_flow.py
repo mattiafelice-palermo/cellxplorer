@@ -38,6 +38,7 @@ from app.services import import_inspection
 from app.services import scanner
 from app.services.biologic_mpr import MPR_MAGIC
 from tests.biologic_mpr_fixture import encode_gcpl_log, encode_gcpl_settings, write_gcpl_mpr
+from tests.db_template import copy_schema  # noqa: E402
 
 
 IMPORT_RECORD_HEADERS = [
@@ -163,7 +164,7 @@ class ImportFlowTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
 
     def test_import_filename_allows_supported_cycler_files(self):
@@ -3706,7 +3707,7 @@ class ImportFlowTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
         db = factory()
         with TemporaryDirectory() as tmp:

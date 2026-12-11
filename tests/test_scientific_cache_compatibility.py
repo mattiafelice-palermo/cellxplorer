@@ -26,6 +26,7 @@ from app.models import SourceFile
 from app.services import analysis_cache, analysis_engine, background_jobs, cache, calc, parsing, reader_identity, scanner
 from app.services.scientific_cache_compatibility import compatible_calculation_versions
 from tests.test_time_capacity_derived import derived_frame
+from tests.db_template import copy_schema  # noqa: E402
 
 
 class ScientificCacheCompatibilityTests(unittest.TestCase):
@@ -39,7 +40,7 @@ class ScientificCacheCompatibilityTests(unittest.TestCase):
         self.addCleanup(self.patcher.stop)
         self.engine = create_engine("sqlite://", connect_args={"check_same_thread": False},
                                     poolclass=StaticPool)
-        Base.metadata.create_all(self.engine)
+        copy_schema(self.engine, Base.metadata)
         self.factory = sessionmaker(bind=self.engine, expire_on_commit=False)
         self.addCleanup(self.engine.dispose)
         scanner._capacity_backfill_running = False

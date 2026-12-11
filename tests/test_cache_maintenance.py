@@ -32,6 +32,7 @@ from app.models import (
 )
 from app.services import background_jobs, cache, cache_maintenance
 from app.routers import analyses as analyses_router
+from tests.db_template import copy_schema  # noqa: E402
 
 
 class CacheMaintenanceTests(unittest.TestCase):
@@ -53,7 +54,7 @@ class CacheMaintenanceTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
 
     def test_cache_policy_round_trips_nullable_budgets(self):

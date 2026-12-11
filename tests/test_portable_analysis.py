@@ -36,6 +36,7 @@ from app.routers.analyses import _portable_local_path
 from app.services import analysis_cache, analysis_engine, cache, calc, parsing, portable_analysis, scanner
 from tests.biologic_mpr_fixture import encode_gcpl_settings, write_gcpl_mpr
 from tests.test_biologic_permissive import rows as exploratory_mpr_rows
+from tests.db_template import copy_schema  # noqa: E402
 
 
 def raw_frame() -> pd.DataFrame:
@@ -137,7 +138,7 @@ class PortableAnalysisTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
 
     def setUp(self):

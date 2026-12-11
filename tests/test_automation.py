@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 from app.db import Base
 from app.routers import automation as automation_router
 from app.services import automation, source_monitor
+from tests.db_template import copy_schema  # noqa: E402
 
 
 class AutomationPauseTests(unittest.TestCase):
@@ -26,7 +27,7 @@ class AutomationPauseTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
         return factory(), factory
 

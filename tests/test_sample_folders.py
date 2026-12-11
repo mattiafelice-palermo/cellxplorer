@@ -20,6 +20,7 @@ from app.db import Base
 from app.models import Analysis, Cell, ReplicateGroup, ReplicateGroupCell
 from app.routers.library import delete_cells_from_library
 from app.services import analysis_cache, analysis_engine, analysis_usage, portable_analysis, sample_folders
+from tests.db_template import copy_schema  # noqa: E402
 
 
 def folders_value(**members):
@@ -78,7 +79,7 @@ class StorageTests(unittest.TestCase):
 class CleanupTests(unittest.TestCase):
     def make_session(self):
         engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
 
     def setUp(self):

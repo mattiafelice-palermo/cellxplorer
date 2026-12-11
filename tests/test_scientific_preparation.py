@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 from app.db import Base
 from app.models import SourceFile
 from app.services import background_jobs, cache, calc, parsing, scanner, scientific_preparation
+from tests.db_template import copy_schema  # noqa: E402
 
 
 class ScientificPreparationTests(unittest.TestCase):
@@ -38,7 +39,7 @@ class ScientificPreparationTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        Base.metadata.create_all(self.engine)
+        copy_schema(self.engine, Base.metadata)
         self.factory = sessionmaker(
             bind=self.engine,
             autoflush=False,

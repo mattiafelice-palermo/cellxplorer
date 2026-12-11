@@ -628,6 +628,7 @@ Cellxplorer/
 │   ├── bump_version.py             Synchronized SemVer bump + CHANGELOG prepend
 │   ├── preflight.py                Canonical local verification command
 │   ├── preflight_lock.py           One full preflight at a time on a machine; preflight and the bare runner wait (Spec 134 H)
+│   ├── node_test_reporter.mjs      Per-file JSON-lines results when frontend files share a Node process (Spec 134)
 │   ├── profile_raw_cache_layout.py Diagnostic raw Parquet row-group benchmark (Spec 050.2)
 │   ├── profile_analysis_family_concurrency.py Five-family S1/P4/P8 route benchmark (Spec 050.23)
 │   ├── profile_analysis_families.py Cross-family production-route profiler (Spec 050.17)

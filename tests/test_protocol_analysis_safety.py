@@ -19,6 +19,7 @@ from app.db import Base
 from app.models import Analysis, Cell, SourceFile, Test, TestFile
 from app.routers import analyses
 from app.services import analysis_engine, cache_maintenance
+from tests.db_template import copy_schema  # noqa: E402
 
 
 class ProtocolAnalysisSafetyTests(unittest.TestCase):
@@ -28,7 +29,7 @@ class ProtocolAnalysisSafetyTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        Base.metadata.create_all(self.database)
+        copy_schema(self.database, Base.metadata)
         self.db = sessionmaker(bind=self.database, autoflush=False, expire_on_commit=False)()
 
         self.multi = self._cell("Restarted cell", ["a" * 64, "b" * 64])

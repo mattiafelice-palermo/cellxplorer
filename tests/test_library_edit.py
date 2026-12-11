@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 from app.db import Base
 from app.models import ActivityEvent, Cell, CellMetadata, SourceFile, Test, TestFile
 from app.routers import library
+from tests.db_template import copy_schema  # noqa: E402
 
 
 class LibraryCellEditTests(unittest.TestCase):
@@ -24,7 +25,7 @@ class LibraryCellEditTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
 
     def test_update_cell_edits_user_fields_and_records_activity(self):

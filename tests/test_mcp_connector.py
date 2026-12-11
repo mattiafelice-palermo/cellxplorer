@@ -25,13 +25,14 @@ from app.db import Base, get_db
 from app.models import ActivityEvent, Analysis, AppSetting, Cell, ReplicateGroup
 from app.routers import mcp as mcp_router
 from app.services import mcp_approvals, mcp_clients, mcp_connector, mcp_tools
+from tests.db_template import copy_schema  # noqa: E402
 
 
 def make_session():
     engine = create_engine(
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
-    Base.metadata.create_all(engine)
+    copy_schema(engine, Base.metadata)
     return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 

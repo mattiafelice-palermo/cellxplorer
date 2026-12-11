@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 from app.db import Base
 from app.routers import activity
 from app.services.activity_log import record_activity
+from tests.db_template import copy_schema  # noqa: E402
 
 
 class ActivityLogTests(unittest.TestCase):
@@ -24,7 +25,7 @@ class ActivityLogTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
 
     def test_record_activity_persists_json_details_and_lists_newest_first(self):

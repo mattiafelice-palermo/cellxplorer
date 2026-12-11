@@ -18,6 +18,7 @@ from backend.app.services import (
     import_search_worker, maccor_text, parsing, protocol, scanner,
 )
 from backend.app.services.filesystem_cleanup import TemporaryDirectory
+from tests.db_template import copy_schema  # noqa: E402
 
 
 COLUMNS = "Rec\tCycle P\tCycle C\tStep\tTestTime\tStepTime\tCap. [Ah]\tEner. [Wh]\tCurrent [A]\tVoltage [V]\tMd\tES\tDPT Time\tVAR1"
@@ -144,7 +145,7 @@ class MaccorTextTests(unittest.TestCase):
         self.path.write_bytes(export_text(rows).encode("cp1252"))
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         with Session(engine) as db, patch.object(cache, "CACHE_DIR", self.path.parent / "cache"):
             source = scanner.ingest_path(db, self.path, parse_now=True)
             cell = Cell(name="Maccor test")

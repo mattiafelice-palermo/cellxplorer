@@ -48,6 +48,7 @@ from tests.biologic_mpr_fixture import (  # noqa: E402
     encode_gcpl_settings,
     write_gcpl_mpr,
 )
+from tests.db_template import copy_schema  # noqa: E402
 
 
 def _rows() -> list[dict[str, object]]:
@@ -316,7 +317,7 @@ class BiologicClosureIntegrationTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         self.factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
         self.db = self.factory()
         self.cache_root = self.root / f"cache-{id(self)}"

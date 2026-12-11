@@ -17,6 +17,7 @@ from app.services.database_identity import (
     DATABASE_INSTANCE_ID_KEY,
     ensure_database_instance_id,
 )
+from tests.db_template import copy_schema  # noqa: E402
 
 
 class DatabaseIdentityTests(unittest.TestCase):
@@ -26,7 +27,7 @@ class DatabaseIdentityTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
 
     def test_database_identity_is_created_once_and_remains_stable(self):

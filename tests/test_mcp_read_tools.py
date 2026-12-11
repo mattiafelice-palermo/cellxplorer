@@ -36,6 +36,7 @@ from app.services import analysis_engine as engine
 from app.services import cache, mcp_cycles, mcp_tools, parsing
 from app.services.filesystem_cleanup import remove_tree
 from tests.test_analysis_engine import analysis_protocol_header, synth_raw
+from tests.db_template import copy_schema  # noqa: E402
 
 SECRET_PATH = "C:\\PrivateLab\\secret-folder\\"
 NOTE = "PRIVATE-NOTE-TEXT"
@@ -82,7 +83,7 @@ class ReadToolsBase(unittest.TestCase):
         eng = create_engine(
             "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
         )
-        Base.metadata.create_all(eng)
+        copy_schema(eng, Base.metadata)
         self.db = sessionmaker(bind=eng, autoflush=False, expire_on_commit=False)()
         self.addCleanup(self.db.close)
         self.cells = {}

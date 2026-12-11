@@ -30,6 +30,7 @@ from app.routers import library  # noqa: E402
 from app.services import background_jobs, cache, cache_maintenance, network_paths, parsing, scanner  # noqa: E402
 from backend.app.services.filesystem_cleanup import TemporaryDirectory  # noqa: E402
 from tests.test_network_import import _SourceIO  # noqa: E402
+from tests.db_template import copy_schema  # noqa: E402
 
 GOLDEN = ROOT / "tests" / "fixtures" / "golden_analysis" / "sources"
 SETTLED_AGO_S = 600
@@ -54,7 +55,7 @@ class _UpdateCase(unittest.TestCase):
         self.cache_patch.start()
         cache.clear_raw_layout_index_cache()
         engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         self.db = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
 
     def tearDown(self):

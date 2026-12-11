@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 from app.db import Base
 from app.models import Analysis, Cell, ReplicateGroup, ReplicateGroupCell
 from app.services import analysis_engine, analysis_usage
+from tests.db_template import copy_schema  # noqa: E402
 
 
 class AnalysisUsageTests(unittest.TestCase):
@@ -24,7 +25,7 @@ class AnalysisUsageTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
 
     def _analysis(self, db, title: str, entries: list[dict], saved_plots: list[dict] | None = None):

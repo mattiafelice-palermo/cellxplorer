@@ -20,6 +20,7 @@ from app.db import Base
 from app.models import Cell, CellFolderWatch, CellFolderWatchCandidate, SourceFile, Test, TestFile
 from app.routers import files
 from app.services import cell_folder_watch, cloud_files, import_inspection, parsing
+from tests.db_template import copy_schema  # noqa: E402
 
 
 class CellFolderWatchTests(unittest.TestCase):
@@ -29,7 +30,7 @@ class CellFolderWatchTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
         return factory(), engine
 

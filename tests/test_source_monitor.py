@@ -23,6 +23,7 @@ from app.models import AppSetting, Cell, SourceFile, Test, TestFile
 from app.routers import library
 from app.routers import settings as settings_router
 from app.services import analysis_engine, background_jobs, parsing, scanner, source_monitor
+from tests.db_template import copy_schema  # noqa: E402
 
 
 NEWARE_RECORD_HEADERS = [
@@ -95,7 +96,7 @@ class SourceMonitorTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
         return factory(), factory
 
@@ -645,7 +646,7 @@ class SourceMonitorScheduleTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
 
     def test_a_config_written_by_an_older_build_keeps_its_schedule(self):
@@ -830,7 +831,7 @@ class SourceMonitorValidationTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
 
     def payload(self, **overrides):

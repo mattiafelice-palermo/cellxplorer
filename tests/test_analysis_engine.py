@@ -31,6 +31,7 @@ from app.services import analysis_engine as engine
 from app.services import cache, calc, canonical_cycling, parsing, protocol, scanner
 from app.services import time_capacity_profiling, time_capacity_workers
 from app.services import time_capacity_path
+from tests.db_template import copy_schema  # noqa: E402
 
 
 def analysis_protocol_header() -> dict[str, str]:
@@ -155,7 +156,7 @@ class AnalysisEngineTests(unittest.TestCase):
     def setUp(self):
         eng = create_engine("sqlite://", connect_args={"check_same_thread": False},
                             poolclass=StaticPool)
-        Base.metadata.create_all(eng)
+        copy_schema(eng, Base.metadata)
         self.db = sessionmaker(bind=eng, autoflush=False, expire_on_commit=False)()
         self.cells = {}
         for i, (name, h) in enumerate(self.HASHES.items(), start=1):
@@ -4546,7 +4547,7 @@ class MultiVoltageTimeCapacityTests(unittest.TestCase):
     def setUp(self):
         eng = create_engine("sqlite://", connect_args={"check_same_thread": False},
                             poolclass=StaticPool)
-        Base.metadata.create_all(eng)
+        copy_schema(eng, Base.metadata)
         self.db = sessionmaker(bind=eng, autoflush=False, expire_on_commit=False)()
         self.cells = {}
         for name, h in self.HASHES.items():

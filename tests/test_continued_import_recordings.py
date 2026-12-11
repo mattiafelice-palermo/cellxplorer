@@ -19,6 +19,7 @@ from app.db import Base
 from app.routers import files
 from app.services import cache
 from app.services.filesystem_cleanup import TemporaryDirectory
+from tests.db_template import copy_schema  # noqa: E402
 
 CORPUS = ROOT / ".local-regression" / "parser-corpus" / "cell38-import"
 
@@ -33,7 +34,7 @@ class ContinuedImportRecordingsTests(unittest.TestCase):
         self.assertEqual(order, ["step-02", "step-04", "step-06"])
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         with Session(engine) as db, TemporaryDirectory() as temp, patch.object(cache, "CACHE_DIR", Path(temp)):
             drafts = []
             for case in cases:

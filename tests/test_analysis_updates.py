@@ -16,12 +16,13 @@ sys.path.insert(0, str(ROOT / "backend"))
 from app.db import Base
 from app.models import ActivityEvent, Analysis, Cell, SourceFile, Test, TestFile
 from app.services import analysis_updates, background_jobs, cache_maintenance
+from tests.db_template import copy_schema  # noqa: E402
 
 
 class AnalysisUpdatesTests(unittest.TestCase):
     def setUp(self):
         self.engine = create_engine("sqlite://")
-        Base.metadata.create_all(self.engine)
+        copy_schema(self.engine, Base.metadata)
         self.factory = sessionmaker(bind=self.engine, expire_on_commit=False)
         self.db = self.factory()
         self.db.add_all([Cell(id=1, name="Cell A"), Cell(id=2, name="Cell B"),

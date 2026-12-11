@@ -23,6 +23,7 @@ from app.models import ActivityEvent, Cell, CellMetadata, Folder, FolderCell, Fo
 from app.services import background_jobs, cache, parsing, scanner, analysis_usage
 from app.services.analysis_engine import CellSourceChainInvariantError
 from app.routers import files, library, replicates
+from tests.db_template import copy_schema  # noqa: E402
 
 
 class SourceAndReplicateTests(unittest.TestCase):
@@ -32,7 +33,7 @@ class SourceAndReplicateTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
 
     def test_split_cp_pair_count_does_not_reuse_a_half(self):
@@ -2400,7 +2401,7 @@ class MaxSpecificDischargeTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
 
     def test_helper_rejects_missing_or_invalid_mass(self):
@@ -2533,7 +2534,7 @@ class MultiSourceLifecycleApiTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
 
     def _seed_test_with_sources(self, db, count: int = 2):

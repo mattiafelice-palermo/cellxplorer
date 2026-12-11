@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from backend.app.services import import_file_hints
+from tests.db_template import copy_schema  # noqa: E402
 
 
 class ImportFileHintTests(unittest.TestCase):
@@ -206,7 +207,7 @@ class ImportedCellOwnershipTests(unittest.TestCase):
         from backend.app.models import Cell, Test, TestFile, SourceFile
         from backend.app.routers.files import inspect_import_header_hints, ImportHeaderHintsRequest
         engine = create_engine("sqlite://")
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         with TemporaryDirectory() as directory, Session(engine) as db:
             paths = [Path(directory) / name for name in ("original.ndax", "continued.ndax", "copy.ndax", "detached.ndax")]
             for path in paths: path.write_bytes(b"source")

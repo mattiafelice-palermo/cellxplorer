@@ -51,6 +51,7 @@ from app.config import CALC_VERSION  # noqa: E402
 from app.db import Base  # noqa: E402
 from app.models import Cell, SourceFile, Test, TestFile  # noqa: E402
 from app.services import analysis_cache, analysis_engine, cache, scanner  # noqa: E402
+from tests.db_template import copy_schema  # noqa: E402
 
 GOLDEN_BINARY = ROOT / "tests" / "fixtures" / "golden_analysis" / "sources" / "cycles_time_steps.ndax"
 
@@ -158,7 +159,7 @@ class MixedParserIntegrationTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         self.db = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
 
         self.source_a = scanner.ingest_path(self.db, GOLDEN_BINARY, parse_now=True)

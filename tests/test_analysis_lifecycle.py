@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 from app.db import Base
 from app.models import Cell, Folder, ReplicateGroup, ReplicateGroupCell, Test
 from app.routers import analyses, tree
+from tests.db_template import copy_schema  # noqa: E402
 
 
 class AnalysisLifecycleTests(unittest.TestCase):
@@ -24,7 +25,7 @@ class AnalysisLifecycleTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
 
     def test_deleted_analysis_id_is_not_reused(self):

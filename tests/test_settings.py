@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 from app.db import Base
 from app.routers import settings
+from tests.db_template import copy_schema  # noqa: E402
 
 
 class SettingsTests(unittest.TestCase):
@@ -62,7 +63,7 @@ class SettingsTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
 
     def test_inline_preset_addition_preserves_existing_values_and_validates(self):

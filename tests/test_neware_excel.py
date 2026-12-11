@@ -28,6 +28,7 @@ from app.config import CALC_VERSION
 from app.db import Base
 from app.models import Cell, SourceFile, Test, TestFile
 from app.services import analysis_engine, cache, calc, chargeability, dcir, neware_excel, parsing, protocol, rate_capability
+from tests.db_template import copy_schema  # noqa: E402
 
 
 RECORD_HEADERS = [
@@ -2143,7 +2144,7 @@ class NewareExcelAnalysisIntegrationTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         self.db = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
         self.cache_hashes: list[str] = []
 

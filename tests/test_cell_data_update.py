@@ -16,12 +16,13 @@ sys.path.insert(0, str(ROOT / "backend"))
 from app.db import Base
 from app.models import Cell, Test, TestFile, SourceFile
 from app.migrations.versions import v0006_cell_data_update
+from tests.db_template import copy_schema  # noqa: E402
 
 
 class CellDataUpdateTests(unittest.TestCase):
     def test_import_refresh_and_checks_have_distinct_clocks(self):
         engine = create_engine("sqlite://")
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         with Session(engine) as db:
             cell = Cell(name="clock")
             test = Test(cell=cell, name="internal")

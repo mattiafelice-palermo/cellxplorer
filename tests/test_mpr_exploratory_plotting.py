@@ -19,6 +19,7 @@ from backend.app.services import analysis_cycle_pairing, analysis_engine, cache,
 from backend.app.services import time_capacity_derived, time_capacity_path, time_capacity_shades
 from backend.app.routers import library
 from tests.biologic_mpr_fixture import encode_gcpl_settings, write_gcpl_mpr
+from tests.db_template import copy_schema  # noqa: E402
 
 
 class ExploratoryPlottingTests(unittest.TestCase):
@@ -30,7 +31,7 @@ class ExploratoryPlottingTests(unittest.TestCase):
         self.patch.start()
         self.addCleanup(self.patch.stop)
         self.engine = create_engine("sqlite://")
-        Base.metadata.create_all(self.engine)
+        copy_schema(self.engine, Base.metadata)
         self.db = Session(self.engine, expire_on_commit=False)
         self.addCleanup(self.engine.dispose)
         self.addCleanup(self.db.close)

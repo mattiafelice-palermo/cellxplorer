@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 from app.db import Base
 from app.models import Cell, SourceFile, Test, TestFile
 from app.services import analysis_engine as engine
+from tests.db_template import copy_schema  # noqa: E402
 
 
 class SourceStalenessTests(unittest.TestCase):
@@ -29,7 +30,7 @@ class SourceStalenessTests(unittest.TestCase):
         eng = create_engine(
             "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
         )
-        Base.metadata.create_all(eng)
+        copy_schema(eng, Base.metadata)
         self.db = sessionmaker(bind=eng, autoflush=False, expire_on_commit=False)()
         self.cell = Cell(name="c1")
         self.db.add(self.cell)

@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 from backend.app.services.filesystem_cleanup import TemporaryDirectory  # noqa: E402
 from app.services import cache, cache_maintenance, incremental_build, network_paths, parsing  # noqa: E402
+from tests.db_template import copy_schema  # noqa: E402
 
 GOLDEN = ROOT / "tests" / "fixtures" / "golden_analysis" / "sources"
 PAGE, PAGE_LO, PAGE_HI, REC = 4096, 125, 4096 - 56, 87
@@ -561,7 +562,7 @@ class CheckAndUpdateGrowthTests(unittest.TestCase):
         self.cache_patch.start()
         cache.clear_raw_layout_index_cache()
         engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         self.factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
         self.db = self.factory()
         self.share = self.root / "share"

@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 from app.db import Base
 from app.models import ActivityEvent, AppSession, ImportSubmission
 from app.services import sessions
+from tests.db_template import copy_schema  # noqa: E402
 
 
 class AppSessionTests(unittest.TestCase):
@@ -23,7 +24,7 @@ class AppSessionTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
 
     def test_new_startup_closes_stale_session_and_clean_quit_records_finish(self):

@@ -58,6 +58,7 @@ from tests.biologic_mpr_fixture import (  # noqa: E402
     write_gcpl_mpr,
 )
 from tests.test_biologic_gcpl import _map_rows, _row  # noqa: E402
+from tests.db_template import copy_schema  # noqa: E402
 
 COLUMN = canonical_cycling.DERIVED_CV_CURRENT_COLUMN
 P = MPR_MODE_POTENTIOSTATIC
@@ -293,7 +294,7 @@ class TimeCapacityTraceTests(unittest.TestCase):
 
     def setUp(self) -> None:
         engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         self.db = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
         self.old_cache_dir = cache.CACHE_DIR
         cache.CACHE_DIR = self.root / f"cache-{id(self)}"
@@ -573,7 +574,7 @@ class OtherFamiliesIgnoreTheDerivedCurrentTests(unittest.TestCase):
         cache.CACHE_DIR = root / ("cache-with" if derived else "cache-without")
         time_capacity_reusable.clear_memory()
         engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         db = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
         try:
             path = write_gcpl_mpr(

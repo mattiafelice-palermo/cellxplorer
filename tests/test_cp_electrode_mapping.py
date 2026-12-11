@@ -25,6 +25,7 @@ from app.services.filesystem_cleanup import TemporaryDirectory
 from app.routers.files import preview_file
 from fastapi import HTTPException
 from tests.biologic_mpr_fixture import write_cp_mpr
+from tests.db_template import copy_schema  # noqa: E402
 
 
 LEGACY = 'bm:gcpl18cpocv1:r1'
@@ -40,7 +41,7 @@ class CpElectrodeMappingTests(unittest.TestCase):
         self.cache_patch = patch.object(cache, 'CACHE_DIR', self.root / 'cache')
         self.cache_patch.start()
         self.engine = create_engine('sqlite://')
-        Base.metadata.create_all(self.engine)
+        copy_schema(self.engine, Base.metadata)
         self.db = sessionmaker(bind=self.engine, expire_on_commit=False, autoflush=False)()
 
     def tearDown(self):

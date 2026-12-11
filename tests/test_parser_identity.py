@@ -23,6 +23,7 @@ from app.services import cache, canonical_cycling, parsing, scanner
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
+from tests.db_template import copy_schema  # noqa: E402
 
 
 def _fake_xlsx_recognized():
@@ -167,7 +168,7 @@ class CacheBuildIdentityTests(unittest.TestCase):
         engine = create_engine(
             "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
         )
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         db = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
         sf = SourceFile(
             hash=self.HASH_BINARY,

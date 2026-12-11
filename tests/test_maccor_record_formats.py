@@ -21,6 +21,7 @@ from backend.app.services import (
 from backend.app.services.filesystem_cleanup import TemporaryDirectory
 from tests.test_maccor_binary import channel_file, operation
 from tests.test_maccor_text import export_text
+from tests.db_template import copy_schema  # noqa: E402
 
 
 def record_export(current=0.25):
@@ -97,7 +98,7 @@ class MaccorRecordFormatTests(unittest.TestCase):
     def test_mass_flows_through_staging_existing_source_upgrade_and_cycle_normalization(self):
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         p = self.root / "mass.150"
         content = export_text().replace("Tester\t", "SCap\t0,014977\r\nActive material mass [g]\t0,0125\r\nTester\t")
         p.write_bytes(content.encode("cp1252"))
@@ -128,7 +129,7 @@ class MaccorRecordFormatTests(unittest.TestCase):
     def test_scap_default_and_import_override_flow_into_cell_editing_and_calculations(self):
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         with Session(engine) as db, patch.object(files, "start_import_cache_jobs", return_value={}):
             for index, override in enumerate((None, 16.0)):
                 path = self.root / f"cell{index}.txt"
@@ -195,7 +196,7 @@ class MaccorRecordFormatTests(unittest.TestCase):
     def test_known_text_export_relinks_between_text_and_channel_names(self):
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         original = self.root / "trace.txt"
         original.write_bytes(export_text().encode("cp1252"))
         with Session(engine) as db:
