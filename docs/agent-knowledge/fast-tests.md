@@ -1,0 +1,69 @@
+# Fast tests
+
+How the test suite is kept fast (Spec 134), and the facts that are easy to get wrong when adding
+or changing a test.
+
+## How the runner runs tests
+
+- `scripts/run_backend_tests.py` runs backend modules in long-lived workers
+  (`scripts/test_worker.py --serve`) that import the app once. Between modules a worker restores
+  the environment, points the app at the next module's data folder and clears registered
+  singletons (`scripts/test_worker_state.py`). A module that truly needs a fresh interpreter
+  declares `ISOLATED_PROCESS = True` with a comment saying why. `--isolation process` restores the
+  old one-process-per-module behaviour for diagnosis.
+- The report (`--report`) names, for each module, its worker slot and the modules that worker ran
+  before it (`worker.after`). Use that list to reproduce a failure that only appears in a worker.
+  A quick way to replay a sequence is to feed module names to one `test_worker.py --serve`
+  process.
+- Frontend test files run in shards of about twelve per Node process with
+  `--test-isolation=none`; `scripts/node_test_reporter.mjs` keeps results per file. A file that
+  must run alone starts with `// test-isolation: process`.
+- `frontend/tests/support/testBundle.ts` bundles app modules with Rolldown once and caches the
+  bundle by input hash under `node_modules/.cache/cellxplorer-tests/`. Mantine, Tabler icons and
+  dnd-kit are bundled (importing `@mantine/core` in Node costs seconds); React stays external.
+- `tests/test_time_budget.json` holds the per-test (100 ms) and per-module (2 s) limits and every
+  justified exception with its reason. The runner warns locally and fails GitHub runs at ten
+  times a limit.
+- One full suite at a time per machine (`scripts/preflight_lock.py`). Two at once doubled each
+  other's time and made deadline tests fail.
+
+## Shared fixtures
+
+- `tests/db_template.py`: `copy_schema(engine, metadata)` copies a schema built once per process
+  with SQLite's backup API (about 5 ms instead of 40 ms for `create_all`). Copy SQLite files that
+  use WAL with the backup API too, never with a plain file copy.
+- `tests/cache_assets.py`: `build_synthetic(cache, file_hash, frame)` builds a synthetic
+  source's cache with the real `cache.build` once and copies the finished folder on later calls.
+  Pass the caller's own `cache` module: tests import the app both as `app.services` and as
+  `backend.app.services`, which are separate module objects with separate `CACHE_DIR` values.
+  Using the wrong one builds into a folder the test never patched.
+- `tests/synthetic_neware.py` writes tiny valid `.ndax` recordings. Use it wherever a test needs
+  "some valid source" rather than real data. Keep a golden file only where real data is the
+  point (golden analysis, every-golden-source parity checks, one byte-identity chain).
+- A tiny `cache.build` still costs about 0.1 s of real scientific work (per-cycle values,
+  Time/Capacity derivation, parse, Parquet writes). Share builds across tests rather than
+  building per test.
+
+## Child processes in tests
+
+- A spawned child imports the module that defines its target function. Doubles that tests run as
+  real child processes live in `tests/header_reader_doubles.py`, which imports only light
+  modules. A double defined in a test module makes every child import the whole test module (and
+  the app behind it), which took longer than the tests' start deadlines on a busy machine.
+- Keep one real process or real watcher smoke per mechanism. Test the scheduling rules with fake
+  children and a fake clock: see `_FakeChild` and `_FakeClock` in
+  `tests/test_import_search_filters.py` and the `_monotonic` / `_start_regex_child` seams in
+  `backend/app/services/import_search_filters.py`.
+- Process pools: share one warmed pool per module where production also reuses its pool
+  (`_publish_shared_pool` in `tests/test_analysis_engine.py`).
+
+## Proven timing traps
+
+- `source_location.RECENT_STAT_SECONDS` (5 s) shares one network stat between callers. A test
+  that counts stats can see one more when the machine is slow enough that the window expires.
+- The incremental build's cheap first check reads the previous cache's whole first Parquet row
+  group (4096 rows). In a smaller file that group runs past the joint, so a change after the
+  joint falls back to a full build. Tests of later-joint behaviour need a file larger than one
+  row group, as a real recording is.
+- The live-search debounce windows are `import_search_live.QUIET_SECONDS` and `BATCH_SECONDS`;
+  tests patch them small rather than sleeping.

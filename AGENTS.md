@@ -613,6 +613,7 @@ Cellxplorer/
 │       ├── chargeability-analysis.md
 │       ├── rate-capability-analysis.md
 │       ├── scientific-regression-testing.md
+│       ├── fast-tests.md            How the suite stays fast: workers, shared fixtures, budget (Spec 134)
 │       └── visual-style-guide.md
 ├── scripts/                        Development and Windows build launchers
 │   ├── build_beta_icons.py         Derive Beta icon assets from Stable source art (Spec 021)

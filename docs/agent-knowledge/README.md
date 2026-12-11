@@ -22,6 +22,9 @@ that matches the change, then follow its links to the authoritative implementati
   recognition, CC-only capacity, cutoff validation, pattern rules, axes, and cache/UI ownership.
 - [`scientific-regression-testing.md`](scientific-regression-testing.md): golden analysis corpus,
   synthetic vs full-source regression layers, and golden update workflow.
+- [`fast-tests.md`](fast-tests.md): how the suite stays fast (Spec 134): module workers, shared
+  schema and cache fixtures, synthetic recordings, child-process doubles, the time budget, and
+  proven timing traps.
 - [`canonical-cycling-data.md`](canonical-cycling-data.md): the canonical raw cycling-data
   contract (Spec 040.1) - programmed vs. executed step identity, `time_s` vs. `total_time_s`,
   the verified current sign convention, capacity/energy reset semantics, and the
