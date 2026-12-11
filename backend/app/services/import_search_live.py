@@ -12,6 +12,10 @@ from .import_search_diagnostics import trace
 
 MAX_WATCHERS = 8
 MAX_EVENTS = 4096
+# Changes are published once the folder has been quiet this long, or this long after the first
+# unpublished change at most. Module constants so tests can shorten them (Spec 134 Part E).
+QUIET_SECONDS = 0.4
+BATCH_SECONDS = 2
 
 
 def refresh_deadline(root: dict, config: dict, state: dict) -> float | None:
@@ -171,7 +175,7 @@ class LiveRoots:
         item = self.items.get(key)
         if not item or item["state"] != "connected":
             return []
-        if time.monotonic() - item["changed"] < 0.4 and time.monotonic() - item.get("batch_started", 0) < 2:
+        if time.monotonic() - item["changed"] < QUIET_SECONDS and time.monotonic() - item.get("batch_started", 0) < BATCH_SECONDS:
             return []
         changes = list(item["events"].values())
         item["events"].clear()

@@ -16,53 +16,86 @@ from backend.app.services.import_search_catalog import Catalog, path_key
 from backend.app.services import import_search_filters
 from backend.app.services.import_search_filters import filtered_search, library_snapshot, validate_filters
 from tests.test_import_search import config, fact
+from tests.db_template import copy_schema  # noqa: E402
 
-SLOW_START_SECONDS = 3.5  # longer than the whole three-second pattern limit
-
-
-def _slow_start_regex_job(output, args):
-    """Stands in for a spawned child on a busy PC: start-up alone takes longer than the pattern limit."""
-    import time
-    time.sleep(SLOW_START_SECONDS)
-    import_search_filters._regex_job(output, args)
-
-
-def _never_ready_regex_job(output, args):
-    import time
-    time.sleep(120)
-
-
-def _exits_before_ready_regex_job(output, args):
-    return None
-
-
-class _ReadyClock:
-    """Records when the parent received the child's ready signal: the moment the pattern limit starts."""
-
+class _FakeClock:
     def __init__(self):
-        self.original = import_search_filters._next_message
-        self.ready_at = None
+        self.now = 0.0
 
-    def __call__(self, output, process, timeout):
-        import time
-        message = self.original(output, process, timeout)
-        if message == import_search_filters._REGEX_READY:
-            self.ready_at = time.monotonic()
-        return message
+    def __call__(self):
+        return self.now
+
+
+class _FakeChild:
+    """A regex child on a fake clock (Spec 134 Part E): messages arrive and the process ends at set times.
+
+    ``script`` lists ``(seconds after start, message)``; a ``"result"`` message is replaced by the
+    real query's answer, computed in this process.
+    """
+
+    def __init__(self, clock, script=(), exits_at=None):
+        self.clock, self.script, self.exits_at = clock, list(script), exits_at
+        self.pid, self.terminated, self.closed = 1, False, False
+
+    # queue side
+    def get(self, timeout):
+        import queue
+        if self.script and self.script[0][0] <= self.clock.now + timeout:
+            at, message = self.script.pop(0)
+            self.clock.now = max(self.clock.now, at)
+            return message
+        self.clock.now += timeout
+        raise queue.Empty
+
+    def cancel_join_thread(self):
+        pass
+
+    def close(self):
+        self.closed = True
+
+    # process side
+    def is_alive(self):
+        return not self.terminated and (self.exits_at is None or self.clock.now < self.exits_at)
+
+    def terminate(self):
+        self.terminated = True
+
+    def join(self, _timeout=None):
+        pass
 
 
 class FilterTests(unittest.TestCase):
-    def setUp(self):
-        self.temp = TemporaryDirectory()
-        self.catalog = Catalog(Path(self.temp.name) / "catalog.sqlite")
-        self.config = config()
-        self.catalog.sync_roots(self.config["roots"])
-        self.catalog.root_state("root", generation="one", status="ready")
+    @classmethod
+    def setUpClass(cls):
+        # Built once; each test gets its own copy of the file (Spec 134 Part C).
+        cls.template_dir = TemporaryDirectory()
+        template = Catalog(Path(cls.template_dir.name) / "catalog.sqlite")
+        template.sync_roots(config()["roots"])
+        template.root_state("root", generation="one", status="ready")
         first, second, third = [fact(f"C:\\cycling\\{name}") for name in ("BQV_1.ndax", "ALAVA_2.xlsx", "z_unknown.mpr")]
         first.update(size=1048576, file_created_at="2025-01-01T00:00:00Z", metadata={"cycle_count": "200", "active_mass_mg": "10", "part_number": "Alava"})
         second.update(size=2097152, metadata={"cycle_count": "300", "active_mass_mg": "NaN", "start_time": "2026-01-02T00:00:00Z"})
         third.update(size=3145728, metadata={})
-        self.catalog.apply_batch("root", "one", [first, second, third])
+        template.apply_batch("root", "one", [first, second, third])
+        cls.template = template.path
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.template_dir.cleanup()
+
+    def setUp(self):
+        import sqlite3
+        self.temp = TemporaryDirectory()
+        path = Path(self.temp.name) / "catalog.sqlite"
+        # The backup API also copies rows still in the template's write-ahead log.
+        source, target = sqlite3.connect(self.template), sqlite3.connect(path)
+        try:
+            source.backup(target)
+        finally:
+            source.close()
+            target.close()
+        self.catalog = Catalog(path)
+        self.config = config()
 
     def tearDown(self):
         self.temp.cleanup()
@@ -154,62 +187,80 @@ class FilterTests(unittest.TestCase):
                     {"conditions": [{"field": "filename", "operator": "regex", "value": "["}]}):
             with self.assertRaises(ValueError):
                 validate_filters(bad)
-        result = self.search({"conditions": [{"field": "filename", "operator": "regex", "value": "BQV_[0-9]+"}]})
+        result, clock, child = self.fake_regex_search([(0.5, import_search_filters._REGEX_READY), (0.6, "result")])
         self.assertEqual(result["total"], 1)
-        # An exponential expression must be killed in its isolated child.
+        self.assertTrue(child.terminated or not child.is_alive())
+        self.assertTrue(child.closed)
+
+    def test_runaway_pattern_is_killed_in_a_real_child(self):
+        """The one real spawn: the child starts, signals ready, and is terminated at its deadline."""
         self.catalog.apply_batch("root", "one", [fact("C:\\cycling\\" + "a" * 90 + "!.ndax")])
-        import time
-        clock = _ReadyClock()
-        with patch.object(import_search_filters, "_next_message", clock):
+        with patch.object(import_search_filters, "REGEX_SECONDS", 0.05):
             with self.assertRaisesRegex(ValueError, "three seconds"):
                 self.search({"conditions": [{"field": "filename", "operator": "regex", "value": "(a+)+$"}]})
-            stopped = time.monotonic()
-        # The limit runs from the child's ready signal, so a slow process start-up never counts against it.
-        self.assertIsNotNone(clock.ready_at)
-        self.assertLess(stopped - clock.ready_at, 4.5)
+        # The slot is released.
+        self.assertTrue(import_search_filters.REGEX_SLOTS.acquire(blocking=False))
+        import_search_filters.REGEX_SLOTS.release()
+
+    def fake_regex_search(self, script, exits_at=None, query="BQV_[0-9]+"):
+        clock = _FakeClock()
+        child = _FakeChild(clock, exits_at=exits_at)
+
+        def start(args):
+            child.script = [(at, (True, import_search_filters._query(*args)) if message == "result" else message)
+                            for at, message in script]
+            return child, child
+
+        with patch.object(import_search_filters, "_monotonic", clock), \
+                patch.object(import_search_filters, "_start_regex_child", start):
+            result = self.search({"conditions": [{"field": "filename", "operator": "regex", "value": query}]})
+        return result, clock, child
 
     def test_slow_regex_start_up_does_not_count_against_the_pattern_limit(self):
-        import time
-        started = time.monotonic()
-        with patch.object(import_search_filters, "_regex_job", _slow_start_regex_job):
-            result = self.search({"conditions": [{"field": "filename", "operator": "regex", "value": "BQV_[0-9]+"}]})
+        # Ready after 25 s of start-up, answer 2.9 s later: within the three seconds that follow ready.
+        result, clock, _child = self.fake_regex_search([(25, import_search_filters._REGEX_READY), (27.9, "result")])
         self.assertEqual(result["total"], 1)
-        self.assertGreaterEqual(time.monotonic() - started, SLOW_START_SECONDS)
+        self.assertAlmostEqual(clock.now, 27.9)
 
     def test_runaway_pattern_is_killed_about_three_seconds_after_a_slow_start(self):
-        import time
-        self.catalog.apply_batch("root", "one", [fact("C:\\cycling\\" + "a" * 90 + "!.ndax")])
-        clock = _ReadyClock()
-        started = time.monotonic()
-        with patch.object(import_search_filters, "_regex_job", _slow_start_regex_job), \
-                patch.object(import_search_filters, "_next_message", clock):
+        clock = _FakeClock()
+        child = _FakeChild(clock, [(25, import_search_filters._REGEX_READY)])
+        with patch.object(import_search_filters, "_monotonic", clock), \
+                patch.object(import_search_filters, "_start_regex_child", lambda args: (child, child)):
             with self.assertRaisesRegex(ValueError, "three seconds"):
                 self.search({"conditions": [{"field": "filename", "operator": "regex", "value": "(a+)+$"}]})
-            stopped = time.monotonic()
-        self.assertGreaterEqual(clock.ready_at - started, SLOW_START_SECONDS)
-        self.assertGreaterEqual(stopped - clock.ready_at, 2.9)
-        self.assertLess(stopped - clock.ready_at, 4.5)
+        # Killed three seconds after the ready signal, not three seconds after the start.
+        self.assertGreaterEqual(clock.now, 28.0)
+        self.assertLess(clock.now, 28.6)
+        self.assertTrue(child.terminated)
 
     def test_regex_child_that_never_becomes_ready_fails_with_its_own_message(self):
-        import time
-        started = time.monotonic()
-        with patch.object(import_search_filters, "_regex_job", _never_ready_regex_job), \
-                patch.object(import_search_filters, "REGEX_STARTUP_SECONDS", 1.5):
+        clock = _FakeClock()
+        child = _FakeChild(clock)
+        with patch.object(import_search_filters, "_monotonic", clock), \
+                patch.object(import_search_filters, "_start_regex_child", lambda args: (child, child)):
             with self.assertRaisesRegex(ValueError, "could not start in time") as raised:
                 self.search({"conditions": [{"field": "filename", "operator": "regex", "value": "BQV_[0-9]+"}]})
         self.assertNotIn("three seconds", str(raised.exception))
-        self.assertLess(time.monotonic() - started, 5)
+        self.assertGreaterEqual(clock.now, import_search_filters.REGEX_STARTUP_SECONDS)
+        self.assertTrue(child.terminated)
         # The slot is released, so the next pattern search runs normally.
-        result = self.search({"conditions": [{"field": "filename", "operator": "regex", "value": "BQV_[0-9]+"}]})
+        result, _clock, _child = self.fake_regex_search([(0.1, import_search_filters._REGEX_READY), (0.2, "result")])
         self.assertEqual(result["total"], 1)
 
     def test_regex_child_that_exits_before_ready_is_reported_without_waiting(self):
-        import time
-        started = time.monotonic()
-        with patch.object(import_search_filters, "_regex_job", _exits_before_ready_regex_job):
-            with self.assertRaisesRegex(ValueError, "stopped unexpectedly"):
-                self.search({"conditions": [{"field": "filename", "operator": "regex", "value": "BQV_[0-9]+"}]})
-        self.assertLess(time.monotonic() - started, import_search_filters.REGEX_STARTUP_SECONDS)
+        with self.assertRaisesRegex(ValueError, "stopped unexpectedly"):
+            self.fake_regex_search([], exits_at=0.1)
+
+    def test_two_pattern_searches_at_once_refuse_a_third(self):
+        self.assertTrue(import_search_filters.REGEX_SLOTS.acquire(blocking=False))
+        self.assertTrue(import_search_filters.REGEX_SLOTS.acquire(blocking=False))
+        try:
+            with self.assertRaisesRegex(ValueError, "Two pattern searches"):
+                self.fake_regex_search([(0.1, import_search_filters._REGEX_READY), (0.2, "result")])
+        finally:
+            import_search_filters.REGEX_SLOTS.release()
+            import_search_filters.REGEX_SLOTS.release()
 
     def test_upgrade_preserves_old_entries(self):
         with self.catalog.connect() as db:
@@ -237,7 +288,7 @@ class FilterTests(unittest.TestCase):
         from fastapi import HTTPException
         from backend.app.routers.import_search import presets, save_presets
         engine = create_engine("sqlite://")
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         with Session(engine) as db:
             db.add(AppSetting(key="unrelated", value="preserve")); db.commit()
             value = [{"id": "one", "name": " Search ", "q": "BQV", "filters": {"registered": "yes"}}]
@@ -254,7 +305,7 @@ class FilterTests(unittest.TestCase):
 
     def test_current_relational_membership_and_aliases(self):
         engine = create_engine("sqlite://")
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         with Session(engine) as db:
             cell = Cell(name="LFP cell", description="special note")
             group = ReplicateGroup(name="Replicates")
@@ -285,7 +336,7 @@ class FilterTests(unittest.TestCase):
         from backend.app.routers import import_search as search_router
 
         engine = create_engine("sqlite://")
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         owned_path, retained_path = "C:\\cycling\\owned.ndax", "C:\\cycling\\retained.ndax"
         items = [dict(path=path, canonical=path_key(path)) for path in (owned_path, retained_path)]
         catalog = SimpleNamespace(
@@ -310,7 +361,7 @@ class FilterTests(unittest.TestCase):
 
     def test_changed_sources_and_mapped_drive_root(self):
         engine = create_engine("sqlite://")
-        Base.metadata.create_all(engine)
+        copy_schema(engine, Base.metadata)
         with Session(engine) as db:
             source = SourceFile(hash="old", path="Z:\\source.ndax", filename="source.ndax", size=10, ext="ndax", parse_status="parsed", cycle_count=200, active_mass_mg=10, observed_mtime_ns=2, location_status="changed")
             db.add(source); db.commit()

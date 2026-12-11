@@ -396,11 +396,28 @@ def _regex_job(output, args):
         output.put((False, str(exc)))
 
 
+# The clock the regex deadlines use; tests replace it with a fake one (Spec 134 Part E).
+_monotonic = time.monotonic
+
+
+def _start_regex_child(args):
+    """Start the isolated pattern-search child: its output queue and process."""
+    context = multiprocessing.get_context("spawn")
+    output = context.Queue(2)
+    process = context.Process(target=_regex_job, args=(output, args), daemon=True)
+    try:
+        process.start()
+    except BaseException:
+        output.close()
+        raise
+    return output, process
+
+
 def _next_message(output, process, timeout):
     """The child's next message, or None once ``timeout`` passes; raises if the child has gone."""
-    deadline = time.monotonic() + timeout
+    deadline = _monotonic() + timeout
     while True:
-        remaining = deadline - time.monotonic()
+        remaining = deadline - _monotonic()
         try:
             return output.get(timeout=max(0.0, min(0.25, remaining)))
         except queue.Empty:
@@ -421,11 +438,12 @@ def filtered_search(catalog, config, query, filters, offset, limit, library):
         return _query(*args)
     if not REGEX_SLOTS.acquire(blocking=False):
         raise ValueError("Two pattern searches are already running. Try again shortly.")
-    context = multiprocessing.get_context("spawn")
-    output = context.Queue(2)
-    process = context.Process(target=_regex_job, args=(output, args), daemon=True)
     try:
-        process.start()
+        output, process = _start_regex_child(args)
+    except BaseException:
+        REGEX_SLOTS.release()
+        raise
+    try:
         # Spawning a Python process can take many seconds on a busy PC; that is not the pattern's time.
         if _next_message(output, process, REGEX_STARTUP_SECONDS) != _REGEX_READY:
             raise ValueError("Pattern search could not start in time. The computer may be busy; try again shortly.")
