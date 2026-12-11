@@ -16,6 +16,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from preflight_lock import preflight_lock  # noqa: E402
+
 
 DONE_MARK = "@@cellxplorer-test-worker-done"
 READY_MARK = "@@cellxplorer-test-worker-ready"
@@ -775,8 +778,15 @@ def main(argv: list[str] | None = None) -> int:
         help="Backend modules to run (tests.test_x or a file path); default: all.",
     )
     args = parser.parse_args(argv)
-
     root = repo_root()
+    if args.modules:
+        return _run(args, root)
+    # The whole suite: one at a time on this machine (Spec 134 Part H).
+    with preflight_lock(root):
+        return _run(args, root)
+
+
+def _run(args: argparse.Namespace, root: Path) -> int:
     selected_backend, selected_frontend = split_selection(root, args.modules)
     modules = discover_test_modules(root / "tests")
     if args.modules:

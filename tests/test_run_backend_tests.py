@@ -112,7 +112,8 @@ class RunnerMainTests(unittest.TestCase):
             mock.patch.object(runner, "ModuleWorker", FakeWorker),
             mock.patch.object(runner, "run_frontend_test", side_effect=fake_frontend),
             mock.patch.object(runner, "run_module_timed", side_effect=fake_isolated),
-            mock.patch.dict(os.environ, {"GITHUB_ACTIONS": ""}),
+            # Its own lock file: a real preflight elsewhere on the machine must not block this.
+            mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "", "CELLXPLORER_PREFLIGHT_LOCK_PATH": str(self.root / "lock")}),
             redirect_stdout(stdout),
             redirect_stderr(stderr),
         ):

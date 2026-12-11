@@ -17,6 +17,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from preflight_lock import preflight_lock  # noqa: E402
+
 
 RunCommand = Callable[[list[str], Path, dict[str, str]], int]
 
@@ -557,10 +560,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     jobs = os.environ.get("CELLXPLORER_PREFLIGHT_JOBS")
     backend_jobs = int(jobs) if jobs else None
-    return run_preflight(
-        backend_jobs=backend_jobs,
-        no_cache=args.no_cache,
-    )
+    # One full preflight at a time on this machine (Spec 134 Part H); the test
+    # runner it starts inherits the lock.
+    with preflight_lock(repo_root()):
+        return run_preflight(
+            backend_jobs=backend_jobs,
+            no_cache=args.no_cache,
+        )
 
 
 if __name__ == "__main__":

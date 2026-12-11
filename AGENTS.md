@@ -459,6 +459,7 @@ Cellxplorer/
 │   │   ├── folderPlacement.ts      Pure placement-picker state (additive folder dialog)
 │   │   └── pages/                  Inbox, Library, Projects, Analysis, Settings views
 │   └── tests/                      TypeScript policy, trace-renderer and Plot visibility-lifecycle regressions;
+│                                   support/testBundle.ts bundles app modules once with Rolldown and caches them by input hash (Spec 134);
 │                                   mantineCascadeLayer.test.ts keeps Mantine in its cascade layer (Spec 129.1);
 │                                   importAddressBar.test.ts (key presses never re-render the picker), sourceAvailabilityNotice.test.ts,
 │                                   timeCapacityDerivedCurrent.test.ts and importNoticeColors.test.ts (Spec 131);
@@ -590,6 +591,9 @@ Cellxplorer/
 │   ├── test_release_workflow.py    Release/channel workflow contract tests
 │   ├── test_docs_only_changes.py   Documentation-only pushes and release reuse across them (Spec 134 I)
 │   ├── test_preflight_script.py    Preflight command unit tests
+│   ├── test_preflight_lock.py      Machine-wide preflight lock: wait message, inheritance, release (Spec 134 H)
+│   ├── synthetic_neware.py         Tiny synthetic Neware .ndax writer for tests needing any valid source (Spec 134 D)
+│   ├── test_synthetic_neware.py    The synthetic writer parses to the planned rows, cycles and header (Spec 134 D)
 │   ├── test_profile_test_suite.py  Exhaustive profiler regression tests (Spec 048.2)
 │   ├── test_profile_analysis_families.py Cross-family route profiler contract tests (Spec 050.17)
 │   ├── test_time_capacity_profiling.py Opt-in Time/Capacity diagnostics tests (Spec 050.4)
@@ -622,6 +626,7 @@ Cellxplorer/
 │   ├── check_mcp_question_set.py   Runs docs/mcp-question-set.json in-process over the golden library; renders the doc (Spec 126.15)
 │   ├── bump_version.py             Synchronized SemVer bump + CHANGELOG prepend
 │   ├── preflight.py                Canonical local verification command
+│   ├── preflight_lock.py           One full preflight at a time on a machine; preflight and the bare runner wait (Spec 134 H)
 │   ├── profile_raw_cache_layout.py Diagnostic raw Parquet row-group benchmark (Spec 050.2)
 │   ├── profile_analysis_family_concurrency.py Five-family S1/P4/P8 route benchmark (Spec 050.23)
 │   ├── profile_analysis_families.py Cross-family production-route profiler (Spec 050.17)
@@ -725,17 +730,29 @@ cd frontend
 npm.cmd run build
 ```
 
-Run backend tests from the repository root:
+While working, run only the test modules your change touches (Spec 134). Name them, as module or
+file, frontend files included:
 
 ```powershell
-python -m unittest discover tests
+python scripts\run_backend_tests.py tests.test_cache tests\test_calc.py frontend\tests\colorSlots.test.ts
 ```
 
-After meaningful code changes, run the canonical local preflight:
+Run the full canonical preflight **once per finished spec child** (or standalone spec, or review
+tranche), not after every edit:
 
 ```powershell
 python scripts\preflight.py
 ```
+
+Only one full preflight runs at a time on a machine. Preflight and a bare
+`run_backend_tests.py` (the whole suite) take a machine-wide lock; a second one prints
+"Another preflight is running in …; waiting" and starts when the first ends. Do not work around
+the lock: two suites at once double each other's time and made time-sensitive tests fail.
+
+Each test is meant to take milliseconds. The runner reports every test's time, warns about tests
+over 100 ms and modules over 2 s, and fails GitHub runs at ten times those limits. A test that
+needs longer is listed with its reason in `tests/test_time_budget.json`. A module that cannot share
+a worker process declares `ISOLATED_PROCESS = True` with a comment saying why.
 
 Report the exact preflight result in your work summary. Do not claim verification passed when
 preflight was not run, and do not remove or weaken tests to make preflight green.
