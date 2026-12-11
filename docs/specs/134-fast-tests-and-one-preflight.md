@@ -1,8 +1,8 @@
 # 134 — Fast tests and one preflight
 
-**Status:** In progress on `feature/fast-tests`.
+**Status:** Alpha.82 implementation on main. Open parent for three sequential follow-ups.
 **Review document:** [134-fast-tests-and-one-preflight-review.md](reviews/134-fast-tests-and-one-preflight-review.md).
-**Branch:** `feature/fast-tests`, from `main` (0.29.0-alpha.80 or later).
+**Branch:** `codex/134-preflight`, continuing `feature/fast-tests` at f043d1ee including its CI fix.
 **Version on completion:** the next alpha after the branch point (do not tag or publish).
 **Requested by:** the owner, 2026-12-11: "The pre-flight and testing in the latest releases has
 become huge time consumer. I'd like their time to be reduced by 90%." Also: "in general all
@@ -13,6 +13,21 @@ Read `AGENTS.md`, `docs/agent-knowledge/README.md` and
 runs and how tests are built. It does not change what the application does. No production code
 changes are expected except small seams that let tests inject a clock, a cache or a file system,
 and each seam must leave production behaviour identical.
+
+## Owner amendment, 2026-12-11
+
+The original parts below provide context for the three remaining checkpoints.
+- [134.1 — Reliable preflight timings and scheduling](134.1-preflight-timings-and-scheduling.md).
+- [134.2 — Thirty-cycle scientific references and reusable test assets](134.2-thirty-cycle-references.md).
+- [134.3 — Reduce repeated work and qualify the full preflight](134.3-qualify-full-preflight.md).
+
+Implement in order on one branch. Keep each pushed checkpoint separate. No merge
+between children. The owner selected 30 cycles per Cell for routine scientific
+references, superseding the full-span requirement for those inputs. Keep original
+source files intact, preserve scientific behaviors and retain all available private
+cases under decision 15. Verify any change in scope against full originals.
+The 30 s target applies to the complete local preflight with valid reusable test
+assets. Report cold time separately. Do not cache test outcomes.
 
 ## Why: measurements (2026-12-11, `main` at `c7d191dc`)
 
