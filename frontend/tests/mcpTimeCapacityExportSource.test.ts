@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 
 import type { AnalysisSpec } from "../src/api.ts";
+import { BROWSER_STUBS, loadBundled } from "./support/testBundle.ts";
 
 // Spec 126.9: the AI figure renderer draws Time/Capacity from the same layout and traces as the
 // saved-plot export: the overview result sets the layout, the full-detail rows (when the backend
@@ -19,43 +19,16 @@ let loading: Promise<Loaded> | undefined;
 function load(): Promise<Loaded> {
   if (!loading) {
     loading = (async () => {
-      const { createServer } = await import("vite");
-      const virtual = "virtual:spec-126-9-stub:";
-      const stubPlugin = {
-        name: "spec-126-9-stubs",
-        enforce: "pre" as const,
-        resolveId(id: string) {
-          const normalized = id.replaceAll("\\", "/");
-          if (id === "plotly.js-dist-min") return virtual + "plotly";
-          if (normalized.endsWith("/components/Plot")) return virtual + "plot";
-          return undefined;
+      const base = "src/features/analyses/editor/";
+      return (await loadBundled({
+        name: "mcp-time-capacity-export-source",
+        entries: {
+          source: base + "artifacts/savedPlotExportSource.ts",
+          card: base + "families/time-capacity/TimeCapacityPlotCard.tsx",
+          plotExport: base + "plotting/plotExport.ts",
         },
-        load(id: string) {
-          if (id === virtual + "plotly") return "export default {};";
-          if (id === virtual + "plot") return "export default ()=>null;";
-          return undefined;
-        },
-      };
-      const server = await createServer({
-        root: fileURLToPath(new URL("../", import.meta.url)),
-        configFile: false,
-        plugins: [stubPlugin],
-        optimizeDeps: { exclude: ["plotly.js-dist-min"] },
-        ssr: { noExternal: ["plotly.js-dist-min"] },
-        server: { middlewareMode: true },
-        appType: "custom",
-        logLevel: "error",
-      });
-      try {
-        const base = "/src/features/analyses/editor/";
-        return {
-          source: await server.ssrLoadModule(base + "artifacts/savedPlotExportSource.ts"),
-          card: await server.ssrLoadModule(base + "families/time-capacity/TimeCapacityPlotCard.tsx"),
-          plotExport: await server.ssrLoadModule(base + "plotting/plotExport.ts"),
-        };
-      } finally {
-        await server.close();
-      }
+        ...BROWSER_STUBS,
+      })) as Loaded;
     })();
   }
   return loading;

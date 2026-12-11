@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 
 import type { AnalysisSpec, PlotStyle, SeriesStyleRule } from "../src/api.ts";
 import { cycleViewSignature } from "../src/features/analyses/editor/families/cycles/cycleViewSignature.ts";
@@ -16,6 +15,7 @@ import {
 } from "../src/features/analyses/editor/plotting/seriesStyling.ts";
 import { loadFamilyRenderers } from "./support/familyTraceRenderers.ts";
 import { TAB, cellEntry, groupEntry, makeResult, makeSpec, render, type CaseOptions, type Family } from "./support/seriesColourCases.ts";
+import { loadBundled } from "./support/testBundle.ts";
 
 const source = (path: string) => readFileSync(new URL("../src/features/analyses/editor/" + path, import.meta.url), "utf8");
 
@@ -25,43 +25,28 @@ type Handed = { descriptors: SeriesDescriptor[]; baseFor: SeriesBaseFor };
 let panel: Promise<(props: Record<string, unknown>) => Handed> | undefined;
 function loadPanel() {
   panel ??= (async () => {
-    const { createServer } = await import("vite");
-    const stubs: Record<string, string> = {
-      "virtual:wiring-plotly": "export default {};",
-      "virtual:wiring-modal": "export const SeriesStyleModal=(props)=>{globalThis.__handed=props;return null;}; export const ALL_SERIES_KEY='x';",
-    };
-    const server = await createServer({
-      root: fileURLToPath(new URL("../", import.meta.url)),
-      configFile: false, logLevel: "error", appType: "custom",
-      plugins: [{
-        name: "wiring-stubs", enforce: "pre" as const,
-        resolveId(id: string) {
-          const path = id.replaceAll("\\", "/");
-          if (path === "plotly.js-dist-min" || path.endsWith("/components/Plot")) return "virtual:wiring-plotly";
-          return path.endsWith("/SeriesStyleModal") ? "virtual:wiring-modal" : undefined;
-        },
-        load: (id: string) => stubs[id],
-      }],
-      optimizeDeps: { noDiscovery: true, include: [] },
-      ssr: { noExternal: ["plotly.js-dist-min"] },
-      server: { middlewareMode: true, hmr: false, watch: null, ws: false },
+    const { panel: module, MantineProvider } = await loadBundled({
+      name: "plot-style-panel",
+      entries: { panel: "src/features/analyses/editor/plotting/PlotStylePanel.tsx" },
+      stubs: { "plotly.js-dist-min": "export default {};" },
+      suffixStubs: {
+        "/components/Plot": "export default {};",
+        "/SeriesStyleModal": "export const SeriesStyleModal=(props)=>{globalThis.__handed=props;return null;}; export const ALL_SERIES_KEY='x';",
+      },
+      // The provider must be the bundle's own Mantine copy, so the panel sees its context.
+      reexports: { "@mantine/core": ["MantineProvider"] },
     });
-    try {
-      const { PlotStylePanel } = await server.ssrLoadModule("/src/features/analyses/editor/plotting/PlotStylePanel.tsx");
-      const React = (await import("react")).default;
-      const { renderToString } = await import("react-dom/server");
-      const { MantineProvider } = await import("@mantine/core");
-      const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-      return (props: Record<string, unknown>) => {
-        (globalThis as any).__handed = undefined;
-        renderToString(React.createElement(QueryClientProvider, { client: new QueryClient() },
-          React.createElement(MantineProvider, null,
-            React.createElement(PlotStylePanel as any, { opened: true, update() {}, onToggle() {}, buildSeriesPreview: () => ({ data: [], layout: {} }), ...props }))));
-        return (globalThis as any).__handed as Handed;
-      };
-    } finally {
-      await server.close();
-    }
+    const { PlotStylePanel } = module;
+    const React = (await import("react")).default;
+    const { renderToString } = await import("react-dom/server");
+    const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+    return (props: Record<string, unknown>) => {
+      (globalThis as any).__handed = undefined;
+      renderToString(React.createElement(QueryClientProvider, { client: new QueryClient() },
+        React.createElement(MantineProvider, null,
+          React.createElement(PlotStylePanel as any, { opened: true, update() {}, onToggle() {}, buildSeriesPreview: () => ({ data: [], layout: {} }), ...props }))));
+      return (globalThis as any).__handed as Handed;
+    };
   })();
   return panel;
 }

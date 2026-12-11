@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 
 import type { AnalysisSpec, ComputeResult } from "../src/api.ts";
+import { loadBundled } from "./support/testBundle.ts";
 import { cycleCeVisibilityKey, cycleSeriesVisibilityCandidatesForResult } from "../src/features/analyses/editor/families/cycles/cycleVisibility.ts";
 
 type CycleTraceRenderer = (
@@ -17,8 +17,6 @@ let rendererPromise: Promise<CycleTraceRenderer> | undefined;
 async function loadCycleTraceRenderer(): Promise<CycleTraceRenderer> {
   if (!rendererPromise) {
     rendererPromise = (async () => {
-      const { createServer } = await import("vite");
-      const virtualPrefix = "virtual:spec-055-cycle-test:";
       const stubs: Record<string, string> = {
         react:
           "export const useCallback=(fn)=>fn; export const useMemo=(fn)=>fn(); " +
@@ -53,57 +51,22 @@ async function loadCycleTraceRenderer(): Promise<CycleTraceRenderer> {
           "export const useDelayedFlag=()=>false; export const usePlotSizeSync=()=>{}; " +
           "export const useZoomMemory=()=>({apply:(value)=>value,reset:()=>{}});",
       };
-      const stubPlugin = {
-        name: "spec-055-cycle-test-stubs",
-        enforce: "pre" as const,
-        resolveId(id: string) {
-          if (Object.prototype.hasOwnProperty.call(stubs, id)) return virtualPrefix + id;
-          const normalized = id.replaceAll("\\", "/");
-          if (normalized.includes("/components/DebouncedInputs")) {
-            return virtualPrefix + "__debounced";
-          }
-          if (normalized.endsWith("/components/Plot")) return virtualPrefix + "__plot";
-          if (normalized.endsWith("/plotting/PlotHeader")) return virtualPrefix + "__header";
-          if (normalized.endsWith("/plotting/PlotStylePanel")) {
-            return virtualPrefix + "__stylepanel";
-          }
-          if (
-            normalized.includes("/families/cycles/CyclePointInspector") ||
-            normalized === "./CyclePointInspector"
-          ) {
-            return virtualPrefix + "__pointinspector";
-          }
-          if (
-            normalized.includes("/families/cycles/useCyclePointSelection") ||
-            normalized === "./useCyclePointSelection"
-          ) {
-            return virtualPrefix + "__pointselection";
-          }
-          if (normalized.endsWith("/plotting/plotRuntime")) return virtualPrefix + "__runtime";
-          return undefined;
+      const local = (key: string) => stubs[key];
+      const { card } = await loadBundled({
+        name: "cycle-trace-renderer",
+        entries: { card: "src/features/analyses/editor/families/cycles/CyclePlotCard.tsx" },
+        stubs: Object.fromEntries(Object.entries(stubs).filter(([key]) => !key.startsWith("__"))),
+        suffixStubs: {
+          "/components/DebouncedInputs": local("__debounced"),
+          "/components/Plot": local("__plot"),
+          "/plotting/PlotHeader": local("__header"),
+          "/plotting/PlotStylePanel": local("__stylepanel"),
+          "/CyclePointInspector": local("__pointinspector"),
+          "/useCyclePointSelection": local("__pointselection"),
+          "/plotting/plotRuntime": local("__runtime"),
         },
-        load(id: string) {
-          if (!id.startsWith(virtualPrefix)) return undefined;
-          return stubs[id.slice(virtualPrefix.length)];
-        },
-      };
-      const server = await createServer({
-        root: fileURLToPath(new URL("../", import.meta.url)),
-        configFile: false,
-        plugins: [stubPlugin],
-        optimizeDeps: { exclude: ["plotly.js-dist-min"] },
-        ssr: { noExternal: true },
-        server: { middlewareMode: true },
-        appType: "custom",
       });
-      try {
-        const module = await server.ssrLoadModule(
-          "/src/features/analyses/editor/families/cycles/CyclePlotCard.tsx",
-        );
-        return Object.assign(module.cycleTracesForResult, { layout: module.cyclePlotLayout }) as CycleTraceRenderer;
-      } finally {
-        await server.close();
-      }
+      return Object.assign(card.cycleTracesForResult, { layout: card.cyclePlotLayout }) as CycleTraceRenderer;
     })();
   }
   return rendererPromise;

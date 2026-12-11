@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 
 import type { AnalysisSpec, TimeCapacityResult, TimeCapacityTrace } from "../src/api.ts";
 import {
@@ -14,6 +13,7 @@ import { consecutiveTimeCapacityExportColumns } from "../src/features/analyses/e
 import { mergeTimeCapacityRefinementChunks } from "../src/features/analyses/editor/families/time-capacity/timeCapacityRefinementPolicy.ts";
 import { timeCapacityCurrentSeriesDescriptors } from "../src/features/analyses/editor/plotting/seriesStyling.ts";
 import { DEFAULT_PLOT_STYLE } from "../src/features/analyses/editor/plotting/plotStyle.ts";
+import { BROWSER_STUBS, loadBundled } from "./support/testBundle.ts";
 
 // Spec 131 Part A: BioLogic CV current reconstructed from ΔQ/Δt is display and export only,
 // carried beside the recorded current with its origin named wherever it appears.
@@ -117,36 +117,12 @@ test("refinement merges keep the optional derived array row-aligned", () => {
 let card: Promise<Record<string, any>> | undefined;
 function loadCard(): Promise<Record<string, any>> {
   card ??= (async () => {
-    const { createServer } = await import("vite");
-    const virtual = "virtual:spec-131-stub:";
-    const server = await createServer({
-      root: fileURLToPath(new URL("../", import.meta.url)),
-      configFile: false,
-      plugins: [{
-        name: "spec-131-stubs",
-        enforce: "pre" as const,
-        resolveId(id: string) {
-          if (id === "plotly.js-dist-min") return virtual + "plotly";
-          if (id.replaceAll("\\", "/").endsWith("/components/Plot")) return virtual + "plot";
-          return undefined;
-        },
-        load(id: string) {
-          if (id === virtual + "plotly") return "export default {};";
-          if (id === virtual + "plot") return "export default ()=>null;";
-          return undefined;
-        },
-      }],
-      optimizeDeps: { exclude: ["plotly.js-dist-min"] },
-      ssr: { noExternal: ["plotly.js-dist-min"] },
-      server: { middlewareMode: true },
-      appType: "custom",
-      logLevel: "error",
+    const { card: module } = await loadBundled({
+      name: "time-capacity-card",
+      entries: { card: "src/features/analyses/editor/families/time-capacity/TimeCapacityPlotCard.tsx" },
+      ...BROWSER_STUBS,
     });
-    try {
-      return await server.ssrLoadModule("/src/features/analyses/editor/families/time-capacity/TimeCapacityPlotCard.tsx");
-    } finally {
-      await server.close();
-    }
+    return module;
   })();
   return card;
 }

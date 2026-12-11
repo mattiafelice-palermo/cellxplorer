@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 
 import type { AnalysisSpec } from "../src/api.ts";
+import { BROWSER_STUBS, loadBundled } from "./support/testBundle.ts";
 
 // Spec 126.8: the AI figure renderer draws every family through the saved-plot
 // export builders. This loads them with the plot surfaces stubbed, then checks
@@ -22,51 +22,25 @@ let loading: Promise<Sources> | undefined;
 function load(): Promise<Sources> {
   if (!loading) {
     loading = (async () => {
-      const { createServer } = await import("vite");
-      const virtual = "virtual:spec-126-8-stub:";
-      const stubPlugin = {
-        name: "spec-126-8-stubs",
-        enforce: "pre" as const,
-        resolveId(id: string) {
-          const normalized = id.replaceAll("\\", "/");
-          if (id === "plotly.js-dist-min") return virtual + "plotly";
-          if (normalized.endsWith("/components/Plot")) return virtual + "plot";
-          return undefined;
+      const base = "src/features/analyses/editor/";
+      const { source, steps, dcir, charge, rate } = await loadBundled({
+        name: "mcp-family-export-sources",
+        entries: {
+          source: base + "artifacts/savedPlotExportSource.ts",
+          steps: base + "families/steps/StepsPlotCard.tsx",
+          dcir: base + "families/dcir/DcirPlotCard.tsx",
+          charge: base + "families/chargeability/ChargeabilityPlotCard.tsx",
+          rate: base + "families/rate-capability/RateCapabilityPlotCard.tsx",
         },
-        load(id: string) {
-          if (id === virtual + "plotly") return "export default {};";
-          if (id === virtual + "plot") return "export default ()=>null;";
-          return undefined;
-        },
-      };
-      const server = await createServer({
-        root: fileURLToPath(new URL("../", import.meta.url)),
-        configFile: false,
-        plugins: [stubPlugin],
-        optimizeDeps: { exclude: ["plotly.js-dist-min"] },
-        // Not externalized, so the stub below stands in for the browser-only build.
-        ssr: { noExternal: ["plotly.js-dist-min"] },
-        server: { middlewareMode: true },
-        appType: "custom",
-        logLevel: "error",
+        ...BROWSER_STUBS,
       });
-      try {
-        const base = "/src/features/analyses/editor/";
-        const source = await server.ssrLoadModule(base + "artifacts/savedPlotExportSource.ts");
-        const steps = await server.ssrLoadModule(base + "families/steps/StepsPlotCard.tsx");
-        const dcir = await server.ssrLoadModule(base + "families/dcir/DcirPlotCard.tsx");
-        const charge = await server.ssrLoadModule(base + "families/chargeability/ChargeabilityPlotCard.tsx");
-        const rate = await server.ssrLoadModule(base + "families/rate-capability/RateCapabilityPlotCard.tsx");
-        return {
-          steps: source.stepsExportSource,
-          dcir: source.dcirExportSource,
-          chargeability: source.chargeabilityExportSource,
-          rateCapability: source.rateCapabilityExportSource,
-          cards: { steps, dcir, charge, rate },
-        };
-      } finally {
-        await server.close();
-      }
+      return {
+        steps: source.stepsExportSource,
+        dcir: source.dcirExportSource,
+        chargeability: source.chargeabilityExportSource,
+        rateCapability: source.rateCapabilityExportSource,
+        cards: { steps, dcir, charge, rate },
+      };
     })();
   }
   return loading;

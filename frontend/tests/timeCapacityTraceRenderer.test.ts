@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 
 import type { AnalysisSpec, TimeCapacityResult, TimeCapacityTrace } from "../src/api.ts";
 import { cycleShadedColor, defaultCycleShadingConfig } from "../src/features/analyses/editor/plotting/cycleShading.ts";
 import { defaultShadeScale, editShadePoint, seriesShadeScale, shadeDrivers, shadeEndpoints, shadeMidpoint, shadePainter, shadeReadout, sharedShadeDomains } from "../src/features/analyses/editor/plotting/seriesShades.ts";
 import { shadeRamp, timeCapacityShadeRenderer, withSeriesShadeKeys } from "../src/features/analyses/editor/families/time-capacity/timeCapacityShadeTraces.ts";
 import { liveCycleShadeTraces } from "../src/features/analyses/editor/families/time-capacity/liveCycleShades.ts";
+import { loadBundled } from "./support/testBundle.ts";
 
 type RenderedTrace = Plotly.Data & {
   cellxplorer_shade_drawing?: boolean;
@@ -260,8 +260,6 @@ let rendererPromise: Promise<Renderer> | undefined;
 async function loadRenderer(): Promise<Renderer> {
   if (!rendererPromise) {
     rendererPromise = (async () => {
-      const { createServer } = await import("vite");
-      const virtualPrefix = "virtual:time-capacity-renderer-test:";
       // Stub component dependencies only; trace, style, provenance and export
       // helpers are the actual production modules, as in cycleTraceRenderer.
       const stubs: Record<string, string> = {
@@ -302,37 +300,13 @@ async function loadRenderer(): Promise<Renderer> {
         "/TimeCapacityCycleNavigation": "__navigation",
         "/useTimeCapacityProgressiveWarmup": "__warmup",
       };
-      const server = await createServer({
-        root: fileURLToPath(new URL("../", import.meta.url)),
-        configFile: false,
-        plugins: [{
-          name: "time-capacity-renderer-test-stubs",
-          enforce: "pre",
-          resolveId(id: string) {
-            if (Object.prototype.hasOwnProperty.call(stubs, id)) return virtualPrefix + id;
-            const normalized = id.replaceAll("\\", "/");
-            for (const [suffix, key] of Object.entries(suffixStubs)) {
-              if (normalized.endsWith(suffix)) return virtualPrefix + key;
-            }
-            return undefined;
-          },
-          load(id: string) {
-            return id.startsWith(virtualPrefix) ? stubs[id.slice(virtualPrefix.length)] : undefined;
-          },
-        }],
-        optimizeDeps: { exclude: ["plotly.js-dist-min"] },
-        ssr: { noExternal: true },
-        server: { middlewareMode: true },
-        appType: "custom",
+      const { card } = await loadBundled({
+        name: "time-capacity-trace-renderer",
+        entries: { card: "src/features/analyses/editor/families/time-capacity/TimeCapacityPlotCard.tsx" },
+        stubs: Object.fromEntries(Object.entries(stubs).filter(([key]) => !key.startsWith("__"))),
+        suffixStubs: Object.fromEntries(Object.entries(suffixStubs).map(([suffix, key]) => [suffix, stubs[key]])),
       });
-      try {
-        const module = await server.ssrLoadModule(
-          "/src/features/analyses/editor/families/time-capacity/TimeCapacityPlotCard.tsx",
-        );
-        return module.timeCapacityTracesForResult as Renderer;
-      } finally {
-        await server.close();
-      }
+      return card.timeCapacityTracesForResult as Renderer;
     })();
   }
   return rendererPromise;

@@ -1,5 +1,5 @@
 /** Load the six production trace builders once, without a DOM or Plotly. */
-import { fileURLToPath } from "node:url";
+import { loadBundled } from "./testBundle.ts";
 
 import type { AnalysisSpec, PlotStyle } from "../../src/api.ts";
 import type { SeriesBaseFor } from "../../src/features/analyses/editor/plotting/seriesBaseStyle.ts";
@@ -21,39 +21,25 @@ export interface FamilyRenderers {
   }>;
 }
 
+const FAMILIES = "src/features/analyses/editor/families/";
 let loaded: Promise<FamilyRenderers> | undefined;
 
 export function loadFamilyRenderers(): Promise<FamilyRenderers> {
   loaded ??= (async () => {
-    const { createServer } = await import("vite");
-    const stub = "virtual:family-renderers-stub";
-    const server = await createServer({
-      root: fileURLToPath(new URL("../../", import.meta.url)),
-      configFile: false,
-      logLevel: "error",
-      plugins: [{
-        name: "family-renderers-stubs",
-        enforce: "pre" as const,
-        resolveId(id: string) {
-          const normalized = id.replaceAll("\\", "/");
-          if (id === "plotly.js-dist-min" || normalized.endsWith("/components/Plot")) return stub;
-          return undefined;
-        },
-        load: (id: string) => (id === stub ? "export default {};" : undefined),
-      }],
-      optimizeDeps: { noDiscovery: true, include: [] },
-      ssr: { noExternal: ["plotly.js-dist-min"] },
-      server: { middlewareMode: true, hmr: false, watch: null, ws: false },
-      appType: "custom",
+    const { cycles, timeCapacity, steps, dcir, chargeability, crate } = await loadBundled({
+      name: "family-renderers",
+      entries: {
+        cycles: `${FAMILIES}cycles/CyclePlotCard.tsx`,
+        timeCapacity: `${FAMILIES}time-capacity/TimeCapacityPlotCard.tsx`,
+        steps: `${FAMILIES}steps/StepsPlotCard.tsx`,
+        dcir: `${FAMILIES}dcir/DcirPlotCard.tsx`,
+        chargeability: `${FAMILIES}chargeability/ChargeabilityPlotCard.tsx`,
+        crate: `${FAMILIES}rate-capability/RateCapabilityPlotCard.tsx`,
+      },
+      stubs: { "plotly.js-dist-min": "export default {};" },
+      suffixStubs: { "/components/Plot": "export default {};" },
     });
-    try {
-      const load = (path: string) => server.ssrLoadModule(`/src/features/analyses/editor/families/${path}`);
-      const cycles = await load("cycles/CyclePlotCard.tsx");
-      const timeCapacity = await load("time-capacity/TimeCapacityPlotCard.tsx");
-      const steps = await load("steps/StepsPlotCard.tsx");
-      const dcir = await load("dcir/DcirPlotCard.tsx");
-      const chargeability = await load("chargeability/ChargeabilityPlotCard.tsx");
-      const crate = await load("rate-capability/RateCapabilityPlotCard.tsx");
+    {
       return {
         editor: {
           steps: {
@@ -81,8 +67,6 @@ export function loadFamilyRenderers(): Promise<FamilyRenderers> {
         chargeability: chargeability.chargeabilityTracesForResult,
         crate: crate.rateCapabilityTracesForResult,
       } as FamilyRenderers;
-    } finally {
-      await server.close();
     }
   })();
   return loaded;
