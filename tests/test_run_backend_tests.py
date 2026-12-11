@@ -340,6 +340,17 @@ class TimeBudgetTests(unittest.TestCase):
         self.assertEqual(budget.for_test("tests.test_a.T.test_other"), 300.0)
         self.assertEqual(budget.for_test("tests.test_b.T.test"), 100.0)
 
+    def test_a_frontend_file_entry_covers_its_tests(self):
+        budget = runner.Budget(
+            test_ms=100,
+            module_ms=2000,
+            tests={"frontend/tests/a.test.ts": 700.0, "frontend/tests/a.test.ts::slow one": 1500.0},
+            modules={},
+        )
+        self.assertEqual(budget.for_test("frontend/tests/a.test.ts::slow one"), 1500.0)
+        self.assertEqual(budget.for_test("frontend/tests/a.test.ts::renders a.b.c"), 700.0)
+        self.assertEqual(budget.for_test("frontend/tests/b.test.ts::other"), 100.0)
+
     def test_only_ten_times_over_fails_and_only_when_enforced(self):
         budget = runner.Budget(test_ms=100, module_ms=2000, tests={}, modules={})
         result = runner.TaskResult(

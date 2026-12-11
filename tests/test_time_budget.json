@@ -2,6 +2,833 @@
   "_doc": "Spec 134 decision 14. Every test meets default_test_ms and every module default_module_ms (import, fixtures and tests, without interpreter start), unless listed here with its reason. Keys are a test id, a class (module.Class) or a module. The runner warns locally and, on GitHub, fails anything over 10x its limit.",
   "default_test_ms": 100,
   "default_module_ms": 2000,
-  "tests": {},
-  "modules": {}
+  "tests": {
+    "frontend/tests/bootstrapConfirmationFlow.test.ts": {
+      "ms": 300,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "frontend/tests/importDraftPolicy.test.ts": {
+      "ms": 700,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "frontend/tests/indexedSearchInteraction.test.ts": {
+      "ms": 400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "frontend/tests/mcpFamilyExportSources.test.ts": {
+      "ms": 600,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "frontend/tests/mcpTimeCapacityExportSource.test.ts": {
+      "ms": 300,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "frontend/tests/plotNavigation.test.ts": {
+      "ms": 400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "frontend/tests/plotVisibilityLifecycle.test.ts": {
+      "ms": 300,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "frontend/tests/releaseAnnouncement.test.ts": {
+      "ms": 300,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "frontend/tests/releaseIntroduction.test.ts": {
+      "ms": 400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "frontend/tests/seriesColourBaseline.test.ts": {
+      "ms": 500,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "frontend/tests/seriesColourParity.test.ts": {
+      "ms": 600,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "frontend/tests/seriesColourWiring.test.ts": {
+      "ms": 1300,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "frontend/tests/storedZip.test.ts": {
+      "ms": 500,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "frontend/tests/tablerSubset.test.ts": {
+      "ms": 3400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_alpha_bootstrap": {
+      "ms": 1400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_analysis_engine": {
+      "ms": 14400,
+      "reason": "One real two-process Time/Capacity pool smoke (shared per module) and real cache builds of synthetic sources."
+    },
+    "tests.test_analysis_lifecycle": {
+      "ms": 4100,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_analysis_updates": {
+      "ms": 2400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_app_startup": {
+      "ms": 9500,
+      "reason": "Real app startup in a fresh interpreter."
+    },
+    "tests.test_automation": {
+      "ms": 7000,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_benchmark_network_reads": {
+      "ms": 29000,
+      "reason": "Runs the benchmark script in a fresh interpreter per mode to prove it read-only and private (Spec 130)."
+    },
+    "tests.test_benchmark_test_runners": {
+      "ms": 700,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_beta_bootstrap": {
+      "ms": 500,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_biologic_closure": {
+      "ms": 12100,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_biologic_cv_current": {
+      "ms": 1200,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_biologic_mb": {
+      "ms": 900,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_biologic_mpr": {
+      "ms": 500,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_biologic_permissive": {
+      "ms": 500,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_biologic_repeated_executions": {
+      "ms": 1300,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_biologic_replay": {
+      "ms": 600,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_biologic_verified_variants": {
+      "ms": 500,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_build_alpha_icons": {
+      "ms": 700,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_build_beta_icons": {
+      "ms": 700,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_bump_version_script": {
+      "ms": 700,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_cache_maintenance": {
+      "ms": 700,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_calc_and_cache": {
+      "ms": 1000,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_canonical_cycling": {
+      "ms": 1900,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_cell_folder_watch": {
+      "ms": 1000,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_cell_picker_columns": {
+      "ms": 2400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_check_and_update": {
+      "ms": 1900,
+      "reason": "Real Check and update jobs over grown synthetic recordings (Spec 132.2/132.3)."
+    },
+    "tests.test_cloud_files": {
+      "ms": 500,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_cp_electrode_mapping": {
+      "ms": 2500,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_cycle_energy": {
+      "ms": 300,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_database_migrations": {
+      "ms": 1600,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_docs_only_changes": {
+      "ms": 5700,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_downsample_indices": {
+      "ms": 4300,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_fast_neware": {
+      "ms": 1200,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_golden_analysis": {
+      "ms": 7900,
+      "reason": "The golden scientific guard: real sources through production parsing and analysis (decision 11)."
+    },
+    "tests.test_golden_approval_checkpoints": {
+      "ms": 9900,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_header_io": {
+      "ms": 700,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_import_file_hints": {
+      "ms": 800,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_import_flow": {
+      "ms": 1600,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_import_search": {
+      "ms": 19400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_import_search_batching": {
+      "ms": 1300,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_import_search_damaged": {
+      "ms": 8300,
+      "reason": "Real header-reader child processes classify damaged and unreadable files (Spec 131)."
+    },
+    "tests.test_import_search_filters": {
+      "ms": 3200,
+      "reason": "One real pattern-search child killed at its deadline (Spec 064)."
+    },
+    "tests.test_import_search_header_pool": {
+      "ms": 5600,
+      "reason": "Real header-reader child processes with thread pools (Spec 127.1)."
+    },
+    "tests.test_import_search_headers": {
+      "ms": 4200,
+      "reason": "Real header-reader child processes: one smoke per crash, stall and restart rule (Spec 097/127.1)."
+    },
+    "tests.test_import_search_live": {
+      "ms": 10700,
+      "reason": "Real Windows change-notification watchers and spawned scan workers end to end (Spec 063); debounce windows already shortened."
+    },
+    "tests.test_import_search_parity": {
+      "ms": 48300,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_incremental_cache": {
+      "ms": 10500,
+      "reason": "Byte-identity of incremental and full cache builds: real cache.build per growth point, one golden chain kept as the real-data guard (Spec 132.4)."
+    },
+    "tests.test_index_admission": {
+      "ms": 3300,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_installation_process_scope": {
+      "ms": 2400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_installer_scope": {
+      "ms": 1700,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_installer_upgrade_gate": {
+      "ms": 1800,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_lean_reads": {
+      "ms": 500,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_library_database": {
+      "ms": 1900,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_maccor_binary": {
+      "ms": 800,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_maccor_record_formats": {
+      "ms": 1100,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_maccor_text": {
+      "ms": 700,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_access_guard": {
+      "ms": 20600,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_access_scope": {
+      "ms": 400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_approvals": {
+      "ms": 400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_bridge_protocol": {
+      "ms": 19200,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_bulk_raw": {
+      "ms": 8000,
+      "reason": "One real spawned raw-data build and a fresh-interpreter import check (Spec 126.16)."
+    },
+    "tests.test_mcp_client_approvals": {
+      "ms": 20300,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_connector": {
+      "ms": 13400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_cycles_completion": {
+      "ms": 3900,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_discovery": {
+      "ms": 1400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_family_golden_parity": {
+      "ms": 400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_family_tasks": {
+      "ms": 1400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_figure_style": {
+      "ms": 900,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_library_changes": {
+      "ms": 1100,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_protocol": {
+      "ms": 1000,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_question_set": {
+      "ms": 3600,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_read_tools": {
+      "ms": 1000,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_review2_approvals": {
+      "ms": 300,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_review2_editor": {
+      "ms": 800,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_review2_golden": {
+      "ms": 1300,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_review2_science": {
+      "ms": 300,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_review3_timecap": {
+      "ms": 1800,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_review4": {
+      "ms": 400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_saved_analysis": {
+      "ms": 1300,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_sources_e2e": {
+      "ms": 8500,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_sources_imports": {
+      "ms": 600,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_sources_notes": {
+      "ms": 5400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_sources_review2": {
+      "ms": 800,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_sources_review3": {
+      "ms": 400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_sources_review4": {
+      "ms": 700,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_sources_review5": {
+      "ms": 4800,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_sources_review6": {
+      "ms": 5100,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_tasks": {
+      "ms": 1200,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_time_capacity": {
+      "ms": 500,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_visibility": {
+      "ms": 1100,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mixed_parser_integration": {
+      "ms": 3400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mpr_exploratory_plotting": {
+      "ms": 1400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_multi_source_regression": {
+      "ms": 400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_network_import": {
+      "ms": 5100,
+      "reason": "Real staged and direct cache builds; every golden source builds identically staged and direct (Spec 128)."
+    },
+    "tests.test_neware_excel": {
+      "ms": 3700,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_parser_dispatch": {
+      "ms": 1400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_parser_identity": {
+      "ms": 400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_parsing": {
+      "ms": 700,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_portable_analysis": {
+      "ms": 8900,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_preflight_script": {
+      "ms": 2500,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_process_priority": {
+      "ms": 9300,
+      "reason": "Real child processes check their Windows priority."
+    },
+    "tests.test_profile_analysis_families": {
+      "ms": 12600,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_range_reads": {
+      "ms": 1000,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_rate_capability_corpus": {
+      "ms": 400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_raw_cache_layout": {
+      "ms": 700,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_run_backend_tests": {
+      "ms": 500,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_runtime_package": {
+      "ms": 4200,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_scientific_cache_compatibility": {
+      "ms": 3000,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_scientific_preparation": {
+      "ms": 11500,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_settings": {
+      "ms": 1000,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_source_and_replicates": {
+      "ms": 300,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_source_monitor": {
+      "ms": 400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_source_readability": {
+      "ms": 400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_start_webapp": {
+      "ms": 11100,
+      "reason": "Starts and stops real launcher processes and ports."
+    },
+    "tests.test_startup_import_is_light": {
+      "ms": 7900,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_synthetic_neware": {
+      "ms": 400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_time_capacity_derived": {
+      "ms": 500,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_time_capacity_path": {
+      "ms": 6900,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_time_capacity_plan_memo": {
+      "ms": 400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_time_capacity_reference": {
+      "ms": 600,
+      "reason": "Private-corpus reference plots; skips without .local-regression (decision 15)."
+    },
+    "tests.test_time_capacity_reusable": {
+      "ms": 700,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_time_capacity_workers": {
+      "ms": 18200,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_timezone_archive": {
+      "ms": 1300,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_workbook_index": {
+      "ms": 22300,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    }
+  },
+  "modules": {
+    "tests.test_analysis_cache": {
+      "ms": 7700,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_analysis_cycle_pairing": {
+      "ms": 6800,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_analysis_engine": {
+      "ms": 60900,
+      "reason": "One real two-process Time/Capacity pool smoke (shared per module) and real cache builds of synthetic sources."
+    },
+    "tests.test_analysis_family_workers": {
+      "ms": 6500,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_analysis_staleness": {
+      "ms": 6700,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_app_startup": {
+      "ms": 9500,
+      "reason": "Real app startup in a fresh interpreter."
+    },
+    "tests.test_automation": {
+      "ms": 7000,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_benchmark_network_reads": {
+      "ms": 63700,
+      "reason": "Runs the benchmark script in a fresh interpreter per mode to prove it read-only and private (Spec 130)."
+    },
+    "tests.test_biologic_closure": {
+      "ms": 25500,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_biologic_repeated_executions": {
+      "ms": 7200,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_calc_and_cache": {
+      "ms": 8200,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_cell_picker_columns": {
+      "ms": 7500,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_check_and_update": {
+      "ms": 20600,
+      "reason": "Real Check and update jobs over grown synthetic recordings (Spec 132.2/132.3)."
+    },
+    "tests.test_cp_electrode_mapping": {
+      "ms": 9700,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_database_migrations": {
+      "ms": 8900,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_golden_analysis": {
+      "ms": 16900,
+      "reason": "The golden scientific guard: real sources through production parsing and analysis (decision 11)."
+    },
+    "tests.test_golden_approval_checkpoints": {
+      "ms": 15800,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_import_flow": {
+      "ms": 15000,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_import_search": {
+      "ms": 54900,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_import_search_damaged": {
+      "ms": 16600,
+      "reason": "Real header-reader child processes classify damaged and unreadable files (Spec 131)."
+    },
+    "tests.test_import_search_filters": {
+      "ms": 8200,
+      "reason": "One real pattern-search child killed at its deadline (Spec 064)."
+    },
+    "tests.test_import_search_header_pool": {
+      "ms": 18900,
+      "reason": "Real header-reader child processes with thread pools (Spec 127.1)."
+    },
+    "tests.test_import_search_headers": {
+      "ms": 16700,
+      "reason": "Real header-reader child processes: one smoke per crash, stall and restart rule (Spec 097/127.1)."
+    },
+    "tests.test_import_search_live": {
+      "ms": 50000,
+      "reason": "Real Windows change-notification watchers and spawned scan workers end to end (Spec 063); debounce windows already shortened."
+    },
+    "tests.test_import_search_parity": {
+      "ms": 48300,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_incremental_cache": {
+      "ms": 55700,
+      "reason": "Byte-identity of incremental and full cache builds: real cache.build per growth point, one golden chain kept as the real-data guard (Spec 132.4)."
+    },
+    "tests.test_library_database": {
+      "ms": 33800,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_access_guard": {
+      "ms": 41000,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_bridge_protocol": {
+      "ms": 58400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_bulk_raw": {
+      "ms": 46200,
+      "reason": "One real spawned raw-data build and a fresh-interpreter import check (Spec 126.16)."
+    },
+    "tests.test_mcp_client_approvals": {
+      "ms": 36800,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_connector": {
+      "ms": 17500,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_cycles_completion": {
+      "ms": 22100,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_family_golden_parity": {
+      "ms": 6300,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_family_tasks": {
+      "ms": 17500,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_figure_style": {
+      "ms": 9700,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_library_changes": {
+      "ms": 15400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_protocol": {
+      "ms": 9500,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_question_set": {
+      "ms": 8700,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_review2_golden": {
+      "ms": 8000,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_review3_timecap": {
+      "ms": 8800,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_saved_analysis": {
+      "ms": 7900,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_sources_e2e": {
+      "ms": 67300,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_sources_imports": {
+      "ms": 17200,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_sources_notes": {
+      "ms": 9100,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_sources_review2": {
+      "ms": 12900,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_sources_review3": {
+      "ms": 6500,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_sources_review4": {
+      "ms": 7100,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_sources_review5": {
+      "ms": 18300,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_sources_review6": {
+      "ms": 12200,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_tasks": {
+      "ms": 11700,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_time_capacity": {
+      "ms": 6900,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mcp_visibility": {
+      "ms": 10200,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_mixed_parser_integration": {
+      "ms": 14000,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_network_import": {
+      "ms": 55700,
+      "reason": "Real staged and direct cache builds; every golden source builds identically staged and direct (Spec 128)."
+    },
+    "tests.test_neware_excel": {
+      "ms": 39000,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_portable_analysis": {
+      "ms": 52200,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_preflight_script": {
+      "ms": 12700,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_process_priority": {
+      "ms": 18000,
+      "reason": "Real child processes check their Windows priority."
+    },
+    "tests.test_profile_analysis_families": {
+      "ms": 41400,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_scientific_cache_compatibility": {
+      "ms": 21600,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_scientific_preparation": {
+      "ms": 13000,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_start_webapp": {
+      "ms": 27300,
+      "reason": "Starts and stops real launcher processes and ports."
+    },
+    "tests.test_startup_import_is_light": {
+      "ms": 7900,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_time_capacity_path": {
+      "ms": 15500,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_time_capacity_reference": {
+      "ms": 37700,
+      "reason": "Private-corpus reference plots; skips without .local-regression (decision 15)."
+    },
+    "tests.test_time_capacity_workers": {
+      "ms": 30900,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    },
+    "tests.test_workbook_index": {
+      "ms": 28800,
+      "reason": "Spec 134: not yet reduced; real cache builds (about 0.1 s each), golden parsing or real child processes. Listed in the review document's remaining work."
+    }
+  },
+  "_measured": "Limits below are the times of the 2026-12-11 full run with 16 loaded workers (after Parts B-E), rounded up to 100 ms; GitHub fails only above ten times these."
 }

@@ -332,7 +332,14 @@ class Budget:
     modules: dict[str, float]
 
     def for_test(self, test_id: str) -> float:
-        """The limit for a test: its own entry, else its class's or module's, else the default."""
+        """The limit for a test: its own entry, else its class's or module's, else the default.
+
+        A frontend test id is ``file.test.ts::name``; its file is its module.
+        """
+        if test_id in self.tests:
+            return self.tests[test_id]
+        if "::" in test_id:
+            return self.tests.get(test_id.split("::", 1)[0], self.test_ms)
         parts = test_id.split(".")
         for end in range(len(parts), 0, -1):
             key = ".".join(parts[:end])
