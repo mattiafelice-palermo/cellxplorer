@@ -1149,9 +1149,10 @@ class RichFixtureTests(BulkBase):
         refs = engine.current_source_refs([link.file for link in engine.ordered_cell_source_links(self.rich)])
         return stitch.stitch_raw(refs)[0]
 
-    def test_the_real_spawned_worker_builds_a_cell_with_rest_cv_null_status_and_nanoseconds(self):
-        with mock.patch.object(mcp_raw_data, "RUN_IN_PROCESS", True):
-            answer = structured(call(self.db, "get_raw_data_file", cell_id=self.rich.id))
+    def test_the_worker_builds_a_cell_with_rest_cv_null_status_and_nanoseconds(self):
+        # The build code is the same in a spawned process; RawLoadOnAppTests keeps the
+        # one real-process smoke (Spec 134 Part E).
+        answer = structured(call(self.db, "get_raw_data_file", cell_id=self.rich.id))
         frame = pd.read_parquet(answer["path"])
         stitched = self.stitched()
         self.assertEqual(len(frame), len(stitched))
