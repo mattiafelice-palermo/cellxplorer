@@ -28,7 +28,7 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
-## Unreleased
+## 0.29.0-alpha.81 - 2026-12-11
 
 ### Bug fixes
 
