@@ -1,0 +1,7 @@
+{
+  "_doc": "Spec 134 decision 14. Every test meets default_test_ms and every module default_module_ms (import, fixtures and tests, without interpreter start), unless listed here with its reason. Keys are a test id, a class (module.Class) or a module. The runner warns locally and, on GitHub, fails anything over 10x its limit.",
+  "default_test_ms": 100,
+  "default_module_ms": 2000,
+  "tests": {},
+  "modules": {}
+}

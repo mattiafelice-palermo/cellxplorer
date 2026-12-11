@@ -1,6 +1,7 @@
 # 134 — Fast tests and one preflight
 
-**Status:** Draft, not started.
+**Status:** In progress on `feature/fast-tests`.
+**Review document:** [134-fast-tests-and-one-preflight-review.md](reviews/134-fast-tests-and-one-preflight-review.md).
 **Branch:** `feature/fast-tests`, from `main` (0.29.0-alpha.80 or later).
 **Version on completion:** the next alpha after the branch point (do not tag or publish).
 **Requested by:** the owner, 2026-12-11: "The pre-flight and testing in the latest releases has

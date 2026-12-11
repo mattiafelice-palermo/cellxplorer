@@ -205,6 +205,7 @@ outputs such as `node_modules/`, `frontend/dist/`, `build/`, `dist/`, `src-tauri
 Cellxplorer/
 ├── backend/
 │   ├── requirements.txt
+│   ├── requirements-dev.txt        Development-only tools (coverage.py for the Spec 134 coverage guard)
 │   └── app/
 │       ├── main.py, config.py, db.py, models.py, responses.py
 │       ├── mcp_guide.py            AI assistant working guide: connect instructions, get_working_guide, cellxplorer://guide (Spec 126.19)
@@ -466,6 +467,7 @@ Cellxplorer/
 │                                   cellPickerColumns, plotToolbar, plotNavigation, plotEditTargets, sampleFolders and
 │                                   sampleRowDrawing tests (Spec 133)
 ├── tests/                          Python backend and domain tests
+│   ├── test_time_budget.json       Per-test (100 ms) and per-module (2 s) time budget and its justified exceptions (Spec 134)
 │   ├── biologic_mpr_fixture.py     Synthetic BioLogic MPR/GCPL byte fixtures (Specs 041.1/041.2)
 │   ├── golden_analysis_support.py  Golden corpus harness, comparator, fixture installer
 │   ├── test_golden_approval_checkpoints.py  Fail-closed scientific/privacy approval checks
@@ -653,7 +655,10 @@ Cellxplorer/
 │   ├── release_channel_policy.py   Future-Stable Beta/Alpha release gate (Specs 023/053.2)
 │   ├── release_channels.py         Manifest-only three-channel branch contract gate (Specs 023/053.2)
 │   ├── verify_updater_manifest.py  Channel-aware latest.json validation
-│   └── run_backend_tests.py        Unified bounded backend/frontend test runner for preflight; deep checkouts get a short temp data root
+│   ├── run_backend_tests.py        Unified bounded backend/frontend test runner for preflight; deep checkouts get a short temp data root;
+│   │                               per-test timing report, time budget, coverage option and long-lived module workers (Spec 134)
+│   ├── test_worker.py              Runs test modules and records each test's time; one module, or many in a long-lived worker (Spec 134)
+│   └── test_worker_state.py        Process-wide state a long-lived worker resets between modules (Spec 134)
 ├── .github/workflows/              GitHub Actions CI and release automation
 │   ├── preflight.yml               Clean Windows preflight on main pushes
 │   └── release.yml                 Signed Stable/Beta/Alpha publishing on v* tags (Specs 019/023/053.2)

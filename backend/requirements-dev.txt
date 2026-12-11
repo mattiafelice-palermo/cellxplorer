@@ -1,0 +1,5 @@
+# Development-only tools, never bundled with the app.
+#
+# coverage.py measures line coverage of backend/app for the Spec 134 coverage guard:
+#   python scripts/run_backend_tests.py --coverage <file>
+coverage==7.13.0

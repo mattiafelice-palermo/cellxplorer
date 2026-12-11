@@ -1,9 +1,11 @@
+"""The shared test runner: task order, workers, timing reports and the time budget (Spec 134)."""
+
 from backend.app.services.filesystem_cleanup import TemporaryDirectory
-import io
 import importlib.util
+import io
+import json
 import os
 import sys
-import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -11,11 +13,11 @@ from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT_PATH = ROOT / "scripts" / "run_backend_tests.py"
+SCRIPTS = ROOT / "scripts"
 
 
-def load_runner():
-    spec = importlib.util.spec_from_file_location("run_backend_tests", SCRIPT_PATH)
+def load_script(name: str):
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
     sys.modules[spec.name] = module
@@ -23,202 +25,357 @@ def load_runner():
     return module
 
 
-runner = load_runner()
+runner = load_script("run_backend_tests")
+worker = load_script("test_worker")
+worker_state = load_script("test_worker_state")
 
 
-class RunBackendTestsTests(unittest.TestCase):
-    def make_runner_repo(self, root: Path) -> None:
-        (root / "tests").mkdir()
-        (root / "frontend" / "tests").mkdir(parents=True)
-        for name in ("test_alpha.py", "test_beta.py"):
-            (root / "tests" / name).write_text("", encoding="utf-8")
-        for name in ("a.test.ts", "b.test.ts"):
-            (root / "frontend" / "tests" / name).write_text("", encoding="utf-8")
+def make_runner_repo(root: Path, *, isolated: str = "") -> None:
+    (root / "tests").mkdir()
+    (root / "frontend" / "tests").mkdir(parents=True)
+    (root / "tests" / "test_alpha.py").write_text(isolated, encoding="utf-8")
+    (root / "tests" / "test_beta.py").write_text("", encoding="utf-8")
+    for name in ("a.test.ts", "b.test.ts"):
+        (root / "frontend" / "tests" / name).write_text("", encoding="utf-8")
 
-    def test_run_module_preserves_unique_cellxplorer_data(self):
+
+def module_report(module: str, tests=(), *, ok=True, import_s=0.01, run_s=0.02) -> dict:
+    return {
+        "module": module,
+        "ok": ok,
+        "tests_run": len(tests),
+        "import_s": import_s,
+        "run_s": run_s,
+        "fixture_s": 0.0,
+        "tests": [list(item) for item in tests],
+        "class_fixtures": {},
+    }
+
+
+class FakeWorker:
+    """Stands in for a ``test_worker.py --serve`` process."""
+
+    started: list[int] = []
+    ran: list[tuple[int, str]] = []
+    failing: set[str] = set()
+
+    def __init__(self, options, index):
+        self.options = options
+        self.index = index
+        self.ready = True
+        FakeWorker.started.append(index)
+
+    def run(self, module):
+        FakeWorker.ran.append((self.index, module))
+        ok = module not in FakeWorker.failing
+        detail = "" if ok else "module failure detail"
+        return (0 if ok else 1), detail, module_report(module, [(f"{module}.T.test", 0.001, "ok")], ok=ok)
+
+    def close(self):
+        pass
+
+
+def fake_frontend(*, node_executable, root, test_path, junit_path=None):
+    label = test_path.relative_to(root).as_posix()
+    failing = "b.test.ts" in label and FAIL_FRONTEND
+    return label, (1 if failing else 0), ("frontend failure detail" if failing else ""), 0.01
+
+
+FAIL_FRONTEND = False
+
+
+class RunnerMainTests(unittest.TestCase):
+    def setUp(self):
+        FakeWorker.started = []
+        FakeWorker.ran = []
+        FakeWorker.failing = set()
+        global FAIL_FRONTEND
+        FAIL_FRONTEND = False
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def run_main(self, argv, *, isolated=""):
+        make_runner_repo(self.root, isolated=isolated)
+        isolated_calls: list[dict] = []
+
+        def fake_isolated(**kwargs):
+            isolated_calls.append(kwargs)
+            report = runner.module_report_path(kwargs["data_dir"])
+            report.parent.mkdir(parents=True, exist_ok=True)
+            report.write_text(json.dumps(module_report(kwargs["module"])), encoding="utf-8")
+            return kwargs["module"], 0, "", str(kwargs["data_dir"]), 0.01
+
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(runner, "repo_root", return_value=self.root),
+            mock.patch.object(runner, "ModuleWorker", FakeWorker),
+            mock.patch.object(runner, "run_frontend_test", side_effect=fake_frontend),
+            mock.patch.object(runner, "run_module_timed", side_effect=fake_isolated),
+            mock.patch.dict(os.environ, {"GITHUB_ACTIONS": ""}),
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+        ):
+            code = runner.main(
+                [
+                    "--node",
+                    "node.exe",
+                    "--data-root",
+                    str(self.root / "data"),
+                    "--report",
+                    str(self.root / "report.json"),
+                    *argv,
+                ]
+            )
+        return code, stdout.getvalue(), stderr.getvalue(), isolated_calls
+
+    def test_backend_modules_share_workers_and_frontend_files_share_the_pool(self):
+        code, out, _err, isolated = self.run_main(["--jobs", "2", "--isolation", "worker"])
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(module for _index, module in FakeWorker.ran), ["tests.test_alpha", "tests.test_beta"])
+        self.assertLessEqual(len(FakeWorker.started), 2)
+        self.assertEqual(isolated, [])
+        self.assertIn("PASS frontend/tests/a.test.ts", out)
+        self.assertIn("All 4 backend/frontend test files/modules passed.", out)
+        self.assertIn("Slowest tests:", out)
+        report = json.loads((self.root / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            [item["name"] for item in report["modules"]],
+            ["frontend/tests/a.test.ts", "frontend/tests/b.test.ts", "tests.test_alpha", "tests.test_beta"],
+        )
+
+    def test_isolated_modules_get_their_own_process(self):
+        code, _out, _err, isolated = self.run_main(["--jobs", "1", "--isolation", "worker"], isolated="ISOLATED_PROCESS = True\n")
+        self.assertEqual(code, 0)
+        self.assertEqual([call["module"] for call in isolated], ["tests.test_alpha"])
+        self.assertEqual([module for _index, module in FakeWorker.ran], ["tests.test_beta"])
+
+    def test_process_per_module_runs_every_backend_module_alone(self):
+        code, _out, _err, isolated = self.run_main(["--jobs", "2", "--process-per-module"])
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(call["module"] for call in isolated), ["tests.test_alpha", "tests.test_beta"])
+        self.assertEqual(FakeWorker.ran, [])
+
+    def test_each_module_gets_its_own_data_folder(self):
+        code, _out, _err, isolated = self.run_main(["--jobs", "2", "--process-per-module"])
+        self.assertEqual(code, 0)
+        folders = {str(call["data_dir"]) for call in isolated}
+        self.assertEqual(len(folders), 2)
+
+    def test_named_modules_run_alone(self):
+        code, out, _err, _isolated = self.run_main(["--isolation", "worker", "tests/test_beta.py"])
+        self.assertEqual(code, 0)
+        self.assertEqual([module for _index, module in FakeWorker.ran], ["tests.test_beta"])
+        self.assertIn("All 1 backend test modules passed.", out)
+
+    def test_unknown_module_is_refused(self):
+        code, _out, err, _isolated = self.run_main(["tests.test_missing"])
+        self.assertEqual(code, 1)
+        self.assertIn("Unknown test modules: tests.test_missing", err)
+
+    def test_failures_name_the_exact_module_and_file(self):
+        global FAIL_FRONTEND
+        FAIL_FRONTEND = True
+        FakeWorker.failing = {"tests.test_beta"}
+        code, _out, err, _isolated = self.run_main(["--jobs", "3", "--isolation", "worker"])
+        self.assertEqual(code, 1)
+        self.assertIn("=== frontend/tests/b.test.ts ===", err)
+        self.assertIn("frontend failure detail", err)
+        self.assertIn("=== tests.test_beta ===", err)
+        self.assertIn("module failure detail", err)
+
+    def test_skip_frontend_tests_keeps_backend_modules(self):
+        code, out, _err, _isolated = self.run_main(["--jobs", "2", "--isolation", "worker", "--skip-frontend-tests"])
+        self.assertEqual(code, 0)
+        self.assertIn(runner.FRONTEND_POLICY_SKIP_MESSAGE, out)
+        self.assertIn("All 2 backend test modules passed.", out)
+
+    def test_last_report_orders_the_longest_module_first(self):
+        (self.root / "report.json").write_text(
+            json.dumps({"modules": [{"name": "tests.test_beta", "duration_s": 9.0}]}), encoding="utf-8"
+        )
+        code, _out, _err, _isolated = self.run_main(["--jobs", "1", "--isolation", "worker", "--skip-frontend-tests"])
+        self.assertEqual(code, 0)
+        self.assertEqual([module for _index, module in FakeWorker.ran], ["tests.test_beta", "tests.test_alpha"])
+
+
+class RunnerHelperTests(unittest.TestCase):
+    def test_run_module_gives_the_worker_its_data_folder_and_report(self):
+        observed = {}
+
+        def fake_run(command, cwd, env, capture_output, text, shell):
+            observed["command"] = command
+            observed["env"] = env
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with TemporaryDirectory() as temp_dir:
+            data_dir = Path(temp_dir) / "data" / "tests-test_alpha"
+            with mock.patch.object(runner.subprocess, "run", side_effect=fake_run):
+                result = runner.run_module(
+                    python_executable=sys.executable,
+                    root=ROOT,
+                    module="tests.test_alpha",
+                    data_dir=data_dir,
+                    backend_jobs=2,
+                )
+        self.assertEqual(result[3], str(data_dir))
+        self.assertEqual(observed["env"]["CELLXPLORER_DATA"], str(data_dir))
+        self.assertIn("--module", observed["command"])
+        self.assertEqual(
+            observed["command"][observed["command"].index("--report") + 1],
+            str(runner.module_report_path(data_dir)),
+        )
+
+    def test_split_selection_accepts_names_paths_and_frontend_files(self):
+        backend, frontend = runner.split_selection(
+            ROOT, ["tests.test_a", "tests\\test_b.py", "test_c", "frontend/tests/x.test.ts"]
+        )
+        self.assertEqual(backend, ["tests.test_a", "tests.test_b", "tests.test_c"])
+        self.assertEqual(frontend, [ROOT / "frontend" / "tests" / "x.test.ts"])
+
+    def test_isolated_marker_must_be_a_whole_line(self):
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             (root / "tests").mkdir()
-            (root / "tests" / "test_alpha.py").write_text("", encoding="utf-8")
-            (root / "tests" / "test_beta.py").write_text("", encoding="utf-8")
+            (root / "tests" / "test_a.py").write_text("ISOLATED_PROCESS = True\n", encoding="utf-8")
+            (root / "tests" / "test_b.py").write_text("# ISOLATED_PROCESS = True is not set\n", encoding="utf-8")
+            self.assertEqual(runner.isolated_modules(root, ["tests.test_a", "tests.test_b"]), {"tests.test_a"})
 
-            observed: dict[str, str] = {}
-
-            def fake_run(command, cwd, env, capture_output, text, shell):
-                module = command[-1]
-                observed[module] = env["CELLXPLORER_DATA"]
-                return mock.Mock(returncode=0, stdout="", stderr="")
-
-            with mock.patch.object(runner.subprocess, "run", side_effect=fake_run):
-                jobs = runner.effective_backend_jobs(2, 2)
-                first = runner.run_module(
-                    python_executable=sys.executable,
-                    root=root,
-                    module="tests.test_alpha",
-                    data_dir=root / "data" / "tests-test_alpha",
-                    backend_jobs=jobs,
-                )
-                second = runner.run_module(
-                    python_executable=sys.executable,
-                    root=root,
-                    module="tests.test_beta",
-                    data_dir=root / "data" / "tests-test_beta",
-                    backend_jobs=jobs,
-                )
-
-            self.assertNotEqual(first[3], second[3])
-            self.assertEqual(first[3], str(root / "data" / "tests-test_alpha"))
-            self.assertEqual(second[3], str(root / "data" / "tests-test_beta"))
-            self.assertEqual(observed["tests.test_alpha"], first[3])
-            self.assertEqual(observed["tests.test_beta"], second[3])
-
-    def test_ndax_budget_reduces_when_backend_parallelism_is_high(self):
+    def test_ndax_budget_reduces_when_test_parallelism_is_high(self):
         with mock.patch.dict(os.environ, {"CELLXPLORER_PREFLIGHT_CPU_BUDGET": "8"}, clear=False):
             self.assertLess(runner.ndax_worker_budget(8), runner.ndax_worker_budget(1))
 
-    def test_runner_submits_deterministic_discovery_order(self):
-        with TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
-            self.make_runner_repo(root)
-            observed: list[str] = []
-
-            def fake_run(command, cwd, env, capture_output, text, shell):
-                if "--test" in command:
-                    observed.append(Path(command[-1]).relative_to(root).as_posix())
-                else:
-                    observed.append(command[-1])
-                return mock.Mock(returncode=0, stdout="", stderr="")
-
-            with (
-                mock.patch.object(runner, "repo_root", return_value=root),
-                mock.patch.object(runner.subprocess, "run", side_effect=fake_run),
-                redirect_stdout(io.StringIO()),
-            ):
-                code = runner.main(
-                    ["--jobs", "1", "--node", "node.exe", "--data-root", str(root / "data")]
-                )
-
-            self.assertEqual(code, 0)
-            self.assertEqual(
-                observed,
-                [
-                    "tests.test_alpha",
-                    "tests.test_beta",
-                    "frontend/tests/a.test.ts",
-                    "frontend/tests/b.test.ts",
-                ],
-            )
-
-    def test_effective_backend_jobs_respects_cpu_budget(self):
+    def test_jobs_respect_the_cpu_budget_and_the_sixteen_cap(self):
         with mock.patch.dict(os.environ, {"CELLXPLORER_PREFLIGHT_CPU_BUDGET": "4"}, clear=False):
             self.assertEqual(runner.effective_backend_jobs(16, 20), 4)
-
-    def test_default_jobs_restores_sixteen_worker_cap(self):
-        with mock.patch.dict(os.environ, {"CELLXPLORER_PREFLIGHT_CPU_BUDGET": "16"}, clear=False):
+        with mock.patch.dict(os.environ, {"CELLXPLORER_PREFLIGHT_CPU_BUDGET": "32"}, clear=False):
             self.assertEqual(runner.default_jobs(), 16)
 
-    def test_backend_and_frontend_files_share_one_bounded_pool(self):
+    def test_junit_report_gives_each_frontend_test_its_time(self):
+        with TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "a.xml"
+            path.write_text(
+                '<testsuites><testsuite name="s">'
+                '<testcase name="one" time="0.25"/>'
+                '<testcase name="two" time="0.001"><failure/></testcase>'
+                '<testcase name="three" time="0"><skipped/></testcase>'
+                "</testsuite></testsuites>",
+                encoding="utf-8",
+            )
+            report = runner.read_junit_report(path, "frontend/tests/a.test.ts")
+        self.assertEqual(
+            report["tests"],
+            [
+                ["frontend/tests/a.test.ts::one", 0.25, "ok"],
+                ["frontend/tests/a.test.ts::two", 0.001, "fail"],
+                ["frontend/tests/a.test.ts::three", 0.0, "skip"],
+            ],
+        )
+
+
+class TimeBudgetTests(unittest.TestCase):
+    def write_budget(self, root: Path, payload: dict) -> None:
+        (root / "tests").mkdir(exist_ok=True)
+        (root / "tests" / "test_time_budget.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    def test_entries_need_a_reason(self):
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            self.make_runner_repo(root)
-            observed: list[tuple[list[str], dict[str, str]]] = []
+            self.write_budget(root, {"tests": {"tests.test_a.T.test_x": {"ms": 500}}})
+            with self.assertRaisesRegex(ValueError, "needs a reason"):
+                runner.load_budget(root)
 
-            def fake_run(command, cwd, env, capture_output, text, shell):
-                observed.append((command, env))
-                return mock.Mock(returncode=0, stdout="", stderr="")
+    def test_most_specific_entry_wins(self):
+        budget = runner.Budget(
+            test_ms=100,
+            module_ms=2000,
+            tests={"tests.test_a": 300.0, "tests.test_a.T.test_slow": 900.0},
+            modules={},
+        )
+        self.assertEqual(budget.for_test("tests.test_a.T.test_slow"), 900.0)
+        self.assertEqual(budget.for_test("tests.test_a.T.test_other"), 300.0)
+        self.assertEqual(budget.for_test("tests.test_b.T.test"), 100.0)
 
-            real_pool = runner.ThreadPoolExecutor
-            pool_sizes: list[int] = []
+    def test_only_ten_times_over_fails_and_only_when_enforced(self):
+        budget = runner.Budget(test_ms=100, module_ms=2000, tests={}, modules={})
+        result = runner.TaskResult(
+            "tests.test_a",
+            "backend",
+            0,
+            "",
+            1.0,
+            report=module_report(
+                "tests.test_a",
+                [("tests.test_a.T.fast", 0.05, "ok"), ("tests.test_a.T.slow", 0.5, "ok"), ("tests.test_a.T.huge", 1.5, "ok"), ("tests.test_a.T.skipped", 9, "skip")],
+                import_s=0.5,
+                run_s=2.0,
+            ),
+        )
+        findings = runner.check_budget([result], budget)
+        self.assertEqual([item.name for item in findings], ["tests.test_a.T.huge", "tests.test_a.T.slow", "tests.test_a"])
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(runner.report_budget(findings, enforce=False), 0)
+            self.assertEqual(runner.report_budget(findings, enforce=True), 1)
+            self.assertEqual(runner.report_budget(findings[1:], enforce=True), 0)
 
-            class RecordingPool:
-                def __init__(self, max_workers):
-                    pool_sizes.append(max_workers)
-                    self._pool = real_pool(max_workers=max_workers)
+    def test_the_repository_budget_file_is_valid(self):
+        budget = runner.load_budget(ROOT)
+        self.assertEqual(budget.test_ms, 100)
+        self.assertEqual(budget.module_ms, 2000)
 
-                def __enter__(self):
-                    return self._pool.__enter__()
 
-                def __exit__(self, exc_type, exc, traceback):
-                    return self._pool.__exit__(exc_type, exc, traceback)
+class WorkerTests(unittest.TestCase):
+    def test_timed_result_records_every_test_and_its_outcome(self):
+        class Sample(unittest.TestCase):
+            def test_ok(self):
+                pass
 
-            stdout = io.StringIO()
-            with (
-                mock.patch.object(runner, "repo_root", return_value=root),
-                mock.patch.object(runner.subprocess, "run", side_effect=fake_run),
-                mock.patch.object(runner, "ThreadPoolExecutor", RecordingPool),
-                redirect_stdout(stdout),
-            ):
-                code = runner.main(
-                    ["--jobs", "2", "--node", "node.exe", "--data-root", str(root / "data")]
-                )
+            def test_fails(self):
+                self.fail("no")
 
-            self.assertEqual(code, 0)
-            self.assertEqual(pool_sizes, [2])
-            backend_commands = [command for command, _env in observed if "-m" in command]
-            frontend_commands = [command for command, _env in observed if "--test" in command]
-            self.assertEqual(len(backend_commands), 2)
-            self.assertEqual(len(frontend_commands), 2)
-            data_roots = {
-                env["CELLXPLORER_DATA"]
-                for command, env in observed
-                if "-m" in command
-            }
-            self.assertEqual(len(data_roots), 2)
-            output = stdout.getvalue()
-            self.assertIn("PASS frontend/tests/", output)
-            self.assertIn("Slowest test files/modules:", output)
-            self.assertIn("All 4 backend/frontend test files/modules passed.", output)
+            @unittest.skip("not here")
+            def test_skipped(self):
+                pass
 
-    def test_frontend_failure_names_exact_file(self):
+        suite = unittest.defaultTestLoader.loadTestsFromTestCase(Sample)
+        result = unittest.TextTestRunner(stream=io.StringIO(), resultclass=worker.TimedResult).run(suite)
+        outcomes = {test_id.rsplit(".", 1)[1]: outcome for test_id, _seconds, outcome in result.timings}
+        self.assertEqual(outcomes, {"test_ok": "ok", "test_fails": "fail", "test_skipped": "skip"})
+        self.assertTrue(all(seconds >= 0 for _id, seconds, _outcome in result.timings))
+
+    def test_rebase_moves_paths_and_database_urls_under_the_old_root_only(self):
+        old = os.path.join("C:" + os.sep, "data", "one")
+        new = os.path.join("C:" + os.sep, "data", "two")
+        self.assertEqual(worker_state._rebase(Path(old) / "cache", old, new), Path(new) / "cache")
+        self.assertIsNone(worker_state._rebase(Path(old + "x") / "cache", old, new))
+        url = "sqlite:///" + old.replace(os.sep, "/") + "/cellxplorer.db"
+        self.assertEqual(
+            worker_state._rebase(url, old, new),
+            "sqlite:///" + new.replace(os.sep, "/") + "/cellxplorer.db",
+        )
+        self.assertIsNone(worker_state._rebase("unrelated", old, new))
+        self.assertIsNone(worker_state._rebase(42, old, new))
+
+    def test_worker_state_restores_the_environment_and_working_folder(self):
+        state = worker_state.WorkerState(root=ROOT)
+        cwd = os.getcwd()
         with TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
-            self.make_runner_repo(root)
-
-            def fake_run(command, cwd, env, capture_output, text, shell):
-                if any("b.test.ts" in part for part in command):
-                    return mock.Mock(returncode=1, stdout="", stderr="frontend failure detail")
-                return mock.Mock(returncode=0, stdout="", stderr="")
-
-            stdout = io.StringIO()
-            stderr = io.StringIO()
-            with (
-                mock.patch.object(runner, "repo_root", return_value=root),
-                mock.patch.object(runner.subprocess, "run", side_effect=fake_run),
-                redirect_stdout(stdout),
-                redirect_stderr(stderr),
-            ):
-                code = runner.main(
-                    ["--jobs", "3", "--node", "node.exe", "--data-root", str(root / "data")]
-                )
-
-            self.assertEqual(code, 1)
-            self.assertIn("FAIL frontend/tests/b.test.ts", stderr.getvalue())
-            self.assertIn("=== frontend/tests/b.test.ts ===", stderr.getvalue())
-            self.assertIn("frontend failure detail", stderr.getvalue())
-            self.assertIn("frontend/tests/b.test.ts", stdout.getvalue())
-
-    def test_skip_frontend_tests_keeps_backend_tasks_in_pool(self):
-        with TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
-            self.make_runner_repo(root)
-            observed: list[list[str]] = []
-
-            def fake_run(command, cwd, env, capture_output, text, shell):
-                observed.append(command)
-                return mock.Mock(returncode=0, stdout="", stderr="")
-
-            stdout = io.StringIO()
-            with (
-                mock.patch.object(runner, "repo_root", return_value=root),
-                mock.patch.object(runner.subprocess, "run", side_effect=fake_run),
-                redirect_stdout(stdout),
-            ):
-                code = runner.main(["--jobs", "2", "--skip-frontend-tests"])
-
-            self.assertEqual(code, 0)
-            self.assertEqual(len(observed), 2)
-            self.assertIn(runner.FRONTEND_POLICY_SKIP_MESSAGE, stdout.getvalue())
-            self.assertIn("All 2 backend test modules passed.", stdout.getvalue())
+            with mock.patch.dict(sys.modules, {}, clear=False):
+                for package in worker_state.APP_PACKAGES:
+                    sys.modules.pop(f"{package}.config", None)
+                try:
+                    state.before_module(Path(temp_dir) / "m", {"EXTRA": "1"})
+                    self.assertEqual(os.environ["CELLXPLORER_DATA"], str(Path(temp_dir) / "m"))
+                    self.assertEqual(os.environ["EXTRA"], "1")
+                    os.environ["LEFT_BEHIND"] = "x"
+                    os.chdir(temp_dir)
+                finally:
+                    saved_modules = {name: module for name, module in sys.modules.items() if worker_state._is_test_module(name)}
+                    state.after_module()
+                    sys.modules.update(saved_modules)
+        self.assertNotIn("LEFT_BEHIND", os.environ)
+        self.assertNotIn("EXTRA", os.environ)
+        self.assertEqual(os.getcwd(), cwd)
 
 
 if __name__ == "__main__":
