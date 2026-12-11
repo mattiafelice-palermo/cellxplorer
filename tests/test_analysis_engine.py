@@ -183,7 +183,7 @@ class AnalysisEngineTests(unittest.TestCase):
             # ".ndax" gives `cache.build` a recognizable extension for
             # per-source parser identity (Spec 040.3); `fake_parse` still
             # resolves by stem, which strips exactly that one extension.
-            cache_assets.build_synthetic(h, cls.FRAMES[h])
+            cache_assets.build_synthetic(cache, h, cls.FRAMES[h])
 
     @classmethod
     def tearDownClass(cls):
@@ -290,7 +290,7 @@ class AnalysisEngineTests(unittest.TestCase):
     def _add_cached_cell(self, name: str, source_hash: str, frame: pd.DataFrame) -> Cell:
         self.FRAMES[source_hash] = frame
         remove_tree(cache.raw_path(source_hash).parent, ignore_errors=True)
-        cache_assets.build_synthetic(source_hash, self.FRAMES[source_hash])
+        cache_assets.build_synthetic(cache, source_hash, self.FRAMES[source_hash])
         cell = Cell(name=name)
         self.db.add(cell)
         self.db.flush()
@@ -3915,7 +3915,7 @@ class AnalysisEngineTests(unittest.TestCase):
         file_hash = "9c" * 32
         cell = self._make_pinned_cell(file_hash)
         self.FRAMES[file_hash] = synth_raw(2, 2.0, 0.004)
-        cache_assets.build_synthetic(file_hash, self.FRAMES[file_hash])
+        cache_assets.build_synthetic(cache, file_hash, self.FRAMES[file_hash])
         try:
             legacy_provenance = {
                 "calc_version": cache.CALC_VERSION,
@@ -4095,7 +4095,7 @@ class AnalysisEngineTests(unittest.TestCase):
                 import shutil
 
                 remove_tree(cache.raw_path(h).parent)
-            cache_assets.build_synthetic(h, self.FRAMES[h])
+            cache_assets.build_synthetic(cache, h, self.FRAMES[h])
 
         cell = Cell(name="multi")
         self.db.add(cell)
@@ -4519,7 +4519,7 @@ class MultiVoltageTimeCapacityTests(unittest.TestCase):
             d = cache.raw_path(h).parent
             if d.exists():
                 remove_tree(d)
-            cache_assets.build_synthetic(h, cls.FRAMES[h])
+            cache_assets.build_synthetic(cache, h, cls.FRAMES[h])
 
     @classmethod
     def tearDownClass(cls):

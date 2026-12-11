@@ -72,7 +72,7 @@ class ReadToolsBase(unittest.TestCase):
             directory = cache.raw_path(source_hash).parent
             if directory.exists():
                 remove_tree(directory)
-            cache_assets.build_synthetic(source_hash, cls.FRAMES[source_hash])
+            cache_assets.build_synthetic(cache, source_hash, cls.FRAMES[source_hash])
 
     @classmethod
     def tearDownClass(cls):

@@ -9,6 +9,10 @@ copy that folder into the current cache instead of building again.
 The key holds everything the build depends on: the source hash and path, the
 frame's content (values, index, columns and dtypes), the source's parser
 identity and the calc version. Anything else changes the key and builds anew.
+
+Tests import the app both as ``app.services`` and as ``backend.app.services``,
+which are separate module objects with their own ``CACHE_DIR``. Callers pass
+their own ``cache`` module so the build lands where their patches point.
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ from __future__ import annotations
 import atexit
 import hashlib
 import shutil
+import sys
 import tempfile
 import threading
 from pathlib import Path
@@ -23,8 +28,6 @@ from unittest import mock
 
 import pandas as pd
 
-from backend.app.config import CALC_VERSION
-from backend.app.services import cache, parsing
 from backend.app.services.filesystem_cleanup import remove_tree
 
 _lock = threading.Lock()
@@ -47,15 +50,19 @@ def frame_digest(frame: pd.DataFrame) -> str:
     return digest.hexdigest()
 
 
-def build_synthetic(file_hash: str, frame: pd.DataFrame, source_path: str | None = None) -> dict:
-    """The cache of ``file_hash`` parsed as ``frame``, as ``cache.build`` makes it."""
+def build_synthetic(cache, file_hash: str, frame: pd.DataFrame, source_path: str | None = None) -> dict:
+    """The cache of ``file_hash`` parsed as ``frame``, as ``cache.build`` makes it.
+
+    ``cache`` is the caller's cache module (see the module note).
+    """
+    parsing = sys.modules[cache.__name__.rsplit(".", 1)[0] + ".parsing"]
     source_path = source_path or f"{file_hash}.ndax"
     key = (
         file_hash,
         source_path,
         frame_digest(frame),
         parsing.parser_identity(source_path),
-        CALC_VERSION,
+        cache.CALC_VERSION,
     )
     target = cache.raw_path(file_hash).parent
     with _lock:
