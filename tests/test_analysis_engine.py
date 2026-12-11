@@ -34,6 +34,43 @@ from app.services import time_capacity_path
 from tests.db_template import copy_schema  # noqa: E402
 
 
+# Spec 134: the process-pool tests share one real, warmed two-worker pool instead of
+# starting and warming their own (several seconds each). Production reuses its pool
+# across requests the same way. A test that breaks the pool gets a new one next time.
+_SHARED_POOL = None
+
+
+def _publish_shared_pool() -> None:
+    global _SHARED_POOL
+    time_capacity_workers.shutdown_time_capacity_worker_pool()
+    if _SHARED_POOL is None or getattr(_SHARED_POOL, "_broken", False):
+        if _SHARED_POOL is not None:
+            _SHARED_POOL.shutdown(wait=True, cancel_futures=True)
+        _SHARED_POOL = time_capacity_workers._new_pool(2)
+        time_capacity_workers._warm_pool(_SHARED_POOL, 2)
+    with time_capacity_workers._POOL_LOCK:
+        time_capacity_workers._POOL = _SHARED_POOL
+        time_capacity_workers._POOL_WORKERS = 2
+        time_capacity_workers._POOL_STATE = "ready"
+
+
+def _unpublish_shared_pool() -> None:
+    """Take the shared pool out of the module without stopping it."""
+    with time_capacity_workers._POOL_LOCK:
+        if time_capacity_workers._POOL is _SHARED_POOL:
+            time_capacity_workers._POOL = None
+            time_capacity_workers._POOL_WORKERS = None
+            time_capacity_workers._POOL_STATE = "stopped"
+    time_capacity_workers.shutdown_time_capacity_worker_pool()
+
+
+def tearDownModule() -> None:
+    global _SHARED_POOL
+    if _SHARED_POOL is not None:
+        _SHARED_POOL.shutdown(wait=True, cancel_futures=True)
+        _SHARED_POOL = None
+
+
 def analysis_protocol_header() -> dict[str, str]:
     return {
         "Step.Step_Info.Step1.Step_Type": "1",
@@ -1437,17 +1474,8 @@ class AnalysisEngineTests(unittest.TestCase):
             "display_mode": "consecutive",
             "max_points_per_cell": 100,
         }
-        pool = None
-        published = False
         try:
-            time_capacity_workers.shutdown_time_capacity_worker_pool()
-            pool = time_capacity_workers._new_pool(2)
-            time_capacity_workers._warm_pool(pool, 2)
-            with time_capacity_workers._POOL_LOCK:
-                time_capacity_workers._POOL = pool
-                time_capacity_workers._POOL_WORKERS = 2
-                time_capacity_workers._POOL_STATE = "ready"
-            published = True
+            _publish_shared_pool()
             kwargs = {
                 "viewport_width": 1200,
                 "precision": "full",
@@ -1485,9 +1513,7 @@ class AnalysisEngineTests(unittest.TestCase):
             process.pop("computed_at", None)
             self.assertEqual(process, serial)
         finally:
-            time_capacity_workers.shutdown_time_capacity_worker_pool()
-            if pool is not None and not published:
-                pool.shutdown(wait=True, cancel_futures=True)
+            _unpublish_shared_pool()
 
     def test_time_capacity_data_signature_includes_unit_scientific_inputs(self):
         cell = self.cells["c1"]
@@ -3040,17 +3066,8 @@ class AnalysisEngineTests(unittest.TestCase):
                 force_serial=True,
                 **worker_kwargs,
             )
-            pool = None
-            published = False
             try:
-                time_capacity_workers.shutdown_time_capacity_worker_pool()
-                pool = time_capacity_workers._new_pool(2)
-                time_capacity_workers._warm_pool(pool, 2)
-                with time_capacity_workers._POOL_LOCK:
-                    time_capacity_workers._POOL = pool
-                    time_capacity_workers._POOL_WORKERS = 2
-                    time_capacity_workers._POOL_STATE = "ready"
-                published = True
+                _publish_shared_pool()
                 process_decision = time_capacity_workers.ExecutionDecision(
                     "process",
                     2,
@@ -3086,9 +3103,7 @@ class AnalysisEngineTests(unittest.TestCase):
                         **worker_kwargs,
                     )
             finally:
-                time_capacity_workers.shutdown_time_capacity_worker_pool()
-                if pool is not None and not published:
-                    pool.shutdown(wait=True, cancel_futures=True)
+                _unpublish_shared_pool()
             self.assertIsNotNone(worker_serial)
             self.assertIsNotNone(worker_process)
             self.assertIsNotNone(worker_fallback)
@@ -3224,17 +3239,8 @@ class AnalysisEngineTests(unittest.TestCase):
             "display_mode": "consecutive",
             "max_points_per_cell": 4000,
         }
-        pool = None
-        published = False
         try:
-            time_capacity_workers.shutdown_time_capacity_worker_pool()
-            pool = time_capacity_workers._new_pool(2)
-            time_capacity_workers._warm_pool(pool, 2)
-            with time_capacity_workers._POOL_LOCK:
-                time_capacity_workers._POOL = pool
-                time_capacity_workers._POOL_WORKERS = 2
-                time_capacity_workers._POOL_STATE = "ready"
-            published = True
+            _publish_shared_pool()
             serial = time_capacity_workers.try_compute_time_capacity(
                 self.db,
                 deepcopy(spec),
@@ -3282,9 +3288,7 @@ class AnalysisEngineTests(unittest.TestCase):
             self.assertEqual(process["cell_traces"], serial["cell_traces"])
             self.assertEqual(fallback["cell_traces"], serial["cell_traces"])
         finally:
-            time_capacity_workers.shutdown_time_capacity_worker_pool()
-            if pool is not None and not published:
-                pool.shutdown(wait=True, cancel_futures=True)
+            _unpublish_shared_pool()
 
     def test_time_capacity_refinement_process_matches_forced_serial(self):
         spec = self.spec_with(
@@ -3309,17 +3313,8 @@ class AnalysisEngineTests(unittest.TestCase):
             "refinement_viewport_x_min": 60_000.0,
             "refinement_viewport_x_max": 90_000.0,
         }
-        pool = None
-        published = False
         try:
-            time_capacity_workers.shutdown_time_capacity_worker_pool()
-            pool = time_capacity_workers._new_pool(2)
-            time_capacity_workers._warm_pool(pool, 2)
-            with time_capacity_workers._POOL_LOCK:
-                time_capacity_workers._POOL = pool
-                time_capacity_workers._POOL_WORKERS = 2
-                time_capacity_workers._POOL_STATE = "ready"
-            published = True
+            _publish_shared_pool()
             serial = time_capacity_workers.try_compute_time_capacity(
                 self.db,
                 spec,
@@ -3348,9 +3343,7 @@ class AnalysisEngineTests(unittest.TestCase):
             self.assertEqual(process["settings"], serial["settings"])
             self.assertEqual(process["rendering"], serial["rendering"])
         finally:
-            time_capacity_workers.shutdown_time_capacity_worker_pool()
-            if pool is not None and not published:
-                pool.shutdown(wait=True, cancel_futures=True)
+            _unpublish_shared_pool()
 
     def test_time_capacity_refinement_rejects_explicit_sparse_cycles(self):
         spec = self.spec_with([{"kind": "cell", "ref_id": self.cells["c1"].id}])
@@ -3420,17 +3413,8 @@ class AnalysisEngineTests(unittest.TestCase):
             ]
         )
         spec["computation"]["time_capacity"] = {"cycle_end": 5, "x_axis": "time"}
-        pool = None
-        published = False
         try:
-            time_capacity_workers.shutdown_time_capacity_worker_pool()
-            pool = time_capacity_workers._new_pool(2)
-            time_capacity_workers._warm_pool(pool, 2)
-            with time_capacity_workers._POOL_LOCK:
-                time_capacity_workers._POOL = pool
-                time_capacity_workers._POOL_WORKERS = 2
-                time_capacity_workers._POOL_STATE = "ready"
-            published = True
+            _publish_shared_pool()
             serial = time_capacity_workers.try_compute_time_capacity(
                 self.db,
                 spec,
@@ -3468,9 +3452,7 @@ class AnalysisEngineTests(unittest.TestCase):
             self.assertEqual(process["settings"], serial["settings"])
             self.assertEqual(process["rendering"], serial["rendering"])
         finally:
-            time_capacity_workers.shutdown_time_capacity_worker_pool()
-            if pool is not None and not published:
-                pool.shutdown(wait=True, cancel_futures=True)
+            _unpublish_shared_pool()
 
     def test_ordinary_request_before_pool_ready_uses_serial_without_creating_pool(self):
         spec = self.spec_with(
