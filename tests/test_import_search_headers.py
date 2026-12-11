@@ -17,62 +17,10 @@ from backend.app.services.import_search_transport import BatchSpool
 from backend.app.services.filesystem_cleanup import TemporaryDirectory
 from backend.app.services.import_search_catalog import Catalog, METADATA_VERSION
 from backend.app.services.import_search_index import SearchIndexer
-
-
-def controlled_reader(incoming, outgoing, metadata_enabled):
-    requests, results = BatchSpool(incoming), BatchSpool(outgoing)
-    while True:
-        try:
-            fact = requests.get(timeout=0.1)["fact"]
-        except queue.Empty:
-            continue
-        results.put(dict(kind="started", canonical=fact["canonical"]))
-        if fact["canonical"] == "crash":
-            os._exit(9)
-        if fact["canonical"] == "stall":
-            while True:
-                time.sleep(1)
-        time.sleep(0.025)
-        results.put(dict(kind="result", fact=dict(fact, metadata_state="ready", metadata={"barcode": fact["canonical"]},
-            metadata_version=METADATA_VERSION, reader_pid=os.getpid())))
-
-
-def one_shot_reader(incoming, outgoing, metadata_enabled):
-    requests, results = BatchSpool(incoming), BatchSpool(outgoing)
-    while True:
-        try:
-            fact = requests.get(timeout=0.1)["fact"]
-            break
-        except queue.Empty:
-            continue
-    results.put(dict(kind="started", canonical=fact["canonical"]))
-    results.put(dict(kind="result", fact=dict(fact, metadata_state="ready", metadata={})))
-    os._exit(0)
-
-
-def startup_crash_reader(incoming, outgoing, metadata_enabled):
-    os._exit(3)
-
-
-def numbered_spawn_reader(incoming, outgoing, metadata_enabled):
-    """Spawn 1 delivers one result and exits with the next request unread; spawn 2
-    dies at startup; later spawns read normally. Spawns run one at a time."""
-    spawns = Path(os.environ["CELLXPLORER_TEST_SPAWNS"])
-    number = len(list(spawns.iterdir())) + 1
-    (spawns / str(number)).touch(exist_ok=False)
-    if number == 2:
-        os._exit(3)
-    requests, results = BatchSpool(incoming), BatchSpool(outgoing)
-    while True:
-        try:
-            fact = requests.get(timeout=0.1)["fact"]
-        except queue.Empty:
-            continue
-        results.put(dict(kind="started", canonical=fact["canonical"]))
-        results.put(dict(kind="result", fact=dict(fact, metadata_state="ready", metadata={})))
-        if number == 1:
-            time.sleep(0.5)  # The coordinator hands this process the next source meanwhile.
-            os._exit(0)
+from tests.header_reader_doubles import (  # noqa: F401 - run in children
+    METADATA_VERSION as DOUBLES_METADATA_VERSION, controlled_reader, numbered_spawn_reader, one_shot_reader,
+    startup_crash_reader,
+)
 
 
 @contextmanager
@@ -139,6 +87,9 @@ def virtual_header_readers(completion_delay=.05):
 
 
 class ParallelHeaderTests(unittest.TestCase):
+    def test_reader_doubles_report_the_catalog_metadata_version(self):
+        self.assertEqual(DOUBLES_METADATA_VERSION, METADATA_VERSION)
+
     def test_healthy_lane_takes_pending_fact_when_retired_slot_is_unavailable(self):
         capacity = threading.BoundedSemaphore(2)
         original_stop = headers._stop_lane

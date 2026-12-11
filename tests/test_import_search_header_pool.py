@@ -13,43 +13,8 @@ from unittest.mock import patch
 os.environ.setdefault("CELLXPLORER_DATA", str(Path(__file__).resolve().parents[1] / ".test-cellxplorer"))
 from backend.app.services import import_search_headers as headers
 from backend.app.services.import_search_headers import read_headers
-from backend.app.services.import_search_transport import BatchSpool
-
-
-def pool_reader(incoming, outgoing, metadata_enabled, threads=1):
-    """Thread-pool reader: `crash` kills the whole process, `stall` blocks one thread."""
-    requests, results = BatchSpool(incoming), BatchSpool(outgoing)
-    lock, busy, work = threading.Lock(), [0], queue.Queue()
-
-    def publish(message):
-        with lock:
-            results.put(message)
-
-    def read():
-        while True:
-            fact = work.get()
-            publish(dict(kind="started", canonical=fact["canonical"]))
-            if fact["canonical"] == "crash":
-                os._exit(9)
-            if fact["canonical"] == "stall":
-                while True:
-                    time.sleep(1)
-            with lock:
-                busy[0] += 1
-                peak = busy[0]
-            time.sleep(0.15)
-            with lock:
-                busy[0] -= 1
-            publish(dict(kind="result", fact=dict(fact, metadata_state="ready", metadata={},
-                                                  reader_pid=os.getpid(), threads=threads, concurrent=peak)))
-
-    for _ in range(threads):
-        threading.Thread(target=read, daemon=True).start()
-    while True:
-        try:
-            work.put(requests.get(timeout=0.1)["fact"])
-        except queue.Empty:
-            continue
+from backend.app.services.import_search_transport import BatchSpool  # noqa: F401
+from tests.header_reader_doubles import pool_reader  # noqa: E402
 
 
 def outcomes(names, **options):

@@ -23,7 +23,7 @@ from backend.app.services.import_search_index import SearchIndexer
 from backend.app.services.source_format_errors import (
     InvalidSourceFormatError, SourceFormatError, UnsupportedSourceFormatError, source_format_damage,
 )
-from tests.test_import_search_headers import controlled_reader
+from tests.header_reader_doubles import controlled_reader
 
 SOURCES = Path(__file__).resolve().parent / "fixtures" / "golden_analysis" / "sources"
 
