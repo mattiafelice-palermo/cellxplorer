@@ -813,10 +813,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--isolation",
         choices=("process", "worker"),
-        default="process",
+        default="worker",
         help=(
-            "process: a new Python for every backend module; worker: long-lived workers that "
-            "import the app once (modules with ISOLATED_PROCESS = True still get their own)."
+            "worker (default): long-lived workers that import the app once and run many "
+            "modules (modules with ISOLATED_PROCESS = True still get their own process); "
+            "process: a new Python for every backend module, as before Spec 134."
         ),
     )
     parser.add_argument(

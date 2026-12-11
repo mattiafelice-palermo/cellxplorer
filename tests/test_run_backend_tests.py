@@ -159,6 +159,15 @@ class RunnerMainTests(unittest.TestCase):
             ["frontend/tests/a.test.ts", "frontend/tests/b.test.ts", "tests.test_alpha", "tests.test_beta"],
         )
 
+    def test_workers_are_the_default(self):
+        code, _out, _err, isolated = self.run_main(["--jobs", "2"])
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(module for _index, module in FakeWorker.ran), ["tests.test_alpha", "tests.test_beta"])
+        self.assertEqual(isolated, [])
+        report = json.loads((self.root / "report.json").read_text(encoding="utf-8"))
+        workers = {item["name"]: item.get("worker") for item in report["modules"] if item["kind"] == "backend"}
+        self.assertTrue(all(isinstance(value, dict) and "slot" in value for value in workers.values()), workers)
+
     def test_isolated_modules_get_their_own_process(self):
         code, _out, _err, isolated = self.run_main(["--jobs", "1", "--isolation", "worker"], isolated="ISOLATED_PROCESS = True\n")
         self.assertEqual(code, 0)
