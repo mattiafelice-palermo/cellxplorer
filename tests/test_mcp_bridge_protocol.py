@@ -1325,7 +1325,8 @@ def free_port():
         return sock.getsockname()[1]
 
 
-def http_json(method, url, body=None, timeout=10):
+# A hang guard, not a speed check (Spec 134 decision 12): a loaded machine may take seconds.
+def http_json(method, url, body=None, timeout=60):
     data = None if body is None else json.dumps(body).encode()
     request = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -1494,7 +1495,7 @@ class SourceRunTests(unittest.TestCase):
         # Spec 126.20: the window has no list of approvals or route to answer them; sessions are listed on their own.
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
-            with opener.open(f"{self.base}/api/mcp/approvals", timeout=10) as response:
+            with opener.open(f"{self.base}/api/mcp/approvals", timeout=60) as response:
                 # Only the built frontend's page fallback can answer this path, never a JSON list.
                 self.assertNotIn("json", response.headers.get("Content-Type", ""))
         except urllib.error.HTTPError as missing:
