@@ -133,7 +133,9 @@ class PolicyTests(unittest.TestCase):
             decode_notifications(b"short")
 
 
-class DeltaTests(unittest.TestCase):
+class _LiveCase(unittest.TestCase):
+    """Shared folders, catalog and helpers; no tests of its own, so none run twice."""
+
     def setUp(self):
         self.temporary = TemporaryDirectory()
         self.base = Path(self.temporary.name)
@@ -169,6 +171,8 @@ class DeltaTests(unittest.TestCase):
         finally:
             thread.join(2)
 
+
+class DeltaTests(_LiveCase):
     def test_deep_subtree_add_delete_and_other_roots_retained(self):
         folder = self.root / "nested"
         folder.mkdir()
@@ -279,7 +283,7 @@ class DeltaTests(unittest.TestCase):
         self.assertFalse(published[-1][1]["recovery"])
 
 
-class LifecycleTests(DeltaTests):
+class LifecycleTests(_LiveCase):
     def test_failed_delta_catalog_write_requires_recovery(self):
         source = self.root / "changed.ndax"
         source.write_bytes(b"source")

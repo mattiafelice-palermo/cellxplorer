@@ -16,7 +16,9 @@ sys.path.insert(0, str(ROOT / "backend"))
 from app.services import analysis_cache, analysis_engine
 
 
-class AnalysisCacheTests(unittest.TestCase):
+class _CacheRootCase(unittest.TestCase):
+    """The analysis cache moved to a temporary folder; no tests of its own, so none run twice."""
+
     def setUp(self):
         self.temporary = TemporaryDirectory()
         root = Path(self.temporary.name)
@@ -35,6 +37,8 @@ class AnalysisCacheTests(unittest.TestCase):
             patcher.stop()
         self.temporary.cleanup()
 
+
+class AnalysisCacheTests(_CacheRootCase):
     def test_colour_slots_never_reach_a_scientific_cache_identity(self):
         base = self._family_spec()
         slotted = {**deepcopy(base), "color_slots": {"c7": 0}}
@@ -951,7 +955,7 @@ class AnalysisCacheTests(unittest.TestCase):
         self.assertNotEqual(steps_before, steps_after)
 
 
-class ResultBodySplitTests(AnalysisCacheTests):
+class ResultBodySplitTests(_CacheRootCase):
     """Results are stored as an immutable body plus a tiny badge sidecar.
 
     A cache hit is then served by splicing bytes rather than parsing megabytes
