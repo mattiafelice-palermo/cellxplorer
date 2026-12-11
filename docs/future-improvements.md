@@ -833,18 +833,13 @@ Acceptance details to clarify later:
 ## Performance and reliability
 
 
-### Make the regex-worker 3-second test reliable under load — 2026-12-08 (W50)
+### Keep process start-up out of the other worker deadlines — 2026-12-08 (W50)
 
-Found while landing Spec 131. `tests/test_import_search_filters.py::FilterTests::test_validation_and_regex_worker`
-fails intermittently in full preflight runs, also on clean main (seen with 8 and 16 workers): `filtered_search`
-(`backend/app/services/import_search_filters.py`, about line 406) spawns a worker process and waits
-`3 - elapsed` seconds, and those 3 s include Windows process start-up (about 1 s idle, much more when the test
-pool is busy). The same runs also showed header-reader and Time/Capacity pool start-up timeouts
-(`import_search_headers`, `test_time_capacity_workers`, `test_scientific_preparation`) when the machine was slow.
-
-Possible improvement: start the user-facing deadline once the worker reports ready, or keep a warm worker, or give
-the tests a seam to pre-warm; keep the product's 3-second limit and a test proving a catastrophic pattern is still
-cut off. Check the other start-up deadlines the same way.
+Found while landing Spec 131. The regex filter's three-second limit now starts from the child's ready signal
+(`import_search_filters.filtered_search`, fixed 2026-12-11). Full preflight runs on a loaded machine also showed
+header-reader and Time/Capacity pool start-up timeouts (`import_search_headers`, `test_time_capacity_workers`,
+`test_scientific_preparation`). Check whether those deadlines also include Windows process start-up, and if so
+start them from a ready signal with a separate start-up allowance, as the regex worker does.
 
 ### Prevent unnecessary cross-plot cache invalidation — by 2026-11-22 (W47)
 

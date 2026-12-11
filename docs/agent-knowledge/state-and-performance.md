@@ -2482,7 +2482,10 @@ freshness. Header-only recorded facts and Unknown remain separate from continued
 
 Advanced filter requests operate on catalog facts and current local relationships; they never
 stat/hash/parse sources or create scientific caches. Filter/count/sort before pagination. Regex
-runs in at most two spawned stoppable processes with a three-second deadline. Retain literal
+runs in at most two spawned stoppable processes with a three-second deadline. That deadline starts
+when the child signals ready after its imports, never before spawning: a Windows spawn on a busy PC
+(16 preflight workers) alone took over three seconds and refused `BQV_[0-9]+`. Start-up has its own
+30-second allowance with a distinct "could not start" message. Retain literal
 Unicode/path matching after trigram candidate lookup. Index upgrades add nullable disposable
 columns without replacing entries; old facts remain Unknown until ordinary reconciliation.
 Preview/Filters shares the loader panel; explicit result activation opens Preview, checkbox
