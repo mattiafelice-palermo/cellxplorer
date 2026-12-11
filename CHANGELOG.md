@@ -28,6 +28,12 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## Unreleased
+
+### Bug fixes
+
+- **Pattern searches on a busy PC.** A file-search pattern no longer fails with "exceeded three seconds" just because the computer was slow to start the search. The three-second limit now counts only the pattern matching itself, so runaway patterns are still stopped; if the search cannot start at all, the message says so.
+
 ## 0.29.0-alpha.80 - 2026-12-10
 
 ### New features

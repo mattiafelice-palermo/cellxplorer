@@ -13,8 +13,42 @@ from sqlalchemy.orm import Session
 from backend.app.db import Base
 from backend.app.models import Analysis, AppSetting, Cell, CellMetadata, ReplicateGroup, ReplicateGroupCell, SourceFile, Test, TestFile
 from backend.app.services.import_search_catalog import Catalog, path_key
+from backend.app.services import import_search_filters
 from backend.app.services.import_search_filters import filtered_search, library_snapshot, validate_filters
 from tests.test_import_search import config, fact
+
+SLOW_START_SECONDS = 3.5  # longer than the whole three-second pattern limit
+
+
+def _slow_start_regex_job(output, args):
+    """Stands in for a spawned child on a busy PC: start-up alone takes longer than the pattern limit."""
+    import time
+    time.sleep(SLOW_START_SECONDS)
+    import_search_filters._regex_job(output, args)
+
+
+def _never_ready_regex_job(output, args):
+    import time
+    time.sleep(120)
+
+
+def _exits_before_ready_regex_job(output, args):
+    return None
+
+
+class _ReadyClock:
+    """Records when the parent received the child's ready signal: the moment the pattern limit starts."""
+
+    def __init__(self):
+        self.original = import_search_filters._next_message
+        self.ready_at = None
+
+    def __call__(self, output, process, timeout):
+        import time
+        message = self.original(output, process, timeout)
+        if message == import_search_filters._REGEX_READY:
+            self.ready_at = time.monotonic()
+        return message
 
 
 class FilterTests(unittest.TestCase):
@@ -125,10 +159,57 @@ class FilterTests(unittest.TestCase):
         # An exponential expression must be killed in its isolated child.
         self.catalog.apply_batch("root", "one", [fact("C:\\cycling\\" + "a" * 90 + "!.ndax")])
         import time
+        clock = _ReadyClock()
+        with patch.object(import_search_filters, "_next_message", clock):
+            with self.assertRaisesRegex(ValueError, "three seconds"):
+                self.search({"conditions": [{"field": "filename", "operator": "regex", "value": "(a+)+$"}]})
+            stopped = time.monotonic()
+        # The limit runs from the child's ready signal, so a slow process start-up never counts against it.
+        self.assertIsNotNone(clock.ready_at)
+        self.assertLess(stopped - clock.ready_at, 4.5)
+
+    def test_slow_regex_start_up_does_not_count_against_the_pattern_limit(self):
+        import time
         started = time.monotonic()
-        with self.assertRaisesRegex(ValueError, "three seconds"):
-            self.search({"conditions": [{"field": "filename", "operator": "regex", "value": "(a+)+$"}]})
+        with patch.object(import_search_filters, "_regex_job", _slow_start_regex_job):
+            result = self.search({"conditions": [{"field": "filename", "operator": "regex", "value": "BQV_[0-9]+"}]})
+        self.assertEqual(result["total"], 1)
+        self.assertGreaterEqual(time.monotonic() - started, SLOW_START_SECONDS)
+
+    def test_runaway_pattern_is_killed_about_three_seconds_after_a_slow_start(self):
+        import time
+        self.catalog.apply_batch("root", "one", [fact("C:\\cycling\\" + "a" * 90 + "!.ndax")])
+        clock = _ReadyClock()
+        started = time.monotonic()
+        with patch.object(import_search_filters, "_regex_job", _slow_start_regex_job), \
+                patch.object(import_search_filters, "_next_message", clock):
+            with self.assertRaisesRegex(ValueError, "three seconds"):
+                self.search({"conditions": [{"field": "filename", "operator": "regex", "value": "(a+)+$"}]})
+            stopped = time.monotonic()
+        self.assertGreaterEqual(clock.ready_at - started, SLOW_START_SECONDS)
+        self.assertGreaterEqual(stopped - clock.ready_at, 2.9)
+        self.assertLess(stopped - clock.ready_at, 4.5)
+
+    def test_regex_child_that_never_becomes_ready_fails_with_its_own_message(self):
+        import time
+        started = time.monotonic()
+        with patch.object(import_search_filters, "_regex_job", _never_ready_regex_job), \
+                patch.object(import_search_filters, "REGEX_STARTUP_SECONDS", 1.5):
+            with self.assertRaisesRegex(ValueError, "could not start in time") as raised:
+                self.search({"conditions": [{"field": "filename", "operator": "regex", "value": "BQV_[0-9]+"}]})
+        self.assertNotIn("three seconds", str(raised.exception))
         self.assertLess(time.monotonic() - started, 5)
+        # The slot is released, so the next pattern search runs normally.
+        result = self.search({"conditions": [{"field": "filename", "operator": "regex", "value": "BQV_[0-9]+"}]})
+        self.assertEqual(result["total"], 1)
+
+    def test_regex_child_that_exits_before_ready_is_reported_without_waiting(self):
+        import time
+        started = time.monotonic()
+        with patch.object(import_search_filters, "_regex_job", _exits_before_ready_regex_job):
+            with self.assertRaisesRegex(ValueError, "stopped unexpectedly"):
+                self.search({"conditions": [{"field": "filename", "operator": "regex", "value": "BQV_[0-9]+"}]})
+        self.assertLess(time.monotonic() - started, import_search_filters.REGEX_STARTUP_SECONDS)
 
     def test_upgrade_preserves_old_entries(self):
         with self.catalog.connect() as db:
