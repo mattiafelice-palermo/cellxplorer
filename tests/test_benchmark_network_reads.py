@@ -17,6 +17,13 @@ SCRIPT = REPOSITORY / "scripts" / "benchmark_network_reads.py"
 GOLDEN = REPOSITORY / "tests" / "fixtures" / "golden_analysis" / "sources"
 
 
+def write_source(path: Path, index: int) -> Path:
+    """A tiny valid recording (Spec 134 Part D); the tests check counts and privacy, not data."""
+    from tests import synthetic_neware
+
+    return synthetic_neware.write_ndax(path, synthetic_neware.Plan(cycles=2 + index, points=6 + index))
+
+
 def run_script(*args: str, timeout: float = 240) -> subprocess.CompletedProcess:
     environment = dict(os.environ)
     environment.pop("CELLXPLORER_DATA", None)
@@ -36,8 +43,8 @@ class BenchmarkNetworkReadsTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             folder = Path(directory) / "Private Folder Name"
             (folder / "sub").mkdir(parents=True)
-            for index, source in enumerate(sorted(GOLDEN.glob("*.ndax"))[:3]):
-                shutil.copyfile(source, folder / f"secret_cell_{index}.ndax")
+            for index in range(3):
+                write_source(folder / f"secret_cell_{index}.ndax", index)
             _write_metadata_workbook(folder / "sub" / "secret_book.xlsx")
             (folder / "notes.txt").write_text("ignored", encoding="utf-8")
             before = snapshot(folder)
@@ -64,7 +71,9 @@ class BenchmarkNetworkReadsTests(unittest.TestCase):
             self.assertIsNotNone(inspection["sample_s"])
             headers = report["modes"]["ndax-headers"]["result"]
             self.assertEqual((headers["files"], headers["result_mismatches"], headers["errors"]), (3, 0, 0))
-            self.assertEqual(headers["read_requests_after"]["median_s"], 2)
+            # These files are smaller than the tail read, so one request holds the
+            # header; test_range_reads proves two on every real-size golden file.
+            self.assertEqual(headers["read_requests_after"]["median_s"], 1)
             workbooks = report["modes"]["workbooks"]["result"]
             self.assertEqual((workbooks["files"], workbooks["result_mismatches"], workbooks["errors"]), (1, 0, 0))
 
@@ -72,8 +81,8 @@ class BenchmarkNetworkReadsTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             folder = Path(directory) / "Private Folder Name"
             folder.mkdir()
-            for index, source in enumerate(sorted(GOLDEN.glob("*.ndax"))[:3]):
-                shutil.copyfile(source, folder / f"secret_cell_{index}.ndax")
+            for index in range(3):
+                write_source(folder / f"secret_cell_{index}.ndax", index)
             before = snapshot(folder)
             report_path = Path(directory) / "report.json"
             completed = run_script(
@@ -107,9 +116,7 @@ class BenchmarkNetworkReadsTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             folder = Path(directory) / "Private Folder Name"
             folder.mkdir()
-            golden = sorted(GOLDEN.glob("*.ndax"))[0]
-            shutil.copyfile(golden, folder / "secret_good.ndax")
-            data = golden.read_bytes()
+            data = write_source(folder / "secret_good.ndax", 0).read_bytes()
             (folder / "secret_truncated.ndax").write_bytes(data[: len(data) // 2])
             # A workbook that is recognised but whose metadata read fails logs
             # a warning naming the file.
@@ -141,7 +148,7 @@ class BenchmarkNetworkReadsTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             folder = Path(directory) / "src"
             folder.mkdir()
-            shutil.copyfile(sorted(GOLDEN.glob("*.ndax"))[0], folder / "c.ndax")
+            write_source(folder / "c.ndax", 0)
             before = snapshot(folder)
             completed = run_script(str(folder), "--modes", "file-costs", "--json", str(folder / "report.json"))
             self.assertNotEqual(completed.returncode, 0)
@@ -152,8 +159,8 @@ class BenchmarkNetworkReadsTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             folder = Path(directory) / "src"
             folder.mkdir()
-            for index, source in enumerate(sorted(GOLDEN.glob("*.ndax"))):
-                shutil.copyfile(source, folder / f"c{index}.ndax")
+            for index in range(4):
+                write_source(folder / f"c{index}.ndax", index)
             counts = {}
             for select in ("even", "odd"):
                 report_path = Path(directory) / f"{select}.json"
