@@ -1,5 +1,14 @@
 # Feature specs
 
+- [134 — Fast tests and one preflight](134-fast-tests-and-one-preflight.md).
+  **Draft, not started.** Cut test and preflight time by about 90%:
+  - one Python process per worker instead of per module;
+  - built-once fixtures, tiny synthetic sources with injected caches, and a fake clock instead of
+    real waits;
+  - measurement tests moved to benchmarks, and review-round duplicates folded in;
+  - a per-test time budget, one preflight at a time on the machine, and one GitHub run per
+    release.
+  Coverage must not drop. Branch `feature/fast-tests`.
 - [133 — Plot navigation, double-click editing, Cell adder columns and sample folders](133-plot-navigation-and-cell-adder-columns.md).
   **Implemented (0.29.0-alpha.80), merged to main 2026-12-11.** Columns menu and an Added column in the Cell adder, a
   simpler plot toolbar, live Shift + drag panning with data drawn as the plot moves (except
