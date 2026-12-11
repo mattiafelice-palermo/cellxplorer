@@ -1476,6 +1476,9 @@ class RegistrationCopyBuildTests(_StagedBuildCase):
         with patch.object(parsing, "compute_hash", wraps=parsing.compute_hash) as digest, _SourceIO(path) as io_count:
             info = self.build(path, fingerprint, registration_copy=copy)
         self.assertFalse(info.get("cached"))
+        # Checked first so a failure names the path the build took (a claim a
+        # busy machine blocked falls back to the share and stats it again).
+        self.assertEqual(cache.staging_statistics(), {"registration_copy": 1})
         self.assertEqual(io_count.opens, 0)
         # Only the post-write guard touches the original (Spec 132.3 P2: the
         # pre-publish guard of a staged build was dropped).

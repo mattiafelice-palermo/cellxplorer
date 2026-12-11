@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import contextvars
 import io
 import json
 import os
@@ -249,6 +250,9 @@ def serve(report_dir: Path) -> int:
     state = test_worker_state.WorkerState(root=ROOT)
     with _captured_descriptors(report_dir / f"worker-{os.getpid()}-start.log"):
         state.preload(Path(os.environ["CELLXPLORER_DATA"]))
+    # Each module runs in a fresh copy of this context, so a context variable an
+    # earlier module set (an MCP call's known paths, say) never reaches the next.
+    clean_context = contextvars.copy_context()
     replies.write(READY_MARK + "\n")
     replies.flush()
     for line in commands:
@@ -265,7 +269,8 @@ def serve(report_dir: Path) -> int:
         with _captured_descriptors(capture_path) as stream:
             try:
                 state.before_module(data_dir, payload.get("env", {}))
-                report = run_module_in_process(module, stream)
+                context = clean_context.run(contextvars.copy_context)
+                report = context.run(run_module_in_process, module, stream)
             except BaseException:  # noqa: BLE001 - keep serving other modules
                 stream.write(traceback.format_exc())
                 report = {

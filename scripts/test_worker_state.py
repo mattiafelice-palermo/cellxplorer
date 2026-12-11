@@ -10,7 +10,8 @@ must still see what a fresh process would give it:
   and the database is initialised the way ``app.main`` does at import;
 * empty registries: every app ``reset_for_tests()`` and ``functools`` cache is
   cleared and every ``mock.patch`` still running is stopped;
-* fresh test helpers: ``tests.*`` modules are imported again by the next module.
+* fresh test helpers: ``tests.*`` modules, and helpers imported by bare name from
+  ``tests/`` or ``scripts/``, are imported again by the next module.
 
 Anything a module leaves behind that this list does not cover is a leak in that
 test, and the fix belongs in the test (decision 13). A module that truly needs a
@@ -40,6 +41,26 @@ def _is_app_module(name: str) -> bool:
 
 def _is_test_module(name: str) -> bool:
     return name == "tests" or name.startswith("tests.")
+
+
+# The worker's own modules, which stay loaded for its whole life.
+WORKER_MODULES = frozenset({"test_worker", "test_worker_state"})
+
+
+def _is_test_helper(name: str, module, roots: tuple[str, ...]) -> bool:
+    """A helper a test imported by bare name from ``tests/`` or ``scripts/``.
+
+    Tests put those folders on ``sys.path`` and import ``golden_analysis_support``
+    or a profiler script by its bare name; such a module must be imported afresh
+    by the next module too, or its module-level state carries over.
+    """
+    if name in WORKER_MODULES or name == "__main__":
+        return False
+    location = getattr(module, "__file__", None)
+    if not location:
+        return False
+    folder = os.path.normcase(os.path.dirname(os.path.abspath(location)))
+    return folder in roots
 
 
 def _rebase(value, old_root: str, new_root: str):
@@ -210,8 +231,12 @@ class WorkerState:
                         clear()
                     except Exception:  # noqa: BLE001
                         pass
-        for name in [name for name in sys.modules if _is_test_module(name)]:
-            del sys.modules[name]
+        helper_roots = tuple(
+            os.path.normcase(str(self.root / folder)) for folder in ("tests", "scripts")
+        )
+        for name, module in list(sys.modules.items()):
+            if _is_test_module(name) or _is_test_helper(name, module, helper_roots):
+                del sys.modules[name]
 
         os.environ.clear()
         os.environ.update(self.environ)

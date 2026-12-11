@@ -206,6 +206,22 @@ class CallRegistryTests(unittest.TestCase):
         now[0] += 1000
         self.assertEqual(call.budget_left(), 0.0)
 
+    def test_finished_calls_are_forgotten_after_a_minute_and_the_registry_is_bounded(self):
+        now = [100.0]
+        mcp_calls.set_clock_for_tests(lambda: now[0])
+        done, running = self.open("call-done0001"), self.open("call-runs0001")
+        mcp_calls.close_call(done)
+        now[0] += mcp_calls.KEEP_DONE_SECONDS - 1
+        self.assertIs(mcp_calls.get("call-done0001"), done)  # still answerable just after it ended
+        now[0] += 2
+        self.assertIsNone(mcp_calls.get("call-done0001"))
+        self.assertIs(mcp_calls.get("call-runs0001"), running)  # a running call is never forgotten by age
+        with mock.patch.object(mcp_calls, "MAX_CALLS", 3):
+            calls = [self.open(f"call-many{index:04d}") for index in range(4)]
+            # The oldest is dropped when the registry passes its bound.
+            self.assertIsNone(mcp_calls.get("call-runs0001"))
+            self.assertIs(mcp_calls.get("call-many0003"), calls[-1])
+
 
 # ------------------------------------------------- approvals through calls
 

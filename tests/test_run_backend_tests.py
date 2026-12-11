@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import unittest
+from types import SimpleNamespace
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -411,6 +412,21 @@ class WorkerTests(unittest.TestCase):
         self.assertIsNone(worker_state._rebase("unrelated", old, new))
         self.assertIsNone(worker_state._rebase(42, old, new))
 
+    def test_helpers_imported_by_bare_name_from_tests_or_scripts_are_dropped(self):
+        roots = tuple(os.path.normcase(str(ROOT / folder)) for folder in ("tests", "scripts"))
+        helper = SimpleNamespace(__file__=str(ROOT / "tests" / "golden_analysis_support.py"))
+        script = SimpleNamespace(__file__=str(ROOT / "scripts" / "profile_analysis_families.py"))
+        app_module = SimpleNamespace(__file__=str(ROOT / "backend" / "app" / "config.py"))
+        nested = SimpleNamespace(__file__=str(ROOT / "tests" / "fixtures" / "x.py"))
+        self.assertTrue(worker_state._is_test_helper("golden_analysis_support", helper, roots))
+        self.assertTrue(worker_state._is_test_helper("profile_analysis_families", script, roots))
+        self.assertFalse(worker_state._is_test_helper("app.config", app_module, roots))
+        self.assertFalse(worker_state._is_test_helper("x", nested, roots))
+        self.assertFalse(worker_state._is_test_helper("json", SimpleNamespace(), roots))
+        for own in worker_state.WORKER_MODULES:
+            own_module = SimpleNamespace(__file__=str(ROOT / "scripts" / f"{own}.py"))
+            self.assertFalse(worker_state._is_test_helper(own, own_module, roots))
+
     def test_worker_state_restores_the_environment_and_working_folder(self):
         state = worker_state.WorkerState(root=ROOT)
         cwd = os.getcwd()
@@ -425,9 +441,10 @@ class WorkerTests(unittest.TestCase):
                     os.environ["LEFT_BEHIND"] = "x"
                     os.chdir(temp_dir)
                 finally:
-                    saved_modules = {name: module for name, module in sys.modules.items() if worker_state._is_test_module(name)}
+                    saved_modules = dict(sys.modules)
                     state.after_module()
-                    sys.modules.update(saved_modules)
+                    for name, module in saved_modules.items():
+                        sys.modules.setdefault(name, module)
         self.assertNotIn("LEFT_BEHIND", os.environ)
         self.assertNotIn("EXTRA", os.environ)
         self.assertEqual(os.getcwd(), cwd)
