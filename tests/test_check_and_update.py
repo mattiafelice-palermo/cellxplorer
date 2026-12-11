@@ -32,13 +32,40 @@ from backend.app.services.filesystem_cleanup import TemporaryDirectory  # noqa: 
 from tests.test_network_import import _SourceIO  # noqa: E402
 from tests.db_template import copy_schema  # noqa: E402
 
-GOLDEN = ROOT / "tests" / "fixtures" / "golden_analysis" / "sources"
 SETTLED_AGO_S = 600
+
+
+# Spec 134 Part D: the tests need distinct valid recordings, not real data, so each
+# golden name stands for a small synthetic recording, written once per process.
+_SYNTHETIC_PLANS = {
+    "cycles_time_steps.ndax": dict(cycles=6, points=12),
+    "dcir_source.ndax": dict(cycles=4, points=9, current_ma=2.0),
+    "chargeability_source.ndax": dict(cycles=5, points=10, rest_v=3.1),
+}
+_synthetic_bases: dict[str, Path] = {}
+_synthetic_folder = None
+
+
+def _base_source(base: str) -> Path:
+    global _synthetic_folder
+    if base not in _synthetic_bases:
+        from tests import synthetic_neware
+
+        if _synthetic_folder is None:
+            _synthetic_folder = TemporaryDirectory()
+        target = Path(_synthetic_folder.name) / base
+        _synthetic_bases[base] = synthetic_neware.write_ndax(target, synthetic_neware.Plan(**_SYNTHETIC_PLANS[base]))
+    return _synthetic_bases[base]
+
+
+def tearDownModule():
+    if _synthetic_folder is not None:
+        _synthetic_folder.cleanup()
 
 
 def _write_source(path: Path, base: str, comment: str, *, age_s: float = SETTLED_AGO_S) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(GOLDEN / base, path)
+    shutil.copyfile(_base_source(base), path)
     with zipfile.ZipFile(path, "a") as archive:
         archive.comment = comment.encode("utf-8")
     stamp = time.time() - age_s
