@@ -38,6 +38,8 @@ export type PlotToolbarOptions = {
   familyButtons?: readonly PlotToolbarButton[];
   /** Cycles and Time/Capacity: the legend can be dragged when inside the plot. */
   legendEditable?: boolean;
+  /** Plotly's responsive mode; off for a plot without a CSS height (see `plotToolbarConfig`). */
+  responsive?: boolean;
 };
 
 /**
@@ -53,7 +55,7 @@ export function usePlotToolbarConfig(options: PlotToolbarOptions): Partial<Plotl
     visibleFit: options.visibleFit,
     forgetZoom: options.forgetZoom,
   };
-  const { manualRanges, familyButtons, legendEditable } = options;
+  const { manualRanges, familyButtons, legendEditable, responsive } = options;
   return useMemo(() => {
     const fitToData: PlotToolbarButton = {
       name: FIT_TO_DATA_BUTTON,
@@ -72,6 +74,7 @@ export function usePlotToolbarConfig(options: PlotToolbarOptions): Partial<Plotl
     return plotToolbarConfig({
       groups: plotToolbarGroups({ fitToData, backToAxisRanges, familyButtons }),
       legendEditable,
+      responsive,
     }) as Partial<Plotly.Config>;
-  }, [manualRanges, familyButtons, legendEditable]);
+  }, [manualRanges, familyButtons, legendEditable, responsive]);
 }

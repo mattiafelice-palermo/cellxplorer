@@ -33,6 +33,7 @@ summarizes their accumulated changes since published Alpha.3.
 ### Bug fixes
 
 - **Pattern searches on a busy PC.** A file-search pattern no longer fails with "exceeded three seconds" just because the computer was slow to start the search. The three-second limit now counts only the pattern matching itself, so runaway patterns are still stopped; if the search cannot start at all, the message says so.
+- **Time/capacity plot no longer disappears.** Since 0.29.0-alpha.80 the Time/capacity plot could vanish, leaving only the background, when the page was zoomed (Ctrl + +) or when a double-click opened the Style panel. It now keeps its size through any resize.
 
 ## 0.29.0-alpha.80 - 2026-12-10
 
