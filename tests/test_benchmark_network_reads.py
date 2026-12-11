@@ -156,28 +156,33 @@ class BenchmarkNetworkReadsTests(unittest.TestCase):
             self.assertEqual(snapshot(folder), before)
 
     def test_select_splits_the_folder(self):
+        # The split itself, in-process: the script's listing functions are plain code.
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("benchmark_network_reads_under_test", SCRIPT)
+        benchmark = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(benchmark)
         with TemporaryDirectory() as directory:
             folder = Path(directory) / "src"
-            folder.mkdir()
+            (folder / "inner").mkdir(parents=True)
             for index in range(4):
-                write_source(folder / f"c{index}.ndax", index)
-            counts = {}
-            for select in ("even", "odd"):
-                report_path = Path(directory) / f"{select}.json"
-                completed = run_script(str(folder), "--modes", "ndax-headers", "--select", select,
-                                       "--rounds", "1", "--json", str(report_path))
-                self.assertEqual(completed.returncode, 0, completed.stderr)
-                counts[select] = json.loads(report_path.read_text(encoding="utf-8"))["corpus"]["files"]
-            self.assertEqual(counts, {"even": 2, "odd": 2})
+                write_source((folder / "inner" if index == 3 else folder) / f"c{index}.ndax", index)
+            (folder / "notes.txt").write_text("not a source", encoding="utf-8")
+            listed = sorted(folder.rglob("*.ndax"), key=lambda path: str(path).casefold())
+            self.assertEqual(benchmark.corpus(folder, "all", None), listed)
+            self.assertEqual(benchmark.corpus(folder, "even", None), listed[0::2])
+            self.assertEqual(benchmark.corpus(folder, "odd", None), listed[1::2])
+            self.assertEqual(benchmark.corpus(folder, "all", 3), listed[:3])
             listing = Path(directory) / "sources.txt"
-            listed = sorted(folder.glob("*.ndax"))
             lines = [str(path) for path in listed[:3]] + ["notes.txt"]
             listing.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            self.assertEqual(benchmark.listed_corpus(listing, "even", None), [listed[0], listed[2]])
+            # End to end once: the flags reach the corpus, and a folder with a listing is refused.
             report_path = Path(directory) / "listed.json"
-            completed = run_script("--paths-file", str(listing), "--modes", "ndax-headers", "--select", "even",
+            completed = run_script("--paths-file", str(listing), "--modes", "ndax-headers", "--select", "odd",
                                    "--rounds", "1", "--json", str(report_path))
             self.assertEqual(completed.returncode, 0, completed.stderr)
-            self.assertEqual(json.loads(report_path.read_text(encoding="utf-8"))["corpus"]["files"], 2)
+            self.assertEqual(json.loads(report_path.read_text(encoding="utf-8"))["corpus"]["files"], 1)
             self.assertNotEqual(run_script(str(folder), "--paths-file", str(listing)).returncode, 0)
 
     def test_a_failure_never_prints_a_path(self):
