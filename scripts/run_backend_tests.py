@@ -37,6 +37,9 @@ class TaskResult:
     duration: float
     data_dir: str | None = None
     report: dict | None = None
+    # Worker mode: the slot that ran the module and the modules it ran before,
+    # so a failure that depends on an earlier module can be traced.
+    worker: dict | None = None
 
 
 BUDGET_FILE = Path("tests") / "test_time_budget.json"
@@ -431,6 +434,7 @@ def write_run_report(path: Path, results: list[TaskResult], *, wall_s: float, jo
                 "kind": result.kind,
                 "exit_code": result.exit_code,
                 "duration_s": round(result.duration, 3),
+                **({"worker": result.worker} if result.worker else {}),
                 **({"report": result.report} if result.report else {}),
             }
             for result in sorted(results, key=lambda item: item.name)
@@ -661,6 +665,7 @@ def run_tasks(
 
     def slot(index: int) -> None:
         worker: ModuleWorker | None = None
+        earlier: list[str] = []
         try:
             while (task := take()) is not None:
                 kind, name, test_path = task
@@ -670,6 +675,7 @@ def run_tasks(
                         if worker is not None:
                             worker.close()
                         worker = ModuleWorker(options, index)
+                        earlier = []
                     started = time.monotonic()
                     exit_code, output, report = worker.run(name)
                     result = TaskResult(
@@ -680,7 +686,9 @@ def run_tasks(
                         time.monotonic() - started,
                         str(options.data_dir(name)),
                         report,
+                        {"slot": index, "after": list(earlier)},
                     )
+                    earlier.append(name)
                 with lock:
                     for item in result if isinstance(result, list) else [result]:
                         results.append(item)
