@@ -28,6 +28,12 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.82 - 2026-12-11
+
+### Bug fixes
+
+- **Faster checks before each release.** The automated checks every change must pass now run in well under half the time and no longer fail at random when the computer is busy, so fixes reach releases sooner. Nothing in the app itself changes.
+
 ## 0.29.0-alpha.81 - 2026-12-11
 
 ### Bug fixes

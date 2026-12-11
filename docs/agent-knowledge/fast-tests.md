@@ -72,3 +72,9 @@ or changing a test.
   row group, as a real recording is.
 - The live-search debounce windows are `import_search_live.QUIET_SECONDS` and `BATCH_SECONDS`;
   tests patch them small rather than sleeping.
+- Windows scans a newly written file on its first open: a multi-megabyte payload (the portable
+  report's bundled Plotly runtime) cost 0.5 s per new copy, and freshly written `.html` files about
+  30 ms per open. Decode or write such files once per test and reuse them; reopening an unchanged
+  file is cheap.
+- `create_all` on a file database commits every table and index on its own (about 0.45 s);
+  `copy_schema` writes the same schema in one backup.
