@@ -254,6 +254,24 @@ class PortableAnalysisTests(unittest.TestCase):
         portable_analysis._decode_payload(destination, descriptor, report_path, bounds)
         return json.loads(report_path.read_text(encoding="utf-8"))
 
+    def _decoded_payload(self, source_html: Path, descriptor: dict, bounds) -> Path:
+        """An unchanged payload of ``source_html``, decoded once per test.
+
+        Rewriting a report copies every other payload (the bundled Plotly
+        runtime among them); decoding them again for each variant made a new
+        multi-megabyte file each time, which Windows scans on every first open.
+        """
+        stat = source_html.stat()
+        key = (str(source_html), stat.st_size, stat.st_mtime_ns, descriptor["id"], descriptor.get("sha256"))
+        decoded = self.__dict__.setdefault("_decoded_payloads", {})
+        if key not in decoded:
+            folder = self.root / "decoded-payloads"
+            folder.mkdir(exist_ok=True)
+            path = folder / f"{len(decoded):03d}-{descriptor['id']}"
+            portable_analysis._decode_payload(source_html, descriptor, path, bounds)
+            decoded[key] = path
+        return decoded[key]
+
     def rewrite_report(self, source_html: Path, report: dict, destination: Path) -> None:
         bounds = portable_analysis._index_script_bounds(source_html)
         manifest = portable_analysis.read_manifest(source_html, bounds)
@@ -272,8 +290,7 @@ class PortableAnalysisTests(unittest.TestCase):
                     )
                     descriptor = rewritten
                 else:
-                    path = temp_dir / descriptor["id"]
-                    portable_analysis._decode_payload(source_html, descriptor, path, bounds)
+                    path = self._decoded_payload(source_html, descriptor, bounds)
                 payloads.append(descriptor)
                 payload_paths[descriptor["id"]] = path
             manifest["payloads"] = payloads
