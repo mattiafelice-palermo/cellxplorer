@@ -37,16 +37,39 @@ from app.services import cache, cache_maintenance, import_inspection, lean_reads
 from app.services.source_format_errors import InvalidSourceFormatError  # noqa: E402
 from backend.app.services.filesystem_cleanup import TemporaryDirectory  # noqa: E402
 
-GOLDEN = ROOT / "tests" / "fixtures" / "golden_analysis" / "sources" / "chargeability_source.ndax"
+_base_folder = None
+
+
+def _base_source() -> Path:
+    """A small synthetic recording, written once per module (Spec 134 Part D).
+
+    The registration, staging and guard tests need valid sources with distinct
+    hashes, not real data; every golden source still builds identically staged
+    and direct in ``test_every_golden_source_builds_identically_staged_and_direct``.
+    """
+    global _base_folder
+    from tests import synthetic_neware
+
+    if _base_folder is None:
+        _base_folder = TemporaryDirectory()
+    path = Path(_base_folder.name) / "base.ndax"
+    if not path.exists():
+        synthetic_neware.write_ndax(path, synthetic_neware.Plan(cycles=5, points=10))
+    return path
+
+
+def tearDownModule():
+    if _base_folder is not None:
+        _base_folder.cleanup()
 
 
 def _make_sources(root: Path, count: int) -> list[Path]:
-    """Distinct-hash copies of one golden NDAX (a ZIP comment changes only the hash)."""
+    """Distinct-hash copies of one recording (a ZIP comment changes only the hash)."""
     root.mkdir(parents=True, exist_ok=True)
     paths = []
     for index in range(count):
         path = root / f"cell_{index:02d}.ndax"
-        shutil.copyfile(GOLDEN, path)
+        shutil.copyfile(_base_source(), path)
         with zipfile.ZipFile(path, "a") as archive:
             archive.comment = f"spec-128-{root.name}-{index}".encode("utf-8")
         paths.append(path)
