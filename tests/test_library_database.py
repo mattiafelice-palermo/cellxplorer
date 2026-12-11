@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import random
+import shutil
 from contextlib import closing
 import sqlite3
 import sys
@@ -42,6 +43,36 @@ def _create_schema(engine) -> None:
             f"CREATE INDEX {PICKER_INDEX} ON source_files "
             f"({', '.join(v0009_source_picker_index.KEY_COLUMNS)}, {v0009_source_picker_index.TECHNIQUE_EXPRESSION})"
         )
+
+
+_templates: dict[str, Path] = {}
+_template_folder: TemporaryDirectory | None = None
+
+
+def _from_template(name: str, build, target: Path):
+    """An engine on ``target``, a copy of a database ``build`` makes once per module (Spec 134 Part G).
+
+    The templates use SQLite's default rollback journal and are closed, so a plain
+    file copy is the whole database.
+    """
+    global _template_folder
+    if name not in _templates:
+        if _template_folder is None:
+            _template_folder = TemporaryDirectory()
+        path = Path(_template_folder.name) / f"{name}.db"
+        engine = _engine(path)
+        try:
+            build(engine)
+        finally:
+            engine.dispose()
+        _templates[name] = path
+    shutil.copyfile(_templates[name], target)
+    return _engine(target)
+
+
+def tearDownModule():
+    if _template_folder is not None:
+        _template_folder.cleanup()
 
 
 def _engine(path: Path):
@@ -142,8 +173,7 @@ class CellListQueryTests(unittest.TestCase):
     def setUp(self):
         self._tmp = TemporaryDirectory()
         self.root = Path(self._tmp.name).resolve()
-        self.engine = _engine(self.root / "library.db")
-        _create_schema(self.engine)
+        self.engine = _from_template("schema", _create_schema, self.root / "library.db")
         self.Session = sessionmaker(bind=self.engine, autoflush=False, expire_on_commit=False)
 
     def tearDown(self):
@@ -368,8 +398,7 @@ class PickerTechniqueIndexTests(unittest.TestCase):
         self._tmp = TemporaryDirectory()
         self.root = Path(self._tmp.name).resolve()
         self.path = self.root / "library.db"
-        self.engine = _engine(self.path)
-        _create_schema(self.engine)
+        self.engine = _from_template("schema", _create_schema, self.path)
         self.Session = sessionmaker(bind=self.engine, autoflush=False, expire_on_commit=False)
 
     def tearDown(self):
@@ -643,8 +672,7 @@ class NetworkTailMtimeTests(unittest.TestCase):
     def setUp(self):
         self._tmp = TemporaryDirectory()
         self.root = Path(self._tmp.name).resolve()
-        self.engine = _engine(self.root / "library.db")
-        _create_schema(self.engine)
+        self.engine = _from_template("schema", _create_schema, self.root / "library.db")
         self.Session = sessionmaker(bind=self.engine, autoflush=False, expire_on_commit=False)
         self.share = self.root / "share"
         self.share.mkdir()
@@ -784,20 +812,24 @@ class NetworkTailMtimeTests(unittest.TestCase):
             self.assertEqual(list(library._network_tail_mtimes), [str(self.share / f"{index}.ndax") for index in (2, 3, 4)])
 
 
+def _maintenance_library(engine) -> None:
+    """Twenty seeded Cells and about 600 free pages from a dropped table."""
+    _create_schema(engine)
+    with Session(engine) as db:
+        _populate(db, cells=20, seed=11, header_bytes=200)
+    with engine.begin() as connection:
+        connection.exec_driver_sql("CREATE TABLE ballast (id INTEGER PRIMARY KEY, blob BLOB)")
+        for index in range(600):
+            connection.exec_driver_sql("INSERT INTO ballast (blob) VALUES (?)", (os.urandom(4000),))
+        connection.exec_driver_sql("DROP TABLE ballast")
+
+
 class _MaintenanceCase(unittest.TestCase):
     def setUp(self):
         self._tmp = TemporaryDirectory()
         self.root = Path(self._tmp.name).resolve()
         self.path = self.root / "cellxplorer.db"
-        self.engine = _engine(self.path)
-        _create_schema(self.engine)
-        with Session(self.engine) as db:
-            _populate(db, cells=20, seed=11, header_bytes=200)
-        with self.engine.begin() as connection:
-            connection.exec_driver_sql("CREATE TABLE ballast (id INTEGER PRIMARY KEY, blob BLOB)")
-            for index in range(600):
-                connection.exec_driver_sql("INSERT INTO ballast (blob) VALUES (?)", (os.urandom(4000),))
-            connection.exec_driver_sql("DROP TABLE ballast")
+        self.engine = _from_template("maintenance", _maintenance_library, self.path)
         self.rows = self.snapshot()
 
     def tearDown(self):
