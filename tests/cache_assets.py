@@ -46,6 +46,7 @@ def _templates() -> Path:
 def frame_digest(frame: pd.DataFrame) -> str:
     digest = hashlib.sha256()
     digest.update(repr([(str(name), str(dtype)) for name, dtype in frame.dtypes.items()]).encode())
+    digest.update(repr(frame.attrs).encode())
     digest.update(pd.util.hash_pandas_object(frame, index=True).to_numpy().tobytes())
     return digest.hexdigest()
 
@@ -63,6 +64,8 @@ def build_synthetic(cache, file_hash: str, frame: pd.DataFrame, source_path: str
         frame_digest(frame),
         parsing.parser_identity(source_path),
         cache.CALC_VERSION,
+        cache.RAW_CACHE_LAYOUT_VERSION,
+        cache.TIME_CAPACITY_DERIVED_CACHE_VERSION,
     )
     target = cache.raw_path(file_hash).parent
     with _lock:

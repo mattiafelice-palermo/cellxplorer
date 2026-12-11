@@ -891,6 +891,7 @@ class GoldenFixtureEnvironment:
     db: Session
     parse_counts: dict[str, int] = field(default_factory=dict)
     timeseries_parse_counts: dict[str, int] = field(default_factory=dict)
+    prepared_sources: dict[str, dict] = field(default_factory=dict)
     _temp_dir: tempfile.TemporaryDirectory[str] | None = field(default=None, repr=False)
     _owns_data_root: bool = field(default=True, repr=False)
 
@@ -900,7 +901,10 @@ class GoldenFixtureEnvironment:
         manifest_path: Path | None = None,
         *,
         data_root: Path | None = None,
+        prepared: bool = False,
+        routine: bool = False,
     ) -> "GoldenFixtureEnvironment":
+        """Default to full parser verification. Only explicit consumers reuse prepared inputs."""
         from unittest import mock
 
         manifest = load_manifest(manifest_path)
@@ -927,6 +931,9 @@ class GoldenFixtureEnvironment:
         )
         try:
             env.install_entities()
+            if prepared or routine:
+                env.ensure_sources_parsed(prepared=True, routine=routine)
+                return env
             original = parsing.parse_timeseries
 
             def _counting_parse(path, *args, **kwargs):
@@ -1009,7 +1016,7 @@ class GoldenFixtureEnvironment:
                 self.db.add(TestFile(test_id=test.id, file_id=sf.id, position=0))
         self.db.commit()
 
-    def ensure_sources_parsed(self) -> None:
+    def ensure_sources_parsed(self, *, prepared=False, routine=False) -> None:
         seen_hashes: set[str] = set()
         for source in self.manifest.get("sources", []):
             key = source["key"]
@@ -1020,15 +1027,20 @@ class GoldenFixtureEnvironment:
             sf = self.db.query(SourceFile).filter(SourceFile.hash == digest).one()
             if not sf.header_meta:
                 raise ManifestError(f"Missing parsed header metadata for source {key}")
-            if sf.parse_status != "parsed":
+            if prepared:
+                from tests.reference_assets import LIMIT, prepare_source
+
+                self.prepared_sources[digest] = prepare_source(self.db, sf, limit=LIMIT if routine else None)
+            elif sf.parse_status != "parsed":
                 scanner.parse_file(self.db, sf)
                 self.db.refresh(sf)
             self.parse_counts[key] = self.parse_counts.get(key, 0) + 1
-            if source.get("row_count") is not None and sf.row_count != source["row_count"]:
+            mapping = self.prepared_sources.get(digest, {})
+            if source.get("row_count") is not None and mapping.get("original_rows", sf.row_count) != source["row_count"]:
                 raise ManifestError(
                     f"Row count mismatch for {key}: manifest={source['row_count']} parsed={sf.row_count}"
                 )
-            if source.get("cycle_count") is not None and sf.cycle_count != source["cycle_count"]:
+            if source.get("cycle_count") is not None and mapping.get("original_cycles", sf.cycle_count) != source["cycle_count"]:
                 raise ManifestError(
                     f"Cycle count mismatch for {key}: manifest={source['cycle_count']} parsed={sf.cycle_count}"
                 )

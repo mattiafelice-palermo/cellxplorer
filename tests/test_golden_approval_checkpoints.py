@@ -34,7 +34,7 @@ class GoldenApprovalCheckpointTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         try:
             cls.env = golden_analysis_support.GoldenFixtureEnvironment.create(
-                data_root=MODULE_DATA_ROOT,
+                data_root=MODULE_DATA_ROOT, prepared=True,
             )
             cls.inputs = approval.load_checkpoint_inputs(cls.env)
         except Exception:

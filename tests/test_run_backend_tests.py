@@ -165,6 +165,23 @@ class RunnerMainTests(unittest.TestCase):
             ["frontend/tests/a.test.ts", "frontend/tests/b.test.ts", "tests.test_alpha", "tests.test_beta"],
         )
 
+    def test_private_reference_uses_reserved_slots_even_on_failure(self):
+        make_runner_repo(self.root)
+        (self.root / "data/maccor-audit").mkdir(parents=True)
+        (self.root / "tests/test_time_capacity_reference.py").touch()
+        for i in range(8):
+            (self.root / f"tests/test_more_{i}.py").touch()
+        FakeWorker.failing.add(runner.REFERENCE_MODULE)
+        with mock.patch.dict(os.environ, CELLXPLORER_PREFLIGHT_CPU_BUDGET="8", CELLXPLORER_REFERENCE_REPORT=""):
+            code, *_ = self.run_main(["--jobs", "8"])
+        self.assertEqual(code, 1)
+        report = json.loads((self.root / "report.json").read_text())
+        reserved, = [e for e in report["timeline"] if e["kind"] == "reserved"]
+        task, = [e for e in report["timeline"] if e["kind"] == "backend" and e["name"] == runner.REFERENCE_MODULE]
+        self.assertNotEqual(reserved["slot"], task["slot"])
+        self.assertGreaterEqual(reserved["end_s"], task["end_s"])
+        self.assertEqual(len(report["modules"]), 13)
+
     def test_workers_are_the_default(self):
         code, _out, _err, isolated = self.run_main(["--jobs", "2"])
         self.assertEqual(code, 0)

@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import argparse
 import base64
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
+from copy import deepcopy
 from collections import defaultdict
 from dataclasses import dataclass, field
 import hashlib
@@ -13,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 
 import numpy as np
 
@@ -283,7 +287,28 @@ VIEW_DRIVERS = {
 }
 
 
-def run_matrix(db, cell, case):
+@contextmanager
+def prepared_pairing():
+    """Share input preparation within one pairing. Every view gets its own mutable copy."""
+    from app.services import analysis_cycle_pairing, stitch
+
+    def once(function):
+        prepared = {}
+
+        def read(refs, *args, **kwargs):
+            key = (tuple(refs), args, tuple(sorted(kwargs.items())))
+            if key not in prepared:
+                prepared[key] = function(refs, *args, **kwargs)
+            return deepcopy(prepared[key])
+
+        return read
+
+    with (patch.object(stitch, "stitch_raw", once(stitch.stitch_raw)),
+          patch.object(analysis_cycle_pairing, "measurements", once(analysis_cycle_pairing.measurements))):
+        yield
+
+
+def run_matrix(db, cell, case, *, timings=None):
     from app.services import analysis_engine
     spec = analysis_engine.default_spec("Reference verification")
     spec["selection"]["entries"] = [{"kind": "cell", "ref_id": cell.id}]
@@ -307,55 +332,99 @@ def run_matrix(db, cell, case):
 
     rows = []
     for pairing in PAIRINGS:
-        if any(path.stat().st_size > 256 * 1024**2 for path in case.paths):
+        started = time.monotonic()
+        if timings is None and any(path.stat().st_size > 256 * 1024**2 for path in case.paths):
             print(f"  {pairing}: checking complete-record domains and selected half-cycles", flush=True)
         spec["computation"]["cycle_pairing"] = pairing
-        overview = compute("time", "overlap_reset", [], ("cycle",))
-        cycle_domain = overview.get("shade_domains", {}).get("cycle")
-        labels = sorted(int(k) for k in overview.get("display_cycle_spans", {}) if int(k) > 0)
-        if cycle_domain:
-            labels = sorted(set(labels) | {int(v) for v in cycle_domain})
-        selected = sorted({labels[0], labels[len(labels)//2], labels[-1]} if labels else set())
-        if case.family == "Continued cell":
-            selected = sorted(set(selected) | ({22, 51} & set(labels)))
-        # Ask the same analysis for a full scientific export, independent of display sampling.
-        full = compute("capacity_mah", "overlap_reset", selected, full=True)
-        halves = reference_halves(full)
-        # Repeated runs with one label or uncounted halves need their exact row positions.
-        half_keys = [(h.cycle, h.phase) for h in halves]
-        exact = not halves or any(c == 0 for c, _ in half_keys) or len(set(half_keys)) != len(half_keys)
-        standby = any(str(s).lower() == "standby" for s in full["status"])
-        del full
-        for axis in AXES:
-            for mode in MODES:
-                drivers = VIEW_DRIVERS[axis, mode]
-                full_rows = exact or (standby and "half_cycle_mah" in drivers)
-                trace = compute(axis, mode, selected, drivers, full=full_rows)
-                if not trace["cycle"]:
-                    raise ValueError("A plotted source returned no measurement rows")
-                verified, pairs, plotted = check_view(trace, halves, axis, mode, drivers, full_rows)
-                if "cycle" in drivers:
-                    assert trace.get("shade_domains", {}).get("cycle") == cycle_domain
-                rows.append(dict(pairing=pairing, axis=axis, mode=mode, selected=selected, pairs=pairs,
-                    plotted=plotted, measured_halves=len(halves),
-                    rows=len(trace["cycle"]), checked=verified, domain=cycle_domain, domains=trace["shade_domains"],
-                    resolution="full-resolution" if full_rows else "preview",
-                    runs=render_sample(trace, analysis_engine._downsample_indices), drivers=list(drivers)))
-                del trace
+        with prepared_pairing() if timings is not None else nullcontext():
+            rows.extend(pairing_views(compute, pairing, case, routine=timings is not None))
+        if timings is not None:
+            timings[pairing] = time.monotonic() - started
     return rows
 
 
-def verify_case(db, case):
+def pairing_views(compute, pairing, case, *, routine):
+    from app.services import analysis_engine
+    from tests.reference_assets import LIMIT
+
+    rows = []
+    # A continuation acquires its cycle identity only after ordered stitching.
+    # Retain the preceding history for balance and the frozen mirror endpoints.
+    window = list(range(22, 22 + LIMIT)) if routine and case.family == "Continued cell" else []
+    overview = compute("time", "overlap_reset", window, ("cycle",))
+    cycle_domain = overview.get("shade_domains", {}).get("cycle")
+    labels = sorted(int(k) for k in overview.get("display_cycle_spans", {}) if int(k) > 0)
+    if cycle_domain:
+        labels = sorted(set(labels) | {int(v) for v in cycle_domain})
+    if window:
+        labels = sorted(set(labels).intersection(window))
+    elif routine and len(labels) > LIMIT:
+        # A pairing can infer more labels than the source's completed cycles.
+        # Sample in label order, retaining the original first, middle and last.
+        mid = len(labels) // 2
+        indices = [*np.linspace(0, mid, LIMIT // 2, endpoint=False, dtype=int),
+                   *np.linspace(mid, len(labels)-1, LIMIT - LIMIT // 2, dtype=int)]
+        labels = [labels[i] for i in indices]
+        overview = compute("time", "overlap_reset", labels, ("cycle",))
+        assert overview.get("shade_domains", {}).get("cycle") == cycle_domain
+    selected = sorted({labels[0], labels[len(labels)//2], labels[-1]} if labels else set())
+    if case.family == "Continued cell":
+        selected = sorted(set(selected) | ({22, 51} & set(labels)))
+    # Ask the same analysis for a full scientific export, independent of display sampling.
+    full = compute("capacity_mah", "overlap_reset", selected, full=True)
+    halves = reference_halves(full)
+    # Repeated runs with one label or uncounted halves need their exact row positions.
+    half_keys = [(h.cycle, h.phase) for h in halves]
+    exact = not halves or any(c == 0 for c, _ in half_keys) or len(set(half_keys)) != len(half_keys)
+    standby = any(str(s).lower() == "standby" for s in full["status"])
+    del full
+    for axis in AXES:
+        for mode in MODES:
+            drivers = VIEW_DRIVERS[axis, mode]
+            full_rows = exact or (standby and "half_cycle_mah" in drivers)
+            trace = compute(axis, mode, selected, drivers, full=full_rows)
+            if not trace["cycle"]:
+                raise ValueError("A plotted source returned no measurement rows")
+            verified, pairs, plotted = check_view(trace, halves, axis, mode, drivers, full_rows)
+            if "cycle" in drivers:
+                assert trace.get("shade_domains", {}).get("cycle") == cycle_domain
+            rows.append(dict(pairing=pairing, axis=axis, mode=mode, selected=selected, pairs=pairs,
+                plotted=plotted, measured_halves=len(halves),
+                rows=len(trace["cycle"]), checked=verified, domain=cycle_domain, domains=trace["shade_domains"],
+                resolution="full-resolution" if full_rows else "preview",
+                runs=render_sample(trace, analysis_engine._downsample_indices), drivers=list(drivers)))
+            if routine:
+                rows[-1]["window"] = labels
+            del trace
+    return rows
+
+
+def verify_case(db, case, *, timings=None):
     from app.models import Cell, Test, TestFile
     from app.services import scanner
     from app.services.source_format_errors import SourceFormatError
+    start = time.monotonic()
     for path, digest in zip(case.paths, case.hashes, strict=True):
         if checksum(path) != digest:
             raise ValueError(f"Checksum mismatch for {case.name}")
     result = dict(family=case.family, name=case.name, files=[p.name for p in case.paths],
                   hashes=case.hashes, aliases=case.aliases, readMode=case.mode, views=[])
+    if timings is not None:
+        timings["checksum"] = time.monotonic() - start
+        start = time.monotonic()
+        result["sources"] = []
     try:
-        sources = [scanner.ingest_path(db, p, parse_now=True, read_mode=case.mode) for p in case.paths]
+        sources = []
+        for path, digest in zip(case.paths, case.hashes, strict=True):
+            prepare = timings is not None and case.expected not in ("excluded", "metadata only")
+            source = scanner.ingest_path(db, path, parse_now=not prepare, read_mode=case.mode)
+            if source.hash != digest:
+                raise ValueError("Reference changed during registration")
+            if prepare:
+                from tests.reference_assets import LIMIT, prepare_source
+                mapping = prepare_source(db, source, limit=LIMIT if len(case.paths) == 1 else None)
+                result["sources"].append(mapping)
+            sources.append(source)
     except SourceFormatError as exc:
         if case.expected == "metadata only" and "only stop snapshots" in str(exc).lower():
             return dict(result, status="Stop snapshots only", reason=str(exc))
@@ -379,14 +448,107 @@ def verify_case(db, case):
     db.flush()
     db.add_all([TestFile(test_id=internal.id, file_id=s.id, position=i) for i, s in enumerate(sources)])
     db.commit()
-    result["views"] = run_matrix(db, cell, case)
+    if timings is not None:
+        timings["prepare"] = time.monotonic() - start
+    result["views"] = run_matrix(db, cell, case, timings=timings)
+    if timings is None:
+        render_batch([result])
+    return dict(result, status="Verified")
+
+
+def render_batch(results):
+    views = [view for result in results for view in result["views"]]
+    if not views:
+        return
     node = ROOT / "scripts/time_capacity_reference_shades.ts"
-    rendered = subprocess.run(["node", str(node)], input=json.dumps(result["views"]), text=True,
+    rendered = subprocess.run(["node", str(node)], input=json.dumps(views), text=True,
                               encoding="utf-8", capture_output=True, check=False)
     if rendered.returncode:
         raise RuntimeError(rendered.stderr[-2000:])
-    result["views"] = json.loads(rendered.stdout)
-    return dict(result, status="Verified")
+    output = json.loads(rendered.stdout)
+    if len(output) != len(views):
+        raise ValueError("Missing rendered reference views")
+    offset = 0
+    for result in results:
+        end = offset + len(result["views"])
+        result["views"] = output[offset:end]
+        offset = end
+
+
+def routine_case(item):
+    ordinal, case = item
+    import pyarrow as pa
+    from sqlalchemy.orm import Session
+    from app import models
+    from app.services import cache
+    from app.services.time_capacity_workers import process_rss_bytes
+    from tests.db_template import memory_engine
+
+    pa.set_cpu_count(1)
+    pa.set_io_thread_count(1)
+    start = time.monotonic()
+    timings = dict(ordinal=ordinal)
+    engine = memory_engine(models.Base.metadata)
+    try:
+        # A chain can contain the very same bytes as a short single-source fixture.
+        with (tempfile.TemporaryDirectory(prefix="cxr-") as work,
+              patch.object(cache, "CACHE_DIR", Path(work)),
+              Session(engine, expire_on_commit=False) as db):
+            result = verify_case(db, case, timings=timings)
+    except Exception as exc:
+        raise RuntimeError(f"Reference {ordinal} failed ({type(exc).__name__})") from exc
+    finally:
+        engine.dispose()
+    timings.update(elapsed=time.monotonic() - start, rss_bytes=process_rss_bytes(),
+                   hits=sum(s["hit"] for s in result["sources"]), assets=len(result["sources"]))
+    for source in result["sources"]:
+        del source["hit"]
+    return result, timings
+
+
+def routine_report(args, cases, version):
+    """Run bounded, isolated cases and render batches in manifest order."""
+    import multiprocessing
+
+    started = time.monotonic()
+    from scripts.run_backend_tests import cpu_budget
+
+    jobs = max(1, min(args.jobs, 4, len(cases), cpu_budget()))
+    os.environ["CELLXPLORER_NDAX_MAX_WORKERS"] = "1"
+    indexed = list(enumerate(cases, 1))
+    # Dispatch the single largest recording early. Never overlap two large builds.
+    large, ordinary = [], []
+    for item in indexed:
+        (large if any(p.stat().st_size > 256 * 1024**2 for p in item[1].paths) else ordinary).append(item)
+    if jobs == 1:
+        pairs = list(map(routine_case, indexed))
+    else:
+        # Put the continuation and the longer recordings ahead of small independent cases.
+        ordinary.sort(key=lambda item: (len(item[1].paths), sum(p.stat().st_size for p in item[1].paths)),
+                      reverse=True)
+        with ProcessPoolExecutor(jobs, mp_context=multiprocessing.get_context("spawn")) as workers:
+            heavy = workers.submit(routine_case, large[0]) if large else None
+            pairs = list(workers.map(routine_case, ordinary))
+            if heavy:
+                pairs.append(heavy.result())
+                for item in large[1:]:
+                    pairs.append(workers.submit(routine_case, item).result())
+        pairs.sort(key=lambda pair: pair[1]["ordinal"])
+    results = [r for r, _ in pairs]
+    drawing = time.monotonic()
+    # The scientific workers have exited. Reuse their slots for bounded Node batches.
+    batches = [results[i:i+12] for i in range(0, len(results), 12)]
+    with ThreadPoolExecutor(max_workers=jobs) as renderers:
+        list(renderers.map(render_batch, batches))
+    writing = time.monotonic()
+    args.output.write_text(json.dumps(dict(version=version, total=len(results), cases=results),
+                                     allow_nan=False, separators=(",", ":")), encoding="utf-8")
+    finished = time.monotonic()
+    if args.timings:
+        stats = dict(jobs=jobs, elapsed=finished-started, render=writing-drawing, write=finished-writing,
+                     cases=[t for _, t in pairs])
+        args.timings.write_text(json.dumps(stats, indent=2), encoding="utf-8")
+    return 0
 
 
 def main():
@@ -395,6 +557,9 @@ def main():
     parser.add_argument("--case", action="append", help="Run only the named case(s)")
     parser.add_argument("--chain", type=Path, nargs="+", help="Ordered Cell 41 MPR sources")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--routine", action="store_true", help="Run shortened test inputs and write JSON once")
+    parser.add_argument("--jobs", type=int, default=1, help="Routine case workers (maximum four)")
+    parser.add_argument("--timings", type=Path, help="Anonymous routine phase timings (JSON)")
     parser.add_argument("--plot-exports", type=Path, default=os.environ.get("CELLXPLORER_REFERENCE_PNG_MANIFEST"),
                         help="Optional versioned manifest of actual CellXplorer PNGs and interface screenshots")
     args = parser.parse_args()
@@ -408,9 +573,11 @@ def main():
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="cx-pair-") as private:
         os.environ["CELLXPLORER_DATA"] = private
-        sys.path.insert(0, str(ROOT / "backend"))
+        sys.path[:0] = [str(ROOT / "backend"), str(ROOT)]
         from app import models
         from app.config import APP_VERSION
+        if args.routine:
+            return routine_report(args, cases, APP_VERSION)
         gallery = load_plot_exports(args.plot_exports, APP_VERSION, cases)
         import pyarrow as pa
         from sqlalchemy import create_engine

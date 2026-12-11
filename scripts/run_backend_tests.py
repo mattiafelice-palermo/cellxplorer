@@ -50,6 +50,15 @@ REPORT_FILE = Path(".test-cellxplorer") / "test-report.json"
 DEFAULT_TEST_BUDGET_MS = 100
 DEFAULT_MODULE_BUDGET_MS = 2000
 GITHUB_FAIL_FACTOR = 10
+REFERENCE_MODULE = "tests.test_time_capacity_reference"
+
+
+def reference_jobs(root: Path, jobs: int) -> int:
+    """Reserve up to a quarter of the test slots for the local reference collections."""
+    private = Path(os.environ.get("CELLXPLORER_PRIVATE_CORPUS", root / ".local-regression/parser-corpus"))
+    if os.environ.get("CELLXPLORER_REFERENCE_REPORT") or not (private.is_dir() or (root / "data/maccor-audit").is_dir()):
+        return 1
+    return max(1, min(4, jobs // 4))
 
 
 def repo_root(start: Path | None = None) -> Path:
@@ -778,6 +787,12 @@ def run_tasks(
 ) -> tuple[list[TaskResult], list[dict]]:
     """Run every task on ``options.jobs`` slots; each slot keeps one module worker."""
     pending = list(task_specs)
+    reserved = 0
+    released = threading.Event()
+    if any(name == REFERENCE_MODULE for _, name, _ in pending):
+        reserved = reference_jobs(options.root, options.jobs) - 1
+        if reserved:
+            pending.sort(key=lambda task: task[1] != REFERENCE_MODULE)
     lock = threading.Lock()
     results: list[TaskResult] = []
     timeline: list[dict] = []
@@ -805,6 +820,10 @@ def run_tasks(
                 record("close", "worker close", start)
 
         try:
+            if index < reserved:
+                start = time.monotonic()
+                released.wait()
+                record("reserved", REFERENCE_MODULE, start)
             while (task := take()) is not None:
                 kind, name, test_path = task
                 started = time.monotonic()
@@ -832,6 +851,8 @@ def run_tasks(
                     earlier.append(name)
                 items = result if isinstance(result, list) else [result]
                 record(kind, name, started, files=[item.name for item in items], **process_times)
+                if name == REFERENCE_MODULE:
+                    released.set()
                 with lock:
                     for item in items:
                         results.append(item)
@@ -840,6 +861,8 @@ def run_tasks(
             with lock:
                 errors.append(f"slot {index}, {name}: {type(exc).__name__}: {exc}")
         finally:
+            if name == REFERENCE_MODULE:
+                released.set()
             try:
                 close_worker()
             except BaseException as exc:
@@ -1059,9 +1082,8 @@ def _run(args: argparse.Namespace, root: Path) -> int:
     if not last:
         last = previous_durations(report_path)
     # Even on a new checkout the reference matrix must not be queued near the end.
-    reference = "tests.test_time_capacity_reference"
-    if reference in modules:
-        last.setdefault(reference, math.inf)
+    if REFERENCE_MODULE in modules:
+        last.setdefault(REFERENCE_MODULE, math.inf)
     shards = frontend_shards(frontend_files, last, jobs, root)
     shard_cost: dict[str, float] = {}
     for number, files in enumerate(shards, start=1):

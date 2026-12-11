@@ -203,7 +203,7 @@ class ProfileAnalysisFamiliesTests(unittest.TestCase):
             self.assertEqual(len({item["id"] for item in series}), 6)
 
     def test_real_five_family_routes_emit_common_profile_and_sql_contract(self) -> None:
-        with profiler.GoldenFixtureEnvironment.create() as env:
+        with profiler.GoldenFixtureEnvironment.create(prepared=True) as env:
             for family in profiler.FAMILIES:
                 analysis_id, _cell_ids = profiler._family_workload(env, family, 1)
                 with TemporaryDirectory() as root:
@@ -230,7 +230,7 @@ class ProfileAnalysisFamiliesTests(unittest.TestCase):
 
         original_result_key = analysis_cache.result_key
         original_resolve_selection = analysis_engine.resolve_selection
-        with profiler.GoldenFixtureEnvironment.create() as env:
+        with profiler.GoldenFixtureEnvironment.create(prepared=True) as env:
             analysis_id, _cell_ids = profiler._family_workload(env, "cycles", 1)
             with TemporaryDirectory() as root:
                 cache_root = Path(root)
@@ -257,7 +257,7 @@ class ProfileAnalysisFamiliesTests(unittest.TestCase):
         self.assertIs(analysis_engine.resolve_selection, original_resolve_selection)
 
     def test_real_dcir_exact_hit_bypasses_compute_and_raw_reads(self) -> None:
-        with profiler.GoldenFixtureEnvironment.create() as env:
+        with profiler.GoldenFixtureEnvironment.create(prepared=True) as env:
             analysis_id, _cell_ids = profiler._family_workload(env, "dcir", 1)
             with TemporaryDirectory() as root:
                 cache_root = Path(root)
@@ -286,7 +286,7 @@ class ProfileAnalysisFamiliesTests(unittest.TestCase):
         from app.models import Analysis, Cell, TestFile
         from app.services import analysis_engine, cache, parsing
 
-        with profiler.GoldenFixtureEnvironment.create() as env:
+        with profiler.GoldenFixtureEnvironment.create(prepared=True) as env:
             cell_ids = profiler._clone_cells(env, "cycles", 101, 6)
             source_hashes = []
             for cell_id in cell_ids:
@@ -330,7 +330,7 @@ class ProfileAnalysisFamiliesTests(unittest.TestCase):
             self.assertEqual(metrics["counts"]["source_hashes"], 6)
 
     def test_real_cycles_profile_closes_direct_compute_residual(self) -> None:
-        with profiler.GoldenFixtureEnvironment.create() as env:
+        with profiler.GoldenFixtureEnvironment.create(prepared=True) as env:
             analysis_id, _cell_ids = profiler._family_workload(env, "cycles", 1)
             with TemporaryDirectory() as root:
                 _payload, metrics = profiler._profile_route(
@@ -394,7 +394,7 @@ class ProfileAnalysisFamiliesTests(unittest.TestCase):
         )
 
     def test_real_rate_deep_profile_contains_measured_children_and_reconciliation(self) -> None:
-        with profiler.GoldenFixtureEnvironment.create() as env:
+        with profiler.GoldenFixtureEnvironment.create(prepared=True) as env:
             analysis_id, _cell_ids = profiler._family_workload(env, "rate_capability", 1)
             with TemporaryDirectory() as root:
                 _payload, metrics = profiler._profile_route(
@@ -424,7 +424,7 @@ class ProfileAnalysisFamiliesTests(unittest.TestCase):
             self.assertIn("execution_rows", raw_deep["counts"])
 
     def test_real_dcir_deep_profile_contains_measured_children_and_reconciliation(self) -> None:
-        with profiler.GoldenFixtureEnvironment.create() as env:
+        with profiler.GoldenFixtureEnvironment.create(prepared=True) as env:
             analysis_id, _cell_ids = profiler._family_workload(env, "dcir", 1)
             with TemporaryDirectory() as root:
                 _payload, metrics = profiler._profile_route(

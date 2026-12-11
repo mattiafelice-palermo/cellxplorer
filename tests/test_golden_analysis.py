@@ -354,6 +354,55 @@ def _load_builder():
     return module
 
 
+class RoutineGoldenTests(unittest.TestCase):
+    """Compare the shortened inputs to projections from the approved originals."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.addClassCleanup(golden_analysis_support.restore_data_root_binding, _PRIOR_DATA)
+        cls.env = golden_analysis_support.GoldenFixtureEnvironment.create(routine=True)
+        cls.addClassCleanup(cls.env.close)
+
+    def test_routine_projections(self):
+        from tests.reference_assets import LIMIT
+
+        for case in self.env.manifest["cases"]:
+            with self.subTest(case=case["id"]):
+                expected = golden_analysis_support.load_case_expected(self.env.root, case)
+                actual = self.env.run_case(case)
+                profile = golden_analysis_support.comparison_profile(self.env.manifest, case)
+                kind = case["kind"]
+                if kind == "cycles":
+                    # The end-of-life metrics and source spans require all 193 cycles.
+                    def series(result, length):
+                        cell, = result["cell_series"]
+                        return dict(x=cell["x"][:length], reference=cell["retention_reference_mah"],
+                                    quantities={k: v[:length] for k, v in cell["quantities"].items()})
+                    expected, actual = series(expected, LIMIT), series(actual, None)
+                elif kind == "dcir":
+                    # The first charge and discharge pulses are at 7 and 6.
+                    for row in expected["cell_series"]:
+                        n = sum(p["cycle"] <= LIMIT for p in row["measurement_meta"])
+                        self.assertGreater(n, 0)
+                        row["n_measurements"] = n
+                        for k in ("measurement_meta", "x_cycle", "x_occurrence", "x_time"):
+                            row[k] = row[k][:n]
+                        row["quantities"] = {k: v[:n] for k, v in row["quantities"].items()}
+                elif kind in ("chargeability", "rate_capability"):
+                    key = "matches" if kind == "chargeability" else "points"
+                    expected = [p for p in expected[key] if p["cycle"] <= LIMIT]
+                    self.assertTrue(expected)
+                    actual = actual[key]
+                elif kind == "time_capacity":
+                    # The approved trace covers cycles 1–3. Only source extent changes.
+                    for trace in expected["cell_traces"]:
+                        for segment in trace["segments"]:
+                            for key in ("cycle_end", "source_cycle_count", "source_cycle_end"):
+                                if key in segment:
+                                    segment[key] = LIMIT
+                compare_values(expected, actual, profile=profile)
+
+
 class GoldenBuilderResolutionTests(unittest.TestCase):
     def test_rate_analysis_uses_its_own_cell_and_plot(self):
         builder = _load_builder()

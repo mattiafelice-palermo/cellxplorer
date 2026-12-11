@@ -1,4 +1,4 @@
-"""Whole-file Time/Capacity matrix. Private collections run wherever their originals are installed."""
+"""Routine Time/Capacity matrix. An explicit HTML report requests the full originals."""
 import base64
 import hashlib
 import json
@@ -10,6 +10,8 @@ import tempfile
 import unittest
 
 from scripts.verify_time_capacity_reference import CELL41_MANIFEST, Case, load_plot_exports, read_json, render_sample
+from scripts.run_backend_tests import reference_jobs
+from tests.reference_assets import LIMIT
 
 ROOT = Path(__file__).resolve().parents[1]
 BIOLOGIC = Path(os.environ.get("CELLXPLORER_PRIVATE_CORPUS", ROOT / ".local-regression/parser-corpus"))
@@ -51,9 +53,13 @@ class TimeCapacityReferenceTests(unittest.TestCase):
     def setUpClass(cls):
         work = tempfile.TemporaryDirectory(prefix="cx-report-")
         cls.addClassCleanup(work.cleanup)
-        report = Path(os.environ.get("CELLXPLORER_REFERENCE_REPORT", Path(work.name) / "reference.html"))
+        cls.routine = not os.environ.get("CELLXPLORER_REFERENCE_REPORT")
+        report = Path(os.environ.get("CELLXPLORER_REFERENCE_REPORT") or Path(work.name) / "reference.json")
         command = [sys.executable, str(ROOT / "scripts/verify_time_capacity_reference.py"), "--output", str(report),
                    "--family", "Neware"]
+        if cls.routine:
+            jobs = reference_jobs(ROOT, int(os.environ.get("CELLXPLORER_BACKEND_TEST_JOBS", "16")))
+            command += ["--routine", "--jobs", str(jobs)]
         if BIOLOGIC.is_dir():
             command += ["--family", "BioLogic"]
         if MACCOR.is_dir():
@@ -67,19 +73,32 @@ class TimeCapacityReferenceTests(unittest.TestCase):
         run = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
                              env={**os.environ, "PYTHONUTF8": "1"})
         if run.returncode:
-            raise AssertionError(run.stdout[-3500:] + run.stderr[-4500:])
+            detail = next((line for line in run.stderr.splitlines() if line.startswith("RuntimeError: Reference ")), "")
+            raise AssertionError(f"Reference verifier exited {run.returncode}. {detail}")
         text = report.read_text(encoding="utf-8")
-        cls.evidence = json.loads(text.split('<script type="application/json" id="evidence">', 1)[1].split("</script>", 1)[0])
+        if not cls.routine:
+            text = text.split('<script type="application/json" id="evidence">', 1)[1].split("</script>", 1)[0]
+        cls.evidence = json.loads(text)
 
     def verify_collection(self, family):
         sources = [c for c in self.evidence["cases"] if c["family"] == family]
         self.assertTrue(sources, family)
-        for case in sources:
-            with self.subTest(source=case["name"]):
+        for ordinal, case in enumerate(sources, 1):
+            with self.subTest(family=family, ordinal=ordinal):
                 self.assertTrue(case["hashes"])
                 if case["status"] == "Verified":
+                    if self.routine:
+                        self.assertEqual(len(case["sources"]), len(case["hashes"]))
+                        if len(case["sources"]) == 1:
+                            source, = case["sources"]
+                            self.assertEqual(source["cycles"], min(LIMIT, source["original_cycles"]))
+                            if source["original_cycles"] < LIMIT:
+                                self.assertEqual(source["rows"], source["original_rows"])
                     self.assertEqual(12, len({(v["pairing"], v["axis"], v["mode"]) for v in case["views"]}))
                     for view in case["views"]:
+                        if self.routine:
+                            self.assertLessEqual(len(view["window"]), LIMIT)
+                            self.assertTrue(set(view["selected"]).issubset(view["window"]))
                         if not view["measured_halves"]:
                             self.assertEqual(view["plotted"], {"charge": 0, "discharge": 0})
                             self.assertEqual(view["checked"], 0)
@@ -90,10 +109,17 @@ class TimeCapacityReferenceTests(unittest.TestCase):
                 else:
                     self.assertIn(case["status"], ("Metadata only", "Stop snapshots only", "Expected exclusion"))
 
-    def test_full_neware_references(self):
+    def test_neware_references(self):
         self.verify_collection("Neware")
         expected = json.loads((ROOT / "tests/fixtures/golden_analysis/manifest.json").read_text())["sources"]
         self.assertEqual({r["key"] for r in expected}, {c["name"] for c in self.evidence["cases"] if c["family"] == "Neware"})
+        if self.routine:
+            for role in expected:
+                case, = [c for c in self.evidence["cases"] if c["family"] == "Neware" and c["name"] == role["key"]]
+                self.assertEqual(case["hashes"], [role["sha256"]])
+                source, = case["sources"]
+                self.assertEqual((source["original_rows"], source["original_cycles"]), (role["row_count"], role["cycle_count"]))
+                self.assertEqual(source["cycles"], LIMIT)
 
     @unittest.skipUnless(BIOLOGIC.is_dir(), "Private BioLogic references unavailable on this checkout")
     def test_all_retained_mpr_recordings(self):
@@ -111,6 +137,8 @@ class TimeCapacityReferenceTests(unittest.TestCase):
         frozen = read_json(CELL41_MANIFEST) if CELL41_MANIFEST.is_file() else {}
         known_chain = chain["hashes"] == [s["sha256"] for s in frozen.get("sources", [])]
         for view in chain["views"]:
+            if self.routine and known_chain:
+                self.assertEqual(view["window"], list(range(22, 52)))
             if view["mode"] != "overlap_mirror":
                 continue
             pairs = {p["cycle"]: p for p in view["pairs"]}

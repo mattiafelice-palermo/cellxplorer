@@ -62,6 +62,9 @@ or changing a test.
   still includes setup, body, teardown and cleanup. An expensive class fixture can
   dominate a module without appearing in the slowest-method list. Check `fixture_s`.
   The reference matrix always runs Neware. Additional local collections change its cost.
+- With a private collection the runner reserves up to a quarter of its slots (at most
+  four total) for the matrix until the module returns. The additional slots appear as
+  `reserved` on the timeline. They are part of the module's wall time. Count it once.
 - `timeline` uses seconds since the test pool started. Group by slot. Start and close
   events include worker lifecycle overhead. Multi-file Node shards have one actual
   `process_s` each. File durations are test times and omit shared Node startup.
@@ -77,6 +80,19 @@ or changing a test.
   new history or coverage map. The last diagnostic report may then be from a prior run.
 
 ## Shared fixtures
+
+- `tests/reference_assets.py` is for explicitly opted-in, checksum-verified scientific inputs.
+  `.test-cellxplorer/assets` is local and can contain private measurements. Never upload
+  it or share it through CI. Entries contain the prepared source cache and integrity
+  manifest only. A per-key OS lock protects validation, rebuilding and atomic publication.
+  Give each consumer an empty cache folder. A prefix intentionally has the same source
+  hash as the original and must never be installed alongside it. The standalone verifier
+  uses a separate cache root per case, including the continued Cell.
+- Use `GoldenFixtureEnvironment.create(prepared=True)` for consumers of intact prepared
+  sources, `routine=True` for the 30-cycle projection checks. Use the default for
+  parser, patch, build, approval generation and byte-identity work. When comparing
+  cold and warm runs, count source acquisitions, including identical source roles.
+  A cold run can reuse one input within the run. All views and assertions execute again.
 
 - `tests/db_template.py`: `copy_schema(engine, metadata)` copies a schema built once per process
   with SQLite's backup API (about 5 ms instead of 40 ms for `create_all`). Copy SQLite files that

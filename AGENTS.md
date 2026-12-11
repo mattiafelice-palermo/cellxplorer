@@ -595,6 +595,8 @@ Cellxplorer/
 │   ├── synthetic_neware.py         Tiny synthetic Neware .ndax writer for tests needing any valid source (Spec 134 D)
 │   ├── db_template.py              App schema built once per process and copied into each test engine (Spec 134 C)
 │   ├── cache_assets.py             Synthetic-source caches built once per process and copied after that (Spec 134 C)
+│   ├── reference_assets.py         Verified canonical test inputs, 30-cycle selection and private per-key publication (Spec 134.2)
+│   ├── test_reference_assets.py    Asset isolation, invalidation, recovery and concurrent publication
 │   ├── header_reader_doubles.py    Light header-reader doubles the import-search tests spawn (Spec 134 E)
 │   ├── test_synthetic_neware.py    The synthetic writer parses to the planned rows, cycles and header (Spec 134 D)
 │   ├── test_profile_test_suite.py  Exhaustive profiler regression tests (Spec 048.2)
@@ -668,6 +670,7 @@ Cellxplorer/
 │   ├── resolve_preflight_reuse.py  Release reuse of the exact-SHA or documentation-only-distance main preflight
 │   ├── docs_only_changes.py        Whether a commit differs from the newest green preflight only in documentation (Spec 134 I)
 │   ├── verify_updater_manifest.py  Channel-aware latest.json validation
+│   ├── verify_time_capacity_reference.py  Full HTML evidence or the bounded routine matrix and anonymous timings (Spec 134.2)
 │   ├── run_backend_tests.py        Unified bounded backend/frontend test runner for preflight; deep checkouts get a short temp data root;
 │   │                               slot timeline, scheduling history, time budget, coverage and long-lived workers (Spec 134.1)
 │   ├── test_worker.py              Runs test modules and records setup, body, teardown and cleanup times (Spec 134.1)

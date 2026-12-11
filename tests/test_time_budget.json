@@ -847,6 +847,10 @@
       "ms": 600,
       "reason": "The golden scientific guard: real sources through production parsing and analysis (decision 11)."
     },
+    "tests.test_golden_analysis.RoutineGoldenTests.test_routine_projections": {
+      "ms": 1000,
+      "reason": "Eight real scientific projections checked against the approved originals (Spec 134.2)."
+    },
     "tests.test_golden_approval_checkpoints.GoldenApprovalCheckpointTests.test_all_seven_baseline_checkpoints_match": {
       "ms": 1100,
       "reason": "Not yet reduced (Spec 134 remaining work): golden recordings parsed or analysed."
