@@ -45,6 +45,7 @@ from app.services import (
     mcp_tools,
 )
 from app.services.filesystem_cleanup import remove_tree
+from tests import cache_assets  # noqa: E402
 from tests.mcp_client_answer import ClientAnswers, client_call
 
 GOLDEN = ROOT / "tests" / "fixtures" / "golden_analysis" / "sources"
@@ -152,7 +153,8 @@ class Env:
         job = self.wait(result)
         self.db.expire_all()
         for source in self.db.query(SourceFile).all():
-            cache.build(source.hash, source.path)  # what the cache hand-off would do in the background
+            # What the cache hand-off would do in the background; built once per process.
+            cache_assets.build_source(cache, source.hash, source.path)
         return job
 
     def cell_id(self, name: str) -> int:

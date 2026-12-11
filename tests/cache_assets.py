@@ -1,4 +1,4 @@
-"""Caches of synthetic sources, built once per process and copied after that (Spec 134 Part C).
+"""Caches of synthetic (and real) sources, built once per process and copied after that (Spec 134 Part C).
 
 Many test classes build the same caches in ``setUpClass`` from the same
 synthetic frames, then delete them. ``build_synthetic`` builds a source's cache
@@ -78,3 +78,28 @@ def build_synthetic(cache, file_hash: str, frame: pd.DataFrame, source_path: str
         shutil.copytree(target, template)
         _built[key] = (template, dict(result))
         return result
+
+
+def build_source(cache, file_hash: str, source_path: str | Path) -> None:
+    """Make sure ``file_hash`` has its cache, as ``cache.build(file_hash, source_path)`` would.
+
+    For tests where the build stands in for the app's background hand-off. A
+    real source's cache folder holds no path, so one built for a copy of the
+    same bytes elsewhere is the same folder; only the incremental-build pointer
+    of the path is not written, which costs a later growth of that path one
+    full build.
+    """
+    parsing = sys.modules[cache.__name__.rsplit(".", 1)[0] + ".parsing"]
+    key = ("source", file_hash, parsing.parser_identity(source_path), cache.CALC_VERSION)
+    target = cache.raw_path(file_hash).parent
+    with _lock:
+        if target.exists():
+            return
+        entry = _built.get(key)
+        if entry is not None and entry[0].exists():
+            shutil.copytree(entry[0], target)
+            return
+        result = cache.build(file_hash, str(source_path))
+        template = _templates() / f"{len(_built):04d}-{file_hash[:16]}"
+        shutil.copytree(target, template)
+        _built[key] = (template, dict(result))
