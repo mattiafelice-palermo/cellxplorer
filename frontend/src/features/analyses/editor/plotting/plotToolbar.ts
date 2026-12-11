@@ -67,10 +67,17 @@ export function plotToolbarConfig(options: {
   groups: PlotToolbarGroups;
   /** Cycles and Time/Capacity let the legend be dragged when it sits inside the plot. */
   legendEditable?: boolean;
+  /**
+   * Plotly's responsive mode (default on). Its plot fills the graph div, so it suits only a
+   * plot whose graph div has a CSS height. Time/Capacity sizes itself from its layout and must
+   * turn it off: in responsive mode a resize sizes the plot to a div whose only height is the
+   * plot, and it collapses to nothing.
+   */
+  responsive?: boolean;
 }): Record<string, unknown> {
   return {
     displaylogo: false,
-    responsive: true,
+    responsive: options.responsive ?? true,
     displayModeBar: "hover",
     modeBarButtons: options.groups,
     locales: { "en-US": { dictionary: { ...PLOT_TOOLBAR_TOOLTIPS } } },
