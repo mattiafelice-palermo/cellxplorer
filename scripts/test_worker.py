@@ -33,6 +33,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 COVERAGE_ENV = "CELLXPLORER_TEST_COVERAGE"
+RESET_FAILED = "worker reset failed"
+RETIRE_WORD = "retire"
 DONE_MARK = "@@cellxplorer-test-worker-done"
 READY_MARK = "@@cellxplorer-test-worker-ready"
 
@@ -126,6 +128,10 @@ def run_module_in_process(module: str, stream) -> dict:
     ok = import_error is None and result.wasSuccessful()
     if import_error:
         stream.write(import_error)
+    elif result.testsRun == 0 and not result.skipped:
+        # As ``python -m unittest`` (exit 5): a module that runs nothing has not passed.
+        ok = False
+        stream.write(f"NO TESTS RAN in {module}\n")
     return {
         "module": module,
         "ok": ok,
@@ -299,15 +305,20 @@ def serve(report_dir: Path) -> int:
                     leaks = state.after_module()
                 except BaseException:  # noqa: BLE001
                     stream.write(traceback.format_exc())
-                    leaks = ["worker reset failed"]
+                    leaks = [RESET_FAILED]
         report["worker_s"] = round(time.perf_counter() - wall_started, 6)
         if leaks:
             report["leaks"] = leaks
         if measured is not None:
             measured.save()
         write_report(report_path, report)
-        replies.write(f"{DONE_MARK} {module}\n")
+        # A worker whose reset failed is no longer the clean process the next
+        # module needs: it retires and the runner starts a fresh one.
+        retire = RESET_FAILED in (leaks or [])
+        replies.write(f"{DONE_MARK} {module}{' ' + RETIRE_WORD if retire else ''}\n")
         replies.flush()
+        if retire:
+            break
     stop_coverage(measured)
     return 0
 

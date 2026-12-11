@@ -680,6 +680,14 @@ class CacheMaintenanceTests(unittest.TestCase):
         kinds = [badge["kind"] for badge in result["badges"]]
         self.assertEqual(kinds, ["cell_archived"])
 
+        source.location_status = "changed"
+        db.commit()
+        analysis_engine.refresh_availability_badges(db, analysis.spec, result)
+        changed = [badge for badge in result["badges"] if badge["kind"] == "source_changed"]
+        self.assertEqual(len(changed), 1)
+        self.assertEqual(changed[0]["file"], source.filename)
+        self.assertIn("recompute explicitly", changed[0]["detail"])
+
     def test_cell_property_edit_invalidates_dependent_visuals(self):
         from app.routers import library as library_router
 

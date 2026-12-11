@@ -168,7 +168,8 @@ What each Part did:
 
 - **A.** Per-test timing report, the time budget (`tests/test_time_budget.json`) and coverage
   option in the runner. The budget lists every test and module still over its limit with a
-  reason; nothing is over ten times its limit, so GitHub's enforcement passes.
+  reason; nothing is over ten times its limit in the local loaded run, so GitHub's enforcement is
+  expected to pass (not yet seen on GitHub; see review M5).
 - **B.** Backend modules run in long-lived workers that import the app once; frontend files share
   about a dozen per Node process. Start-up and imports: 1,419 s → 65 s; frontend 352 s → 19 s.
 - **C.** Schema template copied with SQLite's backup API (53 set-up sites); synthetic-source caches
@@ -182,10 +183,20 @@ What each Part did:
   doubles moved to a light module, so spawned children no longer import the test module (the
   cause of the load-induced failures).
 - **F.** Duplicate test runs from shared base classes removed (`test_import_search_live`,
-  `test_analysis_cache`); no test removed.
+  `test_analysis_cache`). Tests removed or changed in kind are listed under "Removed tests" below
+  (review M7).
 - **H.** Machine-wide lock: one full suite at a time.
 - **I.** Superseded GitHub runs cancel; documentation-only pushes skip the suite; release reuse
   accepts a documentation-only distance.
+
+### Removed tests (decision 10)
+
+| Removed or changed | What covers it now |
+|---|---|
+| `test_incremental_cache…test_every_golden_source_grows_byte_identical_with_record_reads` | `test_a_golden_source_grows_byte_identical_with_record_reads` (the smallest golden source, the same byte-identity comparison against a full rebuild at every growth point) and `test_a_synthetic_source_grows_byte_identical_with_record_reads` (row-group and page-boundary joints the golden files do not reach). |
+| `test_incremental_cache…test_every_golden_source_grows_byte_identical_parsing_everything` | `test_a_synthetic_source_grows_byte_identical_parsing_everything`; the parse-everything path is the same code for every source, and every golden source still builds byte-identically staged and direct in `test_network_import`. |
+| `test_mcp_bulk_raw…test_the_real_spawned_worker_builds_a_cell_with_rest_cv_null_status_and_nanoseconds` | Now `test_the_worker_builds_a_cell_with_rest_cv_null_status_and_nanoseconds`, the same worker function and assertions run in-process; `test_the_real_spawned_process_builds_the_file` remains the real spawned-process smoke. |
+| The real pattern-search child returning a result (`test_validation_and_regex_worker`, now on a fake child) | `test_a_real_child_returns_the_matches` restores one real spawn that answers (review M6); `test_runaway_pattern_is_killed_in_a_real_child` keeps the real kill. |
 
 ### Coverage after (decision 10)
 
@@ -247,3 +258,205 @@ Since the checkpoint:
 Last full test pool: 130 s wall, 1,687 s of backend module time (3,817 s before). The 30 s target
 needs that time cut by about three quarters more; the remaining-work list above still applies,
 apart from H.3, G.1 and the parts of G.2 done here.
+
+## Independent review (Opus 5.5, extra-high effort)
+
+Scope: `git diff origin/main...HEAD` at `ebd04214` (37 commits, 106 files), the spec, this
+document, `AGENTS.md` and `docs/agent-knowledge/fast-tests.md`. Each finding below was checked
+against the code; the ones marked "verified" were reproduced with the branch's own runner functions
+or targeted runs (`run_backend_tests.py` on named modules only). No full suite or preflight was run.
+
+### High
+
+**H1 - A failing frontend shard can be reported as passing.**
+`scripts/run_backend_tests.py:277-280` (`frontend_shard_results`). A file fails only when one of
+its own JSON-lines items has `outcome == "fail"`, or when it has no items *and* the shard exited
+non-zero. A non-zero Node exit with no failed item is copied into the text but `file_exit` stays
+0. Verified with `run_frontend_shard` + `frontend_shard_results` on scratch files: Node exited 1
+and every file was reported passing for (a) an uncaught exception thrown after the tests, (b) an
+unawaited rejection inside a test, (c) `process.exitCode = 1`, (d) a `describe` body that throws.
+(e) A file that calls `process.exit(0)` ends the shard: a later file with a failing assertion
+produced no items, Node exited 0, and both files were reported passing with zero tests. Each of
+these fails under the old per-file `node --test <file>`.
+Fix: when the shard exit is non-zero and no item failed, fail the shard (a synthetic entry, or
+every file in it) with the output; treat a file with zero top-level results as failed (or re-run
+it alone); have `node_test_reporter.mjs` record `test:diagnostic`/run-level failures.
+
+**H2 - Any targeted `--coverage` run overwrites the quick preflight's map with a partial one.**
+`scripts/run_backend_tests.py:505` (`write_coverage_summary` always calls `write_test_map`),
+read by `scripts/preflight.py:465-516`. The map records only the modules that ran. In this worktree
+`.test-cellxplorer/test-map.json` maps 82 app files to just `tests.test_charge_balance` and
+`tests.test_lean_reads`; verified: `quick_selection(["backend/app/services/analysis_engine.py"])`
+selects those two modules and `preflight.py --quick` would report green. The full preflight
+still gates finished work, which limits the damage, but the quick mode is the documented
+day-to-day check (`AGENTS.md`) and its docstring promises "any doubt runs everything".
+Fix: write the map only from a whole-suite coverage run (or merge into the existing map), store
+the module list and commit in it, and have `read_test_map` refuse a map that lacks current test
+modules or is older than the changed files.
+
+### Medium
+
+**M1 - Quick mode skips tests that read `docs/` and `frontend/`, and maps each script to one module.**
+`scripts/preflight.py:485-489, 507-511`. (a) Every path under `docs/` is skipped, including
+`docs/specs/workflow/spec_workflow.py` (`tests.test_spec_workflow`), `docs/mcp-question-set.json`
+(`tests.test_mcp_question_set`) and the files in `docs_only_changes.TEST_READ_DOCS`. (b) A
+`frontend/` change runs only the frontend tests, while at least 15 backend modules read frontend
+files (`test_mcp_figure_style`, `test_mcp_cycles_completion`, `test_app_channels`,
+`test_check_versions_script`, `test_updater_configuration`, `test_frontend_channel`, ...).
+(c) `scripts/X.py` maps only to `tests.test_X`: a change to `scripts/docs_only_changes.py` skips
+`tests.test_release_workflow`, which drives `resolve_preflight_reuse` into it;
+`scripts/frontend_channel.py` skips `test_app_channels`/`test_release_workflow`.
+Fix: reuse `docs_only_changes.is_docs_path` (with `TEST_READ_DOCS`) for the skip; map
+`frontend/` changes to the backend modules that read frontend files (a grep-built list or the
+coverage map of file reads); run everything for an unmapped script unless a test-map entry exists.
+
+**M2 - A module that runs no tests passes.**
+`scripts/test_worker.py:126`: `ok = import_error is None and result.wasSuccessful()`. Verified:
+an empty module gives `ok True, tests_run 0`; on `origin/main` `python -m unittest <module>` exits
+5 ("NO TESTS RAN") and the runner failed it. A renamed class, a stray `if False:` or a
+`load_tests` that returns nothing now passes silently. Fix: require `testsRun > 0` (or an explicit
+skip) unless the module opts out.
+
+**M3 - Modules that bind their own data root before importing the app are no longer isolated in a worker, and keep analysis-result caches between runs.**
+`scripts/test_worker_state.py:147-175` with `tests/test_golden_analysis.py`,
+`test_golden_approval_checkpoints.py`, `test_mcp_family_golden_parity.py`,
+`test_mcp_question_set.py`, `test_mcp_review2_golden.py`, `test_mcp_review3_timecap.py`. These set
+`CELLXPLORER_DATA` to a fresh `mkdtemp` before importing `app`; in a worker the app is already
+imported and rebound to the runner's per-module folder, so the assignment does nothing (verified:
+`config.APP_DATA_DIR`, `cache.CACHE_DIR` and `analysis_cache._ROOT` all point at the runner folder).
+Outside preflight that folder is persistent (`%TEMP%\cxt-<digest>\m<hash>`): it holds 92, 168, 16
+and 6 analysis-result files for four of these modules, and re-running `tests.test_mcp_review3_timecap`
+left all three of its result files untouched (served from the earlier run). The tests therefore
+exercise the cache-hit path instead of the compute path on a re-run. Likely, not proven: this is
+the cause of the "Coverage after" table's unexplained `family_compute.py` 149, 159-161 and
+`time_capacity_compute.py` 166, 178-181 gap, which are exactly the miss/store lines skipped on a
+`load_result` hit. Preflight itself uses a fresh temporary root, so the gate is unaffected.
+Fix: empty the module data folder before each module (the unused `WorkerState.remove_data`), or
+mark these modules `ISOLATED_PROCESS`, and re-measure the coverage table.
+
+**M4 - Worker reset problems are invisible, and a failed reset keeps the worker serving.**
+`scripts/test_worker.py:296-305`, `scripts/test_worker_state.py:211-271`. `leaks` is written only
+into the JSON report; nothing prints or fails it (the last local report has no `leaks` key at
+all). When `after_module` raises, the module still passes and the worker takes the next module
+with environment, cwd, `sys.path`, warnings and logging not restored. No check exists for
+leaked threads, child processes or executors (`threading.enumerate()`,
+`multiprocessing.active_children()`). The `getattr(value, "cache_clear", None)` probe on every
+module-level value calls `LazyModule.__getattr__`, which force-imports each lazy module during the
+reset; an import error there aborts the rest of the reset. Fix: print leaks in the summary (fail
+on GitHub), retire the worker after a failed reset, add thread/child checks, and skip
+`LazyModule` instances (or only call `cache_clear` on `functools` wrappers).
+
+**M5 - The time budget allows whole modules instead of naming tests, so a new slow test is not noticed.**
+`tests/test_time_budget.json`. 124 of the 138 `tests` entries are module keys that give every test
+in the module a large per-test limit (for example `tests.test_import_search_parity` 48,300 ms,
+`tests.test_benchmark_network_reads` 29,000 ms, `tests.test_mcp_access_guard` 20,600 ms), and 174
+of 206 entries share one boilerplate reason. Decision 14 asks for a reason per listed test, and
+Part A.2's purpose is that a new slow test shows up; in these modules a new 20 s test passes
+silently. The limits were measured on one loaded local run; enforcement (10x on GitHub) has not
+run on GitHub because feature-branch pushes do not trigger preflight, so "nothing is over ten
+times its limit, so GitHub's enforcement passes" (line 171) is a prediction.
+Fix: list the individual slow tests with their own reasons, keep module-wide keys only for
+documented exceptions, and run the workflow by `workflow_dispatch` on this branch before merging.
+
+**M6 - No real child process returns a pattern-search result any more.**
+`tests/test_import_search_filters.py:185-260`. The timing tests now use `_FakeClock`/`_FakeChild`;
+the only real spawn is `test_runaway_pattern_is_killed_in_a_real_child`, which proves the kill.
+The success path (child runs `_regex_job`, puts `(True, rows)` on the queue, parent reads it) is
+no longer executed by any test, and coverage.py cannot see it from the parent. Decision 11 keeps
+one real smoke per mechanism. Fix: add one real-child happy-path test on a tiny catalog
+(budget-listed).
+
+**M7 - This document misstates what was removed, against decision 10.**
+Line 185 says "no test removed", but `tests/test_incremental_cache.py` removed
+`test_every_golden_source_grows_byte_identical_with_record_reads` and
+`..._parsing_everything` (now one golden source with record reads plus synthetic chains; the
+record-reads-off path no longer sees any real recording), and `tests/test_mcp_bulk_raw.py`
+turned the real-spawn raw build into an in-thread run (one real-process smoke remains at
+`test_the_real_spawned_process_builds_the_file`). Decision 10 requires listing each with what
+covers it. The coverage-gap explanation in "Coverage after" is probably wrong (see M3). The rest of
+the honesty statements (targets not reached, one final preflight instead of five, no load test,
+Part F.1 and the decision 15 asset cache not done) are accurate.
+Fix: add the removed-test list with the covering tests, and correct lines 171, 185 and the
+coverage table.
+
+### Low
+
+**L1 - Worker logging writes to a closed stream.** `scripts/test_worker.py:258`,
+`scripts/test_worker_state.py:137`. `logging.basicConfig` in `app.main` binds the root
+`StreamHandler` to the preload capture wrapper, which is closed after preload; `preload` then
+snapshots that handler as the baseline. Every app log record prints "--- Logging error ---
+ValueError: I/O operation on closed file" (verified: 59 module logs in the last run, 68 in
+`tests.test_database_migrations`). Results are unaffected; failure logs are noisier.
+Fix: rebind root `StreamHandler.stream` to the current `sys.stderr` in `before_module`.
+
+**L2 - `cache_assets` keys ignore `frame.attrs` and patched cache settings.** `tests/cache_assets.py:45-50`.
+`cache.build` output depends on `raw.attrs["biologic_gcpl"]` and on settings such as
+`RAW_CACHE_ROW_GROUP_SIZE`; two calls differing only there would share one cached build. No
+current collision found. Also: the copied template skips the `incremental_build.remember`
+pointer, and in a worker `tests.*` is purged per module, so "once per process" is once per module.
+
+**L3 - The test bundle cache misses new shadowing files.** `frontend/tests/support/testBundle.ts:129-134`.
+The manifest hashes resolved inputs only; adding a file that a previous resolution would now
+pick (for example `foo.ts` beside an imported `foo/index.ts`) does not invalidate the bundle.
+
+**L4 - `before_module` runs under the previous module's coverage context.** `scripts/test_worker.py:278-279`.
+Lines executed by the rebind are attributed to the previous module in the test map.
+
+**L5 - Docs-only detection edges.** `scripts/docs_only_changes.py`. The completeness test only scans
+`tests/*.py` and `scripts/*.py` for `docs/...md` literals (not root `.md`, backend or frontend
+readers; none exist today). An unexpected exception in the check fails the job instead of falling
+back to running the suite. The core logic (newest green ancestor, failure on an ancestor and
+truncated diffs fall back) is sound.
+
+**L6 - `db_template` is keyed by `id(metadata)`.** `tests/db_template.py:20`. An id reused after
+garbage collection would return the wrong schema; latent, all callers pass `Base.metadata`.
+
+**L7 - Quick mode with no usable git base checks only uncommitted files.** `scripts/preflight.py:447-462`.
+A git failure gives no changed files and a green run with only the type check; with neither
+`main` nor `origin/main` present, committed branch changes are ignored. Quick mode also skips the
+Vite bundle. Fix: run everything when the merge base cannot be found.
+
+**L8 - Lock release does not stop a killed holder's children** (uncertain impact).
+`scripts/preflight_lock.py`. If the holding preflight is killed, its workers can keep running after
+the lock is released, so the next suite may overlap them. Otherwise the lock (non-inheritable
+handle, owner file, inherited-hold variable) looks correct.
+
+### Verdict
+
+The branch delivers a large, real speed-up (410 s failing median to 131 s passing) and the
+docs-only skip, release reuse, lock and `db_template` changes look correct. The fixture rewrites I
+read keep their assertions. It should not merge as is: H1 can turn a failing frontend test green
+in preflight and on GitHub, and H2/M1 make the documented quick preflight run far fewer tests than
+the change needs. M2-M4 weaken isolation guarantees the old one-process-per-module runner gave for
+free and should be fixed with H1/H2; M5-M7 are budget, smoke and documentation corrections. The
+spec's speed targets are not reached, as this document already says.
+
+## Review triage and fixes (2026-12-11)
+
+Fixed (high and medium):
+
+| Finding | Fix | Test |
+|---|---|---|
+| H1 | A shard's non-zero exit with no failing test fails every file in the shard; a file with no results always fails; a failing test is charged to its own file. | `test_real_node_failures_outside_a_test_fail_the_shard` (real Node: `exitCode`, throw after the tests, throwing `describe`, `process.exit(0)`), `test_a_failing_test_is_charged_to_its_own_file` |
+| H2 | Only a passing whole-suite `--coverage` run writes the test map, marked `"complete": true` with the module count; quick mode ignores any other map and runs everything. | `test_only_a_complete_map_is_used`, `test_only_a_passing_whole_suite_writes_the_map` |
+| M1 | Documentation is skipped by `docs_only_changes.is_docs_path` (so Markdown tests read is not skipped). Non-`backend/app` files run every test module that names them, or names a script that uses them; frontend changes also run the backend modules that read frontend files; shared test helpers and unnamed files run everything. | `test_documents_tests_read_run_those_tests`, `test_a_script_used_by_another_runs_that_scripts_tests_too`, `test_frontend_changes_run_the_frontend_files_and_the_modules_that_read_them` |
+| M2 | A module that runs no tests (and skips none) fails. | `test_a_module_without_tests_does_not_pass` |
+| M3 | The runner empties each module's data folder before it runs, in worker and process mode. This also explains the coverage that came and went: `family_compute` 149/159–161 and `time_capacity_compute` 166/178–181 are now covered in the whole-suite run, and one line (`analysis_engine` "source changed" badge) that was only reached through an earlier run's leftovers now has its own assertion in `test_cached_result_gets_fresh_availability_badges`. | whole-suite coverage comparison |
+| M4 | The worker reports threads and child processes a module leaves running (idle thread-pool workers excepted) and the runner prints them as `WARN … left behind`; a worker whose reset fails retires and its slot starts a fresh one; the `cache_clear` probe looks on the type, so it no longer imports lazy modules. | `test_a_thread_a_module_leaves_running_is_reported`, `test_a_worker_whose_reset_failed_retires_and_its_leaks_are_shown` |
+| M5 | `tests/test_time_budget.json` names each slow test (921 entries) and keeps module entries only for modules over 6 s; reasons say what the test does that is slow. GitHub enforcement is described as expected, not seen. | budget check on the loaded run: nothing over ten times |
+| M6 | `test_a_real_child_returns_the_matches` spawns a real pattern-search child that answers. | itself |
+| M7 | "Removed tests" section above lists every removed or changed-in-kind test and what covers it. | — |
+
+Left for the owner (low): L1 closed-stream logging noise in worker logs; L2 `cache_assets` keys
+ignore `frame.attrs` and patched cache settings; L3 test-bundle cache misses newly shadowing files;
+L4 `before_module` lines attributed to the previous module's coverage context; L5 docs-only
+detection edges (non-`tests`/`scripts` readers, exceptions fail rather than fall back); L6
+`db_template` keyed by `id(metadata)`; L7 quick mode with no usable git base checks only
+uncommitted files and skips the Vite bundle; L8 a killed preflight's workers can outlive the lock.
+
+After these fixes: full `python scripts\preflight.py` **PASSED** in 125.2 s (tests 124.3 s with 16
+workers, type check 5.5 s, bundle 7.0 s), 374 test files/modules, no `left behind` warnings.
+Whole-suite coverage of `backend/app`: 44,961 of 51,526 lines (87.3%; before 44,902 of 51,492).
+Lines covered before and not in this run are timing races only: `import_search_index` 134, 370,
+595 and `mcp_bridge` 398 (an event poll that reaches the backend before its call), each covered
+in other runs. The 30 s local and 2 min GitHub targets remain unmet; see "Not yet reached".

@@ -4,8 +4,11 @@ from backend.app.services.filesystem_cleanup import TemporaryDirectory
 import importlib.util
 import io
 import json
+import shutil
 import os
 import sys
+import threading
+import types
 import unittest
 from types import SimpleNamespace
 from contextlib import redirect_stderr, redirect_stdout
@@ -261,9 +264,51 @@ class RunnerMainTests(unittest.TestCase):
         results_path.write_text(json.dumps({"file": str(files[0]), "name": "one", "nesting": 0, "ms": 2,
                                             "outcome": "ok"}) + "\n", encoding="utf-8")
         results = runner.frontend_shard_results(self.root, files, results_path, 7, "SyntaxError in b", 1.0)
+        # Nothing says which file made Node fail, so neither counts as passed.
         self.assertEqual([(item.name, item.exit_code) for item in results],
-                         [("frontend/tests/a.test.ts", 0), ("frontend/tests/b.test.ts", 1)])
+                         [("frontend/tests/a.test.ts", 1), ("frontend/tests/b.test.ts", 1)])
         self.assertIn("SyntaxError in b", results[1].output)
+
+    def test_a_failing_test_is_charged_to_its_own_file(self):
+        make_runner_repo(self.root)
+        files = sorted((self.root / "frontend" / "tests").glob("*.test.ts"))
+        results_path = self.root / "r.jsonl"
+        results_path.write_text("\n".join(json.dumps(item) for item in (
+            {"file": str(files[0]), "name": "one", "nesting": 0, "ms": 2, "outcome": "ok"},
+            {"file": str(files[1]), "name": "two", "nesting": 0, "ms": 2, "outcome": "fail", "error": "no"},
+        )) + "\n", encoding="utf-8")
+        results = runner.frontend_shard_results(self.root, files, results_path, 1, "", 1.0)
+        self.assertEqual([item.exit_code for item in results], [0, 1])
+
+    def test_real_node_failures_outside_a_test_fail_the_shard(self):
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("Node.js is not installed")
+        cases = {
+            "exit code set": "test('ok', () => {});\nprocess.exitCode = 1;\n",
+            "throws after the tests": "test('ok', () => {});\nsetTimeout(() => { throw new Error('late'); }, 0);\n",
+            "describe throws": "describe('d', () => { throw new Error('boom'); });\n",
+            "ends the process": "test('ok', () => { process.exit(0); });\n",
+        }
+        for case, body in cases.items():
+            with self.subTest(case=case), TemporaryDirectory() as temp_dir:
+                root = Path(temp_dir)
+                (root / "scripts").mkdir()
+                shutil.copy(ROOT / runner.NODE_REPORTER, root / runner.NODE_REPORTER)
+                tests = root / "frontend" / "tests"
+                tests.mkdir(parents=True)
+                header = "import { describe, test } from 'node:test';\nimport assert from 'node:assert';\n"
+                first = tests / "a.test.mjs"
+                first.write_text(header + body, encoding="utf-8")
+                second = tests / "b.test.mjs"
+                second.write_text(header + "test('fine', () => { assert.ok(true); });\n", encoding="utf-8")
+                files = [first, second]
+                results_path = root / "r.jsonl"
+                code, output, duration = runner.run_frontend_shard(
+                    node_executable=node, root=root, files=files, results_path=results_path)
+                results = runner.frontend_shard_results(root, files, results_path, code, output, duration)
+                self.assertTrue(any(item.exit_code != 0 for item in results), (case, code, output[-500:]))
+                self.assertNotEqual(results[0].exit_code, 0, case)
 
 
 class RunnerHelperTests(unittest.TestCase):
@@ -408,6 +453,10 @@ class TestMapTests(unittest.TestCase):
         # The worker's start-up context ("") and a file a module never ran are left out.
         self.assertEqual(files, {"backend/app/a.py": ["tests.test_one", "tests.test_two"]})
 
+    def test_only_a_passing_whole_suite_writes_the_map(self):
+        source = (ROOT / "scripts" / "run_backend_tests.py").read_text(encoding="utf-8")
+        self.assertIn("whole_suite=not args.modules", source)
+
 
 class WorkerTests(unittest.TestCase):
     def test_timed_result_records_every_test_and_its_outcome(self):
@@ -427,6 +476,77 @@ class WorkerTests(unittest.TestCase):
         outcomes = {test_id.rsplit(".", 1)[1]: outcome for test_id, _seconds, outcome in result.timings}
         self.assertEqual(outcomes, {"test_ok": "ok", "test_fails": "fail", "test_skipped": "skip"})
         self.assertTrue(all(seconds >= 0 for _id, seconds, _outcome in result.timings))
+
+    def test_a_thread_a_module_leaves_running_is_reported(self):
+        state = worker_state.WorkerState(root=ROOT)
+        state.threads_before = {thread.ident for thread in threading.enumerate()}
+        release = threading.Event()
+        thread = threading.Thread(target=release.wait, name="left-behind", daemon=False)
+        thread.start()
+        try:
+            self.assertIn("thread left running: left-behind", state._running_leftovers())
+        finally:
+            release.set()
+            thread.join()
+        self.assertEqual(state._running_leftovers(), [])
+        from concurrent.futures import ThreadPoolExecutor
+
+        pool = ThreadPoolExecutor(1, thread_name_prefix="kept-pool")
+        try:
+            pool.submit(lambda: None).result()
+            self.assertEqual(state._running_leftovers(), [])
+        finally:
+            pool.shutdown()
+
+    def test_a_worker_whose_reset_failed_retires_and_its_leaks_are_shown(self):
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+
+            class Process:
+                returncode = 0
+
+                def __init__(self):
+                    self.lines = []
+
+                    class Stdin:
+                        def write(inner, text):
+                            command = json.loads(text)
+                            report = module_report(command["module"], [("tests.test_a.T.test", 0.001, "ok")])
+                            report["leaks"] = [worker.RESET_FAILED]
+                            Path(command["report"]).parent.mkdir(parents=True, exist_ok=True)
+                            Path(command["report"]).write_text(json.dumps(report), encoding="utf-8")
+                            self.lines.append(f"{runner.DONE_MARK} {command['module']} {worker.RETIRE_WORD}\n")
+
+                        def flush(inner):
+                            pass
+
+                    self.stdin = Stdin()
+
+                @property
+                def stdout(self):
+                    return iter(self.lines)
+
+                def wait(self, timeout=None):
+                    return 0
+
+            module_worker = runner.ModuleWorker.__new__(runner.ModuleWorker)
+            module_worker.options = SimpleNamespace(data_dir=lambda module: root / module)
+            module_worker.ready = True
+            module_worker.process = Process()
+            code, output, report = module_worker.run("tests.test_a")
+        self.assertEqual(code, 0)
+        self.assertFalse(module_worker.ready)
+        self.assertIn(worker.RESET_FAILED, output)
+
+    def test_a_module_without_tests_does_not_pass(self):
+        name = "spec134_empty_test_module"
+        sys.modules[name] = types.ModuleType(name)
+        try:
+            report = worker.run_module_in_process(name, io.StringIO())
+        finally:
+            del sys.modules[name]
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["tests_run"], 0)
 
     def test_rebase_moves_paths_and_database_urls_under_the_old_root_only(self):
         old = os.path.join("C:" + os.sep, "data", "one")

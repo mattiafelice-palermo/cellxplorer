@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -430,7 +431,7 @@ QUICK_RUN_EVERYTHING = (
     "package-lock.json",
 )
 TEST_MAP_HINT = (
-    "build it once with: python scripts\\run_backend_tests.py --coverage "
+    "build it with a passing whole-suite run: python scripts\\run_backend_tests.py --coverage "
     ".test-cellxplorer\\coverage.json"
 )
 
@@ -467,8 +468,16 @@ def read_test_map(root: Path) -> dict[str, list[str]] | None:
         data = json.loads((root / ".test-cellxplorer" / "test-map.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    files = data.get("files") if isinstance(data, dict) else None
+    if not isinstance(data, dict) or data.get("complete") is not True:
+        return None  # a targeted coverage run's map would skip most modules
+    files = data.get("files")
     return files if isinstance(files, dict) else None
+
+
+def _naming_modules(word: str, sources: dict[str, str]) -> set[str]:
+    """Test modules whose source names ``word`` (a file name or a script's module name)."""
+    pattern = re.compile(r"(?<![\w.])" + re.escape(word) + r"(?![\w])")
+    return {module for module, text in sources.items() if pattern.search(text)}
 
 
 def quick_selection(
@@ -476,40 +485,62 @@ def quick_selection(
     test_map: dict[str, list[str]] | None,
     *,
     test_modules: set[str],
+    test_sources: dict[str, str] | None = None,
+    script_sources: dict[str, str] | None = None,
 ) -> QuickSelection:
-    """The modules the changed files need; any doubt runs everything."""
+    """The modules the changed files need; any doubt runs everything.
+
+    ``test_sources`` and ``script_sources`` map test modules and script names to
+    their text: a file the map does not cover runs every test module that names
+    it, or names a script that names it.
+    """
+    from docs_only_changes import is_docs_path  # noqa: PLC0415 - lives beside this script
+
+    test_sources = test_sources or {}
+    script_sources = script_sources or {}
     modules: set[str] = set()
     frontend = False
     everything: list[str] = []
     for path in changed:
-        if path.startswith("docs/") or (path.endswith(".md") and not path.startswith("tests/")):
+        if is_docs_path(path):
             continue
+        name = path.rsplit("/", 1)[-1]
         if path.startswith("frontend/"):
             frontend = True
+            # Backend tests also read frontend files (explainers, style groups, the bundle).
+            modules.update(_naming_modules("frontend", test_sources))
             continue
         if path.startswith(QUICK_RUN_EVERYTHING):
             everything.append(f"{path} shapes every test")
             continue
-        name = path.rsplit("/", 1)[-1]
-        if path.startswith("tests/") and path.count("/") == 1 and name.startswith("test_") and name.endswith(".py"):
-            module = f"tests.{name[:-3]}"
-            if module in test_modules:
-                modules.add(module)
+        if path.startswith("tests/"):
+            if path.count("/") == 1 and name.startswith("test_") and name.endswith(".py"):
+                module = f"tests.{name[:-3]}"
+                if module in test_modules:
+                    modules.add(module)
+                continue
+            everything.append(f"{path} is a shared test helper or fixture")
             continue
         if path.startswith("backend/app/") and path.endswith(".py"):
             if test_map is None:
-                everything.append(f"no test map; {TEST_MAP_HINT}")
+                everything.append(f"no complete test map; {TEST_MAP_HINT}")
             elif path in test_map:
                 modules.update(module for module in test_map[path] if module in test_modules)
             else:
                 everything.append(f"{path} is not in the test map")
             continue
+        words = {name}
         if path.startswith("scripts/") and path.count("/") == 1 and path.endswith(".py"):
-            module = f"tests.test_{name[:-3]}"
-            if module in test_modules:
-                modules.add(module)
-                continue
-        everything.append(f"{path} has no mapped tests")
+            stem = name[:-3]
+            words.add(stem)
+            # One level of scripts that use this one.
+            words.update(script for script, text in script_sources.items()
+                         if script != stem and _naming_modules(stem, {script: text}))
+        naming = set().union(*(_naming_modules(word, test_sources) for word in words))
+        if naming:
+            modules.update(naming)
+        else:
+            everything.append(f"{path} has no mapped tests")
     if everything:
         return QuickSelection(None, True, tuple(dict.fromkeys(everything)))
     return QuickSelection(sorted(modules), frontend, ())
@@ -529,11 +560,20 @@ def run_quick_preflight(
     root = root or repo_root()
     run_command = run_command or default_run_command
     python_executable = python_executable or sys.executable
-    test_modules = {f"tests.{path.stem}" for path in (root / "tests").glob("test_*.py")}
+    test_sources = {
+        f"tests.{path.stem}": path.read_text(encoding="utf-8", errors="replace")
+        for path in (root / "tests").glob("test_*.py")
+    }
+    script_sources = {
+        path.stem: path.read_text(encoding="utf-8", errors="replace")
+        for path in (root / "scripts").glob("*.py")
+    }
     selection = quick_selection(
         changed if changed is not None else changed_files(root),
         read_test_map(root),
-        test_modules=test_modules,
+        test_modules=set(test_sources),
+        test_sources=test_sources,
+        script_sources=script_sources,
     )
     if selection.modules is None:
         print("Quick preflight runs everything:")

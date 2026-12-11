@@ -1,6 +1,7 @@
 from __future__ import annotations
 from backend.app.services.filesystem_cleanup import TemporaryDirectory
 
+import json
 import os
 import tempfile
 import unittest
@@ -199,6 +200,15 @@ class FilterTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "three seconds"):
                 self.search({"conditions": [{"field": "filename", "operator": "regex", "value": "(a+)+$"}]})
         # The slot is released.
+        self.assertTrue(import_search_filters.REGEX_SLOTS.acquire(blocking=False))
+        import_search_filters.REGEX_SLOTS.release()
+
+    def test_a_real_child_returns_the_matches(self):
+        """The other real spawn (decision 11): a pattern search answered by its own process."""
+        self.catalog.apply_batch("root", "one", [fact("C:\\cycling\\XQZ_77.ndax"), fact("C:\\cycling\\XQZ_other.ndax")])
+        result = self.search({"conditions": [{"field": "filename", "operator": "regex", "value": "XQZ_[0-9]+"}]})
+        self.assertEqual(result["total"], 1)
+        self.assertIn("XQZ_77", json.dumps(result["items"]))
         self.assertTrue(import_search_filters.REGEX_SLOTS.acquire(blocking=False))
         import_search_filters.REGEX_SLOTS.release()
 

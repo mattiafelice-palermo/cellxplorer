@@ -135,6 +135,17 @@ def read_module_report(path: Path) -> dict | None:
     return report if isinstance(report, dict) else None
 
 
+def fresh_data_dir(data_dir: Path) -> None:
+    """Empty a module's data folder, as a fresh process with its own temporary root would see it.
+
+    Some modules point the app at their own temporary folder when imported; in a
+    worker the app is already imported, so they use this folder, and an earlier
+    run's caches must not be in it.
+    """
+    shutil.rmtree(data_dir, ignore_errors=True)
+    data_dir.mkdir(parents=True, exist_ok=True)
+
+
 def run_module(
     *,
     python_executable: str,
@@ -148,12 +159,9 @@ def run_module(
     env["CELLXPLORER_BACKEND_TEST_PARALLEL"] = "1"
     env["CELLXPLORER_BACKEND_TEST_JOBS"] = str(backend_jobs)
     env["CELLXPLORER_NDAX_MAX_WORKERS"] = str(ndax_worker_budget(backend_jobs))
+    fresh_data_dir(data_dir)
     report_path = module_report_path(data_dir)
     report_path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        report_path.unlink()
-    except OSError:
-        pass
     try:
         completed = subprocess.run(
             [
@@ -267,6 +275,11 @@ def frontend_shard_results(
         per_file[key].append(item)
         if item.get("outcome") == "fail" and item.get("error"):
             errors[key].append(f"✖ {item.get('name')}\n{item['error']}")
+    # Node failed but no test says why (an error after the tests, an unhandled
+    # rejection, process.exitCode, a throwing describe): no file in the shard
+    # can be trusted to have passed.
+    any_failed = any(item.get("outcome") == "fail" for items in per_file.values() for item in items)
+    unattributed = exit_code != 0 and not any_failed
     results = []
     for path in files:
         key = path.resolve().as_posix().lower()
@@ -274,11 +287,15 @@ def frontend_shard_results(
         items = per_file[key]
         top = [item for item in items if item.get("nesting", 0) == 0]
         failed = any(item.get("outcome") == "fail" for item in items)
-        missing = not items and exit_code != 0
-        file_exit = 1 if failed or missing else 0
+        # A file with no results never ran (an earlier file ended the process) or
+        # holds no tests; either way it has not passed.
+        missing = not items
+        file_exit = 1 if failed or missing or unattributed else 0
         text = "\n\n".join(errors[key])
-        if missing or (exit_code != 0 and not any(errors.values())):
-            text = (text + "\n\n" if text else "") + output
+        if missing:
+            text = (text + "\n\n" if text else "") + "No test results from this file."
+        if missing or unattributed:
+            text = (text + "\n\n" if text else "") + f"Node exited with code {exit_code}.\n" + output
         report = {
             "module": label,
             "frontend": True,
@@ -458,7 +475,7 @@ def test_map_path(root: Path) -> Path:
     return root / ".test-cellxplorer" / "test-map.json"
 
 
-def write_test_map(root: Path, data, output: Path) -> None:
+def write_test_map(root: Path, data, output: Path, *, modules_run: int = 0) -> None:
     """``{app file: [test modules that ran a line of it]}`` from per-module coverage contexts."""
     modules: dict[str, set[str]] = {}
     for context in sorted(data.measured_contexts()):
@@ -472,7 +489,9 @@ def write_test_map(root: Path, data, output: Path) -> None:
     data.set_query_contexts(None)
     output.parent.mkdir(parents=True, exist_ok=True)
     payload = {
-        "_doc": "Written by run_backend_tests.py --coverage; read by preflight.py --quick.",
+        "_doc": "Written by a whole-suite run_backend_tests.py --coverage; read by preflight.py --quick.",
+        "complete": True,
+        "modules_run": modules_run,
         "files": {name: sorted(found) for name, found in sorted(modules.items())},
     }
     temporary = output.with_name(output.name + ".tmp")
@@ -480,7 +499,9 @@ def write_test_map(root: Path, data, output: Path) -> None:
     os.replace(temporary, output)
 
 
-def write_coverage_summary(root: Path, parts: Path, output: Path) -> None:
+def write_coverage_summary(
+    root: Path, parts: Path, output: Path, *, whole_suite: bool = False, module_count: int = 0
+) -> None:
     """Combine the workers' coverage data into ``{file: {"covered": [...], "missing": [...]}}``."""
     import coverage  # noqa: PLC0415 - development-only dependency
 
@@ -502,7 +523,10 @@ def write_coverage_summary(root: Path, parts: Path, output: Path) -> None:
             "covered": entry.get("executed_lines", []),
             "missing": entry.get("missing_lines", []),
         }
-    write_test_map(root, combined.get_data(), test_map_path(root))
+    if whole_suite:
+        # Only a run of every module can say which modules a file needs; a
+        # targeted run would map most files to the few modules it ran.
+        write_test_map(root, combined.get_data(), test_map_path(root), modules_run=module_count)
     totals = data.get("totals", {})
     output.write_text(
         json.dumps({"totals": totals, "files": summary}, indent=0, sort_keys=True), encoding="utf-8"
@@ -605,12 +629,8 @@ class ModuleWorker:
 
     def run(self, module: str) -> tuple[int, str, dict | None]:
         data_dir = self.options.data_dir(module)
+        fresh_data_dir(data_dir)
         report_path = module_report_path(data_dir)
-        for stale in (report_path, report_path.with_suffix(".log")):
-            try:
-                stale.unlink()
-            except OSError:
-                pass
         if not self.ready:
             return 1, "The test worker did not start.\n" + self._stderr_text(), None
         command = json.dumps(
@@ -637,8 +657,14 @@ class ModuleWorker:
                 + self._stderr_text(),
                 None,
             )
+        if done.split()[-1] == "retire":
+            # Its reset failed; the slot starts a fresh worker for the next module.
+            self.ready = False
+            self.process.wait()
         if report is None:
             return 1, output + "\nThe test worker wrote no report.", None
+        if report.get("leaks"):
+            output += "\nLeft behind by this module:\n" + "\n".join(f"- {item}" for item in report["leaks"])
         return (0 if report.get("ok") else 1), output, report
 
     def _stderr_text(self) -> str:
@@ -673,8 +699,11 @@ def _read_text(path: Path) -> str:
 
 
 def print_result(result: TaskResult) -> None:
+    leaks = (result.report or {}).get("leaks") or []
     if result.exit_code == 0:
         print(f"PASS {result.name} ({result.duration:.2f} s)", flush=True)
+        if leaks:
+            print(f"WARN {result.name} left behind: {'; '.join(leaks)}", flush=True)
     else:
         print(
             f"FAIL {result.name} (exit {result.exit_code}, {result.duration:.2f} s)",
@@ -962,7 +991,14 @@ def _run(args: argparse.Namespace, root: Path) -> int:
     except OSError as exc:
         print(f"Could not write the timing report: {exc}", file=sys.stderr)
     if args.coverage is not None:
-        write_coverage_summary(root, coverage_parts, args.coverage)
+        write_coverage_summary(
+            root,
+            coverage_parts,
+            args.coverage,
+            whole_suite=not args.modules
+            and all(result.exit_code == 0 for result in results if result.kind == "backend"),
+            module_count=len(modules),
+        )
     budget_code = report_budget(
         check_budget(results, budget),
         enforce=os.environ.get("GITHUB_ACTIONS", "").lower() == "true",

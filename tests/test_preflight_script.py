@@ -1,4 +1,4 @@
-from backend.app.services.filesystem_cleanup import remove_tree
+from backend.app.services.filesystem_cleanup import TemporaryDirectory, remove_tree
 import importlib.util
 import io
 import json
@@ -365,11 +365,23 @@ class PreflightRepoRootTests(unittest.TestCase):
 
 
 class QuickPreflightTests(unittest.TestCase):
-    MODULES = {"tests.test_cache", "tests.test_calc", "tests.test_benchmark_network_reads", "tests.test_x"}
+    SOURCES = {
+        "tests.test_cache": "from app.services import cache",
+        "tests.test_calc": "",
+        "tests.test_benchmark_network_reads": 'SCRIPT = ROOT / "scripts" / "benchmark_network_reads.py"',
+        "tests.test_release_workflow": "import resolve_preflight_reuse",
+        "tests.test_explainers": 'ROOT / "frontend" / "src" / "explainers.ts"',
+        "tests.test_question_set": 'ROOT / "docs" / "mcp-question-set.json"',
+        "tests.test_x": "",
+    }
+    SCRIPTS = {"docs_only_changes": "", "resolve_preflight_reuse": "from docs_only_changes import docs_only"}
+    MODULES = set(SOURCES)
     MAP = {"backend/app/services/cache.py": ["tests.test_cache", "tests.test_calc", "tests.test_gone"]}
 
     def select(self, *changed, test_map=MAP):
-        return preflight.quick_selection(changed, test_map, test_modules=self.MODULES)
+        return preflight.quick_selection(
+            changed, test_map, test_modules=self.MODULES, test_sources=self.SOURCES, script_sources=self.SCRIPTS
+        )
 
     def test_mapped_app_files_and_changed_test_modules_run_only_their_modules(self):
         selection = self.select("backend/app/services/cache.py", "tests/test_x.py", "docs/a.md", "README.md")
@@ -379,10 +391,29 @@ class QuickPreflightTests(unittest.TestCase):
     def test_a_script_runs_its_own_test_module(self):
         self.assertEqual(self.select("scripts/benchmark_network_reads.py").modules, ["tests.test_benchmark_network_reads"])
 
-    def test_frontend_changes_run_the_frontend_files(self):
+    def test_frontend_changes_run_the_frontend_files_and_the_modules_that_read_them(self):
         selection = self.select("frontend/src/App.tsx")
-        self.assertEqual(selection.modules, [])
+        self.assertEqual(selection.modules, ["tests.test_explainers"])
         self.assertTrue(selection.frontend)
+
+    def test_a_script_used_by_another_runs_that_scripts_tests_too(self):
+        self.assertEqual(self.select("scripts/docs_only_changes.py").modules, ["tests.test_release_workflow"])
+
+    def test_documents_tests_read_run_those_tests(self):
+        self.assertEqual(self.select("docs/mcp-question-set.json").modules, ["tests.test_question_set"])
+        self.assertIsNone(self.select("docs/specs/workflow/spec_workflow.py").modules)
+        self.assertEqual(self.select("docs/notes/quick-preflight-example.md").modules, [])
+
+    def test_only_a_complete_map_is_used(self):
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".test-cellxplorer").mkdir()
+            path = root / ".test-cellxplorer" / "test-map.json"
+            path.write_text(json.dumps({"files": {"backend/app/a.py": ["tests.test_a"]}}), encoding="utf-8")
+            self.assertIsNone(preflight.read_test_map(root))
+            path.write_text(json.dumps({"complete": True, "files": {"backend/app/a.py": ["tests.test_a"]}}),
+                            encoding="utf-8")
+            self.assertEqual(preflight.read_test_map(root), {"backend/app/a.py": ["tests.test_a"]})
 
     def test_anything_in_doubt_runs_everything(self):
         for path in (

@@ -84,6 +84,12 @@ def _rebase(value, old_root: str, new_root: str):
     return None
 
 
+def _is_pool_worker(thread: threading.Thread) -> bool:
+    """An idle worker of a ``ThreadPoolExecutor``: app code keeps such pools for the process's life."""
+    target = getattr(thread, "_target", None)
+    return getattr(target, "__module__", None) == "concurrent.futures.thread"
+
+
 class WorkerState:
     """Snapshot taken when the worker starts; restored around every module."""
 
@@ -108,6 +114,7 @@ class WorkerState:
         self.modules = set(sys.modules)
         self.current_data: Path | None = None
         self.template_db: Path | None = None
+        self.threads_before: set[int] = set()
 
     def preload(self, template_dir: Path) -> None:
         """Import the app once and keep its freshly migrated database as a template.
@@ -145,6 +152,7 @@ class WorkerState:
     # -- before ---------------------------------------------------------------
 
     def before_module(self, data_dir: Path, env: dict[str, str]) -> None:
+        self.threads_before = {thread.ident for thread in threading.enumerate()}
         data_dir.mkdir(parents=True, exist_ok=True)
         os.environ.clear()
         os.environ.update(self.environ)
@@ -225,10 +233,12 @@ class WorkerState:
                 except Exception as exc:  # noqa: BLE001
                     leaks.append(f"{name}.reset_for_tests failed: {exc!r}")
             for value in list(getattr(module, "__dict__", {}).values()):
-                clear = getattr(value, "cache_clear", None)
-                if callable(clear) and getattr(value, "__module__", None) == name:
+                # Looked up on the type: an instance lookup would import a lazy module.
+                if not callable(getattr(type(value), "cache_clear", None)):
+                    continue
+                if getattr(value, "__module__", None) == name:
                     try:
-                        clear()
+                        value.cache_clear()
                     except Exception:  # noqa: BLE001
                         pass
         helper_roots = tuple(
@@ -268,7 +278,26 @@ class WorkerState:
         threading.excepthook = self.threading_excepthook
         sys.unraisablehook = self.unraisablehook
         gc.collect()
+        leaks.extend(self._running_leftovers())
         return leaks
+
+    def _running_leftovers(self) -> list[str]:
+        """Threads and child processes the module started and left running."""
+        found = [
+            f"thread left running: {thread.name}"
+            for thread in threading.enumerate()
+            if thread.ident not in self.threads_before
+            and thread.is_alive()
+            and not thread.daemon
+            and not _is_pool_worker(thread)
+        ]
+        processing = sys.modules.get("multiprocessing")
+        if processing is not None:
+            try:
+                found += [f"child process left running: {child.name}" for child in processing.active_children()]
+            except Exception:  # noqa: BLE001 - a report, never a failure of the reset
+                pass
+        return found
 
     def remove_data(self, data_dir: Path) -> None:
         shutil.rmtree(data_dir, ignore_errors=True)

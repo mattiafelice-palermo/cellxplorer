@@ -11,6 +11,14 @@ or changing a test.
   singletons (`scripts/test_worker_state.py`). A module that truly needs a fresh interpreter
   declares `ISOLATED_PROCESS = True` with a comment saying why. `--isolation process` restores the
   old one-process-per-module behaviour for diagnosis.
+- The runner empties a module's data folder before each run. Six golden/MCP modules set
+  `CELLXPLORER_DATA` to their own folder before importing the app; in a worker the app is already
+  imported, so they use the runner's folder, and leftovers from an earlier run used to change which
+  code paths they reached (coverage that came and went between runs).
+- After each module the worker reports threads and child processes the module left running
+  (`WARN … left behind` in the runner output; idle `ThreadPoolExecutor` workers are app-owned and
+  not reported). A worker whose reset fails retires, and its slot starts a fresh one. A module that
+  runs no tests fails, as `python -m unittest` does.
 - The report (`--report`) names, for each module, its worker slot and the modules that worker ran
   before it (`worker.after`). Use that list to reproduce a failure that only appears in a worker.
   A quick way to replay a sequence is to feed module names to one `test_worker.py --serve`
@@ -25,8 +33,14 @@ or changing a test.
   justified exception with its reason. The runner warns locally and fails GitHub runs at ten
   times a limit.
 - `preflight.py --quick` runs the type check and the modules `.test-cellxplorer/test-map.json`
-  maps to the changed files. A `--coverage` run writes that map from per-module coverage contexts
-  (`switch_context` in `scripts/test_worker.py`). Lines run while the worker imports the app
+  maps to the changed files. Only a passing whole-suite `--coverage` run writes that map (marked
+  `"complete": true`); quick mode ignores any other map and runs everything. The map comes from
+  per-module coverage contexts (`switch_context` in `scripts/test_worker.py`). Files outside
+  `backend/app` are matched by name instead: a test module that names a changed script, document
+  or fixture runs, and so does one that names a script that uses the changed script; a frontend
+  change also runs the backend modules that read frontend files. Shared test helpers, and any
+  file nothing names, run everything. Documentation is skipped by the same rule as
+  `scripts/docs_only_changes.py` (Markdown tests read is not documentation). Lines run while the worker imports the app
   belong to no module, so a change that only alters module-level constants can be missed: the
   full preflight per finished child stays the gate.
 - One full suite at a time per machine (`scripts/preflight_lock.py`). Two at once doubled each
