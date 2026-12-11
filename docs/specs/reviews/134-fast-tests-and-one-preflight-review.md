@@ -120,3 +120,105 @@ deadlines) in the coverage run, where coverage's tracing adds load.
 data folder. Measured with `python scripts/run_backend_tests.py --process-per-module --coverage
 <file>` (coverage.py 7.13.0, in-process only: code that ran only in a child process a test
 started is not counted, before or after).
+
+## After Parts A–F (checkpoint, 2026-12-11)
+
+Measured on `feature/fast-tests` at the commit that added this section, same machine, no other run.
+
+### Full test pool (all backend modules and frontend files, 16 workers)
+
+| Measure | Before | After |
+|---|---:|---:|
+| Wall time of the test pool | 270 s | **142 s** |
+| Total backend module time | 3,817 s | 1,844 s |
+| Interpreter start and imports | 1,419 s | 65 s |
+| Class and module fixtures | 259 s | 123 s |
+| Frontend files (wall, summed) | 352 s | 19 s |
+| Median backend test | 109 ms | 80 ms |
+| Median frontend test | 1 ms | 0.4 ms |
+| Failures | load-induced in every run | none in three full runs |
+
+Backend tests by duration after (3,626 run, skips excluded):
+
+| Duration | Tests | Total |
+|---|---:|---:|
+| under 10 ms | 932 | 2 s |
+| 10–100 ms | 1,025 | 45 s |
+| 0.1–0.5 s | 1,120 | 262 s |
+| 0.5–2 s | 434 | 429 s |
+| 2–10 s | 94 | 431 s |
+| over 10 s | 21 | 360 s |
+
+Ten slowest backend modules after (wall under 16-way load; quiet times are about a third):
+
+| Module | Before | After |
+|---|---:|---:|
+| `test_mcp_sources_e2e` | 91 s | 68 s |
+| `test_benchmark_network_reads` | 71 s | 64 s (later 54 s) |
+| `test_analysis_engine` | 108 s | 62 s |
+| `test_mcp_bridge_protocol` | 72 s | 59 s |
+| `test_incremental_cache` | 187 s | 56 s |
+| `test_network_import` | 108 s | 56 s |
+| `test_import_search` | — | 55 s |
+| `test_portable_analysis` | 88 s | 52 s |
+| `test_import_search_live` | 88 s | 50 s |
+| `test_import_search_parity` | — | 49 s |
+
+What each Part did:
+
+- **A.** Per-test timing report, the time budget (`tests/test_time_budget.json`) and coverage
+  option in the runner. The budget lists every test and module still over its limit with a
+  reason; nothing is over ten times its limit, so GitHub's enforcement passes.
+- **B.** Backend modules run in long-lived workers that import the app once; frontend files share
+  about a dozen per Node process. Start-up and imports: 1,419 s → 65 s; frontend 352 s → 19 s.
+- **C.** Schema template copied with SQLite's backup API (53 set-up sites); synthetic-source caches
+  built once per process (`tests/cache_assets.py`); one warmed process pool per module where
+  production reuses its pool.
+- **D.** Synthetic recordings in place of golden copies wherever data was not the point
+  (`test_incremental_cache` 187 s → 15 s quiet; `test_check_and_update`, `test_network_import`,
+  `test_benchmark_network_reads`). Every real-data guard stays: golden analysis, one golden
+  byte-identity chain, every-golden-source staged/direct parity.
+- **E.** Fake clock and fake children for the pattern-search limit; header-reader and live-watch
+  doubles moved to a light module, so spawned children no longer import the test module (the
+  cause of the load-induced failures).
+- **F.** Duplicate test runs from shared base classes removed (`test_import_search_live`,
+  `test_analysis_cache`); no test removed.
+- **H.** Machine-wide lock: one full suite at a time.
+- **I.** Superseded GitHub runs cancel; documentation-only pushes skip the suite; release reuse
+  accepts a documentation-only distance.
+
+### Coverage after (decision 10)
+
+**44,970 of 51,526 lines (87.3 %)**, before 44,902 of 51,492 (87.2 %). Only three app files
+changed (`config.py`, `import_search_filters.py`, `import_search_live.py`), and none lost
+covered lines. In the 171 unchanged files, 44 lines are newly covered and these are not:
+
+| File | Lines | Why |
+|---|---|---|
+| `family_compute.py` | 149, 159–161 | The cache-miss path. Covered in every replay of the modules that reach it: alone, after each of the modules its worker ran before it, and in the worker's exact order with coverage on. Missing only in the 16-worker run, with both coverage cores (sys.monitoring and the C tracer). |
+| `time_capacity_compute.py` | 166, 178–181 | The same cache-miss path for Time/Capacity; same evidence. |
+| `import_search_index.py` | 134, 443, 545, 595 (370 in one run) | Stop and cancel races in background threads; which of them run varies from run to run, before and after. |
+
+Three real causes were found and fixed on the way. Helpers imported by bare name from `tests/` or
+`scripts/` stayed loaded between modules, and each module now runs in a fresh copy of the
+worker's starting context. A registry purge that only ran by chance now has a fake-clock test.
+
+### Not yet reached
+
+| Target | Now | Gap |
+|---|---|---|
+| Local full preflight ≤ 30 s | test pool 142 s | Fixtures and test bodies: 1,776 s of CPU across 16 workers. |
+| Each test ≤ 100 ms | 1,669 tests over 100 ms | Mostly real cache builds (about 0.1 s each, the scientific floor), golden parsing and real child processes. |
+| Each module ≤ 2 s | 108 modules over 2 s | As above. |
+
+Remaining work, in order of time saved:
+
+1. Part H.3 `preflight.py --quick` (required while the full run is over 30 s).
+2. Part G: `test_library_database` with `sqlite_stat1` rows; `test_mcp_sources_e2e` and
+   `test_portable_analysis` on prepared libraries; `test_mcp_bridge_protocol` on an in-process
+   transport with one real smoke.
+3. Real-process smokes, one per mechanism: `test_mcp_access_guard`, `test_mcp_client_approvals`,
+   `test_import_search` (actual spawn), `test_time_capacity_workers` (warm pool), `test_workbook_index`.
+4. Part F.1: fold the 16 `*_review*` modules into the modules they extend.
+5. `test_time_capacity_reference`: the decision 15 asset cache for its 40 s fixture (it skips
+   without `.local-regression/`, so it costs nothing on GitHub).
