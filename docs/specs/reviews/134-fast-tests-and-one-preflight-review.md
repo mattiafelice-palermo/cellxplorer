@@ -222,3 +222,28 @@ Remaining work, in order of time saved:
 4. Part F.1: fold the 16 `*_review*` modules into the modules they extend.
 5. `test_time_capacity_reference`: the decision 15 asset cache for its 40 s fixture (it skips
    without `.local-regression/`, so it costs nothing on GitHub).
+
+## After Parts G–H and the version bump (2026-12-11)
+
+`python scripts/preflight.py` at `1168680a` (0.29.0-alpha.82), quiet machine: **passed in
+131.5 s** (tests 130.5 s, type check 4.5 s, bundle 6.5 s). Before: 410 s median, every run failed.
+An earlier full preflight on this branch passed in 169.8 s. Only one final run was measured, not
+the spec's five; the load test (five preflights beside another suite) was not run.
+
+Since the checkpoint:
+
+- **G.1** `test_library_database` copies built-once libraries: about 12 s → 5 s quiet.
+- **G.2** `test_mcp_sources_e2e` reuses built golden caches for its background-build stand-in:
+  about 20 s → 11 s quiet; imports, attaches, merges and value parity still use the real files.
+- **G.3** `test_mcp_bridge_protocol`: the end-to-end cases already used an in-process transport;
+  copying the schema instead of `create_all` on a file database halves each case.
+- **G** `test_portable_analysis`: unchanged payloads decoded once per test (the malformed-chain
+  test 8.8 s → 2.4 s under load). Windows scans each new multi-megabyte file on its first open.
+- **C** The 17 remaining `create_all` sites outside the migration tests copy the schema.
+- **D** `test_benchmark_network_reads` checks the folder split in-process (29 s → 9 s under load).
+- **H.3** `preflight.py --quick`: type check plus the modules a coverage-built map ties to the
+  changed files; anything it cannot map runs the full preflight.
+
+Last full test pool: 130 s wall, 1,687 s of backend module time (3,817 s before). The 30 s target
+needs that time cut by about three quarters more; the remaining-work list above still applies,
+apart from H.3, G.1 and the parts of G.2 done here.
