@@ -97,6 +97,11 @@ runs, reporting the median.
 7. **One GitHub run per release instead of two.**
 8. **Every test runs in milliseconds unless it is really justified.** Each exception is listed
    with its reason.
+15. **The private-corpus reference test stays in full preflight** (owner answer, 2026-12-11:
+    "Keep, use asset cache"). `tests/test_time_capacity_reference.py` keeps its real files from
+    `.local-regression/` and all its assertions; it gets fast through the decision-9 test-asset
+    cache, not by leaving preflight. Where `.local-regression/` is absent (a worktree, GitHub), it
+    skips as before.
 
 ## Spec decisions
 
