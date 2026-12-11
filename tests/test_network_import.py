@@ -16,6 +16,7 @@ import time
 import sqlite3
 import sys
 import threading
+import traceback
 import unittest
 import zipfile
 from pathlib import Path
@@ -591,6 +592,8 @@ class _SourceIO:
         # Spec 132.3 review L6: on Python 3.14 Path.exists() does not go
         # through os.stat, so existence checks are counted on their own.
         self.exists = 0
+        # Who asked: the thread and the nearest app frames, so a surprise count names its caller.
+        self.stat_callers: list[str] = []
         self._patches = []
 
     def _matches(self, value) -> bool:
@@ -615,6 +618,12 @@ class _SourceIO:
         def counting_stat(path, *args, **kwargs):
             if self._matches(path):
                 self.stats += 1
+                frames = [
+                    f"{Path(frame.filename).name}:{frame.lineno} {frame.name}"
+                    for frame in traceback.extract_stack()[:-1]
+                    if "backend" in frame.filename
+                ][-3:]
+                self.stat_callers.append(f"{threading.current_thread().name}: {' <- '.join(reversed(frames))}")
             return real_stat(path, *args, **kwargs)
 
         def counting_open(file, *args, **kwargs):

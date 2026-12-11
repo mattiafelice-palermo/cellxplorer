@@ -198,6 +198,7 @@ NODE_REPORTER = Path("scripts") / "node_test_reporter.mjs"
 FRONTEND_FILES_PER_SHARD = 12
 # A frontend file that must not share its Node process says so on a line of its own.
 FRONTEND_PROCESS_MARK = "// test-isolation: process"
+NODE_SHARED_PROCESS_FLAG = "--experimental-test-isolation=none"
 
 
 def frontend_shards(files: list[Path], last: dict[str, float], jobs: int, root: Path) -> list[list[Path]]:
@@ -240,7 +241,9 @@ def run_frontend_shard(
     command = [
         node_executable,
         "--test",
-        "--test-isolation=none",
+        # The experimental spelling: Node 22 (GitHub's runner) rejects ``--test-isolation``,
+        # which only Node 23.6+ knows; Node 24 accepts both.
+        NODE_SHARED_PROCESS_FLAG,
         f"--test-reporter={(root / NODE_REPORTER).as_uri()}",
         f"--test-reporter-destination={results_path}",
         "--test-reporter=spec",

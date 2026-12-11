@@ -6,6 +6,7 @@ import io
 import json
 import shutil
 import os
+import subprocess
 import sys
 import threading
 import types
@@ -268,6 +269,22 @@ class RunnerMainTests(unittest.TestCase):
         self.assertEqual([(item.name, item.exit_code) for item in results],
                          [("frontend/tests/a.test.ts", 1), ("frontend/tests/b.test.ts", 1)])
         self.assertIn("SyntaxError in b", results[1].output)
+
+    def test_the_shared_process_flag_is_the_spelling_node_22_accepts(self):
+        # GitHub's runner uses Node 22, which rejects ``--test-isolation=none``: every
+        # frontend file failed there with "bad option" while Node 24 passed locally.
+        self.assertEqual(runner.NODE_SHARED_PROCESS_FLAG, "--experimental-test-isolation=none")
+        captured = {}
+
+        def fake_run(command, **kwargs):
+            captured["command"] = command
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with TemporaryDirectory() as temp_dir, mock.patch.object(runner.subprocess, "run", fake_run):
+            runner.run_frontend_shard(node_executable="node", root=ROOT, files=[ROOT / "a.test.ts"],
+                                      results_path=Path(temp_dir) / "r.jsonl")
+        self.assertIn(runner.NODE_SHARED_PROCESS_FLAG, captured["command"])
+        self.assertNotIn("--test-isolation=none", captured["command"])
 
     def test_a_failing_test_is_charged_to_its_own_file(self):
         make_runner_repo(self.root)

@@ -171,3 +171,11 @@ def clear() -> None:
         _rejections.clear()
         _aliases.clear()
         _rejection_aliases.clear()
+
+
+def reset_for_tests() -> None:
+    """Forget every remembered rejection, as a new process starts (test workers, Spec 134)."""
+    with _lock:
+        _rejections.clear()
+        _aliases.clear()
+        _rejection_aliases.clear()

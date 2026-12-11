@@ -15,6 +15,14 @@ or changing a test.
   `CELLXPLORER_DATA` to their own folder before importing the app; in a worker the app is already
   imported, so they use the runner's folder, and leftovers from an earlier run used to change which
   code paths they reached (coverage that came and went between runs).
+- Process-wide registries and memos in the app (remembered source rejections, header and plan
+  memos, background-job and build-failure registries) are emptied between modules
+  (`FRESH_PROCESS_STATE` and `reset_for_tests` in `scripts/test_worker_state.py`). One remembered
+  rejection left by an earlier module made every later parse stat its source once more, which failed
+  file-access counts on GitHub only. The worker also reports any module-level app collection a
+  module leaves a different size (`app state left changed`); clear it there or list it in
+  `APP_COLLECTIONS_THAT_GROW` if it only memoizes constant work. To replay a GitHub worker's
+  order, simulate its four slots: modules go out alphabetically when there is no earlier report.
 - After each module the worker reports threads and child processes the module left running
   (`WARN … left behind` in the runner output; idle `ThreadPoolExecutor` workers are app-owned and
   not reported). A worker whose reset fails retires, and its slot starts a fresh one. A module that
@@ -24,7 +32,8 @@ or changing a test.
   A quick way to replay a sequence is to feed module names to one `test_worker.py --serve`
   process.
 - Frontend test files run in shards of about twelve per Node process with
-  `--test-isolation=none`; `scripts/node_test_reporter.mjs` keeps results per file. A file that
+  `--experimental-test-isolation=none` (Node 22, which GitHub runs, rejects the newer
+  `--test-isolation` spelling); `scripts/node_test_reporter.mjs` keeps results per file. A file that
   must run alone starts with `// test-isolation: process`.
 - `frontend/tests/support/testBundle.ts` bundles app modules with Rolldown once and caches the
   bundle by input hash under `node_modules/.cache/cellxplorer-tests/`. Mantine, Tabler icons and
