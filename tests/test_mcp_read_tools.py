@@ -36,6 +36,7 @@ from app.services import analysis_engine as engine
 from app.services import cache, mcp_cycles, mcp_tools, parsing
 from app.services.filesystem_cleanup import remove_tree
 from tests.test_analysis_engine import analysis_protocol_header, synth_raw
+from tests import cache_assets  # noqa: E402
 from tests.db_template import copy_schema  # noqa: E402
 
 SECRET_PATH = "C:\\PrivateLab\\secret-folder\\"
@@ -71,7 +72,7 @@ class ReadToolsBase(unittest.TestCase):
             directory = cache.raw_path(source_hash).parent
             if directory.exists():
                 remove_tree(directory)
-            cache.build(source_hash, f"{source_hash}.ndax")
+            cache_assets.build_synthetic(source_hash, cls.FRAMES[source_hash])
 
     @classmethod
     def tearDownClass(cls):

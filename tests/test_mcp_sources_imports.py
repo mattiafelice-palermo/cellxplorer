@@ -48,6 +48,7 @@ from app.services import (
     mcp_tools,
     parsing,
 )
+from tests import cache_assets  # noqa: E402
 from app.services.filesystem_cleanup import remove_tree
 from app.services.import_search_catalog import Catalog
 from tests import test_mcp_tasks as tasks_base
@@ -126,7 +127,7 @@ class SourcesBase(tasks_base.TasksBase):
             directory = cache.raw_path(source_hash).parent
             if directory.exists():
                 remove_tree(directory)
-            cache.build(source_hash, f"{source_hash}.ndax")
+            cache_assets.build_synthetic(source_hash, cls.FRAMES[source_hash])
 
     @classmethod
     def tearDownClass(cls):

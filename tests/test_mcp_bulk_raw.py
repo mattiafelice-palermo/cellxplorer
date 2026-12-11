@@ -39,6 +39,7 @@ from app.services import (
     stitch,
     time_capacity_path,
 )
+from tests import cache_assets  # noqa: E402
 from app.services.filesystem_cleanup import remove_tree
 from tests import test_mcp_tasks as tasks_base
 from tests.test_analysis_engine import analysis_protocol_header, synth_raw
@@ -110,7 +111,7 @@ class BulkBase(tasks_base.TasksBase):
             directory = cache.raw_path(source_hash).parent
             if directory.exists():
                 remove_tree(directory)
-            cache.build(source_hash, f"{source_hash}.ndax")
+            cache_assets.build_synthetic(source_hash, cls.FRAMES[source_hash])
 
     @classmethod
     def tearDownClass(cls):
