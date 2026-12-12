@@ -873,3 +873,23 @@ mains power with energy saver off throughout.
 | 5 | 17.455 s | 132.59 s |
 
 The median was **18.226 s** (1.212 s spread) and 134.27 CPU seconds.
+
+### Scientific result check and clean Windows rerun
+
+On `2e62218c`, an independent local check added 1 mAh to the first
+computed charge capacity of the Cycles baseline in two disposable result
+copies. Both `test_cases_match_expected_projections` and
+`test_routine_projections` rejected the modified value with a comparison
+error identifying `charge_capacity_mah`. No source, expected file, approval
+or tolerance was edited. The default command then passed on the original
+inputs in 15.37 s. This extra launch is outside the five-run sample.
+
+The [clean Windows rerun on 2e62218c](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/48952534785)
+passed. The workflow invoked `python scripts/preflight.py --full` with
+four workers. All 198 tracked backend modules and 179 frontend files
+passed with the committed references. Private collections were available
+only in the local runs. The installer module took 21.84 s. There were
+104 budget warnings and no severe overruns. Tests took 141.76 s, exceeding
+the 120 s CI target by 21.76 s. The whole job took 202 s, inside the 240 s
+target. This is a single CI run. Independent review and owner approval
+remain pending.
