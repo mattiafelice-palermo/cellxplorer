@@ -11,6 +11,9 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
+import pandas as pd
+
 from scripts import verify_time_capacity_reference as reference
 from scripts.verify_time_capacity_reference import CELL41_MANIFEST, Case, load_plot_exports, read_json, render_sample
 from scripts.run_backend_tests import reference_jobs
@@ -42,9 +45,6 @@ class ReportFigureTests(unittest.TestCase):
         self.assertEqual(load.call_count, 3)
 
     def test_row_transforms_detect_edits_and_return_independent_values(self):
-        import numpy as np
-        import pandas as pd
-
         frame = pd.DataFrame(dict(cycle=[1, 1], charge_capacity_mah=[0., 1.],
                                   discharge_capacity_mah=[0., 0.], source_cycle=[1, 2]))
         phases = ["charge", "charge"]
@@ -78,8 +78,6 @@ class ReportFigureTests(unittest.TestCase):
         self.assertEqual(project.call_count, 4)
 
     def test_prepared_voltage_context_tracks_header_edits_and_finite_channels(self):
-        import pandas as pd
-
         frame = pd.DataFrame(dict(source_hash=["a", "b"], voltage_v=[3.5, None]))
         source = SimpleNamespace(hash="a", header_meta={"role": "cell"})
         compute = Mock(return_value=({"role": "cell"}, {}))
@@ -95,8 +93,6 @@ class ReportFigureTests(unittest.TestCase):
         self.assertEqual(compute.call_count, 4)
 
     def test_phase_and_programmed_inputs_are_not_reused_after_edits(self):
-        import pandas as pd
-
         frame = pd.DataFrame(dict(status=["rest"], current_ma=[0.]))
         phase = Mock(return_value=["rest"])
         read = reference._last_transform(phase, reference._phase_inputs, list.copy)

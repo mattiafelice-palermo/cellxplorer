@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from functools import cache
 from pathlib import Path
 from unittest import mock
 
@@ -66,6 +67,12 @@ class PreflightScriptTests(unittest.TestCase):
 
     def setUp(self):
         self.repo = make_repo()
+        self.addCleanup(remove_tree, self.repo)
+        # These simulated runs edit source, test and policy files only. Probe
+        # the real toolchain once per test and discard it with this checkout.
+        # Keep the actual input walks and both cache comparisons on every run.
+        self.enterContext(mock.patch.object(preflight, "frontend_toolchain_fingerprint",
+                                            new=cache(preflight.frontend_toolchain_fingerprint)))
         self.calls: list[tuple[list[str], Path, dict[str, str]]] = []
 
     def mock_run(self, command, cwd, env):
@@ -363,6 +370,35 @@ class PreflightScriptTests(unittest.TestCase):
 
 
 class PreflightRepoRootTests(unittest.TestCase):
+    def test_node_and_installed_package_changes_invalidate_both_hashes(self):
+        repo = make_repo()
+        self.addCleanup(remove_tree, repo)
+
+        def hashes():
+            return preflight.frontend_build_input_hash(repo), preflight.frontend_policy_input_hash(repo)
+
+        def assert_changed(before, after):
+            for old, new in zip(before, after, strict=True):
+                self.assertNotEqual(old, new)
+
+        with mock.patch.object(preflight, "find_node_executable", return_value="node"), \
+                mock.patch.object(preflight.subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, "v22.1.0\n")
+            first = hashes()
+            self.assertEqual(run.call_args.args[0], ["node", "--version"])
+            run.return_value = subprocess.CompletedProcess([], 0, "v22.2.0\n")
+            current = hashes()
+            assert_changed(first, current)
+            installed = repo / "frontend/node_modules"
+            for path in (".package-lock.json", "typescript/package.json", "vite/package.json"):
+                with self.subTest(path=path):
+                    target = installed / path
+                    target.parent.mkdir(exist_ok=True)
+                    target.write_text('{"version":"1.0.0"}', encoding="utf-8")
+                    updated = hashes()
+                    assert_changed(current, updated)
+                    current = updated
+
     def test_repo_root_from_script_location(self):
         self.assertEqual(preflight.repo_root(SCRIPT_PATH), ROOT)
 
