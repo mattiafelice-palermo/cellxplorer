@@ -460,3 +460,85 @@ Whole-suite coverage of `backend/app`: 44,961 of 51,526 lines (87.3%; before 44,
 Lines covered before and not in this run are timing races only: `import_search_index` 134, 370,
 595 and `mcp_bridge` 398 (an event poll that reaches the backend before its call), each covered
 in other runs. The 30 s local and 2 min GitHub targets remain unmet; see "Not yet reached".
+
+## Cumulative implementation review of 134.1–134.3
+
+The three follow-ups share `codex/134-preflight`. This section records an implementation
+review and local qualification. The earlier independent review above predates these
+follow-ups. The requested independent Opus 5.5 review remains open.
+
+### Checks and corrections
+
+- **134.1** keeps the three-field test records, attributes phases by position and
+  reconciles the complete result set, including Node shard membership. The scheduling
+  history is separate from the last diagnostic run. A failed worker cannot promote a
+  partial run. Quick mode stays separate. Full preflight now always runs the frontend
+  files, including on a matching policy fingerprint. The repeat-run regression checks
+  that only TypeScript and Vite can be skipped. Explicit backend-only diagnostic
+  selection remains available.
+- **134.2** retains the original inputs and approvals. The [scientific evidence](../134.2-thirty-cycle-references.md#implementation-and-evidence-2026-12-12)
+  records 68 cases and the comparison of 928 endpoints. The only dense reduction
+  retains actual readings and checks cumulative inventory. The continuation keeps
+  its full source chain and the 22–51 window. Rechecked changed parser identity,
+  isolated copies, failed publication, concurrent acquisition and corruption.
+  An empty-store run raised a Windows permission error during the continuation.
+  The original error lacked an operation name. Publication now retries only Windows
+  access and sharing conflicts for at most two seconds under the per-key lock.
+  Cleanup uses the bounded repository helper. Persistent failures still fail the test.
+  Diagnostics expose the operation and error code without source paths.
+- **134.3** retains real process, watcher, installer denial, import, privacy and
+  golden checks. Five catalog passes copy one deterministic input, each with a
+  separate scan, in-flight change and full snapshot comparison. A loaded spawn
+  could expire the two-second silence watchdog before the first frame. The
+  cancellation tests now await delivery on a controlled indexer clock and
+  measure real cancellation, including the 2.5 s bound. The stalled-header test
+  advances past the deadline only after a real header and an empty receive.
+- The nested folder tests originally skipped class setup. They now use a suite
+  and assert that the case ran. A separate regression commits an edit in one
+  populated library and reads the untouched row in another. Shared MCP fixtures
+  include continuation review cases. Jobs, grants, tasks and saved-analysis
+  lifecycle actions still run per test. Library database tests already clone
+  closed templates. The profiler builds the first copy and validates independent
+  raw, cycle and prepared caches for every hash. Workbook streaming retains all
+  60,000 added rows and real byte counts. Portable imports copy the report, source
+  and cache into an empty directory for each mutation.
+- The cold run exposed an order-dependent path-length failure after the profiler.
+  A replay showed stale service roots across module boundaries. The worker now
+  rebases both the previous module root and the temporary fixture root. It also
+  detaches startup logging from the closing capture stream, switches coverage
+  context before module setup and keys SQLite schemas by the metadata object
+  (earlier findings L1, L4 and L6). The synthetic input digest includes frame
+  attributes. Arbitrary patched settings still require bypassing shared inputs.
+- A diagnostic order exposed timing hooks that the profiler test installed
+  on `unittest.TestCase` and left behind. The test restores its hooks and
+  the runner regression uses a module-local clock. The two modules also
+  passed together in a single worker. Another loaded 16-worker trial reached
+  the real authenticated tools route's HTTP timeout. Kept its ten-second
+  limit intact. The timed comparison in [134.3](../134.3-qualify-full-preflight.md)
+  starts after these diagnostic runs, with power sampling enabled.
+
+No product or migration files changed in the three follow-ups. No test was
+deleted in 134.3. All batched installer cases still receive an individual outcome.
+The warm-build test now requires fresh frontend results. The default worker-count
+test checks the new cap and a smaller explicit budget. The legacy budget
+defaults and GitHub ten-times enforcement remain in force.
+
+### Coverage
+
+The first instrumented run passed but reached 515 lines of the indexer against
+518 before. Added deterministic stop-during-admission, superseded full and delta
+batch, and post-spawn pause regressions. The repeat passed 5,185 checks with two
+link skips and reached 525 lines in the indexer. It exercised the previously
+intermittent indexer lines 134, 370 and 595 and bridge line 398.
+
+| Backend | Covered statements | Statements | Coverage |
+|---|---:|---:|---:|
+| Parent baseline, 152e1481 | 44,902 | 51,492 | 87.20% |
+| 134.3, full worker suite | 45,001 | 51,531 | 87.33% |
+
+The [per-file comparison](134.3-coverage-after.json) records all 174 files and
+the current 6,530 missing line numbers as inclusive ranges. No file fell below
+its [baseline count](134-coverage-before.json). The baseline retains counts
+only, so an exact historical line-by-line difference is unavailable here.
+Both sets of per-file counts use executed lines, which sum to 308 more than
+the coverage.py statement total in each run. Both measures increased by 99.

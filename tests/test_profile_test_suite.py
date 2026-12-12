@@ -66,6 +66,10 @@ not ok 2 - beta
             def tearDown(self):
                 self.marker = "done"
 
+        # The diagnostic normally exits after profiling. This worker continues
+        # with other modules, including tests of the runner's own phase timers.
+        for hook in ("_callSetUp", "_callTestMethod", "_callTearDown"):
+            self.addCleanup(setattr, unittest.TestCase, hook, getattr(unittest.TestCase, hook))
         profiler.install_case_phase_instrumentation()
         result = profiler.TimingResult()
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(TimedCase)

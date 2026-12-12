@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pandas as pd
 
@@ -71,6 +71,23 @@ class ReferenceAssetTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             assets.materialize(self.store, self.key, self.root / "bad", Mock(side_effect=RuntimeError))
         self.assertFalse(self.prepare("retry")[1])
+
+    def test_publication_retries_only_transient_windows_conflicts(self):
+        stage = Mock()
+        conflict = PermissionError()
+        conflict.winerror = 32
+        stage.rename.side_effect = [conflict, None]
+        with patch.object(assets, "time") as clock:
+            clock.monotonic.side_effect = [0, .1, 1, 3.1, 5]
+            assets.publish(stage, self.store)
+            self.assertEqual(stage.rename.call_count, 2)
+            stage.rename.side_effect = conflict
+            with self.assertRaises(PermissionError):
+                assets.publish(stage, self.store)
+            stage.rename.side_effect = PermissionError()
+            with self.assertRaises(PermissionError):
+                assets.publish(stage, self.store)
+            clock.sleep.assert_called_once()
 
     def test_source_labels_and_incomplete_rows_are_preserved(self):
         frame = pd.DataFrame(dict(cycle=[2, 2, 5, 6, 6, 7, 9],

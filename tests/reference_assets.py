@@ -14,10 +14,10 @@ import os
 from pathlib import Path
 import shutil
 import sys
-import tempfile
 import time
 from unittest.mock import patch
 
+from backend.app.services.filesystem_cleanup import TemporaryDirectory, remove_tree
 from scripts.preflight_lock import _try_lock, _unlock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -138,6 +138,19 @@ def locked(path):
             _unlock(handle)
 
 
+def publish(stage, asset):
+    """Keep the per-key lock while a transient Windows sharing conflict clears."""
+    deadline = time.monotonic() + 2
+    while True:
+        try:
+            stage.rename(asset)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32) or time.monotonic() >= deadline:
+                raise
+            time.sleep(.02)
+
+
 def materialize(root, key, target, build):
     """Publish a complete folder by rename. Validate before copying, under the same lock."""
     root.mkdir(exist_ok=True, parents=True)
@@ -159,17 +172,17 @@ def materialize(root, key, target, build):
             if valid:
                 shutil.copytree(asset / "files", target, dirs_exist_ok=True)
                 return entry["mapping"], True
-            shutil.rmtree(asset)
+            remove_tree(asset)
         mapping = build()
         files = inventory(target)
         if not files:
             raise ValueError("Missing prepared reference")
         entry = dict(input=key, mapping=mapping, files=files, identity=digest([key, mapping, files]))
-        with tempfile.TemporaryDirectory(dir=root) as work:
+        with TemporaryDirectory(dir=root) as work:
             stage = Path(work) / "ready"
             shutil.copytree(target, stage / "files")
             (stage / "manifest.json").write_text(json.dumps(entry), encoding="utf-8")
-            stage.rename(asset)
+            publish(stage, asset)
         return mapping, False
 
 

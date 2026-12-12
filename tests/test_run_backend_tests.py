@@ -182,6 +182,19 @@ class RunnerMainTests(unittest.TestCase):
         self.assertGreaterEqual(reserved["end_s"], task["end_s"])
         self.assertEqual(len(report["modules"]), 13)
 
+    def test_child_heavy_modules_stay_on_bounded_slots(self):
+        make_runner_repo(self.root)
+        names = sorted(runner.CHILD_HEAVY)
+        for module in names:
+            (self.root / "tests" / (module.split(".")[-1] + ".py")).touch()
+        with mock.patch.dict(os.environ, CELLXPLORER_PREFLIGHT_CPU_BUDGET="6"):
+            code, *_ = self.run_main(["--jobs", "6"])
+        self.assertEqual(code, 0)
+        heavy = [(index, module) for index, module in FakeWorker.ran if module in names]
+        self.assertCountEqual([name for _, name in heavy], names)
+        self.assertLessEqual({slot for slot, _ in heavy}, {4, 5})
+        self.assertEqual(runner.test_environment(6)["OMP_NUM_THREADS"], "1")
+
     def test_workers_are_the_default(self):
         code, _out, _err, isolated = self.run_main(["--jobs", "2"])
         self.assertEqual(code, 0)
@@ -597,7 +610,8 @@ class WorkerTests(unittest.TestCase):
                 pass
 
         cases = [Sample("test_setup_error"), Sample("test_body")]
-        with mock.patch.object(worker.time, "perf_counter", side_effect=iter(range(100))):
+        with mock.patch.object(worker, "time") as clock:
+            clock.perf_counter.side_effect = iter(range(100))
             result = unittest.TextTestRunner(stream=io.StringIO(), resultclass=worker.TimedResult).run(
                 unittest.TestSuite(cases)
             )
@@ -708,6 +722,24 @@ class WorkerTests(unittest.TestCase):
         )
         self.assertIsNone(worker_state._rebase("unrelated", old, new))
         self.assertIsNone(worker_state._rebase(42, old, new))
+
+    def test_reloaded_config_does_not_strand_earlier_service_paths(self):
+        state = worker_state.WorkerState(root=ROOT)
+        with TemporaryDirectory() as work:
+            previous = Path(work) / "prior-module"
+            fixture = Path(work) / "isolated-golden"
+            target = Path(work) / "next"
+            state.current_data = previous
+            config = SimpleNamespace(APP_DATA_DIR=fixture, **{
+                key: fixture / key for key in worker_state.CONFIG_DIR_NAMES
+            })
+            service = SimpleNamespace(CACHE_DIR=previous / "cache")
+            with mock.patch.dict(sys.modules, {"app.config": config, "app.services.sample": service}), \
+                    mock.patch.dict(os.environ), mock.patch.object(worker_state, "APP_PACKAGES", ("app",)):
+                sys.modules.pop("app.db", None)
+                state.before_module(target, {})
+                self.assertEqual(config.APP_DATA_DIR, target)
+                self.assertEqual(service.CACHE_DIR, target / "cache")
 
     def test_helpers_imported_by_bare_name_from_tests_or_scripts_are_dropped(self):
         roots = tuple(os.path.normcase(str(ROOT / folder)) for folder in ("tests", "scripts"))

@@ -28,9 +28,6 @@ PREFLIGHT_CACHE_FILE = ".preflight-cache.json"
 SKIP_FRONTEND_BUILD_MESSAGE = (
     "SKIP: frontend build (unchanged since last successful run)"
 )
-SKIP_FRONTEND_POLICY_TESTS_MESSAGE = (
-    "SKIP: frontend policy tests (unchanged since last successful run)"
-)
 
 
 @dataclass(frozen=True)
@@ -57,7 +54,9 @@ def preflight_cpu_budget() -> int:
 
 
 def default_backend_jobs() -> int:
-    return max(1, min(16, preflight_cpu_budget()))
+    # Leave headroom for the real process pools and servers. An explicit
+    # CELLXPLORER_PREFLIGHT_JOBS still takes precedence within the CPU budget.
+    return max(1, min(12, preflight_cpu_budget()))
 
 
 def discover_frontend_test_files(root: Path) -> list[Path]:
@@ -246,18 +245,6 @@ def should_skip_frontend_build(root: Path, *, no_cache: bool) -> bool:
     return cached_hash == frontend_build_input_hash(root)
 
 
-def should_skip_frontend_policy_tests(root: Path, *, no_cache: bool) -> bool:
-    if cache_disabled(no_cache=no_cache):
-        return False
-    cache = read_preflight_cache(root)
-    if not cache or cache.get("last_run_passed") is not True:
-        return False
-    cached_hash = cache.get("frontend_policy_test_hash")
-    if not isinstance(cached_hash, str) or not cached_hash:
-        return False
-    return cached_hash == frontend_policy_input_hash(root)
-
-
 def validate_python_version() -> str | None:
     if sys.version_info < (3, 12):
         current = ".".join(str(part) for part in sys.version_info[:3])
@@ -309,7 +296,6 @@ def build_stages(
     npm_executable: str | None = None,
     backend_jobs: int | None = None,
     skip_frontend_build: bool = False,
-    skip_frontend_policy_tests: bool = False,
 ) -> list[Stage]:
     python_executable = python_executable or sys.executable
     node_executable = node_executable or find_node_executable()
@@ -326,8 +312,6 @@ def build_stages(
         "--node",
         node_executable,
     ]
-    if skip_frontend_policy_tests:
-        test_command.append("--skip-frontend-tests")
 
     stages = [
         Stage(
@@ -648,7 +632,7 @@ def run_preflight(
         return 1
 
     skip_frontend_build = should_skip_frontend_build(root, no_cache=no_cache)
-    skip_frontend_policy_tests = should_skip_frontend_policy_tests(root, no_cache=no_cache)
+    # Cache compilation only. Every full run executes the Node policy tests.
 
     try:
         stages = build_stages(
@@ -658,7 +642,6 @@ def run_preflight(
             npm_executable=npm_executable,
             backend_jobs=backend_jobs,
             skip_frontend_build=skip_frontend_build,
-            skip_frontend_policy_tests=skip_frontend_policy_tests,
         )
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
@@ -761,7 +744,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--no-cache",
         action="store_true",
-        help="Always run frontend policy tests, type-check, and bundle stages.",
+        help="Force the frontend type-check and bundle even on a build cache hit.",
     )
     parser.add_argument(
         "--quick",

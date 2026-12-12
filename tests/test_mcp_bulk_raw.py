@@ -132,8 +132,13 @@ class BulkBase(tasks_base.TasksBase):
         patch = mock.patch.object(mcp_raw_data, "RUN_IN_PROCESS", False)
         patch.start()
         self.addCleanup(patch.stop)
-        self.multi = self.make_cell("cell-multi", ["m1", "m2"], 2.0)
-        self.nonom = self.make_cell("cell-nonom", ["n1"], None)
+        self.multi = self.db.query(Cell).filter_by(name="cell-multi").one()
+        self.nonom = self.db.query(Cell).filter_by(name="cell-nonom").one()
+
+    def _seed_library(self, db):
+        super()._seed_library(db)
+        self.make_cell("cell-multi", ["m1", "m2"], 2.0)
+        self.make_cell("cell-nonom", ["n1"], None)
 
     def make_cell(self, name, keys, nominal):
         cell = Cell(name=name, description="PRIVATE-NOTE-TEXT")

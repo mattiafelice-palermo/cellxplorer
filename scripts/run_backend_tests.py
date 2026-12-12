@@ -51,6 +51,13 @@ DEFAULT_TEST_BUDGET_MS = 100
 DEFAULT_MODULE_BUDGET_MS = 2000
 GITHUB_FAIL_FACTOR = 10
 REFERENCE_MODULE = "tests.test_time_capacity_reference"
+# Real child-process tests retain their production fan-out. Limit how many
+# independent pools and disposable servers can start together.
+CHILD_HEAVY = {"tests.test_" + name for name in (
+    "import_search", "import_search_live", "import_search_parity", "import_search_header_pool",
+    "time_capacity_workers", "analysis_engine", "mcp_access_guard", "mcp_bulk_raw",
+    "mcp_bridge_protocol", "benchmark_network_reads",
+)}
 
 
 def reference_jobs(root: Path, jobs: int) -> int:
@@ -168,9 +175,7 @@ def run_module(
 ) -> tuple[str, int, str, str]:
     env = os.environ.copy()
     env["CELLXPLORER_DATA"] = str(data_dir)
-    env["CELLXPLORER_BACKEND_TEST_PARALLEL"] = "1"
-    env["CELLXPLORER_BACKEND_TEST_JOBS"] = str(backend_jobs)
-    env["CELLXPLORER_NDAX_MAX_WORKERS"] = str(ndax_worker_budget(backend_jobs))
+    env.update(test_environment(backend_jobs))
     fresh_data_dir(data_dir)
     report_path = module_report_path(data_dir)
     report_path.parent.mkdir(parents=True, exist_ok=True)
@@ -642,6 +647,10 @@ class RunOptions:
 
 def test_environment(jobs: int) -> dict[str, str]:
     return {
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+        "MKL_NUM_THREADS": "1",
+        "NUMEXPR_NUM_THREADS": "1",
         "CELLXPLORER_BACKEND_TEST_PARALLEL": "1",
         "CELLXPLORER_BACKEND_TEST_JOBS": str(jobs),
         "CELLXPLORER_NDAX_MAX_WORKERS": str(ndax_worker_budget(jobs)),
@@ -798,9 +807,18 @@ def run_tasks(
     timeline: list[dict] = []
     errors: list[str] = []
 
-    def take():
+    # Keep the last slots available for child-heavy modules. The first
+    # slots can be reserved by the matrix and must never be needed here.
+    pool_slots = max(1, options.jobs // 3)
+
+    def take(index):
         with lock:
-            return pending.pop(0) if pending else None
+            if index >= options.jobs - pool_slots:
+                return pending.pop(0) if pending else None
+            for position, task in enumerate(pending):
+                if task[1] not in CHILD_HEAVY:
+                    return pending.pop(position)
+            return None
 
     def slot(index: int) -> None:
         worker: ModuleWorker | None = None
@@ -824,7 +842,7 @@ def run_tasks(
                 start = time.monotonic()
                 released.wait()
                 record("reserved", REFERENCE_MODULE, start)
-            while (task := take()) is not None:
+            while (task := take(index)) is not None:
                 kind, name, test_path = task
                 started = time.monotonic()
                 process_times = {}
@@ -985,7 +1003,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--skip-frontend-tests",
         action="store_true",
-        help="Skip unchanged frontend policy files after a successful cache hit.",
+        help="Run only the backend suite for an explicit diagnostic.",
     )
     parser.add_argument(
         "--report",

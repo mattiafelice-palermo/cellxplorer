@@ -5,7 +5,7 @@
   target a 30 s local full preflight with the available scientific collections.
   - [134.1 — Reliable preflight timings and scheduling](134.1-preflight-timings-and-scheduling.md) — implemented, awaiting review.
   - [134.2 — Thirty-cycle scientific references and reusable test assets](134.2-thirty-cycle-references.md) — implemented, review at parent completion.
-  - [134.3 — Reduce repeated work and qualify the full preflight](134.3-qualify-full-preflight.md).
+  - [134.3 — Reduce repeated work and qualify the full preflight](134.3-qualify-full-preflight.md) — implemented, [qualification and review](reviews/134-fast-tests-and-one-preflight-review.md) in progress.
 - [133 — Plot navigation, double-click editing, Cell adder columns and sample folders](133-plot-navigation-and-cell-adder-columns.md).
   **Implemented (0.29.0-alpha.80), merged to main 2026-12-11.** Columns menu and an Added column in the Cell adder, a
   simpler plot toolbar, live Shift + drag panning with data drawn as the plot moves (except

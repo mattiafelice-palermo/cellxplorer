@@ -126,12 +126,19 @@ class GuardedAppBase(approvals_base.ApprovalBase):
             finally:
                 db.close()
 
+        announced = threading.Event()
+        emit = mcp_approvals.mcp_calls.emit
+
+        def observe(call, event):
+            emit(call, event)
+            if event["type"] == "approval_wait":
+                announced.set()
+
         thread = threading.Thread(target=run)
-        thread.start()
-        self.addCleanup(thread.join, 10)
-        deadline = time.monotonic() + 5
-        while not self.waiting() and time.monotonic() < deadline:
-            time.sleep(0.02)
+        with mock.patch.object(mcp_approvals.mcp_calls, "emit", observe):
+            thread.start()
+            self.addCleanup(thread.join, 10)
+            self.assertTrue(announced.wait(5))
         self.assertEqual(len(self.waiting()), 1)
 
         def finish():

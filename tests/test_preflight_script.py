@@ -132,11 +132,13 @@ class PreflightScriptTests(unittest.TestCase):
             r"C:\Node\node.exe",
         )
 
-    def test_default_backend_jobs_restores_sixteen_worker_cap(self):
+    def test_preflight_leaves_headroom_and_respects_smaller_budgets(self):
         with mock.patch.dict(os.environ, {"CELLXPLORER_PREFLIGHT_CPU_BUDGET": "16"}, clear=False):
-            self.assertEqual(preflight.default_backend_jobs(), 16)
+            self.assertEqual(preflight.default_backend_jobs(), 12)
+        with mock.patch.dict(os.environ, {"CELLXPLORER_PREFLIGHT_CPU_BUDGET": "4"}, clear=False):
+            self.assertEqual(preflight.default_backend_jobs(), 4)
 
-    def test_frontend_build_cache_skips_repeat_run(self):
+    def test_build_cache_hit_still_runs_every_frontend_test(self):
         first_code, first_stdout, _stderr = self.run_preflight(no_cache=True)
         self.assertEqual(first_code, 0)
         self.assertEqual(len(self.calls), 4)
@@ -151,7 +153,7 @@ class PreflightScriptTests(unittest.TestCase):
         self.assertEqual(second_code, 0)
         self.assertEqual(len(self.calls), 2)
         self.assertIn(preflight.SKIP_FRONTEND_BUILD_MESSAGE, second_stdout)
-        self.assertIn("--skip-frontend-tests", self.command_for("run_backend_tests.py"))
+        self.assertNotIn("--skip-frontend-tests", self.command_for("run_backend_tests.py"))
         self.assertNotIn("tsc", " ".join(" ".join(cmd) for cmd, _, _ in self.calls))
 
     def test_frontend_build_cache_invalidated_by_source_change(self):

@@ -19,6 +19,8 @@ from backend.app.services.import_search_catalog import Catalog, path_key, recove
 from backend.app.services.import_search_index import SearchIndexer, validate_config
 from backend.app.services.import_search_transport import BatchSpool
 from backend.app.services import import_search_worker as worker
+from backend.app.services import import_search_index
+from tests.import_search_parity_support import ScanEvents
 
 
 def config(path: str = "C:\\cycling", **values):
@@ -43,7 +45,8 @@ def blocked_worker(root, settings, catalog, directory):
 def transfer_worker(root, settings, catalog, directory):
     spool = BatchSpool(directory)
     for index in range(1000):
-        spool.put(dict(kind="batch", facts=[fact(f"C:\\cycling\\{index}.ndax") for _ in range(128)]))
+        spool.put(dict(kind="batch", discovered=index + 1,
+                       facts=[fact(f"C:\\cycling\\{index}.ndax") for _ in range(128)]))
 
 
 def blocked_header_worker(root, settings, catalog, directory):
@@ -293,38 +296,42 @@ class CatalogTests(unittest.TestCase):
         spool.put({"kind": "done"})
         self.assertEqual(spool.get(0.1), {"kind": "done"})
 
+    def pause_during_transfer(self, indexer, events):
+        # A loaded Windows spawn can exceed the silence watchdog before the
+        # first frame. Exercise cancellation after delivery, on a real clock.
+        # The separate stalled-header test drives the watchdog past expiry.
+        self.addCleanup(indexer.stop)
+        with patch.object(import_search_index, "time", wraps=time) as clock:
+            clock.monotonic.return_value = time.monotonic()
+            indexer.start(self.config)
+            indexer.refresh()
+            self.assertTrue(events.transferring.wait(10))
+            self.assertIsNotNone(indexer.process)
+            self.assertTrue(indexer.process.is_alive())
+            start = time.monotonic()
+            offset = start - clock.monotonic()
+            clock.monotonic.side_effect = lambda: time.monotonic() - offset
+            indexer.configure({**self.config, "paused": True})
+        return start
+
     def test_blocked_worker_cancel_and_subsequent_scan(self):
+        events = ScanEvents(self.catalog)
         indexer = SearchIndexer(self.catalog, monitoring=False, timeout=2, worker=blocked_worker)
-        indexer.start(self.config)
-        indexer.refresh()
-        deadline = time.monotonic() + 5
-        while not indexer.process and time.monotonic() < deadline:
-            time.sleep(0.02)
-        self.assertIsNotNone(indexer.process)
-        start = time.monotonic()
-        indexer.configure({**self.config, "paused": True})
+        start = self.pause_during_transfer(indexer, events)
         self.assertLess(time.monotonic() - start, 2.5)
         indexer.worker = completed_worker
         indexer.timeout = 45
         indexer.configure(self.config)
-        deadline = time.monotonic() + 60
-        while time.monotonic() < deadline and self.catalog.roots()[0]["status"] != "ready":
-            time.sleep(0.05)
+        events.terminal(60)
         indexer.stop()
         self.assertEqual(self.catalog.search(self.config)["total"], 150)
         self.assertEqual(self.catalog.roots()[0]["status"], "ready")
         self.assertFalse(indexer.thread.is_alive())
 
     def test_cancel_during_large_transfer_is_bounded(self):
+        events = ScanEvents(self.catalog)
         indexer = SearchIndexer(self.catalog, monitoring=False, timeout=3, worker=transfer_worker)
-        indexer.start(self.config)
-        indexer.refresh()
-        deadline = time.monotonic() + 5
-        while not indexer.process and time.monotonic() < deadline:
-            time.sleep(0.02)
-        time.sleep(0.7)
-        start = time.monotonic()
-        indexer.configure({**self.config, "paused": True})
+        start = self.pause_during_transfer(indexer, events)
         indexer.stop()
         self.assertLess(time.monotonic() - start, 2.5)
         self.assertFalse(indexer.thread.is_alive())
@@ -348,30 +355,42 @@ class CatalogTests(unittest.TestCase):
 
     def test_header_timeout_skips_one_file_and_reaches_later_files(self):
         indexer = SearchIndexer(self.catalog, monitoring=False, timeout=10, worker=blocked_header_worker)
-        indexer.start(self.config)
-        indexer.refresh()
-        deadline = time.monotonic() + 35
-        while time.monotonic() < deadline:
-            states = self.catalog.roots()
-            if states[0]["status"] == "needs_attention":
-                break
-            time.sleep(0.05)
-        indexer.stop()
-        self.assertEqual(states[0]["status"], "needs_attention")
+        events = ScanEvents(self.catalog)
+        clock = mock.Mock(wraps=time)
+        receive = import_search_index.receive
+        stalled = False
+
+        def read(*args, **kwargs):
+            nonlocal stalled
+            try:
+                message = receive(*args, **kwargs)
+            except queue.Empty:
+                if stalled:
+                    clock.monotonic.return_value = kwargs["last_message"] + indexer.timeout + 1
+                    stalled = False
+                raise
+            stalled = message["kind"] == "header"
+            return message
+
+        with patch.object(import_search_index, "time", clock), patch.object(import_search_index, "receive", read):
+            try:
+                indexer.start(self.config)
+                indexer.refresh()
+                state = events.terminal(35)
+            finally:
+                indexer.stop()
+        self.assertEqual(state["status"], "needs_attention")
         self.assertEqual(self.catalog.search(self.config)["total"], 150)
-        self.assertEqual(states[0]["pending"], 0)
+        self.assertEqual(state["pending"], 0)
         self.assertFalse(indexer.thread.is_alive())
 
     def test_header_worker_crash_keeps_failed_file_retryable_and_continues(self):
+        events = ScanEvents(self.catalog)
         indexer = SearchIndexer(self.catalog, monitoring=False, timeout=10, worker=crashed_header_worker)
+        self.addCleanup(indexer.stop)
         indexer.start(self.config)
         indexer.refresh()
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline:
-            state = self.catalog.roots()[0]
-            if state["status"] == "needs_attention":
-                break
-            time.sleep(0.05)
+        state = events.terminal(20)
         indexer.stop()
         self.assertEqual(state["status"], "needs_attention")
         self.assertEqual(state["count"], 3)
@@ -390,14 +409,9 @@ class CatalogTests(unittest.TestCase):
         Workbook().save(root / "unrelated.xlsx")
         settings = config(str(root))
         indexer = SearchIndexer(self.catalog, monitoring=False, timeout=45)
+        events = ScanEvents(self.catalog)
         def wait_terminal():
-            deadline = time.monotonic() + 60
-            while time.monotonic() < deadline:
-                state = self.catalog.roots()[0]
-                if state["status"] not in ("queued", "scanning"):
-                    return state
-                time.sleep(0.05)
-            self.fail("scan did not terminate")
+            return events.terminal(60)
         try:
             indexer.start(settings)
             indexer.configure(settings)
@@ -428,12 +442,60 @@ class CatalogTests(unittest.TestCase):
             indexer.stop()
             indexer.start(settings)
             indexer.refresh()
-            deadline = time.monotonic() + 20
-            while self.catalog.roots()[0]["status"] == "paused" and time.monotonic() < deadline:
-                time.sleep(0.05)
             self.assertEqual(wait_terminal()["status"], "ready")
         finally:
             indexer.stop()
+
+    def test_stop_during_admission_prevents_starting_watchers(self):
+        indexer = SearchIndexer(self.catalog)
+        indexer.live = mock.Mock()
+        indexer.admission = mock.Mock(side_effect=indexer.stop_event.set)
+        with patch.object(indexer.stop_event, "wait", side_effect=[False, True]), \
+                patch("backend.app.services.process_priority.apply_background_thread_priority"):
+            indexer._monitor()
+        indexer.admission.assert_called_once()
+        indexer.live.tick.assert_not_called()
+
+    def test_superseded_scan_and_delta_discard_inflight_batches(self):
+        for delta in (False, True):
+            with self.subTest(delta=delta):
+                indexer = SearchIndexer(self.catalog)
+                indexer.config = self.config
+                indexer.live = mock.Mock()
+
+                def supersede(*args, **kwargs):
+                    indexer.epoch += 1
+                    return dict(kind="batch", facts=[fact(r"C:\cycling\stale.ndax")])
+
+                with patch.object(import_search_index.multiprocessing, "get_context") as context, \
+                        patch.object(import_search_index, "receive", side_effect=supersede) as receive:
+                    process = context.return_value.Process.return_value
+                    process.is_alive.return_value = True
+                    root = self.config["roots"][0]
+                    if delta:
+                        indexer._delta(root, self.config, indexer.epoch, [])
+                    else:
+                        indexer._scan(root, self.config, indexer.epoch)
+                receive.assert_called_once()
+                process.terminate.assert_called_once()
+                process.join.assert_called_once_with(1)
+                self.assertIsNone(indexer.process)
+                indexer.live.require_recovery.assert_not_called()
+                self.assertEqual(self.catalog.search(self.config)["total"], 0)
+
+    def test_pause_after_spawn_requeues_root_without_reading(self):
+        indexer = SearchIndexer(self.catalog, monitoring=False, pause_provider=lambda: True)
+        indexer.config = self.config
+        with patch.object(import_search_index.multiprocessing, "get_context") as context, \
+                patch.object(import_search_index, "receive") as receive:
+            process = context.return_value.Process.return_value
+            process.is_alive.return_value = True
+            indexer._scan(self.config["roots"][0], self.config, indexer.epoch)
+        process.start.assert_called_once()
+        process.terminate.assert_called_once()
+        receive.assert_not_called()
+        self.assertEqual(indexer.pending, ["root"])
+        self.assertEqual(self.catalog.roots()[0]["status"], "paused")
 
     def test_worker_exit_after_empty_poll_drains_already_published_completion(self):
         """An exit notification must not overtake the final atomic spool frame."""

@@ -8,6 +8,8 @@ import sys
 import struct
 import unittest
 import zipfile
+from functools import lru_cache
+from io import BytesIO
 from datetime import datetime, timedelta
 from pathlib import Path
 from backend.app.services.filesystem_cleanup import TemporaryDirectory, remove_tree
@@ -91,6 +93,12 @@ def _write_synthetic_workbook(
     record_headers: list[str] | None = None,
 ) -> None:
     """Create a compact Neware-shaped workbook without private source data."""
+    path.write_bytes(_record_workbook(include_step, shuffled_records, tuple(record_headers or RECORD_HEADERS)))
+
+
+@lru_cache(maxsize=16)
+def _record_workbook(include_step, shuffled_records, record_headers):
+    """Keep immutable workbook bytes. Corruption and rewrite tests own their files."""
 
     base = datetime(2026, 1, 1, 12, 0, 0)
     segments = [
@@ -174,7 +182,9 @@ def _write_synthetic_workbook(
         for summary in summaries:
             step_sheet.append(summary)
 
-    workbook.save(path)
+    buffer = BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
 
 
 def _duration_text(seconds: float) -> str:
@@ -456,8 +466,14 @@ TEST_PLAN_HEADERS = [
 
 
 def _write_metadata_workbook(path: Path, *, include_cycle: bool = False) -> None:
-    _write_synthetic_workbook(path, include_step=False)
-    workbook = load_workbook(path)
+    path.write_bytes(_metadata_bytes())
+    if include_cycle:
+        _append_cycle_sheet(path)
+
+
+@lru_cache(maxsize=1)
+def _metadata_bytes():
+    workbook = load_workbook(BytesIO(_record_workbook(False, False, tuple(RECORD_HEADERS))))
     test = workbook.create_sheet("test")
     test.append(["Test information"])
     test.append(["Start step ID", None, 1, "Volt. upper", None, "4.2V", "P/N", None, "PN-1"])
@@ -485,34 +501,38 @@ def _write_metadata_workbook(path: Path, *, include_cycle: bool = False) -> None
     unit.append(["List of unit plans"])
     unit.append(["Time", "Current", "Voltage"])
     unit.append(["min", "mA", "V"])
-    workbook.save(path)
-    if include_cycle:
-        raw = neware_excel.parse_timeseries(path)
-        cycles = calc.per_cycle(raw)
-        workbook = load_workbook(path)
-        cycle = workbook.create_sheet("cycle")
+    buffer = BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+def _append_cycle_sheet(path):
+    raw = neware_excel.parse_timeseries(path)
+    cycles = calc.per_cycle(raw)
+    workbook = load_workbook(path)
+    cycle = workbook.create_sheet("cycle")
+    cycle.append([
+        "Cycle Index",
+        "Chg. Cap.(mAh)",
+        "DChg. Cap.(mAh)",
+        "Chg.-DChg. Eff(%)",
+        "Chg. Energy(Wh)",
+        "DChg. Energy(Wh)",
+        "Chg. Time(min)",
+        "DChg. Time(min)",
+    ])
+    for _, row in cycles.iterrows():
         cycle.append([
-            "Cycle Index",
-            "Chg. Cap.(mAh)",
-            "DChg. Cap.(mAh)",
-            "Chg.-DChg. Eff(%)",
-            "Chg. Energy(Wh)",
-            "DChg. Energy(Wh)",
-            "Chg. Time(min)",
-            "DChg. Time(min)",
+            int(row["cycle"]),
+            round(float(row["charge_capacity_mah"]), 3),
+            round(float(row["discharge_capacity_mah"]), 3),
+            round(float(row["coulombic_efficiency_pct"]), 2),
+            round(float(row["charge_energy_mwh"]) / 1000.0, 6),
+            round(float(row["discharge_energy_mwh"]) / 1000.0, 6),
+            round(float(row["charge_time_h"]) * 60.0, 3),
+            round(float(row["discharge_time_h"]) * 60.0, 3),
         ])
-        for _, row in cycles.iterrows():
-            cycle.append([
-                int(row["cycle"]),
-                round(float(row["charge_capacity_mah"]), 3),
-                round(float(row["discharge_capacity_mah"]), 3),
-                round(float(row["coulombic_efficiency_pct"]), 2),
-                round(float(row["charge_energy_mwh"]) / 1000.0, 6),
-                round(float(row["discharge_energy_mwh"]) / 1000.0, 6),
-                round(float(row["charge_time_h"]) * 60.0, 3),
-                round(float(row["discharge_time_h"]) * 60.0, 3),
-            ])
-        workbook.save(path)
+    workbook.save(path)
 
 
 def _add_declared_record_settings(path: Path, interval_s: float) -> None:

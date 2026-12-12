@@ -308,22 +308,25 @@ Assert-True $failed 'Timing wrapper swallowed or replaced the failure'
 
     def test_whole_file_hash_needs_no_cmdlet_module_and_missing_files_fail_closed(self):
         with TemporaryDirectory() as temporary:
-            fixture = Path(temporary) / '[literal-file].bin'
             for shell in ('pwsh', 'powershell'):
                 if not shutil.which(shell):
                     continue
+                cases = {}
                 for data in (b'', b'abc', bytes(range(256)) * 1024):
+                    fixture = Path(temporary) / f'[literal-file]-{len(data)}.bin'
                     fixture.write_bytes(data)
                     command = "function Get-FileHash { throw 'Cmdlet module must not be used' }\n" + f"Assert-True ((Get-Hash '{fixture}') -ceq '{hashlib.sha256(data).hexdigest()}') 'Incorrect whole-file digest'"
-                    with self.subTest(shell=shell, size=len(data)):
-                        result = self.run_functions(command, shell=shell)
-                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            result = self.run_functions(f"Get-Hash '{fixture.with_name('missing.bin')}'")
+                    cases[len(data)] = (command, None)
+                self.check_cases(cases, shell)
+            result = self.run_functions(f"Get-Hash '{Path(temporary) / 'missing.bin'}'")
             self.assertNotEqual(result.returncode, 0)
 
     def test_machine_task_requires_dedicated_account_and_checks_exit_and_cleanup(self):
-        for outcome in ('success', 'exit-failure', 'launch-failure', 'wrong-account', 'cleanup-query-failure', 'cleanup-stop-failure'):
-            with self.subTest(outcome=outcome), TemporaryDirectory() as temporary:
+        cases = {}
+        with TemporaryDirectory() as parent:
+            for outcome in ('success', 'exit-failure', 'launch-failure', 'wrong-account', 'cleanup-query-failure', 'cleanup-stop-failure'):
+                temporary = Path(parent) / outcome
+                temporary.mkdir()
                 command = f"$Root = '{temporary}'\n$scenario = '{outcome}'\n" + r'''
 $env:RUNNER_TEMP = $Root
 function Assert-CI { }
@@ -357,8 +360,8 @@ Assert-True ($failed -eq ($scenario -cne 'success')) 'Task failure treated as su
 Assert-True ($script:registered -eq ($scenario -cne 'wrong-account')) 'Unexpected task registration'
 Assert-True ($script:removed -eq $script:registered) 'Unique task not cleaned up'
 '''
-                result = self.run_functions(command)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                cases[outcome] = (command, None)
+            self.check_cases(cases)
 
     def test_profile_probe_returns_before_loading_plan_or_running_installers(self):
         with TemporaryDirectory() as temporary:
@@ -478,6 +481,7 @@ Initialize-WorkerShellFolders $block['USERPROFILE'] 'S-1-0-0' $false
         self.assertIn('identity/profile mismatch', result.stdout + result.stderr)
 
     def test_profile_containment_still_rejects_missing_or_foreign_shell_folders(self):
+        cases = {}
         for local, roaming, accepted in ((r'C:\Users\fixture\AppData\Local', r'C:\Users\fixture\AppData\Roaming', True),
                                          ('', r'C:\Users\fixture\AppData\Roaming', False),
                                          (r'C:\Users\runner\AppData\Local', r'C:\Users\fixture\AppData\Roaming', False),
@@ -485,9 +489,9 @@ Initialize-WorkerShellFolders $block['USERPROFILE'] 'S-1-0-0' $false
                                          (r'C:\Users\fixture\..\runner\AppData\Local', r'C:\Users\fixture\AppData\Roaming', False),
                                          (r'AppData\Local', r'C:\Users\fixture\AppData\Roaming', False),
                                          (r'C:\Users\fixture-other\AppData\Local', r'C:\Users\fixture\AppData\Roaming', False)):
-            with self.subTest(local=local, roaming=roaming):
-                result = self.run_functions(f"Assert-WorkerAppData 'C:\\Users\\fixture' '{local}' '{roaming}'")
-                self.assertEqual(result.returncode == 0, accepted, result.stdout + result.stderr)
+            cases[local, roaming] = (f"Assert-WorkerAppData 'C:\\Users\\fixture' '{local}' '{roaming}'",
+                                     None if accepted else "AppData|profile")
+        self.check_cases(cases)
 
     def test_native_execution_strips_credentials_without_exposing_values(self):
         names = ['GH_TOKEN', 'GITHUB_TOKEN', 'TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD', 'ACTIONS_RUNTIME_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_URL', 'ID_TOKEN_TEST', 'GITHUB_OUTPUT', 'GITHUB_ENV', 'GITHUB_PATH', 'GITHUB_STATE', 'GITHUB_STEP_SUMMARY']
@@ -518,6 +522,41 @@ Initialize-WorkerShellFolders $block['USERPROFILE'] 'S-1-0-0' $false
         self.assertNotEqual(process.returncode, 0)
         self.assertIn("never run locally", process.stdout + process.stderr)
 
+    def check_cases(self, cases, shell='pwsh'):
+        """One real shell, separate script scopes. Only batch mocks that can change RUNNER_TEMP."""
+        definitions, marker, _ = SMOKE.read_text().partition("\nAssert-CI\n")
+        self.assertTrue(marker)
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for index, (command, _) in enumerate(cases.values()):
+                (root / f"{index}.ps1").write_text(definitions + "\n" + command, encoding="utf-8")
+            driver = root / "batch.ps1"
+            driver.write_text(r'''
+$ErrorActionPreference = 'Stop'
+$original = $env:RUNNER_TEMP
+for ($i = 0; $i -lt [int]$args[0]; $i++) {
+    $failure = $null
+    try { & "$PSScriptRoot/$i.ps1" | Out-Null }
+    catch {
+        if ($_.CategoryInfo.Category -ne 'OperationStopped') { throw }
+        $failure = $_.Exception.Message
+    }
+    finally { $env:RUNNER_TEMP = $original }
+    Write-Output ('CXCASE ' + (@{index=$i; failure=$failure} | ConvertTo-Json -Compress))
+}
+''', encoding="utf-8")
+            process = subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                                      str(driver), str(len(cases))], text=True, capture_output=True)
+        self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+        rows = [json.loads(line[7:]) for line in process.stdout.splitlines() if line.startswith("CXCASE ")]
+        self.assertEqual([row["index"] for row in rows], list(range(len(cases))))
+        for (label, (_, expected_error)), row in zip(cases.items(), rows, strict=True):
+            with self.subTest(case=label, shell=shell):
+                if expected_error is None:
+                    self.assertIsNone(row["failure"], row["failure"])
+                else:
+                    self.assertRegex(row["failure"] or "", expected_error)
+
     def run_functions(self, command, shell='pwsh'):
         # Load definitions ONLY; never execute the driver/worker/installers.
         definitions = SMOKE.read_text().split("\nAssert-CI\n", 1)[0]
@@ -528,6 +567,7 @@ Initialize-WorkerShellFolders $block['USERPROFILE'] 'S-1-0-0' $false
         return process
 
     def test_installed_identity_validation_rejects_real_semantic_mismatches(self):
+        cases = {}
         for field, value in ((None, None), ("DisplayVersion", "wrong"), ("InstallLocation", r"C:\wrong"), ("InstallScope", "machine"), ("BundleId", "com.other")):
             command = r'''
 $Channel = 'alpha'
@@ -540,13 +580,8 @@ function Get-Item { [pscustomobject]@{ Length = 123 } }
             if field:
                 command += f"\n$record['{field}'] = '{value}'"
             command += "\nAssert-Install 'CellXplorer Alpha' 'user' 'C:\\fixture' '1.0.0' 'expected'"
-            with self.subTest(field=field):
-                result = self.run_functions(command)
-                if field:
-                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                    self.assertRegex(result.stdout + result.stderr, "changed|match|mismatch")
-                else:
-                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            cases[field] = (command, "changed|match|mismatch" if field else None)
+        self.check_cases(cases)
 
     def test_staged_hash_is_checked_under_deny_write_lock_before_launch(self):
         with TemporaryDirectory() as temporary:

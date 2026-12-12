@@ -11,7 +11,8 @@ from __future__ import annotations
 import os
 import shutil
 import sqlite3
-import time
+import queue
+import threading
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -95,14 +96,48 @@ def _deterministic_workbook(path: Path) -> None:
             archive.writestr(fixed, data)
 
 
-def run_pass(directory: Path, *, readers: int = 4, flush_size: int | None = None, threads: int | None = None) -> dict:
+class ScanEvents:
+    """Observe committed single-root transitions without polling the catalog."""
+
+    def __init__(self, catalog):
+        self.catalog = catalog
+        self.transferring = threading.Event()
+        self.finished = queue.Queue()
+        publish = catalog.root_state
+
+        def observe(root_id, **changes):
+            result = publish(root_id, **changes)
+            if changes.get("discovered"):
+                self.transferring.set()
+            if changes.get("status") in {"ready", "offline", "needs_attention"}:
+                self.finished.put(changes["status"])
+            return result
+
+        catalog.root_state = observe
+
+    def terminal(self, timeout=120):
+        try:
+            status = self.finished.get(timeout=timeout)
+        except queue.Empty:
+            raise AssertionError("indexing pass did not finish") from None
+        state = self.catalog.roots()[0]
+        assert state["status"] == status
+        return state
+
+
+def run_pass(directory: Path, *, readers: int = 4, flush_size: int | None = None, threads: int | None = None,
+             corpus: Path | None = None) -> dict:
     """Index the corpus once and return the normalized catalog snapshot."""
     from backend.app.services.import_search_catalog import Catalog
     from backend.app.services.import_search_index import SearchIndexer
 
     root = directory / "sources"
-    build_corpus(root)
+    if corpus is None:
+        build_corpus(root)
+    else:
+        shutil.copytree(corpus, root)
     catalog = Catalog(directory / "catalog.sqlite")
+    events = ScanEvents(catalog)
     settings = dict(roots=[dict(id="root", path=str(root), enabled=True)],
                     formats=[".ndax", ".mpr", ".xlsx", ".txt", ".csv", ".NNN"],
                     metadata_enabled=True, refresh_hours=24, paused=False)
@@ -125,14 +160,7 @@ def run_pass(directory: Path, *, readers: int = 4, flush_size: int | None = None
     try:
         indexer.start(settings)
         indexer.configure(settings)
-        deadline = time.monotonic() + 120
-        while time.monotonic() < deadline:
-            state = catalog.roots()[0]
-            if state["status"] not in ("queued", "scanning"):
-                break
-            time.sleep(0.05)
-        else:
-            raise AssertionError("indexing pass did not finish")
+        state = events.terminal()
         progress = indexer.root_snapshots()[0]
     finally:
         indexer.stop()

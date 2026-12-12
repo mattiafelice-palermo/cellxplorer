@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import shutil
 import sqlite3
-import time
+from tests.import_search_parity_support import ScanEvents
 import unittest
 import zipfile
 import zlib
@@ -278,17 +278,11 @@ class IndexedPassTests(unittest.TestCase):
             settings = dict(roots=[dict(id="root", path=str(root), enabled=True)], formats=[".ndax", ".xlsx"],
                             metadata_enabled=True, refresh_hours=24, paused=False)
             indexer = SearchIndexer(catalog, monitoring=False, timeout=45, header_readers=1)
+            events = ScanEvents(catalog)
             try:
                 indexer.start(settings)
                 indexer.configure(settings)
-                deadline = time.monotonic() + 120
-                while time.monotonic() < deadline:
-                    state = catalog.roots()[0]
-                    if state["status"] not in ("queued", "scanning"):
-                        break
-                    time.sleep(0.05)
-                else:
-                    self.fail("indexing pass did not finish")
+                state = events.terminal()
             finally:
                 indexer.stop()
             totals = catalog.attention("root")["totals"]

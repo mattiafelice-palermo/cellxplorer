@@ -15,6 +15,10 @@ or changing a test.
   `CELLXPLORER_DATA` to their own folder before importing the app; in a worker the app is already
   imported, so they use the runner's folder, and leftovers from an earlier run used to change which
   code paths they reached (coverage that came and went between runs).
+- Golden fixtures can reload `config`, `cache` and `scanner` under a temporary
+  root while `analysis_cache` and `cache_maintenance` retain the worker's previous
+  root. Rebase both roots before opening the next database. Equal-length short
+  names can hide this leak. Compare the paths themselves when replaying a slot.
 - Process-wide registries and memos in the app (remembered source rejections, header and plan
   memos, background-job and build-failure registries) are emptied between modules
   (`FRESH_PROCESS_STATE` and `reset_for_tests` in `scripts/test_worker_state.py`). One remembered
@@ -35,6 +39,10 @@ or changing a test.
   `--experimental-test-isolation=none` (Node 22, which GitHub runs, rejects the newer
   `--test-isolation` spelling); `scripts/node_test_reporter.mjs` keeps results per file. A file that
   must run alone starts with `// test-isolation: process`.
+- Full preflight always submits every Node test file, even when the previous
+  run's frontend policy fingerprint matches. The build cache can skip compilation
+  and bundling. Use `--no-cache` to force those stages. This flag does not empty
+  the prepared scientific input store.
 - `frontend/tests/support/testBundle.ts` bundles app modules with Rolldown once and caches the
   bundle by input hash under `node_modules/.cache/cellxplorer-tests/`. Mantine, Tabler icons and
   dnd-kit are bundled (importing `@mantine/core` in Node costs seconds); React stays external.
@@ -57,6 +65,10 @@ or changing a test.
 
 ## Interpreting timings and scheduling (Spec 134.1)
 
+- Full preflight defaults to at most 12 workers. `CELLXPLORER_PREFLIGHT_JOBS`
+  selects an explicit count, still capped by the CPU budget. The standalone
+  backend runner retains its own 16-worker default cap. Record AC and energy
+  saver status when comparing runs on a laptop.
 - `.test-cellxplorer/test-report.json` describes the latest run. Each backend report's
   `test_phases` aligns positionally with `tests`, including skips. The method budget
   still includes setup, body, teardown and cleanup. An expensive class fixture can
@@ -65,6 +77,13 @@ or changing a test.
 - With a private collection the runner reserves up to a quarter of its slots (at most
   four total) for the matrix until the module returns. The additional slots appear as
   `reserved` on the timeline. They are part of the module's wall time. Count it once.
+- Only the last `max(1, jobs // 3)` slots can take modules listed in `CHILD_HEAVY`.
+  This bounds simultaneous process pools and servers. Those slots still take other
+  work in duration order. Persistent workers use one Arrow compute thread and two I/O
+  threads. The launcher limits nested numeric pools before importing scientific code.
+  Windows child startup may take longer than a short scan silence watchdog. Wait for
+  a committed transfer and control the indexer's clock independently of the real
+  cancellation deadline. Test watchdog expiry separately with a stalled child.
 - `timeline` uses seconds since the test pool started. Group by slot. Start and close
   events include worker lifecycle overhead. Multi-file Node shards have one actual
   `process_s` each. File durations are test times and omit shared Node startup.
@@ -97,6 +116,14 @@ or changing a test.
 - `tests/db_template.py`: `copy_schema(engine, metadata)` copies a schema built once per process
   with SQLite's backup API (about 5 ms instead of 40 ms for `create_all`). Copy SQLite files that
   use WAL with the backup API too, never with a plain file copy.
+- `PopulatedDatabase` snapshots committed rows for a test class. Each call to
+  `session(test)` restores a fresh engine and identity map. Re-query rows in that
+  session and initialize file-backed jobs, tasks, approvals and mutable caches
+  separately. A nested `TestCase.run()` bypasses class fixtures. Use a
+  `unittest.TestSuite` for nested MCP tests that need the library and parser setup.
+  A portable report can contain absolute source paths. Recreate its disposable
+  directory at the same path for each test and copy the inputs from a separate
+  template before editing them.
 - `tests/cache_assets.py`: `build_synthetic(cache, file_hash, frame)` builds a synthetic
   source's cache with the real `cache.build` once and copies the finished folder on later calls.
   Pass the caller's own `cache` module: tests import the app both as `app.services` and as

@@ -19,7 +19,7 @@ and each seam must leave production behaviour identical.
 The original parts below provide context for the three remaining checkpoints.
 - [134.1 — Reliable preflight timings and scheduling](134.1-preflight-timings-and-scheduling.md) — implemented, awaiting review.
 - [134.2 — Thirty-cycle scientific references and reusable test assets](134.2-thirty-cycle-references.md) — implemented, review at parent completion.
-- [134.3 — Reduce repeated work and qualify the full preflight](134.3-qualify-full-preflight.md).
+- [134.3 — Reduce repeated work and qualify the full preflight](134.3-qualify-full-preflight.md) — implemented, qualification in progress.
 
 Implement in order on one branch. Keep each pushed checkpoint separate. No merge
 between children. The owner selected 30 cycles per Cell for routine scientific

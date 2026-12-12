@@ -183,6 +183,13 @@ class WorkerState:
         """
         import sqlite3  # noqa: PLC0415
 
+        import pyarrow as pa
+
+        # Test modules already run in parallel. Do not start a machine-sized
+        # Arrow pool in every worker for small fixture reads.
+        pa.set_cpu_count(1)
+        pa.set_io_thread_count(2)
+
         import app.main  # noqa: F401, PLC0415
         from app import config  # noqa: PLC0415
 
@@ -219,6 +226,15 @@ class WorkerState:
         os.environ.update(env)
         os.environ["CELLXPLORER_DATA"] = str(data_dir)
         os.chdir(self.cwd)
+        # A golden fixture can reload config and cache against a nested
+        # temporary root. Other services still hold imports from the previous
+        # module's original root. Move those too, before rebinding the engine.
+        previous = self.current_data
+        if previous is not None and any(
+            config is not None and Path(config.APP_DATA_DIR) != previous
+            for config in (sys.modules.get(f"{pkg}.config") for pkg in APP_PACKAGES)
+        ):
+            self._rebase_modules(str(previous), str(data_dir))
         self.current_data = data_dir
         for package in APP_PACKAGES:
             config = sys.modules.get(f"{package}.config")

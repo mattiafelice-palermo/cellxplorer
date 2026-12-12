@@ -2,7 +2,6 @@ from backend.app.services.filesystem_cleanup import TemporaryDirectory
 import csv
 import sys
 import tempfile
-import time
 import unittest
 from dataclasses import FrozenInstanceError
 from pathlib import Path
@@ -17,12 +16,11 @@ from app.services import analysis_engine
 
 class TimeCapacityWorkerTests(unittest.TestCase):
     def _wait_for_pool_state(self, state: str, timeout: float = 35.0) -> None:
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if workers._POOL_STATE == state:
-                return
-            time.sleep(0.05)
-        self.fail(f"worker pool did not reach {state!r}; state={workers._POOL_STATE!r}")
+        warmup = workers._WARMUP_THREAD
+        self.assertIsNotNone(warmup)
+        warmup.join(timeout)
+        self.assertFalse(warmup.is_alive(), "worker pool warmup did not finish")
+        self.assertEqual(workers._POOL_STATE, state)
 
     def test_adaptive_budget_uses_width_and_visible_cell_count(self):
         self.assertEqual(analysis_engine.time_capacity_display_budget(4000, 600, 6), 1200)

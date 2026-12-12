@@ -12,6 +12,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -110,7 +111,17 @@ class Env:
         self.factory = sessionmaker(bind=self.engine, autoflush=False, expire_on_commit=False)
         self.db = self.factory()
         test.addCleanup(self.db.close)
+        self.jobs = threading.Condition()
+        update = background_jobs.update_job
+
+        def observe(job_id, **values):
+            update(job_id, **values)
+            if values.get("status") in {"completed", "failed"}:
+                with self.jobs:
+                    self.jobs.notify_all()
+
         for patcher in (
+            mock.patch.object(background_jobs, "update_job", observe),
             mock.patch.object(cache, "CACHE_DIR", self.root / "cache"),
             mock.patch.object(files_router, "SessionLocal", side_effect=self.factory),
             mock.patch.object(
@@ -127,13 +138,17 @@ class Env:
 
     def wait(self, result: dict) -> dict:
         job_id = structured(result)["job_id"]
-        for _ in range(300):
+
+        def terminal():
             job = background_jobs.get_job(job_id)
-            if job and job["status"] in ("completed", "failed"):
-                assert job["status"] == "completed", job
-                return job
-            time.sleep(0.1)
-        raise AssertionError("the import did not finish")
+            return job if job and job["status"] in ("completed", "failed") else None
+
+        with self.jobs:
+            job = self.jobs.wait_for(terminal, timeout=30)
+        if not job:
+            raise AssertionError("the import did not finish")
+        assert job["status"] == "completed", job
+        return job
 
     def prepare(self, *names):
         """Let the app prepare the sources the way an AI client does: check them as a new chain until ready."""

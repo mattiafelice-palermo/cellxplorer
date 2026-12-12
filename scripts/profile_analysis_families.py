@@ -21,6 +21,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import shutil
 import statistics
 import sys
 import tempfile
@@ -354,6 +355,7 @@ def _clone_cells(
         }
     }
     clone_ids = [source_cell_id]
+    prepared = None
     for index in range(1, count):
         cell = Cell(name=f"050.17-{family}-fixture-cell-{index + 1}")
         env.db.add(cell)
@@ -379,19 +381,22 @@ def _clone_cells(
         )
         env.db.add(clone_source)
         env.db.flush()
-        cache._publish_optimized_raw(
-            raw.copy(deep=True),
-            cache.raw_path(clone_hash, parser_version),
-            parser_version,
-        )
-        # Warm all cache families used by the required route matrix.  This is
-        # derived from the copied raw cache and never reopens the fixture source.
-        cache.load_cycles(clone_hash, parser_version, CALC_VERSION)
-        cache.prepare_time_capacity_derived(
-            clone_hash,
-            parser_version,
-            raw_frame=raw.copy(deep=True),
-        )
+        # These fixture Cells have byte-identical input. Build the first copy
+        # normally, then give each distinct hash its own files before profiling.
+        target = cache.raw_path(clone_hash, parser_version)
+        if prepared is None or target.parent.exists():
+            cache._publish_optimized_raw(raw.copy(deep=True), target, parser_version)
+            cache.load_cycles(clone_hash, parser_version, CALC_VERSION)
+            cache.prepare_time_capacity_derived(
+                clone_hash, parser_version, raw_frame=raw.copy(deep=True),
+            )
+            prepared = target.parent
+        else:
+            shutil.copytree(prepared, target.parent)
+        if (cache.load_raw_layout_index(clone_hash, parser_version) is None
+                or not cache.has_cycles(clone_hash, parser_version, CALC_VERSION)
+                or cache.try_load_time_capacity_derived_index(clone_hash, parser_version) is None):
+            raise RuntimeError("Incomplete cache for cloned profiler fixture")
         test = Test(cell_id=cell.id, name=f"050.17-{family}-fixture-test-{index + 1}")
         env.db.add(test)
         env.db.flush()

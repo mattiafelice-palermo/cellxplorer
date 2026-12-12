@@ -141,9 +141,18 @@ class PortableAnalysisTests(unittest.TestCase):
         copy_schema(engine, Base.metadata)
         return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
 
+    @classmethod
+    def setUpClass(cls):
+        # Linked reports encode absolute paths. Restore the same disposable path
+        # each time, never the previous test's report, imports, or cache mutations.
+        temporary = TemporaryDirectory()
+        cls.addClassCleanup(temporary.cleanup)
+        cls.root = Path(temporary.name) / "case"
+        cls.exports = {}
+
     def setUp(self):
-        self.temporary = TemporaryDirectory()
-        self.root = Path(self.temporary.name)
+        self.root.mkdir()
+        self.addCleanup(remove_tree, self.root)
         self.original_cache_dir = cache.CACHE_DIR
         self.original_import_dir = portable_analysis.IMPORT_DIR
         cache.CACHE_DIR = self.root / "cache"
@@ -152,7 +161,6 @@ class PortableAnalysisTests(unittest.TestCase):
     def tearDown(self):
         cache.CACHE_DIR = self.original_cache_dir
         portable_analysis.IMPORT_DIR = self.original_import_dir
-        self.temporary.cleanup()
 
     def create_export(
         self,
@@ -160,10 +168,15 @@ class PortableAnalysisTests(unittest.TestCase):
         *,
         include_saved_plots: bool = False,
     ):
+        key = (include_original_files, include_saved_plots)
+        destination = self.root / "portable.html"
+        if key in self.exports:
+            template, source_hash = self.exports[key]
+            shutil.copytree(template, self.root, dirs_exist_ok=True)
+            return destination, source_hash
         db, analysis, _, _, source_hash = self.create_analysis(
             include_saved_plots=include_saved_plots
         )
-        destination = self.root / "portable.html"
         views = (
             portable_analysis._report_views(db, analysis)
             if include_saved_plots
@@ -176,6 +189,13 @@ class PortableAnalysisTests(unittest.TestCase):
             include_original_files=include_original_files,
             views=views,
         )
+        db.close()
+        template = self.root.parent / f"export-{len(self.exports)}"
+        template.mkdir()
+        shutil.copy2(destination, template / destination.name)
+        shutil.copy2(self.root / "cell.ndax", template / "cell.ndax")
+        shutil.copytree(cache.CACHE_DIR, template / "cache")
+        self.exports[key] = template, source_hash
         return destination, source_hash
 
     def create_analysis(self, *, include_saved_plots: bool = False):

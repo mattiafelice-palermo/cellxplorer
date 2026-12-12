@@ -78,12 +78,21 @@ class HeaderPoolTests(unittest.TestCase):
 
     def test_admission_holds_new_dispatch_and_idle_grace_closes_readers(self):
         blocked = threading.Event()
-        released_at = []
+        closed = threading.Event()
         dispatched_while_blocked = []
+        trace = headers.trace
+        now = [time.monotonic()]
+
+        def observe(event, **details):
+            if event == "header_idle_reader_closed":
+                closed.set()
+                blocked.clear()
+            trace(event, **details)
 
         def admitted():
-            if blocked.is_set() and released_at and time.monotonic() >= released_at[0]:
-                blocked.clear()
+            if blocked.is_set():
+                now[0] += 0.1
+                self.assertLess(now[0] - start, 10, "idle reader never retired")
             return not blocked.is_set()
 
         facts = (dict(canonical=f"f{n:02d}", metadata_state="pending", metadata={}) for n in range(16))
@@ -92,11 +101,15 @@ class HeaderPoolTests(unittest.TestCase):
         results = [next(stream)]
         blocked.set()
         count = len(self.dispatches)
-        released_at.append(time.monotonic() + 1.5)
-        for result in stream:
-            if blocked.is_set():
-                dispatched_while_blocked.append(len(self.dispatches) - count)
-            results.append(result)
+        start = now[0]
+        with patch.object(headers, "trace", observe), patch.object(headers, "time", wraps=time) as clock:
+            clock.monotonic.side_effect = lambda: now[0]
+            for result in stream:
+                if blocked.is_set():
+                    dispatched_while_blocked.append(len(self.dispatches) - count)
+                results.append(result)
+        self.assertTrue(closed.is_set())
+        self.assertGreaterEqual(now[0] - start, 0.5)
         self.assertEqual(len(results), 16)
         self.assertEqual(set(dispatched_while_blocked) - {0}, set())
         # The paused reader was closed after the grace period and a new one started.

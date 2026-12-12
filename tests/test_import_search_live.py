@@ -177,14 +177,17 @@ class DeltaTests(_LiveCase):
         for i in range(12):
             (folder / f"{i}.ndax").write_bytes(b"source")
         pauses = []
-        actual_sleep = time.sleep
+        elapsed = [0.0]
         def sleep(seconds):
             if seconds > 0.05:
                 pauses.append(seconds)
-            actual_sleep(seconds)
-        with patch("backend.app.services.import_search_worker.time.sleep", side_effect=sleep):
+            elapsed[0] += seconds
+        with patch("backend.app.services.import_search_worker.time", wraps=time) as clock:
+            clock.sleep.side_effect = sleep
+            clock.monotonic.side_effect = lambda: elapsed[0]
             self.assertFalse(self.run_changes(["bulk"]))
         self.assertEqual(self.catalog.search(self.config)["total"], 12)
+        self.assertGreaterEqual(elapsed[0], 0.25)
         self.assertLess(len(pauses), 4, "Bulk stability must not sleep once per file")
 
     def test_rename_during_header_read_does_not_disconnect_monitor(self):

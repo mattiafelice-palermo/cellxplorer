@@ -329,10 +329,9 @@ class ConcurrencyTests(BridgeCase):
         for index in range(6):
             self.call(f"c{index}", "block")
         wait_for(lambda: len(backend.active) == 4)
-        time.sleep(0.2)
-        self.assertEqual(len(backend.started), 4)
         self.wire.request("list", "tools/list")  # other requests do not wait behind queued calls
         self.assertIn("tools", self.wire.reply_to("list")["result"])
+        self.assertEqual(len(backend.started), 4)
         first = backend.call_ids()[0]
         backend.release(first)
         wait_for(lambda: len(backend.started) == 5)
@@ -758,7 +757,9 @@ class CancellationTests(BridgeCase):
         wait_for(lambda: len(backend.active) == 4)
         self.call("queued", "block")
         self.wire.notify("notifications/cancelled", {"requestId": "queued"})
-        time.sleep(0.2)
+        # A reply on the input loop proves it processed the preceding cancellation.
+        self.wire.request("barrier", "tools/list")
+        self.assertIn("tools", self.wire.reply_to("barrier")["result"])
         for call_id in backend.call_ids():
             backend.release(call_id)
         got = {self.wire.until(lambda m: str(m.get("id", "")).startswith("busy"))["id"] for _ in range(4)}
@@ -1229,7 +1230,11 @@ class ElicitationEndToEndTests(RealBackendCase):
         self.wire.notify("notifications/cancelled", {"requestId": "c"})
         wait_for(lambda: self.waiting() == [])
         self.assertEqual(self.client_decision(approval_id, "once"), 404)
-        time.sleep(0.4)
+        self.wire.close()
+        self.serve_thread.join(TIMEOUT)
+        self.assertFalse(self.serve_thread.is_alive())
+        while not self.wire.outbound.empty():
+            self.wire.next()
         self.assertFalse([m for m in self.wire.seen if m.get("id") == "c"])
         self.assertEqual(self.ran, [])
         self.assertEqual(mcp_sent_record.session_record(self.bridge.session_id), None)

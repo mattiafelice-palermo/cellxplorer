@@ -843,10 +843,6 @@
       "ms": 8000,
       "reason": "The golden scientific guard: real sources through production parsing and analysis (decision 11)."
     },
-    "tests.test_golden_analysis.GoldenDataRootRestoreTests.test_cache_module_uses_restored_root_after_isolation": {
-      "ms": 600,
-      "reason": "The golden scientific guard: real sources through production parsing and analysis (decision 11)."
-    },
     "tests.test_golden_analysis.RoutineGoldenTests.test_routine_projections": {
       "ms": 1000,
       "reason": "Eight real scientific projections checked against the approved originals (Spec 134.2)."
@@ -858,10 +854,6 @@
     "tests.test_golden_approval_checkpoints.GoldenApprovalCheckpointTests.test_each_mutated_checkpoint_input_fails_the_command_evaluator": {
       "ms": 9900,
       "reason": "Not yet reduced (Spec 134 remaining work): golden recordings parsed or analysed."
-    },
-    "tests.test_header_io.HeaderIOTests.test_final_path_checkpoint_clears_stale_metadata": {
-      "ms": 500,
-      "reason": "Not yet reduced (Spec 134 remaining work): real app work end to end."
     },
     "tests.test_hover_thumbnail_routes.HoverThumbnailRouteTests.test_the_hover_thumbnail_is_made_from_the_stored_figure_and_kept": {
       "ms": 400,
@@ -876,10 +868,6 @@
       "reason": "Not yet reduced (Spec 134 remaining work): real cache builds (about 0.1 s each)."
     },
     "tests.test_import_flow.ImportFlowTests.test_long_source_paths_survive_browsing_screening_inspection_and_registration": {
-      "ms": 300,
-      "reason": "Not yet reduced (Spec 134 remaining work): real cache builds (about 0.1 s each)."
-    },
-    "tests.test_import_flow.ImportFlowTests.test_network_screening_uses_thread_pool_and_supports_job_cancellation": {
       "ms": 300,
       "reason": "Not yet reduced (Spec 134 remaining work): real cache builds (about 0.1 s each)."
     },
@@ -1387,10 +1375,6 @@
       "ms": 500,
       "reason": "Not yet reduced (Spec 134 remaining work): real app work end to end."
     },
-    "tests.test_mcp_approvals.BridgeSessionTests.test_end_call_on_eof": {
-      "ms": 300,
-      "reason": "Not yet reduced (Spec 134 remaining work): real app work end to end."
-    },
     "tests.test_mcp_approvals.BulkGuardTests.test_create_and_change_count_together": {
       "ms": 400,
       "reason": "Not yet reduced (Spec 134 remaining work): real app work end to end."
@@ -1521,10 +1505,6 @@
     },
     "tests.test_mcp_bridge_protocol.ProgressAndFigureEndToEndTests.test_resources_and_prompts_through_the_real_routes": {
       "ms": 700,
-      "reason": "Not yet reduced (Spec 134 remaining work): real child processes."
-    },
-    "tests.test_mcp_bridge_protocol.ProgressTests.test_a_zero_token_counts_and_a_call_without_one_never_polls": {
-      "ms": 300,
       "reason": "Not yet reduced (Spec 134 remaining work): real child processes."
     },
     "tests.test_mcp_bridge_protocol.ProgressTests.test_progress_after_a_call_ended_or_was_cancelled_is_not_sent": {
@@ -2827,10 +2807,6 @@
       "ms": 1200,
       "reason": "Not yet reduced (Spec 134 remaining work): real cache builds (about 0.1 s each)."
     },
-    "tests.test_multi_source_regression.MultiSourceRegressionTests.test_every_corpus_case_points_to_named_executable_assertions": {
-      "ms": 300,
-      "reason": "Not yet reduced (Spec 134 remaining work): real app work end to end."
-    },
     "tests.test_network_import.FinalFingerprintTests.test_commit_guard_catches_a_change_during_the_relational_write": {
       "ms": 1000,
       "reason": "Real staged and direct cache builds; every golden source builds identically staged and direct (Spec 128)."
@@ -3129,10 +3105,6 @@
     },
     "tests.test_neware_excel.NewareExcelParserTests.test_quick_voltage_preview_defers_time_resets_to_validated_reader": {
       "ms": 1300,
-      "reason": "Not yet reduced (Spec 134 remaining work): real cache builds (about 0.1 s each)."
-    },
-    "tests.test_neware_excel.NewareExcelParserTests.test_shared_metadata_normalization_and_capabilities": {
-      "ms": 300,
       "reason": "Not yet reduced (Spec 134 remaining work): real cache builds (about 0.1 s each)."
     },
     "tests.test_neware_excel.NewareExcelParserTests.test_single_unitless_cycle_time_warning_names_only_affected_field": {
@@ -3707,10 +3679,6 @@
     },
     "tests.test_analysis_staleness": {
       "ms": 6200,
-      "reason": "Not yet reduced (Spec 134 remaining work): real app work end to end."
-    },
-    "tests.test_analysis_usage": {
-      "ms": 6500,
       "reason": "Not yet reduced (Spec 134 remaining work): real app work end to end."
     },
     "tests.test_app_startup": {

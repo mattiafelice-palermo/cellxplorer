@@ -287,8 +287,14 @@ def serve(report_dir: Path) -> int:
     sys.path.insert(0, str(ROOT / "backend"))
     measured = start_coverage()
     state = test_worker_state.WorkerState(root=ROOT)
-    with _captured_descriptors(report_dir / f"worker-{os.getpid()}-start.log"):
+    stderr = sys.stderr
+    with _captured_descriptors(report_dir / f"worker-{os.getpid()}-start.log") as startup:
         state.preload(Path(os.environ["CELLXPLORER_DATA"]))
+        # The preload may install a root handler on this temporary stream.
+        # Descriptor 2 follows each subsequent module's capture for its lifetime.
+        for handler in state.log_handlers:
+            if getattr(handler, "stream", None) is startup:
+                handler.setStream(stderr)
     # Each module runs in a fresh copy of this context, so a context variable an
     # earlier module set (an MCP call's known paths, say) never reaches the next.
     clean_context = contextvars.copy_context()
@@ -307,8 +313,8 @@ def serve(report_dir: Path) -> int:
         report: dict
         with _captured_descriptors(capture_path) as stream:
             try:
-                state.before_module(data_dir, payload.get("env", {}))
                 switch_coverage_context(measured, module)
+                state.before_module(data_dir, payload.get("env", {}))
                 context = clean_context.run(contextvars.copy_context)
                 report = context.run(run_module_in_process, module, stream)
             except BaseException:  # noqa: BLE001 - keep serving other modules

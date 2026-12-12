@@ -865,10 +865,15 @@ class ImportCellsTests(FileCheckBase):
 
 
 class ContinuationBase(SourcesBase):
+    def _seed_library(self, db):
+        super()._seed_library(db)
+        self.make_cell("A-cell", HASH_A, cycles=10)
+        self.make_cell("B-cell-Continue", HASH_B, cycles=6)
+
     def setUp(self):
         super().setUp()
-        self.a = self.make_cell("A-cell", HASH_A, cycles=10)
-        self.b = self.make_cell("B-cell-Continue", HASH_B, cycles=6)
+        self.a = self.db.query(Cell).filter_by(name="A-cell").one()
+        self.b = self.db.query(Cell).filter_by(name="B-cell-Continue").one()
 
     def merge(self, **args):
         return call(self.db, "merge_continuation_cell", cell_id=self.a.id, from_cell_id=self.b.id, **args)

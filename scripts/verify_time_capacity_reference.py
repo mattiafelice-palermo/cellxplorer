@@ -481,6 +481,7 @@ def routine_case(item):
     from sqlalchemy.orm import Session
     from app import models
     from app.services import cache
+    from app.services.filesystem_cleanup import TemporaryDirectory
     from app.services.time_capacity_workers import process_rss_bytes
     from tests.db_template import memory_engine
 
@@ -491,12 +492,18 @@ def routine_case(item):
     engine = memory_engine(models.Base.metadata)
     try:
         # A chain can contain the very same bytes as a short single-source fixture.
-        with (tempfile.TemporaryDirectory(prefix="cxr-") as work,
+        with (TemporaryDirectory(prefix="cxr-") as work,
               patch.object(cache, "CACHE_DIR", Path(work)),
               Session(engine, expire_on_commit=False) as db):
             result = verify_case(db, case, timings=timings)
     except Exception as exc:
-        raise RuntimeError(f"Reference {ordinal} failed ({type(exc).__name__})") from exc
+        # Report the operation without printing a private source path or message.
+        import traceback
+
+        where = traceback.extract_tb(exc.__traceback__)[-1]
+        code = getattr(exc, "winerror", None)
+        raise RuntimeError(f"Reference {ordinal} failed ({type(exc).__name__}, "
+                           f"{where.name}:{where.lineno}, winerror={code})") from exc
     finally:
         engine.dispose()
     timings.update(elapsed=time.monotonic() - start, rss_bytes=process_rss_bytes(),

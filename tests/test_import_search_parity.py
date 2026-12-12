@@ -8,7 +8,7 @@ from pathlib import Path
 
 os.environ.setdefault("CELLXPLORER_DATA", str(Path(__file__).resolve().parents[1] / ".test-cellxplorer"))
 from backend.app.services.filesystem_cleanup import TemporaryDirectory
-from tests.import_search_parity_support import EXPECTED, QUERIES, run_pass
+from tests.import_search_parity_support import EXPECTED, QUERIES, build_corpus, run_pass
 
 
 def corpus_directory() -> TemporaryDirectory:
@@ -31,12 +31,15 @@ class CatalogParityTests(unittest.TestCase):
 
     def test_batched_pass_matches_reference_snapshot(self):
         expected = json.loads(EXPECTED.read_text(encoding="utf-8"))
+        corpus = TemporaryDirectory()
+        self.addCleanup(corpus.cleanup)
+        build_corpus(Path(corpus.name))
         # Default batching, one result per transaction, a single reader, and
         # single- and multi-flight reader processes (Spec 127.1).
         for options in (dict(), dict(flush_size=1), dict(readers=1, flush_size=5), dict(threads=1),
                         dict(readers=2, threads=6, flush_size=3)):
             with self.subTest(**options), corpus_directory() as directory:
-                actual = json.loads(json.dumps(run_pass(Path(directory), **options), sort_keys=True))
+                actual = json.loads(json.dumps(run_pass(Path(directory), corpus=Path(corpus.name), **options), sort_keys=True))
                 self.assertEqual(actual, expected)
 
 

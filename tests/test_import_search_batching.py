@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
-import time
+from unittest.mock import Mock
 import unittest
 from contextlib import closing
 from pathlib import Path
@@ -83,15 +83,18 @@ class HeaderBatchingTests(unittest.TestCase):
 
     def test_time_bound_flushes_while_no_result_arrives(self):
         self.indexer.header_flush_seconds = 0.05
+        clock = Mock()
+        clock.monotonic.return_value = 10.0
         published = []
         def fake(facts, *, tick, **kwargs):
             facts = iter(facts)
             yield dict(next(facts), metadata_state="ready")
-            time.sleep(0.06)
+            clock.monotonic.return_value += 0.06
             tick()
             published.append(len(self.batches))
             yield dict(next(facts), metadata_state="ready")
-        self.enrich(fake)
+        with patch("backend.app.services.import_search_index.time", clock):
+            self.enrich(fake)
         self.assertEqual(published, [1])
         self.assertEqual([len(batch) for batch in self.batches], [1, 1])
 
