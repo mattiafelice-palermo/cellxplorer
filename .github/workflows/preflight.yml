@@ -122,8 +122,19 @@ jobs:
             shell: pwsh
             run: npm --prefix frontend ci
 
+          # Compile dependencies outside the timed signature test. The test
+          # still invokes cargo run --locked on both good and tampered bytes.
+          - name: Build the locked updater signature verifier
+            if: steps.docs.outputs.docs_only != 'true'
+            shell: pwsh
+            run: cargo build --locked --jobs 2 --manifest-path scripts/updater_signature_verifier/Cargo.toml --target-dir src-tauri/target/signature-verifier --bin verify_updater_signature
+
       - name: Run CellXplorer preflight
         if: steps.docs.outputs.docs_only != 'true'
+        env:
+          # Keep disposable SQLite, spool and fixture I/O on the job's temp volume.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: python scripts/preflight.py
 
   dependency-installer-equivalence:

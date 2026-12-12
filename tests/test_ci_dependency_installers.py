@@ -21,6 +21,19 @@ class DependencyInstallerTests(unittest.TestCase):
         self.assertIn("if: always()", equivalence)
         self.assertIn("path: dependency-installer-equivalence.json", equivalence)
 
+    def test_preflight_builds_the_same_locked_verifier_before_testing(self):
+        workflow = (ROOT / ".github/workflows/preflight.yml").read_text(encoding="utf-8")
+        job = workflow.split("  preflight:", 1)[1].split("  dependency-installer-equivalence:", 1)[0]
+        setup, run = job.split("- name: Run CellXplorer preflight")
+        self.assertIn("cargo build --locked", setup)
+        self.assertIn("--manifest-path scripts/updater_signature_verifier/Cargo.toml", setup)
+        self.assertIn("--target-dir src-tauri/target/signature-verifier --bin verify_updater_signature", setup)
+        self.assertNotIn("continue-on-error", job)
+        self.assertIn("run: python scripts/preflight.py", run)
+        self.assertNotIn("--quick", run)
+        for key in ("TEMP", "TMP"):
+            self.assertIn(key + ": ${{ runner.temp }}", run)
+
     def test_failed_install_records_phase_and_propagates_failure(self):
         with TemporaryDirectory() as root:
             output = Path(root) / "report.json"

@@ -1207,6 +1207,42 @@
       "ms": 700,
       "reason": "Not yet reduced (Spec 134 remaining work): real child processes."
     },
+    "tests.test_installer_upgrade_gate.PowerShellGateTests.test_fresh_shell_child_rejects_wrong_expected_sid_before_folder_creation": {
+      "ms": 2500,
+      "reason": "Starts a fresh identity-checking shell and loads native Windows profile helpers to reject the wrong SID."
+    },
+    "tests.test_installer_upgrade_gate.PowerShellGateTests.test_installed_identity_validation_rejects_real_semantic_mismatches": {
+      "ms": 600,
+      "reason": "Runs five installed-product identity scenarios in isolated PowerShell script scopes."
+    },
+    "tests.test_installer_upgrade_gate.PowerShellGateTests.test_machine_task_requires_dedicated_account_and_checks_exit_and_cleanup": {
+      "ms": 800,
+      "reason": "Runs six task launch, account and cleanup scenarios through the actual PowerShell functions."
+    },
+    "tests.test_installer_upgrade_gate.PowerShellGateTests.test_native_token_environment_excludes_inherited_profile_variables": {
+      "ms": 2000,
+      "reason": "Runs native token and shell folder resolution under both Windows PowerShell and pwsh."
+    },
+    "tests.test_installer_upgrade_gate.PowerShellGateTests.test_process_handle_wait_retains_real_harmless_child_exit_codes": {
+      "ms": 1000,
+      "reason": "Launches real harmless child processes and verifies their exit codes and handles."
+    },
+    "tests.test_installer_upgrade_gate.PowerShellGateTests.test_profile_containment_still_rejects_missing_or_foreign_shell_folders": {
+      "ms": 600,
+      "reason": "Runs the seven profile containment cases through the real PowerShell validation functions."
+    },
+    "tests.test_installer_upgrade_gate.PowerShellGateTests.test_token_environment_replaces_inherited_profile_paths_only_after_validation": {
+      "ms": 1000,
+      "reason": "Checks profile replacement in a fresh shell plus two independent validation failures."
+    },
+    "tests.test_installer_upgrade_gate.PowerShellGateTests.test_whole_file_hash_needs_no_cmdlet_module_and_missing_files_fail_closed": {
+      "ms": 1000,
+      "reason": "Executes digest checks in two real shells and a separate missing-file denial process."
+    },
+    "tests.test_installer_upgrade_gate.PowerShellGateTests.test_worker_temp_recovers_poisoned_controller_temp_before_native_helper_loading": {
+      "ms": 800,
+      "reason": "Restores a deliberately broken temporary environment before loading the native Windows helper."
+    },
     "tests.test_installer_upgrade_gate.PreparationTests.test_complete_staged_and_manual_provenance_and_rejection": {
       "ms": 1500,
       "reason": "Not yet reduced (Spec 134 remaining work): real child processes."
@@ -3760,6 +3796,10 @@
     "tests.test_incremental_cache": {
       "ms": 64100,
       "reason": "Byte-identity of incremental and full cache builds: real cache.build per growth point, one golden chain kept as the real-data guard (Spec 132.4)."
+    },
+    "tests.test_installer_upgrade_gate": {
+      "ms": 18000,
+      "reason": "Windows release safety gate with real PowerShell processes, native profile checks, child exits and locked signature verification."
     },
     "tests.test_library_database": {
       "ms": 11800,
