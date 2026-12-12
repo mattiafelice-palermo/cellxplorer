@@ -7,6 +7,10 @@
       "ms": 400,
       "reason": "Not yet reduced (Spec 134 remaining work): bundling or rendering real app modules."
     },
+    "frontend/tests/cycleTraceRenderer.test.ts::FEC X retains scientific cycle selection and source/export identity": {
+      "ms": 400,
+      "reason": "First cold Cycles card bundle shared by the renderer checks. Clean Windows jobs spent 656 to 1092 ms on this first render."
+    },
     "frontend/tests/importDraftPolicy.test.ts::review L5 / Spec 131 F3: every import checkbox has an accessible name, files named after the file": {
       "ms": 900,
       "reason": "Not yet reduced (Spec 134 remaining work): bundling or rendering real app modules."
