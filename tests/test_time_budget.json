@@ -63,6 +63,10 @@
       "ms": 3500,
       "reason": "Not yet reduced (Spec 134 remaining work): bundling or rendering real app modules."
     },
+    "frontend/tests/timeCapacityDerivedCurrent.test.ts::the current panel draws the derived current as its own labelled series at the right time": {
+      "ms": 400,
+      "reason": "First cold bundle of the Time/Capacity card for the real derived-current series and gap checks."
+    },
     "tests.test_alpha_bootstrap.AlphaBootstrapTests.test_empty_reset_rejects_other_channel_root_and_existing_stages": {
       "ms": 900,
       "reason": "Not yet reduced (Spec 134 remaining work): real migrations."
@@ -1215,9 +1219,17 @@
       "ms": 600,
       "reason": "Runs five installed-product identity scenarios in isolated PowerShell script scopes."
     },
+    "tests.test_installer_upgrade_gate.PowerShellGateTests.test_installer_exit_failure_and_timeout_are_not_success": {
+      "ms": 1000,
+      "reason": "Checks failed exit and timeout in separate real PowerShell processes, including each nonzero exit code."
+    },
     "tests.test_installer_upgrade_gate.PowerShellGateTests.test_machine_task_requires_dedicated_account_and_checks_exit_and_cleanup": {
       "ms": 800,
       "reason": "Runs six task launch, account and cleanup scenarios through the actual PowerShell functions."
+    },
+    "tests.test_installer_upgrade_gate.PowerShellGateTests.test_native_timing_markers_record_elapsed_and_preserve_failure": {
+      "ms": 400,
+      "reason": "Runs the native timing wrapper in a real PowerShell process and verifies its failure event stream."
     },
     "tests.test_installer_upgrade_gate.PowerShellGateTests.test_native_token_environment_excludes_inherited_profile_variables": {
       "ms": 2000,
@@ -1230,6 +1242,10 @@
     "tests.test_installer_upgrade_gate.PowerShellGateTests.test_profile_containment_still_rejects_missing_or_foreign_shell_folders": {
       "ms": 600,
       "reason": "Runs the seven profile containment cases through the real PowerShell validation functions."
+    },
+    "tests.test_installer_upgrade_gate.PowerShellGateTests.test_staged_hash_is_checked_under_deny_write_lock_before_launch": {
+      "ms": 1000,
+      "reason": "Executes two fresh shells to check deny-write locking during launch and fail closed on a hash mismatch."
     },
     "tests.test_installer_upgrade_gate.PowerShellGateTests.test_token_environment_replaces_inherited_profile_paths_only_after_validation": {
       "ms": 1000,
