@@ -1,9 +1,7 @@
 """Reader, watcher and scan doubles that the import-search tests run as real child processes (Spec 134 Part E).
 
-A spawned child imports the module of the function it runs. These live apart from
-the test modules, which import the catalog, the indexer and the app, so a child
-starts in the time the interpreter takes rather than seconds under a busy machine.
-Keep the imports here to the spool, the watcher and the scan worker, which are light.
+A spawned child imports the module of the function it runs. Keep these functions
+separate from the tests so the child can start without the indexer and the app.
 """
 from __future__ import annotations
 
@@ -14,12 +12,72 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
+from backend.app.services.import_search_catalog import path_key
 from backend.app.services.import_search_transport import BatchSpool
 from backend.app.services.import_search_watch import watch_root
 from backend.app.services.import_search_worker import scan_changes
 
 # import_search_catalog.METADATA_VERSION, checked by test_import_search_headers.
 METADATA_VERSION = 2
+
+
+def fact(path="C:\\cycling\\abc.ndax", **values):
+    return dict(canonical=path_key(path), path=path, name=Path(path.replace("\\", "/")).name,
+                extension=Path(path).suffix, size=1, mtime_ns=1, modified_at="2026-01-01T00:00:00Z",
+                recognition="recognized", metadata_state="ready", metadata_version=1,
+                supplier="Neware", metadata={"barcode": "CELL_2370", "remarks": "Äccent % literal"}, **values)
+
+
+def blocked_worker(root, settings, catalog, directory):
+    spool = BatchSpool(directory)
+    spool.put(dict(kind="progress", discovered=1))
+    while True:
+        time.sleep(1)
+
+
+def transfer_worker(root, settings, catalog, directory):
+    spool = BatchSpool(directory)
+    for index in range(1000):
+        spool.put(dict(kind="batch", discovered=index + 1,
+                       facts=[fact(f"C:\\cycling\\{index}.ndax") for _ in range(128)]))
+
+
+def blocked_header_worker(root, settings, catalog, directory):
+    spool = BatchSpool(directory)
+    if "resume_after" not in root:
+        facts = [fact(f"C:\\cycling\\{i:03d}.ndax") for i in range(150)]
+        for item in facts:
+            item["metadata_state"] = "pending"
+        spool.put(dict(kind="batch", facts=facts, discovered=150))
+        spool.put(dict(kind="traversed", complete=True, discovered=150))
+        spool.put(dict(kind="header", fact=facts[0]))
+        while True:
+            time.sleep(1)
+    else:
+        spool.put(dict(kind="batch", facts=[fact(f"C:\\cycling\\{i:03d}.ndax") for i in range(1, 150)]))
+        spool.put(dict(kind="done", warnings=0))
+
+
+def crashed_header_worker(root, settings, catalog, directory):
+    spool = BatchSpool(directory)
+    if "resume_after" not in root:
+        facts = [fact(f"C:\\cycling\\{i:03d}.ndax") for i in range(3)]
+        for item in facts:
+            item["metadata_state"] = "pending"
+        spool.put(dict(kind="batch", facts=facts, discovered=3))
+        spool.put(dict(kind="traversed", complete=True, discovered=3))
+        spool.put(dict(kind="header", fact=facts[0]))
+        os._exit(1)
+    else:
+        spool.put(dict(kind="batch", facts=[fact(f"C:\\cycling\\{i:03d}.ndax") for i in range(1, 3)]))
+        spool.put(dict(kind="done", warnings=0))
+
+
+def completed_worker(root, settings, catalog, directory):
+    spool = BatchSpool(directory)
+    spool.put(dict(kind="batch", facts=[fact(f"C:\\cycling\\{i:03d}.ndax") for i in range(150)], discovered=150))
+    spool.put(dict(kind="traversed", complete=True, discovered=150))
+    spool.put(dict(kind="done", warnings=0))
 
 
 def controlled_reader(incoming, outgoing, metadata_enabled):
@@ -164,8 +222,9 @@ def sharing_locked_delta(root, config, catalog, directory):
         scan_changes(root, config, catalog, directory)
 
 
-def slow_initial_scan(root, config, catalog, directory):
+def slow_initial_scan(root, config, catalog, directory, *, release):
     spool = BatchSpool(directory)
     spool.put(dict(kind="traversed", complete=True, discovered=0))
-    time.sleep(2)
+    if not release.wait(12):
+        raise AssertionError("The live change was never queued during the scan")
     spool.put(dict(kind="done", warnings=0))

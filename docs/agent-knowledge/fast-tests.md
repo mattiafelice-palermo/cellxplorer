@@ -175,9 +175,24 @@ or changing a test.
   A portable report can contain absolute source paths. Recreate its disposable
   directory at the same path for each test and copy the inputs from a separate
   template before editing them.
-- `tests/cache_assets.py`: `build_synthetic(cache, file_hash, frame)` builds a synthetic
-  source's cache with the real `cache.build` once and copies the finished folder on later calls.
-  Pass the caller's own `cache` module: tests import the app both as `app.services` and as
+- Use `ParsedLibrary` when committed rows depend on the files produced by
+  `scanner.ingest_path`. Keep the original sources alive for the class. Give
+  every test a private copy of both the database and the parsed cache.
+  MCP task tests can seed connector preferences in the class database.
+  Publish the connector in each test's own directory with `rotate_on_startup`.
+- `tests/cache_assets.py` prepares inputs with the real `cache.build`. The
+  runner gives workers a unique `CELLXPLORER_TEST_FIXTURES` directory and
+  removes it before the test stage ends. The worker unloads test helpers at
+  each module boundary, so module globals cannot share builds across modules.
+  `build_synthetic` fingerprints the complete frame, including labels, types
+  and attributes. `build_source` checks the original file hash before sharing.
+  Both validate the published files under a lock and copy them for each
+  consumer. After copying, validate the raw layout in the destination too.
+  The index memo uses both file identities. A copy has different identities
+  and would make a later metadata-only request open the Parquet footer
+  unless another test happened to read it first. Keep tests of the build
+  itself on their own explicit build paths.
+  Pass the caller's own `cache` module. Tests import the app both as `app.services` and as
   `backend.app.services`, which are separate module objects with separate `CACHE_DIR` values.
   Using the wrong one builds into a folder the test never patched.
 - `tests/synthetic_neware.py` writes tiny valid `.ndax` recordings. Use it wherever a test needs
@@ -193,6 +208,10 @@ or changing a test.
   real child processes live in `tests/header_reader_doubles.py`, which imports only light
   modules. A double defined in a test module makes every child import the whole test module (and
   the app behind it), which took longer than the tests' start deadlines on a busy machine.
+- Synchronize native tests with observable events. For example, wait for the
+  watcher to report `connected` before killing its parent, or hold the scan
+  until the indexer has queued the actual file event. A fixed delay can both
+  waste time and release the scan before the watcher has subscribed.
 - Keep one real process or real watcher smoke per mechanism. Test the scheduling rules with fake
   children and a fake clock: see `_FakeChild` and `_FakeClock` in
   `tests/test_import_search_filters.py` and the `_monotonic` / `_start_regex_child` seams in

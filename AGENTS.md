@@ -594,8 +594,8 @@ Cellxplorer/
 │   ├── test_preflight_script.py    Preflight command unit tests
 │   ├── test_preflight_lock.py      Machine-wide preflight lock: wait message, inheritance, release (Spec 134 H)
 │   ├── synthetic_neware.py         Tiny synthetic Neware .ndax writer for tests needing any valid source (Spec 134 D)
-│   ├── db_template.py              App schema built once per process and copied into each test engine (Spec 134 C)
-│   ├── cache_assets.py             Synthetic-source caches built once per process and copied after that (Spec 134 C)
+│   ├── db_template.py              SQLite schema, populated library and parsed cache copies for isolated tests (Specs 134 C / 134.4)
+│   ├── cache_assets.py             Private copies of verified synthetic and real cache inputs shared within one test run (Spec 134.4)
 │   ├── reference_assets.py         Verified canonical test inputs, 30-cycle selection and private per-key publication (Spec 134.2)
 │   ├── test_reference_assets.py    Asset isolation, invalidation, recovery and concurrent publication
 │   ├── header_reader_doubles.py    Light header-reader doubles the import-search tests spawn (Spec 134 E)

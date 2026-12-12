@@ -13,7 +13,7 @@ from unittest.mock import patch
 os.environ.setdefault("CELLXPLORER_DATA", str(Path(__file__).resolve().parents[1] / ".test-cellxplorer"))
 from backend.app.services import import_search_headers as headers
 from backend.app.services.import_search_headers import read_headers
-from backend.app.services.import_search_transport import BatchSpool  # noqa: F401
+from backend.app.services.import_search_transport import BatchSpool
 from tests.header_reader_doubles import pool_reader  # noqa: E402
 
 
@@ -124,8 +124,23 @@ class HeaderPoolTests(unittest.TestCase):
         self.assertLessEqual(len({pid for _, pid, _ in self.dispatches}), 4)
         stream.close()
         cancel = threading.Event()
-        threading.Timer(0.8, cancel.set).start()
-        outcomes(["stall", *(f"f{n}" for n in range(60))], readers=4, threads=6, timeout=30, cancelled=cancel.is_set)
+        # Wait for a real result with the stalled file still outstanding.
+        names = ["stall", *(f"f{n}" for n in range(60))]
+        facts = (dict(canonical=n, metadata_state="pending", metadata={}) for n in names)
+        stream = read_headers(facts, readers=4, metadata_enabled=True, timeout=30,
+                              cancelled=cancel.is_set, reader=pool_reader, threads=6)
+        first = next(stream)
+        cancel.set()
+        remaining = list(stream)
+        self.assertEqual(first["metadata_state"], "ready")
+        self.assertLess(1 + len(remaining), len(names))
+        self.assertNotIn("stall", [row["canonical"] for row in [first, *remaining]])
+
+    def test_cancel_after_reader_launch_stops_before_sending_the_request(self):
+        with patch.object(BatchSpool, "put", side_effect=AssertionError("sent after cancellation")):
+            results = outcomes(["one"], readers=1, cancelled=lambda: bool(self.dispatches))
+        self.assertEqual([name for name, _, _ in self.dispatches], ["one"])
+        self.assertEqual(results, [])
 
     def test_thread_count_is_bounded(self):
         with self.assertRaises(ValueError):

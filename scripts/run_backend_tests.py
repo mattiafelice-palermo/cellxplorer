@@ -644,6 +644,7 @@ class RunOptions:
     jobs: int
     isolated: set[str]
     serve: bool = True
+    fixture_root: Path | None = None
 
     def data_dir(self, module: str) -> Path:
         return self.data_root / module_data_name(module, short=self.short_names)
@@ -675,6 +676,8 @@ class ModuleWorker:
         env = os.environ.copy()
         env.update(test_environment(options.jobs))
         env["CELLXPLORER_DATA"] = str(self.home)
+        if options.fixture_root is not None:
+            env["CELLXPLORER_TEST_FIXTURES"] = str(options.fixture_root)
         env["PYTHONIOENCODING"] = "utf-8"
         self.stderr_path = self.home / "worker-stderr.log"
         self._stderr = open(self.stderr_path, "wb")
@@ -1127,18 +1130,22 @@ def _run(args: argparse.Namespace, root: Path) -> int:
         shutil.rmtree(coverage_parts, ignore_errors=True)
         os.environ["CELLXPLORER_TEST_COVERAGE"] = str(coverage_parts)
     run_started = time.monotonic()
-    options = RunOptions(
-        python_executable=args.python,
-        node_executable=node_executable,
-        root=root,
-        data_root=data_root,
-        short_names=short_names,
-        jobs=jobs,
-        isolated=isolated_modules(root, modules),
-        serve=args.isolation == "worker",
-    )
     try:
-        results, timeline = run_tasks(task_specs, options, on_result=print_result, run_started=run_started)
+        # A new directory per invocation, even after an interrupted run.
+        # Count creation and removal inside the reported test stage.
+        with tempfile.TemporaryDirectory(prefix="cxf-") as fixtures:
+            options = RunOptions(
+                python_executable=args.python,
+                node_executable=node_executable,
+                root=root,
+                data_root=data_root,
+                short_names=short_names,
+                jobs=jobs,
+                isolated=isolated_modules(root, modules),
+                serve=args.isolation == "worker",
+                fixture_root=Path(fixtures),
+            )
+            results, timeline = run_tasks(task_specs, options, on_result=print_result, run_started=run_started)
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
         return 1

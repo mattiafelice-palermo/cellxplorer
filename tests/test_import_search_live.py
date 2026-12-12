@@ -12,6 +12,7 @@ import time
 import unittest
 import uuid
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
@@ -248,6 +249,15 @@ class LifecycleTests(_LiveCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    def monitored_indexer(self, **kwargs):
+        # Wake the real monitor sooner for tests of subscriptions and file
+        # events. Leave all scan deadlines, backoff and cancellation intact.
+        indexer = SearchIndexer(self.catalog, **kwargs)
+        wait = indexer.stop_event.wait
+        self.enterContext(patch.object(indexer.stop_event, "wait",
+                                       lambda timeout=None: wait(0.05 if timeout == 0.5 else timeout)))
+        return indexer
+
     def test_failed_delta_catalog_write_requires_recovery(self):
         source = self.root / "changed.ndax"
         source.write_bytes(b"source")
@@ -285,7 +295,7 @@ class LifecycleTests(_LiveCase):
 
     def test_manual_fallback_resume_reconciles_gap(self):
         config = {**self.config, "refresh_hours": 0}
-        indexer = SearchIndexer(self.catalog)
+        indexer = self.monitored_indexer()
         indexer.live.worker = unsupported_watch
         indexer.start(config)
         try:
@@ -353,7 +363,7 @@ class LifecycleTests(_LiveCase):
         self.assertFalse(item["events"])
 
     def test_unsupported_and_scheduler_without_search_open(self):
-        indexer = SearchIndexer(self.catalog)
+        indexer = self.monitored_indexer()
         indexer.live.worker = unsupported_watch
         indexer.start(self.config)
         try:
@@ -383,19 +393,26 @@ class LifecycleTests(_LiveCase):
 
     @unittest.skipUnless(os.name == "nt", "Native Windows acceptance")
     def test_native_events_during_scan_are_replayed(self):
-        indexer = SearchIndexer(self.catalog, worker=slow_initial_scan)
+        release = multiprocessing.get_context("spawn").Event()
+        indexer = self.monitored_indexer(worker=partial(slow_initial_scan, release=release))
         indexer.start(self.config)
         try:
             wait_until(lambda: indexer.root_snapshots()[0]["status"] == "scanning")
             (self.root / "during-scan.ndax").write_bytes(b"arrived")
+            def queued():
+                with indexer.lock:
+                    return "during-scan.ndax" in indexer.live.items["root"]["events"]
+            wait_until(queued)
+            release.set()
             wait_until(lambda: self.catalog.search(self.config, query="during-scan")["total"] == 1)
             self.assertIsNotNone(indexer.root_snapshots()[0]["last_success"])
         finally:
+            release.set()
             indexer.stop()
 
     @unittest.skipUnless(os.name == "nt", "Native Windows acceptance")
     def test_native_root_rename_replacement_detected_and_reconciled(self):
-        indexer = SearchIndexer(self.catalog)
+        indexer = self.monitored_indexer()
         indexer.live.worker = fast_identity_watch
         indexer.start(self.config)
         try:
@@ -416,7 +433,7 @@ class LifecycleTests(_LiveCase):
 
     @unittest.skipUnless(os.name == "nt", "Native Windows acceptance")
     def test_native_notifications_deep_rename_delete_pause_resume(self):
-        indexer = SearchIndexer(self.catalog)
+        indexer = self.monitored_indexer()
         indexer.start(self.config)
         def wait_state(predicate):
             try:

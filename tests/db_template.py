@@ -8,8 +8,11 @@ database ``create_all`` makes: the template is ``create_all`` itself.
 
 from __future__ import annotations
 
+from pathlib import Path
+import shutil
 import sqlite3
 import threading
+from unittest.mock import patch
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
@@ -83,6 +86,29 @@ class PopulatedDatabase:
 
     def close(self):
         self._snapshot.close()
+
+
+class ParsedLibrary(PopulatedDatabase):
+    """Keep the original scanner's committed rows and Parquet files together.
+
+    The seed belongs to one test class. The cache and all SQLite state in
+    each session are writable copies, even for tests that reparse a source.
+    """
+
+    def __init__(self, metadata, populate, cache, directory: Path):
+        self._cache = cache
+        self._seed = directory / "seed"
+        self._seed.mkdir()
+        with patch.object(cache, "CACHE_DIR", self._seed):
+            super().__init__(metadata, populate)
+
+    def session(self, test):
+        from backend.app.services.filesystem_cleanup import TemporaryDirectory
+
+        target = Path(test.enterContext(TemporaryDirectory())) / "cache"
+        shutil.copytree(self._seed, target)
+        test.enterContext(patch.object(self._cache, "CACHE_DIR", target))
+        return super().session(test)
 
 
 def memory_engine(metadata=None, *, foreign_keys: bool = False):

@@ -73,6 +73,17 @@ def claim(app, wait="0", connected=True):
 
 
 class TasksBase(base.ReadToolsBase):
+    initial_policies = None
+
+    def _seed_library(self, db):
+        super()._seed_library(db)
+        # Record the same enable and policy events once in the class snapshot.
+        # Publication, task state and approvals still belong to each test.
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(config, "APP_DATA_DIR", Path(folder)):
+            mcp_connector.set_connector(db, enabled=True)
+            if self.initial_policies:
+                mcp_connector.set_connector(db, policies=self.initial_policies)
+
     def setUp(self):
         super().setUp()
         self.temp = tempfile.TemporaryDirectory()
@@ -86,7 +97,7 @@ class TasksBase(base.ReadToolsBase):
         self.addCleanup(mcp_approvals.reset_for_tests)
         self.addCleanup(mcp_tasks.reset_for_tests)
         self.addCleanup(mcp_render_queue.reset_for_tests)
-        mcp_connector.set_connector(self.db, enabled=True)
+        self.assertTrue(mcp_connector.rotate_on_startup(self.db))
 
     def samples(self):
         return [
@@ -102,6 +113,19 @@ class TasksBase(base.ReadToolsBase):
 
 
 class TaskTests(TasksBase):
+    def test_connector_changes_stay_in_the_current_library_and_directory(self):
+        original = mcp_connector.get_policies(self.db)
+        mcp_connector.set_connector(self.db, enabled=False, policies={"create": "off"})
+        self.assertNotEqual(mcp_connector.get_policies(self.db), original)
+        self.assertFalse(mcp_connector.connector_file_path().exists())
+        other = self.library.session(self)
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(config, "APP_DATA_DIR", Path(folder)):
+            self.assertTrue(mcp_connector.rotate_on_startup(other))
+            self.assertTrue(mcp_connector.connector_file_path().is_file())
+            self.assertEqual(mcp_connector.get_policies(other), original)
+        self.assertFalse(mcp_connector.is_enabled(self.db))
+        self.assertFalse(mcp_connector.connector_file_path().exists())
+
     def test_start_get_list(self):
         task = self.start()
         self.assertTrue(task["task_id"].startswith("t_"))

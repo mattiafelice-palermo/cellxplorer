@@ -1,5 +1,6 @@
 """Source identity, integrity and worker isolation for the routine reference matrix."""
 from concurrent.futures import ThreadPoolExecutor
+import os
 from pathlib import Path
 import tempfile
 import threading
@@ -8,7 +9,7 @@ from unittest.mock import Mock, patch
 
 import pandas as pd
 
-from tests import reference_assets as assets
+from tests import cache_assets, reference_assets as assets
 from tests.cache_assets import frame_digest
 
 
@@ -113,3 +114,54 @@ class ReferenceAssetTests(unittest.TestCase):
         self.assertNotEqual(frame_digest(frame), original)
         self.assertFalse(assets.unpatched(lambda: None))
         self.assertFalse(assets.unpatched(Mock()))
+
+    def test_synthetic_inputs_distinguish_types_order_and_index_names(self):
+        frame = pd.DataFrame(dict(status=pd.Series([1, 2], dtype=object)))
+        original = frame_digest(frame)
+        self.assertEqual(frame_digest(frame.copy()), original)
+        self.assertNotEqual(frame_digest(frame.iloc[::-1]), original)
+        self.assertNotEqual(frame_digest(frame.rename_axis("record")), original)
+        frame.loc[0, "status"] = "1"
+        self.assertNotEqual(frame_digest(frame), original)
+
+    def test_synthetic_builds_share_only_clean_inputs_within_one_invocation(self):
+        from tests.test_analysis_engine import cache, synth_raw
+
+        hits = []
+
+        def observe(*args):
+            mapping, hit = assets.materialize(*args)
+            hits.append(hit)
+            return mapping, hit
+
+        source_hash = "19" * 32
+
+        def build(folder, run):
+            with patch.dict(os.environ, CELLXPLORER_TEST_FIXTURES=str(self.root / run)), \
+                    patch.object(cache, "CACHE_DIR", self.root / folder):
+                result = cache_assets.build_synthetic(cache, source_hash, synth_raw(3, 2.0, 0.005))
+                with patch("pyarrow.parquet.ParquetFile", side_effect=AssertionError("reopened raw file")):
+                    self.assertIsNotNone(cache.try_load_raw_layout_index(source_hash, result["parser_version"]))
+                return cache.raw_path(source_hash).parent
+
+        with patch.object(cache_assets, "materialize", observe):
+            first = build("first", "run1")
+            original = assets.inventory(first)
+            next(first.glob("raw__*.parquet")).write_bytes(b"edited")
+            self.assertEqual(assets.inventory(build("second", "run1")), original)
+            with patch.object(cache, "build", side_effect=RuntimeError("instrumented")):
+                with self.assertRaisesRegex(RuntimeError, "instrumented"):
+                    build("probe", "run1")
+            build("third", "run2")
+        self.assertEqual(hits, [False, True, False])
+
+    def test_real_cache_cannot_publish_after_source_replacement(self):
+        from backend.app.services import cache
+
+        source = self.root / "source.ndax"
+        source.write_bytes(b"changed")
+        with patch.object(cache, "CACHE_DIR", self.root / "consumer"), \
+                patch.dict(os.environ, CELLXPLORER_TEST_FIXTURES=str(self.store)):
+            with self.assertRaisesRegex(ValueError, "changed after registration"):
+                cache_assets.build_source(cache, "00" * 32, source)
+        self.assertFalse(self.store.exists())

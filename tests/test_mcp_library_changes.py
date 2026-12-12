@@ -54,6 +54,8 @@ def error_text(result):
 
 
 class LibraryBase(tasks_base.TasksBase):
+    initial_policies = {"work": "allow", "create": "allow", "change": "allow"}
+
     def setUp(self):
         super().setUp()
         self.downloads = Path(self.temp.name) / "downloads"
@@ -63,11 +65,6 @@ class LibraryBase(tasks_base.TasksBase):
         self.addCleanup(patcher.stop)
         settings_router._set_setting(self.db, settings_router.DOWNLOAD_FOLDER_KEY, str(self.downloads))
         self.db.commit()
-        self.addCleanup(self.reset_policies)
-        mcp_connector.set_connector(self.db, policies={"work": "allow", "create": "allow", "change": "allow"})
-
-    def reset_policies(self):
-        mcp_connector.set_connector(self.db, policies={"work": "allow", "create": "ask", "change": "ask"})
 
     def start_for(self, samples, title="WP7 retention", **settings):
         return structured(

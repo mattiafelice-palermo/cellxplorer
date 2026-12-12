@@ -53,10 +53,7 @@ def call(db, tool, **arguments):
 
 
 class FamilyBase(tasks_base.TasksBase):
-    def setUp(self):
-        super().setUp()
-        self.addCleanup(mcp_connector.set_connector, self.db, policies={"work": "allow", "create": "ask"})
-        mcp_connector.set_connector(self.db, policies={"work": "allow", "create": "allow"})
+    initial_policies = {"work": "allow", "create": "allow"}
 
     def cell_ids(self, *names):
         return [{"kind": "cell", "id": self.cells[name].id} for name in names]

@@ -270,16 +270,32 @@ class TimeCapacityWorkerTests(unittest.TestCase):
         self.assertEqual(workers._POOL_STATE, "stopped")
 
     def test_warm_pool_requires_distinct_worker_pids(self):
-        for worker_count in (2, 4):
-            workers.shutdown_time_capacity_worker_pool()
-            pool = workers._new_pool(worker_count)
-            try:
-                pids = workers._warm_pool(pool, worker_count)
-                self.assertGreaterEqual(len(pids), worker_count)
-            finally:
-                pool.shutdown(wait=True, cancel_futures=True)
+        pids, _ = self._two_worker_startup()
+        self.assertGreaterEqual(len(pids), 2)
+        pool = workers._new_pool(4)
+        try:
+            self.assertGreaterEqual(len(workers._warm_pool(pool, 4)), 4)
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
 
     def test_startup_publishes_only_a_ready_reusable_pool(self):
+        _, reused = self._two_worker_startup()
+        self.assertTrue(reused)
+
+    _startup_observations = None
+
+    def _two_worker_startup(self):
+        """Observe PID acknowledgements and dispatch on one real two-worker startup."""
+        if self._startup_observations is not None:
+            return self._startup_observations
+        acknowledgements = []
+        warm_pool = workers._warm_pool
+
+        def observe(pool, count):
+            pids = warm_pool(pool, count)
+            acknowledgements.append(frozenset(pids))
+            return pids
+
         workers.shutdown_time_capacity_worker_pool()
         decision = workers.ExecutionDecision(
             "process",
@@ -290,7 +306,8 @@ class TimeCapacityWorkerTests(unittest.TestCase):
             available_memory_bytes=16 * 1024 * 1024 * 1024,
         )
         try:
-            with patch.object(workers, "choose_execution", return_value=decision):
+            with patch.object(workers, "choose_execution", return_value=decision), \
+                    patch.object(workers, "_warm_pool", observe):
                 workers.start_time_capacity_worker_pool()
                 self._wait_for_pool_state("ready")
             pool = workers._POOL
@@ -301,12 +318,16 @@ class TimeCapacityWorkerTests(unittest.TestCase):
                 "_new_pool",
                 side_effect=AssertionError("ready dispatch must not create a pool"),
             ):
-                self.assertIs(workers._ready_pool(2), pool)
+                reused = workers._ready_pool(2) is pool
         finally:
             workers.shutdown_time_capacity_worker_pool()
         self.assertEqual(workers._POOL_STATE, "stopped")
         self.assertIsNone(workers._POOL)
         self.assertIsNone(workers._WARMUP_THREAD)
+        self.assertEqual(len(acknowledgements), 1)
+        self.addClassCleanup(setattr, type(self), "_startup_observations", None)
+        type(self)._startup_observations = (acknowledgements[0], reused)
+        return self._startup_observations
 
     def test_warmup_failure_selects_serial_until_shutdown(self):
         workers.shutdown_time_capacity_worker_pool()

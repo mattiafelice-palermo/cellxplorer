@@ -97,6 +97,7 @@ def rich_raw(n_cycles: int, start: str = "2026-01-01 00:00:00") -> pd.DataFrame:
 class BulkBase(tasks_base.TasksBase):
     """The Spec 126.2 library plus a two-source cell (5 cycles) and a cell without nominal capacity."""
 
+    initial_policies = {"work": "allow", "create": "allow"}
     EXTRA = {"m1": "11" * 32, "m2": "22" * 32, "n1": "33" * 32, "r1": "44" * 32, "r2": "55" * 32}
 
     @classmethod
@@ -121,8 +122,6 @@ class BulkBase(tasks_base.TasksBase):
 
     def setUp(self):
         super().setUp()
-        self.addCleanup(mcp_connector.set_connector, self.db, policies={"work": "allow", "create": "ask"})
-        mcp_connector.set_connector(self.db, policies={"work": "allow", "create": "allow"})
         mcp_raw_data.reset_for_tests()
         mcp_sent_record.reset_for_tests()
         mcp_calls.reset_for_tests()

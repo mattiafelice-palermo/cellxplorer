@@ -168,7 +168,7 @@ class Env:
         job = self.wait(result)
         self.db.expire_all()
         for source in self.db.query(SourceFile).all():
-            # What the cache hand-off would do in the background; built once per process.
+            # Prepare the same source cache once for the workers in this run.
             cache_assets.build_source(cache, source.hash, source.path)
         return job
 

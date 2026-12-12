@@ -1,6 +1,7 @@
 from __future__ import annotations
 from backend.app.services.filesystem_cleanup import TemporaryDirectory
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import queue
@@ -20,71 +21,15 @@ from backend.app.services.import_search_index import SearchIndexer, validate_con
 from backend.app.services.import_search_transport import BatchSpool
 from backend.app.services import import_search_worker as worker
 from backend.app.services import import_search_index
+from tests.header_reader_doubles import (
+    blocked_header_worker, blocked_worker, completed_worker, crashed_header_worker, fact, transfer_worker,
+)
 from tests.import_search_parity_support import ScanEvents
 
 
 def config(path: str = "C:\\cycling", **values):
     return dict(roots=[dict(id="root", path=path, enabled=True)], formats=[".ndax", ".mpr", ".xlsx"],
                 metadata_enabled=True, refresh_hours=24, paused=False, **values)
-
-
-def fact(path="C:\\cycling\\abc.ndax", **values):
-    return dict(canonical=path_key(path), path=path, name=Path(path.replace("\\", "/")).name,
-                extension=Path(path).suffix, size=1, mtime_ns=1, modified_at="2026-01-01T00:00:00Z",
-                recognition="recognized", metadata_state="ready", metadata_version=1,
-                supplier="Neware", metadata={"barcode": "CELL_2370", "remarks": "Äccent % literal"}, **values)
-
-
-def blocked_worker(root, settings, catalog, directory):
-    spool = BatchSpool(directory)
-    spool.put(dict(kind="progress", discovered=1))
-    while True:
-        time.sleep(1)
-
-
-def transfer_worker(root, settings, catalog, directory):
-    spool = BatchSpool(directory)
-    for index in range(1000):
-        spool.put(dict(kind="batch", discovered=index + 1,
-                       facts=[fact(f"C:\\cycling\\{index}.ndax") for _ in range(128)]))
-
-
-def blocked_header_worker(root, settings, catalog, directory):
-    spool = BatchSpool(directory)
-    if "resume_after" not in root:
-        facts = [fact(f"C:\\cycling\\{i:03d}.ndax") for i in range(150)]
-        for item in facts:
-            item["metadata_state"] = "pending"
-        spool.put(dict(kind="batch", facts=facts, discovered=150))
-        spool.put(dict(kind="traversed", complete=True, discovered=150))
-        spool.put(dict(kind="header", fact=facts[0]))
-        while True:
-            time.sleep(1)
-    else:
-        spool.put(dict(kind="batch", facts=[fact(f"C:\\cycling\\{i:03d}.ndax") for i in range(1, 150)]))
-        spool.put(dict(kind="done", warnings=0))
-
-
-def crashed_header_worker(root, settings, catalog, directory):
-    spool = BatchSpool(directory)
-    if "resume_after" not in root:
-        facts = [fact(f"C:\\cycling\\{i:03d}.ndax") for i in range(3)]
-        for item in facts:
-            item["metadata_state"] = "pending"
-        spool.put(dict(kind="batch", facts=facts, discovered=3))
-        spool.put(dict(kind="traversed", complete=True, discovered=3))
-        spool.put(dict(kind="header", fact=facts[0]))
-        os._exit(1)
-    else:
-        spool.put(dict(kind="batch", facts=[fact(f"C:\\cycling\\{i:03d}.ndax") for i in range(1, 3)]))
-        spool.put(dict(kind="done", warnings=0))
-
-
-def completed_worker(root, settings, catalog, directory):
-    spool = BatchSpool(directory)
-    spool.put(dict(kind="batch", facts=[fact(f"C:\\cycling\\{i:03d}.ndax") for i in range(150)], discovered=150))
-    spool.put(dict(kind="traversed", complete=True, discovered=150))
-    spool.put(dict(kind="done", warnings=0))
 
 
 class CatalogTests(unittest.TestCase):
@@ -249,17 +194,26 @@ class CatalogTests(unittest.TestCase):
         self.catalog.apply_batch("root", "one", [fact()])
         with patch.object(os, "stat", side_effect=AssertionError("source IO")), patch.object(worker, "inspect_fact", side_effect=AssertionError("header")):
             self.assertEqual(self.catalog.search(self.config)["total"], 1)
-        def mutate():
-            for _ in range(30):
-                self.catalog.sync_roots([])
-                self.catalog.sync_roots(self.config["roots"])
+
+        # Race each transition explicitly. Verify both committed states
+        # and surface writer errors even if every concurrent read succeeds.
+        start = threading.Barrier(2, timeout=10)
+
+        def mutate(restore):
+            start.wait()
+            self.catalog.sync_roots(self.config["roots"] if restore else [])
+            if restore:
                 self.catalog.root_state("root", generation="one")
                 self.catalog.apply_batch("root", "one", [fact()])
-        thread = threading.Thread(target=mutate)
-        thread.start()
-        for _ in range(40):
-            self.assertIn(self.catalog.search(self.config)["total"], (0, 1))
-        thread.join()
+
+        with ThreadPoolExecutor(max_workers=1) as writer:
+            for _ in range(3):
+                for restore in (False, True):
+                    change = writer.submit(mutate, restore)
+                    start.wait()
+                    self.assertIn(self.catalog.search(self.config)["total"], (0, 1))
+                    change.result(timeout=10)
+                    self.assertEqual(self.catalog.search(self.config)["total"], int(restore))
 
     def test_portable_fallback(self):
         self.catalog.apply_batch("root", "one", [fact()])

@@ -116,6 +116,8 @@ def dump(value):
 class SourcesBase(tasks_base.TasksBase):
     """The standard three cells plus A (10 cycles) and B (6 cycles, a day later) built for continuation tests."""
 
+    initial_policies = {"work": "allow", "create": "allow", "change": "allow"}
+
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
@@ -137,10 +139,6 @@ class SourcesBase(tasks_base.TasksBase):
 
     def setUp(self):
         super().setUp()
-        mcp_connector.set_connector(self.db, policies={"work": "allow", "create": "allow", "change": "allow"})
-        self.addCleanup(
-            lambda: mcp_connector.set_connector(self.db, policies={"work": "allow", "create": "ask", "change": "ask"})
-        )
         mcp_file_inspect.reset_for_tests()
         self.addCleanup(mcp_file_inspect.reset_for_tests)
 
