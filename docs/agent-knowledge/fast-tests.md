@@ -233,6 +233,9 @@ or changing a test.
   real child processes live in `tests/header_reader_doubles.py`, which imports only light
   modules. A double defined in a test module makes every child import the whole test module (and
   the app behind it), which took longer than the tests' start deadlines on a busy machine.
+  Keep even `unittest.mock` local to the double that needs it. Windows repeats the import
+  during each isolation retry. Check dependencies with
+  `python -X importtime -c "import tests.header_reader_doubles"`.
 - Synchronize native tests with observable events. For example, wait for the
   watcher to report `connected` before killing its parent, or hold the scan
   until the indexer has queued the actual file event. A fixed delay can both

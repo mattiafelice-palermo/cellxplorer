@@ -10,18 +10,18 @@ import queue
 import threading
 import time
 from pathlib import Path
-from unittest.mock import patch
 
-from backend.app.services.import_search_catalog import path_key
+# Windows imports this module in every spawned reader, including each
+# isolation retry. Import scanner, watcher and mock code only where used.
 from backend.app.services.import_search_transport import BatchSpool
-from backend.app.services.import_search_watch import watch_root
-from backend.app.services.import_search_worker import scan_changes
 
 # import_search_catalog.METADATA_VERSION, checked by test_import_search_headers.
 METADATA_VERSION = 2
 
 
 def fact(path="C:\\cycling\\abc.ndax", **values):
+    from backend.app.services.import_search_catalog import path_key
+
     return dict(canonical=path_key(path), path=path, name=Path(path.replace("\\", "/")).name,
                 extension=Path(path).suffix, size=1, mtime_ns=1, modified_at="2026-01-01T00:00:00Z",
                 recognition="recognized", metadata_state="ready", metadata_version=1,
@@ -187,6 +187,8 @@ def blocked_watch(path, messages, stop, overflow):
 
 
 def fast_identity_watch(path, messages, stop, overflow):
+    from backend.app.services.import_search_watch import watch_root
+
     watch_root(path, messages, stop, overflow, root_check_seconds=0.25)
 
 
@@ -194,6 +196,10 @@ def sharing_locked_delta(root, config, catalog, directory):
     """One actual Windows deny-delete handle races the first atomic publication."""
     import ctypes
     from ctypes import wintypes as w
+    from unittest.mock import patch
+
+    from backend.app.services.import_search_worker import scan_changes
+
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, ctypes.c_void_p, w.DWORD, w.DWORD, w.HANDLE]
     kernel.CreateFileW.restype = w.HANDLE
