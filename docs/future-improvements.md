@@ -18,7 +18,8 @@ Newest first. "by" means the idea already existed on that date; its exact propos
 
 | Proposed (ISO week) | Idea | Section |
 |---|---|---|
-| 2026-12-08 (W50) | Make the regex-worker 3-second test reliable under load | Performance and reliability |
+| 2026-12-12 (W50) | Investigate missing readiness signals in pattern search | Performance and reliability |
+| 2026-12-08 (W50) | Keep process start-up out of the other worker deadlines | Performance and reliability |
 | 2026-12-08 (W50) | Fix the Cycles worker crash on Cells without mass or capacity rows | Analysis and scientific capabilities |
 | 2026-12-08 (W50) | Stop portable-report import downloading online-only sources | Import, parsing, and data management |
 | 2026-12-08 (W50) | Take the file check's size and date from the open file instead of a separate network lookup | Performance and reliability |
@@ -106,11 +107,12 @@ entries and a quick look at the code; rescore an idea when you learn more.
 | 29 | Configurable folder-browser columns and sorting | 2 | 3 | 1 | 1.00 |
 | 30 | Highlight curve points on hover | 2 | 2 | 2 | 1.00 |
 | 31 | Profile the folder walk during the daily index check on network locations | 2 | 2 | 2 | 1.00 |
-| 32 | Take the file check's size and date from the open file instead of a separate network lookup | 2 | 1 | 3 | 1.00 |
-| 33 | Isolate updater process shutdown by release channel | 3 | 3 | 4 | 0.86 |
-| 34 | Click a plot element to edit its settings | 3 | 5 | 3 | 0.75 |
-| 35 | Recognize an original source that supersedes a portable-report copy: steps 2–3, detect and relink | 3 | 5 | 4 | 0.67 |
-| 36 | Make automatic updates non-interactive | 3 | 4 | 5 | 0.67 |
+| 32 | Investigate missing readiness signals in pattern search | 2 | 2 | 2 | 1.00 |
+| 33 | Take the file check's size and date from the open file instead of a separate network lookup | 2 | 1 | 3 | 1.00 |
+| 34 | Isolate updater process shutdown by release channel | 3 | 3 | 4 | 0.86 |
+| 35 | Click a plot element to edit its settings | 3 | 5 | 3 | 0.75 |
+| 36 | Recognize an original source that supersedes a portable-report copy: steps 2–3, detect and relink | 3 | 5 | 4 | 0.67 |
+| 37 | Make automatic updates non-interactive | 3 | 4 | 5 | 0.67 |
 
 Notes on the ranking:
 
@@ -832,6 +834,33 @@ Acceptance details to clarify later:
 
 ## Performance and reliability
 
+### Investigate missing readiness signals in pattern search — 2026-12-12 (W50)
+
+**Open application issue, separate from Spec 134.4.** A pattern search can report that its
+worker failed to start instead of reporting that matching took too long. The real Windows
+child test reproduced the startup message on
+[`52b9fc3a`](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/48967854800),
+in three runs of `e728687f`
+([first](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/48969360666),
+[second](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/48969383050),
+[third](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/48969833315))
+and in two runs of `690ad664`
+([first](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/48971828201),
+[second](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/48972447554)).
+Other runs passed unchanged. The parent did not receive the ready signal within 30 seconds.
+The logs do not establish where the delay occurred.
+
+In `backend/app/services/import_search_filters.py`, `_regex_job` calls
+`output.put(_REGEX_READY)` immediately before `_query`. Python's multiprocessing queue
+can return from `put` before its sender thread writes the message. Investigate whether a
+long match can delay that write. Record child entry, readiness publication, parent receipt
+and query start separately, without logging search text or file paths.
+
+Retain the separate 30-second startup allowance and three-second pattern limit. Verify
+that a genuinely stalled startup keeps its own message, a slow pattern is terminated at
+its deadline, a healthy search returns its matches and every exit releases the search
+slot. Reproduce with `tests.test_import_search_filters.FilterTests.test_runaway_pattern_is_killed_in_a_real_child`
+under concurrent load. Keep the real process assertions.
 
 ### Keep process start-up out of the other worker deadlines — 2026-12-08 (W50)
 
