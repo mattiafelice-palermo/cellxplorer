@@ -10,6 +10,8 @@ test("the shell scrolls below the header and analysis navigation uses that same 
   const page = css.match(/\.cx-page-scroll\s*\{([^}]+)\}/)?.[1] ?? "";
   assert.match(source("../src/App.tsx"), /<AppShell\.Main className="cx-page-scroll"/);
   assert.match(page, /inset: var\(--app-shell-header-offset,/);
+  // Mantine modal scroll lock positions body, which has no in-flow height.
+  assert.match(page, /position: fixed/);
   assert.match(page, /overflow: auto/);
   assert.match(page, /min-height: 0/);
   assert.match(page, /padding-top: 0/);

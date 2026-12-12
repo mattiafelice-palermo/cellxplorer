@@ -81,6 +81,7 @@ test("automatic announcement waits for setup and other dialogs and stays one-tim
 test("coordinator mounts the release tour only when open; every close path records dismissal", () => {
   assert.equal(coordinator().tree.props.children, false);
   const app = coordinator({ opened: true });
+  assert.ok(app.tree.props.overlayProps.backgroundOpacity < 0.4);
   const tour = app.tree.props.children.type === "Suspense"
     ? app.tree.props.children.props.children
     : app.tree.props.children;

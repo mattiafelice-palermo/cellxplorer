@@ -23,8 +23,8 @@
   pointer-events: auto;
   background: var(--mantine-color-body);
   scrollbar-width: thin;
-  scrollbar-color: var(--mantine-primary-color-4) var(--mantine-color-body);
+  scrollbar-color: var(--cx-scroll-thumb) var(--mantine-color-body);
 }
 .scrollbar::-webkit-scrollbar { height: 12px; }
 .scrollbar::-webkit-scrollbar-track { background: var(--mantine-color-body); }
-.scrollbar::-webkit-scrollbar-thumb { background: var(--mantine-primary-color-4); border-radius: 6px; }
+.scrollbar::-webkit-scrollbar-thumb { background: var(--cx-scroll-thumb); border-radius: 6px; }

@@ -76,6 +76,7 @@ export function WhatsNewCoordinator({ opened, onOpen, onClose, onTrySearch, read
       <Text component="span" ml="auto" size="sm" fw={700}>What’s new</Text>
     </Group>
   } closeButtonProps={{ "aria-label": "Close What’s New" }} size="53.25rem" centered padding={0} radius="lg"
+    overlayProps={{ backgroundOpacity: 0.32, blur: 1.5 }}
     classNames={{ content: styles.modalContent, body: styles.modalBody, header: styles.modalHeader, title: styles.modalTitle }}>
     {opened && (
       <Suspense fallback={<Center h={320}><Loader /></Center>}>

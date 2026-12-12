@@ -280,14 +280,20 @@ The application shell is an invariant:
 - The action row is 52 px before UI zoom. On a ready Windows desktop add a 46 px
   unscaled caption above it with just the sidebar toggle, drag area and window buttons.
   Fade the caption divider from full strength at the right to transparent on the left.
+  Leave the restored window corners to Windows. Tao's undecorated shadow adds a
+  non-client top inset on Windows 11 that can expose the native caption color.
   The divider below the action row starts at the sidebar offset and spans the whole window
   when collapsed. In browser mode keep the sidebar toggle in the action row.
 - The unzoomed `.cx-page-scroll` main area owns page scrolling below the full header.
   Listen and scroll there. Sticky page controls start at zero, with the analysis family
   bar offset by the workspace tabs alone. Adding the header height again leaves a gap.
-  Portals that need extra vertical scroll space must extend this viewport.
-- Native scrollbars and Mantine ScrollArea thumbs use the channel accent. Respect system
-  forced colors.
+  Portals that need extra vertical scroll space must extend this viewport. Use
+  fixed positioning here. Modal scroll lock positions the body, which can
+  otherwise become a zero-height containing block and hide the workspace.
+- Use the shared muted `--cx-scroll-thumb` for native scrollbars, Mantine thumbs
+  and the sticky table scroll control. Preserve forced colors. Keep Mantine's
+  native viewport at `scrollbar-width: none` so its managed thumbs never compete
+  with a second set of native arrows.
 - navigation width: 290 px before UI zoom;
 - main content padding: `md`;
 - UI zoom applies to chrome/layout, not to scientific export dimensions.
@@ -634,6 +640,8 @@ Keep all three section shortcuts visible. The approved Tide treatment uses an
 accent wash, a larger feature heading and a moving wave on feature cards only.
 Apply 40% opacity to the composited wave, not to the dialog or individual strokes.
 Freeze it for reduced motion and suspend drawing while the page is hidden.
+Keep the current page visible beneath the tour with a 32% backdrop and a 1.5 px
+blur. Verify this in the full app. The standalone preview has no workspace.
 
 Keep the examples local. `ReleaseExample` draws synthetic traces with the production
 Plot wrapper and shared axis styling. A sample import, prompt or export must never

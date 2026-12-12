@@ -537,13 +537,14 @@ export default function App({
           style={{
             zoom: uiZoom,
             width: "100%",
-            height: `${100 / uiZoom}%`,
+            flex: 1,
+            minHeight: 0,
             padding: "var(--mantine-spacing-xs)",
             display: "flex",
             flexDirection: "column",
           }}
         >
-          <ScrollArea type="auto" style={{ flex: 1 }}>
+          <ScrollArea type="auto" scrollbars="y" style={{ flex: 1 }}>
           <NavLink
             className="database-nav-link"
             label="Cell Database"

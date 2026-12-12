@@ -55,42 +55,52 @@ unsafe extern "system" {
 struct PendingDeepLink(Mutex<Option<String>>);
 
 #[cfg(target_os = "windows")]
-fn set_dwm_color(hwnd: *mut std::ffi::c_void, attribute: u32, color: u32) {
+fn set_dwm_attribute(hwnd: *mut std::ffi::c_void, attribute: u32, value: u32) {
     unsafe {
         let _ = DwmSetWindowAttribute(
             hwnd,
             attribute,
-            &color as *const u32 as *const std::ffi::c_void,
+            &value as *const u32 as *const std::ffi::c_void,
             std::mem::size_of::<u32>() as u32,
         );
     }
 }
 
 #[cfg(target_os = "windows")]
-fn apply_window_frame_color_to_hwnd(hwnd: *mut std::ffi::c_void, channel: AppChannel) {
-    let frame_color = channel.frame_color_bgr();
+fn apply_window_frame(hwnd: *mut std::ffi::c_void, channel: AppChannel, decorated: bool) {
     const WHITE: u32 = 0x00ff_ffff;
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWCP_ROUND: u32 = 2;
     const DWMWA_BORDER_COLOR: u32 = 34;
     const DWMWA_CAPTION_COLOR: u32 = 35;
     const DWMWA_TEXT_COLOR: u32 = 36;
 
     const DWMWA_COLOR_NONE: u32 = 0xffff_fffe;
-    set_dwm_color(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
-    set_dwm_color(hwnd, DWMWA_CAPTION_COLOR, frame_color);
-    set_dwm_color(hwnd, DWMWA_TEXT_COLOR, WHITE);
+    const DWMWA_COLOR_DEFAULT: u32 = 0xffff_ffff;
+    // DWM handles the square maximized/snap state. Older Windows ignores
+    // unsupported attributes. Only the native startup caption gets a tint.
+    set_dwm_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
+    set_dwm_attribute(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
+    let (caption, text) = if decorated {
+        (channel.frame_color_bgr(), WHITE)
+    } else {
+        (DWMWA_COLOR_DEFAULT, DWMWA_COLOR_DEFAULT)
+    };
+    set_dwm_attribute(hwnd, DWMWA_CAPTION_COLOR, caption);
+    set_dwm_attribute(hwnd, DWMWA_TEXT_COLOR, text);
 }
 
 #[cfg(target_os = "windows")]
 fn apply_webview_window_frame_color(window: &tauri::WebviewWindow, channel: AppChannel) {
     if let Ok(hwnd) = window.hwnd() {
-        apply_window_frame_color_to_hwnd(hwnd.0 as *mut std::ffi::c_void, channel);
+        apply_window_frame(hwnd.0, channel, window.is_decorated().unwrap_or(false));
     }
 }
 
 #[cfg(target_os = "windows")]
 fn apply_native_window_frame_color(window: &tauri::Window, channel: AppChannel) {
     if let Ok(hwnd) = window.hwnd() {
-        apply_window_frame_color_to_hwnd(hwnd.0 as *mut std::ffi::c_void, channel);
+        apply_window_frame(hwnd.0, channel, window.is_decorated().unwrap_or(false));
     }
 }
 
@@ -667,6 +677,12 @@ fn main() {
     for window in &mut context.config_mut().app.windows {
         if window.label == "main" {
             window.visible = false;
+            // Tao's undecorated shadow reserves a 1–2 px native caption strip
+            // above WebView2. Keep edge resizing without that inset.
+            #[cfg(target_os = "windows")]
+            {
+                window.shadow = false;
+            }
         }
     }
     let channel = AppChannel::from_identifier(context.config().identifier.as_str())

@@ -8,10 +8,10 @@ body {
   margin: 0;
 }
 
-/* Keep the viewport, including its native scrollbar, below the entire
-   unscaled shell. Mantine still owns the inline padding for the sidebar. */
+/* Modal scroll lock positions body, whose children are out of flow. Anchor
+   the workspace to the viewport so it keeps its height behind dialogs. */
 .cx-page-scroll {
-  position: absolute;
+  position: fixed;
   inset: var(--app-shell-header-offset, 0px) 0 0;
   min-height: 0;
   padding-top: 0;
@@ -62,16 +62,19 @@ body {
 }
 @media (forced-colors: none) {
   :root {
-    --cx-scroll-thumb: color-mix(in srgb, var(--mantine-primary-color-5) 74%, var(--mantine-color-body));
+    --cx-scroll-thumb: color-mix(in srgb, var(--mantine-primary-color-5) 20%, light-dark(var(--mantine-color-gray-6), var(--mantine-color-dark-2)));
+    --cx-scroll-hover: color-mix(in srgb, var(--cx-scroll-thumb) 80%, var(--mantine-color-text));
     scrollbar-color: var(--cx-scroll-thumb) transparent;
   }
-  :where(body, body *) { scrollbar-width: thin; }
+  /* Mantine uses overflow: scroll with hidden native tracks under its own
+     thumbs. An unlayered width override there exposes empty arrow buttons. */
+  :where(body, body *:not(.mantine-ScrollArea-viewport)) { scrollbar-width: thin; }
   .mantine-ScrollArea-scrollbar .mantine-ScrollArea-thumb {
     background-color: var(--cx-scroll-thumb);
     border-radius: 8px;
   }
   .mantine-ScrollArea-scrollbar:hover .mantine-ScrollArea-thumb {
-    background-color: var(--mantine-primary-color-6);
+    background-color: var(--cx-scroll-hover);
   }
 }
 
@@ -363,7 +366,7 @@ body {
 /* Vertical-only scroll panel (downloads list, command palette results).
    Mantine's ScrollArea.Autosize grows to its content width, which pushed row
    actions outside a fixed-width dropdown, so these panels use a plain
-   scrollable box with a channel-primary scrollbar instead. */
+   scrollable box with the shared scrollbar treatment instead. */
 .cx-vertical-scroll {
   overflow-y: auto;
   overflow-x: hidden;
@@ -380,7 +383,7 @@ body {
 }
 
 .cx-vertical-scroll::-webkit-scrollbar-thumb {
-  background: var(--mantine-primary-color-4);
+  background: var(--cx-scroll-thumb);
   border-radius: 4px;
 }
 
