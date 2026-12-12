@@ -47,7 +47,6 @@ import {
   postBlob,
   type AnalysisSpec,
   type BackgroundJob,
-  type PlotExportFormat,
   type PlotStyle,
   type SeriesStyleOverride,
   type SeriesStyleRule,
@@ -104,10 +103,6 @@ import {
 import {
   downloadBlob,
   downloadDataExport,
-  exportFigure,
-  renderPlotImage,
-  resolveExportPlan,
-  slugFilename,
   normalizedRowStride,
   strideColumns,
   timeCapacityExportPointBudget,
@@ -923,6 +918,7 @@ export function timeCapacityTracesForResult(
           x: segment.x,
           y: voltage,
           name: channelName,
+          cellxplorer_series: legendKey,
           legendgroup: seriesKey,
           showlegend,
           legendrank: legendRanks.get(legendKey),
@@ -977,6 +973,7 @@ export function timeCapacityTracesForResult(
             x: segment.x,
             y: derived,
             name: derivedName,
+            cellxplorer_series: derivedKey,
             xaxis: "x2",
             yaxis: current.axis,
             legendgroup: current.key,
@@ -3763,28 +3760,6 @@ function TimeCapacityPlotCardView({
     timeCapacityPerformanceProfiler.plotlyComplete(profileRequest.requestId);
   };
 
-  const currentViewSize = () => {
-    if (!plotDivRef.current) return plotSize;
-    const rect = plotDivRef.current.getBoundingClientRect();
-    return { width: Math.round(rect.width), height: Math.round(rect.height) };
-  };
-
-  // faithful mini-render of the export output for the settings popover
-  const getExportPreview = async (exportStyle: PlotStyle = style): Promise<string | null> => {
-    if (!plotExportReady || !plotDivRef.current || exportTraces.length === 0) return null;
-    const plan = resolveExportPlan(exportStyle, currentViewSize(), layout);
-    const toImage = (
-      PlotlyLib as unknown as { toImage: (fig: unknown, options: unknown) => Promise<string> }
-    ).toImage;
-    const previewTraces = exportStyle.export_format === "png" ? exportInteractiveTraces : exportTraces;
-    return toImage(exportFigure(previewTraces, layout, exportStyle, plotName, plan), {
-      format: "png",
-      width: plan.layoutWidth,
-      height: plan.layoutHeight,
-      scale: Math.min(1, 420 / plan.layoutWidth),
-    });
-  };
-
   const handleDataExport = async (
     baseName: string,
     exportStyle: PlotStyle = style,
@@ -3986,6 +3961,7 @@ function TimeCapacityPlotCardView({
    * data on screen and says so.
    */
   const fullDetailExportTraces = async (pixelWidth: number): Promise<Plotly.Data[] | null> => {
+    if (!plotExportReady || !plotDivRef.current || selectedVoltageUnavailable) throw new Error("Wait for the current plot before exporting.");
     if (analysisId == null) return null;
     const fullLayout = (plotDivRef.current as unknown as {
       _fullLayout?: Record<string, { range?: unknown[]; type?: string } | undefined>;
@@ -4011,35 +3987,7 @@ function TimeCapacityPlotCardView({
     }
   };
 
-  const exportPlot = async (
-    format: PlotExportFormat,
-    baseName: string,
-    exportStyle: PlotStyle = style,
-  ) => {
-    if (!plotExportReady || !plotDivRef.current || !currentResult || selectedVoltageUnavailable) return;
-    try {
-      const plan = resolveExportPlan(exportStyle, currentViewSize(), layout);
-      const filename = slugFilename(baseName);
-      const detailTraces = await fullDetailExportTraces(plan.pixelWidth);
-      if (!detailTraces) {
-        notifications.show({
-          message: "The full-detail data could not be loaded, so the image uses the detail shown on screen.",
-          color: "yellow",
-        });
-      }
-      const outputTraces = detailTraces
-        ? (format === "png" ? interactivePlotTraces(detailTraces) : detailTraces)
-        : (format === "png" ? exportInteractiveTraces : exportTraces);
-      const figure = exportFigure(outputTraces, layout, exportStyle, plotName, plan);
-      const blob = await renderPlotImage(figure, format, plan, exportStyle);
-      await downloadBlob(blob, `${filename}.${format}`);
-    } catch (e) {
-      notifications.show({
-        message: e instanceof Error ? e.message : "Plot export failed.",
-        color: "red",
-      });
-    }
-  };
+
 
   /**
    * The preview is the real plot: the same trace and layout builders, called
@@ -4150,10 +4098,12 @@ function TimeCapacityPlotCardView({
             spec.selection.entries.length === 1 ? "sample" : "samples"
           }`}
           explainer={explainer}
-          onExport={exportPlot}
+          onEditLegend={() => plotEditing.plotEditing.onEdit({ kind: "legend" })}
+          imageTraces={exportTraces}
+          pngTraces={exportInteractiveTraces}
+          loadDetail={fullDetailExportTraces}
           onDataExport={handleDataExport}
           dataExportScopeEnabled
-          getExportPreview={getExportPreview}
           style={style}
           viewSize={plotSize}
           layout={layout}
@@ -4273,6 +4223,13 @@ function TimeCapacityPlotCardView({
                 {...(heldFigure ?? figure)}
                 navigation={{ ...ANALYSIS_PLOT_NAVIGATION, armUserZoom: zoom.armOnPointerDown, onFrame: handleNavigationFrame }}
                 editing={plotEditing.plotEditing}
+                legendStyle={style}
+                onLegendMove={(x, y) => update((draft) => writeScopedStyle(draft, "time_capacity", (next) => {
+                  next.legend_mode = "inside";
+                  next.legend_inside_position = "custom";
+                  next.legend_custom_x = x;
+                  next.legend_custom_y = y;
+                }))}
                 onReferenceLabelMove={(moves) => update((draft) => writeScopedStyle(draft, "time_capacity", (next) => applyReferenceLabelMoves(next, moves)))}
                 style={{ width: "100%" }}
                 onRelayout={heldFigure ? undefined : handlePlotRelayout}

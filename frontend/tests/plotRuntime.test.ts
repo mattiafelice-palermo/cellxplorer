@@ -30,7 +30,8 @@ test("legend policy supplies a passive legend even when a plot has no layout", (
 test("shared Plot memoizes the passive layout by incoming layout identity", () => {
   const source = readFileSync(new URL("../src/components/Plot.tsx", import.meta.url), "utf8");
   assert.match(source, /const passiveLayout = useMemo\(/);
-  assert.match(source, /\[props\.layout\]/);
+  assert.match(source, /useMeasuredLegend\(navigationGraph, props\.data, props\.layout,/);
+  assert.match(source, /disablePlotlyLegendVisibility\(measured\.layout\),\s*\[measured\.layout\]/);
   assert.match(source, /layout=\{passiveLayout\}/);
 });
 

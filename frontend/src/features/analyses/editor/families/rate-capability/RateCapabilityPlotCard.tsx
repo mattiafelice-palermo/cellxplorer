@@ -29,7 +29,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   post,
   type AnalysisSpec,
-  type PlotExportFormat,
   type PlotStyle,
   type RateCapabilityComputationSpec,
   type RateCapabilityFamilyPatternSpec,
@@ -48,8 +47,6 @@ import {
 import { simpleCartesianLayout } from "../../plotting/plotLayout";
 import {
   downloadDataExport,
-  downloadStyledPlotExport,
-  styledPlotExportPreview,
   tracesToColumns,
 } from "../../plotting/plotExport";
 import { PlotHeader } from "../../plotting/PlotHeader";
@@ -1599,37 +1596,6 @@ export function RateCapabilityPlotCard({
     [result.data, spec],
   );
 
-  const exportPlot = async (
-    format: PlotExportFormat,
-    baseName: string,
-    exportStyle: PlotStyle = style,
-  ) => {
-    try {
-      await downloadStyledPlotExport(
-        traces,
-        layout,
-        exportStyle,
-        plotName,
-        format,
-        baseName,
-        plotSize,
-      );
-    } catch (error) {
-      notifications.show({
-        color: "red",
-        message:
-          error instanceof Error ? error.message : "Plot export failed.",
-      });
-    }
-  };
-  const getExportPreview = (exportStyle: PlotStyle = style) =>
-    styledPlotExportPreview(
-      traces,
-      layout,
-      exportStyle,
-      plotName,
-      plotSize,
-    );
   const dataExport = async (baseName: string, exportStyle: PlotStyle = style) => {
     try {
       await downloadDataExport(
@@ -1676,9 +1642,9 @@ export function RateCapabilityPlotCard({
           sampleSummary={`${traces.length} ${
             traces.length === 1 ? "series" : "series"
           }`}
-          onExport={exportPlot}
+          onEditLegend={() => plotEditing.plotEditing.onEdit({ kind: "legend" })}
+          imageTraces={traces}
           onDataExport={dataExport}
-          getExportPreview={getExportPreview}
           style={style}
           edited={edited}
           onNewPlot={onNewPlot}
@@ -1775,6 +1741,13 @@ export function RateCapabilityPlotCard({
                 data={traces}
                 layout={layout}
                 config={plotConfig}
+                legendStyle={style}
+                onLegendMove={(x, y) => update((draft) => writeScopedStyle(draft, "crate", (next) => {
+                  next.legend_mode = "inside";
+                  next.legend_inside_position = "custom";
+                  next.legend_custom_x = x;
+                  next.legend_custom_y = y;
+                }))}
                 onReferenceLabelMove={(moves) => update((draft) => writeScopedStyle(draft, "crate", (next) => applyReferenceLabelMoves(next, moves)))}
                 style={{ width: "100%", height: 470 }}
                 useResizeHandler

@@ -23,7 +23,6 @@ import { notifications } from "@mantine/notifications";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { IconInfoCircle } from "@tabler/icons-react";
 import { useCallback, useMemo, useRef, useState } from "react";
-import PlotlyLib from "plotly.js-dist-min";
 
 import {
   get,
@@ -31,7 +30,6 @@ import {
   type AnalysisSpec,
   type BackgroundJob,
   type ComputeResult,
-  type PlotExportFormat,
   type PlotStyle,
   type SeriesStyleOverride,
   type SeriesStyleRule,
@@ -56,12 +54,7 @@ import {
   timeAxisRange,
 } from "../../plotting/plotAxisLayout";
 import {
-  downloadBlob,
   downloadDataExport,
-  exportFigure,
-  renderPlotImage,
-  resolveExportPlan,
-  slugFilename,
   tracesToColumns,
 } from "../../plotting/plotExport";
 import {
@@ -352,6 +345,7 @@ function bandSegmentTraces(
   color: string,
   opacity: number,
   name: string,
+  key: string,
 ): Plotly.Data[] {
   const traces: Plotly.Data[] = [];
   let start: number | null = null;
@@ -366,6 +360,7 @@ function bandSegmentTraces(
     traces.push({
       x: [...xs, ...[...xs].reverse()],
       y: [...highs, ...[...lows].reverse()],
+      cellxplorer_series: key,
       fill: "toself",
       fillcolor: hexToRgba(color, opacity),
       line: { width: 0 },
@@ -744,6 +739,7 @@ export function cycleTracesForResult(
             aggResolved.color,
             style.band_opacity,
             `${agg.group_name} band`,
+            aggKey,
           ),
         );
       }
@@ -802,6 +798,7 @@ export function cycleTracesForResult(
           out.push({
             x: lowCountX,
             y: lowCountY,
+            cellxplorer_series: aggKey,
             name: `${agg.group_name} below minimum n`,
             type: "scatter",
             mode: "markers",
@@ -971,6 +968,7 @@ export function cycleTracesForResult(
         out.push({
           x: boundaryIndices.map((index) => plotX[index]),
           y: boundaryIndices.map((index) => values[index]),
+          cellxplorer_series: cellKey,
           name: "Source boundary",
           type: "scatter",
           mode: "markers",
@@ -1714,53 +1712,13 @@ export function CyclePlotCard({
     });
   };
 
-  const currentViewSize = () => {
-    if (!plotDivRef.current) return plotSize;
-    const rect = plotDivRef.current.getBoundingClientRect();
-    return { width: Math.round(rect.width), height: Math.round(rect.height) };
-  };
-
-  const getExportPreview = async (exportStyle: PlotStyle = style): Promise<string | null> => {
-    if (!plotDivRef.current || exportTraces.length === 0) return null;
-    const plan = resolveExportPlan(exportStyle, currentViewSize(), layout);
-    const toImage = (
-      PlotlyLib as unknown as { toImage: (fig: unknown, options: unknown) => Promise<string> }
-    ).toImage;
-    const previewTraces = exportStyle.export_format === "png" ? traces : exportTraces;
-    return toImage(exportFigure(previewTraces, layout, exportStyle, plotName, plan), {
-      format: "png",
-      width: plan.layoutWidth,
-      height: plan.layoutHeight,
-      scale: Math.min(1, 420 / plan.layoutWidth),
-    });
-  };
-
   const handleDataExport = (baseName: string, exportStyle: PlotStyle = style) => {
     downloadDataExport(tracesToColumns(exportTraces, layout), exportStyle, baseName).catch(
       (e: Error) => notifications.show({ message: e.message || "Data export failed.", color: "red" }),
     );
   };
 
-  const exportPlot = async (
-    format: PlotExportFormat,
-    baseName: string,
-    exportStyle: PlotStyle = style,
-  ) => {
-    if (!plotDivRef.current || !result) return;
-    try {
-      const plan = resolveExportPlan(exportStyle, currentViewSize(), layout);
-      const filename = slugFilename(baseName);
-      const outputTraces = format === "png" ? interactivePlotTraces(exportTraces) : exportTraces;
-      const figure = exportFigure(outputTraces, layout, exportStyle, plotName, plan);
-      const blob = await renderPlotImage(figure, format, plan, exportStyle);
-      await downloadBlob(blob, `${filename}.${format}`);
-    } catch (e) {
-      notifications.show({
-        message: e instanceof Error ? e.message : "Plot export failed.",
-        color: "red",
-      });
-    }
-  };
+
 
   const quantity = spec.presentation.quantity ?? "discharge_capacity";
   const missingDuration = quantity === "cycle_duration" && traces.length > 0 &&
@@ -1824,9 +1782,10 @@ export function CyclePlotCard({
             spec.selection.entries.length === 1 ? "sample" : "samples"
           }`}
           explainer={explainer}
-          onExport={exportPlot}
+          onEditLegend={() => plotEditing.plotEditing.onEdit({ kind: "legend" })}
+          imageTraces={exportTraces}
+          pngTraces={traces}
           onDataExport={handleDataExport}
-          getExportPreview={getExportPreview}
           style={style}
           viewSize={plotSize}
           layout={layout}
@@ -1932,6 +1891,13 @@ export function CyclePlotCard({
               data={traces}
               layout={layout}
               config={plotConfig}
+              legendStyle={style}
+              onLegendMove={(x, y) => update((draft) => writeScopedStyle(draft, "cycles", (next) => {
+                next.legend_mode = "inside";
+                next.legend_inside_position = "custom";
+                next.legend_custom_x = x;
+                next.legend_custom_y = y;
+              }))}
               onReferenceLabelMove={(moves) => update((draft) => writeScopedStyle(draft, "cycles", (next) => applyReferenceLabelMoves(next, moves)))}
               style={{ width: "100%", height: 500 }}
               useResizeHandler

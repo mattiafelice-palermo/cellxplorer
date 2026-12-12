@@ -19,7 +19,9 @@ function fakeEnvironment() {
   let frames: Array<(time: number) => void> = [];
   const timers: Array<{ at: number; fn: () => void; cleared: boolean }> = [];
   const g = globalThis as Record<string, unknown>;
-  const saved = { raf: g.requestAnimationFrame, caf: g.cancelAnimationFrame, window: g.window, performance: g.performance };
+  // Shards share globals. A window property set to undefined still passes "window" in globalThis.
+  const saved = ["requestAnimationFrame", "cancelAnimationFrame", "window", "performance"]
+    .map(key => [key, Object.getOwnPropertyDescriptor(g, key)] as const);
   g.requestAnimationFrame = (fn: (time: number) => void) => { frames.push(fn); return frames.length; };
   g.cancelAnimationFrame = () => { frames = []; };
   g.window = {
@@ -38,8 +40,10 @@ function fakeEnvironment() {
     }
   };
   const restore = () => {
-    g.requestAnimationFrame = saved.raf; g.cancelAnimationFrame = saved.caf; g.window = saved.window;
-    Object.defineProperty(g, "performance", { value: saved.performance, configurable: true, writable: true });
+    for (const [key, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(g, key, descriptor);
+      else Reflect.deleteProperty(g, key);
+    }
   };
   // The main thread is busy: time passes with no frame.
   const stall = (ms: number) => { now += ms; };

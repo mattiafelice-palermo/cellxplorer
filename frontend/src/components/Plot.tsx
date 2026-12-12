@@ -1,4 +1,6 @@
 // Plotly wrapped for bundling with Vite (dist-min build + factory).
+import { LiveLegend, useMeasuredLegend } from "../features/analyses/editor/plotting/LiveLegend";
+import type { PlotStyle } from "../api";
 import Plotly from "plotly.js-dist-min";
 import type { Figure, PlotParams } from "react-plotly.js";
 import factoryModule from "react-plotly.js/factory";
@@ -119,6 +121,8 @@ function holdVisibleScatterGlFrame(graphDiv: HTMLElement): PlotFrameHold | null 
 }
 
 type PlotProps = PlotParams & {
+  legendStyle?: PlotStyle;
+  onLegendMove?: (x: number, y: number) => void;
   /** Persist moves of owned reference labels; every other relayout remains family-owned. */
   onReferenceLabelMove?: (moves: ReferenceLabelMove[]) => void;
   /**
@@ -175,7 +179,7 @@ export function isOwnRelayout(event: Record<string, unknown>, applying: Record<s
     key in applying && JSON.stringify(event[key]) === JSON.stringify(applying[key]));
 }
 
-function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLayoutKey, onReferenceLabelMove, entrance, navigation, editing, ...props }: PlotProps) {
+function Plot({ legendStyle, onLegendMove, traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLayoutKey, onReferenceLabelMove, entrance, navigation, editing, ...props }: PlotProps) {
   const graphDivRef = useRef<HTMLElement | null>(null);
   const shadeScope = "cxplot" + useId().replace(/[^a-zA-Z0-9_-]/g, "");
   // Spec 122: decided once per mounted surface. The surface is hidden before the browser can paint
@@ -308,9 +312,10 @@ function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLay
   // Plot cards deliberately memoize layout objects because react-plotly.js
   // treats reference changes as update/relayout signals. Add the passive
   // legend flags without discarding that identity on unrelated React renders.
+  const measured = useMeasuredLegend(navigationGraph, props.data, props.layout, legendStyle, traceVisibility);
   const passiveLayout = useMemo(
-    () => disablePlotlyLegendVisibility(props.layout),
-    [props.layout],
+    () => disablePlotlyLegendVisibility(measured.layout),
+    [measured.layout],
   );
   const hasReferenceLabelMove = Boolean(onReferenceLabelMove);
   const referenceConfig = useMemo(
@@ -544,6 +549,8 @@ function Plot({ traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLay
 
   return (
     <>
+    {navigationGraph && measured.plan && legendStyle && <LiveLegend graph={navigationGraph}
+      plan={measured.plan} style={legendStyle} move={onLegendMove} />}
     {shadeCss && <style>{shadeCss}</style>}
     <PlotlyComponent
       {...props}

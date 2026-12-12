@@ -1,4 +1,5 @@
 import type { AnalysisSpec, PlotStyle } from "../../../../api";
+import { flow } from "./legendPlan.ts";
 import { APP_BRANDING } from "../../../../appChannel.ts";
 import { axisLayout, numericTraceExtent } from "./plotAxisLayout.ts";
 import { withReferenceLines, type ReferenceAxis } from "./plotReferenceLines.ts";
@@ -82,18 +83,19 @@ const INSIDE_LEGEND_CHROME = {
 } as const;
 
 export function legendLayout(style: PlotStyle): Partial<Plotly.Layout["legend"]> {
+  const orientation = flow(style);
   const horizontalSizing =
     style.legend_entry_width > 0
       ? { entrywidth: style.legend_entry_width, entrywidthmode: "pixels" as const }
       : {};
-  if (style.legend_mode === "custom" || style.legend_inside_position === "custom") {
+  if (style.legend_mode === "custom" || (style.legend_mode === "inside" && style.legend_inside_position === "custom")) {
     return {
-      orientation: style.legend_orientation,
+      orientation,
       x: style.legend_custom_x,
       y: style.legend_custom_y,
       xanchor: "center",
       yanchor: "middle",
-      ...(style.legend_orientation === "h" ? horizontalSizing : {}),
+      ...(orientation === "h" ? horizontalSizing : {}),
       ...INSIDE_LEGEND_CHROME,
     };
   }
@@ -106,7 +108,7 @@ export function legendLayout(style: PlotStyle): Partial<Plotly.Layout["legend"]>
     const y = vertical === "top" ? 0.99 : vertical === "bottom" ? 0.01 : 0.5;
     const xanchor = horizontal === "left" ? "left" : horizontal === "right" ? "right" : "center";
     const yanchor = vertical === "top" ? "top" : vertical === "bottom" ? "bottom" : "middle";
-    const orientation = horizontal === "center" ? "h" : "v";
+
     return {
       orientation,
       x,
@@ -120,13 +122,13 @@ export function legendLayout(style: PlotStyle): Partial<Plotly.Layout["legend"]>
   // outside
   switch (style.legend_side) {
     case "right":
-      return { orientation: "v", x: 1.02, xanchor: "left", y: 1, yanchor: "top" };
+      return { orientation, x: 1.02, xanchor: "left", y: 1, yanchor: "top" };
     case "left":
-      return { orientation: "v", x: -0.08, xanchor: "right", y: 1, yanchor: "top" };
+      return { orientation, x: -0.08, xanchor: "right", y: 1, yanchor: "top" };
     case "top":
-      return { orientation: "h", x: 0, y: 1.13, ...horizontalSizing };
+      return { orientation, x: 0, y: 1.13, ...horizontalSizing };
     default: // bottom
-      return { orientation: "h", x: 0.5, xanchor: "center", y: -0.22, ...horizontalSizing };
+      return { orientation, x: 0.5, xanchor: "center", y: -0.22, ...horizontalSizing };
   }
 }
 

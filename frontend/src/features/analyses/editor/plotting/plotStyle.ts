@@ -136,7 +136,15 @@ export const DEFAULT_PLOT_STYLE: PlotStyle = {
   legend_mode: "outside",
   legend_side: "bottom",
   legend_inside_position: "bottom_center",
-  legend_orientation: "h",
+  legend_orientation: "auto",
+  legend_align: "center",
+  legend_columns: 0,
+  legend_row_gap: 4,
+  legend_gap: 12,
+  legend_bg: "#ffffff",
+  legend_opacity: 0.82,
+  legend_border: true,
+  legend_padding: 6,
   legend_entry_width: 0,
   legend_custom_x: 0.5,
   legend_custom_y: 0.5,
@@ -146,6 +154,7 @@ export const DEFAULT_PLOT_STYLE: PlotStyle = {
   data_delimiter: "comma",
   export_settings_version: 4,
   export_format: "png",
+  export_transparent: false,
   export_aspect_ratio: "view",
   export_ppi: 300,
   export_width: 2000,
@@ -163,9 +172,10 @@ export const DEFAULT_PLOT_STYLE: PlotStyle = {
  */
 export function defaultPlotStyleForTab(
   scope: AnalysisTabKey,
-  style: Partial<PlotStyle> | undefined = DEFAULT_PLOT_STYLE,
+  style?: Partial<PlotStyle>,
 ): PlotStyle {
-  const next = normalizePlotStyle(style);
+  // Saved and imported styles still normalize with their historical defaults.
+  const next = normalizePlotStyle({ tick_font_size: 14, legend_font_size: 14, axis_title_size: 17, ...style });
   if (scope === "time_capacity") {
     next.marker_mode = "none";
     next.ce_marker_mode = "none";

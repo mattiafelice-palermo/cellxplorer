@@ -97,11 +97,18 @@ function makePlotHarness() {
   const stubs: Record<string, unknown> = {
     "../features/analyses/editor/families/time-capacity/liveCycleShades": liveCycleShades,
     "../features/analyses/editor/plotting/plotReferenceLines": referenceLines,
+    "../features/analyses/editor/plotting/LiveLegend": {
+      useMeasuredLegend(_graph: unknown, _data: unknown, layout: Props, style: unknown) {
+        assert.equal(style, undefined);
+        return { layout };
+      },
+    },
     react,
     "react/jsx-runtime": {
       jsx: (_component: unknown, props: Props) => props,
       jsxs: (_fragment: unknown, props: Props) => {
-        const [style, plot] = props.children;
+        const [legend, style, plot] = props.children;
+        assert.ok(!legend);
         shadeCss = style?.children ?? "";
         return plot;
       },

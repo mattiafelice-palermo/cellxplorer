@@ -168,6 +168,12 @@ export function ImageExportSettingsFields({
           without losing sharpness.
         </Text>
       )}
+      {format === "png" && <Switch
+        label="Transparent background"
+        checked={exportStyle.export_transparent}
+        disabled={disabled}
+        onChange={({ currentTarget: { checked } }) => onChange((next) => void (next.export_transparent = checked))}
+      />}
       <Switch
         label="Include title in figure"
         checked={exportStyle.export_include_title}
