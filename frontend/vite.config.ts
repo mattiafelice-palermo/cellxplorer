@@ -1,4 +1,5 @@
 import react from "@vitejs/plugin-react";
+import { readFileSync } from "node:fs";
 import { defineConfig, type Plugin } from "vite";
 import { brandingForChannel, parseAppChannel } from "./src/appChannel";
 import { bootAccentForChannel } from "./src/channelPalette";
@@ -11,26 +12,34 @@ const devApiToken = process.env.CELLXPLORER_DEV_API_TOKEN;
 
 let bootBranding = brandingForChannel("stable");
 
+function brandBootHtml(html: string) {
+  const accent = bootAccentForChannel(bootBranding.channel);
+  return html
+    .replaceAll("__CX_BOOT_NAME__", bootBranding.productName)
+    .replaceAll("__CX_BOOT_TITLE__", bootBranding.headerTitle)
+    .replaceAll("__CX_BOOT_BADGE__", bootBranding.badgeLabel ?? "")
+    .replaceAll("__CX_WAVE_DARK__", bootBranding.isAlpha ? "#a78eff" : accent.dark)
+    .replaceAll("__CX_FLOW_LIGHT__", bootBranding.isAlpha ? "#708ce2" : accent.light)
+    .replaceAll("__CX_FLOW_DARK__", bootBranding.isAlpha ? "#94a9ff" : accent.dark)
+    .replaceAll("__CX_BOOT_ICON__", bootBranding.appIconPath)
+    .replaceAll("__CX_BOOT_ACCENT_LIGHT__", accent.light)
+    .replaceAll("__CX_BOOT_ACCENT_DARK__", accent.dark);
+}
+
 const bootSplashBranding: Plugin = {
   name: "cellxplorer-boot-branding",
   configResolved(config) {
     bootBranding = brandingForChannel(parseAppChannel(config.env.VITE_CELLXPLORER_CHANNEL));
   },
-  transformIndexHtml: {
-    order: "pre",
-    handler(html) {
-      const accent = bootAccentForChannel(bootBranding.channel);
-      return html
-        .replaceAll("__CX_BOOT_NAME__", bootBranding.productName)
-        .replaceAll("__CX_BOOT_TITLE__", bootBranding.headerTitle)
-        .replaceAll("__CX_BOOT_BADGE__", bootBranding.badgeLabel ?? "")
-        .replaceAll("__CX_WAVE_DARK__", bootBranding.isAlpha ? "#a78eff" : accent.dark)
-        .replaceAll("__CX_FLOW_LIGHT__", bootBranding.isAlpha ? "#708ce2" : accent.light)
-        .replaceAll("__CX_FLOW_DARK__", bootBranding.isAlpha ? "#94a9ff" : accent.dark)
-        .replaceAll("__CX_BOOT_ICON__", bootBranding.appIconPath)
-        .replaceAll("__CX_BOOT_ACCENT_LIGHT__", accent.light)
-        .replaceAll("__CX_BOOT_ACCENT_DARK__", accent.dark);
-    },
+  transformIndexHtml: { order: "pre", handler: brandBootHtml },
+  generateBundle() {
+    // The small native window paints the same first frame without loading
+    // React, creating a second query client, or running startup twice.
+    const html = readFileSync(new URL("./index.html", import.meta.url), "utf8");
+    const end = html.indexOf('<div id="root"');
+    if (end < 0) this.error("Missing splash boundary in index.html");
+    this.emitFile({ type: "asset", fileName: "splash.html",
+      source: brandBootHtml(html.slice(0, end) + "</body></html>") });
   },
 };
 

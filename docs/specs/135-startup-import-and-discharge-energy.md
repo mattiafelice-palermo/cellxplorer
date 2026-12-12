@@ -13,9 +13,13 @@ The installed Spec133 Test Alpha.80 log showed a sidecar listening about 8 s aft
 - Bound endpoint discovery and fetch together at 5 s per attempt. Retain the 300 ms initial interval, up to 60 retries for rapid refusals and five retries for successive timeouts. Avoid retrying a rejected credential or invalid status shape in a loop. A valid incompatible response must always reach its own recovery view. Never present an unconfirmed database failure as corruption.
 - Verify using a real QueryClient, a hidden-page simulation lasting 60 s and foreground refusal, recovery, timeout and auth failures. In an isolated Windows build also test minimize, tray restore, cold and warm starts, failed sidecar, pending bootstrap and deep links. Capture actual response timing without recording tokens or data. Browser simulation establishes the state bug, not the original WebView2 history.
 
-## B. A continuous startup splash · Crosscurrent at 1.3×
+## B. Classic borderless splash · Crosscurrent at 1.3×
 
-[Preview the implemented splash](assets/135-crosscurrent.html) or [open in dark mode](assets/135-crosscurrent.html#dark). The theme and playback controls are for review only.
+![Classic splash while reading the Alpha setup state](assets/135-classic.png)
+
+**Locked layout.** Center a borderless 528 × 308 logical-pixel surface, with a transparent shadow margin, 16 px corners, a 54 px mark and a 23 px wordmark. Keep one centered line below the wave. Fade the old title out over 225 ms and the new one in over 355 ms. Replace text immediately under reduced motion. Show only actual loading messages, skipping fast phases without extending startup. No timeline or percentage. The older [Crosscurrent study](assets/135-crosscurrent.html) remains a motion reference.
+
+Start with “Starting the local database service…”. Relay the coordinator's existing setup, compatibility and extended validation titles as the check progresses. Show the automatic library-opening title only when applicable. Never move a library choice, confirmation, error action or interactive preparation panel out of the main window.
 
 **Locked owner selection.** Use B, Crosscurrent, at 1.3× from the [four Tidal lines variations](assets/135-flow.html). This supersedes the [initial study](assets/135-startup.html) and the [horizontal sweep](assets/135-tidal-lines.html). The two translucent sets of ten lines move in opposite directions and alternately converge and separate. Preserve the selected movement and opacity in the Alpha edition. Follow each channel's accent palette.
 
@@ -23,7 +27,7 @@ Keep the mark and type still. Draw both layers in a single canvas. Drive the cur
 
 **Locked visual exception for startup only.** Subtle decorative motion is allowed here. Preserve short motion elsewhere. Use no user data, network requests or Plotly dependency. Reuse `frontend/index.html`, `frontend/vite.config.ts`, `appChannel.ts` and `channelPalette.ts`. Stable teal, Beta blue, Alpha purple. Resolve Auto, Light and Dark before React paint. Keep the product name accessible and one polite status.
 
-Keep a single visual owner through `main.tsx` mount. Fade in and out over roughly 160 ms, interrupting any motion on readiness. Avoid a waiting period for lists, caches, animation or background jobs. Preserve prefetch and the immediate safe shell mount. Prevent focus through the splash and yield without delay to setup, recovery, compatibility and update decisions. Never replay on later renders or tray restore. Keep motion static and the handoff immediate under reduced motion. Verify 70–160% zoom, first frame, keyboard focus, slow and fast service, each theme and channel and no extra launch delay.
+The manual desktop launch shows one undecorated window while the main WebView mounts hidden and prefetches. Keep retries active during this initial hidden interval only. Fade in over 160 ms and hand off immediately on readiness, interrupting any motion. Avoid a waiting period for lists, caches, animation or background jobs. Yield without delay to setup, recovery, compatibility and update decisions. Never replay on later renders or tray restore. A background launch stays hidden. Verify 70–160% zoom, first frame, keyboard focus, slow and fast service, each theme and channel and no extra launch delay.
 
 ## C. Import & open analysis
 
@@ -85,6 +89,10 @@ Keep the family row (Time / capacity through Settings) pinned immediately under 
 Reserve a compact slot at the right of the family row. Show a subtle primary Tabler up arrow with tooltip and accessible name “Back to top” when the main plot has passed above the visible area. Where no plot is present, use a viewport-relative scroll threshold. Keep the button out of plot surfaces, thumbnails, style controls and exports. Hide it at the top without shifting tabs. Activate with mouse or keyboard. Return focus to the selected tab, scroll the page back, and respect reduced motion. Schedule scroll measurements once per frame and dispose observers when leaving the editor.
 
 ## Implementation verification
+
+The Classic Windows test installer was launched and restarted with a separate library snapshot. The borderless splash yielded to a single full-size window displaying 149 cells. In a separate Edge test of the packaged frontend, the main document stayed hidden after a refused first request. Normal startup, extended validation, a library choice, an incompatible database and rejected credentials each produced exactly one handoff. The extended validation run showed all three setup messages. The choice remained in the main window.
+
+The Classic follow-up passed 103 Rust tests and all four uncached preflight stages, including 196 backend modules and 181 frontend files. The first run exposed a plot navigation test that left a fake window in the shared Node process. The test now restores the globals it added, and the navigation and toolbar tests pass together. After a restart, the copied library's cell names and IDs, source hashes and paths, and both analysis records matched the original.
 
 The isolated browser test used the built frontend, a disposable source server and a copied GCPL cache with the original instrument deliberately offline. The installed Alpha library was untouched.
 

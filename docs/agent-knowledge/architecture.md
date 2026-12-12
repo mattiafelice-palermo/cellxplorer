@@ -111,10 +111,21 @@ therefore renders its normal shell immediately, retries connectivity and transie
 and lets the backend compatibility middleware remain authoritative. Do not reintroduce a global
 startup gate merely to hide short sidecar startup time.
 
-The startup visual in `frontend/index.html` is a sibling of `#root`. Putting it inside the root
-would discard it on React mount and restart the animation. The shell still mounts and prefetches
-while inert. `bootSplash.ts` releases it once on the first database status decision or a dialog
-opening in a portal. Keep this independent of list loading, cache warmup and retry after an error.
+The desktop shell creates the main WebView hidden. Only manual launch creates a second,
+undecorated `splash` WebView. Vite emits `splash.html` from the part of `frontend/index.html`
+before the React root, with the same branding replacements. Keep that part self-contained.
+It must never start another query client or issue API requests. The browser build uses the
+sibling of `#root` directly. The desktop main WebView skips that animation and mounts the app
+while inert. `useLaunchSplash.ts` relays only passive phase titles from the existing setup
+coordinator via BroadcastChannel. A dialog, recovery screen or completed check releases the
+shell exactly once. Native `finish_startup` does nothing without a splash, including on
+`--hidden` launches and later tray restores. Keep handoff independent of list loading and warmup.
+
+TanStack Query's `networkMode: "always"` bypasses connectivity checks but still pauses retries
+when the main document is hidden. During native launch only, explicitly enable focus and
+restore the normal visibility policy on handoff. Otherwise a single early connection refusal
+can leave both windows waiting for each other. Test with the main document hidden for the
+entire startup, including a refused request, and verify one handoff without a focus event.
 The Alpha and Beta icon files already contain bitmap lettering. Use the plain mark as a mask
 and a separate text label at UI sizes to avoid a second, pixelated badge.
 

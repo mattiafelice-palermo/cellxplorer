@@ -1,6 +1,6 @@
 // The first paint lives outside the React root so mounting the shell doesn't
 // interrupt it. It is consumed once, even under StrictMode or a later retry.
-export function updateBootSplash(pending: boolean) {
+export function updateBootSplash(pending: boolean, onDesktopReady?: () => void) {
   const splash = document.getElementById("cx-boot-splash");
   if (!splash || splash.inert) return;
 
@@ -8,6 +8,11 @@ export function updateBootSplash(pending: boolean) {
     const root = document.getElementById("root");
     if (root) root.inert = false;
     splash.inert = true;
+    if (onDesktopReady) {
+      splash.remove();
+      onDesktopReady();
+      return;
+    }
     if (!animate || matchMedia("(prefers-reduced-motion: reduce)").matches) {
       splash.remove();
       return;

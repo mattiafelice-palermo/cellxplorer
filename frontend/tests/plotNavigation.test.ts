@@ -278,18 +278,30 @@ function stubGraph() {
 async function settledWheel(clientX: number, clientY: number) {
   const { attachPlotNavigation } = await import("../src/features/analyses/editor/plotting/plotNavigationRuntime.ts");
   const { settledRelayoutEvent, WHEEL_SETTLE_MS } = await import("../src/features/analyses/editor/plotting/plotNavigation.ts");
-  (globalThis as any).window ??= globalThis;
-  (globalThis as any).Element ??= class {};
-  const { graph, wheel } = stubGraph();
-  let settled: Record<string, unknown> | null = null;
-  const detach = attachPlotNavigation(graph as any, { wheel: "plain" }, {
-    onGestureStart() {}, onAbandon() {},
-    onSettle: (ranges) => { settled = settledRelayoutEvent(ranges); },
-  }, { relayout: () => Promise.resolve(), requestFrame: (callback) => setTimeout(callback, 0) });
-  wheel(clientX, clientY);
-  await new Promise((resolve) => setTimeout(resolve, WHEEL_SETTLE_MS + 80));
-  detach();
-  return Object.keys(settled ?? {}).map((key) => key.replace(/\.range\[\d\]$/, "")).filter((name, index, all) => all.indexOf(name) === index);
+  // Shards share their Node globals. A leaked window makes later toolbar
+  // tests attach pointer listeners to the Node process.
+  const addedWindow = !("window" in globalThis);
+  const addedElement = !("Element" in globalThis);
+  if (addedWindow) (globalThis as any).window = globalThis;
+  if (addedElement) (globalThis as any).Element = class {};
+  try {
+    const { graph, wheel } = stubGraph();
+    let settled: Record<string, unknown> | null = null;
+    const detach = attachPlotNavigation(graph as any, { wheel: "plain" }, {
+      onGestureStart() {}, onAbandon() {},
+      onSettle: (ranges) => { settled = settledRelayoutEvent(ranges); },
+    }, { relayout: () => Promise.resolve(), requestFrame: (callback) => setTimeout(callback, 0) });
+    try {
+      wheel(clientX, clientY);
+      await new Promise((resolve) => setTimeout(resolve, WHEEL_SETTLE_MS + 80));
+    } finally {
+      detach();
+    }
+    return Object.keys(settled ?? {}).map((key) => key.replace(/\.range\[\d\]$/, "")).filter((name, index, all) => all.indexOf(name) === index);
+  } finally {
+    if (addedWindow) Reflect.deleteProperty(globalThis, "window");
+    if (addedElement) Reflect.deleteProperty(globalThis, "Element");
+  }
 }
 
 test("a wheel over the x tick labels settles x alone, so y stays automatic", async () => {

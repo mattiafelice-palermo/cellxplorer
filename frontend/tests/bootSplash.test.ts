@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { updateBootSplash } from "../src/bootSplash.ts";
 
-for (const mode of ["ready", "dialog", "reduced"]) {
+for (const mode of ["ready", "dialog", "reduced", "native", "native-dialog"]) {
   test(`first paint releases the shell once on ${mode}`, () => {
     const root = { inert: true };
     let removed = false;
@@ -28,19 +28,23 @@ for (const mode of ["ready", "dialog", "reduced"]) {
       },
     });
     try {
-      const cleanup = updateBootSplash(true);
+      let handoffs = 0;
+      const desktop = mode.startsWith("native");
+      const finish = desktop ? () => { handoffs++; } : undefined;
+      const cleanup = updateBootSplash(true, finish);
       assert.equal(root.inert, true);
       assert.equal(removed, false);
-      if (mode === "dialog") {
+      if (mode.endsWith("dialog")) {
         dialog = true;
         notify!();
       } else {
         cleanup!();
-        updateBootSplash(false);
+        updateBootSplash(false, finish);
       }
       assert.equal(notify, undefined);
       assert.equal(root.inert, false);
-      updateBootSplash(false);
+      updateBootSplash(false, finish);
+      assert.equal(handoffs, desktop ? 1 : 0);
       assert.equal(animations, mode === "ready" ? 1 : 0);
       fade.onfinish?.();
       assert.equal(removed, true);

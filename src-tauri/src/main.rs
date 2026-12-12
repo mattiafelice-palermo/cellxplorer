@@ -106,10 +106,60 @@ fn finish_window_branding(window: &tauri::WebviewWindow, channel: AppChannel) {
 }
 
 fn show_main_window(app: &AppHandle) {
+    if let Some(splash) = app.get_webview_window("splash") {
+        let _ = splash.unminimize();
+        let _ = splash.set_focus();
+        return;
+    }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+    }
+}
+
+// Only a manual launch owns a splash. A late response, reload, or --hidden
+// startup must never bring a window back from the tray.
+#[tauri::command]
+fn finish_startup(app: AppHandle) -> Result<(), String> {
+    let Some(splash) = app.get_webview_window("splash") else {
+        return Ok(());
+    };
+    let main = app.get_webview_window("main").ok_or("Missing main window")?;
+    let focused = splash.is_focused().unwrap_or(false);
+    main.show().map_err(|e| e.to_string())?;
+    splash.destroy().map_err(|e| e.to_string())?;
+    if focused {
+        let _ = main.set_focus();
+    }
+    Ok(())
+}
+
+fn show_startup(app: &AppHandle, channel: AppChannel) {
+    // The transparent margin accommodates the shadow of the 528 × 308 card.
+    let splash = tauri::WebviewWindowBuilder::new(
+        app, "splash", tauri::WebviewUrl::App("splash.html".into()),
+    )
+    .title(channel.product_name())
+    .inner_size(576.0, 356.0)
+    .center()
+    .decorations(false)
+    .resizable(false)
+    .maximizable(false)
+    .shadow(false)
+    .transparent(true)
+    .build();
+    match splash {
+        Ok(window) => {
+            apply_window_icon(&window, channel);
+            // Fail open if WebView2 cannot deliver the frontend handoff.
+            let handle = app.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_secs(35));
+                let _ = finish_startup(handle);
+            });
+        }
+        Err(_) => show_main_window(app),
     }
 }
 
@@ -612,7 +662,13 @@ fn main() {
         }
     }
 
-    let context = tauri::generate_context!();
+    let mut context = tauri::generate_context!();
+    // Hide before WebView2 creates the decorated window to avoid a white flash.
+    for window in &mut context.config_mut().app.windows {
+        if window.label == "main" {
+            window.visible = false;
+        }
+    }
     let channel = AppChannel::from_identifier(context.config().identifier.as_str())
         .expect("unsupported application identifier");
     let start_hidden = std::env::args().any(|arg| arg == "--hidden");
@@ -662,6 +718,7 @@ fn main() {
             backend_api_token,
             is_autostart_enabled,
             is_main_window_visible,
+            finish_startup,
             open_app_folder,
             open_download,
             copy_download_file,
@@ -718,6 +775,9 @@ fn main() {
             }
             let (_rx, child) = command.spawn()?;
             app.manage(BackendChild(Mutex::new(Some(child))));
+            if !start_hidden {
+                show_startup(app.handle(), app_channel);
+            }
 
             let open_label = format!("Open {}", app_channel.product_name());
             let open_item = MenuItem::with_id(app, "open", open_label, true, None::<&str>)?;
@@ -778,13 +838,6 @@ fn main() {
 
             if let Some(window) = app.get_webview_window("main") {
                 finish_window_branding(&window, app_channel);
-                if start_hidden {
-                    let _ = window.hide();
-                } else {
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
             }
             if let Some(url) = initial_deep_link.clone() {
                 queue_deep_link(app.handle(), app_channel, url);
@@ -792,6 +845,13 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == "splash" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.destroy();
+                }
+                return;
+            }
             #[cfg(target_os = "windows")]
             if matches!(
                 event,

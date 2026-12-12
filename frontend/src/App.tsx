@@ -30,7 +30,7 @@ import {
   IconPlus,
   IconUpload,
 } from "@tabler/icons-react";
-import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import { Component, lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from "react";
 import { Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
 import {
@@ -55,7 +55,7 @@ import { AnalysisWorkspaceTabs } from "./features/analyses/workspace/AnalysisWor
 import { addDebugEvent, getDebugEvents } from "./debug";
 import { isTauriApp } from "./downloads";
 import { InvalidStartupStatus, startupStatusOptions } from "./startupStatus";
-import { updateBootSplash } from "./bootSplash";
+import { useLaunchSplash } from "./useLaunchSplash";
 import { LibraryPage } from "./pages/LibraryPage";
 import { ANALYSIS_LEAVE_EVENT, type AnalysisLeaveRequestDetail } from "./navigationEvents";
 import { startupQueryPersistence } from "./startupQueryPersistence";
@@ -143,7 +143,7 @@ export default function App({
   const databaseStatus = useQuery(startupStatusOptions(
     (signal) => get<DatabaseStatus>("/api/database/status", { signal }),
   ));
-  useLayoutEffect(() => updateBootSplash(databaseStatus.isPending), [databaseStatus.isPending]);
+  const reportLaunchPhase = useLaunchSplash(databaseStatus.isPending, databaseStatus.data?.compatible === true);
   useEffect(() => {
     if (databaseStatus.data) {
       startupQueryPersistence.reconcile(queryClient, databaseStatus.data);
@@ -343,11 +343,6 @@ export default function App({
   if (databaseStatus.isError && !databaseStatus.data) {
     return (
       <>
-        <BetaBootstrapCoordinator
-          backendReady={false}
-          gateRequiredOnLaunch={betaBootstrapGateRequired}
-          onBlockingChange={setBootstrapBlocking}
-        />
         <Group h="100vh" justify="center" p="xl">
           <Alert
             color="red"
@@ -468,6 +463,7 @@ export default function App({
       {databaseStatus.data?.compatible === true ? <McpRenderHost /> : null}
       <BetaBootstrapCoordinator
         backendReady={databaseStatus.data?.compatible === true}
+        onLaunchPhase={reportLaunchPhase}
         gateRequiredOnLaunch={betaBootstrapGateRequired}
         onBlockingChange={setBootstrapBlocking}
       />
