@@ -4501,6 +4501,7 @@ function AnalysisEditorView({
   const [saveStatus, setSaveStatus] = useState<"saved" | "saving" | "error">("saved");
   const [initialComputeReady, setInitialComputeReady] = useState(false);
   const [timeCapacityReady, setTimeCapacityReady] = useState(false);
+  const [timeDisplayLimit, setTimeDisplayLimit] = useState<number>();
   const [timeCapacityVoltageChannels, setTimeCapacityVoltageChannels] =
     useState<TimeCapacityResult["voltage_channels"]>(undefined);
   const [chargeabilityReady, setChargeabilityReady] = useState(false);
@@ -6015,6 +6016,7 @@ function AnalysisEditorView({
           update={update}
           resetAxis={resetTimeCapacityAxis}
           voltageChannels={timeCapacityVoltageChannels}
+          effectiveLimit={timeDisplayLimit}
           selectedCells={selectedTimeCapacityCells}
         />
       )}
@@ -6577,6 +6579,7 @@ function AnalysisEditorView({
                   active={activeTab === "time_capacity"}
                   onReadyChange={setTimeCapacityReady}
                   onVoltageChannelsChange={setTimeCapacityVoltageChannels}
+                  onLimitChange={setTimeDisplayLimit}
                   edited={activePlotDirty && activePlot?.tab === "time_capacity"}
                   {...newPlotHeaderProps}
                 />,

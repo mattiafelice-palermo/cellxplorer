@@ -1982,6 +1982,14 @@ def refine_time_capacity_analysis(
         int(settings["cycle_start"]) if settings["cycle_start"] is not None else None
     )
     candidate_time_capacity = dict(settings)
+    # A Continuous time margin can cover up to three view widths. The
+    # per-Cell ceiling and the shared budget must both widen. The engine
+    # bounds the result after it knows the expanded Cell count.
+    if req.detail_width and settings["x_axis"] == "time":
+        scale = max(1.0, req.detail_width / req.viewport_width)
+        candidate_time_capacity["max_points_per_cell"] = min(
+            120000, round(settings["max_points_per_cell"] * scale)
+        )
     candidate_time_capacity["cycles"] = []
     candidate_time_capacity["cycle_start"] = req.cycle_start
     candidate_time_capacity["cycle_end"] = req.cycle_end

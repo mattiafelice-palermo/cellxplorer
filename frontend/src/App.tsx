@@ -53,6 +53,7 @@ import { QuickSettingsMenu, PAUSE_QUERY_KEY } from "./components/QuickSettingsMe
 import { WhatsNewCoordinator } from "./components/WhatsNewCoordinator";
 import { AnalysisWorkspaceTabs } from "./features/analyses/workspace/AnalysisWorkspaceTabs";
 import { addDebugEvent, getDebugEvents } from "./debug";
+import { CAPTION_HEIGHT, DesktopTitleBar, useDesktopCaption } from "./components/DesktopTitleBar";
 import { isTauriApp } from "./downloads";
 import { InvalidStartupStatus, startupStatusOptions } from "./startupStatus";
 import { useLaunchSplash } from "./useLaunchSplash";
@@ -143,6 +144,7 @@ export default function App({
   const databaseStatus = useQuery(startupStatusOptions(
     (signal) => get<DatabaseStatus>("/api/database/status", { signal }),
   ));
+  const customCaption = useDesktopCaption(databaseStatus.data?.compatible === true);
   const reportLaunchPhase = useLaunchSplash(databaseStatus.isPending, databaseStatus.data?.compatible === true);
   useEffect(() => {
     if (databaseStatus.data) {
@@ -445,9 +447,21 @@ export default function App({
     );
   }
 
+  const sidebarToggle = (
+    <Tooltip label="Toggle sidebar (Ctrl+B)" withArrow>
+      <ActionIcon
+        variant="subtle"
+        color="gray"
+        aria-label="Toggle sidebar"
+        onClick={() => setNavbarCollapsed((collapsed) => !collapsed)}
+      >
+        <IconLayoutSidebar size={18} />
+      </ActionIcon>
+    </Tooltip>
+  );
   return (
     <AppShell
-      header={{ height: 52 * uiZoom }}
+      header={{ height: 52 * uiZoom + (customCaption ? CAPTION_HEIGHT : 0) }}
       navbar={{
         width: 290 * uiZoom,
         breakpoint: "xs",
@@ -471,7 +485,8 @@ export default function App({
         bootstrapBlocking={bootstrapBlocking}
         ready={databaseStatus.data?.compatible === true} version={databaseStatus.data?.app_version ?? null}
         onTrySearch={() => guardedNavigate("/settings/file-search")} />
-      <AppShell.Header>
+      <AppShell.Header withBorder={false} className="cx-app-header">
+        {customCaption && <DesktopTitleBar>{sidebarToggle}</DesktopTitleBar>}
         <Group
           className="cellxplorer-scaled-surface"
           h={52}
@@ -480,16 +495,7 @@ export default function App({
           style={{ zoom: uiZoom, width: "100%" }}
         >
           <Group gap="xs">
-            <Tooltip label="Toggle sidebar (Ctrl+B)" withArrow>
-              <ActionIcon
-                variant="subtle"
-                color="gray"
-                aria-label="Toggle sidebar"
-                onClick={() => setNavbarCollapsed((collapsed) => !collapsed)}
-              >
-                <IconLayoutSidebar size={18} />
-              </ActionIcon>
-            </Tooltip>
+            {!customCaption && sidebarToggle}
             <span
               aria-hidden="true"
               style={{

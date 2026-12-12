@@ -2760,6 +2760,8 @@ class AnalysisEngineTests(unittest.TestCase):
         self.assertEqual(wide["data_signature"], plain["data_signature"])
         self.assertEqual(wide["overview_data_signature"], plain["overview_data_signature"])
         self.assertEqual(wide["rendering"]["viewport_width"], 3600)
+        self.assertEqual(wide["rendering"]["max_points_per_cell"], 12000)
+        self.assertEqual(plain["rendering"]["max_points_per_cell"], 4000)
         self.assertEqual(plain["rendering"]["viewport_width"], 1200)
         with self.assertRaises(HTTPException) as raised:
             refine(detail_width=3601)

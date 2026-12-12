@@ -262,8 +262,10 @@ def try_cell_result(job, request):
         display_x = arrays["time_s"][low:high] / factor - float(job.display_origin_time_s) / factor
         take = np.arange(high - low)
         if high - low > request.display_max_points_per_cell:
-            take = engine._downsample_indices(high - low, request.display_max_points_per_cell,
-                                              np.isfinite(voltage), [voltage, current])
+            take = engine.time_overview_indices(
+                request.settings, cycles, display_x, request.display_max_points_per_cell,
+                np.isfinite(voltage), [voltage, current],
+            )
         file_hash, filename = descriptor.source_names[0]
         trace.update(
             cycle=engine._jsonsafe_int(cycles[take]), display_x=engine._jsonsafe_plot(display_x[take], 6),

@@ -28,6 +28,17 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.86 - 2026-12-12
+
+### New features
+
+- A taller desktop title bar separates window controls from app actions. Scrollbars follow the channel color.
+- Time plots can adapt to your computer. Choose Auto, Performance, Quality or Custom in plot settings.
+
+### Bug fixes
+
+- Dense voltage and charge balance overviews retain more cycle peaks and dips. Zooming into a voltage trace starts fetching detail during the transition.
+
 ## 0.29.0-alpha.85 - 2026-12-12
 
 ### Bug fixes

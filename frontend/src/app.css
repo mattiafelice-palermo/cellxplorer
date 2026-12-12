@@ -8,6 +8,56 @@ body {
   margin: 0;
 }
 
+.cx-app-header::after {
+  content: "";
+  position: absolute;
+  inset-inline: var(--app-shell-navbar-offset, 0px) 0;
+  bottom: 0;
+  border-bottom: 1px solid var(--app-shell-border-color);
+  pointer-events: none;
+  transition: inset-inline-start var(--app-shell-transition-duration) var(--app-shell-transition-timing-function);
+}
+
+.cx-caption {
+  display: flex;
+  align-items: center;
+  padding-left: 12px;
+  background: var(--mantine-color-body);
+  border-bottom: 1px solid var(--mantine-color-default-border);
+  user-select: none;
+}
+.cx-caption-drag { flex: 1; align-self: stretch; }
+.cx-caption > button[aria-label]:not(.mantine-ActionIcon-root) {
+  height: 100%;
+  width: 46px;
+  padding: 0;
+  background: transparent;
+  color: var(--mantine-color-text);
+  border: 0;
+  font: 11px "Segoe Fluent Icons", "Segoe MDL2 Assets", sans-serif;
+}
+.cx-caption > button[aria-label]:not(.mantine-ActionIcon-root):hover {
+  background: var(--mantine-color-default-hover);
+}
+.cx-caption > button.cx-caption-close[aria-label]:hover {
+  background: #c42b1c;
+  color: white;
+}
+@media (forced-colors: none) {
+  :root {
+    --cx-scroll-thumb: color-mix(in srgb, var(--mantine-primary-color-5) 74%, var(--mantine-color-body));
+    scrollbar-color: var(--cx-scroll-thumb) transparent;
+  }
+  :where(body, body *) { scrollbar-width: thin; }
+  .mantine-ScrollArea-scrollbar .mantine-ScrollArea-thumb {
+    background-color: var(--cx-scroll-thumb);
+    border-radius: 8px;
+  }
+  .mantine-ScrollArea-scrollbar:hover .mantine-ScrollArea-thumb {
+    background-color: var(--mantine-primary-color-6);
+  }
+}
+
 .cx-channel-badge {
   font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   font-weight: 600;
@@ -303,7 +353,7 @@ body {
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-width: thin;
-  scrollbar-color: var(--mantine-primary-color-4) transparent;
+  scrollbar-color: inherit;
 }
 
 .cx-vertical-scroll::-webkit-scrollbar {

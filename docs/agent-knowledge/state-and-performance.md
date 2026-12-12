@@ -1602,8 +1602,14 @@ unchanged. Unknown result kinds fail closed instead of falling back to a broad w
   Plotly's axis offsets are in the element's own pixels while `getBoundingClientRect` and
   pointer positions are on screen; divide by `cssZoomScale(rect.width, offsetWidth)` or a pan
   moves the data about 10% further than the pointer.
-- **Continuous Time/Capacity margin** (`timeCapacityPanMargin.ts`): a detail request asks for the
-  view plus one view width on each side. The refine route's `detail_width` (≤ 3 ×
+- **Interactive time density** (Spec 135.2). `displayQuality.ts` selects a reference width
+  and per-Cell ceiling for the query. Use both in the key and request. Saved plots retain
+  their authored settings. Count expanded resident Cells when dividing the shared budget,
+  including on refinement. Hiding a series must not trigger a recompute. A viewport image
+  may have fewer series than its overview. Plan from the visible plot and carry over
+  off-screen legend rows only when all their x values lie strictly beyond the same edge.
+- **Continuous Time/Capacity margin** (`timeCapacityPanMargin.ts`). An initial box zoom
+  requests a tenth of a view on either side, live pan and wheel refills one view per side. The refine route's `detail_width` (≤ 3 ×
   `viewport_width`) only widens the point budget; `viewport_width` stays the overview's own
   width because it is the overview identity a refinement belongs to (widening it made every
   response look stale). A refill during a gesture is one complete request, held until the

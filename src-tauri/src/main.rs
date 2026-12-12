@@ -74,7 +74,8 @@ fn apply_window_frame_color_to_hwnd(hwnd: *mut std::ffi::c_void, channel: AppCha
     const DWMWA_CAPTION_COLOR: u32 = 35;
     const DWMWA_TEXT_COLOR: u32 = 36;
 
-    set_dwm_color(hwnd, DWMWA_BORDER_COLOR, frame_color);
+    const DWMWA_COLOR_NONE: u32 = 0xffff_fffe;
+    set_dwm_color(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
     set_dwm_color(hwnd, DWMWA_CAPTION_COLOR, frame_color);
     set_dwm_color(hwnd, DWMWA_TEXT_COLOR, WHITE);
 }

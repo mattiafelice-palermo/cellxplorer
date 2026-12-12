@@ -982,8 +982,9 @@ def _cell_result(
         else:
             visible_values = ~plot_mask & np.isfinite(primary_values)
         with time_capacity_path.timed_stage(diagnostics, "display_downsampling"):
-            take = analysis_engine._downsample_indices(
-                len(raw), request.display_max_points_per_cell, visible_values, envelope_series
+            take = analysis_engine.time_overview_indices(
+                settings, raw["cycle"].to_numpy(), display_x, request.display_max_points_per_cell,
+                visible_values, envelope_series,
             )
         take = np.union1d(take, analysis_engine.time_capacity_boundary_sample_rows(raw, source_boundary_indices))
         if settings["view"] == "voltage_current" and settings["display_mode"] != "consecutive":
@@ -1442,10 +1443,13 @@ def _build_jobs(
     visible_count = sum(1 for job in jobs if not job.descriptor.excluded)
     width = max(320, min(10000, int(viewport_width or 1200)))
     configured = max(100, settings["max_points_per_cell"])
+    time_detail = refinement and settings["x_axis"] == "time"
     display_max = (
         configured
-        if refinement or precision == "full" or not compact
-        else analysis_engine.time_capacity_display_budget(configured, width, visible_count)
+        if (refinement and not time_detail) or precision == "full" or not compact
+        else analysis_engine.time_capacity_display_budget(
+            configured, viewport_width or width, visible_count, detail=time_detail,
+        )
     )
     calc_version = analysis_engine.CALC_VERSION
     if provenance and not use_current_versions:

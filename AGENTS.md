@@ -266,6 +266,7 @@ Cellxplorer/
 │           ├── mcp_calc_jobs.py    Long task calculations as background jobs with a bounded wait (Spec 126.13)
 │           ├── mcp_resources.py    cellxplorer:// resources served through the read tools (Spec 126.13)
 │           ├── mcp_prompts.py      Four ready-made MCP prompts (Spec 126.13)
+│           ├── cycle_sampling.py   Bounded original-row selection for time overviews and detail (Spec 135.2)
 │           ├── cycles_compute.py   Cycles compute without an Analysis row, shared by route and MCP (Spec 126.2)
 │           ├── chargeability.py    Semantic chargeability matching and curve extraction
 │           ├── rate_capability.py  Rate-sweep recognition and CC capacity extraction
@@ -343,6 +344,7 @@ Cellxplorer/
 │   │   │   ├── IndexedSearchFilters.tsx Searchable filter sections and saved searches (Spec 064)
 │   │   │   ├── SearchIndexProgress.tsx Shared discovery/header progress bar
 │   │   │   ├── FileSearchSettings.tsx Chosen roots, indexing and refresh controls
+│   │   │   ├── DesktopTitleBar.tsx Desktop caption controls after startup (Spec 135.2)
 │   │   │   ├── NavigationWarmupDebugButton.tsx Temporary Cell-preparation progress/debug panel
 │   │   │   ├── DestructiveImpactModal.tsx
 │   │   │   ├── FolderTree.tsx
@@ -391,6 +393,7 @@ Cellxplorer/
 │   │   │       │   │   │                   timeCapacityZoomScope.ts (samples that reset zoom memory, Spec 123)
 │   │   │       │   │   │                   timeCapacityDerivedCurrent.ts (CV current origin label and units, Spec 131)
 │   │   │       │   │   │                   timeCapacityPanMargin.ts (Continuous time pan margin, Spec 133)
+│   │   │       │   │   │                   displayQuality.ts, useDisplayQuality.ts and timeZoomMotion.ts (Spec 135.2)
 │   │   │       │   │   └── dcir/  DCIR card and policies, including dcirUnitPolicy.ts (mΩ/Ω display, Spec 123)
 │   │   │       │   ├── plotting/   Shared plot presentation, export, runtime, and style modules,
 │   │   │       │   │               including plotEntrance.ts (first-draw entrance, Spec 122)
@@ -467,6 +470,7 @@ Cellxplorer/
 │                                   thumbnailMemory.test.ts (bounded last-shown thumbnails, Spec 132.6);
 │                                   cellPickerColumns, plotToolbar, plotNavigation, plotEditTargets, sampleFolders and
 │                                   sampleRowDrawing tests (Spec 133)
+│                                   displayQuality.test.ts (device tiers, budget and box zoom, Spec 135.2)
 ├── tests/                          Python backend and domain tests
 │   ├── test_time_budget.json       Per-test (100 ms) and per-module (2 s) time budget and its justified exceptions (Spec 134)
 │   ├── biologic_mpr_fixture.py     Synthetic BioLogic MPR/GCPL byte fixtures (Specs 041.1/041.2)
@@ -571,6 +575,7 @@ Cellxplorer/
 │   │                                analysis_engine/Parent-034-guard/cache-key resolution (Spec 040.5)
 │   ├── test_rate_capability_corpus.py  End-to-end synthetic detector corpus
 │   ├── test_raw_cache_layout.py    Versioned raw row-group/index and selective-read tests (Spec 050.2)
+│   ├── test_cycle_sampling.py      Time display sampling, fallback and point budget (Spec 135.2)
 │   ├── test_time_capacity_path.py  Indexed Time/Capacity planning and selective-read tests (Spec 050.3)
 │   ├── test_time_capacity_plan_memo.py Bounded source-plan reuse and live invalidation (Spec 059)
 │   ├── test_downsample_indices.py Exact extrema/index parity for batched downsampling (Spec 059)

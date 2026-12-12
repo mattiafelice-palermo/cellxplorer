@@ -277,7 +277,13 @@ not as a replacement for an unfamiliar action label.
 
 The application shell is an invariant:
 
-- header: 52 px before UI zoom;
+- The action row is 52 px before UI zoom. On a ready Windows desktop add a 46 px
+  unscaled caption above it with just the sidebar toggle, drag area and window buttons.
+  The divider below the action row starts at the sidebar offset and spans the whole window
+  when collapsed. Use the shell header height for sticky content. In browser mode keep the
+  sidebar toggle in the action row.
+- Native scrollbars and Mantine ScrollArea thumbs use the channel accent. Respect system
+  forced colors.
 - navigation width: 290 px before UI zoom;
 - main content padding: `md`;
 - UI zoom applies to chrome/layout, not to scientific export dimensions.

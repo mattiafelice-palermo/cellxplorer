@@ -7,6 +7,7 @@ import {
   timeCapacityCycleRangeForViewport,
   timeCapacityRefinementChunks,
   mergeTimeCapacityRefinementChunks,
+  includeOffscreenLegendRows,
   timeCapacityOverviewExtent,
   timeCapacityRefinementCanSchedule,
   timeCapacityRefinementDisplayIsCompatible,
@@ -22,6 +23,17 @@ import {
   timeCapacityViewportSummaryFromIndex,
   timeCapacityViewportContains,
 } from "../src/features/analyses/editor/families/time-capacity/timeCapacityRefinementPolicy.ts";
+
+test("viewport export retains only proven offscreen legend rows", () => {
+  const overview = result();
+  const detail = result();
+  detail.cell_traces = [];
+  assert.deepEqual(includeOffscreenLegendRows(detail, overview, [44, 33]).cell_traces, overview.cell_traces);
+  assert.deepEqual(includeOffscreenLegendRows(detail, overview, [2, 3]).cell_traces, [overview.cell_traces[1]]);
+  assert.deepEqual(detail.cell_traces, []);
+  const exact = result();
+  assert.equal(includeOffscreenLegendRows(exact, overview, [1, 2]).cell_traces[0], exact.cell_traces[0]);
+});
 
 function result(): TimeCapacityResult {
   return {

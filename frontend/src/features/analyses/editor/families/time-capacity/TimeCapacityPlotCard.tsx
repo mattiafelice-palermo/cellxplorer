@@ -1,3 +1,6 @@
+import { armTimeZoom } from "./timeZoomMotion";
+import { setDisplayQuality, useDisplayQuality, useTimeDisplayPlan } from "./useDisplayQuality";
+import type { DisplayQuality } from "./displayQuality";
 import { postTimeCapacity, supportsDayCoordinates } from "../../../../../api";
 import { withMprReadNotice } from "../../plotting/mprReadNotice";
 import { PLOT_TIME_UNITS, secondsPerPlotTimeUnit } from "../../../../../plotTimeUnits";
@@ -168,6 +171,7 @@ import {
   TimeCapacityDetailCache,
   timeCapacityBufferedRefinementViewport,
   mergeTimeCapacityRefinementChunks,
+  includeOffscreenLegendRows,
   timeCapacityRefinementCanSchedule,
   timeCapacityRefinementDisplayIsCurrent,
   timeCapacityRefinementWorthwhile,
@@ -1311,6 +1315,7 @@ function TimeCapacityVoltageChannelSelector({
   options: { value: VoltageChannel; label: string }[];
   value: VoltageChannel[];
   voltageChannels?: TimeCapacityResult["voltage_channels"];
+  effectiveLimit?: number;
   onChange: (value: VoltageChannel[]) => void;
 }) {
   const combobox = useCombobox({
@@ -1397,11 +1402,24 @@ function TimeCapacityVoltageChannelSelector({
 }
 
 
+// Only the request and its matching refinement get the device budget.
+function withDisplayLimit(spec: AnalysisSpec, limit?: number): AnalysisSpec {
+  if (!limit || spec.computation.time_capacity?.max_points_per_cell === limit) return spec;
+  return { ...spec, computation: { ...spec.computation,
+    time_capacity: { ...timeCapacityConfig(spec), max_points_per_cell: limit } } };
+}
+
+function supportsAdaptiveDisplay(cfg: TimeCapacityConfig) {
+  return cfg.x_axis === "time" && cfg.display_mode === "consecutive" &&
+    !cfg.cycles.length && (cfg.view === "voltage_current" || cfg.view === "charge_balance");
+}
+
 export const TimeCapacitySettings = memo(function TimeCapacitySettings({
   spec,
   update,
   resetAxis,
   voltageChannels,
+  effectiveLimit,
   selectedCells,
 }: {
   spec: AnalysisSpec;
@@ -1409,9 +1427,11 @@ export const TimeCapacitySettings = memo(function TimeCapacitySettings({
   resetAxis: (spec: AnalysisSpec, axis: "x_axis" | "y_axis") => void;
   /** Live per-selection availability from the current Time/Capacity result. */
   voltageChannels?: TimeCapacityResult["voltage_channels"];
+  effectiveLimit?: number;
   selectedCells: SelectedCellCycleSummary[];
 }) {
   const cfg = timeCapacityConfig(spec);
+  const quality = useDisplayQuality(cfg.max_points_per_cell);
   // Only offer electrode potentials that actually have data for the current
   // selection — never a disabled/greyed entry that merely advertises a
   // feature no selected source has (spec 040.4). An ordinary two-electrode
@@ -1696,16 +1716,35 @@ export const TimeCapacitySettings = memo(function TimeCapacitySettings({
           </Accordion.Control>
           <Accordion.Panel>
             <Stack gap="xs">
-              <DebouncedNumberInput
-                label="Adaptive display point budget"
-                description="Limits interactive preview density only. Data exports always use full resolution."
+              {supportsAdaptiveDisplay(cfg) && <Select
+                label="Display quality on this device"
+                value={quality}
+                allowDeselect={false}
+                data={[
+                  { value: "auto", label: "Auto" },
+                  { value: "performance", label: "Performance" },
+                  { value: "quality", label: "Quality" },
+                  { value: "custom", label: "Custom" },
+                ]}
+                onChange={value => value && setDisplayQuality(value as DisplayQuality)}
+              />}
+              {(!supportsAdaptiveDisplay(cfg) || quality === "custom") && <DebouncedNumberInput
+                label="Maximum points per cell"
                 min={100}
+                max={120000}
                 step={500}
                 value={cfg.max_points_per_cell}
                 onCommit={(value) =>
                   updateTime((next) => void (next.max_points_per_cell = value ?? 4000))
                 }
-              />
+              />}
+              <Text size="xs" c="dimmed">
+                {effectiveLimit ? `Overview budget · ${effectiveLimit.toLocaleString()} points per cell. ` : ""}
+                {supportsAdaptiveDisplay(cfg) && quality === "auto"
+                  ? "Adapts on the next plot or cycle range using device speed and plot size. "
+                  : "Large selections share a total point budget. "}
+                Data exports are independent of this preview.
+              </Text>
             </Stack>
           </Accordion.Panel>
         </Accordion.Item>
@@ -1714,7 +1753,7 @@ export const TimeCapacitySettings = memo(function TimeCapacitySettings({
   );
 }, (previous, next) => {
   if (previous.update !== next.update || previous.resetAxis !== next.resetAxis ||
-      previous.voltageChannels !== next.voltageChannels || previous.selectedCells !== next.selectedCells) return false;
+      previous.effectiveLimit !== next.effectiveLimit || previous.voltageChannels !== next.voltageChannels || previous.selectedCells !== next.selectedCells) return false;
   // This panel displays settings, not the independently mounted cycle range.
   // Its handlers always read the current spec through update's functional
   // callback, so skipping a range-only edit cannot capture an obsolete range.
@@ -1736,6 +1775,7 @@ function TimeCapacityPlotCardView({
   update,
   onReadyChange,
   onVoltageChannelsChange,
+  onLimitChange,
   edited = false,
   onNewPlot,
   newPlotEnabled = false,
@@ -1760,6 +1800,7 @@ function TimeCapacityPlotCardView({
   /** Bubbles the live result's per-selection voltage-channel availability up
    * so the sample-panel settings (rendered as a sibling, not a child) can
    * show the same options the plot itself just computed. */
+  onLimitChange?: (effective?: number) => void;
   onVoltageChannelsChange?: (channels: TimeCapacityResult["voltage_channels"]) => void;
   edited?: boolean;
   onNewPlot?: () => void;
@@ -1810,6 +1851,8 @@ function TimeCapacityPlotCardView({
   useEffect(() => cancelRefinementReveal(), [spec, cancelRefinementReveal]);
   const refinementAbortRef = useRef<AbortController | null>(null);
   const plotDivRef = useRef<HTMLElement | null>(null);
+  const [displayGraph, setDisplayGraph] = useState<HTMLElement | null>(null);
+  const zoomMotion = useRef<ReturnType<typeof armTimeZoom>>(null);
   const familyActivity = usePlotFamilyActivity();
   const pairingMode = spec.computation.cycle_pairing ?? "programmed";
   const pairingSelection = JSON.stringify([spec.selection.entries, pairingMode]);
@@ -2207,6 +2250,10 @@ function TimeCapacityPlotCardView({
       ? committedNavigationRequest.range
       : null;
 
+  useEffect(() => () => zoomMotion.current?.cancel(), [active, spec, displayGraph]);
+  const displayPlan = useTimeDisplayPlan(displayGraph, active, cfg.max_points_per_cell,
+    programmedMaximum ?? 0, navigationResetKey, JSON.stringify([cfg.view, cfg.cycle_start, cfg.cycle_end]));
+  const adaptive = supportsAdaptiveDisplay(cfg) && !panBufferRequestActive && !previewRequest;
   const requestSpec = useMemo(() => {
     if (panBufferRequestActive && panRequest) {
       return timeCapacitySpecWithPreview(
@@ -2235,10 +2282,10 @@ function TimeCapacityPlotCardView({
   // input for the ordinary Time/Capacity request. Keep the live requestSpec
   // for rendering, then use this neutral copy consistently for both query
   // identity and the request body.
-  const scientificRequestSpec = useMemo(
-    () => timeCapacityScientificRequestSpec(requestSpec),
-    [requestSpec],
-  );
+  const scientificRequestSpec = useMemo(() => {
+    const neutral = timeCapacityScientificRequestSpec(requestSpec);
+    return adaptive ? withDisplayLimit(neutral, displayPlan.limit) : neutral;
+  }, [requestSpec, adaptive, displayPlan.limit]);
   const previewQueryRange = previewRequest?.range ?? null;
   // Read alongside `requestSpec` so the value the query body sends always
   // describes the same request the query key was built from.
@@ -2253,11 +2300,11 @@ function TimeCapacityPlotCardView({
   const stackedModeRef = useRef(cfg.stacked);
   const stackedModeChanged = stackedModeRef.current !== cfg.stacked;
   stackedModeRef.current = cfg.stacked;
-  // Keep cache identity stable across restarts, window sizes and style-panel
-  // changes. Point density is controlled solely by max_points_per_cell.
+  // Use stable reference-width tiers for the shared backend cap. Never
+  // change a request in response to an individual frame or visibility edit.
   const viewportWidth = panBufferRequestActive
     ? TIME_CAPACITY_BUFFER_VIEWPORT_WIDTH
-    : TIME_CAPACITY_COMMITTED_VIEWPORT_WIDTH;
+    : adaptive ? displayPlan.width : TIME_CAPACITY_COMMITTED_VIEWPORT_WIDTH;
   // Keep this separate from dataSignature. Range and point-density changes
   // may retain the old compact result while the replacement is fetched, but
   // a semantic/display change must never relabel that result temporarily.
@@ -2605,6 +2652,10 @@ function TimeCapacityPlotCardView({
     retainPanResult,
   );
   const currentResult = retainedQueryResult;
+  const effectiveLimit = currentResult?.rendering?.max_points_per_cell;
+  useEffect(() => {
+    if (active && !transientPreviewRequest) onLimitChange?.(effectiveLimit);
+  }, [active, transientPreviewRequest, onLimitChange, effectiveLimit]);
   const resultIsCompatibleFallback = !queryResult && Boolean(compatibleResultFallback);
   const resultIsRetainedPanFallback =
     !queryResult && !resultIsCompatibleFallback && Boolean(retainedQueryResult);
@@ -2755,7 +2806,8 @@ function TimeCapacityPlotCardView({
   // across that display-only edit; the live selection is applied below with a
   // lightweight Plotly restyle operation.
   const scientificRenderSpec = useMemo(
-    () => timeCapacityScientificRequestSpec(renderSpec),
+    () => withDisplayLimit(timeCapacityScientificRequestSpec(renderSpec),
+      currentResult?.rendering?.configured_max_points_per_cell),
     // A newly requested range is not a new displayed figure. Keep the old
     // trace/layout identity until its replacement result actually arrives.
     [currentResult, viewSignature],
@@ -2802,10 +2854,9 @@ function TimeCapacityPlotCardView({
     () => {
       if (!currentResult || selectedVoltageUnavailable) return [];
       // The ordinary view keeps hidden samples in its stable Plotly data
-      // array, so exports use the separately filtered visible view. A viewport
-      // refinement is the only case in which the plot is showing a different
-      // result from the export source.
-      if (plotResult === currentResult) return visiblePlotTraces;
+      // array. Time detail can drop entire Cells outside the viewport.
+      // Preview and layer planning must follow the actual live legend.
+      if (plotResult === currentResult || renderCfg.x_axis === "time") return visiblePlotTraces;
       return timeCapacityTracesForResult(currentResult, renderSpec);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3363,6 +3414,7 @@ function TimeCapacityPlotCardView({
   const rememberPlotDiv = (graphDiv: unknown) => {
     const element = graphDiv as HTMLElement;
     plotDivRef.current = element;
+    setDisplayGraph(element);
     const next = { width: element.clientWidth, height: layout.height ?? element.clientHeight };
     setPlotSize((current) =>
       current && current.width === next.width && current.height === next.height ? current : next
@@ -3466,7 +3518,7 @@ function TimeCapacityPlotCardView({
   };
 
   // The detail request of a completed gesture and, Spec 133 C, of a pan frame nearing the edge
-  // of the loaded margin. Continuous time asks for one view width more on each side, with a
+  // of the loaded margin. Continuous time asks for up to one more view width per side, with a
   // point budget that keeps the view as detailed as before. Generations and AbortController
   // keep it latest-wins.
   const panMarginEligible = timeCapacityPanMarginEligible(scientificRenderSpec);
@@ -3475,8 +3527,11 @@ function TimeCapacityPlotCardView({
     viewportSummary: ReturnType<typeof timeCapacityViewportSummaryFromIndex> | null,
     reveal: boolean,
   ) => {
+    // A cold box zoom needs the target first. Keep a little pan room
+    // and use the normal full margin on the first live pan or wheel frame.
+    const shortMargin = reveal && !refinementCoverageRef.current && !cfg.stacked;
     const requestViewport = panMarginEligible
-      ? timeCapacityMarginViewport(viewport, viewportSummary?.overview ?? null)
+      ? timeCapacityMarginViewport(viewport, viewportSummary?.overview ?? null, shortMargin ? 0.1 : undefined)
       : viewport;
     const requestSummary = requestViewport === viewport
       ? viewportSummary
@@ -3491,7 +3546,7 @@ function TimeCapacityPlotCardView({
       ? detailCacheRef.current.get(currentResultRef.current, compatibilitySignature, requestViewport, cycleRange)
       : null;
     // Spec 133 C: loaded detail that still holds the view stays shown while more loads.
-    if (!cached && !(panMarginEligible && timeCapacityViewportContains(refinementCoverageRef.current, viewport))) {
+    if (!cached && !(cfg.x_axis === "time" && timeCapacityViewportContains(refinementCoverageRef.current, viewport))) {
       clearDisplayedRefinement();
     }
     if (
@@ -3523,7 +3578,7 @@ function TimeCapacityPlotCardView({
         // first chunk of a widened range is the off-screen left margin: shown alone it would
         // blank the view, and its coverage would claim the whole margin. Until it lands the
         // plot keeps the detail it has, or the overview.
-        const chunks = reveal && !panMarginEligible ? timeCapacityRefinementChunks(cycleRange) : [cycleRange];
+        const chunks = reveal && cfg.x_axis !== "time" ? timeCapacityRefinementChunks(cycleRange) : [cycleRange];
         let foregroundCached = false;
         try {
           for (let index = 0; index < chunks.length; index += 1) {
@@ -3532,8 +3587,8 @@ function TimeCapacityPlotCardView({
             const response = await postTimeCapacity<TimeCapacityRefinementResult>(
               `/api/analyses/${analysisId}/time-capacity/refine`,
               {
-                // Fetch the first few cycles as soon as possible, then
-                // append larger adjacent windows while holding the axes.
+                // Time views keep the whole previous trace until all visible
+                // cycles arrive together. Capacity views stream in batches.
                 // Analysis-sample visibility remains live render state.
                 spec: scientificRenderSpec,
                 viewport_x_min: requestViewport.min,
@@ -3619,6 +3674,23 @@ function TimeCapacityPlotCardView({
     }
   };
 
+  // A quality edit replaces the overview identity but keeps the user's
+  // axes. Refill that one remembered time viewport when the new result
+  // arrives, without treating any Plotly redraw as another gesture.
+  const priorDensity = useRef<string | null>(null);
+  useEffect(() => {
+    if (!active || !adaptive || timeResult.isPlaceholderData || !queryResult || queryResult !== currentResult) return;
+    const density = JSON.stringify([viewportWidth, requestCfg.max_points_per_cell]);
+    const changed = priorDensity.current !== null && priorDensity.current !== density;
+    priorDensity.current = density;
+    if (!changed || !zoom.held().x || !timeCapacityRefinementCanSchedule(active, scientificRenderSpec)) return;
+    const axis = (plotDivRef.current as { _fullLayout?: { xaxis?: { range?: number[] } } } | null)?._fullLayout?.xaxis;
+    if (!axis?.range || axis.range.length !== 2 || !axis.range.every(Number.isFinite)) return;
+    const view = { min: Math.min(...axis.range), max: Math.max(...axis.range) };
+    const summary = timeCapacityViewportSummaryFromIndex(viewportIndexRef.current, view);
+    if (timeCapacityRefinementWorthwhile(summary?.overview ?? null, view)) requestRefinement(view, summary, true);
+  }, [active, adaptive, viewportWidth, requestCfg.max_points_per_cell, queryResult, currentResult, timeResult.isPlaceholderData]);
+
   // Spec 133 C: each frame of a pan or wheel zoom in Continuous time. Detail the view has left
   // gives way to the overview (never a gap), and more is asked for near the loaded edge.
   // Stacked plots wait for the gesture to end: matched axes cannot keep a live view across
@@ -3634,7 +3706,9 @@ function TimeCapacityPlotCardView({
     const waiting = pendingCoverageRef.current ?? heldRefillRef.current?.coverage ?? null;
     const decision = timeCapacityPanMarginDecision(view, refinementCoverageRef.current, waiting, overview);
     if (decision.showOverview && refinedResult) clearDisplayedRefinement();
-    if (!decision.refill) return;
+    // Use the first eligible wheel frame for a cold zoom. Do not restart
+    // pending work on every animation frame (settlement checks the target).
+    if (!decision.refill && (refinementCoverageRef.current || waiting)) return;
     const summary = timeCapacityViewportSummaryFromIndex(viewportIndexRef.current, view);
     if (!timeCapacityRefinementWorthwhile(summary?.overview ?? null, view)) return;
     requestRefinement(view, summary, false);
@@ -3642,6 +3716,7 @@ function TimeCapacityPlotCardView({
 
   const handlePlotRelayout = (event: Readonly<Plotly.PlotRelayoutEvent>) => {
     const pointerDriven = zoom.onRelayout(event);
+    if (pointerDriven) zoomMotion.current?.play();
     if (pointerDriven) setPlotViewportChangeKey((current) => current + 1);
     const relayout = event as Record<string, unknown>;
     const axisPrefixes = cfg.stacked ? ["xaxis", "xaxis2"] : ["xaxis"];
@@ -3979,7 +4054,9 @@ function TimeCapacityPlotCardView({
           max_points_per_cell: timeCapacityExportPointBudget(pixelWidth, currentResult?.cell_traces?.length ?? 1),
         },
       );
-      const traces = timeCapacityTracesForResult(detail, renderSpec);
+      const imageResult = range && plotResult && renderCfg.x_axis === "time" && renderCfg.display_mode === "consecutive"
+        ? includeOffscreenLegendRows(detail, plotResult, range) : detail;
+      const traces = timeCapacityTracesForResult(imageResult, renderSpec);
       return traces.length ? traces : null;
     } catch {
       return null;
@@ -4188,8 +4265,12 @@ function TimeCapacityPlotCardView({
         ) : (
           <Box
             ref={containerRef}
-            onPointerDownCapture={() => {
+            onWheelCapture={() => zoomMotion.current?.cancel()}
+            onPointerDownCapture={(event) => {
+              zoomMotion.current?.cancel();
               cancelRefinementReveal();
+              zoomMotion.current = !heldFigure && !cfg.stacked && cfg.x_axis === "time" && cfg.view === "voltage_current"
+                ? armTimeZoom(plotDivRef.current, event.nativeEvent) : null;
               zoom.armOnPointerDown();
             }}
             data-tc-fit-y-hint={yOutOfView ? "on" : undefined}

@@ -29,6 +29,25 @@ function traceIdentity(trace: TimeCapacityTrace): string {
   return `${trace.cell_id}:${trace.group_id ?? ""}:${trace.label}`;
 }
 
+/** An off-screen Cell can be present in the pan margin or overview legend
+ * and absent from the narrower image query. Keep that legend entry only
+ * when every displayed x lies strictly outside the image on the same side.
+ * Never fill a gap/missing in-range measurement with a preview sample. */
+export function includeOffscreenLegendRows(detail: TimeCapacityResult, shown: TimeCapacityResult,
+  range: number[]): TimeCapacityResult {
+  const low = Math.min(...range), high = Math.max(...range);
+  const existing = new Map(detail.cell_traces.map(row => [traceIdentity(row), row]));
+  const rows = shown.cell_traces.map(row => {
+    const exact = existing.get(traceIdentity(row));
+    existing.delete(traceIdentity(row));
+    if (exact?.cycle.length) return exact;
+    const x = row.display_x;
+    if (x?.length && (x.every(v => v != null && v < low) || x.every(v => v != null && v > high))) return row;
+    return exact;
+  }).filter((row): row is TimeCapacityTrace => !!row);
+  return { ...detail, cell_traces: [...rows, ...existing.values()] };
+}
+
 /** Merge successive cycle batches without changing the plotted overview axes. */
 export function mergeTimeCapacityRefinementChunks(
   chunks: readonly TimeCapacityRefinementResult[],

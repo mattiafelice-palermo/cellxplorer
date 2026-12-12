@@ -5,6 +5,9 @@
 Follow-up child [135.1 — Presentation PNGs, larger text and legend layout](135.1-presentation-pngs-and-legends.md) is implemented through Alpha.85 on the same branch.
 Review document: [135.1 verification and screenshots](reviews/135.1-presentation-pngs-and-legends-review.md).
 
+Follow-up child [135.2 — Desktop frame and adaptive time plots](135.2-desktop-and-adaptive-rendering.md) is implemented through Alpha.86.
+Review document: [135.2 verification and screenshots](reviews/135.2-desktop-and-adaptive-rendering-review.md).
+
 The owner authorized `codex/135-startup-and-analysis` from main while 134 remains open. This branch is separate. The [visual guide](../agent-knowledge/visual-style-guide.md) applies. Written requirements take precedence over mockups. Keep private recordings, paths and identifiable screenshots outside the repository.
 
 ## A. Recover a background launch
