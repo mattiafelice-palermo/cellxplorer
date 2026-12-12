@@ -224,12 +224,13 @@ class PreflightWorkflowTests(unittest.TestCase):
         self.assertIn("if: github.event_name == 'push'", self.job)
         self.assertIn("Documentation-only quick pass", self.job)
         skip = "if: steps.docs.outputs.docs_only != 'true'"
-        for step in ("Set up Node.js", "Install backend dependencies", "Install frontend dependencies",
-                     "Run CellXplorer preflight"):
+        steps = ("Set up Node.js", "Install backend dependencies", "Install frontend dependencies",
+                 "Build the locked updater signature verifier", "Run CellXplorer preflight")
+        for step in steps:
             with self.subTest(step=step):
                 block = self.job.split(f"name: {step}", 1)[1][:200]
                 self.assertIn(skip, block)
-        self.assertEqual(self.job.count(skip), 4)
+        self.assertEqual(self.job.count(skip), len(steps))
 
 
 if __name__ == "__main__":
