@@ -148,6 +148,21 @@ or changing a test.
   parser, patch, build, approval generation and byte-identity work. When comparing
   cold and warm runs, count source acquisitions, including identical source roles.
   A cold run can reuse one input within the run. All views and assertions execute again.
+- The approval command always evaluates seven checkpoints. The mutation test
+  takes its own fresh baseline in class setup. Keep each check's expected
+  projection explicit in `_checkpoint_cases`. Both capacity and efficiency
+  consume `cycles_baseline`. When changing the evaluator, compare all nine
+  complete reports and their failure lists against a full recomputation.
+- When preflight runs the Time/Capacity matrix, the verifier uses `--routine`
+  for the 30-cycle inputs even in a fresh `--full` run. A routine preflight
+  can reuse verified matrix results. Stitched rows belong to one source chain.
+  Pairing measurements and the most recent row transforms belong to one
+  pairing only. Give each consumer a separate copy. If the engine changes
+  what it reads, update `_source_inputs` (source hash, cycle, display flag,
+  ordered file identities and names) or `_capacity_inputs` (cycle, both
+  capacity counters, standby and phases). Status uses the complete series.
+  Compare the complete JSON separately for Neware alone and all available
+  cases. The full-original HTML verifier runs without these substitutions.
 
 - `tests/db_template.py`: `copy_schema(engine, metadata)` copies a schema built once per process
   with SQLite's backup API (about 5 ms instead of 40 ms for `create_all`). Copy SQLite files that
@@ -184,6 +199,11 @@ or changing a test.
   `backend/app/services/import_search_filters.py`.
 - Process pools: share one warmed pool per module where production also reuses its pool
   (`_publish_shared_pool` in `tests/test_analysis_engine.py`).
+- For MCP tests of HTTP access, bridge calls or connector lifespan, use
+  `tests/mcp_test_server.py`. Only the plotting scheduler sees a two-CPU
+  host. The server still runs real startup, access checks and connector
+  publication. Keep the actual host and worker pools for app startup and
+  parallel plot tests.
 
 ## Proven timing traps
 

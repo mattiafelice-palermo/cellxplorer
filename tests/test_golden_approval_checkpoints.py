@@ -37,6 +37,7 @@ class GoldenApprovalCheckpointTests(unittest.TestCase):
                 data_root=MODULE_DATA_ROOT, prepared=True,
             )
             cls.inputs = approval.load_checkpoint_inputs(cls.env)
+            cls.baseline = approval.build_checkpoint_report(cls.inputs)
         except Exception:
             remove_tree(MODULE_DATA_ROOT, ignore_errors=True)
             golden_analysis_support.restore_data_root_binding(PRIOR_DATA_ROOT)
@@ -51,8 +52,7 @@ class GoldenApprovalCheckpointTests(unittest.TestCase):
             golden_analysis_support.restore_data_root_binding(PRIOR_DATA_ROOT)
 
     def test_all_seven_baseline_checkpoints_match(self) -> None:
-        report = approval.build_checkpoint_report(self.inputs)
-        self.assertEqual(approval.checkpoint_failures(report), [])
+        self.assertEqual(approval.checkpoint_failures(self.baseline), [])
 
     def test_each_mutated_checkpoint_input_fails_the_command_evaluator(self) -> None:
         mutations = {
@@ -95,12 +95,32 @@ class GoldenApprovalCheckpointTests(unittest.TestCase):
                 report = approval.report_with_expected_mutation(
                     self.inputs,
                     mutation,
+                    baseline=self.baseline,
                 )
                 self.assertIs(report[checkpoint]["match"], False)
                 self.assertIn(
                     checkpoint,
                     approval.checkpoint_failures(report),
                 )
+
+    def test_one_projection_can_feed_multiple_checks_without_sharing_mutable_reports(self):
+        names = approval.MANDATORY_CHECKPOINTS
+        checks = [mock.Mock(return_value={"match": False}) for _ in names]
+        cases = {key: ("shared" if i < 2 else "other", checks[i]) for i, key in enumerate(names)}
+        inputs = {"expected": {"shared": [1], "other": [2]}}
+        original = {key: {"match": True, "values": []} for key in names}
+        with mock.patch.object(approval, "_checkpoint_cases", return_value=cases):
+            report = approval.report_with_expected_mutation(
+                inputs, lambda expected: expected["shared"].append(3), baseline=original,
+            )
+        self.assertEqual(approval.checkpoint_failures(report), list(names[:2]))
+        for check in checks[:2]:
+            check.assert_called_once_with([1, 3])
+        for check in checks[2:]:
+            check.assert_not_called()
+        report[names[2]]["values"].append(4)
+        self.assertEqual(original[names[2]]["values"], [])
+        self.assertEqual(inputs["expected"]["shared"], [1])
 
     def test_privacy_report_includes_unknown_flattened_header_fields(self) -> None:
         manifest = {

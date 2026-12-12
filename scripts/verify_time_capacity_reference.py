@@ -287,29 +287,77 @@ VIEW_DRIVERS = {
 }
 
 
+def _prepared_sources(function):
+    """A case has a private, immutable set of ordered sources and parser versions."""
+    prepared = {}
+
+    def read(refs, *args, **kwargs):
+        key = (tuple(refs), args, tuple(sorted(kwargs.items())))
+        if key not in prepared:
+            prepared[key] = function(refs, *args, **kwargs)
+        return deepcopy(prepared[key])
+
+    return read
+
+
+def _last_transform(function, inputs, clone):
+    """Share a pure row transform only for identical arguments within a pairing.
+
+    Compare values, dtypes and row order. A filter or a different preview
+    can change any of them even when the cycle selection and lengths match.
+    Keep just one private snapshot. A view can freely mutate its result.
+    """
+    previous = None
+
+    def transform(*args, **kwargs):
+        nonlocal previous
+        key, columns = inputs(*args, **kwargs)
+        if previous is not None:
+            last_key, last_columns, result = previous
+            if key == last_key and all(
+                left.equals(right) for left, right in zip(columns, last_columns, strict=True)
+            ):
+                return clone(result)
+        result = function(*args, **kwargs)
+        previous = key, tuple(column.copy() for column in columns), clone(result)
+        return result
+
+    return transform
+
+
+def _source_inputs(frame, files):
+    # Keep in sync with analysis_engine.source_columns.
+    names = tuple(c for c in ("source_hash", "source_cycle", "display_only_cycle") if c in frame)
+    key = len(frame), names, tuple((f.hash, f.filename) for f in files)
+    return key, tuple(frame[c] for c in names)
+
+
+def _capacity_inputs(frame, phases):
+    # Keep in sync with time_capacity_derived.phase_capacity and capacity_phases.
+    names = tuple(c for c in ("cycle", "charge_capacity_mah", "discharge_capacity_mah",
+                              "maccor_standby_phase") if c in frame)
+    return (len(frame), names, tuple(phases)), tuple(frame[c] for c in names)
+
+
 @contextmanager
 def prepared_pairing():
-    """Share input preparation within one pairing. Every view gets its own mutable copy."""
-    from app.services import analysis_cycle_pairing, stitch
+    """Recompute all views, coordinates, shading, projections and comparisons."""
+    from app.services import analysis_cycle_pairing, analysis_engine as engine
 
-    def once(function):
-        prepared = {}
-
-        def read(refs, *args, **kwargs):
-            key = (tuple(refs), args, tuple(sorted(kwargs.items())))
-            if key not in prepared:
-                prepared[key] = function(refs, *args, **kwargs)
-            return deepcopy(prepared[key])
-
-        return read
-
-    with (patch.object(stitch, "stitch_raw", once(stitch.stitch_raw)),
-          patch.object(analysis_cycle_pairing, "measurements", once(analysis_cycle_pairing.measurements))):
+    with (
+        patch.object(analysis_cycle_pairing, "measurements", _prepared_sources(analysis_cycle_pairing.measurements)),
+        patch.object(engine, "source_columns", _last_transform(
+            engine.source_columns, _source_inputs, lambda result: {k: v.copy() for k, v in result.items()})),
+        patch.object(engine, "_textsafe", _last_transform(
+            engine._textsafe, lambda series: (series.name, (series,)), list.copy)),
+        patch.object(engine, "_phase_capacity", _last_transform(
+            engine._phase_capacity, _capacity_inputs, np.copy)),
+    ):
         yield
 
 
 def run_matrix(db, cell, case, *, timings=None):
-    from app.services import analysis_engine
+    from app.services import analysis_engine, stitch
     spec = analysis_engine.default_spec("Reference verification")
     spec["selection"]["entries"] = [{"kind": "cell", "ref_id": cell.id}]
     config = spec["computation"].setdefault("time_capacity", {})
@@ -331,15 +379,19 @@ def run_matrix(db, cell, case, *, timings=None):
         return trace
 
     rows = []
-    for pairing in PAIRINGS:
-        started = time.monotonic()
-        if timings is None and any(path.stat().st_size > 256 * 1024**2 for path in case.paths):
-            print(f"  {pairing}: checking complete-record domains and selected half-cycles", flush=True)
-        spec["computation"]["cycle_pairing"] = pairing
-        with prepared_pairing() if timings is not None else nullcontext():
-            rows.extend(pairing_views(compute, pairing, case, routine=timings is not None))
-        if timings is not None:
-            timings[pairing] = time.monotonic() - started
+    # Pairing relabels a copy of the same acquisition rows. Keep this
+    # snapshot inside the case, never across cells or full-original reports.
+    routine = timings is not None
+    with patch.object(stitch, "stitch_raw", _prepared_sources(stitch.stitch_raw)) if routine else nullcontext():
+        for pairing in PAIRINGS:
+            started = time.monotonic()
+            if not routine and any(path.stat().st_size > 256 * 1024**2 for path in case.paths):
+                print(f"  {pairing}: checking complete-record domains and selected half-cycles", flush=True)
+            spec["computation"]["cycle_pairing"] = pairing
+            with prepared_pairing() if routine else nullcontext():
+                rows.extend(pairing_views(compute, pairing, case, routine=routine))
+            if routine:
+                timings[pairing] = time.monotonic() - started
     return rows
 
 

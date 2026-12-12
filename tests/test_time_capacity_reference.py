@@ -8,7 +8,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock
 
+from scripts import verify_time_capacity_reference as reference
 from scripts.verify_time_capacity_reference import CELL41_MANIFEST, Case, load_plot_exports, read_json, render_sample
 from scripts.run_backend_tests import reference_jobs
 from tests.reference_assets import LIMIT
@@ -19,6 +22,61 @@ MACCOR = ROOT / "data/maccor-audit"
 
 
 class ReportFigureTests(unittest.TestCase):
+    def test_prepared_measurements_respect_pairing_order_and_consumer_mutation(self):
+        load = Mock(side_effect=lambda refs, **kw: [{"labels": list(refs)}])
+        read = reference._prepared_sources(load)
+        read(["a", "b"], charge_first=True)[0]["labels"].clear()
+        self.assertEqual(read(["a", "b"], charge_first=True)[0]["labels"], ["a", "b"])
+        self.assertEqual(load.call_count, 1)
+        read(["a", "b"], charge_first=False)
+        read(["b", "a"], charge_first=False)
+        self.assertEqual(load.call_count, 3)
+
+    def test_failed_preparation_is_retried_and_a_new_case_starts_empty(self):
+        load = Mock(side_effect=[ValueError("incomplete"), ["ready"], ["later"]])
+        first = reference._prepared_sources(load)
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            first(["source"])
+        self.assertEqual(first(["source"]), ["ready"])
+        self.assertEqual(reference._prepared_sources(load)(["source"]), ["later"])
+        self.assertEqual(load.call_count, 3)
+
+    def test_row_transforms_detect_edits_and_return_independent_values(self):
+        import numpy as np
+        import pandas as pd
+
+        frame = pd.DataFrame(dict(cycle=[1, 1], charge_capacity_mah=[0., 1.],
+                                  discharge_capacity_mah=[0., 0.], source_cycle=[1, 2]))
+        phases = ["charge", "charge"]
+        compute = Mock(side_effect=lambda data, _: data.charge_capacity_mah.to_numpy(copy=True))
+        read = reference._last_transform(compute, reference._capacity_inputs, np.copy)
+        read(frame, phases)[1] = -1
+        read(frame.copy(), phases)[1] = -2
+        self.assertEqual(read(frame, phases).tolist(), [0., 1.])
+        self.assertEqual(compute.call_count, 1)
+        frame.loc[1, "charge_capacity_mah"] = 2.
+        self.assertEqual(read(frame, phases).tolist(), [0., 2.])
+        phases[0] = "rest"
+        read(frame, phases)
+        frame["maccor_standby_phase"] = ["charge", None]
+        read(frame, phases)
+        read(frame.iloc[::-1], phases)
+        read(frame.iloc[::-1].astype({"cycle": "float64"}), phases)
+        self.assertEqual(compute.call_count, 6)
+
+        source = SimpleNamespace(hash="a", filename="first")
+        project = Mock(side_effect=lambda data, files: [files[0].filename, *data.source_cycle])
+        provenance = reference._last_transform(project, reference._source_inputs, list.copy)
+        provenance(frame, [source]).clear()
+        self.assertEqual(provenance(frame, [source]), ["first", 1, 2])
+        source.filename = "second"
+        self.assertEqual(provenance(frame, [source]), ["second", 1, 2])
+        frame.loc[1, "source_cycle"] = 3
+        self.assertEqual(provenance(frame, [source]), ["second", 1, 3])
+        frame["display_only_cycle"] = [True, False]
+        provenance(frame, [source])
+        self.assertEqual(project.call_count, 4)
+
     def test_export_gallery_retains_original_bytes_and_checks_source_and_version(self):
         png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=")
         with tempfile.TemporaryDirectory() as work:

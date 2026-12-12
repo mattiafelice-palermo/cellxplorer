@@ -37,7 +37,7 @@ from app.services import (
     mcp_sessions,
     mcp_tools,
 )
-from tests import test_mcp_approvals as approvals_base
+from tests import mcp_test_server, test_mcp_approvals as approvals_base
 from tests.mcp_client_answer import call_id as new_call_id
 
 SESSION = approvals_base.SESSION
@@ -541,15 +541,7 @@ class RealServerTests(unittest.TestCase):
             "USERPROFILE": str(home),
             "HOME": str(home),
         }
-        self.server = subprocess.Popen(
-            [
-                sys.executable, "-c",
-                "import sys; sys.path.insert(0, sys.argv[1]); import uvicorn; from app.main import app; "
-                "uvicorn.run(app, host='127.0.0.1', port=int(sys.argv[2]), log_level='warning', ws='none')",
-                str(ROOT / "backend"), str(self.port),
-            ],
-            env=self.env, cwd=ROOT / "backend", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
+        self.server = mcp_test_server.launch(self.port, self.env)
         self.addCleanup(self.stop_server)
         deadline = time.monotonic() + 90
         while True:

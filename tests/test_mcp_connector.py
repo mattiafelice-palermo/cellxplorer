@@ -26,6 +26,7 @@ from app.models import ActivityEvent, Analysis, AppSetting, Cell, ReplicateGroup
 from app.routers import mcp as mcp_router
 from app.services import mcp_approvals, mcp_clients, mcp_connector, mcp_tools
 from tests.db_template import copy_schema  # noqa: E402
+from tests.mcp_test_server import serial_plot_host
 
 
 def make_session():
@@ -784,7 +785,8 @@ class LifespanTests(unittest.TestCase):
 
                     await app({"type": "lifespan", "asgi": {"version": "3.0", "spec_version": "2.0"}}, receive, send)
 
-                asyncio.run(run())
+                with serial_plot_host():
+                    asyncio.run(run())
                 self.assertEqual(seen["file"]["pid"], os.getpid())
                 self.assertNotIn("token", seen["file"])
                 self.assertIsNotNone(mcp_connector.verify_key(db, key))

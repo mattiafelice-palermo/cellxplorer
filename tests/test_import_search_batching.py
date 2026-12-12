@@ -30,10 +30,13 @@ class HeaderBatchingTests(unittest.TestCase):
         self.root = dict(id="root", path="C:\\fixture", enabled=True, generation="one")
         self.catalog.sync_roots([self.root])
         self.catalog.root_state("root", generation="one")
-        self.catalog.apply_batch("root", "one", [source(n) for n in range(600)])
         self.indexer = SearchIndexer(self.catalog, monitoring=False)
         self.job = background_jobs.create_job(kind="source_search_index", title="test", description="test", total=0)
         self.batches = []
+
+    def seed(self, count):
+        # Only the WAL and mid-pass removal checks need three 256-row chunks.
+        self.catalog.apply_batch("root", "one", [source(n) for n in range(count)])
         original = self.catalog.apply_batch
         def apply(root_id, generation, facts):
             self.batches.append([fact["canonical"] for fact in facts])
@@ -55,6 +58,7 @@ class HeaderBatchingTests(unittest.TestCase):
             return dict(db.execute("SELECT canonical, metadata_state FROM entries"))
 
     def test_no_catalog_transaction_is_open_while_headers_are_read(self):
+        self.seed(600)
         checkpoints = []
         def fake(facts, **kwargs):
             for index, fact in enumerate(facts):
@@ -69,19 +73,21 @@ class HeaderBatchingTests(unittest.TestCase):
         self.assertEqual(set(self.states().values()), {"ready"})
 
     def test_flush_size_bound_and_one_revision_per_flush(self):
+        self.seed(71)  # Two full batches, a partial batch and one unprocessed header.
         def fake(facts, **kwargs):
             for fact in list(facts)[:70]:
                 yield dict(fact, metadata_state="unavailable")
-        before = self.batches[:] if self.batches else []
         finished, warnings, progress = self.enrich(fake)
-        sizes = [len(batch) for batch in self.batches[len(before):]]
+        sizes = [len(batch) for batch in self.batches]
         self.assertEqual(sizes, [32, 32, 6])
         self.assertEqual(self.indexer.revision, 3)
         self.assertEqual(warnings, 70)
         self.assertEqual(progress["headers_completed"], 70)
-        self.assertEqual(progress["headers_total"], 600)
+        self.assertEqual(progress["headers_total"], 71)
+        self.assertEqual(self.states()[source(70)["canonical"]], "pending")
 
     def test_time_bound_flushes_while_no_result_arrives(self):
+        self.seed(3)
         self.indexer.header_flush_seconds = 0.05
         clock = Mock()
         clock.monotonic.return_value = 10.0
@@ -98,7 +104,17 @@ class HeaderBatchingTests(unittest.TestCase):
         self.assertEqual(published, [1])
         self.assertEqual([len(batch) for batch in self.batches], [1, 1])
 
+    def test_superseded_pass_never_starts_header_readers(self):
+        self.seed(1)
+        self.indexer.epoch += 1
+        reader = Mock(side_effect=AssertionError("superseded pass started a reader"))
+        self.assertEqual(self.enrich(reader), (False, 0, {}))
+        reader.assert_not_called()
+        self.assertEqual(self.batches, [])
+        self.assertEqual(self.states(), {source(0)["canonical"]: "pending"})
+
     def test_cancellation_publishes_earlier_results_only(self):
+        self.seed(5)  # Three returned, one in flight, one never dispatched.
         def fake(facts, **kwargs):
             facts = iter(facts)
             for _ in range(3):
@@ -110,10 +126,12 @@ class HeaderBatchingTests(unittest.TestCase):
         states = self.states()
         self.assertEqual(sum(state == "ready" for state in states.values()), 3)
         self.assertEqual(states[source(3)["canonical"]], "pending")
+        self.assertEqual(states[source(4)["canonical"]], "pending")
         self.assertEqual(progress["headers_completed"], 3)
         self.assertEqual(self.indexer.revision, 1)
 
     def test_candidate_removed_mid_pass_is_skipped_and_counted(self):
+        self.seed(600)
         def fake(facts, **kwargs):
             facts = iter(facts)
             first = next(facts)

@@ -1,11 +1,12 @@
 # Feature specs
 
 - [134 — Fast tests and one preflight](134-fast-tests-and-one-preflight.md).
-  **Alpha.82 on main, parent open.** All three follow-ups are on `codex/134-preflight`.
-  [Routine local preflight](reviews/134-fast-tests-and-one-preflight-review.md#verified-routine-preflight) met the revised 30 s target at 18.23 s median. The latest fresh full run took 114.24 s.
+  **Alpha.82 on main, parent open.** Children share `codex/134-preflight`.
+  [Routine local preflight](reviews/134-fast-tests-and-one-preflight-review.md#verified-routine-preflight) met the revised 30 s target at 18.23 s median. The 134.3 fresh full baseline took 114.24 s.
   - [134.1 — Reliable preflight timings and scheduling](134.1-preflight-timings-and-scheduling.md) — implemented, awaiting review.
   - [134.2 — Thirty-cycle scientific references and reusable test assets](134.2-thirty-cycle-references.md) — implemented, review at parent completion.
   - [134.3 — Reduce repeated work and qualify the full preflight](134.3-qualify-full-preflight.md) — implemented, [qualification and findings](reviews/134-fast-tests-and-one-preflight-review.md#cumulative-implementation-review-of-13411343) recorded. Independent review and owner approval pending.
+  - [134.4 — Run the complete preflight in 30 seconds](134.4-fresh-preflight.md) — in progress. The [first checkpoint](134.4-fresh-preflight.md#first-implementation-checkpoint) passed in 124.81 s with all tests fresh. The 75 s milestone remains open.
 - [133 — Plot navigation, double-click editing, Cell adder columns and sample folders](133-plot-navigation-and-cell-adder-columns.md).
   **Implemented (0.29.0-alpha.80), merged to main 2026-12-11.** Columns menu and an Added column in the Cell adder, a
   simpler plot toolbar, live Shift + drag panning with data drawn as the plot moves (except

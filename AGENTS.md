@@ -516,6 +516,7 @@ Cellxplorer/
 │   ├── test_mcp_sources_notes.py   Merge keeps or appends notes instead of refusing; AI import fills notes from Remarks (Spec 126.17 Amendment 1)
 │   ├── test_mcp_saved_analysis.py  CE legend keys, update_saved_plot, analysis deletion, out-of-range reports (Spec 126.18)
 │   ├── mcp_client_answer.py        Test helper: tool calls from an asking client, answered as the scientist would (Spec 126.20)
+│   ├── mcp_test_server.py          Real MCP server with serial plot scheduling for connector integration tests (Spec 134.4)
 │   ├── test_mcp_client_approvals.py Working guide, questions only in the client, refusals, script bridges, state binding, dismiss (Specs 126.19/126.20)
 │   ├── test_mcp_bulk_raw.py        MCP batch plots/quantities/style, thresholds, step table, raw data file and its load rules (Spec 126.16)
 │   ├── test_mcp_family_golden_parity.py MCP family values against the routes on the golden corpus (Spec 126.8)

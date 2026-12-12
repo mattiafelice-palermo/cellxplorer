@@ -46,6 +46,7 @@ from app.services import (
     mcp_sessions,
     mcp_tools,
 )
+from tests import mcp_test_server
 from tests.test_mcp_protocol import asgi_query_request, wait_for
 
 TIMEOUT = 10.0
@@ -1364,20 +1365,7 @@ class SourceRunTests(unittest.TestCase):
             "HOME": str(home),
         }
         self.env = env
-        self.server = subprocess.Popen(
-            [
-                sys.executable,
-                "-c",
-                "import sys; sys.path.insert(0, sys.argv[1]); import uvicorn; from app.main import app; "
-                "uvicorn.run(app, host='127.0.0.1', port=int(sys.argv[2]), log_level='warning', ws='none')",
-                str(ROOT / "backend"),
-                str(self.port),
-            ],
-            env=env,
-            cwd=ROOT / "backend",
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        self.server = mcp_test_server.launch(self.port, self.env)
         self.addCleanup(self.stop_server)
         self.base = f"http://127.0.0.1:{self.port}"
 

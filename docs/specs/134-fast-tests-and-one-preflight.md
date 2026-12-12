@@ -1,6 +1,6 @@
 # 134 — Fast tests and one preflight
 
-**Status:** Alpha.82 on main. All three follow-ups implemented on the shared branch.
+**Status:** Alpha.82 on main. Children 134.1–134.3 implemented, 134.4 in progress.
 Routine target met. Parent open for remaining timing targets, independent review and owner approval.
 **Review document:** [134-fast-tests-and-one-preflight-review.md](reviews/134-fast-tests-and-one-preflight-review.md).
 **Branch:** `codex/134-preflight`, continuing `feature/fast-tests` at f043d1ee including its CI fix.
@@ -15,6 +15,13 @@ runs and how tests are built. It does not change what the application does. No p
 changes are expected except small seams that let tests inject a clock, a cache or a file system,
 and each seam must leave production behaviour identical.
 
+## Full-suite follow-up, 2026-12-12
+
+The owner requested [134.4 — Run the complete preflight in 30 seconds](134.4-fresh-preflight.md)
+as a single child covering repeated calculations, fixture size, integration
+setup, process overhead and qualification. Target 30 s for `--full` with
+every test executed afresh. Keep the routine command's policy below.
+
 ## Owner amendment, 2026-12-12
 
 The 30 s target now applies to routine local preflight with verified reuse of
@@ -27,10 +34,11 @@ after the installer timing follow-up. The fresh local full run took 114.24 s.
 
 ## Owner amendment, 2026-12-11
 
-The original parts below provide context for the three remaining checkpoints.
+The original parts below provide context for these checkpoints.
 - [134.1 — Reliable preflight timings and scheduling](134.1-preflight-timings-and-scheduling.md) — implemented, awaiting review.
 - [134.2 — Thirty-cycle scientific references and reusable test assets](134.2-thirty-cycle-references.md) — implemented, review at parent completion.
 - [134.3 — Reduce repeated work and qualify the full preflight](134.3-qualify-full-preflight.md) — implemented. The [five-run local median](reviews/134-fast-tests-and-one-preflight-review.md#quiet-local-qualification) was 173.87 s against 30 s.
+- [134.4 — Run the complete preflight in 30 seconds](134.4-fresh-preflight.md) — in progress. All local tests run fresh.
 
 Implement in order on one branch. Keep each pushed checkpoint separate. No merge
 between children. The owner selected 30 cycles per Cell for routine scientific
