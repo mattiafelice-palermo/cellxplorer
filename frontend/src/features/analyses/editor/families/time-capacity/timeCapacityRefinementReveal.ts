@@ -23,7 +23,7 @@ export function captureTimeCapacityRefinement(
   graph: HTMLElement,
   reducedMotion: boolean,
 ): TimeCapacityRefinementCrossfade | null {
-  if (reducedMotion) return null;
+  if (reducedMotion || !globalThis.CSS?.supports?.("mix-blend-mode", "plus-lighter")) return null;
   const geometry = frameGeometry(graph);
   if (geometry === null) return null;
   // Interactive ordinary traces use scattergl. Unsupported/SVG surfaces replace
@@ -38,6 +38,7 @@ export function captureTimeCapacityRefinement(
 
   const snapshots: Array<{ source: HTMLCanvasElement; overlay: HTMLCanvasElement; rect: DOMRect }> = [];
   const animations: Animation[] = [];
+  const previousIsolation = new Map<HTMLElement, string>();
   let cancelled = false;
   let revealed = false;
   const cancel = () => {
@@ -48,6 +49,8 @@ export function captureTimeCapacityRefinement(
       overlay.remove();
       overlay.width = overlay.height = 0;
     }
+    for (const [layer, isolation] of previousIsolation) layer.style.isolation = isolation;
+    previousIsolation.clear();
   };
   try {
     for (const source of sources) {
@@ -63,6 +66,9 @@ export function captureTimeCapacityRefinement(
       overlay.className = "cellxplorer-refinement-frame";
       overlay.style.cssText = source.style.cssText;
       overlay.style.pointerEvents = "none";
+      // Ordinary alpha compositing leaves two half-opaque strokes only 75%
+      // opaque. Add the complementary weights inside the transparent GL layer.
+      overlay.style.mixBlendMode = "plus-lighter";
       overlay.setAttribute("aria-hidden", "true");
     }
   } catch {
@@ -83,7 +89,14 @@ export function captureTimeCapacityRefinement(
       })) { cancel(); return; }
       try {
         for (const { source, overlay } of snapshots) {
-          source.parentElement!.appendChild(overlay);
+          const layer = source.parentElement!;
+          // Context and focus canvases share a parent. Isolate it once so
+          // only the two trace frames blend, never the white plot background.
+          if (!previousIsolation.has(layer)) {
+            previousIsolation.set(layer, layer.style.isolation);
+            layer.style.isolation = "isolate";
+          }
+          layer.appendChild(overlay);
           const options = { duration: 220, easing: "ease-out" };
           animations.push(source.animate([{ opacity: 0 }, { opacity: 1 }], options));
           animations.push(overlay.animate([{ opacity: 1 }, { opacity: 0 }], options));

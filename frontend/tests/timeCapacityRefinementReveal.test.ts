@@ -7,6 +7,25 @@ test("reduced motion skips capture without touching the plotted figure", () => {
   assert.equal(captureTimeCapacityRefinement({} as HTMLElement, true), null);
 });
 
+const priorCSS = Object.getOwnPropertyDescriptor(globalThis, "CSS");
+test.beforeEach(() => {
+  Object.defineProperty(globalThis, "CSS", { configurable: true, value: {
+    supports: (property: string, value: string) => property === "mix-blend-mode" && value === "plus-lighter",
+  } });
+});
+test.afterEach(() => {
+  if (priorCSS) Object.defineProperty(globalThis, "CSS", priorCSS);
+  else Reflect.deleteProperty(globalThis, "CSS");
+});
+
+test("unsupported additive blending skips capture before reading the frame", () => {
+  const graph = { _fullLayout: layout, querySelector() { assert.fail("should skip the WebGL lookup"); } };
+  Object.defineProperty(globalThis, "CSS", { value: { supports: () => false }, configurable: true });
+  assert.equal(captureTimeCapacityRefinement(graph as never, false), null);
+  Reflect.deleteProperty(globalThis, "CSS");
+  assert.equal(captureTimeCapacityRefinement(graph as never, false), null);
+});
+
 test("SVG and oversized surfaces use immediate replacement", () => {
   assert.equal(captureTimeCapacityRefinement({ _fullLayout: layout, querySelector: () => ({}) } as never, false), null);
   const source = { parentElement: {}, width: 4096, height: 4096, animate() {} };
@@ -26,11 +45,11 @@ test("crossfade copies the existing frame once, animates no coordinates, and can
     return { cancel() { cancelled += 1; }, finished: new Promise(() => {}) };
   };
   const rect = { x: 0, y: 0, width: 100, height: 100 };
-  const overlay = { width: 0, height: 0, style: { cssText: "", pointerEvents: "" },
+  const overlay = { width: 0, height: 0, style: { cssText: "", pointerEvents: "", mixBlendMode: "" },
     setAttribute() {}, getContext: () => ({ drawImage() { copies += 1; } }),
     remove() { removed += 1; }, animate };
   const source = { width: 100, height: 100, style: { cssText: "position:absolute" },
-    parentElement: { appendChild() { appended += 1; } }, getBoundingClientRect: () => rect, animate };
+    parentElement: { style: { isolation: "auto" }, appendChild() { appended += 1; } }, getBoundingClientRect: () => rect, animate };
   globalThis.document = { createElement: () => overlay } as never;
   try {
     const graph = { _fullLayout: layout, querySelector: () => null, querySelectorAll: () => [source], contains: () => true };
@@ -40,12 +59,15 @@ test("crossfade copies the existing frame once, animates no coordinates, and can
     assert.equal(appended, 0);
     transition.reveal();
     assert.equal(appended, 1);
+    assert.equal(overlay.style.mixBlendMode, "plus-lighter");
+    assert.equal(source.parentElement.style.isolation, "isolate");
     assert.deepEqual(frames, [
       { keyframes: [{ opacity: 0 }, { opacity: 1 }], options: { duration: 220, easing: "ease-out" } },
       { keyframes: [{ opacity: 1 }, { opacity: 0 }], options: { duration: 220, easing: "ease-out" } },
     ]);
     transition.cancel();
     transition.cancel();
+    assert.equal(source.parentElement.style.isolation, "auto");
     assert.equal(cancelled, 2);
     assert.equal(removed, 1);
     assert.equal(overlay.width, 0);
