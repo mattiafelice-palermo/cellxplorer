@@ -197,6 +197,11 @@ or changing a test.
   Snapshot the threads under `mcp_calc_jobs._cond` and join outside that lock.
   `background_jobs.clear_jobs()` restarts IDs at one. A late update can
   otherwise complete a different test's new job with the same ID.
+- The ASGI startup test immediately requests shutdown. The asynchronous
+  plotting warmup can have started shutting its pool down at the same time.
+  Keep the parallel path on capable machines, wait for the test's children
+  to exit and assert none remain. An ASGI completion message alone does
+  not establish that the worker is ready for its next test module.
   A portable report can contain absolute source paths. Recreate its disposable
   directory at the same path for each test and copy the inputs from a separate
   template before editing them.

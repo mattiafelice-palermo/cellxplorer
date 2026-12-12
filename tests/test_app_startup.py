@@ -22,10 +22,14 @@ They drive the lifespan through the raw ASGI protocol rather than
 """
 
 import asyncio
+import multiprocessing
 import os
 import sys
+import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault("CELLXPLORER_DATA", str(ROOT / ".test-cellxplorer"))
@@ -70,6 +74,7 @@ class AppStartupTests(unittest.TestCase):
     def test_lifespan_starts_and_stops_cleanly(self):
         """Startup and shutdown must both complete, not fail."""
         from app.main import app, DATABASE_STATUS
+        from app.services import time_capacity_workers
 
         # If the database were incompatible the lifespan would skip the service
         # start/stop entirely and this test would prove nothing.
@@ -78,7 +83,22 @@ class AppStartupTests(unittest.TestCase):
             "test database is incompatible, so the lifespan body is skipped",
         )
 
-        sent = drive_lifespan(app)
+        # Exercise the smallest real parallel tier on capable hosts. The
+        # worker tests exercise the wider tiers and verify distinct PIDs.
+        host = time_capacity_workers.host_resources()
+        if host.logical_cpus and host.logical_cpus > 4:
+            host = replace(host, logical_cpus=4)
+        before = {p.pid for p in multiprocessing.active_children()}
+        with patch.object(time_capacity_workers, "host_resources", return_value=host):
+            sent = drive_lifespan(app)
+        # Immediate ASGI shutdown can overlap pool warmup. Its asynchronous
+        # shutdown can still be reaping children when the message arrives.
+        # Never kill a survivor or let it escape the worker's leak check.
+        deadline = time.monotonic() + 5
+        for child in multiprocessing.active_children():
+            if child.pid not in before:
+                child.join(max(0, deadline - time.monotonic()))
+        self.assertFalse({p.pid for p in multiprocessing.active_children()} - before)
         types = [message["type"] for message in sent]
         self.assertEqual(
             types,
