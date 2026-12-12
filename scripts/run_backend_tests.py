@@ -51,6 +51,7 @@ DEFAULT_TEST_BUDGET_MS = 100
 DEFAULT_MODULE_BUDGET_MS = 2000
 GITHUB_FAIL_FACTOR = 10
 REFERENCE_MODULE = "tests.test_time_capacity_reference"
+PRIVATE_MB_MODULE = "tests.test_private_mb_release"
 # Real child-process tests retain their production fan-out. Limit how many
 # independent pools and disposable servers can start together.
 CHILD_HEAVY = {"tests.test_" + name for name in (
@@ -60,10 +61,13 @@ CHILD_HEAVY = {"tests.test_" + name for name in (
 )}
 
 
+def has_private_corpus(root: Path) -> bool:
+    return Path(os.environ.get("CELLXPLORER_PRIVATE_CORPUS", root / ".local-regression/parser-corpus")).is_dir()
+
+
 def reference_jobs(root: Path, jobs: int) -> int:
     """Reserve up to a quarter of the test slots for the local reference collections."""
-    private = Path(os.environ.get("CELLXPLORER_PRIVATE_CORPUS", root / ".local-regression/parser-corpus"))
-    if os.environ.get("CELLXPLORER_REFERENCE_REPORT") or not (private.is_dir() or (root / "data/maccor-audit").is_dir()):
+    if os.environ.get("CELLXPLORER_REFERENCE_REPORT") or not (has_private_corpus(root) or (root / "data/maccor-audit").is_dir()):
         return 1
     return max(1, min(4, jobs // 4))
 
@@ -231,7 +235,12 @@ def frontend_shards(files: list[Path], last: dict[str, float], jobs: int, root: 
         except OSError:
             marked = False
         (alone if marked else shared).append(path)
-    count = max(1, min(max(1, jobs), -(-len(shared) // FRONTEND_FILES_PER_SHARD))) if shared else 0
+    # On a small pool, leave a second round of work for a worker that
+    # finishes early instead of assigning 45+ files per process on CI.
+    # Bound Node startup costs on larger pools and on serial runs.
+    small_pool_target = math.ceil(len(shared) / (2 * FRONTEND_FILES_PER_SHARD))
+    cap = jobs if jobs <= 1 else max(jobs, min(jobs * 2, small_pool_target))
+    count = min(max(1, cap), math.ceil(len(shared) / FRONTEND_FILES_PER_SHARD))
     shards: list[list[Path]] = [[] for _ in range(count)]
     loads = [0.0] * count
 
@@ -350,11 +359,10 @@ def previous_durations(path: Path) -> dict[str, float]:
 
 def history_path(root: Path, report: Path, jobs: int) -> Path:
     """One local schedule per report, checkout, pool size and reference workload."""
-    private = Path(os.environ.get("CELLXPLORER_PRIVATE_CORPUS", root / ".local-regression/parser-corpus"))
     chain = bool(os.environ.get("CELLXPLORER_REFERENCE_CHAIN")) or (
         root / ".local-regression/time-capacity/cell-41/manifest.json"
     ).is_file()
-    profile = (private.is_dir(), (root / "data/maccor-audit").is_dir(), chain)
+    profile = (has_private_corpus(root), (root / "data/maccor-audit").is_dir(), chain)
     flags = "".join(str(int(present)) for present in profile)
     checkout = hashlib.sha256(os.fsencode(root.resolve())).hexdigest()[:10]
     return report.with_name(f"{report.name}.history-{checkout}-{jobs}-{flags}.json")
@@ -513,12 +521,16 @@ def write_run_report(path: Path, results: list[TaskResult], *, wall_s: float, jo
     if last:
         print(f"Last task: {last['name']} on slot {last['slot']} at {last['end_s']:.2f} s")
     finished = {event["slot"]: event["end_s"] for event in timeline}
+    idle = [round(max(0, wall_s - finished.get(i, 0)), 6) for i in range(jobs)]
+    if idle:
+        print(f"Idle time at pool end per worker: mean {statistics.mean(idle):.2f} s, "
+              f"max {max(idle):.2f} s (reference reservations count as busy).")
     payload = {
         "preflight_run": os.environ.get("CELLXPLORER_PREFLIGHT_RUN_ID"),
         "wall_s": round(wall_s, 3),
         "jobs": jobs,
         "timeline": sorted(timeline, key=lambda e: e["start_s"]),
-        "idle_tail_s": [round(max(0, wall_s - finished.get(i, 0)), 6) for i in range(jobs)],
+        "idle_tail_s": idle,
         "modules": [
             {
                 "name": result.name,
@@ -821,6 +833,13 @@ def run_tasks(
     def take(index):
         with lock:
             if index >= options.jobs - pool_slots:
+                # Only these workers can drain the child-process queue.
+                # Never delay a reserved matrix or leave a whole pool of
+                # long-running processes waiting behind ordinary modules.
+                if pending and pending[0][1] != REFERENCE_MODULE:
+                    for position, task in enumerate(pending):
+                        if task[1] in CHILD_HEAVY:
+                            return pending.pop(position)
                 return pending.pop(0) if pending else None
             for position, task in enumerate(pending):
                 if task[1] not in CHILD_HEAVY:
@@ -1106,6 +1125,18 @@ def _run(args: argparse.Namespace, root: Path) -> int:
     last = {key: statistics.median(values) for key, values in history.items()}
     if not last:
         last = previous_durations(report_path)
+    budget = load_budget(root)
+    if not last:
+        # A fresh checkout has no timings. Existing module allowances
+        # give a coarse longest-first order without learning from a partial
+        # run or changing any deadline. Keep the matrix first on cold starts.
+        last = {name: budget.modules[name] / 1000 for name in modules
+                if name in budget.modules and name != REFERENCE_MODULE}
+        # The private release check launches a second corpus verifier. CI
+        # has no recording and therefore no measured exception for it.
+        # Place it ahead of unmeasured files only when the corpus is here.
+        if PRIVATE_MB_MODULE in modules and has_private_corpus(root):
+            last.setdefault(PRIVATE_MB_MODULE, budget.module_ms / 1000)
     # Even on a new checkout the reference matrix must not be queued near the end.
     if REFERENCE_MODULE in modules:
         last.setdefault(REFERENCE_MODULE, math.inf)
@@ -1124,7 +1155,6 @@ def _run(args: argparse.Namespace, root: Path) -> int:
         f"NDAX cap {ndax_worker_budget(jobs)})."
     )
 
-    budget = load_budget(root)
     coverage_parts = data_root / "_coverage"
     if args.coverage is not None:
         shutil.rmtree(coverage_parts, ignore_errors=True)

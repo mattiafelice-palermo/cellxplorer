@@ -204,6 +204,24 @@ class RunnerMainTests(unittest.TestCase):
         workers = {item["name"]: item.get("worker") for item in report["modules"] if item["kind"] == "backend"}
         self.assertTrue(all(isinstance(value, dict) and "slot" in value for value in workers.values()), workers)
 
+    def test_cold_queue_puts_long_modules_ahead_and_drains_restricted_work(self):
+        make_runner_repo(self.root)
+        heavy = sorted(runner.CHILD_HEAVY)[0]
+        (self.root / "tests" / (heavy.split(".")[-1] + ".py")).touch()
+        (self.root / "tests/test_time_capacity_reference.py").touch()
+        (self.root / "tests/test_private_mb_release.py").touch()
+        (self.root / runner.BUDGET_FILE).write_text(json.dumps({"modules": {
+            "tests.test_beta": {"ms": 14000, "reason": "large fixture"},
+            runner.REFERENCE_MODULE: {"ms": 1000, "reason": "reference"},
+        }}), encoding="utf-8")
+        with mock.patch.dict(os.environ, CELLXPLORER_PRIVATE_CORPUS=str(self.root)):
+            code, out, *_ = self.run_main(["--jobs", "1", "--skip-frontend-tests"])
+        self.assertEqual(code, 0)
+        self.assertEqual([name for _, name in FakeWorker.ran],
+                         [runner.REFERENCE_MODULE, heavy, "tests.test_beta",
+                          runner.PRIVATE_MB_MODULE, "tests.test_alpha"])
+        self.assertIn("Idle time at pool end per worker", out)
+
     def test_timeline_counts_one_node_process_and_includes_worker_lifetime(self):
         code, out, _, _ = self.run_main(["--jobs", "1"])
         self.assertEqual(code, 0)
@@ -386,6 +404,17 @@ class RunnerMainTests(unittest.TestCase):
             shards = runner.frontend_shards(files, last, 4, self.root)
         self.assertEqual([[path.name for path in shard] for shard in shards],
                          [["a.test.ts", "d.test.ts"], ["b.test.ts", "c.test.ts"]])
+
+    def test_small_pools_split_long_frontend_batches_without_excess_launches(self):
+        files = [self.root / f"{n}.test.ts" for n in range(179)]
+        for path in files:
+            path.touch()
+        for jobs, expected in ((1, 1), (4, 8), (12, 12)):
+            with self.subTest(jobs=jobs):
+                shards = runner.frontend_shards(files, {}, jobs, self.root)
+                self.assertEqual(len(shards), expected)
+                self.assertCountEqual([path for shard in shards for path in shard], files)
+                self.assertLessEqual(max(map(len, shards)), -(-len(files) // expected))
 
     def test_a_crashed_shard_fails_its_files_with_the_process_output(self):
         make_runner_repo(self.root)

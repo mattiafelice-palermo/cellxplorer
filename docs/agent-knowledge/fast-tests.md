@@ -28,7 +28,8 @@ or changing a test.
   file-access counts on GitHub only. The worker also reports any module-level app collection a
   module leaves a different size (`app state left changed`); clear it there or list it in
   `APP_COLLECTIONS_THAT_GROW` if it only memoizes constant work. To replay a GitHub worker's
-  order, simulate its four slots: modules go out alphabetically when there is no earlier report.
+  order, use the four slots and the cold scheduling rules below. A clean checkout
+  has no duration history.
 - After each module the worker reports threads and child processes the module left running
   (`WARN … left behind` in the runner output; idle `ThreadPoolExecutor` workers are app-owned and
   not reported). A worker whose reset fails retires, and its slot starts a fresh one. A module that
@@ -37,10 +38,14 @@ or changing a test.
   before it (`worker.after`). Use that list to reproduce a failure that only appears in a worker.
   A quick way to replay a sequence is to feed module names to one `test_worker.py --serve`
   process.
-- Frontend test files run in shards of about twelve per Node process with
+- Frontend test files run in shards with
   `--experimental-test-isolation=none` (Node 22, which GitHub runs, rejects the newer
   `--test-isolation` spelling); `scripts/node_test_reporter.mjs` keeps results per file. A file that
   must run alone starts with `// test-isolation: process`.
+  The runner aims for at least twelve files per shared process and normally
+  launches at most one batch per slot. Small parallel pools can take up to two
+  batches per slot to limit long waits for a single Node process. At 179 shared
+  files, four slots get eight batches and twelve slots get twelve.
 - Both routine and full preflight submit every Node file. The reporter omits
   suite containers, so a file using only nested `describe` blocks can have
   zero depth-zero tests. Keep all leaf outcomes in the report.
@@ -114,8 +119,10 @@ or changing a test.
   four total) for the matrix until the module returns. The additional slots appear as
   `reserved` on the timeline. They are part of the module's wall time. Count it once.
 - Only the last `max(1, jobs // 3)` slots can take modules listed in `CHILD_HEAVY`.
-  This bounds simultaneous process pools and servers. Those slots still take other
-  work in duration order. Persistent workers use one Arrow compute thread and two I/O
+  These slots take eligible work from that list first, then ordinary work in
+  duration order. A reference matrix at the head of the queue retains priority.
+  This bounds simultaneous process pools and servers. Persistent workers use
+  one Arrow compute thread and two I/O
   threads. The launcher limits nested numeric pools before importing scientific code.
   Windows child startup may take longer than a short scan silence watchdog. Wait for
   a committed transfer and control the indexer's clock independently of the real
@@ -124,13 +131,20 @@ or changing a test.
   events include worker lifecycle overhead. Multi-file Node shards have one actual
   `process_s` each. File durations are test times and omit shared Node startup.
   `idle_tail_s` measures time from each slot's last event to the end of the pool.
+  The printed mean and maximum count reserved matrix slots as busy. They say
+  nothing about CPU use inside a module that is waiting for its own children.
   Overlapping wall times are not CPU seconds. The preflight total includes temporary
   data cleanup and concurrent build stages.
 - A sibling `*.history-*.json` holds up to five samples per file for a given checkout,
   worker count and presence of the optional collections. Successful complete worker
   suites train longest-first ordering by median. A frontend cache hit retains previous
   frontend samples. Targeted, failed, coverage and process-mode runs leave it alone.
-  A custom `--report` has independent history. No test selection depends on timings.
+  A custom `--report` has independent history. When neither history nor a legacy
+  report exists, start the matrix first and use explicit module budget exceptions
+  for a rough longest-first order. With the private corpus present, give its
+  separate MB release verifier at least the default module estimate to avoid
+  launching it among the last short tests. Other unknown files receive a one-second estimate.
+  No test selection depends on timings.
 - A slot exception or an incomplete result set fails the pool before publishing a
   new history or coverage map. The last diagnostic report may then be from a prior run.
 
@@ -161,6 +175,11 @@ or changing a test.
   what it reads, update `_source_inputs` (source hash, cycle, display flag,
   ordered file identities and names) or `_capacity_inputs` (cycle, both
   capacity counters, standby and phases). Status uses the complete series.
+  Phase classification reads status and current. Voltage roles depend on source
+  hashes, all voltage channels, headers and resolved parser versions. Programmed
+  fallback depends on ordered references, cycle rows and attributes, segment
+  descriptors and missing sources. Keep these input checks aligned with the
+  underlying transforms. Discard all snapshots at the end of each pairing.
   Compare the complete JSON separately for Neware alone and all available
   cases. The full-original HTML verifier runs without these substitutions.
 

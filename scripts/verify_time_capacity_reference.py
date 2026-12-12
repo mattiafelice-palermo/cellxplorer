@@ -339,13 +339,42 @@ def _capacity_inputs(frame, phases):
     return (len(frame), names, tuple(phases)), tuple(frame[c] for c in names)
 
 
+def _phase_inputs(frame):
+    names = tuple(c for c in ("status", "current_ma") if c in frame)
+    return (len(frame), names), tuple(frame[c] for c in names)
+
+
+def _voltage_inputs(frame, files, *, parser_versions=None):
+    from backend.app.services.canonical_cycling import VOLTAGE_QUANTITIES
+
+    names = tuple(c for c in ("source_hash", *VOLTAGE_QUANTITIES.values()) if c in frame)
+    # Header edits can change reference labels without changing parser version.
+    headers = tuple((f.hash, json.dumps(f.header_meta)) for f in files)
+    key = len(frame), names, headers, tuple(sorted((parser_versions or {}).items()))
+    return key, tuple(frame[c] for c in names)
+
+
+def _programmed_inputs(refs, cycles, segments, missing):
+    # The mixed-run fallback depends on the ordered source identities,
+    # the complete programmed summary (including attrs) and its descriptors.
+    from tests.cache_assets import frame_digest
+
+    return (tuple(refs), frame_digest(cycles), deepcopy(segments), tuple(missing)), ()
+
+
 @contextmanager
 def prepared_pairing():
     """Recompute all views, coordinates, shading, projections and comparisons."""
-    from app.services import analysis_cycle_pairing, analysis_engine as engine
+    from app.services import analysis_cycle_pairing, analysis_engine as engine, time_capacity_derived
 
     with (
         patch.object(analysis_cycle_pairing, "measurements", _prepared_sources(analysis_cycle_pairing.measurements)),
+        patch.object(analysis_cycle_pairing, "standard_fallback", _last_transform(
+            analysis_cycle_pairing.standard_fallback, _programmed_inputs, deepcopy)),
+        patch.object(engine, "_time_capacity_voltage_context", _last_transform(
+            engine._time_capacity_voltage_context, _voltage_inputs, deepcopy)),
+        patch.object(time_capacity_derived, "phase_from_raw", _last_transform(
+            time_capacity_derived.phase_from_raw, _phase_inputs, list.copy)),
         patch.object(engine, "source_columns", _last_transform(
             engine.source_columns, _source_inputs, lambda result: {k: v.copy() for k, v in result.items()})),
         patch.object(engine, "_textsafe", _last_transform(
@@ -501,6 +530,9 @@ def verify_case(db, case, *, timings=None):
     db.add_all([TestFile(test_id=internal.id, file_id=s.id, position=i) for i, s in enumerate(sources)])
     db.commit()
     if timings is not None:
+        # All 18 requests see the same committed metadata for this one Cell.
+        # The real scalar lookups use the loaded collection when available.
+        db.refresh(cell, ["metadata_entries"])
         timings["prepare"] = time.monotonic() - start
     result["views"] = run_matrix(db, cell, case, timings=timings)
     if timings is None:

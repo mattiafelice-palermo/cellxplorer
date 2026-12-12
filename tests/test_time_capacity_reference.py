@@ -77,6 +77,49 @@ class ReportFigureTests(unittest.TestCase):
         provenance(frame, [source])
         self.assertEqual(project.call_count, 4)
 
+    def test_prepared_voltage_context_tracks_header_edits_and_finite_channels(self):
+        import pandas as pd
+
+        frame = pd.DataFrame(dict(source_hash=["a", "b"], voltage_v=[3.5, None]))
+        source = SimpleNamespace(hash="a", header_meta={"role": "cell"})
+        compute = Mock(return_value=({"role": "cell"}, {}))
+        read = reference._last_transform(compute, reference._voltage_inputs, reference.deepcopy)
+        read(frame, [source])[0].clear()
+        self.assertEqual(read(frame.copy(), [source])[0], {"role": "cell"})
+        self.assertEqual(compute.call_count, 1)
+        source.header_meta["role"] = "reference"
+        read(frame, [source])
+        frame.loc[1, "voltage_v"] = 2.
+        read(frame, [source])
+        read(frame, [source], parser_versions={"a": "changed"})
+        self.assertEqual(compute.call_count, 4)
+
+    def test_phase_and_programmed_inputs_are_not_reused_after_edits(self):
+        import pandas as pd
+
+        frame = pd.DataFrame(dict(status=["rest"], current_ma=[0.]))
+        phase = Mock(return_value=["rest"])
+        read = reference._last_transform(phase, reference._phase_inputs, list.copy)
+        read(frame).clear()
+        self.assertEqual(read(frame), ["rest"])
+        frame.loc[0, "current_ma"] = 1.
+        read(frame)
+        frame.loc[0, "status"] = "charge"
+        read(frame)
+        self.assertEqual(phase.call_count, 3)
+
+        fallback = Mock(return_value={"runs": [1]})
+        prepare = reference._last_transform(fallback, reference._programmed_inputs, reference.deepcopy)
+        segments = [{"cycle_start": 1}]
+        prepare(["a"], frame, segments, [])["runs"].clear()
+        self.assertEqual(prepare(["a"], frame, segments, [])["runs"], [1])
+        segments[0]["cycle_start"] = 2
+        prepare(["a"], frame, segments, [])
+        frame.attrs["cross_source_gcpl_cycle_ids"] = [3]
+        prepare(["a"], frame, segments, [])
+        prepare(["a"], frame, segments, ["b"])
+        self.assertEqual(fallback.call_count, 4)
+
     def test_export_gallery_retains_original_bytes_and_checks_source_and_version(self):
         png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=")
         with tempfile.TemporaryDirectory() as work:
