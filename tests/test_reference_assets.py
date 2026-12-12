@@ -62,6 +62,8 @@ class ReferenceAssetTests(unittest.TestCase):
 
         with ThreadPoolExecutor(2) as pool:
             outcomes = list(pool.map(worker, ("a", "b")))
+        lock = self.store / (assets.digest(self.key)[:32] + ".lock")
+        self.assertEqual(lock.stat().st_size, 0, "consumers must lock without writing a shared byte")
         self.assertEqual(len(self.builds), 1)
         self.assertCountEqual([hit for _, hit in outcomes], [True, False])
         self.assertEqual(outcomes[0][0], outcomes[1][0])

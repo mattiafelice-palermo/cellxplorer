@@ -124,9 +124,6 @@ def inventory(folder):
 def locked(path):
     # The suite-wide lock is inherited. Asset locks must also serialize siblings.
     with path.open("a+b") as handle:
-        if not handle.tell():
-            handle.write(b"\0")
-            handle.flush()
         deadline = time.monotonic() + 600
         while not _try_lock(handle):
             if time.monotonic() >= deadline:

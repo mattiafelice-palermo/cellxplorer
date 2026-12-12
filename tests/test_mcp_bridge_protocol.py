@@ -677,6 +677,19 @@ class ElicitationTests(BridgeCase):
         self.assertEqual(requests, {})
 
 
+class EventPollingTests(unittest.TestCase):
+    def test_call_finishing_before_registration_retry_stops_polling(self):
+        bridge = mcp_bridge.Bridge(ROOT / "unused.json")
+        call = mcp_bridge._Inflight("p", {"_meta": {"progressToken": "token"}})
+        # The events request can reach the backend before the tool call.
+        # Deliver completion during the retry wait, independent of OS timing.
+        with mock.patch.object(bridge, "_request", side_effect=[{"state": "unknown"}]) as request, \
+                mock.patch.object(call.finished, "wait", return_value=True) as wait:
+            bridge._watch_events(call)
+        request.assert_called_once()
+        wait.assert_called_once_with(0.1)
+
+
 class ProgressTests(BridgeCase):
     def test_progress_events_become_notifications_for_the_clients_token(self):
         backend = ScriptedBackend()

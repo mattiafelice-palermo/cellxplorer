@@ -120,15 +120,15 @@ class PreflightScriptTests(unittest.TestCase):
         self.assertIn("Total preflight wall time:", stdout)
 
         version_cmd = self.command_for("check_versions.py")
+        self.assertEqual(self.calls[0][0], version_cmd)
         backend_cmd = self.command_for("run_backend_tests.py")
         frontend_cmd = self.command_for("run_backend_tests.py")
-        npm_cmds = self.npm_exec_commands()
-        self.assertEqual(len(npm_cmds), 2)
-        self.assertEqual(npm_cmds[0], [r"C:\Node\npm.cmd", "exec", "--", "tsc", "-b"])
-        self.assertEqual(
-            npm_cmds[1],
+        # Both commands must run exactly once after the version check. They
+        # run in parallel, so either worker may reach the recorder first.
+        self.assertCountEqual(self.npm_exec_commands(), [
+            [r"C:\Node\npm.cmd", "exec", "--", "tsc", "-b"],
             [r"C:\Node\npm.cmd", "exec", "--", "vite", "build"],
-        )
+        ])
         self.assertEqual(version_cmd[0], r"C:\Python\python.exe")
         self.assertEqual(backend_cmd[0], r"C:\Python\python.exe")
         self.assertEqual(backend_cmd[2], "--jobs")

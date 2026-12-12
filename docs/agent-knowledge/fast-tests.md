@@ -145,6 +145,11 @@ or changing a test.
   separate MB release verifier at least the default module estimate to avoid
   launching it among the last short tests. Other unknown files receive a one-second estimate.
   No test selection depends on timings.
+- Preflight and test-asset locks work on a zero-length file. Lock byte zero
+  directly on Windows. Initializing a sentinel byte before taking the lock
+  races with another opener and can fail in `flush()` with access denied.
+  The machine lock serializes commands. Each asset still needs a separate
+  per-key lock between workers in the same command.
 - A slot exception or an incomplete result set fails the pool before publishing a
   new history or coverage map. The last diagnostic report may then be from a prior run.
 

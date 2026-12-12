@@ -37,6 +37,11 @@ def _owner_path(path: Path) -> Path:
 
 
 def _try_lock(handle) -> bool:
+    """Lock even an empty file. Windows permits byte-range locks past EOF.
+
+    Never initialize byte zero before acquiring it. Another opener may
+    already have locked that range by the time the write is flushed.
+    """
     try:
         if sys.platform == "win32":
             import msvcrt
@@ -91,9 +96,6 @@ def preflight_lock(
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = open(path, "a+b")
     try:
-        if handle.seek(0, os.SEEK_END) == 0:
-            handle.write(b"\0")
-            handle.flush()
         if not _try_lock(handle):
             announce(f"Another preflight is running in {describe_owner(path)}; waiting.")
             while not _try_lock(handle):

@@ -18,6 +18,15 @@ class BackgroundJobTests(unittest.TestCase):
     def tearDown(self):
         background_jobs.clear_jobs()
 
+    def test_late_completion_cannot_restore_a_discarded_job(self):
+        job_id = background_jobs.create_job(kind="mcp_calculation", title="Calculation", description="", total=1)
+        background_jobs.discard_job(job_id)
+        current = background_jobs.create_job(kind="mcp_calculation", title="Next", description="", total=1)
+        before = background_jobs.get_job(current)
+        background_jobs.update_job(job_id, status="completed")
+        self.assertIsNone(background_jobs.get_job(job_id))
+        self.assertEqual(background_jobs.list_jobs(), [before])
+
     def test_job_progress_and_item_details_are_reported(self):
         job_id = background_jobs.create_job(
             kind="capacity_summary",

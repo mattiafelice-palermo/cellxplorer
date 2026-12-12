@@ -29,6 +29,7 @@ class PreflightLockTests(unittest.TestCase):
         messages: list[str] = []
         holder = preflight_lock.preflight_lock(Path("C:/first"), announce=messages.append)
         holder.__enter__()
+        self.assertEqual(self.path.stat().st_size, 0, "lock acquisition must not write a shared byte")
         os.environ.pop(preflight_lock.HELD_ENV)  # the second run is another process
         waits: list[float] = []
 
