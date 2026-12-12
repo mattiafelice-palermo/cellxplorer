@@ -15,10 +15,12 @@ or changing a test.
   `CELLXPLORER_DATA` to their own folder before importing the app; in a worker the app is already
   imported, so they use the runner's folder, and leftovers from an earlier run used to change which
   code paths they reached (coverage that came and went between runs).
-- Golden fixtures can reload `config`, `cache` and `scanner` under a temporary
-  root while `analysis_cache` and `cache_maintenance` retain the worker's previous
-  root. Rebase both roots before opening the next database. Equal-length short
-  names can hide this leak. Compare the paths themselves when replaying a slot.
+- Golden fixtures bind `config`, `cache`, `analysis_cache` and `scanner` together
+  on entry and restoration. The question set can first import `analysis_cache`
+  inside a temporary root. Without restoration the thumbnail index stays there
+  even after the worker changes modules. Other services such as `cache_maintenance`
+  may retain the prior module root. Rebase both roots before opening the next
+  database. Equal-length names can hide leaks. Compare the paths themselves.
 - Process-wide registries and memos in the app (remembered source rejections, header and plan
   memos, background-job and build-failure registries) are emptied between modules
   (`FRESH_PROCESS_STATE` and `reset_for_tests` in `scripts/test_worker_state.py`). One remembered
@@ -62,6 +64,10 @@ or changing a test.
   full preflight per finished child stays the gate.
 - One full suite at a time per machine (`scripts/preflight_lock.py`). Two at once doubled each
   other's time and made deadline tests fail.
+- Clean Windows CI builds the locked updater verifier alongside dependency
+  installation, using the same target directory as the signature test. Keep
+  the target paths in sync. Otherwise the first real signature check also
+  compiles the Rust dependencies. Count that build in the full job time.
 
 ## Interpreting timings and scheduling (Spec 134.1)
 

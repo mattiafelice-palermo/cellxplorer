@@ -27,7 +27,8 @@ def controlled_reader(incoming, outgoing, metadata_enabled):
     while True:
         try:
             fact = requests.get(timeout=0.1)["fact"]
-        except queue.Empty:
+        # Match header_reader when Windows briefly locks a published request.
+        except (queue.Empty, PermissionError):
             continue
         results.put(dict(kind="started", canonical=fact["canonical"]))
         if fact["canonical"] == "crash":
@@ -46,7 +47,7 @@ def one_shot_reader(incoming, outgoing, metadata_enabled):
         try:
             fact = requests.get(timeout=0.1)["fact"]
             break
-        except queue.Empty:
+        except (queue.Empty, PermissionError):
             continue
     results.put(dict(kind="started", canonical=fact["canonical"]))
     results.put(dict(kind="result", fact=dict(fact, metadata_state="ready", metadata={})))
@@ -69,7 +70,7 @@ def numbered_spawn_reader(incoming, outgoing, metadata_enabled):
     while True:
         try:
             fact = requests.get(timeout=0.1)["fact"]
-        except queue.Empty:
+        except (queue.Empty, PermissionError):
             continue
         results.put(dict(kind="started", canonical=fact["canonical"]))
         results.put(dict(kind="result", fact=dict(fact, metadata_state="ready", metadata={})))
@@ -112,7 +113,7 @@ def pool_reader(incoming, outgoing, metadata_enabled, threads=1):
     while True:
         try:
             work.put(requests.get(timeout=0.1)["fact"])
-        except queue.Empty:
+        except (queue.Empty, PermissionError):
             continue
 
 

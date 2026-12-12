@@ -202,11 +202,21 @@ def bind_isolated_data_root(data_root: Path) -> None:
 
     importlib.reload(config_mod)
     cache = importlib.reload(importlib.import_module("app.services.cache"))
+    # The question set can first import this service inside the fixture. Its
+    # derived paths must follow both the temporary root and the restored one.
+    # Keep function identities intact for the profiling patch checks.
+    from app.services import analysis_cache
+
+    previous = analysis_cache.CACHE_DIR
+    for name, value in vars(analysis_cache).items():
+        if isinstance(value, Path) and value.is_relative_to(previous):
+            setattr(analysis_cache, name, config_mod.CACHE_DIR / value.relative_to(previous))
+    analysis_cache.invalidate_size_tracker()
     scanner = importlib.reload(importlib.import_module("app.services.scanner"))
 
 
 def restore_data_root_binding(saved_env: str | None) -> None:
-    """Restore config/cache/scanner module bindings to the prior data root."""
+    """Restore configuration, both cache services and scanner to the prior root."""
     if saved_env is None:
         os.environ.pop("CELLXPLORER_DATA", None)
         target = Path.home() / ".cellxplorer"

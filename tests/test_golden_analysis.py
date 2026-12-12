@@ -538,8 +538,10 @@ class GoldenDataRootRestoreTests(unittest.TestCase):
         try:
             golden_analysis_support.bind_isolated_data_root(temp)
             from app import config
+            from app.services import analysis_cache
 
             self.assertEqual(config.APP_DATA_DIR.resolve(), temp.resolve())
+            self.assertEqual(analysis_cache._THUMBNAIL_INDEXES, config.CACHE_DIR / "analysis" / "thumbnail-index")
 
             golden_analysis_support.restore_data_root_binding(saved)
 
@@ -549,6 +551,7 @@ class GoldenDataRootRestoreTests(unittest.TestCase):
             expected = golden_analysis_support.resolved_data_root_from_env(saved)
             self.assertEqual(config_after.APP_DATA_DIR.resolve(), expected)
             self.assertEqual(cache_mod.CACHE_DIR.parent.resolve(), expected)
+            self.assertEqual(analysis_cache._THUMBNAIL_INDEXES, cache_mod.CACHE_DIR / "analysis" / "thumbnail-index")
             self.assertFalse(str(cache_mod.CACHE_DIR).startswith(str(temp)))
         finally:
             remove_tree(temp, ignore_errors=True)
