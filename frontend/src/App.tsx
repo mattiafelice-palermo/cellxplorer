@@ -501,8 +501,7 @@ export default function App({
             <Group gap={6} wrap="nowrap" align="center">
               <Title order={4}>{APP_BRANDING.headerTitle}</Title>
               {APP_BRANDING.badgeLabel ? (
-                <Badge size="sm" color={APP_BRANDING.primaryColor} variant="filled" radius="sm"
-                  fw={600} style={{ fontFamily: '"Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif', letterSpacing: "0.075em" }}>
+                <Badge size="sm" color={APP_BRANDING.primaryColor} variant="filled" radius="sm" className="cx-channel-badge">
                   {APP_BRANDING.badgeLabel}
                 </Badge>
               ) : null}

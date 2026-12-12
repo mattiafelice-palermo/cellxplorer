@@ -24,7 +24,6 @@ use std::thread;
 use std::time::Duration;
 
 use tauri::{
-    image::Image,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager, WindowEvent,
@@ -95,8 +94,8 @@ fn apply_native_window_frame_color(window: &tauri::Window, channel: AppChannel) 
 }
 
 fn apply_window_icon(window: &tauri::WebviewWindow, channel: AppChannel) {
-    let icon = Image::new(channel.window_icon_rgba(), 256, 256);
-    let _ = window.set_icon(icon);
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let _ = window.set_icon(channel.small_icon(scale));
 }
 
 fn finish_window_branding(window: &tauri::WebviewWindow, channel: AppChannel) {
@@ -794,8 +793,9 @@ fn main() {
             let menu =
                 Menu::with_items(app, &[&open_item, &maintain_item, &separator, &quit_item])?;
 
+            let tray_scale = app.primary_monitor().ok().flatten().map(|m| m.scale_factor()).unwrap_or(1.0);
             TrayIconBuilder::with_id("cellxplorer-tray")
-                .icon(app.default_window_icon().expect("application icon").clone())
+                .icon(app_channel.small_icon(tray_scale))
                 .tooltip(app_channel.product_name())
                 .menu(&menu)
                 .show_menu_on_left_click(false)

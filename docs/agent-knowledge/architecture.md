@@ -126,8 +126,11 @@ when the main document is hidden. During native launch only, explicitly enable f
 restore the normal visibility policy on handoff. Otherwise a single early connection refusal
 can leave both windows waiting for each other. Test with the main document hidden for the
 entire startup, including a refused request, and verify one handoff without a focus event.
-The Alpha and Beta icon files already contain bitmap lettering. Use the plain mark as a mask
-and a separate text label at UI sizes to avoid a second, pixelated badge.
+The Alpha and Beta icon files already contain lettering. Use the plain mark as a mask
+and a separate text label at UI sizes to avoid a second badge. For the native window and
+tray, use the small frames extracted from the channel ICO by `src-tauri/build.rs`.
+Passing the 256 px artwork to the runtime icon APIs shrinks the entire channel name into
+the space reserved for a single initial.
 
 For the database-status query, TanStack Query distinguishes a pending result from an active
 fetch. After a refused first request, hiding the page can pause retries. A paused query can have

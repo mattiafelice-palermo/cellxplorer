@@ -23,7 +23,7 @@ Start with “Starting the local database service…”. Relay the coordinator's
 
 **Locked owner selection.** Use B, Crosscurrent, at 1.3× from the [four Tidal lines variations](assets/135-flow.html). This supersedes the [initial study](assets/135-startup.html) and the [horizontal sweep](assets/135-tidal-lines.html). The two translucent sets of ten lines move in opposite directions and alternately converge and separate. Preserve the selected movement and opacity in the Alpha edition. Follow each channel's accent palette.
 
-Keep the mark and type still. Draw both layers in a single canvas. Drive the curves and surrounding glow from the same clock, ending animation on handoff. Render the Alpha chip as live semibold Segoe UI text with modest letter spacing over the plain mark. The application header uses the same lettering beside the title. Preserve the existing Windows and installer icons.
+Keep the mark and type still. Draw both layers in a single canvas. Drive the curves and surrounding glow from the same clock, ending animation on handoff. Render the Alpha chip as live semibold Segoe UI text with modest letter spacing over the plain mark. The application header and What's New use the same lettering. Carry the type into Alpha and Beta app, installer, taskbar and tray artwork. Use full channel names on large icons and a heavier A or B at 16, 24 and 32 px. Keep Stable unchanged.
 
 **Locked visual exception for startup only.** Subtle decorative motion is allowed here. Preserve short motion elsewhere. Use no user data, network requests or Plotly dependency. Reuse `frontend/index.html`, `frontend/vite.config.ts`, `appChannel.ts` and `channelPalette.ts`. Stable teal, Beta blue, Alpha purple. Resolve Auto, Light and Dark before React paint. Keep the product name accessible and one polite status.
 
@@ -87,6 +87,12 @@ The reported verified GCPL recording has no absolute timestamps, so the timestam
 Keep the family row (Time / capacity through Settings) pinned immediately under the workspace tabs, with both bars below the fixed app header. Use shared offsets in `app.css` and avoid applying UI zoom twice. Preserve tab focus, deferred activation, retained panels, draft state, selection, plot zoom and the independently scrolling saved-list viewport.
 
 Reserve a compact slot at the right of the family row. Show a subtle primary Tabler up arrow with tooltip and accessible name “Back to top” when the main plot has passed above the visible area. Where no plot is present, use a viewport-relative scroll threshold. Keep the button out of plot surfaces, thumbnails, style controls and exports. Hide it at the top without shifting tabs. Activate with mouse or keyboard. Return focus to the selected tab, scroll the page back, and respect reduced motion. Schedule scroll measurements once per frame and dispose observers when leaving the editor.
+
+## G. Default analysis titles
+
+Suggest `Untitled analysis` in New analysis. If taken in the destination, try `Untitled analysis (1)`, `Untitled analysis (2)` and so on, using the first free number. Compare trimmed, case-insensitive titles across the complete list, including rows hidden by filters or pagination. Treat No folder as its own destination.
+
+Recompute the automatic suggestion on folder changes. Preserve any user edit. If another client takes an automatic title before submission, refresh the list and retry once with the next available title. Keep normal conflict feedback for custom titles.
 
 ## Implementation verification
 

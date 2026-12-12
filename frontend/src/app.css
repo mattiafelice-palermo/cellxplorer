@@ -8,6 +8,13 @@ body {
   margin: 0;
 }
 
+.cx-channel-badge {
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  font-weight: 600;
+  letter-spacing: .085em;
+  text-indent: .085em;
+}
+
 .continued-mode-info {
   position: absolute;
   z-index: 3;

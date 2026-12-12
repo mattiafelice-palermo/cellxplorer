@@ -138,11 +138,23 @@ impl AppChannel {
         }
     }
 
-    pub fn window_icon_rgba(&self) -> &'static [u8] {
+    pub fn small_icon(&self, scale: f64) -> tauri::image::Image<'static> {
+        use tauri::image::Image;
+        macro_rules! compact {
+            ($name:literal) => {
+                if scale <= 1.0 {
+                    Image::new(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, "-16.rgba")), 16, 16)
+                } else if scale <= 1.5 {
+                    Image::new(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, "-24.rgba")), 24, 24)
+                } else {
+                    Image::new(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, "-32.rgba")), 32, 32)
+                }
+            };
+        }
         match self {
-            AppChannel::Stable => include_bytes!("../icons/icon-256.rgba"),
-            AppChannel::Beta => include_bytes!("../icons-beta/icon-256.rgba"),
-            AppChannel::Alpha => include_bytes!("../icons-alpha/icon-256.rgba"),
+            AppChannel::Stable => Image::new(include_bytes!("../icons/icon-256.rgba"), 256, 256),
+            AppChannel::Beta => compact!("beta"),
+            AppChannel::Alpha => compact!("alpha"),
         }
     }
 
@@ -171,6 +183,19 @@ pub fn resolve_data_root(channel: AppChannel, home: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_windows_use_readable_initials_at_each_scale() {
+        for (scale, size) in [(1.0, 16), (1.25, 24), (1.5, 24), (2.0, 32), (3.0, 32)] {
+            let alpha = AppChannel::Alpha.small_icon(scale);
+            let beta = AppChannel::Beta.small_icon(scale);
+            assert_eq!(alpha.width(), size);
+            assert_eq!(beta.height(), size);
+            assert_eq!(alpha.rgba().len(), (4 * size * size) as usize);
+            assert_ne!(alpha.rgba(), beta.rgba());
+        }
+        assert_eq!(AppChannel::Stable.small_icon(1.0).width(), 256);
+    }
 
     #[test]
     fn maps_exact_identifiers() {
