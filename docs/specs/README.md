@@ -2,7 +2,7 @@
 
 - [134 — Fast tests and one preflight](134-fast-tests-and-one-preflight.md).
   **Alpha.82 on main, parent open.** All three follow-ups are on `codex/134-preflight`.
-  [Routine local preflight](reviews/134-fast-tests-and-one-preflight-review.md#verified-routine-preflight) met the revised 30 s target at 17.66 s median. A fresh full run took 107.83 s.
+  [Routine local preflight](reviews/134-fast-tests-and-one-preflight-review.md#verified-routine-preflight) met the revised 30 s target at 18.23 s median. The latest fresh full run took 114.24 s.
   - [134.1 — Reliable preflight timings and scheduling](134.1-preflight-timings-and-scheduling.md) — implemented, awaiting review.
   - [134.2 — Thirty-cycle scientific references and reusable test assets](134.2-thirty-cycle-references.md) — implemented, review at parent completion.
   - [134.3 — Reduce repeated work and qualify the full preflight](134.3-qualify-full-preflight.md) — implemented, [qualification and findings](reviews/134-fast-tests-and-one-preflight-review.md#cumulative-implementation-review-of-13411343) recorded. Independent review and owner approval pending.

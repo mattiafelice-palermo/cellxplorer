@@ -280,18 +280,54 @@ class FinalAssetRecheckTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("pwsh"), "PowerShell required")
 class PowerShellGateTests(unittest.TestCase):
-    def test_native_timing_markers_record_elapsed_and_preserve_failure(self):
-        command = r'''
+    @classmethod
+    def setUpClass(cls):
+        # These three successful probes only produce data. Run each in its
+        # own scope in one shell, timed as a shared class fixture. Denials,
+        # native environment changes and exit-code checks keep fresh shells.
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'accounts.json').write_text(json.dumps({'user': 'disposable-fixture'}))
+            command = r'''
+& {
 Invoke-TimedNativeStep 'fixture/setup' { Start-Sleep -Milliseconds 15 }
 $failed = $false
 try { Invoke-TimedNativeStep 'fixture/failure' { throw 'timing-sentinel' } }
 catch { $failed = $_.Exception.Message -eq 'timing-sentinel' }
 Assert-True $failed 'Timing wrapper swallowed or replaced the failure'
+}
+& {
+$rows = foreach ($scope in @('user', 'machine')) {
+    foreach ($layout in @('default', 'custom')) {
+        foreach ($baseline in @($true, $false)) {
+            foreach ($operation in @('upgrade', 'same-version-reinstall')) {
+                Get-InstallerCase $scope $layout $operation $baseline 'C:\custom folder\app'
+            }
+        }
+    }
+}
+Write-Output ('CXMATRIX ' + ($rows | ConvertTo-Json -Compress))
+}
+& {
+$Root = $PSScriptRoot
+$ProfileProbe = $true
+$WorkerScope = 'user'
+function Initialize-WorkerProfile($Expected) { Assert-True ($Expected -ceq 'disposable-fixture') 'Wrong account plan'; return $false }
+function Invoke-Setup { throw 'Profile-only probe must never install' }
+Invoke-Worker
+$result = Get-Content -LiteralPath "$Root\user-result.json" -Raw | ConvertFrom-Json
+Assert-True (@($result.completed).Count -eq 1 -and $result.completed[0] -ceq 'profile-bootstrap') 'Probe falsely reported native installation cases'
+Write-Output ('CXPROFILE ' + $result.completed[0])
+}
 '''
-        result = self.run_functions(command)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            result = cls.run_functions_in(root, command)
+            if result.returncode:
+                raise AssertionError(result.stdout + result.stderr)
+            cls.probes = result.stdout.splitlines()
+
+    def test_native_timing_markers_record_elapsed_and_preserve_failure(self):
         events = [json.loads(line.split('CXCI_TIMING ', 1)[1])
-                  for line in result.stdout.splitlines() if line.startswith('CXCI_TIMING ')]
+                  for line in self.probes if line.startswith('CXCI_TIMING ')]
         self.assertEqual([(row['name'], row['event']) for row in events], [
             ('fixture/setup', 'begin'), ('fixture/setup', 'end'),
             ('fixture/failure', 'begin'), ('fixture/failure', 'end')])
@@ -364,20 +400,8 @@ Assert-True ($script:removed -eq $script:registered) 'Unique task not cleaned up
             self.check_cases(cases)
 
     def test_profile_probe_returns_before_loading_plan_or_running_installers(self):
-        with TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            (root / 'accounts.json').write_text(json.dumps({'user': 'disposable-fixture'}))
-            command = f"$Root = '{root}'\n" + r'''
-$ProfileProbe = $true
-$WorkerScope = 'user'
-function Initialize-WorkerProfile($Expected) { Assert-True ($Expected -ceq 'disposable-fixture') 'Wrong account plan'; return $false }
-function Invoke-Setup { throw 'Profile-only probe must never install' }
-Invoke-Worker
-$result = Get-Content -LiteralPath "$Root\user-result.json" -Raw | ConvertFrom-Json
-Assert-True (@($result.completed).Count -eq 1 -and $result.completed[0] -ceq 'profile-bootstrap') 'Probe falsely reported native installation cases'
-'''
-            result = self.run_functions(command)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([line for line in self.probes if line.startswith('CXPROFILE ')],
+                         ['CXPROFILE profile-bootstrap'])
 
     def test_profile_probe_cannot_replace_full_publication_gate(self):
         workflow = (ROOT / '.github/workflows/release.yml').read_text()
@@ -558,13 +582,19 @@ for ($i = 0; $i -lt [int]$args[0]; $i++) {
                     self.assertRegex(row["failure"] or "", expected_error)
 
     def run_functions(self, command, shell='pwsh'):
-        # Load definitions ONLY; never execute the driver/worker/installers.
-        definitions = SMOKE.read_text().split("\nAssert-CI\n", 1)[0]
         with TemporaryDirectory() as temporary:
-            script = Path(temporary) / 'functions-only.ps1'
-            script.write_text(definitions + "\n" + command, encoding='utf-8')
-            process = subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)], text=True, capture_output=True)
-        return process
+            return self.run_functions_in(Path(temporary), command, shell)
+
+    @staticmethod
+    def run_functions_in(root, command, shell='pwsh'):
+        # Load function definitions only. Never include the installer driver.
+        definitions, marker, _ = SMOKE.read_text().partition("\nAssert-CI\n")
+        if not marker:
+            raise AssertionError("Missing installer driver boundary")
+        script = root / 'functions-only.ps1'
+        script.write_text(definitions + "\n" + command, encoding='utf-8')
+        return subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                              text=True, capture_output=True)
 
     def test_installed_identity_validation_rejects_real_semantic_mismatches(self):
         cases = {}
@@ -607,21 +637,9 @@ function Start-Process {
             self.assertIn('Locked installer bytes differ', result.stdout + result.stderr)
 
     def test_scope_and_baseline_matrix_generates_honest_executable_cases(self):
-        command = r'''
-$rows = foreach ($scope in @('user', 'machine')) {
-    foreach ($layout in @('default', 'custom')) {
-        foreach ($baseline in @($true, $false)) {
-            foreach ($operation in @('upgrade', 'same-version-reinstall')) {
-                Get-InstallerCase $scope $layout $operation $baseline 'C:\custom folder\app'
-            }
-        }
-    }
-}
-$rows | ConvertTo-Json
-'''
-        result = self.run_functions(command)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        rows = json.loads(result.stdout)
+        matrices = [line.removeprefix('CXMATRIX ') for line in self.probes if line.startswith('CXMATRIX ')]
+        self.assertEqual(len(matrices), 1)
+        rows = json.loads(matrices[0])
         self.assertEqual(len(rows), 16)
         self.assertEqual(sum(row['NativePriorUpgrade'] for row in rows), 4)
         self.assertEqual(sum('candidate-fresh-install' in row['Name'] for row in rows), 2)

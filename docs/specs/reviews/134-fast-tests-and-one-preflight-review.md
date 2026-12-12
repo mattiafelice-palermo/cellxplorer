@@ -826,3 +826,50 @@ for Vite. It ran 22 backend modules and all frontend files, with 1,884 fresh
 passes. Both had the same two link skips. Restoring the original files and
 revalidating the original build took 19.299 s. A backend application change
 still requires the full command's work and can exceed 30 s.
+
+### Installer timing follow-up
+
+The [first clean Windows job](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/48951485701)
+on `4ded6929` passed the functional checks. The job failed because generating
+16 installer scenarios took 1,251 ms against a severe cutoff of 1,000 ms.
+The test stage took 212.73 s. The installer module took 29.9 s. The same
+matrix case took 1,048 ms during the local full run.
+
+Three probes now share a single PowerShell launch. Each runs in a separate
+scope. They exercise the real timing wrapper and failure event, 16 installer
+scenarios and a disposable profile-only worker. The driver boundary is
+required before writing a functions-only script. The installer driver never
+runs in these probes. Environment mutations, rejected launches, file locks,
+timeout and exit-code checks retain their separate processes. The previous
+400 ms timing-wrapper exception was removed. The module budget still counts
+all setup, including the PowerShell launch.
+
+All 36 checks had the same IDs and outcomes in the focused replay. The three
+probes previously took 1.140 s combined in a focused run. Their shared
+fixture took 0.444 s and the three Python assertion methods took 0.0008 s
+combined. These are individual samples. The whole installer module varied
+from 13.44 s in the earlier focused run to 16.24 s in the replay.
+
+The fresh local preflight with the shared probes passed in 114.235 s
+(1,002.97 CPU seconds, AC, energy saver off). The shared fixture took
+0.661 s under load and the installer module took 41.98 s. The test stage
+took 111.90 s, including the 71.69 s Time/Capacity matrix. Frontend shard 9
+on slot 5 finished last. TypeScript took 1.56 s and Vite took 4.28 s.
+All 5,209 passes and two link skips matched the IDs and outcomes above.
+
+The five consecutive routine launches after that full pass used the same
+inputs and 12-worker configuration. Each one ran 1,706 passing checks, retried
+the two link checks and verified the unchanged frontend build. All five
+finished on MCP Cycles completion in slot 5. Their individual reports matched
+the full results for the 191 selected modules and files. Windows reported
+mains power with energy saver off throughout.
+
+| Routine run | Wall time | Process tree CPU |
+|---|---:|---:|
+| 1 | 18.666 s | 138.44 s |
+| 2 | 18.667 s | 134.27 s |
+| 3 | 18.226 s | 135.27 s |
+| 4 | 17.527 s | 132.81 s |
+| 5 | 17.455 s | 132.59 s |
+
+The median was **18.226 s** (1.212 s spread) and 134.27 CPU seconds.

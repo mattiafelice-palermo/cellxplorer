@@ -22,8 +22,8 @@ unchanged checks. Review and CI run all tests fresh. This supersedes the earlier
 prohibition on local test-result reuse for routine verification only. Keep the
 golden calculations and approval comparisons live. Check the original private
 inputs before reusing the larger matrix. See the [134.3 follow-up](134.3-qualify-full-preflight.md#routine-preflight).
-Five routine runs took [17.66 s median](reviews/134-fast-tests-and-one-preflight-review.md#verified-routine-preflight).
-One fresh local full run took 107.83 s.
+Five routine runs took [18.23 s median](reviews/134-fast-tests-and-one-preflight-review.md#verified-routine-preflight)
+after the installer timing follow-up. The fresh local full run took 114.24 s.
 
 ## Owner amendment, 2026-12-11
 

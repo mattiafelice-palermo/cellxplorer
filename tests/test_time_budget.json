@@ -1231,10 +1231,6 @@
       "ms": 800,
       "reason": "Runs six task launch, account and cleanup scenarios through the actual PowerShell functions."
     },
-    "tests.test_installer_upgrade_gate.PowerShellGateTests.test_native_timing_markers_record_elapsed_and_preserve_failure": {
-      "ms": 400,
-      "reason": "Runs the native timing wrapper in a real PowerShell process and verifies its failure event stream."
-    },
     "tests.test_installer_upgrade_gate.PowerShellGateTests.test_native_token_environment_excludes_inherited_profile_variables": {
       "ms": 2000,
       "reason": "Runs native token and shell folder resolution under both Windows PowerShell and pwsh."
