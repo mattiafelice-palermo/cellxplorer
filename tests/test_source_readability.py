@@ -36,6 +36,14 @@ class SourceReadabilityTests(unittest.TestCase):
                 parsing.parse_timeseries(path)
         return source_readability.known_rejection(path)
 
+    def test_worker_reset_restores_no_stat_path_after_a_rejection(self):
+        self.assertIsNotNone(self.reject())
+        source_readability.reset_for_tests()
+        self.assertIsNone(source_readability.known_rejection(self.path))
+        with patch.object(source_readability, "file_identity") as identity:
+            source_readability.clear_staged_success(self.path.with_name("another.ndax"))
+            identity.assert_not_called()
+
     def make_source_alias(self):
         target_dir = Path(self.temp.name) / "target"
         target_dir.mkdir()

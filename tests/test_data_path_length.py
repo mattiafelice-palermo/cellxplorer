@@ -8,6 +8,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
+# These checks compare the real import-time roots in config, cache, analysis_cache
+# and cache_maintenance. A reused worker can retain a previous fixture's nested
+# cache path (observed as a 194 instead of 185 character tail). Verify the same
+# fresh imports the desktop gets, without patching any of the paths under test.
+ISOLATED_PROCESS = True
+
 ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault("CELLXPLORER_DATA", str(ROOT / ".test-cellxplorer"))
 sys.path.insert(0, str(ROOT / "backend"))

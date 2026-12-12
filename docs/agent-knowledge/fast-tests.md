@@ -11,6 +11,10 @@ or changing a test.
   singletons (`scripts/test_worker_state.py`). A module that truly needs a fresh interpreter
   declares `ISOLATED_PROCESS = True` with a comment saying why. `--isolation process` restores the
   old one-process-per-module behaviour for diagnosis.
+- A process-wide registry with a `clear()` function can expose it as `reset_for_tests = clear`.
+  The worker discovers that name on the owning module. For example, a remembered source
+  rejection causes an extra identity check on later staged successes, even for unrelated
+  files. Resetting `source_readability` between modules keeps network I/O counts reproducible.
 - The runner empties a module's data folder before each run. Six golden/MCP modules set
   `CELLXPLORER_DATA` to their own folder before importing the app; in a worker the app is already
   imported, so they use the runner's folder, and leftovers from an earlier run used to change which

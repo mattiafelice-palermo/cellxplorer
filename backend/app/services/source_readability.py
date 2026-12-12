@@ -171,3 +171,8 @@ def clear() -> None:
         _rejections.clear()
         _aliases.clear()
         _rejection_aliases.clear()
+
+
+# Long-lived test workers call this hook between modules. An unrelated rejection
+# would otherwise make clear_staged_success stat the next module's source.
+reset_for_tests = clear
