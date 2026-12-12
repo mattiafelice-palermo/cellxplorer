@@ -2,6 +2,8 @@
 
 **12 December 2026 · Alpha.83 implementation checkpoint · Crosscurrent at 1.3×**
 
+Follow-up child [135.1 — Presentation PNGs, larger text and legend layout](135.1-presentation-pngs-and-legends.md) is a draft for review. Its changes are outside the Alpha.83 checkpoint.
+
 The owner authorized `codex/135-startup-and-analysis` from main while 134 remains open. This branch is separate. The [visual guide](../agent-knowledge/visual-style-guide.md) applies. Written requirements take precedence over mockups. Keep private recordings, paths and identifiable screenshots outside the repository.
 
 ## A. Recover a background launch

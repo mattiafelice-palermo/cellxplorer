@@ -3,6 +3,8 @@
 - [135 — Startup recovery, analysis navigation, import and Cycles accuracy](135-startup-import-and-discharge-energy.md).
   **In progress** on `codex/135-startup-and-analysis`, separately from open 134 by owner request.
   [Classic borderless splash](assets/135-classic.png) with Crosscurrent at 1.3× and one fading status line.
+  - [135.1 — Presentation PNGs, larger text and legend layout](135.1-presentation-pngs-and-legends.md).
+    **Draft for review.** Browser findings, transparent PNGs and a ZIP for revealing one series at a time.
 
 - [134 — Fast tests and one preflight](134-fast-tests-and-one-preflight.md).
   **Draft, not started.** Cut test and preflight time by about 90%:
