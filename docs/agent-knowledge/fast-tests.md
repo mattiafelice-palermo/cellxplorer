@@ -42,6 +42,10 @@ or changing a test.
   `--experimental-test-isolation=none` (Node 22, which GitHub runs, rejects the newer
   `--test-isolation` spelling); `scripts/node_test_reporter.mjs` keeps results per file. A file that
   must run alone starts with `// test-isolation: process`.
+  Restore browser globals in `finally`, deleting properties that were absent.
+  A leaked `window` in the wheel tests made the toolbar's zoom latch try to
+  register DOM listeners on Node's global object. Replay the order with
+  `node --test --experimental-test-isolation=none frontend/tests/plotNavigation.test.ts frontend/tests/plotToolbar.test.ts`.
   The runner aims for at least twelve files per shared process and normally
   launches at most one batch per slot. Small parallel pools can take up to two
   batches per slot to limit long waits for a single Node process. At 179 shared
