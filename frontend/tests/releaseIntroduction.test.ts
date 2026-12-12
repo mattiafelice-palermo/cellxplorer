@@ -5,11 +5,10 @@ import test from "node:test";
 import ts from "typescript";
 
 type Node = { type: any; props: Record<string, any> };
+
 function harness() {
   const slots: any[] = [];
-  let cursor = 0;
-  let closes = 0;
-  let choices = 0;
+  let cursor = 0, closes = 0, choices = 0;
   const jsx = (type: any, props: any): Node => ({ type, props });
   const modules: Record<string, any> = {
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
@@ -17,200 +16,127 @@ function harness() {
       useState: (initial: any) => {
         const i = cursor++;
         if (!(i in slots)) slots[i] = initial;
-        return [slots[i], (next: any) => {
-          slots[i] = typeof next === "function" ? next(slots[i]) : next;
-        }];
+        return [slots[i], (value: any) => { slots[i] = value; }];
       },
       useMemo: (fn: () => any) => fn(),
     },
-    "@mantine/core": new Proxy({}, { get: (_, key) => key }),
+    "@mantine/core": new Proxy({
+      useComputedColorScheme: () => "light", useMantineTheme: () => ({ colors: { gray: [] } }),
+    }, { get: (obj: any, key) => obj[key] ?? key }),
     "@tabler/icons-react": new Proxy({}, { get: (_, key) => key }),
     "./Plot": { default: "Plot" },
-    "./cellPreviewPlotModel": {
-      cellPreviewVoltageTraces: (series: unknown) => series,
-    },
     "./SearchIntroduction": { SearchIntroduction: "SearchIntroduction" },
-    "../features/analyses/editor/plotting/plotStyle": {
-      DEFAULT_PLOT_STYLE: {
-        line_width: 2.5,
-        tick_font_size: 12,
-        axis_title_size: 14,
-        legend_font_size: 12,
-        paper_bgcolor: "#fff",
-        plot_bgcolor: "#fff",
+    "./ReleaseTide": { ReleaseTide: "ReleaseTide" },
+    "../features/analyses/editor/plotting/plotStyle": { DEFAULT_PLOT_STYLE: {}, PALETTE: ["a","b","c","d","e"] },
+    "../features/analyses/editor/plotting/plotLayout": { plotAxisStyle: () => ({}) },
+    "./ReleaseIntroduction.module.css": { default: new Proxy({}, { get: (_, key) => key }) },
+  };
+  function load(file: string) {
+    const source = ts.transpileModule(
+      readFileSync(new URL("../src/components/" + file, import.meta.url), "utf8"),
+      { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } },
+    ).outputText;
+    const exports: any = {};
+    runInNewContext(source, {
+      exports, require: (name: string) => {
+        assert.ok(name in modules, "No API or native dependency: " + name);
+        return modules[name];
       },
-      PALETTE: ["#12b886", "#2E86AB"],
-    },
-    "../features/analyses/editor/plotting/plotLayout": {
-      plotAxisStyle: () => ({}),
-      hoverLabelLayout: () => ({}),
-    },
-    "./ReleaseIntroduction.module.css": {
-      default: new Proxy({}, { get: (_, key) => key }),
-    },
-  };
-  const source = ts.transpileModule(
-    readFileSync(new URL("../src/components/ReleaseIntroduction.tsx", import.meta.url), "utf8"),
-    { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } },
-  ).outputText;
-  const exports: any = {};
-  runInNewContext(source, {
-    exports,
-    require: (name: string) => {
-      assert.ok(name in modules, "No API or native dependency: " + name);
-      return modules[name];
-    },
-  });
-  const render = () => {
-    cursor = 0;
-    return exports.ReleaseIntroduction({
-      onClose: () => closes++,
-      onChooseFolders: () => choices++,
-      reducedMotion: true,
     });
-  };
+    return exports;
+  }
+  modules["./releaseContent"] = load("releaseContent.ts");
+  modules["./ReleaseExample"] = load("ReleaseExample.tsx");
+  const { ReleaseIntroduction } = load("ReleaseIntroduction.tsx");
   const all = (node: any): Node[] =>
-    !node || typeof node !== "object"
-      ? []
-      : Array.isArray(node)
-        ? node.flatMap(all)
-        : [node, ...all(node.props?.children)];
-  const textContent = (node: any): string =>
-    typeof node === "string" || typeof node === "number"
-      ? String(node)
-      : Array.isArray(node)
-        ? node.map(textContent).join("")
-        : node && typeof node === "object"
-          ? textContent(node.props?.children)
-          : "";
-  const find = (tree: Node, type: string, text?: string) =>
-    all(tree).find((node) => node.type === type && (text === undefined || node.props.children === text))!;
-  const button = (tree: Node, text: string) => find(tree, "Button", text);
-  return { render, all, find, button, textContent, cards: exports.RELEASE_CARDS, counts: () => ({ closes, choices }) };
+    !node || typeof node !== "object" ? [] : Array.isArray(node) ? node.flatMap(all) :
+      typeof node.type === "function" ? all(node.type(node.props)) : [node, ...all(node.props?.children)];
+  function render() {
+    cursor = 0;
+    return all(ReleaseIntroduction({
+      onClose: () => closes++, onChooseFolders: () => choices++, reducedMotion: true,
+    }));
+  }
+  function find(type: string, label?: string) {
+    const item = render().find(node => node.type === type &&
+      (!label || node.props.children === label || node.props["aria-label"] === label));
+    assert.ok(item, "Expected " + type + " " + label);
+    return item.props;
+  }
+  return { render, find, click: (label: string) => find("Button", label).onClick(),
+    counts: () => ({ closes, choices }) };
 }
 
-test("five release cards retain Previous, Next/Done and direct navigation", () => {
+test("Tide advances through all five features, Performance and Bug fixes before Done", () => {
   const app = harness();
-  let tree = app.render();
-  assert.equal(app.cards.length, 5);
-  assert.deepEqual(
-    Array.from(app.cards, (card: any) => card.id),
-    ["maccor", "analysis", "imports", "biologic", "platform"],
-  );
-  assert.equal(app.button(tree, "Previous").props.disabled, true);
-  for (const card of app.cards) {
-    assert.equal(app.find(tree, "Title").props.children, card.title);
-    app.button(tree, card.id === "platform" ? "Done" : "Next").props.onClick();
-    tree = app.render();
+  const features = ["Ask a question", "Zoom in", "See how", "Go straight", "Build a figure"];
+  for (const [i, title] of features.entries()) {
+    assert.ok(app.find("Title").children.startsWith(title));
+    assert.ok(app.find("VisuallyHidden").children.startsWith(`Card ${i + 1} of 7. ${title}`));
+    assert.equal(app.find("ReleaseTide").reducedMotion, true);
+    assert.equal(app.render().filter(n => n.props["aria-current"] === "step").length, 1);
+    app.click(i === 4 ? "Performance" : "Next");
   }
-  assert.equal(app.counts().closes, 1);
-  app.button(tree, "Previous").props.onClick();
-  tree = app.render();
-  assert.equal(app.find(tree, "Title").props.children, app.cards[3].title);
-  const first = app.all(tree).find((node) => node.type === "UnstyledButton" && node.props["aria-label"] === app.cards[0].title)!;
-  first.props.onClick();
-  tree = app.render();
-  assert.equal(app.button(tree, "Previous").props.disabled, true);
-  app.button(tree, "Skip tour").props.onClick();
-  assert.equal(app.counts().closes, 2);
-});
-
-test("maccor, analysis and biologic examples use production Plot without fabricated SVG or navigation", () => {
-  const app = harness();
-  let tree = app.render();
-
-  // Card 1: Maccor
-  const maccorChart = app.all(tree).find((node) => typeof node.type === "function" && node.type.name === "MaccorExample")!;
-  const maccorPlot = app.find(maccorChart.type(maccorChart.props), "Plot");
-  assert.equal(maccorPlot.props.data[1].y[0], 5);
-  assert.ok(maccorPlot.props.layout.height <= 200);
-  const maccorSegment = app.all(tree).find((node) => node.type === "SegmentedControl" && node.props["aria-label"] === "Maccor format")!;
-  maccorSegment.props.onChange("text");
-  tree = app.render();
-  const maccorTextChart = app.all(tree).find((node) => typeof node.type === "function" && node.type.name === "MaccorExample")!;
-  assert.equal(app.find(maccorTextChart.type(maccorTextChart.props), "Plot").props.data[1].y[0], 4.2);
-
-  // Synthetic navigation guard
-  const paper = app.all(tree).find((node) => node.type === "Paper" && node.props.onClickCapture)!;
-  let prevented = 0;
-  const event = { target: { closest: () => ({}) }, preventDefault: () => prevented++, stopPropagation() {} };
-  paper.props.onClickCapture(event);
-  paper.props.onAuxClickCapture(event);
-  assert.equal(prevented, 2);
-
-  // Card 2: Analysis (pairing, Days axis, earlier-cycle jump)
-  app.button(tree, "Next").props.onClick();
-  tree = app.render();
-  const unitSegment = app.all(tree).find((node) => node.type === "SegmentedControl" && node.props["aria-label"] === "Time axis unit")!;
-  unitSegment.props.onChange("days");
-  tree = app.render();
-  app.button(tree, "Show cycles 1–12").props.onClick();
-  tree = app.render();
-  const analysisChart = app.all(tree).find((node) => typeof node.type === "function" && node.type.name === "CyclingExample")!;
-  const analysisPlot = app.find(analysisChart.type(analysisChart.props), "Plot");
-  assert.equal(analysisPlot.props.layout.xaxis.title.text, "Time (days)");
-  assert.equal(analysisPlot.props.data.length, 2);
-  assert.ok(analysisPlot.props.layout.height <= 200);
-
-  // Card 3: Imports (per-phase progress + Cancel)
-  app.button(tree, "Next").props.onClick();
-  tree = app.render();
-  const phasesComp = app.all(tree).find((node) => typeof node.type === "function" && node.type.name === "ImportPhasesExample")!;
-  const phaseBars = app.all(phasesComp.type(phasesComp.props)).filter((node) => node.type === "Progress");
-  assert.equal(phaseBars.length, 3);
-  app.button(tree, "Cancel").props.onClick();
-  tree = app.render();
-  assert.equal(app.counts().closes, 0);
-
-  // Card 4: BioLogic (recorded mass + gap-preserving VoltageExample)
-  app.button(tree, "Next").props.onClick();
-  tree = app.render();
-  const bioChart = app.all(tree).find((node) => typeof node.type === "function" && node.type.name === "VoltageExample")!;
-  const bioPlot = app.find(bioChart.type(bioChart.props), "Plot");
-  const breaks = Array.from(bioPlot.props.data[0].breakBefore as number[]);
-  assert.equal(breaks.length, 1);
-  assert.ok(breaks[0] > 10 && breaks[0] < bioPlot.props.data[0].x.length);
-  assert.ok(bioPlot.props.layout.height <= 200);
-  const massSegment = app.all(tree).find((node) => node.type === "SegmentedControl" && node.props["aria-label"] === "EC-Lab specimen mass")!;
-  massSegment.props.onChange("total");
-  tree = app.render();
-  assert.match(app.textContent(tree), /122\.8 mAh\/g/);
-
-  // Card 5: Platform (default-ON auto-update switch + installer size bars)
-  app.button(tree, "Next").props.onClick();
-  tree = app.render();
-  const autoSwitch = app.find(tree, "Switch");
-  assert.equal(autoSwitch.props.checked, true);
-  assert.equal(app.all(tree).filter((node) => node.type === "Progress").length, 2);
-  assert.equal(app.find(tree, "svg"), undefined, "No fabricated chart/interface SVG");
+  assert.equal(app.find("UnstyledButton", "Performance")["aria-current"], "page");
+  assert.equal(app.find("VisuallyHidden").children, "Card 6 of 7. Performance");
+  assert.equal(app.render().filter(n => n.type === "details").length, 2);
+  assert.ok(app.render().some(n => n.props.children === "Import 283 files"));
+  app.click("Bug fixes");
+  assert.equal(app.find("UnstyledButton", "Bug fixes")["aria-current"], "page");
+  assert.equal(app.find("VisuallyHidden").children, "Card 7 of 7. Bug fixes");
+  assert.equal(app.render().filter(n => n.type === "details").length, 3);
+  assert.ok(!app.render().some(n => n.type === "ReleaseTide"));
+  app.find("ActionIcon", "Previous").onClick();
+  app.find("ActionIcon", "Previous").onClick();
+  assert.match(app.find("Title").children, /Build a figure/);
+  app.find("UnstyledButton", "Bug fixes").onClick();
   assert.deepEqual(app.counts(), { closes: 0, choices: 0 });
+  app.click("Done");
+  assert.equal(app.counts().closes, 1);
 });
 
-test("bundled search guide stays available; return preserves the current card", () => {
+test("direct navigation and bundled search guide preserve the selected card", () => {
   const app = harness();
-  let tree = app.render();
-  app.button(tree, "Next").props.onClick();
-  tree = app.render();
-  app.all(tree).find((node) => node.props["aria-label"] === "File search guide")!.props.onClick();
-  tree = app.render();
-  const guide = app.find(tree, "SearchIntroduction");
-  assert.equal(guide.props.reducedMotion, true);
-  guide.props.onChooseFolders();
+  app.find("UnstyledButton", "Zoom in on the cycle that matters").onClick();
+  app.find("ActionIcon", "File search guide").onClick();
+  const guide = app.find("SearchIntroduction");
+  assert.equal(guide.reducedMotion, true);
+  guide.onChooseFolders();
   assert.equal(app.counts().choices, 1);
-  app.button(tree, "Back to release cards").props.onClick();
-  tree = app.render();
-  assert.equal(app.find(tree, "Title").props.children, app.cards[1].title);
+  app.click("Back to release cards");
+  assert.match(app.find("Title").children, /^Zoom in/);
+  app.find("UnstyledButton", "New features").onClick();
+  assert.ok(app.find("Title").children.startsWith("Ask a question"));
 });
 
-test("composition keeps compact cards, separate category, quiet dot navigation and non-sensitive copy", () => {
+test("examples are isolated and use the same production Plot data across zoom and reveals", () => {
   const app = harness();
-  const tree = app.render();
-  assert.ok(app.all(tree).some((node) => node.type === "header" && node.props.className === "intro"));
-  assert.equal(app.all(tree).filter((node) => node.props.className === "footer").length, 1);
-  const dots = app.all(tree).filter((node) => node.type === "UnstyledButton");
-  assert.equal(dots.length, 5);
-  assert.ok(dots.every((node) => node.props.children.type === "span" && node.props.children.props.children == null));
-  assert.ok(app.cards.every((card: any) => card.category && card.description.length < 180));
-  const rawSource = readFileSync(new URL("../src/components/ReleaseIntroduction.tsx", import.meta.url), "utf8");
-  assert.doesNotMatch(rawSource, /faraday|cice|organizacion/i);
+  assert.equal(app.find("Plot").data.length, 6);
+  assert.equal(app.find("Plot").config.staticPlot, true);
+  app.click("Full prompt");
+  app.click("Short prompt");
+  app.click("Next");
+  const full = app.find("Plot");
+  app.click("Zoom in");
+  assert.deepEqual(Array.from(app.find("Plot").layout.xaxis.range), [8, 12]);
+  assert.deepEqual(app.find("Plot").data, full.data);
+  app.click("Fit all");
+  app.click("Next");
+  assert.equal(new Set(app.find("Plot").data.map((t: any) => t.line.color)).size, 7);
+  app.click("Single color");
+  assert.equal(new Set(app.find("Plot").data.map((t: any) => t.line.color)).size, 1);
+  app.click("Shade by cycle");
+  app.click("Next");
+  app.click("Import & open analysis");
+  app.click("Hide Batch B");
+  app.click("Reset example");
+  app.click("Next");
+  const base = app.find("Plot");
+  for (const [index, label] of ["Add Cell A", "Add Cell B", "Show legend", "Restart"].entries()) {
+    assert.equal(app.find("Plot").data.length, Math.min(2, index));
+    assert.deepEqual(app.find("Plot").layout, base.layout);
+    app.click(label);
+  }
+  assert.equal(app.find("Plot").data.length, 0);
+  assert.deepEqual(app.counts(), { closes: 0, choices: 0 });
 });

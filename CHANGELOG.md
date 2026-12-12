@@ -28,6 +28,10 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.88 - 2026-12-12
+
+- Open What’s new to try examples of AI connections, plot navigation, cycle shading, importing and presentation figures. See measured performance gains and finish with grouped bug fixes.
+
 ## 0.29.0-alpha.87 - 2026-12-12
 
 - The page scrollbar now starts below the fixed app controls. The desktop divider fades toward the logo. Library controls and analysis tabs stay pinned below the header.

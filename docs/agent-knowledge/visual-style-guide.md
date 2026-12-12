@@ -626,21 +626,22 @@ open. Mantine's window capture listener can otherwise run before a popup's own
 listener: stopping propagation alone is not sufficient. Escape closes Select
 choices first, then the saved-search popup, leaving the loader open.
 
-### File-search release introduction
+### What's new and the file-search guide
 
-`ReleaseIntroduction` owns the four scientific release cards. Its synthetic
-examples reuse the production Plot wrapper, shared analysis styling, voltage
-trace builder, imported-source identity panel and source-limitations disclosure. Do
-not fabricate screenshot-like controls or navigate to real Cell IDs in examples.
-Keep Previous visible, and reset the tour on close. The isolated browser fixture
-is `frontend/tests/fixtures/releaseIntroductionPreview.html` (no backend required).
-Release-specific, channel-scoped dismissal must not reuse an older search-tour key.
+`ReleaseIntroduction` owns one sequence. The five feature cards have direct dots.
+The last feature leads to Performance, then Bug fixes, where Done closes the tour.
+Keep all three section shortcuts visible. The approved Tide treatment uses an
+accent wash, a larger feature heading and a moving wave on feature cards only.
+Apply 40% opacity to the composited wave, not to the dialog or individual strokes.
+Freeze it for reduced motion and suspend drawing while the page is hidden.
 
-The release tour follows the user's initial composition: centred category/title/
-description, a compact framed example and one footer with count/dots and navigation.
-At ordinary desktop size, verify every default card has no vertical overflow;
-do not accept a clipped example/location merely because scrolling still works.
-Keep compact plot legends outside the axes so they cannot overlap axis titles.
+Keep the examples local. `ReleaseExample` draws synthetic traces with the production
+Plot wrapper and shared axis styling. A sample import, prompt or export must never
+call an API or navigate to a real Cell. Keep example legends outside the axes.
+Use `frontend/tests/fixtures/releaseIntroductionPreview.html` without a backend
+to check that default cards fit at desktop size and larger UI zoom scrolls only
+the content. When replacing the introduction, change the channel-scoped dismissal
+identity in `whatsNew.ts` and set the baseline to the preceding build.
 
 `SearchIntroduction` remains the file-search guide inside the release tour, with
 its static example, requested local walkthrough and expandable guide.

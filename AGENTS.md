@@ -353,7 +353,9 @@ Cellxplorer/
 │   │   │   ├── AppUpdateCoordinator.tsx
 │   │   │   ├── LocalInstallerSettings.tsx Signed local update selection and verification (Spec 080)
 │   │   │   ├── BetaBootstrapCoordinator.tsx Shared Beta/Alpha first-launch setup (Specs 022/053.3)
-│   │   │   ├── WhatsNewCoordinator.tsx Next-release feature introduction and bundled search guide
+│   │   │   ├── WhatsNewCoordinator.tsx Startup gating, dismissal and lazy mounting of What's new
+│   │   │   ├── ReleaseIntroduction.tsx Tide tour, performance, fixes and bundled search guide (Spec 135.3)
+│   │   │   ├── releaseContent.ts, ReleaseExample.tsx, ReleaseTide.tsx Tour copy, synthetic examples and wave
 │   │   │   ├── AppUpdateModal.tsx
 │   │   │   ├── MergeCellModal.tsx   Merge another Cell into this one: preview, findings, uses (Spec 126.17)
 │   │   │   ├── NewAnalysisFromCellsModal.tsx  Cell Database New analysis: name, create and open (Spec 129)

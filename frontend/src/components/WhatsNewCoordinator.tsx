@@ -68,7 +68,15 @@ export function WhatsNewCoordinator({ opened, onOpen, onClose, onTrySearch, read
     if (packaged && version && isAfterReleaseIntroBaseline(version)) markReleaseIntroSeen(window.localStorage);
     onClose();
   };
-  return <Modal opened={opened} onClose={close} title={<Group gap="sm"><Text size="sm" fw={700}>What’s new</Text>{APP_BRANDING.badgeLabel && <Badge variant="light" size="sm" radius="sm" className="cx-channel-badge">{APP_BRANDING.badgeLabel}</Badge>}</Group>} closeButtonProps={{ "aria-label": "Close What’s New" }} size="46rem" centered padding={0} classNames={{ content: styles.modalContent, body: styles.modalBody, header: styles.modalHeader }}>
+  return <Modal opened={opened} onClose={close} title={
+    <Group gap="xs" wrap="nowrap">
+      <span className={styles.logo} aria-hidden />
+      <Text component="span" fw={700} className={styles.brand}>{APP_BRANDING.headerTitle}</Text>
+      {APP_BRANDING.badgeLabel && <Badge variant="filled" size="sm" radius="sm" className="cx-channel-badge">{APP_BRANDING.badgeLabel}</Badge>}
+      <Text component="span" ml="auto" size="sm" fw={700}>What’s new</Text>
+    </Group>
+  } closeButtonProps={{ "aria-label": "Close What’s New" }} size="53.25rem" centered padding={0} radius="lg"
+    classNames={{ content: styles.modalContent, body: styles.modalBody, header: styles.modalHeader, title: styles.modalTitle }}>
     {opened && (
       <Suspense fallback={<Center h={320}><Loader /></Center>}>
         <ReleaseIntroduction onClose={close} onChooseFolders={() => { close(); onTrySearch(); }} reducedMotion={Boolean(reducedMotion)} />

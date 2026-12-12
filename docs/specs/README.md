@@ -9,6 +9,9 @@
   - [135.2 — Desktop frame and adaptive time plots](135.2-desktop-and-adaptive-rendering.md).
     **Implemented and reviewed through Alpha.86.** Two-row desktop header, channel scrollbars and adaptive time plots.
     Review document: [135.2 verification and screenshots](reviews/135.2-desktop-and-adaptive-rendering-review.md).
+  - [135.3 — Tide What’s new tour](135.3-tide-whats-new.md).
+    **Alpha.88.** Five interactive features, performance measurements and grouped bug fixes.
+    Review document: [135.3 verification and screenshots](reviews/135.3-tide-whats-new-review.md).
 
 - [134 — Fast tests and one preflight](134-fast-tests-and-one-preflight.md).
   **Draft, not started.** Cut test and preflight time by about 90%:
@@ -1001,6 +1004,7 @@ Rules:
 - [040.4-canonical-multi-voltage-path-review.md](reviews/040.4-canonical-multi-voltage-path-review.md)
 - [040.5-existing-format-regression-and-architecture-closure-review.md](reviews/040.5-existing-format-regression-and-architecture-closure-review.md)
 - [042-parser-identity-upgrade-preparation-review.md](reviews/042-parser-identity-upgrade-preparation-review.md)
+- [135.3-tide-whats-new-review.md](reviews/135.3-tide-whats-new-review.md)
 - [135.2-desktop-and-adaptive-rendering-review.md](reviews/135.2-desktop-and-adaptive-rendering-review.md)
 - [135.1-presentation-pngs-and-legends-review.md](reviews/135.1-presentation-pngs-and-legends-review.md)
 

@@ -14,11 +14,14 @@ const policy = compile("../src/whatsNew.ts", { "./appChannel": { APP_CHANNEL: "a
 test("new tour has its own channel-scoped dismissal and release threshold", () => {
   assert.equal(policy.isAfterReleaseIntroBaseline("0.28.0-alpha.25"), false);
   assert.equal(policy.isAfterReleaseIntroBaseline("0.29.0-alpha.0"), false);
-  assert.equal(policy.isAfterReleaseIntroBaseline("0.29.0-alpha.1"), true);
-  assert.equal(policy.isAfterReleaseIntroBaseline("0.29.0-alpha.10"), true);
+  assert.equal(policy.isAfterReleaseIntroBaseline("0.29.0-alpha.10"), false);
+  assert.equal(policy.isAfterReleaseIntroBaseline("0.29.0-alpha.87"), false);
+  assert.equal(policy.isAfterReleaseIntroBaseline("0.29.0-alpha.88"), true);
+  assert.equal(policy.isAfterReleaseIntroBaseline("0.29.0-alpha.100"), true);
   assert.equal(policy.isAfterReleaseIntroBaseline("0.29.0"), true);
   assert.equal(policy.isAfterReleaseIntroBaseline("invalid"), false);
   const values = new Map([
+    ["cellxplorer:alpha:whats-new:maccor-imports-v1", "seen"],
     ["cellxplorer:alpha:whats-new:indexed-source-search-v1", "seen"],
     ["cellxplorer:alpha:whats-new:cycling-analysis-v1", "seen"],
     ["cellxplorer:alpha:whats-new:cycling-analysis-v2", "seen"],
@@ -27,7 +30,7 @@ test("new tour has its own channel-scoped dismissal and release threshold", () =
   assert.equal(policy.releaseIntroWasSeen(storage), false);
   policy.markReleaseIntroSeen(storage);
   assert.equal(policy.releaseIntroWasSeen(storage), true);
-  assert.match(policy.WHATS_NEW_STORAGE_KEY, /^cellxplorer:alpha:whats-new:maccor-imports-v1$/);
+  assert.match(policy.WHATS_NEW_STORAGE_KEY, /^cellxplorer:alpha:whats-new:tide-v1$/);
   assert.doesNotThrow(() => policy.markReleaseIntroSeen({ setItem() { throw Error("disabled storage"); } }));
   assert.equal(policy.releaseIntroWasSeen({ getItem() { throw Error("disabled storage"); } }), false);
 });
@@ -35,7 +38,7 @@ test("new tour has its own channel-scoped dismissal and release threshold", () =
 test("announcement storage key stays isolated per release channel", () => {
   for (const channel of ["stable", "beta"]) {
     const other = compile("../src/whatsNew.ts", { "./appChannel": { APP_CHANNEL: channel } });
-    assert.equal(other.WHATS_NEW_STORAGE_KEY, `cellxplorer:${channel}:whats-new:maccor-imports-v1`);
+    assert.equal(other.WHATS_NEW_STORAGE_KEY, `cellxplorer:${channel}:whats-new:tide-v1`);
   }
 });
 
@@ -63,7 +66,7 @@ function coordinator(options: { setup?: boolean; update?: boolean; ready?: boole
     document: { querySelector: () => existingDialog ? {} : null, body: {} },
     MutationObserver: class { constructor(fn: () => void) { observer = fn; } observe() {} disconnect() {} },
   });
-  const tree = component.WhatsNewCoordinator({ opened: options.opened ?? false, onOpen: () => opens++, onClose: () => closes++, onTrySearch: () => searches++, ready: options.ready ?? true, version: options.version ?? "0.29.0-alpha.1" });
+  const tree = component.WhatsNewCoordinator({ opened: options.opened ?? false, onOpen: () => opens++, onClose: () => closes++, onTrySearch: () => searches++, ready: options.ready ?? true, version: options.version ?? "0.29.0-alpha.88" });
   return { tree, runTimer: () => timer?.(), releaseDialog: () => { existingDialog = false; observer?.(); }, counts: () => ({ opens, closes, searches, marked }) };
 }
 

@@ -1,7 +1,7 @@
 import { APP_CHANNEL } from "./appChannel";
 
-export const RELEASE_INTRO_ID = "maccor-imports-v1";
-export const RELEASE_INTRO_BASELINE = "0.29.0-alpha.0";
+export const RELEASE_INTRO_ID = "tide-v1";
+export const RELEASE_INTRO_BASELINE = "0.29.0-alpha.87";
 export const WHATS_NEW_STORAGE_KEY = `cellxplorer:${APP_CHANNEL}:whats-new:${RELEASE_INTRO_ID}`;
 
 /** Full SemVer ordering matters: the next Alpha build can share the same version core. */
