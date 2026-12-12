@@ -1,6 +1,7 @@
 # 134 — Fast tests and one preflight
 
-**Status:** Alpha.82 implementation on main. Open parent for three sequential follow-ups.
+**Status:** Alpha.82 on main. All three follow-ups implemented on the shared branch.
+Parent open for unmet timing targets, independent review and owner approval.
 **Review document:** [134-fast-tests-and-one-preflight-review.md](reviews/134-fast-tests-and-one-preflight-review.md).
 **Branch:** `codex/134-preflight`, continuing `feature/fast-tests` at f043d1ee including its CI fix.
 **Version on completion:** the next alpha after the branch point (do not tag or publish).
@@ -19,7 +20,7 @@ and each seam must leave production behaviour identical.
 The original parts below provide context for the three remaining checkpoints.
 - [134.1 — Reliable preflight timings and scheduling](134.1-preflight-timings-and-scheduling.md) — implemented, awaiting review.
 - [134.2 — Thirty-cycle scientific references and reusable test assets](134.2-thirty-cycle-references.md) — implemented, review at parent completion.
-- [134.3 — Reduce repeated work and qualify the full preflight](134.3-qualify-full-preflight.md) — implemented, qualification in progress.
+- [134.3 — Reduce repeated work and qualify the full preflight](134.3-qualify-full-preflight.md) — implemented. The [five-run local median](reviews/134-fast-tests-and-one-preflight-review.md#quiet-local-qualification) was 173.87 s against 30 s.
 
 Implement in order on one branch. Keep each pushed checkpoint separate. No merge
 between children. The owner selected 30 cycles per Cell for routine scientific

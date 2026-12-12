@@ -542,3 +542,205 @@ its [baseline count](134-coverage-before.json). The baseline retains counts
 only, so an exact historical line-by-line difference is unavailable here.
 Both sets of per-file counts use executed lines, which sum to 308 more than
 the coverage.py statement total in each run. Both measures increased by 99.
+
+### Quiet local qualification
+
+The [worker sweep](../134.3-qualify-full-preflight.md#implementation-and-worker-selection-2026-12-12)
+precedes three added race regressions. The final default was exercised without
+a jobs override. The first run with warm assets and an invalidated frontend
+build took 127.02 s, with TypeScript at 1.94 s and Vite at 4.84 s. A further
+150.22 s run overlapped local report analysis. The next five consecutive
+invocations ran individually without another test suite or build. Windows
+reported AC power and no energy saver throughout. The runs used the same
+checkout, 12 slots and all available collections. Only type checking and
+bundling hit the stage cache. The test ID and outcome sets matched exactly
+across the five runs. All 197 backend modules and 179 frontend files ran,
+with 5,185 passes and two Windows link skips per run. One untracked converter
+module contributed 12 local passes. No test outcome was reused.
+
+| Run | Launch to exit | Test pool | Process tree CPU | Last task and slot | Local warnings |
+|---|---:|---:|---:|---|---:|
+| 1 | 176.624 s | 175.166 s | 1,384.53 s | source_error_messages, 4 | 1,029 |
+| 2 | 176.114 s | 174.726 s | 1,376.09 s | db_configuration, 7 | 995 |
+| 3 | 173.870 s | 172.768 s | 1,372.75 s | database_identity, 10 | 1,023 |
+| 4 | 163.770 s | 162.551 s | 1,350.56 s | smoke_packaged_backend_script, 0 | 926 |
+| 5 | 163.573 s | 162.471 s | 1,365.92 s | smoke_packaged_backend_script, 8 | 934 |
+
+**Median 173.87 s, range 163.57–176.62 s, spread 13.05 s. The 30 s target
+was missed by 143.87 s.** The 134.2 single run took 137.52 s externally with
+16 slots. These measurements do not establish an overall speedup over 134.2.
+The original parent median of 410 s involved failures, so it is a historical
+reference only. CPU totals for 134.2 were unavailable. Job-object user plus
+kernel CPU time for the five complete preflights had a median of 1,372.75 s.
+At 16 logical processors, 30 s allows at most 480 CPU-seconds. Scheduling
+alone cannot close that difference at this measured workload.
+
+Per-test distributions use the median duration of each passing test across
+the five runs. The median of those durations was 18.8 ms (backend alone
+64.2 ms). The default 100 ms goal and short exception list remain unmet.
+Module durations include fixtures. Concurrent times overlap.
+
+| Duration | 134.2 single run | 134.3 median per test |
+|---|---:|---:|
+| Under 10 ms | 2,345 | 2,351 |
+| 10 to under 100 ms | 1,167 | 1,263 |
+| 100 to under 500 ms | 1,188 | 1,135 |
+| 0.5 to under 2 s | 355 | 322 |
+| 2 to under 10 s | 99 | 101 |
+| 10 s or more | 24 | 13 |
+
+| Slowest modules, union of top tens | 134.2 (s) | 134.3 (s) |
+|---|---:|---:|
+| time_capacity_reference | 78.45 | 111.11 |
+| installer_upgrade_gate | 97.99 | 66.51 |
+| import_search_live | 51.95 | 53.22 |
+| portable_analysis | 66.62 | 52.44 |
+| incremental_cache | 55.50 | 52.07 |
+| analysis_engine | 46.27 | 50.62 |
+| import_search | 54.04 | 49.01 |
+| mcp_bulk_raw | 47.03 | 45.69 |
+| import_search_parity | 38.63 | 45.12 |
+| benchmark_network_reads | 43.47 | 39.01 |
+
+| Slowest individual checks, union of top tens | 134.2 (s) | 134.3 (s) |
+|---|---:|---:|
+| Five catalog parity passes | 38.27 | 44.73 |
+| Private MB final charge, full and sampled | 22.65 | 21.52 |
+| Warm pool with distinct worker PIDs | 25.62 | 20.94 |
+| Spawn, refresh, change, delete, offline and restart | 13.87 | 15.86 |
+| Real client key, connector and bridge | 18.53 | 15.77 |
+| Concurrent bridge calls and approval | 13.44 | 15.35 |
+| Network copy and phase privacy | 14.08 | 11.90 |
+| Mutated golden approval inputs | 9.19 | 11.69 |
+| Lifespan port publication and shutdown | 14.35 | 11.67 |
+| Bounded BioLogic single-direction headers | 12.78 | 10.89 |
+| Workbook index I/O counts | 21.17 | 1.25 |
+| Stalled header and subsequent files | 16.08 | 6.59 |
+| Installer task account, exit and cleanup | 14.69 | 5.15 |
+
+### Remaining work toward 30 seconds
+
+The five quiet runs spent a median of 1,672.49 worker-seconds in backend
+modules, including 1,156.06 in method bodies and 150.16 in per-test setup.
+These are elapsed times summed across concurrent workers. Use them to rank
+work. The CPU figures above are the separate measure of processor demand.
+
+| Group | Modules | Median worker-seconds | Of which in method bodies |
+|---|---:|---:|---:|
+| MCP | 39 | 450.49 | 230.07 |
+| Import search | 10 | 207.36 | 193.36 |
+| Time/Capacity references | 1 | 111.11 | 1.87 |
+
+The reference verifier runs in class setup. Its four-worker standalone
+warm time in 134.2 already used 29.97 s. The verifier already reuses
+stitched data and measurements within each pairing. Profile copying and
+view computation separately, then test reusing pairing-independent inputs
+across pairings while checking the existing evidence byte for byte.
+Further shortening the approved 30-cycle window would
+leave most of the suite untouched. For MCP, separate the cost of library
+creation and teardown from actual calls in bulk raw, source import,
+bridge and access tests. For import search, profile each of the five
+parity passes and live watcher operations inside the test bodies. Even
+eliminating all per-test setup would leave most of the measured work.
+
+### Clean Windows CI
+
+These are four-worker manual runs of the standard preflight workflow on
+the feature branch. The checkout has only the tracked tests and the public
+references. The job includes checkout, dependencies, compilation and cleanup.
+The test stage overlaps frontend compilation.
+
+| Revision | Tests | Whole job | Result |
+|---|---:|---:|---|
+| [8467b797](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/48904729833) | 267.25 s | 309 s | 22 severe timing overruns |
+| [9f4697f5](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/48906603590) | 130.28 s | 187 s | Docs-only workflow assertion counted four guards instead of five |
+| [961df25b](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/48907267798) | 209.14 s | 278 s | Four severe timing overruns |
+| [66cd6461](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/48908033500) | 156.20 s | 225 s | Passed, 148 local-budget warnings |
+
+The initial signature check included 77.99 s for a cold Rust build and the
+test itself. The workflow now builds the locked verifier alongside dependency
+installation. Both real signature checks still execute. Temporary Windows
+fixture I/O uses the runner temp directory. A regression checks that docs-only
+pushes skip the verifier as well as the other installation and test steps.
+
+Seven test exceptions and one module exception were removed after the local
+sweep. CI added explicit allowances for 12 real PowerShell cases, the
+installer module and a cold frontend bundle. This leaves 927 test and 69
+module exceptions. The severe threshold still uses ten times the applicable
+allowance. This is a net increase of six test exceptions. Raising an allowance
+contributes no runtime savings.
+
+The next five jobs used the same four-worker workflow and test selection.
+The first two used the same revision. The third added a named Cycles
+renderer allowance like the Time/Capacity card allowance. Earlier jobs
+had spent 656, 689 and 708 ms on the first cold Cycles card render.
+The first run below took 1,092 ms against the default 100 ms. Its whole
+shard passed the functional checks. The cost stays in the test. The
+allowance brings the total to 928 tests and 69 modules, seven more tests
+than at the start of 134.3.
+
+| Run | Tests | Whole job | Result |
+|---|---:|---:|---|
+| [1](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/48909809039) | 208.97 s | 275 s | Failed on the cold Cycles render |
+| [2](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/48909862722) | 187.95 s | 247 s | Passed |
+| [3](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/48910627516) | 214.87 s | 287 s | Passed |
+| [4](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/48910912202) | 165.97 s | 228 s | Passed |
+| [5](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/48911858133) | 164.57 s | 243 s | Passed |
+
+**Median 187.95 s for tests and 247 s for the job.** Both targets were
+missed, by 67.95 s and 7 s respectively. The ranges were 164.57–214.87 s
+and 228–287 s. All five jobs ran 196 backend modules and 179 frontend
+files. These are consecutive qualification attempts across corrections,
+including the failed gate. Runs 1–2 used 24f83c32, runs 3–4 used 10bc07da
+and run 5 used 46e014bd with the loopback fix below. The measurements
+cannot establish a speedup for an individual change. No matching
+five-run pre-change sample was available.
+
+### Worker isolation and lock contention
+
+The first contention test found the stale docs-only assertion and one
+order-dependent path-length failure. In a fresh worker, running the MCP
+question set immediately before the path-length tests reproduced a cache
+tail of 165 characters instead of 185. The analysis cache first loaded in
+the question set's temporary directory and kept paths there after cleanup.
+The first attempt at restoration reloaded the module. The profiler correctly
+detected that its function identities had changed. The fixture now moves
+only path constants under the old cache root and clears the size tracker.
+The regression checks the actual thumbnail index path inside and after
+the fixture. The two-module replay now reports 185 in both modules.
+
+A separate Windows access conflict killed a test reader and forced a third
+process in a two-reader test. The doubles now poll again on a temporarily
+locked request, as the real header reader does. The scheduler still enforces
+the original deadline. The test still requires exactly two reader PIDs.
+
+Five consecutive waiting runs then passed in 149.46, 169.88, 165.55,
+169.46 and 164.15 s after lock acquisition. An additional waiter hit
+Windows socket error 10053 while reading the reply to a POST to a
+removed approval route in the real bridge smoke test. The test now
+keeps a loopback HTTP connection open until both responses are read.
+It sends the same JSON and requires a real 404 or 405 on the POST.
+No connection failure counts as a rejection and there is no retry.
+
+**Final lock check with the code at 46e014bd passed all six runs.** One
+full preflight started first. Five more started together two seconds later.
+Each waiter logged exactly one wait and one acquisition. All six ran 197
+backend modules and 179 frontend files with identical test IDs and outcomes
+(5,186 passes, two Windows link skips). The extra pass since the quiet runs
+is the CI dependency check. The timelines accounted for every file, with
+no overlapping work on a slot, missing phases or reported worker leaks.
+Power samples remained on AC with energy saver off.
+
+| Acquisition order | Launch to exit including queue | Preflight after lock | TypeScript and Vite | Last task and slot |
+|---|---:|---:|---|---|
+| Initial | 149.15 s | 149.02 s | 1.63 s and 3.99 s | installer_helper, 11 |
+| Waiter 1 | 314.07 s | 166.35 s | Cached | db_configuration, 0 |
+| Waiter 2 | 479.75 s | 165.66 s | Cached | frontend shard 6, 11 |
+| Waiter 3 | 643.91 s | 163.73 s | Cached | db_configuration, 2 |
+| Waiter 4 | 806.80 s | 162.50 s | Cached | release_notes_script, 10 |
+| Waiter 5 | 969.36 s | 162.62 s | Cached | packaging_backend, 9 |
+
+The five waiting runs had a median of 163.73 s after lock acquisition.
+They measure contention and remain separate from the quiet launch-to-exit
+sample. The requested independent Opus 5.5 reviewer was unavailable.
+The branch remains open for review and owner approval. No merge or tag.
