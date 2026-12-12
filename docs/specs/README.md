@@ -4,7 +4,8 @@
   **In progress** on `codex/135-startup-and-analysis`, separately from open 134 by owner request.
   [Classic borderless splash](assets/135-classic.png) with Crosscurrent at 1.3× and one fading status line.
   - [135.1 — Presentation PNGs, larger text and legend layout](135.1-presentation-pngs-and-legends.md).
-    **Draft for review.** Browser findings, transparent PNGs and a ZIP for revealing one series at a time.
+    **Implemented and reviewed in Alpha.84.** Transparent PNGs, aligned series layers and measured legends.
+    Review document: [135.1 verification and screenshots](reviews/135.1-presentation-pngs-and-legends-review.md).
 
 - [134 — Fast tests and one preflight](134-fast-tests-and-one-preflight.md).
   **Draft, not started.** Cut test and preflight time by about 90%:
@@ -997,6 +998,7 @@ Rules:
 - [040.4-canonical-multi-voltage-path-review.md](reviews/040.4-canonical-multi-voltage-path-review.md)
 - [040.5-existing-format-regression-and-architecture-closure-review.md](reviews/040.5-existing-format-regression-and-architecture-closure-review.md)
 - [042-parser-identity-upgrade-preparation-review.md](reviews/042-parser-identity-upgrade-preparation-review.md)
+- [135.1-presentation-pngs-and-legends-review.md](reviews/135.1-presentation-pngs-and-legends-review.md)
 
 ## Index
 

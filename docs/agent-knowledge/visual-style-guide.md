@@ -321,20 +321,34 @@ Plot chrome follows the application theme; Plotly paper does not. Plot backgroun
 presentation settings and default to white so figures and exports remain publication-ready in
 both light and dark UI modes.
 
-Default plot styling is owned by `DEFAULT_PLOT_STYLE` in
-`features/analyses/editor/plotting/plotStyle.ts`. Important defaults:
+Use `defaultPlotStyleForTab` in `features/analyses/editor/plotting/plotStyle.ts` for new
+analysis plots. Apply the user's preset on top. Keep `DEFAULT_PLOT_STYLE` as the legacy
+normalization base for partial styles in saved plots, drafts and imported reports.
 
 - white paper and plot background;
 - 2.5 px solid lines;
 - markers hidden by default, 5 px when enabled;
 - grid on, zero line off, frame off;
-- tick/legend text 12 px and axis titles 14 px;
+- new full-size plots use 14 px ticks and legend text, 17 px axis titles and a derived 20 px export title;
+- legacy normalization retains 12 px ticks and legend text and 14 px axis titles;
 - no automatic dark-mode recoloring of traces or paper.
 
 Every analysis plot must use the shared plot-style, axis, export, and filename helpers. The live
 plot, thumbnail, image export, portable figure, and CSV/XLSX export must describe the same final
 figure and visibility state. A new plot tab is incomplete if only its on-screen Plotly figure
 works.
+
+Full-size editor plots and image exports use `legendPlan.ts` and `legendSvg.ts` for wrapping,
+placement and keys. Reserve the outside legend once. Bound the interactive legend and offer
+View all when it overflows. A static export needs a fitting layout, an explicit expansion or
+separate legend pages. Compact previews and standalone HTML retain native Plotly legends.
+
+PNG transparency belongs to the export copy. Preserve the paper and plot colours on screen
+and in vector files. For slide layers, keep each scientific series' identity on all auxiliary
+traces, independent of the label and legend visibility. Freeze axes and margins from the whole
+figure before rendering any layer. Keep zero-opacity peers for grouped bars or Plotly will
+recalculate the category grid, bar widths and positions. See `pngLayers.ts` and the
+[Spec 135.1 verification cases](../specs/reviews/135.1-presentation-pngs-and-legends-review.md).
 
 Simple single-axis families (DCIR, C-rate, chargeability, and steps) use
 `plotting/plotLayout.ts:simpleCartesianLayout` and pass the final rendered traces into it. This
