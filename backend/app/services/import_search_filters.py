@@ -6,7 +6,6 @@ import json
 import math
 import multiprocessing
 import ntpath
-import queue
 import re
 import threading
 import time
@@ -388,12 +387,16 @@ def _query(catalog_path, config, q, filters, offset, limit, library):
 def _regex_job(output, args):
     from .process_priority import install_parent_death_watchdog
     install_parent_death_watchdog()  # never outlive a killed backend
-    # Start-up (interpreter, module imports) is done: the parent starts the pattern deadline from here.
-    output.put(_REGEX_READY)
-    try:
-        output.put((True, _query(*args)))
-    except Exception as exc:
-        output.put((False, str(exc)))
+    with output:
+        # A Queue feeder thread can be starved by the very match we must time out.
+        # Finish writing the small ready message before entering the regex engine.
+        output.send(_REGEX_READY)
+        try:
+            result = _query(*args)
+        except Exception as exc:
+            output.send((False, str(exc)))
+        else:
+            output.send((True, result))
 
 
 # The clock the regex deadlines use; tests replace it with a fake one (Spec 134 Part E).
@@ -401,15 +404,17 @@ _monotonic = time.monotonic
 
 
 def _start_regex_child(args):
-    """Start the isolated pattern-search child: its output queue and process."""
+    """Return the read end and the isolated pattern-search process."""
     context = multiprocessing.get_context("spawn")
-    output = context.Queue(2)
-    process = context.Process(target=_regex_job, args=(output, args), daemon=True)
+    output, sender = context.Pipe(duplex=False)
     try:
+        process = context.Process(target=_regex_job, args=(sender, args), daemon=True)
         process.start()
     except BaseException:
         output.close()
         raise
+    finally:
+        sender.close()  # Only the child owns a writer, so its exit wakes the reader.
     return output, process
 
 
@@ -417,18 +422,19 @@ def _next_message(output, process, timeout):
     """The child's next message, or None once ``timeout`` passes; raises if the child has gone."""
     deadline = _monotonic() + timeout
     while True:
-        remaining = deadline - _monotonic()
+        remaining = max(0.0, deadline - _monotonic())
         try:
-            return output.get(timeout=max(0.0, min(0.25, remaining)))
-        except queue.Empty:
-            pass
-        if not process.is_alive():
-            try:  # whatever it sent before exiting is already in the pipe
-                return output.get(timeout=0.25)
-            except queue.Empty:
-                raise ValueError("Pattern search stopped unexpectedly. Try again shortly.") from None
-        if remaining <= 0:
+            if output.poll(min(0.25, remaining)):
+                return output.recv()
+            if not process.is_alive():
+                if output.poll(0):  # A final message can race the exit.
+                    return output.recv()
+                break
+        except (EOFError, OSError):
+            break
+        if _monotonic() >= deadline:
             return None
+    raise ValueError("Pattern search stopped unexpectedly. Try again shortly.")
 
 
 def filtered_search(catalog, config, query, filters, offset, limit, library):
@@ -459,6 +465,5 @@ def filtered_search(catalog, config, query, filters, offset, limit, library):
             if process.is_alive():
                 process.terminate()
             process.join(0.2)
-        output.cancel_join_thread()
         output.close()
         REGEX_SLOTS.release()

@@ -2485,7 +2485,10 @@ stat/hash/parse sources or create scientific caches. Filter/count/sort before pa
 runs in at most two spawned stoppable processes with a three-second deadline. That deadline starts
 when the child signals ready after its imports, never before spawning: a Windows spawn on a busy PC
 (16 preflight workers) alone took over three seconds and refused `BQV_[0-9]+`. Start-up has its own
-30-second allowance with a distinct "could not start" message. Retain literal
+30-second allowance with a distinct "could not start" message. Send readiness synchronously on
+the one-way pipe before calling `_query`. A multiprocessing queue can leave the message in a
+local buffer while a long regex match prevents the feeder thread from running. The parent must
+close its copy of the writer after starting the child so an early exit produces EOF. Retain literal
 Unicode/path matching after trigram candidate lookup. Index upgrades add nullable disposable
 columns without replacing entries; old facts remain Unknown until ordinary reconciliation.
 Preview/Filters shares the loader panel; explicit result activation opens Preview, checkbox

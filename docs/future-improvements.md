@@ -836,7 +836,7 @@ Acceptance details to clarify later:
 
 ### Investigate missing readiness signals in pattern search — 2026-12-12 (W50)
 
-**Open application issue, separate from Spec 134.4.** A pattern search can report that its
+**Fixed on the feature branch in a separate follow-up to 134.4.** A pattern search could report that its
 worker failed to start instead of reporting that matching took too long. The real Windows
 child test reproduced the startup message on
 [`52b9fc3a`](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/48967854800),
@@ -850,17 +850,11 @@ and in two runs of `690ad664`
 Other runs passed unchanged. The parent did not receive the ready signal within 30 seconds.
 The logs do not establish where the delay occurred.
 
-In `backend/app/services/import_search_filters.py`, `_regex_job` calls
-`output.put(_REGEX_READY)` immediately before `_query`. Python's multiprocessing queue
-can return from `put` before its sender thread writes the message. Investigate whether a
-long match can delay that write. Record child entry, readiness publication, parent receipt
-and query start separately, without logging search text or file paths.
-
-Retain the separate 30-second startup allowance and three-second pattern limit. Verify
-that a genuinely stalled startup keeps its own message, a slow pattern is terminated at
-its deadline, a healthy search returns its matches and every exit releases the search
-slot. Reproduce with `tests.test_import_search_filters.FilterTests.test_runaway_pattern_is_killed_in_a_real_child`
-under concurrent load. Keep the real process assertions.
+The child now writes readiness directly to a one-way pipe before matching. Previously a
+background queue thread could still be waiting to send the signal while the pattern ran.
+The regression checks verify the message is readable on entry to the query, handle an early
+exit and close both endpoints on spawn failure. The separate 30-second startup allowance,
+three-second pattern limit and both real-process tests remain in place.
 
 ### Keep process start-up out of the other worker deadlines — 2026-12-08 (W50)
 

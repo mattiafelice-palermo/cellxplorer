@@ -2,10 +2,13 @@ from __future__ import annotations
 from backend.app.services.filesystem_cleanup import TemporaryDirectory
 
 import json
+import multiprocessing
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ.setdefault("CELLXPLORER_DATA", str(Path(__file__).resolve().parents[1] / ".test-cellxplorer"))
@@ -38,18 +41,16 @@ class _FakeChild:
         self.clock, self.script, self.exits_at = clock, list(script), exits_at
         self.pid, self.terminated, self.closed = 1, False, False
 
-    # queue side
-    def get(self, timeout):
-        import queue
+    # Read end of the pipe. Polling observes a message without consuming it.
+    def poll(self, timeout):
         if self.script and self.script[0][0] <= self.clock.now + timeout:
-            at, message = self.script.pop(0)
-            self.clock.now = max(self.clock.now, at)
-            return message
+            self.clock.now = max(self.clock.now, self.script[0][0])
+            return True
         self.clock.now += timeout
-        raise queue.Empty
+        return False
 
-    def cancel_join_thread(self):
-        pass
+    def recv(self):
+        return self.script.pop(0)[1]
 
     def close(self):
         self.closed = True
@@ -63,6 +64,51 @@ class _FakeChild:
 
     def join(self, _timeout=None):
         pass
+
+
+class PatternSearchPipeTests(unittest.TestCase):
+    def test_ready_is_readable_before_matching_even_if_the_query_fails(self):
+        reader, writer = multiprocessing.get_context("spawn").Pipe(duplex=False)
+        seen = []
+
+        def query():
+            if reader.poll(0):
+                seen.append(reader.recv())
+            raise ValueError("invalid query")
+
+        with reader, writer, patch("backend.app.services.process_priority.install_parent_death_watchdog"), \
+                patch.object(import_search_filters, "_query", query):
+            import_search_filters._regex_job(writer, ())
+            self.assertEqual(seen, [import_search_filters._REGEX_READY])
+            self.assertTrue(writer.closed)
+            self.assertTrue(reader.poll(0))
+            self.assertEqual(reader.recv(), (False, "invalid query"))
+
+    def test_start_failure_closes_both_ends_and_returns_the_slot(self):
+        service = import_search_filters
+        reader, writer = multiprocessing.get_context("spawn").Pipe(duplex=False)
+        with reader, writer, patch.object(multiprocessing, "get_context") as context, \
+                patch.object(service, "REGEX_SLOTS", threading.BoundedSemaphore(1)):
+            context.return_value.Pipe.return_value = reader, writer
+            context.return_value.Process.return_value.start.side_effect = OSError("spawn failed")
+            catalog = SimpleNamespace(path="unused.sqlite")
+            filters = {"conditions": [{"field": "filename", "operator": "regex", "value": "abc"}]}
+            with self.assertRaisesRegex(OSError, "spawn failed"):
+                service.filtered_search(catalog, {}, "", filters, 0, 1, {})
+            self.assertTrue(reader.closed)
+            self.assertTrue(writer.closed)
+            self.assertTrue(service.REGEX_SLOTS.acquire(blocking=False))
+            service.REGEX_SLOTS.release()
+
+    def test_child_exit_delivers_buffered_message_then_reports_closed_pipe(self):
+        reader, writer = multiprocessing.get_context("spawn").Pipe(duplex=False)
+        child = _FakeChild(_FakeClock(), exits_at=0)
+        with reader, writer:
+            writer.send(import_search_filters._REGEX_READY)
+            writer.close()
+            self.assertEqual(import_search_filters._next_message(reader, child, 0), import_search_filters._REGEX_READY)
+            with self.assertRaisesRegex(ValueError, "stopped unexpectedly"):
+                import_search_filters._next_message(reader, child, 0)
 
 
 class FilterTests(unittest.TestCase):
@@ -283,7 +329,6 @@ class FilterTests(unittest.TestCase):
         self.assertEqual(self.search({"ranges": {"file_created_at": {"unknown": "only"}}})["total"], 3)
 
     def test_header_facts_and_creation_stay_bounded(self):
-        from types import SimpleNamespace
         from backend.app.services.import_search_worker import inspect_fact, file_created_at
         value = fact("C:\\cycling\\export.xlsx")
         header = {"raw": {"Excel.Original.Test.CycleCount.Value": "200"}, "active_mass_mg": 10}
