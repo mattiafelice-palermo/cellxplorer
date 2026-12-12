@@ -4,7 +4,7 @@
   **In progress** on `codex/135-startup-and-analysis`, separately from open 134 by owner request.
   [Classic borderless splash](assets/135-classic.png) with Crosscurrent at 1.3× and one fading status line.
   - [135.1 — Presentation PNGs, larger text and legend layout](135.1-presentation-pngs-and-legends.md).
-    **Implemented and reviewed in Alpha.84.** Transparent PNGs, aligned series layers and measured legends.
+    **Implemented and reviewed through Alpha.85.** Transparent PNGs, aligned layers and full series names in live and exported legends.
     Review document: [135.1 verification and screenshots](reviews/135.1-presentation-pngs-and-legends-review.md).
 
 - [134 — Fast tests and one preflight](134-fast-tests-and-one-preflight.md).

@@ -339,9 +339,15 @@ figure and visibility state. A new plot tab is incomplete if only its on-screen 
 works.
 
 Full-size editor plots and image exports use `legendPlan.ts` and `legendSvg.ts` for wrapping,
-placement and keys. Reserve the outside legend once. Bound the interactive legend and offer
-View all when it overflows. A static export needs a fitting layout, an explicit expansion or
-separate legend pages. Compact previews and standalone HTML retain native Plotly legends.
+placement and keys. Reserve the outside legend once. Use full names without scrollbars or
+actions on the figure. Measure the card with `clientWidth` and the family's base layout height.
+The bounding rectangle includes app zoom and the rendered height may already include extra
+legend space. Applying either again in export changes wrapping or counts the extension twice.
+Use the same measured layout for Current view. Preserve explicit Legend settings when the
+aspect ratio changes. A tall outside key can extend the live figure and Current view up to
+4096 logical px high. Offer review outside the figure for unresolved conflicts. Exact image
+sizes require a choice before expansion. Compact previews and standalone HTML retain native
+Plotly legends.
 
 PNG transparency belongs to the export copy. Preserve the paper and plot colours on screen
 and in vector files. For slide layers, keep each scientific series' identity on all auxiliary

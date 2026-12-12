@@ -717,9 +717,10 @@ function tabPlotViewSize(
   const editor = document.querySelector(`[data-analysis-editor="${analysisId}"]`);
   const panel = editor?.querySelector(`[data-retained-family="${tab}"]`);
   for (const element of Array.from(panel?.querySelectorAll<HTMLElement>(".js-plotly-plot") ?? [])) {
-    const rect = element.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) {
-      const size = { width: Math.round(rect.width), height: Math.round(rect.height) };
+    // Match the live legend's logical pixels. Each saved plot plans its own
+    // extra paper from the family height, independent of the currently open key.
+    if (element.clientWidth > 0 && element.clientHeight > 0) {
+      const size = { width: element.clientWidth, height: CARD_PLOT_HEIGHT[tab] ?? 0 };
       lastTabPlotViewSize.set(key, size);
       return size;
     }
@@ -727,7 +728,7 @@ function tabPlotViewSize(
   const remembered = lastTabPlotViewSize.get(key);
   if (remembered) return remembered;
   const empty = panel?.querySelector<HTMLElement>("[data-plot-workspace-empty]");
-  const width = empty ? empty.getBoundingClientRect().width : 0;
+  const width = empty?.clientWidth ?? 0;
   if (width <= 0) return null;
   // The card's plot fills the same Paper, inside its padding and border (25 px measured).
   return { width: Math.round(width - 25), height: CARD_PLOT_HEIGHT[tab] ?? 0 };

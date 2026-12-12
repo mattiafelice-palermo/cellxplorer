@@ -62,7 +62,8 @@ export function legendSvg(plan: LegendPlan, style: PlotStyle, include?: Readonly
     }
     group.append(ink);
     item.lines.forEach((line, i) => {
-      const text = element("text", { x: plan.symbol, y: i * plan.lineHeight + Math.round(plan.lineHeight * .78),
+      const offset = (item.height - item.lines.length * plan.lineHeight) / 2;
+      const text = element("text", { x: plan.symbol, y: offset + i * plan.lineHeight + Math.round(plan.lineHeight * .78),
         class: "legendtext", "font-size": style.legend_font_size, "font-family": legendFamily, fill: "#26364b" });
       text.textContent = line;
       group.append(text);

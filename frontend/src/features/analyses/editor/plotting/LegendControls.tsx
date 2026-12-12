@@ -77,6 +77,10 @@ export function LegendControls({ style: s, change, positions }: {
       {number("legend_row_gap", "Row gap (px)", 32)}
       {number("legend_padding", "Padding (px)", 32)}
     </Group>
-    {s.legend_mode === "outside" && number("legend_gap", "Gap from axes (px)", 80, 8)}
+    <Group grow>
+      <DebouncedNumberInput label="Legend font size" min={5} max={32} value={s.legend_font_size}
+        onCommit={v => put("legend_font_size", v ?? 12)} />
+      {s.legend_mode === "outside" && number("legend_gap", "Gap from axes (px)", 80, 8)}
+    </Group>
   </>;
 }

@@ -2,7 +2,7 @@ import { Button, Modal, Text } from "@mantine/core";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { PlotStyle } from "../../../../api";
-import { axisMargins, clamp, legendEntries, planLegend, type LegendPlan, type SeriesTrace } from "./legendPlan";
+import { axisMargins, canExtendLivePaper, clamp, expandOutsideLegend, legendEntries, planLegend, type LegendPlan, type SeriesTrace } from "./legendPlan";
 import { legendSvg } from "./legendSvg";
 
 type Move = (x: number, y: number) => void;
@@ -32,14 +32,24 @@ export function useMeasuredLegend(
   })), [data]);
   // Normalization creates a new style object on every card render.
   const signature = JSON.stringify(style, (key, value) =>
-    !key || key.startsWith("legend_") || ["tick_font_size", "axis_title_size", "x_axis",
+    !key || key.startsWith("legend_") || ["tick_font_size", "axis_title_size", "x_axis", "y2_axis",
       "title_standoff", "tick_label_standoff"].includes(key) ? value : undefined);
   return useMemo(() => {
     if (!style || !enabled || !width) return { layout };
     const entries = legendEntries(source, visibility);
     const margin = axisMargins(layout, style);
-    const plan = entries.length ? planLegend(entries, style, { width, height: layout.height ?? 500, margin }) : undefined;
-    return { plan, layout: { ...layout, width, autosize: false, showlegend: false, margin: { ...layout.margin, ...(plan?.margin ?? margin) } } };
+    const frame = { width, height: layout.height ?? 500, margin };
+    let plan = entries.length ? planLegend(entries, style, frame) : undefined;
+    let height = frame.height;
+    // Let the page grow for a tall key. Never allocate an unbounded WebGL
+    // surface or move an inside key to another position to make it fit.
+    if (plan && canExtendLivePaper(plan, frame)) {
+      const { legend, extraH } = expandOutsideLegend(plan, frame);
+      height += extraH;
+      plan = legend;
+    }
+    return { plan, layout: { ...layout, width, height, autosize: false, showlegend: false,
+      margin: { ...layout.margin, ...(plan && !plan.overflow ? plan.margin : margin) } } };
   }, [enabled, source, layout, signature, visibility, width, fonts]);
 }
 
@@ -60,7 +70,21 @@ export function LiveLegend({ graph, plan, style, move }: {
   const { x, y, w, h, margin } = plan;
   const width = graph.clientWidth - margin.l - margin.r;
   const height = graph.clientHeight - margin.t - margin.b;
-  return createPortal(<>
+  if (plan.overflow) {
+    // This is a layout conflict, not a cropped preview of the exported key.
+    return <>
+      <Button variant="light" size="xs" mb="xs" onClick={() => setOpen(true)}>
+        Legend does not fit · Review {plan.items.length} entries
+      </Button>
+      <Modal opened={open} onClose={() => setOpen(false)} title="Legend" size="lg">
+        <Text size="sm" mb="sm">Adjust the position, columns or wrapping in Style → Legend, or export the legend separately.</Text>
+        <div style={{ background: style.paper_bgcolor, overflow: "auto", maxHeight: "65vh" }}>
+          <Drawing plan={plan} style={style} />
+        </div>
+      </Modal>
+    </>;
+  }
+  return createPortal(
     <div className="legend cx-figure-legend" style={{ position: "absolute", left: x, top: y, width: w, height: h,
       zIndex: 2, display: "flex", flexDirection: "column", userSelect: "none", cursor: movable ? "move" : "default" }}
       onPointerDown={event => {
@@ -87,17 +111,6 @@ export function LiveLegend({ graph, plan, style, move }: {
         move?.(clamp(x - margin.l + dx + w / 2, w / 2, width - w / 2) / width,
           1 - clamp(y - margin.t + dy + h / 2, h / 2, height - h / 2) / height);
       }}>
-      <div style={{ overflow: plan.overflow ? "auto" : "hidden", overscrollBehavior: "contain" }}>
-        <Drawing plan={plan} style={style} />
-      </div>
-      {plan.overflow && <Button variant="light" size="compact-xs" style={{ flexShrink: 0 }}
-        onClick={() => setOpen(true)}>View all {plan.items.length}</Button>}
-    </div>
-    <Modal opened={open} onClose={() => setOpen(false)} title="Legend" size="lg">
-      <Text size="sm" mb="sm">The legend exceeds the space available on this plot.</Text>
-      <div style={{ background: style.paper_bgcolor, overflow: "auto", maxHeight: "65vh" }}>
-        <Drawing plan={plan} style={style} />
-      </div>
-    </Modal>
-  </>, graph);
+      <Drawing plan={plan} style={style} />
+    </div>, graph);
 }

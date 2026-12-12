@@ -534,6 +534,12 @@ export function resolveExportPlan(
     layoutHeight = Math.max(layoutHeight, (margin.l + margin.r + 120) / outerRatio);
     layoutWidth = layoutHeight * outerRatio;
     innerRatio = (layoutWidth - margin.l - margin.r) / (layoutHeight - margin.t - margin.b);
+  } else if (aspect === "view") {
+    // The original margins still include the old fixed legend allowance.
+    // Do not widen a narrow live card before measuring the actual legend.
+    layoutWidth = viewWidth;
+    layoutHeight = viewHeight;
+    innerRatio = viewRatio;
   } else {
     innerRatio = aspectRatioValue(aspect, viewRatio);
     layoutWidth = viewInnerHeight * innerRatio + margin.l + margin.r;

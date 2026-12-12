@@ -554,6 +554,8 @@ function Plot({ legendStyle, onLegendMove, traceVisibility, traceVisibilityLayou
     {shadeCss && <style>{shadeCss}</style>}
     <PlotlyComponent
       {...props}
+      style={measured.plan && measured.layout.height !== props.layout.height
+        ? { ...props.style, height: measured.layout.height } : props.style}
       className={shadeCss || entranceOnMount ? [props.className, shadeScope].filter(Boolean).join(" ") : props.className}
       layout={passiveLayout}
       config={referenceConfig}

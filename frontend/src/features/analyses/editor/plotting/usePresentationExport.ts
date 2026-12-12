@@ -1,5 +1,5 @@
 import { notifications } from "@mantine/notifications";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { PlotStyle } from "../../../../api";
 import { downloadBlob, exportFigure, previewImage, renderPreparedImage, slugFilename, type ExportPlan } from "./plotExport";
 import { prepareImage } from "./presentationImage";
@@ -22,8 +22,9 @@ export function usePresentationExport({ imageTraces, pngTraces, loadDetail }: Im
   const png = style.export_format === "png";
   const data = (png ? pngTraces : undefined) ?? imageTraces ?? [];
   const selected = png ? choice : choice === "separate" ? "fit" : choice;
-  const resolved = presentationPlan(data, layout, style, original, selected);
-  const count = seriesLayers(data as SeriesTrace[]).length;
+  const resolved = useMemo(() => presentationPlan(data, layout, style, original, selected),
+    [data, layout, style, JSON.stringify(original), selected]);
+  const count = useMemo(() => seriesLayers(data as SeriesTrace[]).length, [data]);
   useEffect(() => { setChoice("fit"); }, [imageTraces, original.layoutWidth, original.layoutHeight, style.export_format]);
   useEffect(() => () => job.current?.abort(), []);
   const preview = imageTraces && enabled ? async () =>

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { defaultPlotStyleForTab, normalizePlotStyle } from "../src/features/analyses/editor/plotting/plotStyle.ts";
-import { axisMargins, flow, legendEntries, planLegend, wrapLegend } from "../src/features/analyses/editor/plotting/legendPlan.ts";
+import { axisMargins, expandOutsideLegend, flow, legendEntries, planLegend, wrapLegend } from "../src/features/analyses/editor/plotting/legendPlan.ts";
 import { legendLayout } from "../src/features/analyses/editor/plotting/plotLayout.ts";
 import { presentationPlan, legendPages, seriesLayers } from "../src/features/analyses/editor/plotting/presentationPlan.ts";
 import { prepareImage } from "../src/features/analyses/editor/plotting/presentationImage.ts";
@@ -40,7 +40,45 @@ test("Flow follows explicit orientation at every anchor and Outside ignores stal
   assert.ok(width - plan.margin.r - margin.l >= (width - margin.r - margin.l) / 2);
 });
 
-test("A crowded PNG requires a decision and separate pages retain 48 whole labels", () => {
+const samples = ["test",
+  ...[1,2,3].map(i => "QA_LAB_RUN_AA_CC_10001_0" + i + "_LC_25C_10uL_Neware"),
+  ...[1,2,3,4,5,6].map(i => "127.0.0.1_01_1_" + i + "_001")].map(name => ({ name }));
+
+test("Auto uses two unequal columns for ten full names and matches Current view", () => {
+  const view = { width: 860, height };
+  const live = planLegend(legendEntries(samples), style, { ...view, margin: axisMargins(layout, style) });
+  assert.deepEqual([live.cols, live.rows, live.overflow], [2,5,false]);
+  assert.deepEqual(live.items.map(i => i.lines), samples.map(t => [t.name]));
+  assert.deepEqual(presentationPlan(samples, layout, style, resolveExportPlan(style, view, layout)).legend, live);
+});
+
+test("Auto prefers fitting the canvas to saving a line break", () => {
+  const entries = legendEntries(Array.from({ length: 11 }, (_, i) => i < 3 ? samples[3] : { name: "Trial" }));
+  const box = { width: 592, height, margin: { ...margin, b:64 } };
+  assert.equal(planLegend(entries, style, box).overflow, false);
+});
+
+test("Explicit columns, flow, wrapping and spacing are preserved when Current view grows", () => {
+  const box = { ...size, margin: axisMargins(layout, style) };
+  for (const legend_orientation of ["v", "h"] as const) {
+    const s = { ...style, legend_orientation, legend_columns: 2, legend_entry_width: 140,
+      legend_row_gap: 9, legend_font_size: 16, legend_align: "end" as const };
+    const live = planLegend(legendEntries(samples), s, box);
+    assert.ok(live.overflow);
+    assert.equal(live.items[1].col, legend_orientation === "v" ? 0 : 1);
+    assert.deepEqual(live.items.map(i => i.lines.join("")), samples.map(t => t.name));
+    const { legend, extraH } = expandOutsideLegend(live, box);
+    const output = presentationPlan(samples, layout, s, resolveExportPlan(s, size, layout));
+    assert.equal(output.issue, "");
+    assert.equal(output.plan.layoutHeight, height + extraH);
+    assert.deepEqual(output.legend, legend);
+  }
+  const seven = planLegend(legendEntries(samples), { ...style, legend_orientation: "v", legend_columns: 7 }, { ...box, width: 1800 });
+  assert.equal(new Set(seven.items.map(i => i.col)).size, 7);
+});
+
+test("A crowded fixed-size PNG requires a decision and separate pages retain 48 whole labels", () => {
+  const style = { ...defaultPlotStyleForTab("cycles"), export_aspect_ratio:"custom" as const, export_width:1976, export_height:2000 };
   const original = resolveExportPlan(style, size, layout);
   const fit = presentationPlan(data, layout, style, original);
   assert.match(fit.issue, /48 legend entries/);

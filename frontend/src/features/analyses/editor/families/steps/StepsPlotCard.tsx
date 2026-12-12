@@ -871,8 +871,7 @@ export function StepsPlotCard({
   const rememberPlotDiv = (graphDiv: unknown) => {
     const element = graphDiv as HTMLElement;
     plotDivRef.current = element;
-    const rect = element.getBoundingClientRect();
-    const next = { width: Math.round(rect.width), height: Math.round(rect.height) };
+    const next = { width: element.clientWidth, height: layout.height ?? element.clientHeight };
     setPlotSize((current) =>
       current && current.width === next.width && current.height === next.height
         ? current

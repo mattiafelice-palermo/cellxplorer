@@ -1,6 +1,6 @@
 import type { PlotStyle } from "../../../../api";
 import type { ExportPlan } from "./plotExport";
-import { axisMargins, legendEntries, planLegend, visibleTrace, type SeriesTrace, type LegendPlan } from "./legendPlan.ts";
+import { axisMargins, canExtendLivePaper, expandOutsideLegend, legendEntries, planLegend, visibleTrace, type SeriesTrace, type LegendPlan } from "./legendPlan.ts";
 
 export type OverflowChoice = "fit" | "expand" | "separate";
 export type LayerGroup = { label: string; indices: number[]; axes: string[] };
@@ -46,6 +46,7 @@ export function presentationPlan(
   const frame = { width: original.layoutWidth, height: original.layoutHeight, margin };
   const base = { ...original, margin };
   const initial = entries.length ? planLegend(entries, style, frame) : undefined;
+  const matchLive = !!initial && style.export_aspect_ratio === "view" && canExtendLivePaper(initial, frame);
   let legend = initial;
   let separate: LegendPlan | undefined;
   let issue = "";
@@ -53,20 +54,14 @@ export function presentationPlan(
     legend = undefined;
     separate = planLegend(entries, { ...style, legend_mode: "outside", legend_side: "bottom",
       legend_orientation: "h", legend_columns: 0 }, { ...frame, width: Math.max(640, frame.width) });
-  } else if (initial?.overflow && choice === "expand" && initial.outside) {
+  } else if (initial?.overflow && (choice === "expand" || matchLive) && initial.outside) {
     // Grow only the paper. Never stretch a requested pixel size without explicit approval.
-    const extraH = initial.fullHeight - initial.h;
-    const extraW = initial.fullWidth - initial.w;
+    const { legend: expanded, extraH, extraW } = expandOutsideLegend(initial, frame);
     base.layoutWidth += extraW;
     base.layoutHeight += extraH;
     if (extraW) base.pixelWidth = Math.floor(base.layoutWidth * base.scale);
     if (extraH) base.pixelHeight = Math.floor(base.layoutHeight * base.scale);
-    const next = { ...initial.margin };
-    next[initial.side === "t" ? "t" : "b"] += extraH;
-    next[initial.side === "l" ? "l" : "r"] += extraW;
-    legend = { ...initial, margin: next, w: initial.fullWidth, h: initial.fullHeight,
-      x: !initial.lateral && extraW ? margin.l + 4 : initial.x,
-      y: initial.lateral && extraH ? margin.t + 4 : initial.y, overflow: false };
+    legend = expanded;
   } else if (initial?.overflow) {
     issue = entries.length + " legend entries exceed this canvas. " +
       (initial.outside ? "Expand the canvas, separate the legend or edit the layout." : "Separate the legend or move it outside.");
@@ -76,7 +71,7 @@ export function presentationPlan(
     if (legend.side === "t" && legend.outside && title) legend = { ...legend, y: title };
     if (legend.side === "b" && legend.outside && caption) legend = { ...legend, y: legend.y - caption };
   }
-  return { plan: base, legend, separate, issue, count: entries.length, crowded: !!initial?.overflow };
+  return { plan: base, legend, separate, issue, count: entries.length, crowded: !!initial?.overflow, matchLive };
 }
 
 /** Split on whole rows. No clipped names at page boundaries. */

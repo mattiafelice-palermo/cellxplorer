@@ -28,6 +28,12 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.85 - 2026-12-12
+
+### Bug fixes
+
+- See full series names in the plot and exported image. Legends use the available width, follow the chosen layout and match the wrapping in Current view at each app zoom level.
+
 ## 0.29.0-alpha.84 - 2026-12-12
 
 - Export transparent PNGs or a set of aligned slide layers. New plots use larger labels and provide legend alignment, wrapping, spacing and overflow options.

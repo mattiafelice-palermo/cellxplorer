@@ -107,29 +107,64 @@ export function planLegend(entries: ReturnType<typeof legendEntries>, s: PlotSty
   const innerW = width - margin.l - margin.r;
   const innerH = height - margin.t - margin.b;
   const maxWidth = Math.max(1, outside && lateral ? Math.floor(innerW / 2) - gap : innerW - 8);
-  const maxHeight = Math.max(1, outside && !lateral ? Math.floor(innerH * .42) - gap : innerH - 8);
+  const maxHeight = Math.max(1, outside && !lateral ? Math.floor(innerH / 2) - gap : innerH - 8);
   const available = Math.max(1, maxWidth - pad * 2);
   const horizontal = flow(s) === "h";
   const labels = entries.map(({trace,index}) => trace.name || "Series " + (index + 1));
-  const longest = labels.reduce((w, text) => Math.max(w, measure(text)), 0);
   const symbol = 38;
   const gutter = 12;
   const minCell = symbol + Math.max(30, size * 2);
-  const natural = Math.min(s.legend_entry_width || longest, longest) + symbol;
-  const fit = Math.floor((available + gutter) / (natural + gutter));
-  const desired = s.legend_columns || (horizontal ? Math.max(fit, s.legend_orientation === "h" ? 2 : 1) : 1);
-  const cols = Math.max(1, Math.min(desired, entries.length, Math.floor((available + gutter) / (minCell + gutter))));
-  const rows = Math.ceil(entries.length / cols);
-  const slot = Math.max(minCell, Math.min(natural, Math.floor((available + gutter) / cols) - gutter));
-  const labelWidth = Math.max(1, slot - symbol);
-  const rowHeights = Array<number>(rows).fill(0);
-  const cells = entries.map(({trace,index},i) => {
-    const row = horizontal ? Math.floor(i / cols) : i % rows;
-    const col = horizontal ? i % cols : Math.floor(i / rows);
-    const lines = wrapLegend(labels[i], labelWidth, measure);
-    rowHeights[row] = Math.max(rowHeights[row], lines.length * lineHeight);
-    return { trace, index, row, col, lines, label: labels[i] };
-  });
+  const limit = Math.max(1, Math.min(entries.length, 12, Math.floor((available + gutter) / (minCell + gutter))));
+  const natural = labels.map(label => Math.max(minCell, symbol + Math.min(measure(label), s.legend_entry_width || Infinity)));
+  // Measure columns independently. Short identifiers give unused width back to
+  // the longer ones. In Auto, try reading down columns as well as across rows.
+  function pack(cols: number, across: boolean) {
+    const rows = Math.ceil(entries.length / cols);
+    const widths = Array<number>(cols).fill(0);
+    const tallEntries = (entries.length % cols || cols) * rows;
+    const positions = entries.map((entry,i) => {
+      const short = i >= tallEntries;
+      const row = across ? Math.floor(i / cols) : short ? (i - tallEntries) % (rows - 1) : i % rows;
+      const col = across ? i % cols : short ? tallEntries / rows + Math.floor((i - tallEntries) / (rows - 1)) : Math.floor(i / rows);
+      widths[col] = Math.max(widths[col], natural[i]);
+      return { ...entry, row, col };
+    });
+    let remaining = available - (cols - 1) * gutter;
+    const order = widths.map((_,i) => i).sort((a,b) => widths[a] - widths[b]);
+    order.forEach((col,i) => {
+      widths[col] = Math.min(widths[col], Math.max(minCell, Math.floor(remaining / (cols - i))));
+      remaining -= widths[col];
+    });
+    let end = pad;
+    const offsets = widths.map(w => { const x = end; end += w + gutter; return x; });
+    const rowHeights = Array<number>(rows).fill(0);
+    let breaks = 0;
+    const cells = positions.map(({trace,index,row,col},i) => {
+      const width = widths[col];
+      const lines = wrapLegend(labels[i], Math.min(width - symbol, s.legend_entry_width || Infinity), measure);
+      rowHeights[row] = Math.max(rowHeights[row], lines.length * lineHeight);
+      breaks += lines.length - 1;
+      return { trace, index, row, col, lines, label: labels[i], x: offsets[col], width };
+    });
+    const height = rowHeights.reduce((n,h) => n + h + s.legend_row_gap, 2 * pad - s.legend_row_gap);
+    return { cells, rows, cols, rowHeights, fullWidth: end - gutter + pad, height, breaks };
+  }
+  const manual = Math.max(0, Math.min(Math.round(s.legend_columns), entries.length, 12));
+  const first = manual || (horizontal && s.legend_orientation === "h" ? Math.min(2,limit) : 1);
+  let best = pack(first, horizontal);
+  if (!manual && horizontal) {
+    const cost = (v: typeof best) => v.height + v.breaks * lineHeight * .45;
+    for (let count = first + 1; count <= limit; count++) {
+      // Equal row counts can still wrap differently with unequal column widths.
+      const options = [pack(count, true)];
+      if (s.legend_orientation === "auto") options.push(pack(count, false));
+      for (const candidate of options) {
+        const fits = candidate.height <= maxHeight;
+        if (fits !== (best.height <= maxHeight) ? fits : cost(candidate) < cost(best)) best = candidate;
+      }
+    }
+  }
+  const { cells, rows, cols, rowHeights, fullWidth } = best;
   let fullHeight = pad;
   const rowY = rowHeights.map(h => {
     const y = fullHeight;
@@ -137,12 +172,10 @@ export function planLegend(entries: ReturnType<typeof legendEntries>, s: PlotSty
     return y;
   });
   fullHeight += pad - (rows ? s.legend_row_gap : 0);
-  const fullWidth = Math.max(1, cols * (slot + gutter) - gutter + 2 * pad);
   const w = Math.min(maxWidth, fullWidth);
   const h = Math.min(maxHeight, fullHeight);
-  const overflow = fullHeight > h || fullWidth > w || slot < minCell;
-  const items = cells.map(cell => ({...cell, x: pad + cell.col * (slot + gutter), y: rowY[cell.row],
-    width: slot, height: rowHeights[cell.row]}));
+  const overflow = fullHeight > h || fullWidth > w;
+  const items = cells.map(cell => ({ ...cell, y: rowY[cell.row], height: rowHeights[cell.row] }));
   let x = 0, y = 0;
   if (outside) {
     const align = s.legend_align === "start" ? 0 : s.legend_align === "end" ? 1 : 0.5;
@@ -164,3 +197,23 @@ export function planLegend(entries: ReturnType<typeof legendEntries>, s: PlotSty
 }
 
 export type LegendPlan = ReturnType<typeof planLegend>;
+
+/** Vertical page growth is possible without changing the layout width.
+ * Cap the live WebGL surface. Exact image sizes always require a user choice. */
+export function canExtendLivePaper(plan: LegendPlan, frame: Frame) {
+  return plan.outside && plan.overflow && plan.fullWidth === plan.w &&
+    frame.height + plan.fullHeight - plan.h <= 4096;
+}
+
+/** Match the live extended paper to "Expand canvas" without changing the axes. */
+export function expandOutsideLegend(plan: LegendPlan, frame: Frame) {
+  const extraH = plan.fullHeight - plan.h;
+  const extraW = plan.fullWidth - plan.w;
+  const margin = { ...plan.margin };
+  margin[plan.side === "t" ? "t" : "b"] += extraH;
+  margin[plan.side === "l" ? "l" : "r"] += extraW;
+  const legend = { ...plan, margin, w: plan.fullWidth, h: plan.fullHeight,
+    x: !plan.lateral && extraW ? frame.margin.l + 4 : plan.x,
+    y: plan.lateral && extraH ? frame.margin.t + 4 : plan.y, overflow: false };
+  return { legend, extraW, extraH };
+}

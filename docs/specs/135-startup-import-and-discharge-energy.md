@@ -2,7 +2,7 @@
 
 **12 December 2026 · Alpha.83 implementation checkpoint · Crosscurrent at 1.3×**
 
-Follow-up child [135.1 — Presentation PNGs, larger text and legend layout](135.1-presentation-pngs-and-legends.md) is implemented in Alpha.84 on the same branch.
+Follow-up child [135.1 — Presentation PNGs, larger text and legend layout](135.1-presentation-pngs-and-legends.md) is implemented through Alpha.85 on the same branch.
 Review document: [135.1 verification and screenshots](reviews/135.1-presentation-pngs-and-legends-review.md).
 
 The owner authorized `codex/135-startup-and-analysis` from main while 134 remains open. This branch is separate. The [visual guide](../agent-knowledge/visual-style-guide.md) applies. Written requirements take precedence over mockups. Keep private recordings, paths and identifiable screenshots outside the repository.

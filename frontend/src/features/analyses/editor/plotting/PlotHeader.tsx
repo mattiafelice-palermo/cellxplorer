@@ -592,10 +592,14 @@ export function PlotHeader({
                     >
                       <Divider />
                       {image.crowded && <Stack gap={4}>
-                        <Text size="sm" fw={600}>{image.count} legend entries exceed the available space</Text>
+                        <Text size="sm" fw={600}>{image.matchLive
+                          ? `Legend · ${image.count} entries`
+                          : `${image.count} legend entries exceed the available space`}</Text>
                         <Group gap="xs">
-                          {exportStyle.legend_mode === "outside" && <Button size="xs" variant={image.choice === "expand" ? "filled" : "light"}
-                            onClick={() => image.setChoice("expand")}>Expand canvas to fit</Button>}
+                          {exportStyle.legend_mode === "outside" && <Button size="xs" variant={image.legend && !image.issue ? "filled" : "light"}
+                            onClick={() => image.setChoice(image.matchLive ? "fit" : "expand")}>
+                            {image.matchLive ? "Match live plot" : "Expand canvas to fit"}
+                          </Button>}
                           {selectedFormat === "png" && <Button size="xs" variant={image.choice === "separate" ? "filled" : "light"}
                             onClick={() => image.setChoice("separate")}>Separate legend</Button>}
                           <Button size="xs" variant="subtle" onClick={() => { image.setChoice("fit"); setExportPopoverOpen(false); onEditLegend?.(); }}>Edit layout</Button>
