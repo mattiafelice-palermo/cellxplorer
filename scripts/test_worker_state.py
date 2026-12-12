@@ -36,7 +36,10 @@ CONFIG_DIR_NAMES = ("CACHE_DIR", "IMPORT_DIR", "LOG_DIR", "BACKUP_DIR")
 
 
 def _is_app_module(name: str) -> bool:
-    return any(name == package or name.startswith(package + ".") for package in APP_PACKAGES)
+    for package in APP_PACKAGES:
+        if name == package or name.startswith(package + "."):
+            return True
+    return False
 
 
 def _is_test_module(name: str) -> bool:

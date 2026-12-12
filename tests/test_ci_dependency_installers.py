@@ -29,7 +29,7 @@ class DependencyInstallerTests(unittest.TestCase):
         self.assertIn("--manifest-path scripts/updater_signature_verifier/Cargo.toml", setup)
         self.assertIn("--target-dir src-tauri/target/signature-verifier --bin verify_updater_signature", setup)
         self.assertNotIn("continue-on-error", job)
-        self.assertIn("run: python scripts/preflight.py", run)
+        self.assertIn("run: python scripts/preflight.py --full", run)
         self.assertNotIn("--quick", run)
         for key in ("TEMP", "TMP"):
             self.assertIn(key + ": ${{ runner.temp }}", run)

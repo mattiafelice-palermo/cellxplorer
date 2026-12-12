@@ -41,10 +41,13 @@ or changing a test.
   `--experimental-test-isolation=none` (Node 22, which GitHub runs, rejects the newer
   `--test-isolation` spelling); `scripts/node_test_reporter.mjs` keeps results per file. A file that
   must run alone starts with `// test-isolation: process`.
-- Full preflight always submits every Node test file, even when the previous
-  run's frontend policy fingerprint matches. The build cache can skip compilation
-  and bundling. Use `--no-cache` to force those stages. This flag does not empty
-  the prepared scientific input store.
+- Both routine and full preflight submit every Node file. The reporter omits
+  suite containers, so a file using only nested `describe` blocks can have
+  zero depth-zero tests. Keep all leaf outcomes in the report.
+- A persistent test interpreter collects garbage once and freezes its
+  preloaded graph before the first test. Every reset still collects cycles
+  created by the tests. Keep this optimization inside `--serve` so standalone
+  tests, diagnostics and the desktop app keep their own collector policy.
 - `frontend/tests/support/testBundle.ts` bundles app modules with Rolldown once and caches the
   bundle by input hash under `node_modules/.cache/cellxplorer-tests/`. Mantine, Tabler icons and
   dnd-kit are bundled (importing `@mantine/core` in Node costs seconds); React stays external.
@@ -68,6 +71,33 @@ or changing a test.
   installation, using the same target directory as the signature test. Keep
   the target paths in sync. Otherwise the first real signature check also
   compiles the Rust dependencies. Count that build in the full job time.
+
+## Routine verification and review (Spec 134)
+
+- Run `python scripts/preflight.py --full` for review, a completed child or
+  a merge. `--no-cache` is an alias. CI forces this path. All checks execute,
+  including the available scientific matrix, type check and production build.
+  Prepared inputs remain available. Neither mode edits approvals.
+- The default local command always executes the golden comparisons, approval
+  mutations, real MB and continuation checks where available and the UI
+  consumers in `scripts/preflight_evidence.py`. A routine hit still runs
+  `tests/test_symlink_handling.py` so missing Windows privileges are retried.
+  It writes `.test-cellxplorer/routine-report.json`. The full timing report
+  and history stay separate. A failed, interrupted or partial run cannot
+  certify new inputs. Only the complete local gate can seed or renew evidence.
+- The shared fingerprint covers working bytes, including untracked code, test
+  helpers, fixtures, relevant docs, installed dependency identities and the
+  contents of all three private input directories. No private paths are stored
+  in the evidence. Custom corpus or report options bypass reuse. Backend code
+  changes invalidate all results. For frontend edits, keep the private Node
+  renderer's import closure in `MATRIX_UI` and add new cross-language consumers
+  to `ALWAYS`. A change to an individual Python test also runs its dependents.
+  Keep dynamically shared fixtures in helpers outside `test_*.py`.
+- `.test-cellxplorer/preflight-evidence.json` is local to the checkout.
+  The gate checks inputs again at the end and matches the runner's unique
+  invocation ID and complete module/file inventory. A routine pass always
+  retains the original full baseline. The coverage map and Git change list
+  used by `--quick` never authorize reuse.
 
 ## Interpreting timings and scheduling (Spec 134.1)
 

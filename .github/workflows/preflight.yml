@@ -135,7 +135,7 @@ jobs:
           # Keep disposable SQLite, spool and fixture I/O on the job's temp volume.
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
-        run: python scripts/preflight.py
+        run: python scripts/preflight.py --full
 
   dependency-installer-equivalence:
     name: Fresh pip and uv dependency equivalence

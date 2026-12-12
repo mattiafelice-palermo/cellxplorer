@@ -63,7 +63,7 @@ Implement features **sequentially**, one branch at a time:
    changes. Use `git push -u origin HEAD` the first time on a branch, then `git push` on later
    commits. Do not finish a completed spec without pushing unless the user explicitly asks you
    not to.
-5. Run `python scripts\preflight.py` on the branch before merging (and as part of step 4 when
+5. Run `python scripts\preflight.py --full` on the branch before merging (and as part of step 4 when
    landing a completed spec).
 6. Merge to `main` when the feature is complete. GitHub preflight runs automatically on `main`;
    feature-branch pushes do not trigger it.
@@ -631,7 +631,8 @@ Cellxplorer/
 │   ├── check_local_installer.py    Signed harmless local-update verifier fixtures; never installs
 │   ├── check_mcp_question_set.py   Runs docs/mcp-question-set.json in-process over the golden library; renders the doc (Spec 126.15)
 │   ├── bump_version.py             Synchronized SemVer bump + CHANGELOG prepend
-│   ├── preflight.py                Canonical local verification command and cleanup timing
+│   ├── preflight.py                Routine local verification and fresh --full review/CI checks
+│   ├── preflight_evidence.py       Local input fingerprints and evidence from one complete pass (Spec 134)
 │   ├── preflight_lock.py           One full preflight at a time on a machine; preflight and the bare runner wait (Spec 134 H)
 │   ├── node_test_reporter.mjs      Per-file JSON-lines results when frontend files share a Node process (Spec 134)
 │   ├── profile_raw_cache_layout.py Diagnostic raw Parquet row-group benchmark (Spec 050.2)
@@ -755,11 +756,16 @@ preflight instead. The map comes from a coverage run; build or refresh it with
 python scripts\preflight.py --quick
 ```
 
+For routine local verification, run `python scripts\preflight.py`. It always runs golden
+comparisons, approval checks and every Node file. It can reuse unchanged backend results
+from a successful full run on this checkout. Report fresh and reused checks separately.
+Shared changes, including backend code and scientific inputs, trigger a fresh full run.
+
 Run the full canonical preflight **once per finished spec child** (or standalone spec, or review
 tranche), not after every edit:
 
 ```powershell
-python scripts\preflight.py
+python scripts\preflight.py --full
 ```
 
 Only one full preflight runs at a time on a machine. Preflight and a bare

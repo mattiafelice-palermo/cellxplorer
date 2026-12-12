@@ -1,7 +1,7 @@
 # 134 — Fast tests and one preflight
 
 **Status:** Alpha.82 on main. All three follow-ups implemented on the shared branch.
-Parent open for unmet timing targets, independent review and owner approval.
+Routine target met. Parent open for remaining timing targets, independent review and owner approval.
 **Review document:** [134-fast-tests-and-one-preflight-review.md](reviews/134-fast-tests-and-one-preflight-review.md).
 **Branch:** `codex/134-preflight`, continuing `feature/fast-tests` at f043d1ee including its CI fix.
 **Version on completion:** the next alpha after the branch point (do not tag or publish).
@@ -14,6 +14,16 @@ Read `AGENTS.md`, `docs/agent-knowledge/README.md` and
 runs and how tests are built. It does not change what the application does. No production code
 changes are expected except small seams that let tests inject a clock, a cache or a file system,
 and each seam must leave production behaviour identical.
+
+## Owner amendment, 2026-12-12
+
+The 30 s target now applies to routine local preflight with verified reuse of
+unchanged checks. Review and CI run all tests fresh. This supersedes the earlier
+prohibition on local test-result reuse for routine verification only. Keep the
+golden calculations and approval comparisons live. Check the original private
+inputs before reusing the larger matrix. See the [134.3 follow-up](134.3-qualify-full-preflight.md#routine-preflight).
+Five routine runs took [17.66 s median](reviews/134-fast-tests-and-one-preflight-review.md#verified-routine-preflight).
+One fresh local full run took 107.83 s.
 
 ## Owner amendment, 2026-12-11
 

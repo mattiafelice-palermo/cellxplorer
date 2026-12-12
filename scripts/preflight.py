@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from preflight_lock import preflight_lock  # noqa: E402
+import preflight_evidence  # noqa: E402
 
 
 RunCommand = Callable[[list[str], Path, dict[str, str]], int]
@@ -217,12 +218,14 @@ def write_preflight_cache(
     frontend_hash: str,
     passed: bool,
     frontend_policy_hash: str | None = None,
+    output_hash: str | None = None,
 ) -> None:
     path = root / PREFLIGHT_CACHE_FILE
     payload: dict[str, object] = {}
     payload.update(
         {
             "frontend_build_hash": frontend_hash,
+            "frontend_output_hash": output_hash,
             "frontend_policy_test_hash": frontend_policy_hash
             or frontend_policy_input_hash(root),
             "last_run_passed": passed,
@@ -296,6 +299,7 @@ def build_stages(
     npm_executable: str | None = None,
     backend_jobs: int | None = None,
     skip_frontend_build: bool = False,
+    fresh_modules: list[str] | None = None,
 ) -> list[Stage]:
     python_executable = python_executable or sys.executable
     node_executable = node_executable or find_node_executable()
@@ -312,6 +316,10 @@ def build_stages(
         "--node",
         node_executable,
     ]
+    if fresh_modules is not None:
+        # A partial report must not displace full scheduling or timing evidence.
+        test_command.extend(["--report", str(root / preflight_evidence.ROUTINE_REPORT), *fresh_modules])
+        test_command.extend(p.relative_to(root).as_posix() for p in discover_frontend_test_files(root))
 
     stages = [
         Stage(
@@ -617,6 +625,7 @@ def run_preflight(
     backend_jobs: int | None = None,
     no_cache: bool = False,
     run_command: RunCommand | None = None,
+    verify_inputs: bool = False,
 ) -> int:
     started = time.monotonic()
     root = root or repo_root()
@@ -631,8 +640,15 @@ def run_preflight(
         print_preflight_timings([], started=started)
         return 1
 
+    check = None
+    if verify_inputs:
+        check = preflight_evidence.begin(root, full=cache_disabled(no_cache=no_cache))
+        # Cold, uncertain, review and CI runs rebuild and execute the whole suite.
+        no_cache = check is None or check.modules is None
     skip_frontend_build = should_skip_frontend_build(root, no_cache=no_cache)
-    # Cache compilation only. Every full run executes the Node policy tests.
+    if skip_frontend_build and check:
+        output = preflight_evidence.build_output(root)
+        skip_frontend_build = bool(output and output == (read_preflight_cache(root) or {}).get("frontend_output_hash"))
 
     try:
         stages = build_stages(
@@ -642,6 +658,7 @@ def run_preflight(
             npm_executable=npm_executable,
             backend_jobs=backend_jobs,
             skip_frontend_build=skip_frontend_build,
+            fresh_modules=check.modules if check else None,
         )
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
@@ -654,6 +671,8 @@ def run_preflight(
     with tempfile.TemporaryDirectory(prefix="cellxplorer-preflight-") as temp_data_dir:
         env = os.environ.copy()
         env["CELLXPLORER_DATA"] = temp_data_dir
+        if check:
+            env["CELLXPLORER_PREFLIGHT_RUN_ID"] = check.run_id
         # Vite and the backend test pool run concurrently. Keep an assets mount
         # available while Rolldown replaces the ignored build output, and let
         # the Vite config retain the existing output during this verification
@@ -717,15 +736,24 @@ def run_preflight(
             print("\nPreflight cancelled.")
             return 130
 
-        write_preflight_cache(
-            root,
-            frontend_hash=frontend_build_input_hash(root),
-            frontend_policy_hash=frontend_policy_input_hash(root),
-            passed=not failures,
-        )
         cleanup_started = time.monotonic()
 
     print(f"Preflight temporary data cleanup: {time.monotonic() - cleanup_started:.2f} s")
+    write_preflight_cache(
+        root,
+        frontend_hash=frontend_build_input_hash(root),
+        frontend_policy_hash=frontend_policy_input_hash(root),
+        output_hash=preflight_evidence.build_output(root) if check and not failures else None,
+        passed=not failures,
+    )
+    if check and not failures:
+        try:
+            check.finish(root, [p.relative_to(root).as_posix() for p in discover_frontend_test_files(root)])
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
+            print(f"Preflight evidence could not be verified ({type(error).__name__}). "
+                  "Run preflight again with stable inputs.", file=sys.stderr)
+            print_preflight_timings(stage_timings, started=started)
+            return 1
     print_preflight_timings(stage_timings, started=started)
     if failures:
         print("\nPreflight failed:", file=sys.stderr)
@@ -733,7 +761,7 @@ def run_preflight(
             print(f"- {stage.name} (exit {exit_code})", file=sys.stderr)
         return next(code for _stage, code in failures if code != 0)
     print("=" * 40)
-    print("PREFLIGHT PASSED")
+    print("ROUTINE PREFLIGHT PASSED" if check and check.modules else "PREFLIGHT PASSED")
     print(f"{stage_count}/{stage_count} stages completed successfully")
     print("=" * 40)
     return 0
@@ -741,12 +769,13 @@ def run_preflight(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--no-cache",
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--full", "--no-cache", dest="full",
         action="store_true",
-        help="Force the frontend type-check and bundle even on a build cache hit.",
+        help="Run every test, type check and bundle from scratch for review or CI.",
     )
-    parser.add_argument(
+    modes.add_argument(
         "--quick",
         action="store_true",
         help="Type check plus the test modules mapped to the changed files (Spec 134 Part H.3).",
@@ -754,7 +783,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     jobs = os.environ.get("CELLXPLORER_PREFLIGHT_JOBS")
     backend_jobs = int(jobs) if jobs else None
-    if args.quick:
+    ci = bool(os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"))
+    if args.quick and not ci and not cache_disabled(no_cache=False):
         # A quick run is a subset, so it does not wait for a full preflight's lock.
         code = run_quick_preflight(backend_jobs=backend_jobs)
         if code is not None:
@@ -764,7 +794,8 @@ def main(argv: list[str] | None = None) -> int:
     with preflight_lock(repo_root()):
         return run_preflight(
             backend_jobs=backend_jobs,
-            no_cache=args.no_cache,
+            no_cache=args.full or args.quick or ci,
+            verify_inputs=True,
         )
 
 

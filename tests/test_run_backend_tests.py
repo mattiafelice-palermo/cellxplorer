@@ -356,6 +356,17 @@ class RunnerMainTests(unittest.TestCase):
         tests = {item["name"]: item["report"]["tests"] for item in report["modules"]}
         self.assertEqual(tests["frontend/tests/a.test.ts"], [["frontend/tests/a.test.ts::works", 0.005, "ok"]])
 
+    def test_nested_describe_tests_keep_their_outcomes_and_time(self):
+        make_runner_repo(self.root)
+        files = sorted((self.root / "frontend" / "tests").glob("*.test.ts"))
+        results_path = self.root / "nested.jsonl"
+        results_path.write_text("\n".join(
+            json.dumps(dict(file=str(path), name="nested", nesting=2, ms=7, outcome="ok")) for path in files
+        ), encoding="utf-8")
+        for result in runner.frontend_shard_results(self.root, files, results_path, 0, "", 1):
+            self.assertEqual(result.report["tests"], [[result.name + "::nested", 0.007, "ok"]])
+            self.assertEqual(result.duration, 0.007)
+
     def test_a_marked_frontend_file_gets_its_own_node_process(self):
         make_runner_repo(self.root)
         (self.root / "frontend" / "tests" / "a.test.ts").write_text(

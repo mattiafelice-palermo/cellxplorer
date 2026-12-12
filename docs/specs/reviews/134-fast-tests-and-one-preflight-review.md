@@ -744,3 +744,85 @@ The five waiting runs had a median of 163.73 s after lock acquisition.
 They measure contention and remain separate from the quiet launch-to-exit
 sample. The requested independent Opus 5.5 reviewer was unavailable.
 The branch remains open for review and owner approval. No merge or tag.
+
+## Verified routine preflight
+
+The owner approved reuse of unchanged results for local work on 2026-12-12.
+Only a successful full run on this checkout can establish the baseline.
+`python scripts/preflight.py --full` runs the whole suite, type check and
+bundle. CI requests that mode explicitly. It also ignores local evidence
+even if invoked without a flag. The existing documentation-only workflow
+decision is separate.
+
+Each routine run rechecks the four golden sources against their expected
+scientific projections, including the 30-cycle comparisons. It exercises
+all seven approval checkpoints and their negative controls. It also runs
+the available private MB and continuation checks and every Node file.
+The larger Time/Capacity matrix can reuse its last successful full result.
+The command hashes all three private collections and the fixtures before
+and after running. A change to a recording, parser, calculation, matrix
+renderer, shared helper or tool identity requires fresh verification.
+The command falls back to the full suite if it cannot establish the inputs.
+No scientific expectation or tolerance changed.
+
+### Coverage and individual checks
+
+The complete instrumented run reached 44,994 of 51,531 backend statements
+(87.31%). Each of the 174 files met or exceeded its [parent baseline](134-coverage-before.json).
+Compared with the previous 134.3 sample, line execution varied in the one-row
+paths in `biologic_gcpl.py` (1546, 1568, 2373) and `canonical_cycling.py` (478),
+the indexer and live watcher (347 and 179), and the missing-file path in
+`parsing.py` (851–852). The source monitor gained one line. The net change
+was seven fewer statements than that sample and 92 more than the parent.
+No production code changed.
+
+The two real Windows link operations moved into `tests.test_symlink_handling`.
+The original `ParentFolderResolverTests.test_a_leaf_link_falls_back_to_full_resolution`
+from `test_network_import` and `ClientConfigTests.test_a_symlinked_config_stays_a_link`
+from `test_mcp_review2_approvals` keep their setups, assertions and privilege
+checks. Both retry on every invocation. Other modules with a skipped test
+must run again too. No test was removed. The Node timing report now includes
+nine previously unreported tests in nested suites.
+
+### Launch-to-exit measurements
+
+The same checkout, available collections and prepared inputs were used
+throughout, with 12 workers and no job override. Power samples every two
+seconds showed AC with energy saver off. An external timer included Python
+startup, input hashing, cleanup, report verification and exit. CPU seconds
+include descendants. The full command forced the build. The five following
+launches of `python scripts/preflight.py` verified the existing build and
+its output. These runs used the default mode, without `--quick`.
+
+| Run | Wall time | CPU time | Fresh passes | Link skips | Last task and slot |
+|---|---:|---:|---:|---:|---|
+| Fresh full | 107.829 s | 1,004.80 s | 5,209 | 2 | Frontend shard 8, slot 1 |
+| Routine 1 | 18.286 s | 135.95 s | 1,706 | 2 | MCP Cycles completion, slot 5 |
+| Routine 2 | 16.794 s | 129.78 s | 1,706 | 2 | MCP Cycles completion, slot 5 |
+| Routine 3 | 18.327 s | 134.27 s | 1,706 | 2 | MCP Cycles completion, slot 5 |
+| Routine 4 | 17.179 s | 133.50 s | 1,706 | 2 | MCP Cycles completion, slot 5 |
+| Routine 5 | 17.656 s | 134.81 s | 1,706 | 2 | MCP Cycles completion, slot 5 |
+
+The routine median was **17.656 s**, with a 1.533 s spread and a median of
+134.27 CPU seconds. Each invocation had a distinct report ID and matched
+the full run's test names and outcomes for all 12 selected backend modules
+and 179 frontend files. This includes the 33 golden tests and the approval
+checks with eight deliberately incorrect inputs. The other 187 backend
+modules accounted for 3,503 previously passing checks. The complete report
+remained byte-for-byte unchanged. As in the previous local qualification,
+the counts include an untracked local converter test module on the full run.
+
+The full run took 105.24 s in the test stage, including 66.60 s for the
+Time/Capacity reference module. TypeScript took 5.10 s and the bundle took
+8.95 s in parallel. This is one fresh sample. The earlier 173.87 s median
+remains the historical five-run full-suite measurement.
+
+Two temporary changes exercised the default command separately. Adding an
+assertion to an existing Python test module took 17.499 s. Its new test ID
+appeared in the report as a pass among 1,739 fresh passes in 15 backend
+modules and 179 frontend files. Adding a TypeScript source file outside the
+matrix renderer took 20.376 s, including 7.33 s for the type check and 6.49 s
+for Vite. It ran 22 backend modules and all frontend files, with 1,884 fresh
+passes. Both had the same two link skips. Restoring the original files and
+revalidating the original build took 19.299 s. A backend application change
+still requires the full command's work and can exceed 30 s.

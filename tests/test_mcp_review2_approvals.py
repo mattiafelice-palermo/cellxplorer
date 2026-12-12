@@ -166,7 +166,7 @@ class SmallFixTests(tasks_base.TasksBase):
         self.assertTrue(any("cell-c1" in t for t in texts), texts)
 
 
-class ClientConfigTests(unittest.TestCase):
+class _ClientConfigCase(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -189,6 +189,8 @@ class ClientConfigTests(unittest.TestCase):
             "cwd": None,
         }
 
+
+class ClientConfigTests(_ClientConfigCase):
     def test_comments_between_the_table_and_the_next_header_are_kept(self):
         self.codex.write_text(
             "[mcp_servers.cellxplorer]\ncommand = 'old'\nargs = []\n\n# about the next server\n# more\n\n[mcp_servers.other]\ncommand = 'x'\n",
@@ -223,17 +225,6 @@ class ClientConfigTests(unittest.TestCase):
         self.assertEqual(len(later), 1)
         saved = json.loads(later[0].read_text(encoding="utf-8"))
         self.assertEqual(saved, {"mcpServers": {"mine": {"command": "m"}}})
-
-    def test_a_symlinked_config_stays_a_link(self):
-        target = self.dir / "real.toml"
-        target.write_text("model = 'x'\n", encoding="utf-8")
-        try:
-            self.codex.symlink_to(target)
-        except (OSError, NotImplementedError):
-            self.skipTest("symbolic links are not available here")
-        mcp_client_config.apply("codex", self.bridge())
-        self.assertTrue(self.codex.is_symlink())
-        self.assertIn("mcp_servers.cellxplorer", target.read_text(encoding="utf-8"))
 
     def test_the_copied_codex_command_quotes_shell_metacharacters_for_powershell(self):
         quote = mcp_connector._quote

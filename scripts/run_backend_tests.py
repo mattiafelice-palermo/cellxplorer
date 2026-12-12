@@ -305,7 +305,8 @@ def frontend_shard_results(
         key = path.resolve().as_posix().lower()
         label = path.relative_to(root).as_posix()
         items = per_file[key]
-        top = [item for item in items if item.get("nesting", 0) == 0]
+        # The reporter omits describe() containers. All tests in a file can
+        # therefore be nested. Keep their outcomes even at nonzero depth.
         failed = any(item.get("outcome") == "fail" for item in items)
         # A file with no results never ran (an earlier file ended the process) or
         # holds no tests; either way it has not passed.
@@ -322,10 +323,12 @@ def frontend_shard_results(
             "tests": [
                 [f"{label}::{item.get('name')}", round(float(item.get("ms", 0)) / 1000, 6),
                  {"todo": "skip"}.get(item.get("outcome"), item.get("outcome"))]
-                for item in top
+                for item in items
             ],
         }
-        file_s = sum(float(item.get("ms", 0)) for item in top) / 1000 if len(files) > 1 else duration
+        level = min((item.get("nesting", 0) for item in items), default=0)
+        measured_ms = sum(float(item.get("ms", 0)) for item in items if item.get("nesting", 0) == level)
+        file_s = measured_ms / 1000 if len(files) > 1 else duration
         results.append(TaskResult(label, "frontend", file_exit, text, file_s, report=report))
     return results
 
@@ -511,6 +514,7 @@ def write_run_report(path: Path, results: list[TaskResult], *, wall_s: float, jo
         print(f"Last task: {last['name']} on slot {last['slot']} at {last['end_s']:.2f} s")
     finished = {event["slot"]: event["end_s"] for event in timeline}
     payload = {
+        "preflight_run": os.environ.get("CELLXPLORER_PREFLIGHT_RUN_ID"),
         "wall_s": round(wall_s, 3),
         "jobs": jobs,
         "timeline": sorted(timeline, key=lambda e: e["start_s"]),

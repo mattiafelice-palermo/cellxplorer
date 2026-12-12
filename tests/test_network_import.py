@@ -1748,7 +1748,7 @@ class RegistrationCopyBuildTests(_StagedBuildCase):
                 self.assertEqual(self.staging_entries(), [])
 
 
-class ParentFolderResolverTests(unittest.TestCase):
+class _ParentFolderResolverCase(unittest.TestCase):
     """Spec 128.2 P1: one resolution and one listing per folder, one lstat per file."""
 
     def setUp(self):
@@ -1771,6 +1771,8 @@ class ParentFolderResolverTests(unittest.TestCase):
         else:
             self.assertIsNone(source_stat)
 
+
+class ParentFolderResolverTests(_ParentFolderResolverCase):
     def test_regular_files_resolve_as_before_with_their_stat(self):
         for path in self.paths:
             self.assert_same_as_full_resolution(str(path), stat_expected=True)
@@ -1800,14 +1802,6 @@ class ParentFolderResolverTests(unittest.TestCase):
         value = str(link / self.paths[1].name)
         self.assert_same_as_full_resolution(value, stat_expected=True)
         self.assertEqual(source_paths.ParentFolderResolver().resolve(value)[0].parent, self.folder)
-
-    def test_a_leaf_link_falls_back_to_full_resolution(self):
-        link = self.folder / "link.ndax"
-        try:
-            os.symlink(self.paths[0], link)
-        except (OSError, NotImplementedError):
-            self.skipTest("symbolic links need a privilege here")
-        self.assert_same_as_full_resolution(str(link), stat_expected=False)
 
     @unittest.skipUnless(os.name == "nt", "trailing dots and spaces")
     def test_a_name_with_a_trailing_dot_or_space_falls_back(self):

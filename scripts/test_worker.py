@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import contextvars
+import gc
 import io
 import json
 import os
@@ -295,6 +296,11 @@ def serve(report_dir: Path) -> int:
         for handler in state.log_handlers:
             if getattr(handler, "stream", None) is startup:
                 handler.setStream(stderr)
+    # This interpreter owns the preloaded app until exit. Keep the collector
+    # from rescanning that graph after every module. Test objects are allocated
+    # after this point and the worker still collects cycles after each module.
+    gc.collect()
+    gc.freeze()
     # Each module runs in a fresh copy of this context, so a context variable an
     # earlier module set (an MCP call's known paths, say) never reaches the next.
     clean_context = contextvars.copy_context()
