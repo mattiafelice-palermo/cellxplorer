@@ -53,6 +53,7 @@ import { usePlotEditing } from "../../plotting/usePlotEditing";
 import {
   axisLayout,
   numericTraceExtent,
+  timeAxisRange,
 } from "../../plotting/plotAxisLayout";
 import {
   downloadBlob,
@@ -1113,6 +1114,8 @@ export function cyclePlotLayout(
         standoff: style.y_axis.title_standoff,
       },
       ...axisLayout(style.y_axis, yRange),
+      ...timeAxisRange(quantity, style.y_axis, yRange),
+      automargin: true,
     },
     ...(showCeOverlay
       ? {
@@ -1130,6 +1133,7 @@ export function cyclePlotLayout(
             linecolor: style.frame_color,
             linewidth: style.frame_width,
             ...tickLayout(style, style.y2_axis),
+            automargin: true,
             ...axisLayout(style.y2_axis, y2Range),
           },
         }
@@ -1759,6 +1763,8 @@ export function CyclePlotCard({
   };
 
   const quantity = spec.presentation.quantity ?? "discharge_capacity";
+  const missingDuration = quantity === "cycle_duration" && traces.length > 0 &&
+    !numericTraceExtent(traces, "y", ["y"]);
   const ceOverlayActive =
     (spec.presentation.ce_overlay ?? false) && CAPACITY_LIKE_KEYS.has(quantity);
   const yTitlePlaceholder = result ? cycleQuantityLabel(result, spec) : "Voltage (V)";
@@ -1883,7 +1889,7 @@ export function CyclePlotCard({
             />
           </Group>
         )}
-        {traces.length === 0 ? (
+        {traces.length === 0 || missingDuration ? (
           <Center h={500}>
             {updating ? (
               showComputeProgress ? (
@@ -1891,7 +1897,9 @@ export function CyclePlotCard({
               ) : null
             ) : (
               <Text size="sm" c="dimmed">
-                Add cells or replicates to start plotting.
+                {missingDuration
+                  ? "Cycle duration is unavailable. These cycles have no verified start and end times."
+                  : "Add cells or replicates to start plotting."}
               </Text>
             )}
           </Center>

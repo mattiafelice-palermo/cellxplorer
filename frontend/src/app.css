@@ -126,6 +126,19 @@ body {
 .cellxplorer-scaled-surface {
   box-sizing: border-box;
   transform-origin: top left;
+  /* The shell height already includes UI zoom. Both tab bars are inside zoom. */
+  --cx-analysis-top: calc(var(--app-shell-header-height, 52px) / var(--cellxplorer-ui-zoom, 1));
+  --cx-workspace-tabs-height: 41px;
+}
+
+.cx-analysis-family-bar {
+  position: sticky;
+  top: calc(var(--cx-analysis-top) + var(--cx-workspace-tabs-height));
+  z-index: 89;
+  background: var(--mantine-color-body);
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
 }
 
 /* Modals portal to body, outside App's zoomed surfaces. Scale their common

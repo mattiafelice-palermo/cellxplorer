@@ -66,7 +66,10 @@ import {
   type Dispatch,
   type SetStateAction,
 } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { createAnalysisForCells } from "../components/NewAnalysisFromCellsModal";
+import { defaultAnalysisNameForCells, importedAnalysisEntries, IMPORT_ANALYSIS_CONFIRM_ABOVE } from "../cellAnalysisCreate";
+import { SelectInitialTitleInput } from "../features/analyses/SelectInitialTitleInput";
 import { importedCellHighlightKey, queueImportedCells, type ImportedCellHighlight } from "../importedCellHighlight";
 import {
   batchDuplicateOf,
@@ -1243,6 +1246,12 @@ function ImportModal({
   const [folderWatch, setFolderWatch] = useState<ImportFolderWatchDraft | null>(null);
   const [folderTrackingSettingsOpen, setFolderTrackingSettingsOpen] = useState(false);
   const [registerToken, setRegisterToken] = useState<string | null>(null);
+  const navigate = useNavigate();
+  const [analysisIntent, setAnalysisIntent] = useState<{ token: string; count: number; title: string } | null>(null);
+  const [analysisPrompt, setAnalysisPrompt] = useState<"large" | "rename" | null>(null);
+  const [analysisTitle, setAnalysisTitle] = useState("");
+  const [analysisFailure, setAnalysisFailure] = useState("");
+  const claimedToken = useRef<string | null>(null);
   const [registrationAccepted, setRegistrationAccepted] = useState(false);
   const [handoffPending, setHandoffPending] = useState(false);
   const [closingBranch, setClosingBranch] = useState<"done" | "continue" | null>(null);
@@ -1308,6 +1317,10 @@ function ImportModal({
       setSelectedStagedNames(new Set());
       setReplicateGroups([]);
       groupNameEdited.current = false;
+      setAnalysisIntent(null);
+      setAnalysisPrompt(null);
+      setAnalysisFailure("");
+      claimedToken.current = null;
       setModeOverride(null);
       setFolderWatch(null);
       setFolderTrackingSettingsOpen(false);
@@ -1435,15 +1448,22 @@ function ImportModal({
     }
   };
 
-  const submitContinuedImport = () => {
-    if (!continuedSubmissionState.canSubmit || continuedSubmissionLocked.current || save.isPending || registrationAccepted) return;
+  const submitImport = (title?: string) => {
+    if (!(continuedMode ? continuedSubmissionState.canSubmit : canSave) ||
+        continuedSubmissionLocked.current || save.isPending || registrationAccepted) return;
     // Guard synchronously because a second click can arrive before React has
     // rendered the mutation's pending state.
     continuedSubmissionLocked.current = true;
     const jobToken = newImportJobToken();
+    setAnalysisIntent(title ? { token: jobToken, count: continuedMode ? 1 : includedDrafts.length, title } : null);
+    setAnalysisPrompt(null);
     registerStartedAt.current = Date.now();
     setRegistrationAccepted(false);
     setRegisterToken(jobToken);
+    if (!continuedMode) {
+      save.mutate({ mode: "separate", jobToken });
+      return;
+    }
     save.mutate({
       mode: "continued",
       order: continuedSubmissionState.order,
@@ -1781,6 +1801,8 @@ function ImportModal({
       qc.invalidateQueries({ queryKey: ["activity"] });
     },
     onError: (e: Error, variables) => {
+      continuedSubmissionLocked.current = false;
+      setAnalysisIntent(null);
       const reported = e instanceof ApiError ? serverNameConflicts(e.detail) : [];
       if (variables?.mode === "continued") {
         continuedSubmissionLocked.current = false;
@@ -1810,6 +1832,7 @@ function ImportModal({
       // A server-side registration failure has not created the Cell; return
       // the user to the editable retry path.
       continuedSubmissionLocked.current = false;
+      setAnalysisIntent(null);
       setRegistrationAccepted(false);
       setRegisterToken(null);
     }
@@ -1842,7 +1865,7 @@ function ImportModal({
     if (reviewLocked) setLastRemoval(null);
   }, [reviewLocked]);
 
-  const continueInBackground = useCallback(() => {
+  const continueInBackground = useCallback((analysisId?: number) => {
     if (handoffStarted.current || handoffPending) return;
     handoffStarted.current = true;
     setClosingBranch(registrationUi.showDone ? "done" : "continue");
@@ -1871,12 +1894,16 @@ function ImportModal({
     // exception from an onSaved implementation without an unhandled rejection.
     void Promise.resolve()
       .then(() => onSaved())
+      .then(() => {
+        if (analysisId != null) navigate(`/analyses/${analysisId}`);
+      })
       .catch((error: unknown) => {
+        if (analysisId != null) notifications.show({ color: "orange", message: "Analysis saved. Open it from the Analysis Database." });
         addDebugEvent("import:handoffCloseFailed", {
           error: error instanceof Error ? error.message : String(error),
         });
       });
-  }, [handoffPending, qc, onSaved, registrationUi.showDone, registrationCommitted, registerProgress.data?.created_cell_ids]);
+  }, [handoffPending, navigate, qc, onSaved, registrationUi.showDone, registrationCommitted, registerProgress.data?.created_cell_ids]);
 
   useEffect(() => {
     if (!registrationAccepted || !registerProgress.data) return;
@@ -1896,10 +1923,39 @@ function ImportModal({
   const shouldShowContinue =
     !shouldShowDone && (registrationUi.showContinue || committedRegistrationFailure || closingBranch === "continue");
 
-  // Once registration and preparation are complete, return to the library immediately.
+  const openingAnalysis = !!analysisIntent && analysisIntent.token === registerToken &&
+    registrationAccepted && registrationCommitted && !analysisFailure;
+  const createImported = useMutation({
+    retry: false,
+    mutationFn: async (intent: NonNullable<typeof analysisIntent>) => {
+      const entries = importedAnalysisEntries(registerProgress.data?.created_cell_ids, intent.count);
+      if (!entries) throw new Error("Missing committed Cell IDs");
+      return createAnalysisForCells(intent.title, entries);
+    },
+    onSuccess: (analysis) => {
+      void qc.invalidateQueries({ queryKey: ["analyses"] });
+      void qc.invalidateQueries({ queryKey: ["tree"] });
+      continueInBackground(analysis.id);
+    },
+    onError: (error, intent) => {
+      if (error instanceof ApiError && error.status === 409) {
+        setAnalysisTitle(intent.title);
+        setAnalysisPrompt("rename");
+      } else {
+        setAnalysisFailure("Cells imported. Analysis creation could not be confirmed. Check the Analysis Database before creating another.");
+      }
+    },
+  });
+  const { mutate: createForJob } = createImported;
   useEffect(() => {
-    if (registrationUi.showDone) void continueInBackground();
-  }, [registrationUi.showDone, continueInBackground]);
+    if (!analysisIntent) {
+      if (registrationUi.showDone) continueInBackground();
+      return;
+    }
+    if (!openingAnalysis || claimedToken.current === analysisIntent.token) return;
+    claimedToken.current = analysisIntent.token;
+    createForJob(analysisIntent);
+  }, [analysisIntent, openingAnalysis, registrationUi.showDone, continueInBackground, createForJob]);
 
   const groupNames = replicateGroups.map((group) => group.name.trim()).filter(Boolean);
   const duplicateGroupName = new Set(groupNames).size !== groupNames.length;
@@ -1924,6 +1980,29 @@ function ImportModal({
     !hasCellNameConflicts &&
     !duplicateGroupName &&
     invalidGroups.length === 0;
+  const importBlocked = registering || registrationAccepted || continuedSubmissionLocked.current ||
+    !(continuedMode ? continuedSubmissionState.canSubmit : canSave);
+  const sampleCount = continuedMode ? 1 : includedDrafts.length;
+  const requestAnalysis = () => {
+    const name = continuedMode ? continuedCellDraft.cell_name : includedDrafts[0]?.cell_name;
+    const title = defaultAnalysisNameForCells([{ name: name ?? "" }], sampleCount);
+    if (sampleCount <= IMPORT_ANALYSIS_CONFIRM_ABOVE) return submitImport(title);
+    setAnalysisTitle(title);
+    setAnalysisPrompt("large");
+  };
+  const cancelPrompt = () => {
+    if (analysisPrompt === "rename") setAnalysisFailure("Cells imported. No new analysis created.");
+    setAnalysisPrompt(null);
+  };
+  const confirmTitle = () => {
+    const title = analysisTitle.trim();
+    if (!title) return;
+    if (analysisPrompt === "large") submitImport(title);
+    else if (analysisPrompt === "rename" && analysisIntent && !createImported.isPending) {
+      setAnalysisPrompt(null);
+      createForJob({ ...analysisIntent, title });
+    }
+  };
   const rawRangeStart = rawData && rawData.total_rows > 0 ? rawData.offset + 1 : 0;
   const rawRangeEnd = rawData
     ? Math.min(rawData.offset + rawData.rows.length, rawData.total_rows)
@@ -1967,8 +2046,9 @@ function ImportModal({
     <>
       <ImportModalShell
         opened={opened}
-        onClose={registrationAccepted && registrationCommitted ? continueInBackground : handleClose}
-        closeDisabled={effectiveRegistrationUi.closeLocked}
+        onClose={registrationAccepted && registrationCommitted ? () => continueInBackground() : handleClose}
+        closeDisabled={effectiveRegistrationUi.closeLocked || openingAnalysis}
+        escapeDisabled={analysisPrompt !== null}
         closeDisabledReason={registering ? IMPORT_REGISTERING_X_REASON : undefined}
         title="Import cells"
         step={3}
@@ -2092,7 +2172,9 @@ function ImportModal({
         }
         actions={
           <>
-            {shouldShowDone ? (
+            {analysisFailure ? <Text size="sm" c="red" role="alert">{analysisFailure}</Text>
+            : openingAnalysis ? <Text size="sm" role="status">Cells imported. Opening analysis…</Text>
+            : shouldShowDone ? (
               <Text size="sm" c="dimmed">Import complete. Cells are ready.</Text>
             ) : shouldShowContinue ? (
               <Text size="sm" c="dimmed">{cachePreparationFailed ? "Registration is committed. Scientific preparation did not finish successfully; review Activity for details." : "Registration is committed. Scientific data preparation continues in the background."}</Text>
@@ -2129,7 +2211,9 @@ function ImportModal({
                   Back
                 </Button>
               )}
-              {shouldShowDone ? (
+              {openingAnalysis ? <Button loading>Opening analysis</Button>
+              : analysisFailure ? <Button onClick={() => continueInBackground()}>View imported Cells</Button>
+              : shouldShowDone ? (
                 <Button
                   loading={handoffPending || closingBranch !== null}
                   disabled={handoffPending || closingBranch !== null}
@@ -2160,38 +2244,37 @@ function ImportModal({
                       Cancel
                     </Button>
                   )}
-                  {continuedMode ? (
-                    <Button
-                      leftSection={<IconDeviceFloppy size={16} />}
-                      disabled={!continuedSubmissionState.canSubmit || continuedSubmissionLocked.current || registrationAccepted || registering}
-                      loading={registering}
-                      onClick={submitContinuedImport}
-                    >
-                      {registrationAccepted ? "Import accepted" : "Import one continued cell"}
-                    </Button>
-                  ) : (
-                    <Button
-                      leftSection={<IconDeviceFloppy size={16} />}
-                      disabled={!canSave || registering}
-                      loading={registering}
-                      onClick={() => {
-                        if (registering) return;
-                        const jobToken = newImportJobToken();
-                        registerStartedAt.current = Date.now();
-                        setRegistrationAccepted(false);
-                        setRegisterToken(jobToken);
-                        save.mutate({ mode: "separate", jobToken });
-                      }}
-                    >
-                      Import {includedDrafts.length} cell{includedDrafts.length === 1 ? "" : "s"}
-                    </Button>
-                  )}
+                  <Button variant="light" leftSection={<IconDeviceFloppy size={16} />}
+                    disabled={importBlocked} loading={registering && !analysisIntent} onClick={() => submitImport()}>
+                    {continuedMode ? "Import one continued cell" : `Import ${sampleCount} cell${sampleCount === 1 ? "" : "s"}`}
+                  </Button>
+                  <Button disabled={importBlocked} loading={registering && !!analysisIntent} onClick={requestAnalysis}>
+                    Import &amp; open analysis
+                  </Button>
                 </>
               )}
             </ImportModalPrimaryActions>
           </>
         }
       >
+        <Modal opened={analysisPrompt !== null} onClose={cancelPrompt}
+          title={analysisPrompt === "rename" ? "Choose another analysis title" : "Import & open analysis"}>
+          <Stack gap="sm">
+            {analysisPrompt === "rename"
+              ? <Alert color="orange">Cells imported. An analysis with this title already exists.</Alert>
+              : <Alert color="orange">Preparing plots for {sampleCount} new Cells may take longer.
+                You can go back and import the Cells without opening an analysis.</Alert>}
+            <SelectInitialTitleInput label="Title" value={analysisTitle}
+              onChange={event => setAnalysisTitle(event.currentTarget.value)}
+              onKeyDown={event => { if (event.key === "Enter") confirmTitle(); }} />
+            <Group justify="flex-end">
+              <Button variant="default" onClick={cancelPrompt}>{analysisPrompt === "rename" ? "Cancel" : "Back"}</Button>
+              <Button onClick={confirmTitle} disabled={!analysisTitle.trim() || (analysisPrompt === "large" && importBlocked)}>
+                {analysisPrompt === "rename" ? "Create and open" : "Import & open analysis"}
+              </Button>
+            </Group>
+          </Stack>
+        </Modal>
         {draft && (
           <fieldset
             disabled={effectiveRegistrationUi.editingLocked}

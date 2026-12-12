@@ -3273,9 +3273,9 @@ def compute(
                 (computation.get("fec") or {}).get("convention", "combined_throughput"),
             )
             cumulative_series.append({"x": [int(c) for c in full_history.cycle], "quantities": _jsonsafe_columns(full_history, list(cycle_throughput.STRICT_COLUMNS)), "energy_provenance": energy_provenance})
-            # Resolve only energy here; other primitive metrics retain their definitions.
+            # Verified GCPL may also supply a recorded span without calendar dates.
             metric_frame = stitched.copy()
-            for column in ("charge_energy_mwh", "discharge_energy_mwh", "energy_efficiency_pct"):
+            for column in ("charge_energy_mwh", "discharge_energy_mwh", "energy_efficiency_pct", "cycle_duration_h"):
                 if column in resolved_energy:
                     metric_frame[column] = resolved_energy[column]
             for column in cycle_throughput.STRICT_COLUMNS:

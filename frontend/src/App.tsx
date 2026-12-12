@@ -36,6 +36,7 @@ import { Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import {
   get,
   post,
+  ApiError,
   type AutomationPauseState,
   type DatabaseStatus,
   type SourceCheckJob,
@@ -53,6 +54,7 @@ import { WhatsNewCoordinator } from "./components/WhatsNewCoordinator";
 import { AnalysisWorkspaceTabs } from "./features/analyses/workspace/AnalysisWorkspaceTabs";
 import { addDebugEvent, getDebugEvents } from "./debug";
 import { isTauriApp } from "./downloads";
+import { InvalidStartupStatus, startupStatusOptions } from "./startupStatus";
 import { LibraryPage } from "./pages/LibraryPage";
 import { ANALYSIS_LEAVE_EVENT, type AnalysisLeaveRequestDetail } from "./navigationEvents";
 import { startupQueryPersistence } from "./startupQueryPersistence";
@@ -137,16 +139,9 @@ export default function App({
     const stored = Number(window.localStorage.getItem("cellxplorer-ui-zoom"));
     return Number.isFinite(stored) && stored >= 0.7 && stored <= 1.6 ? stored : 1;
   });
-  const databaseStatus = useQuery({
-    queryKey: ["database-status"],
-    queryFn: () => get<DatabaseStatus>("/api/database/status"),
-    // The desktop backend needs a few seconds to boot before it can answer.
-    // Poll quickly so the app opens the moment it is reachable; the
-    // unreachable screen only appears after sustained failure (~18s).
-    retry: 60,
-    retryDelay: 300,
-    staleTime: Infinity,
-  });
+  const databaseStatus = useQuery(startupStatusOptions(
+    (signal) => get<DatabaseStatus>("/api/database/status", { signal }),
+  ));
   useEffect(() => {
     if (databaseStatus.data) {
       startupQueryPersistence.reconcile(queryClient, databaseStatus.data);
@@ -333,7 +328,16 @@ export default function App({
     if (window.dispatchEvent(event)) navigate(path);
   }, [navigate]);
 
-  if (databaseStatus.isError || (!databaseStatus.isLoading && !databaseStatus.data)) {
+  const openFolder = async (kind: "data" | "logs") => {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("open_app_folder", { kind });
+    } catch {
+      notifications.show({ message: "Folder opening is available in the Windows application.", color: "orange" });
+    }
+  };
+  // A paused retry is pending even though isLoading is false.
+  if (databaseStatus.isError && !databaseStatus.data) {
     return (
       <>
         <BetaBootstrapCoordinator
@@ -347,8 +351,16 @@ export default function App({
             title="Could not contact the CellXplorer backend"
             maw={680}
           >
-            The application could not determine whether the database is compatible.
-            Check the backend log or restart CellXplorer.
+            {databaseStatus.error instanceof InvalidStartupStatus
+              ? "The local service returned an invalid database status."
+              : databaseStatus.error instanceof ApiError && [401, 403].includes(databaseStatus.error.status)
+                ? "The local service rejected this window’s credentials. Restart CellXplorer."
+                : "The local service did not respond successfully. Database compatibility is still unknown."}
+            <Group mt="sm" gap="xs">
+              <Button onClick={() => void databaseStatus.refetch()}>Retry</Button>
+              {isTauriApp() && <Button variant="default" leftSection={<IconFolderOpen size={16} />}
+                onClick={() => void openFolder("logs")}>Open log folder</Button>}
+            </Group>
           </Alert>
         </Group>
       </>
@@ -365,17 +377,6 @@ export default function App({
           : status.status === "database_unrecognized"
             ? "This database is not recognized"
             : "The database could not be upgraded";
-    const openFolder = async (kind: "data" | "logs") => {
-      try {
-        const { invoke } = await import("@tauri-apps/api/core");
-        await invoke("open_app_folder", { kind });
-      } catch {
-        notifications.show({
-          message: "Folder opening is available in the Windows application.",
-          color: "orange",
-        });
-      }
-    };
     return (
       <Group h="100vh" justify="center" p="xl" bg="light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6))">
         <Paper withBorder p="xl" maw={760} w="100%">

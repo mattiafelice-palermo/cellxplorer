@@ -8,6 +8,10 @@ import { ApiError, post, type AnalysisFull } from "../api";
 import { excludedReplicateGroupsNote } from "../cellAnalysisCreate";
 import { SelectInitialTitleInput } from "../features/analyses/SelectInitialTitleInput";
 
+export function createAnalysisForCells(title: string, entries: { kind: "cell"; ref_id: number }[]) {
+  return post<AnalysisFull>("/api/analyses", { title, folder_id: null, entries });
+}
+
 /**
  * Spec 129 C: name and create an analysis whose samples are the Cells selected
  * in the Cell database, then open it in the editor.
@@ -37,8 +41,7 @@ export function NewAnalysisFromCellsModal({
   }, [opened, defaultName]);
 
   const create = useMutation({
-    mutationFn: (title: string) =>
-      post<AnalysisFull>("/api/analyses", { title, folder_id: null, entries }),
+    mutationFn: (title: string) => createAnalysisForCells(title, entries),
     onSuccess: (analysis) => {
       qc.invalidateQueries({ queryKey: ["analyses"] });
       qc.invalidateQueries({ queryKey: ["tree"] });

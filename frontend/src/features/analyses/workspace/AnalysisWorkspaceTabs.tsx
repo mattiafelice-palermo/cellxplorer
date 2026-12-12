@@ -534,9 +534,9 @@ export function AnalysisWorkspaceTabs() {
       mb="md"
       style={{
         display: "flex",
-        height: 41,
+        height: "var(--cx-workspace-tabs-height)",
         position: "sticky",
-        top: "var(--app-shell-header-height, 52px)",
+        top: "var(--cx-analysis-top)",
         zIndex: 90,
         borderBottom: "1px solid var(--mantine-color-gray-3)",
         background: "light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6))",

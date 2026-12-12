@@ -1,0 +1,95 @@
+# 135 — Startup recovery, analysis navigation, import and Cycles accuracy
+
+**12 December 2026 · Alpha.83 implementation checkpoint · splash choice pending**
+
+The owner authorized `codex/135-startup-and-analysis` from main while 134 remains open. This branch is separate. The [visual guide](../agent-knowledge/visual-style-guide.md) applies. Written requirements take precedence over mockups. Keep private recordings, paths and identifiable screenshots outside the repository.
+
+## A. Recover a background launch
+
+The installed Spec133 Test Alpha.80 log showed a sidecar listening about 8 s after the startup message, followed by another launch about a minute later. A listening socket cannot prove which requests reached the process. In a separate browser run, one refused request while hidden reproduced the exact alert. A pending, paused TanStack Query retry has no data and `isLoading === false`. Before the fix App treated that as a terminal failure. A visible launch with sustained refusals also reached this screen after 61 requests.
+
+- Keep one status query in `frontend/src/App.tsx`, with local policy in `startupStatus.ts`. Preserve the existing safe shell mount, database identity reconciliation, setup coordinator, deep links, saved views and guarded compatibility screens. No global query changes or independent service probe.
+- Through the existing authenticated `GET /api/database/status` path, keep absent data pending while loading or paused. Internet connectivity does not govern loopback access. Resume a paused retry on visibility restoration. Retry transient errors on return, with an explicit Retry action on terminal failure and Open log folder in Tauri.
+- Bound endpoint discovery and fetch together at 5 s per attempt. Retain the 300 ms initial interval, up to 60 retries for rapid refusals and five retries for successive timeouts. Avoid retrying a rejected credential or invalid status shape in a loop. A valid incompatible response must always reach its own recovery view. Never present an unconfirmed database failure as corruption.
+- Verify using a real QueryClient, a hidden-page simulation lasting 60 s and foreground refusal, recovery, timeout and auth failures. In an isolated Windows build also test minimize, tray restore, cold and warm starts, failed sidecar, pending bootstrap and deep links. Capture actual response timing without recording tokens or data. Browser simulation establishes the state bug, not the original WebView2 history.
+
+## B. A continuous startup splash · decision pending
+
+[Compare the four animated concepts](assets/135-startup.html) or [open in dark mode](assets/135-startup.html#dark). Expand any option and press Escape to return. The comparison controls are for review only.
+
+![Four slower splash animation concepts](assets/135-startup-light.png)
+
+**Owner direction, superseding the moving trace.** Use slow, soft waves of fading colour. The mark and type stay still. A moves soft light between opposite corners. B moves a broad blurred ribbon below the wordmark. C expands and fades a diffuse halo. D shifts fine contours through a soft wash. The studies use 11–20 s per direction. No sweep along an electrochemical trace. No option is selected for production yet.
+
+**Locked visual exception for startup only.** Subtle decorative motion is allowed here. Preserve short motion elsewhere. Use no user data, network requests or Plotly dependency. Reuse `frontend/index.html`, `frontend/vite.config.ts`, `appChannel.ts` and `channelPalette.ts`. Stable teal, Beta blue, Alpha purple. Resolve Auto, Light and Dark before React paint. Keep the product name accessible and one polite status.
+
+Keep a single visual owner through `main.tsx` mount. Fade in and out over roughly 160 ms, interrupting any motion on readiness. Avoid a waiting period for lists, caches, animation or background jobs. Preserve prefetch and the immediate safe shell mount. Prevent focus through the splash and yield without delay to setup, recovery, compatibility and update decisions. Never replay on later renders or tray restore. Keep motion static and the handoff immediate under reduced motion. Verify 70–160% zoom, first frame, keyboard focus, slow and fast service, each theme and channel and no extra launch delay.
+
+## C. Import & open analysis
+
+### Placement and decisions
+
+In `frontend/src/pages/InboxPage.tsx`, use the Step 3 review inside `ImportModalShell`. In `ImportModalPrimaryActions`, order the controls **Back**, **Cancel**, **Import N cells** (light primary), **Import & open analysis** (rightmost, filled primary). This owner decision supersedes the earlier mockup. Retain “Import one continued cell” in continued mode. No new action on Steps 1–2. Match adjacent button height and spacing. Wrap into deliberate rows at high zoom. Keep all controls above the scrollable work area and prevent horizontal clipping.
+
+**Proposed threshold for owner review.** Count new analysis samples after exclusions. This is a usability default, not a measured performance ceiling. Define one named constant of 30. Use the same frozen draft that is submitted.
+
+| Reviewed selection | Action before submitting |
+|---|---|
+| Zero valid Cells or any existing blocking condition | Both import actions follow the same disabled state and reasons. |
+| 1–30 included Cells | Submit immediately using the existing default analysis name. No extra dialog. |
+| 31 or more included Cells | Ask once, before any write. State the actual Cell count, warn that preparing plots may take longer and offer an editable, selected title. Back, Escape or close preserves the draft and returns focus. |
+| One continued Cell, even from 31 sources | One ordered Cell entry. Validate source order, acknowledgments and folder tracking exactly as today. |
+
+![Large-import confirmation in the running app](assets/135-large-import.png)
+
+Default naming comes from `cellAnalysisCreate.ts` (`defaultAnalysisNameForCells`). Use the reviewed Cell name for one, “Analysis of N cells” for many. Preserve the trimmed title on confirmation. Never import from a stale confirmation if membership or validation changed. Use the current folder and replicate choices for the import as before. Keep the new analysis unfiled like the existing Cell Database command. Do not silently include group entries or other library selections. Include explicitly accepted metadata-only Cells with their ordinary limitations. Report counts and limitations before submission.
+
+### Handoff contract
+
+1. Share the existing separate and continued submission paths and locks. Capture the user's intent, title, expected count and import job token together. Guard synchronous double clicks on either action. Preserve review validation, conflict resolution, duplicate skips, order, metadata overrides, server checks, staged-source lifetime and cancellation semantics.
+2. `POST /api/imports/cells` accepts a job. Acceptance does not mean success. Wait for the matching `useImportJobProgress` result with `registration_committed === true` and authoritative `created_cell_ids` from `backend/app/routers/files.py`. Use the committed IDs in request order. Test that order including parallel registration. Require the exact expected count and unique valid IDs. Never reconstruct IDs from names, a list reload, checked rows in the replicate pane, maximum ID, browser order or a previous job.
+3. Build one entry per committed Cell via `analysisEntriesForCells`. Share the creation logic from `NewAnalysisFromCellsModal.tsx`. Send `POST /api/analyses` with `{title, folder_id: null, entries: [{kind: "cell", ref_id: …}]}`. The example ellipsis denotes the committed integer ID. No saved plot, folder clone or extra Test. Preserve normal server-side activity logging and validation.
+4. Trigger creation once per job at commit. Claim the handoff before any asynchronous work. Keep ordinary Done / Continue in background behavior for plain import. For this intent show “Opening analysis…” and prevent the ordinary close path from racing the handoff. Preserve imported highlights and refreshes from `continueInBackground`, invalidate analyses and tree, then close and navigate once to `/analyses/{id}` using the existing leave guard. Do not wait for unrelated refetches or all cache work. The editor must show preparation and eventual update or actionable failure for each affected sample. Verify this with a delayed cache job before depending on early navigation.
+5. Precommit rejection or rollback means zero analyses. On missing/mismatched IDs after commit, keep the Cells and offer the Cell Database. On a confirmed title conflict, prompt for a new title and retry creation only. Any postcommit error must state that the Cells have been imported. Never resubmit the import. Keep an explicit “View imported Cells” exit. If creation succeeded but navigation failed, offer the existing analysis by its returned ID.
+6. No blind retries of a create whose response was lost. Reconcile through the Analysis Database and require explicit resolution before another create. UI locks alone cannot guarantee exactly-once delivery across process death. No automatic replay after a restart. If durable retries become a requirement, design a server-side idempotency contract before enabling them.
+
+### Verification
+
+Cover 0, 1, 30 and 31 included Cells, 31 files reduced to 30, one continued Cell with many sources, duplicate and name conflicts, metadata-only inclusion, grouping, Back/Cancel, changed draft, double activation, repeated progress events, unmount, slow cache, rollback, postcommit failure, 409, lost response and guarded navigation. Assert request counts, IDs, order, title and the opened analysis's shared sample set. Recheck plain import, keyboard focus, readable light/dark states and fixed-footer layout at 100%, 125% and 160% zoom. Capture the actual before/after flow from each supported review entry point.
+
+## D. Discharge-energy confidence (S2)
+
+For verified BioLogic GCPL without a recorded directional energy column, `backend/app/services/cycle_energy.py` resolves energy at analysis time. `integrate_phase` sums the mean endpoint voltage times the measured directional capacity increment for each valid adjacent interval within its executed step. V × mAh yields mWh. Signed voltage matters. The minimum, final reading and simple mean of sampled voltages do not determine energy. Native energy and unavailable-data rules stay intact.
+
+The private case had 15 discharge-first cycles with 78 discharge samples each. Capacity varied by less than 0.0006 mAh. Cycle 4 had a deeper end dip than cycle 1, yet the earlier plateau more than compensated. Energy peaked on cycle 8 and eased by cycle 15. Independent trapezoids over the cached voltage and capacity reproduced all 15 values within 1e-10 mWh. Integration using the constant cached current and elapsed time differed by less than 0.18% and preserved the trend. This is evidence for the current method on this case. It does not establish a general tolerance, instrument accuracy or decoder equivalence.
+
+- **No formula change.** Keep provenance, gap checks, negative-net handling, capacity reconciliation, pairing, exports, summary caches and `CALC_VERSION` unchanged. The power/time comparison is diagnostic only. Do not substitute control current for measured increments.
+- In `tests/test_cycle_energy.py` add a synthetic discharge-first example with capacity points [0, 1, 3, 4] mAh and two voltage profiles. Flat [1.2, 1.2, 1.2, 1.2] gives **4.8 mWh**. [1.3, 1.3, 1.3, 1.0] gives **5.05 mWh** despite its lower minimum. Assert independently specified totals, direction, cycle IDs, provenance, correct unequal-interval weighting and identical Q. Add a case where the loss dominates and energy falls. Retain tests for gaps, counter reversals, incomplete participation, native holes and negative voltage.
+- Prove visible Cycles values and CSV agree for the synthetic case. Confirm Time/Capacity cycle alignment under the same pairing. Verify no dependence on plot thinning or viewport. No private data fixture or screenshot values as golden expectations.
+- In `frontend/src/features/analyses/editor/families/cycles/` share the explanation between `cycleEnergyBasis.ts` and `CyclePlotCard.tsx`. Keep the short existing annotation. Add a keyboard-accessible sentence to calculated-energy details, “A brief voltage dip can be outweighed by a higher voltage over more of the discharged capacity.” Preserve the signed-voltage and unavailable-value explanation. Do not label E/Q as the existing mean-voltage statistic. Keep this contextual, without another permanent plot overlay.
+
+## E. Cycle duration and time axes
+
+The reported verified GCPL recording has no absolute timestamps, so the timestamp-based primitive duration is missing throughout. Its elapsed clock is continuous. The discharge times cover less than 0.43 ms of variation around 38.23 min. Plotly magnified this spread and the fixed margin clipped the decimal prefix. These are distinct issues.
+
+1. For programmed, complete, single-source verified GCPL cycles with missing duration, use the observed first-to-last `total_time_s` span divided by 3,600, including rests within the cycle. Require finite monotonic time, adjacent record indices, one acquisition segment and a positive span. Preserve native durations, missing calendar dates and raw data. Never invent a boundary at the next cycle, extrapolate the last charge, bridge a gap or combine different clocks. Leave unproven or re-paired spans unavailable.
+2. Share the verified source-local pass already used for energy in `cycle_energy.py`. Include a separate duration policy in the Cycles evidence key and memo. Project the span into the metric frame in `analysis_engine.py` before filtering. The stored per-cycle summary remains timestamp-only. No primitive Parquet or CALC_VERSION change. Keep the Neware summary fast path. Give an explicit unavailable message when no plotted duration is known.
+3. For automatic linear time axes with automatic ticks and less than one second of variation around a positive value, pad by the larger of 1% of the midpoint and one second. Keep valid values and units intact, including in data exports. Do not override manual bounds, explicit ticks, log axes or zoom. Ignore missing values when examining extents. Allow sufficient tick-label space on both vertical axes.
+4. Keep help and generated MCP explainers aligned with the calculation. Voltaic efficiency uses the ratio of arithmetic mean voltages. Capacity loss uses previous minus current capacity in the sequence before range filtering. Charge/discharge times use step clocks. Capacity aggregates step increments. Calculated energy and native counter precedence must remain clear.
+5. The final programmed cycle in the reported recording ends during charge. Its observed duration is shorter. The high CE compares a full discharge against the recorded shorter charge, so do not mark it as demonstrated performance improvement. This spec changes neither pairing nor completion policy.
+
+## F. Analysis navigation
+
+Keep the family row (Time / capacity through Settings) pinned immediately under the workspace tabs, with both bars below the fixed app header. Use shared offsets in `app.css` and avoid applying UI zoom twice. Preserve tab focus, deferred activation, retained panels, draft state, selection, plot zoom and the independently scrolling saved-list viewport.
+
+Reserve a compact slot at the right of the family row. Show a subtle primary Tabler up arrow with tooltip and accessible name “Back to top” when the main plot has passed above the visible area. Where no plot is present, use a viewport-relative scroll threshold. Keep the button out of plot surfaces, thumbnails, style controls and exports. Hide it at the top without shifting tabs. Activate with mouse or keyboard. Return focus to the selected tab, scroll the page back, and respect reduced motion. Schedule scroll measurements once per frame and dispose observers when leaving the editor.
+
+## Implementation verification
+
+The isolated browser test used the built frontend, a disposable source server and a copied GCPL cache with the original instrument deliberately offline. The installed Alpha library was untouched.
+
+- Replayed one refused first request, simulated hidden visibility for a minute, then restored visibility. No premature alert. Request two succeeded. A separate rejected-credential run showed Retry and recovered.
+- Four fixtures with one duplicate opened one three-Cell analysis. With 31 included fixtures, Escape preserved the review. A duplicate title prompted for a rename and opened the analysis after the original commit.
+- With six saved plots, the bars remained pinned and the arrow restored scroll position zero at 100% and 125%. Verify native WebView2 at 160%, narrow layouts and keyboard-only navigation before final sign-off.
+- Compared 448 displayed values from all 30 available individual Cycles quantities to a separate numeric audit. Both capacity-loss series correctly start at cycle two. FEC lacked a nominal capacity. This check covers the cached recording, default pairing and unnormalized views. It does not certify instrument decoding or other families.
+- The targeted 13 frontend and 19 energy tests passed. On this main-based branch, `python scripts/preflight.py --no-cache` passed all four stages including 376 backend/frontend test files or modules, TypeScript and the production build in 385.77 s. The `--full` switch belongs to the separate 134 runner. Keep this branch open for the splash decision and remaining release checks.

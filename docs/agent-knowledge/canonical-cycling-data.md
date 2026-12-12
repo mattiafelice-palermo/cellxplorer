@@ -710,6 +710,14 @@ own (narrower, stricter) contract in isolation instead.
 
 ## Cycles energy derived from GCPL measurements
 
+The same source-local pass supplies a **Cycles response** duration for verified, complete
+programmed GCPL cycles lacking calendar timestamps. The primitive summary remains timestamp-only.
+Check the result after `cycle_energy.resolve` and the projection into the metric frame in
+`analysis_engine.py`. A contiguous elapsed span includes internal rests and ends at the last
+recorded point. It gives no absolute date and cannot prove that the final phase ran to its
+programmed end. Never bridge recording segments or different source clocks. The duration
+policy participates in the Cycles evidence key independently of native summary versions.
+
 `cycle_energy.py` derives signed net directional energy at Cycles response time
 when a verified canonical GCPL source has no raw directional energy column.
 It never rewrites raw/per-cycle Parquet or changes parser/CALC_VERSION identities.

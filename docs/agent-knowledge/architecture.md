@@ -111,6 +111,13 @@ therefore renders its normal shell immediately, retries connectivity and transie
 and lets the backend compatibility middleware remain authoritative. Do not reintroduce a global
 startup gate merely to hide short sidecar startup time.
 
+For the database-status query, TanStack Query distinguishes a pending result from an active
+fetch. After a refused first request, hiding the page can pause retries. A paused query can have
+no data and `isLoading === false` while `isPending === true`. Test launch recovery by refusing the
+first status request, holding the document hidden through the retry delay, restoring the service
+and dispatching the visibility change. Check the alert **during** the pause as well as after the
+second request. Testing only the final visible screen misses a premature connection error.
+
 ## AI connector boundary (Spec 126.1)
 
 AI clients (MCP) reach the library only through `/api/mcp/...`, and only while Settings → AI

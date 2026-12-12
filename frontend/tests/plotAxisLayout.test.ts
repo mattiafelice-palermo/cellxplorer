@@ -7,6 +7,7 @@ import {
   axisManualRangeShowsData,
   numericTraceExtent,
   paddedAutoRange,
+  timeAxisRange,
 } from "../src/features/analyses/editor/plotting/plotAxisLayout.ts";
 
 const manualAxis: PlotAxisStyle = {
@@ -19,6 +20,22 @@ const manualAxis: PlotAxisStyle = {
   title_standoff: 14,
   tick_label_standoff: 4,
 };
+
+test("automatic time ranges suppress subsecond exaggeration without touching ticks or manual ranges", () => {
+  const axis = { ...manualAxis, mode: "auto", tick_mode: "auto" } as const;
+  const observed = numericTraceExtent([{y: [null, 0.63720887, 0.63720889]}], "y", ["y"]);
+  assert.deepEqual(observed, [0.63720887, 0.63720889]);
+  assert.equal(numericTraceExtent([{y: [null, undefined]}], "y", ["y"]), undefined);
+  for (const quantity of ["cycle_duration", "charge_time", "discharge_time", "cv_charge_time"]) {
+    const [lo, hi] = timeAxisRange(quantity, axis, observed).range!;
+    assert.ok(lo < 0.636 && hi > 0.638);
+    assert.deepEqual(timeAxisRange(quantity, manualAxis, observed), {});
+    assert.deepEqual(timeAxisRange(quantity, { ...axis, type: "log" }, observed), {});
+    assert.deepEqual(timeAxisRange(quantity, { ...axis, tick_mode: "count" }, observed), {});
+    assert.deepEqual(timeAxisRange(quantity, axis, [1.17, 1.28]), {});
+  }
+  assert.deepEqual(timeAxisRange("capacity_retention", axis, observed), {});
+});
 
 test("axisManualRangeShowsData detects overlap with trace bounds", () => {
   assert.equal(axisManualRangeShowsData(manualAxis, [20, 80]), true);

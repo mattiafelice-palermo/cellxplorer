@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CellXplorer · Four slow fades</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#242337;background:#f4f4fa;font:15px/1.5 "Segoe UI",sans-serif;--surface:#fff;--line:#dedee9;--hint:#64647a;--a:#8058ee;--b:#729ce9;--c:#aa83fa;--btn:#6942d3}
+body.dark{color:#f3f1fa;--surface:#191922;--line:#373545;--hint:#b3b0c9;--a:#8355f8;--b:#5e93fa;--c:#bd97fc;background:#101018;--btn:#b79cff}
+main{width:min(1480px,96%);margin:24px auto}header,footer,.controls{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+h1{font-size:23px;margin:0;font-weight:650;letter-spacing:-.7px}p{margin:3px 0;color:var(--hint);font-size:14px}
+button{color:inherit;background:var(--surface);font:inherit;font-weight:550;font-size:14px;border:1px solid var(--line);border-radius:8px;padding:7px 14px;cursor:pointer}
+button:hover,button:focus-visible{color:var(--btn);border-color:var(--btn)}
+#grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:20px}
+article{background:var(--surface);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+footer{padding:10px 18px;border-top:1px solid var(--line)}footer span{font-weight:600}footer b{margin-right:8px;color:var(--btn)}
+.stage{position:relative;display:grid;place-items:center;isolation:isolate;overflow:hidden;min-height:265px;height:clamp(265px,34vh,540px)}
+.brand{z-index:2;display:grid;justify-items:center;gap:7px}.brand img{width:53px;height:53px}.brand strong{font-size:23px;line-height:1.2;font-weight:650;letter-spacing:-.8px}.brand small{font-size:13px;color:var(--hint);margin-top:8px}
+.art{position:absolute;inset:0;pointer-events:none;overflow:hidden}.art svg{width:100%;height:100%;display:block}
+.art:before,.art:after,.wave{position:absolute;content:"";inset:-15%;animation:sway 16s ease-in-out infinite alternate;transform-origin:center}
+.art:after{animation:drift 20s ease-in-out infinite alternate;animation-delay:-10s}
+.one:before{background:radial-gradient(ellipse 52% 56% at 20% 85%,var(--a),transparent),radial-gradient(ellipse 47% 50% at 90% 15%,var(--b),transparent);opacity:.2}
+.one:after{background:radial-gradient(ellipse 46% 54% at 70% 76%,var(--c),transparent);opacity:.14}
+.two .wave{filter:blur(16px);opacity:.24;animation-duration:13s;animation-delay:-5s}
+.two .wave+.wave{animation:drift 16s ease-in-out infinite alternate;opacity:.16;filter:blur(23px)}
+.three:before,.three:after{background:radial-gradient(ellipse 32% 38% at center,var(--a),transparent 90%);mask:radial-gradient(ellipse 21% 23% at center,transparent 37%,black);opacity:.16;animation:halo 11s ease-in-out infinite alternate}
+.three:after{animation-delay:-9s;opacity:.1;filter:blur(14px)}
+.four .wave{animation:fold 13s ease-in-out infinite alternate;opacity:.58;inset:-10%}
+.four:before{opacity:.13;background:radial-gradient(ellipse 65% 32% at 50% 77%,var(--a),transparent)}
+@keyframes sway{from{transform:translate(-5%,3%) rotate(-5deg)}to{transform:translate(5%,-3%) rotate(5deg)}}
+@keyframes drift{from{transform:translate(6%,-5%) rotate(6deg)}to{transform:translate(-6%,5%) rotate(-6deg)}}
+@keyframes halo{from{transform:scale(.88) translate(-2%,2%)}to{transform:scale(1.16) translate(2%,-2%)}}
+@keyframes fold{from{transform:translate(-3%,2%) rotate(-2deg)}to{transform:translate(3%,-2%) rotate(2deg)}}
+.paused .art *,.paused .art:before,.paused .art:after{animation-play-state:paused!important}
+.focus header,.focus article:not(.active){display:none}.focus #grid{display:block;margin:0}.focus main{margin:0;width:100%}.focus article{border:0;border-radius:0}.focus .stage{height:calc(100dvh - 60px)}.focus .brand img{width:72px;height:72px}.focus .brand strong{font-size:29px}
+@media(max-width:780px){#grid{grid-template-columns:1fr}}
+</style>
+<main><header><div><h1>CellXplorer · Slow fades</h1><p>Four startup studies. Open any one at window size and press Esc to return.</p></div>
+<div class="controls"><button id="theme">Dark mode</button><button id="pause">Pause motion</button></div></header>
+<div id="grid"></div></main>
+<script>
+const grid=document.querySelector('#grid'),body=document.body;
+const svg=paths=>'<div class="wave"><svg viewBox="0 0 760 340" preserveAspectRatio="none">'+paths+'</svg></div>'
+const ribbon=(color,y)=>svg('<path fill="'+color+'" transform="translate(0 '+y+')" d="M-50 234 C210 80 325 398 810 137 L810 238 C350 354 287 245 -50 325Z"/>')
+const contours=svg(Array.from({length:18},(_,i)=>'<path fill="none" stroke="var(--a)" opacity="'+(.045+.12*Math.sin(i/17*Math.PI))+'" stroke-width=".9" d="M-30 '+(175+i*5)+' C220 '+(384-i*8)+' 486 '+(136+i*13)+' 810 '+(240-i*3)+'"/>').join(''))
+const options=[['one','Passing light',''],['two','Silk',ribbon('var(--a)',0)+ribbon('var(--b)',34)],['three','Halo',''],['four','Tidal lines',contours]]
+function focusOption(article){document.querySelectorAll('article').forEach(el=>{el.classList.toggle('active',el===article);el.querySelector('button').textContent=el===article?'All four':'Expand'});body.classList.toggle('focus',!!article);window.scrollTo(0,0)}
+options.forEach(([cls,name,art],i)=>{
+ const a=document.createElement('article')
+ a.innerHTML='<div class="stage"><div class="art '+cls+'" aria-hidden="true">'+art+'</div><div class="brand"><img src="../../../frontend/public/app-icon-alpha.png" alt=""><strong>CellXplorer</strong><small>Opening your library…</small></div></div><footer><span><b>'+('ABCD'[i])+'</b>'+name+'</span><button>Expand</button></footer>'
+ grid.appendChild(a);a.querySelector('button').onclick=()=>focusOption(body.classList.contains('focus')?null:a)
+})
+document.onkeydown=e=>{if(e.key==='Escape')focusOption(null)}
+const theme=document.querySelector('#theme'),pause=document.querySelector('#pause')
+theme.onclick=()=>theme.textContent=body.classList.toggle('dark')?'Light mode':'Dark mode'
+pause.onclick=()=>pause.textContent=body.classList.toggle('paused')?'Play motion':'Pause motion'
+if(matchMedia('(prefers-reduced-motion: reduce)').matches)pause.click()
+if(location.hash==='#dark'||(!location.hash&&matchMedia('(prefers-color-scheme: dark)').matches))theme.click()
+</script></html>

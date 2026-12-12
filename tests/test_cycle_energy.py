@@ -41,6 +41,43 @@ class CycleEnergyTests(unittest.TestCase):
         self.assertEqual(totals.fec.iloc[0], 1)
         self.assertEqual(provenance["charge"][0]["basis"], "calculated")
 
+    def test_programmed_gcpl_duration_uses_only_complete_contiguous_clock(self):
+        raw = self.raw().assign(cycle_complete=True)
+        raw.loc[3:, "total_time_s"] += 30  # include the recorded pause
+        summary = calc.per_cycle(raw)
+        self.assertTrue(pd.isna(summary.cycle_duration_h.iloc[0]))
+        result, _, _ = self.resolve(raw, summary=summary)
+        self.assertAlmostEqual(result.cycle_duration_h.iloc[0], 35 / 3600)
+        self.assertTrue(pd.isna(result.start_timestamp.iloc[0]))
+        self.assertTrue(pd.isna(summary.cycle_duration_h.iloc[0]))
+        native = summary.assign(cycle_duration_h=1.5)
+        self.assertEqual(self.resolve(raw, summary=native)[0].cycle_duration_h.iloc[0], 1.5)
+        for field, value in (("record_index", 99), ("total_time_s", np.nan),
+                             ("total_time_s", -1), ("cycle_complete", False),
+                             ("segment", 1), ("mpr_acquisition_segment", 2)):
+            with self.subTest(field=field, value=value):
+                broken = raw.copy()
+                if field not in broken:
+                    broken[field] = 1
+                broken.loc[3, field] = value
+                self.assertIsNone(energy.recorded_duration_h(broken))
+        summary.attrs["cross_source_gcpl_cycle_ids"] = [1]
+        self.assertTrue(pd.isna(self.resolve(raw, summary=summary)[0].cycle_duration_h.iloc[0]))
+
+    def test_discharge_first_plateau_can_outweigh_a_deeper_dip(self):
+        for voltages, expected in (([1.2] * 4, 4.8), ([1.3, 1.3, 1.3, 1.0], 5.05),
+                                   ([1.3, 1.0, 1.0, 1.0], 4.15)):
+            raw = self.raw().iloc[[3, 4, 4, 5, 0, 1, 2]].reset_index(drop=True)
+            raw["record_index"] = range(7)
+            raw["total_time_s"] = np.arange(7, dtype=float)
+            raw.loc[:3, "discharge_capacity_mah"] = [0, 1, 3, 4]
+            raw.loc[:3, "voltage_v"] = voltages
+            result, _, provenance = self.resolve(raw)
+            self.assertEqual(result.cycle.tolist(), [1])
+            self.assertEqual(result.discharge_capacity_mah.iloc[0], 4)
+            self.assertAlmostEqual(result.discharge_energy_mwh.iloc[0], expected)
+            self.assertEqual(provenance["discharge"][0]["basis"], "calculated")
+
     def test_signed_cancellation_and_negative_net(self):
         raw = self.raw()
         raw.loc[:2, "voltage_v"] = [3, -1, 3]

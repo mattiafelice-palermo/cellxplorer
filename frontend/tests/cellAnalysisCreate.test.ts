@@ -5,7 +5,17 @@ import {
   analysisEntriesForCells,
   defaultAnalysisNameForCells,
   excludedReplicateGroupsNote,
+  importedAnalysisEntries,
+  IMPORT_ANALYSIS_CONFIRM_ABOVE,
 } from "../src/cellAnalysisCreate.ts";
+
+test("import uses only the full ordered commit and counts new Cells", () => {
+  assert.equal(IMPORT_ANALYSIS_CONFIRM_ABOVE, 30);
+  assert.deepEqual(importedAnalysisEntries([9, 2], 2), [{ kind: "cell", ref_id: 9 }, { kind: "cell", ref_id: 2 }]);
+  for (const ids of [undefined, [], [9], [9, 9], [9, 0], [9, 2.5]]) {
+    assert.equal(importedAnalysisEntries(ids, 2), null);
+  }
+});
 
 test("one Cell names the analysis after the Cell, several count them", () => {
   assert.equal(defaultAnalysisNameForCells([{ name: " NMC811_cell_03 " }], 1), "NMC811_cell_03");

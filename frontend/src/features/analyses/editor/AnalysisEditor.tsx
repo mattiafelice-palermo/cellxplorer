@@ -50,6 +50,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   IconActivity,
   IconArrowsSort,
+  IconArrowUp,
   IconBolt,
   IconChartLine,
   IconStack2,
@@ -446,6 +447,33 @@ function AnalysisTabHeader({
   onCommit: (value: AnalysisTabKey) => void;
 }) {
   const [visualValue, setVisualValue] = useState(value);
+  const bar = useRef<HTMLDivElement>(null);
+  const [away, setAway] = useState(false);
+
+  useEffect(() => {
+    const header = bar.current;
+    const editor = header?.closest("[data-analysis-editor]");
+    if (!header || !editor) return;
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      if (!header.getClientRects().length) return;
+      const panel = editor.querySelector(`[data-retained-family="${value}"]`);
+      const plot = panel?.querySelector(".js-plotly-plot, [data-plot-workspace-empty]");
+      setAway(plot ? plot.getBoundingClientRect().bottom <= header.getBoundingClientRect().bottom
+        : window.scrollY > window.innerHeight * 0.75);
+    };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(measure); };
+    const observer = new ResizeObserver(schedule);
+    observer.observe(editor);
+    window.addEventListener("scroll", schedule, { passive: true });
+    schedule();
+    return () => {
+      window.removeEventListener("scroll", schedule);
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [value]);
   const frameRef = useRef<number | null>(null);
   const timerRef = useRef<number | null>(null);
 
@@ -477,7 +505,8 @@ function AnalysisTabHeader({
   };
 
   return (
-    <Tabs value={visualValue} onChange={selectTab}>
+    <div className="cx-analysis-family-bar" ref={bar}>
+    <Tabs value={visualValue} onChange={selectTab} style={{ flex: 1, minWidth: 0 }}>
       <Tabs.List>
         {TAB_DEFS.map((tab) => {
           const Icon = tab.icon;
@@ -489,6 +518,16 @@ function AnalysisTabHeader({
         })}
       </Tabs.List>
     </Tabs>
+    <Tooltip label="Back to top" disabled={!away}>
+      <ActionIcon variant="subtle" aria-label="Back to top" style={{ visibility: away ? "visible" : "hidden", flexShrink: 0 }}
+        onClick={() => {
+          bar.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
+          window.scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+        }}>
+        <IconArrowUp size={17} />
+      </ActionIcon>
+    </Tooltip>
+    </div>
   );
 }
 

@@ -36,3 +36,12 @@ export function excludedReplicateGroupsNote(groupCount: number): string | null {
     ? "The selected replicate group is not included. Add it from the analysis editor."
     : `The ${groupCount} selected replicate groups are not included. Add them from the analysis editor.`;
 }
+
+export const IMPORT_ANALYSIS_CONFIRM_ABOVE = 30;
+
+/** Match only the committed job. A partial selection is never a successful handoff. */
+export function importedAnalysisEntries(ids: readonly number[] | undefined, expected: number) {
+  if (!ids || !expected || ids.length !== expected || new Set(ids).size !== expected ||
+      ids.some(id => !Number.isSafeInteger(id) || id <= 0)) return null;
+  return analysisEntriesForCells(ids, new Set(ids));
+}

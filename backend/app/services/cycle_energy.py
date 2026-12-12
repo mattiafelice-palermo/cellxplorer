@@ -17,6 +17,8 @@ import pyarrow.parquet as pq
 from . import cache
 
 POLICY = "gcpl-signed-vdq-1"
+# Response-only fallback. Primitive cycle caches retain their timestamp span.
+DURATION_POLICY = "gcpl-contiguous-elapsed-1"
 DIRECTIONS = ("charge", "discharge")
 _MEMO = OrderedDict()
 _LOCK = RLock()
@@ -99,11 +101,27 @@ def integrate_phase(raw: pd.DataFrame, direction: str, capacity: float):
     return energy, None
 
 
+def recorded_duration_h(rows):
+    """Observed span on one verified GCPL clock, including recorded rests."""
+    required = {"total_time_s", "record_index", "cycle_complete"}
+    if len(rows) < 2 or not required.issubset(rows) or not rows.cycle_complete.fillna(False).all():
+        return None
+    for column in ("segment", "mpr_acquisition_segment", "acquisition_segment", "acquisition_segment_id"):
+        if column in rows and (rows[column].isna().any() or rows[column].nunique() != 1):
+            return None
+    record = rows.record_index.to_numpy(dtype=float)
+    elapsed = rows.total_time_s.to_numpy(dtype=float)
+    if not (np.isfinite(elapsed).all() and (np.diff(record) == 1).all()
+            and (np.diff(elapsed) >= 0).all() and elapsed[-1] > elapsed[0]):
+        return None
+    return float((elapsed[-1] - elapsed[0]) / 3600)
+
+
 def _outcomes(ref, names):
     """Compact immutable source-local results; never retain measurement arrays."""
     path = cache.raw_path(ref.file_hash, ref.parser_version)
     identity = _storage_identity(path)
-    key = (str(path), *identity, POLICY) if identity is not None else None
+    key = (str(path), *identity, POLICY, DURATION_POLICY) if identity is not None else None
     with _LOCK:
         if key in _MEMO:
             _MEMO.move_to_end(key)
@@ -114,7 +132,7 @@ def _outcomes(ref, names):
     names = set(raw.columns)
     outcomes = {}
     for cycle, rows in raw.groupby("cycle", sort=False):
-        phases = {}
+        phases = {"duration_h": recorded_duration_h(rows)}
         status = rows.status.astype("string").fillna("")
         discharge = status.str.contains("DChg", case=False)
         for direction in DIRECTIONS:
@@ -181,6 +199,8 @@ def resolve(frame: pd.DataFrame, refs: list, qualified: pd.DataFrame, segments=N
     result, cumulative = frame.copy(), qualified.copy()
     provenance = {direction: [] for direction in DIRECTIONS}
     candidates = {} if candidates is None else candidates
+    durations = {}
+    cross_source = set(frame.attrs.get("cross_source_gcpl_cycle_ids", []))
     for segment, ref in enumerate(refs):
         if segment in paired_segments:
             continue
@@ -197,6 +217,8 @@ def resolve(frame: pd.DataFrame, refs: list, qualified: pd.DataFrame, segments=N
             local = frame.loc[frame.segment.eq(segment)] if "segment" in frame else frame
             mapping = {int(r.get("source_cycle", r.cycle)): int(r.cycle) for _, r in local.iterrows()}
         for source_cycle, global_cycle in mapping.items():
+            duration = outcomes.get(str(int(source_cycle)), {}).get("duration_h")
+            durations.setdefault(int(global_cycle), []).append(duration)
             for direction in DIRECTIONS:
                 phase = outcomes.get(str(int(source_cycle)), {}).get(direction)
                 if phase:
@@ -205,6 +227,11 @@ def resolve(frame: pd.DataFrame, refs: list, qualified: pd.DataFrame, segments=N
                     candidates.setdefault((int(global_cycle), direction), []).append({"value": None, "capacity": None, "basis": "calculated", "reason": "recorded energy evidence unavailable"})
     changed = set()
     for index, row in frame.iterrows():
+        cycle = int(row.cycle)
+        spans = durations.get(cycle, [])
+        if (cycle not in cross_source and len(spans) == 1 and spans[0] is not None
+                and "cycle_duration_h" in frame and pd.isna(row.cycle_duration_h)):
+            result.at[index, "cycle_duration_h"] = spans[0]
         for direction in DIRECTIONS:
             column = f"{direction}_energy_mwh"
             value = row.get(column, np.nan)
@@ -245,7 +272,7 @@ def dependency_identity(ref):
         path = cache.raw_path(ref.file_hash, ref.parser_version)
         identity = _storage_identity(path)
         if identity is not None:
-            return (POLICY, *identity)
+            return (POLICY, DURATION_POLICY, *identity)
         encoded = json.dumps(_outcomes(ref, names), sort_keys=True, allow_nan=False).encode()
         return (POLICY, hashlib.sha256(encoded).hexdigest())
     except (OSError, ValueError, KeyError, TypeError):

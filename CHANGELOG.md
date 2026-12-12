@@ -28,6 +28,16 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.83 - 2026-12-12
+
+### New features
+
+- Import and open an analysis from the final review step. Keep analysis tabs in reach and return to the plot when scrolled down.
+
+### Bug fixes
+
+- Recover paused startup checks, show observed cycle durations for verified GCPL data without dates and keep nearly constant time axes readable.
+
 ## 0.29.0-alpha.82 - 2026-12-11
 
 ### Bug fixes

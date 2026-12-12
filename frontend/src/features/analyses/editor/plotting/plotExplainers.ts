@@ -48,18 +48,18 @@ function massNormalized(name: string, lower: string, outUnits: string, inUnits: 
 const CYCLE_EXPLAINERS: Record<string, PlotExplainer> = {
   discharge_capacity: {
     title: "Discharge capacity",
-    formula: "Absolute: max discharge capacity reached in each cycle, in mAh.",
+    formula: "Sum of discharge capacity increments across the cycle’s discharge steps, in mAh.",
     requires: ["discharge_capacity_mah"],
     notes: [
-      "Neware reports capacity at each time point; CellXplorer stores the per-cycle maximum from the discharge step.",
+      "For step-based counters each discharge step contributes its maximum minus its minimum.",
     ],
   },
   charge_capacity: {
     title: "Charge capacity",
-    formula: "Absolute: max charge capacity reached in each cycle, in mAh.",
+    formula: "Sum of charge capacity increments across the cycle’s charge steps, in mAh.",
     requires: ["charge_capacity_mah"],
     notes: [
-      "Neware reports capacity at each time point; CellXplorer stores the per-cycle maximum from the charge step.",
+      "For step-based counters each charge step contributes its maximum minus its minimum.",
     ],
   },
   coulombic_efficiency: {
@@ -77,13 +77,13 @@ const CYCLE_EXPLAINERS: Record<string, PlotExplainer> = {
     title: "Discharge energy",
     formula: "Integrated discharge energy per cycle, in mWh.",
     requires: ["discharge_energy_mwh"],
-    notes: ["Energy values come from the cached per-cycle summary generated from raw cycling records."],
+    notes: ["Native energy takes precedence. Verified GCPL without a discharge energy column uses signed voltage integrated over measured capacity increments. A higher plateau can outweigh a brief voltage dip."],
   },
   charge_energy: {
     title: "Charge energy",
     formula: "Integrated charge energy per cycle, in mWh.",
     requires: ["charge_energy_mwh"],
-    notes: ["Energy values come from the cached per-cycle summary generated from raw cycling records."],
+    notes: ["Native energy takes precedence. Verified GCPL without a charge energy column uses signed voltage integrated over measured capacity increments."],
   },
   energy_efficiency: {
     title: "Energy efficiency",
@@ -98,14 +98,14 @@ const CYCLE_EXPLAINERS: Record<string, PlotExplainer> = {
   },
   voltaic_efficiency: {
     title: "Voltaic efficiency",
-    formula: "VE (%) = energy efficiency / coulombic efficiency x 100.",
+    formula: "VE (%) = mean discharge voltage / mean charge voltage x 100.",
     equation: equation(
-      "VE (%) = EE / CE × 100",
+      "VE (%) = mean discharge voltage / mean charge voltage × 100",
       row(mi("VE"), unitSuffix("%")),
-      percentOf(mi("EE"), mi("CE")),
+      percentOf(mtext("mean discharge voltage"), mtext("mean charge voltage")),
     ),
-    requires: ["energy_efficiency_pct", "coulombic_efficiency_pct"],
-    notes: ["This is derived from the cached CE and EE values for each cycle."],
+    requires: ["mean_discharge_voltage_v", "mean_charge_voltage_v"],
+    notes: ["Each voltage sample has equal weight. The ratio can differ from energy efficiency divided by coulombic efficiency."],
   },
   mean_charge_voltage: {
     title: "Mean charge voltage",
@@ -142,7 +142,7 @@ const CYCLE_EXPLAINERS: Record<string, PlotExplainer> = {
       mi("%ΔV"),
       percentOf(mi("ΔV"), sub(mi("V"), mtext("ref"))),
     ),
-    formulaNote: "V ref is the reference voltage selected in the Polarization settings.",
+    formulaNote: "V ref is the subtracted voltage for the selected direction.",
     requires: ["voltage_v", "status"],
     notes: [
       "DeltaV is calculated from charge and discharge voltages in the same cycle.",
@@ -164,48 +164,48 @@ const CYCLE_EXPLAINERS: Record<string, PlotExplainer> = {
   },
   discharge_capacity_loss: {
     title: "Discharge capacity loss",
-    formula: "Loss (mAh/cycle) = reference discharge capacity - discharge capacity.",
+    formula: "Loss (mAh/cycle) = previous discharge capacity - current discharge capacity.",
     equation: equation(
-      "Loss (mAh/cycle) = reference discharge capacity − discharge capacity",
+      "Loss (mAh/cycle) = previous discharge capacity − current discharge capacity",
       withUnit("Loss", "mAh/cycle"),
-      row(mtext("reference discharge capacity"), mo("−"), mtext("discharge capacity")),
+      row(mtext("previous discharge capacity"), mo("−"), mtext("current discharge capacity")),
     ),
     requires: ["discharge_capacity_mah"],
-    notes: ["The reference follows the Retention reference setting in the Cycles section."],
+    notes: ["The first cycle has no previous comparison. Negative values indicate a capacity gain."],
   },
   charge_capacity_loss: {
     title: "Charge capacity loss",
-    formula: "Loss (mAh/cycle) = reference charge capacity - charge capacity.",
+    formula: "Loss (mAh/cycle) = previous charge capacity - current charge capacity.",
     equation: equation(
-      "Loss (mAh/cycle) = reference charge capacity − charge capacity",
+      "Loss (mAh/cycle) = previous charge capacity − current charge capacity",
       withUnit("Loss", "mAh/cycle"),
-      row(mtext("reference charge capacity"), mo("−"), mtext("charge capacity")),
+      row(mtext("previous charge capacity"), mo("−"), mtext("current charge capacity")),
     ),
     requires: ["charge_capacity_mah"],
-    notes: ["The reference follows the Retention reference setting in the Cycles section."],
+    notes: ["The first cycle has no previous comparison. Negative values indicate a capacity gain."],
   },
   cycle_duration: {
     title: "Cycle duration",
-    formula: "Cycle duration (h) = last timestamp in cycle - first timestamp in cycle.",
+    formula: "Cycle duration (h) = last recorded time minus first recorded time in the cycle.",
     equation: equation(
       "Cycle duration (h) = t last − t first",
       withUnit("Cycle duration", "h"),
       row(sub(mi("t"), mtext("last")), mo("−"), sub(mi("t"), mtext("first"))),
     ),
-    formulaNote: "t first and t last are the first and last timestamps in the cycle.",
-    requires: ["timestamp", "cycle"],
-    notes: ["Reported in hours from the cached per-cycle summary."],
+    formulaNote: "The recorded span includes rests within the cycle. A recording that ends early has a shorter observed span.",
+    requires: ["timestamp or verified elapsed time", "cycle"],
+    notes: ["When calendar timestamps are missing, a verified GCPL cycle can use its contiguous elapsed clock within one source."],
   },
   charge_time: {
     title: "Charge time",
-    formula: "Charge time (h) = duration of rows identified as charge steps.",
-    requires: ["timestamp", "status"],
+    formula: "Sum of charge step durations in hours, excluding rest steps.",
+    requires: ["time_s", "step", "status"],
     notes: ["Reported in hours from the cached per-cycle summary."],
   },
   discharge_time: {
     title: "Discharge time",
-    formula: "Discharge time (h) = duration of rows identified as discharge steps.",
-    requires: ["timestamp", "status"],
+    formula: "Sum of discharge step durations in hours, excluding rest steps.",
+    requires: ["time_s", "step", "status"],
     notes: ["Reported in hours from the cached per-cycle summary."],
   },
   cv_charge_time: {
