@@ -797,7 +797,10 @@ export function CyclePointInspector({
     </UnstyledButton>
   );
   const [paperElement, setPaperElement] = useState<HTMLDivElement | null>(null);
-  const [geometry, setGeometry] = useState({ left: 0, top: 0, width: window.innerWidth,
+  // An oversized selection places the inspector below the plot. It must
+  // extend the same scrollable page as the selection, never the document.
+  const page = container.closest<HTMLElement>(".cx-page-scroll");
+  const [geometry, setGeometry] = useState({ left: 0, top: 0, pageTop: 0, width: window.innerWidth,
     height: window.innerHeight, scale: 1, paperHeight: 550, fixedHeight: 400, tableHeight: 150 });
   useLayoutEffect(() => {
     const sync = () => {
@@ -812,8 +815,9 @@ export function CyclePointInspector({
           .reduce((sum, value) => sum + (parseFloat(value) || 0), gap * 2)
         : 42;
       const fixedHeight = (headerRef.current?.offsetHeight ?? 32) + (detailRef.current?.offsetHeight ?? 328) + chromeHeight;
-      const next = { left: rect.left, top: rect.top, width: window.innerWidth,
-        height: window.innerHeight, scale, fixedHeight, tableHeight,
+      const pageTop = page?.getBoundingClientRect().top ?? 0;
+      const next = { left: rect.left, top: rect.top - pageTop, pageTop, width: page?.clientWidth ?? window.innerWidth,
+        height: page?.clientHeight ?? window.innerHeight, scale, fixedHeight, tableHeight,
         paperHeight: (fixedHeight + Math.min(tableHeight, 240)) * scale };
       setGeometry((old) => Object.keys(next).every((key) =>
         old[key as keyof typeof old] === next[key as keyof typeof next]) ? old : next);
@@ -821,6 +825,7 @@ export function CyclePointInspector({
     sync();
     const observer = new ResizeObserver(sync);
     observer.observe(container);
+    if (page) observer.observe(page);
     if (paperElement) observer.observe(paperElement);
     for (const element of [headerRef.current, tableRef.current?.firstElementChild, detailRef.current]) {
       if (element) observer.observe(element);
@@ -829,7 +834,7 @@ export function CyclePointInspector({
     window.addEventListener("scroll", sync, true);
     return () => { observer.disconnect(); window.removeEventListener("resize", sync);
       window.removeEventListener("scroll", sync, true); };
-  }, [container, paperElement, visibleRecords]);
+  }, [container, page, paperElement, visibleRecords]);
   useEffect(() => {
     const outside = (event: PointerEvent) => {
       const target = event.target;
@@ -854,7 +859,7 @@ export function CyclePointInspector({
   const measurePresentation = cyclePointMeasurePresentation(visibleRecords);
 
   return (
-    <Portal>
+    <Portal target={page ?? undefined}>
     <Paper
       ref={setPaperElement}
       data-cycle-point-inspector
@@ -864,7 +869,7 @@ export function CyclePointInspector({
       style={{
         position: position.outsideViewport ? "absolute" : "fixed",
         left: position.left,
-        top: position.top + (position.outsideViewport ? window.scrollY : 0),
+        top: position.top + (position.outsideViewport ? (page?.scrollTop ?? window.scrollY) : geometry.pageTop),
         width: position.width / geometry.scale,
         transform: `scale(${geometry.scale})`,
         transformOrigin: "top left",

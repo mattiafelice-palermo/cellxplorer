@@ -28,6 +28,11 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.87 - 2026-12-12
+
+- The page scrollbar now starts below the fixed app controls. The desktop divider fades toward the logo. Library controls and analysis tabs stay pinned below the header.
+- When a cycle selection fills a short window, you can scroll through the point inspector without its controls getting stuck above the window.
+
 ## 0.29.0-alpha.86 - 2026-12-12
 
 ### New features

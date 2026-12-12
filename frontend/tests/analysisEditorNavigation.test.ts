@@ -5,6 +5,21 @@ import test from "node:test";
 const source = (relativePath: string) =>
   readFileSync(new URL(relativePath, import.meta.url), "utf8");
 
+test("the shell scrolls below the header and analysis navigation uses that same viewport", () => {
+  const css = source("../src/app.css");
+  const page = css.match(/\.cx-page-scroll\s*\{([^}]+)\}/)?.[1] ?? "";
+  assert.match(source("../src/App.tsx"), /<AppShell\.Main className="cx-page-scroll"/);
+  assert.match(page, /inset: var\(--app-shell-header-offset,/);
+  assert.match(page, /overflow: auto/);
+  assert.match(page, /min-height: 0/);
+  assert.match(page, /padding-top: 0/);
+  assert.match(css, /\.cx-analysis-family-bar\s*\{[^}]*top: var\(--cx-workspace-tabs-height\)/);
+  const editor = source("../src/features/analyses/editor/AnalysisEditor.tsx");
+  assert.match(editor, /page\.addEventListener\("scroll", schedule/);
+  assert.match(editor, /page\.removeEventListener\("scroll", schedule/);
+  assert.doesNotMatch(editor, /window\.scroll(To|Y)/);
+});
+
 test("analysis editor delegates route destinations to its adapters", () => {
   const editor = source("../src/features/analyses/editor/AnalysisEditor.tsx");
   const page = source("../src/pages/AnalysisPage.tsx");

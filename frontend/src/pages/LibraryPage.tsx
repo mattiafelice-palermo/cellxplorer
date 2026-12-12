@@ -573,7 +573,7 @@ function loadCellPageSize(): CellPageSize {
 
 const LIBRARY_STICKY_BAR_STYLE = {
   position: "sticky" as const,
-  top: "var(--app-shell-header-height, 52px)",
+  top: 0,
   zIndex: 40,
   marginInline: "calc(-1 * var(--mantine-spacing-md))",
   paddingInline: "var(--mantine-spacing-md)",

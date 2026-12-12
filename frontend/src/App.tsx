@@ -605,7 +605,7 @@ export default function App({
         </div>
       </AppShell.Navbar>
 
-      <AppShell.Main>
+      <AppShell.Main className="cx-page-scroll" tabIndex={0} aria-label="Workspace">
         <div
           className="cellxplorer-scaled-surface"
           style={{

@@ -453,7 +453,8 @@ function AnalysisTabHeader({
   useEffect(() => {
     const header = bar.current;
     const editor = header?.closest("[data-analysis-editor]");
-    if (!header || !editor) return;
+    const page = header?.closest<HTMLElement>(".cx-page-scroll");
+    if (!header || !editor || !page) return;
     let frame = 0;
     const measure = () => {
       frame = 0;
@@ -461,15 +462,16 @@ function AnalysisTabHeader({
       const panel = editor.querySelector(`[data-retained-family="${value}"]`);
       const plot = panel?.querySelector(".js-plotly-plot, [data-plot-workspace-empty]");
       setAway(plot ? plot.getBoundingClientRect().bottom <= header.getBoundingClientRect().bottom
-        : window.scrollY > window.innerHeight * 0.75);
+        : page.scrollTop > page.clientHeight * 0.75);
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(measure); };
     const observer = new ResizeObserver(schedule);
     observer.observe(editor);
-    window.addEventListener("scroll", schedule, { passive: true });
+    observer.observe(page);
+    page.addEventListener("scroll", schedule, { passive: true });
     schedule();
     return () => {
-      window.removeEventListener("scroll", schedule);
+      page.removeEventListener("scroll", schedule);
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
@@ -522,7 +524,9 @@ function AnalysisTabHeader({
       <ActionIcon variant="subtle" aria-label="Back to top" style={{ visibility: away ? "visible" : "hidden", flexShrink: 0 }}
         onClick={() => {
           bar.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
-          window.scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+          bar.current?.closest(".cx-page-scroll")?.scrollTo({
+            top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+          });
         }}>
         <IconArrowUp size={17} />
       </ActionIcon>

@@ -8,6 +8,16 @@ body {
   margin: 0;
 }
 
+/* Keep the viewport, including its native scrollbar, below the entire
+   unscaled shell. Mantine still owns the inline padding for the sidebar. */
+.cx-page-scroll {
+  position: absolute;
+  inset: var(--app-shell-header-offset, 0px) 0 0;
+  min-height: 0;
+  padding-top: 0;
+  overflow: auto;
+}
+
 .cx-app-header::after {
   content: "";
   position: absolute;
@@ -23,8 +33,15 @@ body {
   align-items: center;
   padding-left: 12px;
   background: var(--mantine-color-body);
-  border-bottom: 1px solid var(--mantine-color-default-border);
+  background-image: linear-gradient(to left,
+    var(--mantine-color-default-border) 18%, transparent 86%);
+  background-size: 100% 1px;
+  background-position: bottom;
+  background-repeat: no-repeat;
   user-select: none;
+}
+@media (forced-colors: active) {
+  .cx-caption { border-bottom: 1px solid CanvasText; }
 }
 .cx-caption-drag { flex: 1; align-self: stretch; }
 .cx-caption > button[aria-label]:not(.mantine-ActionIcon-root) {
@@ -183,14 +200,12 @@ body {
 .cellxplorer-scaled-surface {
   box-sizing: border-box;
   transform-origin: top left;
-  /* The shell height already includes UI zoom. Both tab bars are inside zoom. */
-  --cx-analysis-top: calc(var(--app-shell-header-height, 52px) / var(--cellxplorer-ui-zoom, 1));
   --cx-workspace-tabs-height: 41px;
 }
 
 .cx-analysis-family-bar {
   position: sticky;
-  top: calc(var(--cx-analysis-top) + var(--cx-workspace-tabs-height));
+  top: var(--cx-workspace-tabs-height);
   z-index: 89;
   background: var(--mantine-color-body);
   display: flex;

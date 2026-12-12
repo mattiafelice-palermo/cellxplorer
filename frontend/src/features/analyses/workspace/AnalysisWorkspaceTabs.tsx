@@ -536,7 +536,7 @@ export function AnalysisWorkspaceTabs() {
         display: "flex",
         height: "var(--cx-workspace-tabs-height)",
         position: "sticky",
-        top: "var(--cx-analysis-top)",
+        top: 0,
         zIndex: 90,
         borderBottom: "1px solid var(--mantine-color-gray-3)",
         background: "light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6))",

@@ -279,9 +279,13 @@ The application shell is an invariant:
 
 - The action row is 52 px before UI zoom. On a ready Windows desktop add a 46 px
   unscaled caption above it with just the sidebar toggle, drag area and window buttons.
+  Fade the caption divider from full strength at the right to transparent on the left.
   The divider below the action row starts at the sidebar offset and spans the whole window
-  when collapsed. Use the shell header height for sticky content. In browser mode keep the
-  sidebar toggle in the action row.
+  when collapsed. In browser mode keep the sidebar toggle in the action row.
+- The unzoomed `.cx-page-scroll` main area owns page scrolling below the full header.
+  Listen and scroll there. Sticky page controls start at zero, with the analysis family
+  bar offset by the workspace tabs alone. Adding the header height again leaves a gap.
+  Portals that need extra vertical scroll space must extend this viewport.
 - Native scrollbars and Mantine ScrollArea thumbs use the channel accent. Respect system
   forced colors.
 - navigation width: 290 px before UI zoom;
