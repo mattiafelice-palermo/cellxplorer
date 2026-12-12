@@ -32,7 +32,7 @@ from app.services import cache, calc, canonical_cycling, parsing, protocol, scan
 from app.services import time_capacity_profiling, time_capacity_workers
 from app.services import time_capacity_path
 from tests import cache_assets  # noqa: E402
-from tests.db_template import copy_schema  # noqa: E402
+from tests.db_template import PopulatedDatabase, copy_schema  # noqa: E402
 
 
 # Spec 134: the process-pool tests share one real, warmed two-worker pool instead of
@@ -4521,31 +4521,36 @@ class MultiVoltageTimeCapacityTests(unittest.TestCase):
                 remove_tree(d)
             cache_assets.build_synthetic(cache, h, cls.FRAMES[h])
 
+        cls.library = PopulatedDatabase(Base.metadata, cls._seed_cells)
+        cls.addClassCleanup(cls.library.close)
+        # Both balance tests edit the same stitched source. Load it once from the
+        # real cache and copy the frame, segment metadata and missing list together.
+        ref = engine.stitch.CachedSourceRef(cls.HASHES["three"], parsing.parser_identity("three.ndax"))
+        cls.stitched_three = engine.stitch.stitch_raw([ref])
+
     @classmethod
     def tearDownClass(cls):
         parsing.parse_timeseries = cls._orig_parse
         for h in cls.HASHES.values():
             remove_tree(cache.raw_path(h).parent, ignore_errors=True)
 
-    def setUp(self):
-        eng = create_engine("sqlite://", connect_args={"check_same_thread": False},
-                            poolclass=StaticPool)
-        copy_schema(eng, Base.metadata)
-        self.db = sessionmaker(bind=eng, autoflush=False, expire_on_commit=False)()
-        self.cells = {}
-        for name, h in self.HASHES.items():
+    @classmethod
+    def _seed_cells(cls, db):
+        for name, h in cls.HASHES.items():
             cell = Cell(name=name)
-            self.db.add(cell)
-            self.db.flush()
+            db.add(cell)
+            db.flush()
             sf = SourceFile(hash=h, path=h, filename=f"{name}.ndax", size=1, ext="ndax",
                             parse_status="parsed", parser_version=parsing.PARSER_VERSION)
-            self.db.add(sf)
+            db.add(sf)
             test = Test(cell_id=cell.id, name="t")
-            self.db.add(test)
-            self.db.flush()
-            self.db.add(TestFile(test_id=test.id, file_id=sf.id, position=0))
-            self.cells[name] = cell
-        self.db.commit()
+            db.add(test)
+            db.flush()
+            db.add(TestFile(test_id=test.id, file_id=sf.id, position=0))
+
+    def setUp(self):
+        self.db = self.library.session(self)
+        self.cells = {cell.name: cell for cell in self.db.query(Cell).all()}
 
     def spec_with(self, entries, **comp):
         spec = engine.default_spec("t")
@@ -4664,9 +4669,10 @@ class MultiVoltageTimeCapacityTests(unittest.TestCase):
                         ])
 
     def test_sampled_balance_keeps_short_current_pulses_and_missing_current(self):
-        ref = engine.stitch.CachedSourceRef(self.HASHES["three"], parsing.parser_identity("three.ndax"))
-        raw, segments, missing = engine.stitch.stitch_raw([ref])
+        raw, segments, missing = deepcopy(self.stitched_three)
         self.assertFalse(missing)
+        self.assertEqual(len(raw), 200)
+        self.assertTrue(raw.current_ma.notna().all())
         pulse = 59
         raw.iloc[pulse, raw.columns.get_loc("current_ma")] = np.sign(raw.current_ma.iloc[pulse]) * 3000
         raw.iloc[91, raw.columns.get_loc("current_ma")] = np.nan
@@ -4683,8 +4689,9 @@ class MultiVoltageTimeCapacityTests(unittest.TestCase):
 
     def test_incomplete_balance_reports_where_its_last_supported_sample_is_drawn(self):
         """Spec 123 D2: the badge carries the stop's x, only when that sample is in the window."""
-        ref = engine.stitch.CachedSourceRef(self.HASHES["three"], parsing.parser_identity("three.ndax"))
-        raw, segments, missing = engine.stitch.stitch_raw([ref])
+        raw, segments, missing = deepcopy(self.stitched_three)
+        self.assertFalse(missing)
+        self.assertTrue(raw.current_ma.notna().all())
         stop = 60
         raw["capacity_verified"] = True
         raw.iloc[stop + 1, raw.columns.get_loc("capacity_verified")] = False

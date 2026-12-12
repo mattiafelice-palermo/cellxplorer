@@ -979,6 +979,10 @@
       "ms": 6100,
       "reason": "Real header-reader child processes classify damaged and unreadable files (Spec 131)."
     },
+    "tests.test_import_search_filters.FilterTests.test_a_real_child_returns_the_matches": {
+      "ms": 700,
+      "reason": "Spawns a real search process, opens the catalog and returns matching rows. Median 626 ms across 17 Windows CI jobs."
+    },
     "tests.test_import_search_filters.FilterTests.test_runaway_pattern_is_killed_in_a_real_child": {
       "ms": 3400,
       "reason": "One real pattern-search child killed at its deadline (Spec 064)."
@@ -1227,9 +1231,17 @@
       "ms": 1000,
       "reason": "Checks failed exit and timeout in separate real PowerShell processes, including each nonzero exit code."
     },
+    "tests.test_installer_upgrade_gate.PowerShellGateTests.test_local_execution_is_refused_before_creating_accounts_or_installs": {
+      "ms": 600,
+      "reason": "Starts a fresh PowerShell process outside CI and checks the real refusal and exit status. Median 576 ms across 17 Windows CI jobs."
+    },
     "tests.test_installer_upgrade_gate.PowerShellGateTests.test_machine_task_requires_dedicated_account_and_checks_exit_and_cleanup": {
       "ms": 800,
       "reason": "Runs six task launch, account and cleanup scenarios through the actual PowerShell functions."
+    },
+    "tests.test_installer_upgrade_gate.PowerShellGateTests.test_native_execution_strips_credentials_without_exposing_values": {
+      "ms": 600,
+      "reason": "Uses a dedicated PowerShell process to check credential removal and inspect its output. Median 562 ms across 17 Windows CI jobs."
     },
     "tests.test_installer_upgrade_gate.PowerShellGateTests.test_native_token_environment_excludes_inherited_profile_variables": {
       "ms": 2000,
@@ -3478,6 +3490,10 @@
     "tests.test_raw_cache_layout.RawLayoutIndexMemoTests.test_memo_is_bounded_by_its_documented_limit": {
       "ms": 400,
       "reason": "Not yet reduced (Spec 134 remaining work): real cache builds (about 0.1 s each)."
+    },
+    "tests.test_run_backend_tests.RunnerMainTests.test_real_node_failures_outside_a_test_fail_the_shard": {
+      "ms": 600,
+      "reason": "Starts four independent Node processes to verify crashes and nonzero exits fail the batch. Median 563 ms across 17 Windows CI jobs."
     },
     "tests.test_run_backend_tests.WorkerTests.test_worker_state_restores_the_environment_and_working_folder": {
       "ms": 400,
