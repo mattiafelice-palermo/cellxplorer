@@ -191,6 +191,12 @@ or changing a test.
   session and initialize file-backed jobs, tasks, approvals and mutable caches
   separately. A nested `TestCase.run()` bypasses class fixtures. Use a
   `unittest.TestSuite` for nested MCP tests that need the library and parser setup.
+- In MCP calculation tests, cancellation can return before the calculation
+  thread publishes its final status and closes its database connection.
+  Release and join those threads before removing patches or clearing jobs.
+  Snapshot the threads under `mcp_calc_jobs._cond` and join outside that lock.
+  `background_jobs.clear_jobs()` restarts IDs at one. A late update can
+  otherwise complete a different test's new job with the same ID.
   A portable report can contain absolute source paths. Recreate its disposable
   directory at the same path for each test and copy the inputs from a separate
   template before editing them.
