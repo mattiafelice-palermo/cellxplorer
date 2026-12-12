@@ -5,6 +5,7 @@ real routes driven in process. ``SourceRunTests`` starts a real backend on a fre
 data folder and runs the bridge from source with a scripted client.
 """
 
+import http.client
 import json
 import os
 import queue
@@ -1499,16 +1500,28 @@ class SourceRunTests(unittest.TestCase):
         self.assertTrue(result["isError"])
         self.assertIn("987654", result["content"][0]["text"])
         # Spec 126.20: the window has no list of approvals or route to answer them; sessions are listed on their own.
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        # A missing route can reject the POST before reading its body. With
+        # urllib's Connection: close, Windows can abort the socket before the
+        # client gets that response. Keep it open until both replies are read.
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
         try:
-            with opener.open(f"{self.base}/api/mcp/approvals", timeout=60) as response:
+            connection.request("GET", "/api/mcp/approvals")
+            with connection.getresponse() as response:
                 # Only the built frontend's page fallback can answer this path, never a JSON list.
-                self.assertNotIn("json", response.headers.get("Content-Type", ""))
-        except urllib.error.HTTPError as missing:
-            self.assertIn(missing.code, (404, 405))
-        with self.assertRaises(urllib.error.HTTPError) as missing:
-            http_json("POST", f"{self.base}/api/mcp/approvals/a_x/decision", {"decision": "once"})
-        self.assertIn(missing.exception.code, (404, 405))
+                response.read()
+                if response.status == 200:
+                    self.assertNotIn("json", response.headers.get("Content-Type", ""))
+                else:
+                    self.assertIn(response.status, (404, 405))
+            connection.request(
+                "POST", "/api/mcp/approvals/a_x/decision", json.dumps({"decision": "once"}),
+                headers={"Content-Type": "application/json"},
+            )
+            with connection.getresponse() as response:
+                response.read()
+                self.assertIn(response.status, (404, 405))
+        finally:
+            connection.close()
         self.assertEqual(len(http_json("GET", f"{self.base}/api/mcp/sessions")["sessions"]), 1)
         # Resources and prompts answer through the real backend.
         send({"jsonrpc": "2.0", "id": 5, "method": "prompts/get", "params": {"name": "summarize_cell", "arguments": {"cell": "C1"}}})
