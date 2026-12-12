@@ -30,7 +30,7 @@ import {
   IconPlus,
   IconUpload,
 } from "@tabler/icons-react";
-import { Component, lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from "react";
+import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
 import {
@@ -55,6 +55,7 @@ import { AnalysisWorkspaceTabs } from "./features/analyses/workspace/AnalysisWor
 import { addDebugEvent, getDebugEvents } from "./debug";
 import { isTauriApp } from "./downloads";
 import { InvalidStartupStatus, startupStatusOptions } from "./startupStatus";
+import { updateBootSplash } from "./bootSplash";
 import { LibraryPage } from "./pages/LibraryPage";
 import { ANALYSIS_LEAVE_EVENT, type AnalysisLeaveRequestDetail } from "./navigationEvents";
 import { startupQueryPersistence } from "./startupQueryPersistence";
@@ -142,6 +143,7 @@ export default function App({
   const databaseStatus = useQuery(startupStatusOptions(
     (signal) => get<DatabaseStatus>("/api/database/status", { signal }),
   ));
+  useLayoutEffect(() => updateBootSplash(databaseStatus.isPending), [databaseStatus.isPending]);
   useEffect(() => {
     if (databaseStatus.data) {
       startupQueryPersistence.reconcile(queryClient, databaseStatus.data);
@@ -201,6 +203,7 @@ export default function App({
     const adjust = (delta: number) =>
       setUiZoom((current) => Math.min(1.6, Math.max(0.7, Math.round((current + delta) * 10) / 10)));
     const onKeyDown = (event: KeyboardEvent) => {
+      if (document.getElementById("root")?.inert) return;
       if (!event.ctrlKey && !event.metaKey) return;
       const key = event.key.toLowerCase();
       // Ctrl+K opens global search, Ctrl+B toggles the sidebar. Both are safe
@@ -491,16 +494,19 @@ export default function App({
                 <IconLayoutSidebar size={18} />
               </ActionIcon>
             </Tooltip>
-            <img
-              src={APP_BRANDING.appIconPath}
-              alt=""
+            <span
               aria-hidden="true"
-              style={{ width: 24, height: 24, display: "block" }}
+              style={{
+                width: 24, height: 24, display: "block",
+                mask: 'url("/app-icon.png") center / contain no-repeat',
+                background: "var(--mantine-primary-color-5)",
+              }}
             />
             <Group gap={6} wrap="nowrap" align="center">
               <Title order={4}>{APP_BRANDING.headerTitle}</Title>
               {APP_BRANDING.badgeLabel ? (
-                <Badge size="xs" color={APP_BRANDING.primaryColor} variant="filled" radius="sm">
+                <Badge size="sm" color={APP_BRANDING.primaryColor} variant="filled" radius="sm"
+                  fw={600} style={{ fontFamily: '"Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif', letterSpacing: "0.075em" }}>
                   {APP_BRANDING.badgeLabel}
                 </Badge>
               ) : null}

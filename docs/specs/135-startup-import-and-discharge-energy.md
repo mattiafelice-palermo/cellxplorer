@@ -1,6 +1,6 @@
 # 135 — Startup recovery, analysis navigation, import and Cycles accuracy
 
-**12 December 2026 · Alpha.83 implementation checkpoint · splash choice pending**
+**12 December 2026 · Alpha.83 implementation checkpoint · Crosscurrent at 1.3×**
 
 The owner authorized `codex/135-startup-and-analysis` from main while 134 remains open. This branch is separate. The [visual guide](../agent-knowledge/visual-style-guide.md) applies. Written requirements take precedence over mockups. Keep private recordings, paths and identifiable screenshots outside the repository.
 
@@ -13,13 +13,13 @@ The installed Spec133 Test Alpha.80 log showed a sidecar listening about 8 s aft
 - Bound endpoint discovery and fetch together at 5 s per attempt. Retain the 300 ms initial interval, up to 60 retries for rapid refusals and five retries for successive timeouts. Avoid retrying a rejected credential or invalid status shape in a loop. A valid incompatible response must always reach its own recovery view. Never present an unconfirmed database failure as corruption.
 - Verify using a real QueryClient, a hidden-page simulation lasting 60 s and foreground refusal, recovery, timeout and auth failures. In an isolated Windows build also test minimize, tray restore, cold and warm starts, failed sidecar, pending bootstrap and deep links. Capture actual response timing without recording tokens or data. Browser simulation establishes the state bug, not the original WebView2 history.
 
-## B. A continuous startup splash · decision pending
+## B. A continuous startup splash · Crosscurrent at 1.3×
 
-[Compare the four animated concepts](assets/135-startup.html) or [open in dark mode](assets/135-startup.html#dark). Expand any option and press Escape to return. The comparison controls are for review only.
+[Preview the implemented splash](assets/135-crosscurrent.html) or [open in dark mode](assets/135-crosscurrent.html#dark). The theme and playback controls are for review only.
 
-![Four slower splash animation concepts](assets/135-startup-light.png)
+**Locked owner selection.** Use B, Crosscurrent, at 1.3× from the [four Tidal lines variations](assets/135-flow.html). This supersedes the [initial study](assets/135-startup.html) and the [horizontal sweep](assets/135-tidal-lines.html). The two translucent sets of ten lines move in opposite directions and alternately converge and separate. Preserve the selected movement and opacity in the Alpha edition. Follow each channel's accent palette.
 
-**Owner direction, superseding the moving trace.** Use slow, soft waves of fading colour. The mark and type stay still. A moves soft light between opposite corners. B moves a broad blurred ribbon below the wordmark. C expands and fades a diffuse halo. D shifts fine contours through a soft wash. The studies use 11–20 s per direction. No sweep along an electrochemical trace. No option is selected for production yet.
+Keep the mark and type still. Draw both layers in a single canvas. Drive the curves and surrounding glow from the same clock, ending animation on handoff. Render the Alpha chip as live semibold Segoe UI text with modest letter spacing over the plain mark. The application header uses the same lettering beside the title. Preserve the existing Windows and installer icons.
 
 **Locked visual exception for startup only.** Subtle decorative motion is allowed here. Preserve short motion elsewhere. Use no user data, network requests or Plotly dependency. Reuse `frontend/index.html`, `frontend/vite.config.ts`, `appChannel.ts` and `channelPalette.ts`. Stable teal, Beta blue, Alpha purple. Resolve Auto, Light and Dark before React paint. Keep the product name accessible and one polite status.
 
@@ -31,7 +31,7 @@ Keep a single visual owner through `main.tsx` mount. Fade in and out over roughl
 
 In `frontend/src/pages/InboxPage.tsx`, use the Step 3 review inside `ImportModalShell`. In `ImportModalPrimaryActions`, order the controls **Back**, **Cancel**, **Import N cells** (light primary), **Import & open analysis** (rightmost, filled primary). This owner decision supersedes the earlier mockup. Retain “Import one continued cell” in continued mode. No new action on Steps 1–2. Match adjacent button height and spacing. Wrap into deliberate rows at high zoom. Keep all controls above the scrollable work area and prevent horizontal clipping.
 
-**Proposed threshold for owner review.** Count new analysis samples after exclusions. This is a usability default, not a measured performance ceiling. Define one named constant of 30. Use the same frozen draft that is submitted.
+**Confirmation threshold.** Count new analysis samples after exclusions. Use 30 as a usability default. This is independent of performance limits. Use the same frozen draft that is submitted.
 
 | Reviewed selection | Action before submitting |
 |---|---|
@@ -89,7 +89,8 @@ Reserve a compact slot at the right of the family row. Show a subtle primary Tab
 The isolated browser test used the built frontend, a disposable source server and a copied GCPL cache with the original instrument deliberately offline. The installed Alpha library was untouched.
 
 - Replayed one refused first request, simulated hidden visibility for a minute, then restored visibility. No premature alert. Request two succeeded. A separate rejected-credential run showed Retry and recovered.
+- Built Alpha, Beta and Stable with their own colors and labels. In headless Edge the Alpha splash held through a delayed response, respected explicit light and dark preferences, released the shell on success, auth failure, incompatibility and a portal dialog, and stayed static under reduced motion. Compared canvas pixels at six matched times in each theme. All twelve frames matched the selected Crosscurrent study at 1.3×.
 - Four fixtures with one duplicate opened one three-Cell analysis. With 31 included fixtures, Escape preserved the review. A duplicate title prompted for a rename and opened the analysis after the original commit.
 - With six saved plots, the bars remained pinned and the arrow restored scroll position zero at 100% and 125%. Verify native WebView2 at 160%, narrow layouts and keyboard-only navigation before final sign-off.
 - Compared 448 displayed values from all 30 available individual Cycles quantities to a separate numeric audit. Both capacity-loss series correctly start at cycle two. FEC lacked a nominal capacity. This check covers the cached recording, default pairing and unnormalized views. It does not certify instrument decoding or other families.
-- The targeted 13 frontend and 19 energy tests passed. On this main-based branch, `python scripts/preflight.py --no-cache` passed all four stages including 376 backend/frontend test files or modules, TypeScript and the production build in 385.77 s. The `--full` switch belongs to the separate 134 runner. Keep this branch open for the splash decision and remaining release checks.
+- The uncached preflight passed all four stages in 541.31 s with six workers, including 196 backend modules and 181 frontend test files. The final Crosscurrent and energy-help edits followed the build step. Rebuilt all three channels, rechecked TypeScript, and reran all 181 frontend test files plus the cycle energy module on that revision. All 182 passed. Native WebView2 verification remains a release check.

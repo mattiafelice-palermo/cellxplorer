@@ -10,6 +10,7 @@ const backendPort = process.env.VITE_BACKEND_PORT ?? "8642";
 const devApiToken = process.env.CELLXPLORER_DEV_API_TOKEN;
 
 let bootBranding = brandingForChannel("stable");
+
 const bootSplashBranding: Plugin = {
   name: "cellxplorer-boot-branding",
   configResolved(config) {
@@ -21,6 +22,11 @@ const bootSplashBranding: Plugin = {
       const accent = bootAccentForChannel(bootBranding.channel);
       return html
         .replaceAll("__CX_BOOT_NAME__", bootBranding.productName)
+        .replaceAll("__CX_BOOT_TITLE__", bootBranding.headerTitle)
+        .replaceAll("__CX_BOOT_BADGE__", bootBranding.badgeLabel ?? "")
+        .replaceAll("__CX_WAVE_DARK__", bootBranding.isAlpha ? "#a78eff" : accent.dark)
+        .replaceAll("__CX_FLOW_LIGHT__", bootBranding.isAlpha ? "#708ce2" : accent.light)
+        .replaceAll("__CX_FLOW_DARK__", bootBranding.isAlpha ? "#94a9ff" : accent.dark)
         .replaceAll("__CX_BOOT_ICON__", bootBranding.appIconPath)
         .replaceAll("__CX_BOOT_ACCENT_LIGHT__", accent.light)
         .replaceAll("__CX_BOOT_ACCENT_DARK__", accent.dark);

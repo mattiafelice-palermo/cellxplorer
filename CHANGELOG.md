@@ -32,6 +32,7 @@ summarizes their accumulated changes since published Alpha.3.
 
 ### New features
 
+- A gently moving wave fades into your library at startup. The screen respects your theme and reduced motion preference.
 - Import and open an analysis from the final review step. Keep analysis tabs in reach and return to the plot when scrolled down.
 
 ### Bug fixes

@@ -2,7 +2,7 @@
 
 - [135 — Startup recovery, analysis navigation, import and Cycles accuracy](135-startup-import-and-discharge-energy.md).
   **In progress** on `codex/135-startup-and-analysis`, separately from open 134 by owner request.
-  [Four splash concepts](assets/135-startup.html) await selection.
+  [Crosscurrent at 1.3×](assets/135-crosscurrent.html) selected and implemented.
 
 - [134 — Fast tests and one preflight](134-fast-tests-and-one-preflight.md).
   **Draft, not started.** Cut test and preflight time by about 90%:

@@ -1,6 +1,6 @@
 import { withMprReadNotice } from "../../plotting/mprReadNotice";
 import { cycleAvailability } from "./cycleAvailability";
-import { cycleEnergyBasis, energyUnavailableReasons, takeEnergyProvenance, withCycleEnergyNotice } from "./cycleEnergyBasis";
+import { calculatedEnergyDetails, cycleEnergyBasis, energyUnavailableReasons, takeEnergyProvenance, withCycleEnergyNotice } from "./cycleEnergyBasis";
 import { usePlotFamilyActivity, usePlotFamilyQuerySettled } from "../../plotting/plotFamilyActivity";
 import {
   ActionIcon,
@@ -1193,7 +1193,7 @@ export function CycleSettings({
   const calculatedEnergy = quantity.includes("energy") && (result?.cell_series ?? []).some((s) => !s.excluded &&
     s.x.some((_, index) => cycleEnergyBasis(s.energy_provenance, quantity, index).includes("calculated net ∫V dQ")));
   const energyDetails = [
-    ...(calculatedEnergy ? ["Calculated net energy integrates signed cell voltage against measured capacity increments. Negative intervals subtract; negative net directions are unavailable."] : []),
+    ...(calculatedEnergy ? calculatedEnergyDetails(quantity) : []),
     ...(availability.energyReason ? [availability.energyReason] : []),
     ...energyReasons,
   ];

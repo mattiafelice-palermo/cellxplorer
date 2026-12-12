@@ -111,6 +111,13 @@ therefore renders its normal shell immediately, retries connectivity and transie
 and lets the backend compatibility middleware remain authoritative. Do not reintroduce a global
 startup gate merely to hide short sidecar startup time.
 
+The startup visual in `frontend/index.html` is a sibling of `#root`. Putting it inside the root
+would discard it on React mount and restart the animation. The shell still mounts and prefetches
+while inert. `bootSplash.ts` releases it once on the first database status decision or a dialog
+opening in a portal. Keep this independent of list loading, cache warmup and retry after an error.
+The Alpha and Beta icon files already contain bitmap lettering. Use the plain mark as a mask
+and a separate text label at UI sizes to avoid a second, pixelated badge.
+
 For the database-status query, TanStack Query distinguishes a pending result from an active
 fetch. After a refused first request, hiding the page can pause retries. A paused query can have
 no data and `isLoading === false` while `isPending === true`. Test launch recovery by refusing the
