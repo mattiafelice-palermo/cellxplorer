@@ -7,6 +7,7 @@
   - [134.2 — Thirty-cycle scientific references and reusable test assets](134.2-thirty-cycle-references.md) — implemented, review at parent completion.
   - [134.3 — Reduce repeated work and qualify the full preflight](134.3-qualify-full-preflight.md) — implemented, [qualification and findings](reviews/134-fast-tests-and-one-preflight-review.md#cumulative-implementation-review-of-13411343) recorded. Independent review and owner approval pending.
   - [134.4 — Run the complete preflight in 30 seconds](134.4-fresh-preflight.md) — implemented. [Five fresh runs](reviews/134-fast-tests-and-one-preflight-review.md#1344-implementation-evidence) passed at 128.71 s median. One routine run took 41.03 s. The 75 s milestone and reliable Windows CI remain open.
+  - [134.5 — Local merge checks and test costs](134.5-local-merge-checks.md) — implemented. [Local guard](../local-merge-checks.md) verified in disposable repositories. Activation deferred until review.
 - [133 — Plot navigation, double-click editing, Cell adder columns and sample folders](133-plot-navigation-and-cell-adder-columns.md).
   **Implemented (0.29.0-alpha.80), merged to main 2026-12-11.** Columns menu and an Added column in the Cell adder, a
   simpler plot toolbar, live Shift + drag panning with data drawn as the plot moves (except
@@ -738,9 +739,11 @@ Implement features **one at a time** on dedicated branches:
 4. **Stay sequential.** Finish branch A → merge to `main` → start branch B. Parallel feature
    branches are discouraged because they often touch the same files (for example
    `LibraryPage.tsx` or `AnalysisPage.tsx`) and create merge conflicts.
-5. **Verify on the branch.** Run `python scripts\preflight.py` before merge. Do not rely on
+5. **Verify on the branch.** Run `python scripts\preflight.py --full` before merge. Do not rely on
    feature-branch pushes for CI; preflight on GitHub runs for `main`, release tags, and manual
    workflow dispatch only.
+6. **Merge locally.** Follow [Merge su main](../../AGENTS.md#merge-su-main) and use
+   `git merge-checked <branch>` from the local main checkout once the guard is active.
 
 For a parent/subspec feature, create one feature branch for the parent and keep all child
 implementation on it. Implement children sequentially, with one focused implementation commit and

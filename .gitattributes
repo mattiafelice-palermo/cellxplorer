@@ -1,2 +1,4 @@
 # Vendored icon integrity hashes bind exact upstream bytes on every platform.
 frontend/vendor/tabler-icons-react/** -text
+.githooks/reference-transaction text eol=lf
+scripts/merge-checked text eol=lf

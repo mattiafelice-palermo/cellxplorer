@@ -1155,3 +1155,33 @@ backend passes, the two existing Windows link skips and 1,485 frontend
 passes matched the benchmark by ID and outcome. This single run verifies
 the correction locally. The six-launch check and Windows CI were not
 repeated after the correction.
+
+## 134.5 local merge verification
+
+On 2026-12-12, [child 134.5](../134.5-local-merge-checks.md) added the
+[local test cost check and Git guard](../../local-merge-checks.md) on `codex/134-preflight`.
+This is implementation evidence. Independent review, owner approval and activation in the
+shared clone remain pending. The owner explicitly deferred activation to avoid affecting 135.
+
+- `python -m unittest tests.test_merge_gate` passed 15 tests, including threshold boundaries,
+  repeatability with identical evidence, startup accounting, selection, missing or inconsistent
+  samples, named limits and single-use authorization.
+- `python scripts/verify_merge_gate.py` passed 16 real disposable Git scenarios in 69.941 s.
+  A direct fast-forward after a successful advisory check and a direct merge commit were
+  refused. The checks verified unchanged main and the reason, recovery command and guide
+  reference before Git's fatal error. A matching assertion failure produced *test falliti*.
+  A checked fast-forward and a divergent two-parent merge landed their exact tested commits.
+  A competing checked update to main invalidated the pending measurement.
+- The same run exercised shared fixture failure, a Node case, missing results, a hung worker,
+  slow new and modified methods, cumulative spending across two children, candidate policy
+  relaxation, a tampered and then valid signed exception, preserved local edits and existing
+  hook or alias conflicts. The signing key was disposable.
+- Comparing `tests.test_preflight_lock` between main `aaf4985b` and `4076c02f` in real local
+  clones produced five passing cases and a 9.526 ms addition. The advisory decision was
+  **blocked** because those revisions also differ by 18 increased test limits and one increased
+  module limit. These predate 134.5. Review those differences before activation. No policy
+  approvals were manufactured and no full historical merge was attempted.
+- `python scripts/preflight.py --full` passed all four stages in **105.20 s**. The test stage
+  took 98.56 s on 12 workers across 378 files. There were 3,744 backend and 1,485 frontend
+  passes. The five private-data and two Windows link skips remained, with 536 local timing
+  warnings. No application changes, CI policy changes or remote CI runs were part of 134.5.

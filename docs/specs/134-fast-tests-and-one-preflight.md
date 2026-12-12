@@ -1,6 +1,6 @@
 # 134 — Fast tests and one preflight
 
-**Status:** Alpha.82 on main. Children 134.1–134.4 implemented.
+**Status:** Alpha.82 on main. Children 134.1–134.5 implemented. Local hook activation awaits review.
 Parent open for timing targets, reliable Windows CI, independent review and owner approval.
 **Review document:** [134-fast-tests-and-one-preflight-review.md](reviews/134-fast-tests-and-one-preflight-review.md).
 **Branch:** `codex/134-preflight`, continuing `feature/fast-tests` at f043d1ee including its CI fix.
@@ -14,6 +14,13 @@ Read `AGENTS.md`, `docs/agent-knowledge/README.md` and
 runs and how tests are built. It does not change what the application does. No production code
 changes are expected except small seams that let tests inject a clock, a cache or a file system,
 and each seam must leave production behaviour identical.
+
+## Local merge follow-up, 2026-12-12
+
+[134.5 — Local merge checks and test costs](134.5-local-merge-checks.md)
+adds a local admission check for test changes. The owner approved the
+separate pattern-search handoff fix and four measured process budgets
+after 134.4. The full preflight and CI failure rules remain in force.
 
 ## Full-suite follow-up, 2026-12-12
 

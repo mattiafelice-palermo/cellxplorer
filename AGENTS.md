@@ -65,10 +65,34 @@ Implement features **sequentially**, one branch at a time:
    not to.
 5. Run `python scripts\preflight.py --full` on the branch before merging (and as part of step 4 when
    landing a completed spec).
-6. Merge to `main` when the feature is complete. GitHub preflight runs automatically on `main`;
-   feature-branch pushes do not trigger it.
+6. Follow **Merge su main** when the feature is complete. GitHub preflight runs automatically
+   on `main`. Feature-branch pushes do not trigger it.
 
 This keeps overlapping edits out of the same files and reduces merge conflicts.
+
+## Merge su main
+
+After review, enable the local guard once per clone from the reviewed checkout with
+`python scripts/merge_checked.py --install`. It affects every linked worktree. Preserve existing
+hooks and aliases. If installation reports a conflict, resolve the integration with the owner.
+See [local merge checks](docs/local-merge-checks.md) for setup, reports and individual exceptions.
+
+1. Keep the full branch preflight and approval steps above. On the feature branch use
+   `python scripts/check_test_cost.py --base main --json .test-cellxplorer/cost.json` to check
+   committed changes. Add `--test <module-or-test-id>` for focused feedback.
+2. From a clean checkout of local `main`, run **`git merge-checked <branch>`**. This command
+   verifies the exact proposed commit in temporary clones. It accepts fast-forwards and
+   conflict-free two-parent merges. Use `--spec NNN` for a numbered feature with no number in
+   the branch or spec changes. Never split the same parent's cost across different IDs.
+3. Keep new tests near 10 ms. The default limits are 100 ms per test and 2,000 ms per module.
+   The initial parent allowance is 500 ms of cumulative additional work, including shared setup.
+   The checker uses five measured runs after warm-up. Failures, timeouts, missing evidence,
+   excessive costs and stale verification block the update. Only the owner can approve a
+   measured exception. Do not waive a failure or change the policy to pass a check.
+4. **After any rejection, run `git status` before retrying.** A direct merge may already have
+   changed the working files or index even though `main` did not move. Preserve user edits,
+   inspect the report and fix the source branch or obtain a specific owner decision. Never
+   automatically reset or stash. Run the checked command again from a clean `main`.
 
 ## Feature specs and reviews
 
@@ -593,6 +617,8 @@ Cellxplorer/
 │   ├── test_docs_only_changes.py   Documentation-only pushes and release reuse across them (Spec 134 I)
 │   ├── test_preflight_script.py    Preflight command unit tests
 │   ├── test_preflight_lock.py      Machine-wide preflight lock: wait message, inheritance, release (Spec 134 H)
+│   ├── test_merge_gate.py          Test selection, timing scores and authorization rules (Spec 134.5)
+│   ├── test_cost_policy.json       Cumulative spec allowance and deadlines for the local merge check
 │   ├── synthetic_neware.py         Tiny synthetic Neware .ndax writer for tests needing any valid source (Spec 134 D)
 │   ├── db_template.py              SQLite schema, populated library and parsed cache copies for isolated tests (Specs 134 C / 134.4)
 │   ├── cache_assets.py             Private copies of verified synthetic and real cache inputs shared within one test run (Spec 134.4)
@@ -633,6 +659,10 @@ Cellxplorer/
 │   ├── check_mcp_question_set.py   Runs docs/mcp-question-set.json in-process over the golden library; renders the doc (Spec 126.15)
 │   ├── bump_version.py             Synchronized SemVer bump + CHANGELOG prepend
 │   ├── preflight.py                Routine local verification and fresh --full review/CI checks
+│   ├── check_test_cost.py          Local comparison of committed revisions using the unified runner
+│   ├── test_cost_policy.py         Test selection, budgets and deterministic scoring
+│   ├── merge_checked.py            Installer and git merge-checked command for .githooks/reference-transaction
+│   ├── verify_merge_gate.py        Disposable-repository acceptance checks for local merges
 │   ├── preflight_evidence.py       Local input fingerprints and evidence from one complete pass (Spec 134)
 │   ├── preflight_lock.py           One full preflight at a time on a machine; preflight and the bare runner wait (Spec 134 H)
 │   ├── node_test_reporter.mjs      Per-file JSON-lines results when frontend files share a Node process (Spec 134)

@@ -3,6 +3,21 @@
 How the test suite is kept fast (Spec 134), and the facts that are easy to get wrong when adding
 or changing a test.
 
+## Test cost before merge
+
+[Local merge checks](../local-merge-checks.md) use the same runner on both revisions. Pass an
+explicit checkout root to the runner so older revisions supply their own tests, workers and
+application while both reports have the same schema. The checker alternates the candidate and
+base in one-worker runs. It scores the median of five measurements after a separate warm-up.
+Use `python scripts/check_test_cost.py --base main --test tests.test_example` after committing
+the change to the feature branch. The JSON report separates case time, shared setup, module
+time and group wall time. Adding the whole module cost to the test costs would double count.
+
+The installed Git hook, alias and measurement code live in the common Git directory so they
+survive branch switches. A passing report grants no permission to update a branch. Only a
+single-use verification bound to the exact old and new main commits can do that. On refusal,
+inspect `git status` first because Git may have changed the index and working files already.
+
 ## How the runner runs tests
 
 - `scripts/run_backend_tests.py` runs backend modules in long-lived workers

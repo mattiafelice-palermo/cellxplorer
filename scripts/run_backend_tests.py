@@ -1002,7 +1002,7 @@ def module_data_name(module: str, *, short: bool) -> str:
     return "m" + hashlib.sha256(module.encode("utf-8")).hexdigest()[:8]
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--jobs",
@@ -1066,7 +1066,9 @@ def main(argv: list[str] | None = None) -> int:
         help="Backend modules to run (tests.test_x or a file path); default: all.",
     )
     args = parser.parse_args(argv)
-    root = repo_root()
+    # The local merge checker runs this same measurement code against two
+    # separate checkouts, each with its own workers, tests and application.
+    root = root or repo_root()
     if args.modules:
         return _run(args, root)
     # The whole suite: one at a time on this machine (Spec 134 Part H).

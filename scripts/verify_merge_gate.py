@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""Exercise the installed merge guard against real Git in disposable repositories.
+
+Run separately from preflight because the scenarios intentionally launch full
+Git transactions, repeated runners and a hung worker under the preflight lock.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from check_test_cost import STATE, environment
+
+HERE = Path(__file__).resolve().parent
+MODULE = "tests/test_example.py"
+SCRIPTS = ("run_backend_tests.py", "test_worker.py", "preflight_lock.py", "node_test_reporter.mjs")
+
+
+def case(body):
+    return ("import unittest, time\nfrom pathlib import Path\n"
+            "class Example(unittest.TestCase):\n    def test_example(self):\n        " + body + "\n")
+
+
+class MergeGuard(unittest.TestCase):
+    def invoke(self, *args, success=True):
+        proc = subprocess.run(args, cwd=self.repo, env=environment(), capture_output=True,
+                              text=True, errors="replace", timeout=100)
+        self.assertEqual(proc.returncode == 0, success, proc.stdout + proc.stderr)
+        return proc
+
+    def git(self, *args):
+        return self.invoke("git", *args).stdout.strip()
+
+    def put(self, path, text):
+        target = self.repo / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+
+    def commit(self, message):
+        self.git("add", "--all")
+        self.git("commit", "-q", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def branch(self, name, path, text):
+        self.git("switch", "-q", "-c", name)
+        self.put(path, text)
+        tip = self.commit(name)
+        self.git("switch", "-q", "main")
+        return tip
+
+    def install(self, success=True):
+        return self.invoke(sys.executable, HERE / "merge_checked.py", "--install", success=success)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="cx-git-")
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name) / "local repo"
+        self.repo.mkdir()
+        self.state = self.repo / ".git" / STATE
+        self.git("init", "--quiet", "-b", "main")
+        self.git("config", "user.email", "test@example.invalid")
+        self.git("config", "user.name", "Merge verifier")
+        self.git("config", "commit.gpgSign", "false")
+        self.git("config", "core.autocrlf", "false")
+        self.put(".gitignore", ".test-cellxplorer/\n__pycache__/\n")
+        self.put("tests/__init__.py", "")
+        self.put("scripts/__init__.py", "")
+        for name in SCRIPTS:
+            shutil.copyfile(HERE / name, self.repo / "scripts" / name)
+        self.base = self.commit("Local runner")
+
+    def report(self):
+        return json.loads((self.state / "last.json").read_bytes())
+
+    def blocked(self, branch, status):
+        before = self.git("rev-parse", "main")
+        result = self.invoke("git", "merge-checked", branch, success=False)
+        self.assertEqual(self.git("rev-parse", "main"), before)
+        self.assertEqual(self.report()["status"], status, result.stdout + result.stderr)
+        return self.report()
+
+    def direct(self, branch, reason, mode="--ff-only"):
+        before = self.git("rev-parse", "main")
+        error = self.invoke("git", "merge", mode, "--no-edit", branch, success=False).stderr
+        self.assertEqual(self.git("rev-parse", "main"), before)
+        for part in (reason, "git status", "git merge-checked", "AGENTS.md", "Merge su main"):
+            self.assertIn(part, error)
+            self.assertLess(error.index(part), error.index("fatal:"), error)
+
+    def test_unchecked_fast_forward_even_after_advisory_pass(self):
+        self.install()
+        self.branch("good", MODULE, case("self.assertEqual(4, 2 + 2)"))
+        result = self.invoke(sys.executable, HERE / "check_test_cost.py", "--candidate", "good",
+                             "--test", "tests.test_example", "--json")
+        self.assertEqual(json.loads(result.stdout)["status"], "passed")
+        self.direct("good", "verifica mancante")
+
+    def test_unchecked_merge_commit(self):
+        self.install()
+        self.branch("work", "work.txt", "work")
+        self.direct("work", "verifica mancante", "--no-ff")
+
+    def test_checked_fast_forward_and_two_parent_merge(self):
+        self.install()
+        self.install()
+        side = self.branch("side", "notes.md", "notes")
+        tip = self.branch("codex/777.1-test", MODULE, case("self.assertTrue(True)"))
+        self.git("merge-checked", "codex/777.1-test")
+        self.assertEqual(self.git("rev-parse", "main"), tip)
+        report = self.report()
+        self.assertEqual(report["status"], "passed")
+        self.assertEqual(report["spec"], "777")
+        self.assertEqual(len(next(iter(report["tests"].values()))["samples_ms"]), 5)
+        self.assertFalse(list((self.state / "tickets").iterdir()))
+        self.git("merge-checked", "side")
+        self.assertEqual(self.report()["status"], "no_test_changes")
+        self.assertEqual(self.git("rev-parse", "main"), self.report()["candidate"])
+        self.assertEqual(self.git("show", "-s", "--format=%P", "main"), f"{tip} {side}")
+
+    def test_failing_test_and_hook_reason(self):
+        self.install()
+        self.branch("broken", MODULE, case("self.fail('intentional')"))
+        self.blocked("broken", "failed")
+        self.direct("broken", "test falliti")
+
+    def test_shared_fixture_failure(self):
+        self.put("tests/helper.py", "VALUE = 1\n")
+        self.put(MODULE, case("from tests.helper import VALUE\n        self.assertEqual(VALUE, 1)"))
+        self.commit("Existing consumer")
+        self.install()
+        self.branch("fixture", "tests/helper.py", "VALUE = 0\n")
+        report = self.blocked("fixture", "failed")
+        self.assertIn(MODULE, report["selection"])
+        self.assertIn("fallback", report["reasons"][0])
+
+    def test_individual_limit(self):
+        self.install()
+        self.branch("slow", MODULE, case("time.sleep(.15)"))
+        report = self.blocked("slow", "blocked")
+        self.assertIn("Test over budget", str(report["issues"]))
+
+    def test_signed_exception_for_one_exact_case(self):
+        self.install()
+        tip = self.branch("codex/777-budget", MODULE, case("time.sleep(.14)"))
+        report = self.blocked("codex/777-budget", "blocked")
+        key = self.repo.parent / "temporary-owner"
+        request = self.repo.parent / "exception.json"
+        self.invoke("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key)
+        (self.state / "allowed_signers").write_text("owner " + key.with_suffix(".pub").read_text())
+        payload = {k: report[k] for k in ("base", "tip", "tree", "spec")}
+        name, row = next(iter(report["tests"].items()))
+        payload["exceptions"] = [dict(kind="test", id=name, samples_ms=row["samples_ms"],
+                                      limit=300, reason="Exercise signature verification",
+                                      attempts="Bounded delay", coverage="Real clock in disposable repo")]
+        data = json.dumps(payload)
+        request.write_text(data)
+        self.invoke("ssh-keygen", "-Y", "sign", "-f", key, "-n", "cellxplorer-test-cost", request)
+        request.write_text(data + " ")
+        self.invoke("git", "merge-checked", "codex/777-budget", "--approval", request, success=False)
+        self.assertIn("signature", str(self.report()["issues"]))
+        self.assertEqual(self.git("rev-parse", "main"), self.base)
+        request.write_text(data)
+        self.git("merge-checked", "codex/777-budget", "--approval", request)
+        self.assertEqual(self.git("rev-parse", "main"), tip)
+        self.assertEqual(self.report()["tests"][name]["limit_ms"], 300)
+
+    def test_candidate_cannot_relax_policy_or_self_approve(self):
+        self.install()
+        self.branch("looser", "tests/test_cost_policy.json", '{"group_ms": 5000}')
+        self.assertIn("Unapproved policy change", str(self.blocked("looser", "blocked")["issues"]))
+
+    def test_modified_case_compared_against_starting_main(self):
+        self.put(MODULE, case("self.assertEqual(4, 2 + 2)"))
+        self.commit("Existing test")
+        self.install()
+        self.branch("changed", MODULE, case("time.sleep(.13)"))
+        report = self.blocked("changed", "blocked")
+        row = next(iter(report["tests"].values()))
+        self.assertEqual(row["change"], "affected")
+        self.assertEqual(len(row["base_samples_ms"]), 5)
+        self.assertGreater(row["increase_ms"], 100)
+
+    def test_empty_runner_results_are_not_a_successful_empty_selection(self):
+        self.install()
+        self.branch("empty", MODULE, "# Missing tests\n")
+        before = self.git("rev-parse", "main")
+        self.invoke("git", "merge-checked", "empty", success=False)
+        self.assertEqual(self.git("rev-parse", "main"), before)
+        self.assertIn(self.report()["status"], {"failed", "error", "selection_error"})
+
+    def test_checkout_with_local_edits_is_preserved(self):
+        self.install()
+        self.branch("clean", MODULE, case("self.assertTrue(True)"))
+        self.put("tests/__init__.py", "# User change")
+        self.invoke("git", "merge-checked", "clean", success=False)
+        self.assertEqual(self.git("rev-parse", "main"), self.base)
+        self.assertEqual((self.repo / "tests/__init__.py").read_text(), "# User change")
+        self.assertFalse(self.git("stash", "list"))
+
+    def test_group_across_children(self):
+        self.put("tests/test_cost_policy.json", '{"group_ms": 70}')
+        self.commit("Small cumulative allowance")
+        self.install()
+        self.branch("codex/777.1-first", MODULE, case("time.sleep(.04)"))
+        self.git("merge-checked", "codex/777.1-first")
+        self.branch("codex/777.2-next", "tests/test_second.py", case("time.sleep(.04)"))
+        report = self.blocked("codex/777.2-next", "blocked")
+        self.assertGreaterEqual(report["group"]["spent_ms"], 39)
+        self.assertGreater(report["group"]["cumulative_ms"], 70)
+        self.assertIn("Spec cost", str(report["issues"]))
+
+    def test_hung_worker(self):
+        self.put("tests/test_cost_policy.json", '{"timeout_s": 2}')
+        self.commit("Short inactivity deadline")
+        self.install()
+        self.branch("hang", MODULE, case("time.sleep(300)"))
+        self.blocked("hang", "timeout")
+
+    def test_concurrent_main_change(self):
+        signal = self.repo.parent / "measuring"
+        self.install()
+        doc = self.branch("docs", "notes.md", "work")
+        self.branch("measured", MODULE, case(f"Path({str(signal)!r}).touch()\n        time.sleep(.07)"))
+        with subprocess.Popen(["git", "merge-checked", "measured"], cwd=self.repo, env=environment(),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+            deadline = time.monotonic() + 40
+            while not signal.exists() and proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(.02)
+            self.assertTrue(signal.exists(), "Worker did not start")
+            self.git("merge-checked", "docs")
+            out, err = proc.communicate(timeout=90)
+        self.assertNotEqual(proc.returncode, 0, out + err)
+        self.assertEqual(self.report()["status"], "stale", out + err)
+        self.assertEqual(self.git("rev-parse", "main"), doc)
+        self.assertFalse((self.repo / MODULE).exists())
+
+    def test_node(self):
+        self.install()
+        file = "frontend/tests/number.test.ts"
+        self.branch("node-test", file, 'import test from "node:test"\ntest("number", () => {})\n')
+        self.git("merge-checked", "node-test")
+        self.assertEqual(self.report()["selection"], [file])
+        self.assertIn("Node startup and fixtures", self.report()["shared"])
+
+    def test_preserve_existing_hooks_and_alias(self):
+        self.git("config", "core.hooksPath", ".custom")
+        self.install(success=False)
+        self.assertEqual(self.git("config", "core.hooksPath"), ".custom")
+        self.git("config", "--unset", "core.hooksPath")
+        self.git("config", "alias.merge-checked", "status")
+        self.install(success=False)
+        self.assertEqual(self.git("config", "alias.merge-checked"), "status")
+        self.git("config", "--unset", "alias.merge-checked")
+        existing = ".git/hooks/reference-transaction"
+        self.put(existing, "#!/bin/sh\nexit 0\n")
+        self.install(success=False)
+        self.assertEqual((self.repo / existing).read_text(), "#!/bin/sh\nexit 0\n")
+        self.assertFalse(self.state.exists())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
