@@ -64,10 +64,12 @@ RESULT_SCHEMA_VERSIONS = {
     # Consecutive time uses the Cell timeline, including skipped-cycle gaps.
     # Display sampling topology and completeness; voltage/current extrema.
     "time_capacity": 21,  # Cycle turns retained in consecutive time overviews.
-    "steps": 3,
-    "dcir": 2,
-    "chargeability": 2,
-    "rate_capability": 5,
+    # Older family results cannot distinguish a negative match from a
+    # missing raw read. Cycles and Time/Capacity carry explicit evidence.
+    "steps": 4,
+    "dcir": 3,
+    "chargeability": 3,
+    "rate_capability": 6,
 }
 PLOT_ARTIFACT_CACHE_VERSION = 2
 # Spec 041.5: thumbnail records now carry the scientific data signature that
@@ -393,6 +395,12 @@ def _result_fingerprint_payload(
     }
 
 
+# A rendered image has no badges to recheck. Separate the public signature
+# of a verified result from pre-readiness images, warmup markers and exports.
+# Keep the underlying scientific file key so validated results remain reusable.
+_PUBLICATION = "complete1-"
+
+
 def result_key(
     db: Session,
     kind: str,
@@ -412,7 +420,7 @@ def result_key(
         request_context=request_context,
     )
     payload["options"] = request_options or {}
-    return _digest(payload)
+    return _PUBLICATION + _digest(payload)
 
 
 def time_capacity_keys(
@@ -438,7 +446,7 @@ def time_capacity_keys(
     scientific["options"] = {}
     render = dict(payload)
     render["options"] = request_options or {}
-    return _digest(scientific), _digest(render)
+    return _digest(scientific), _PUBLICATION + _digest(render)
 
 
 def _saved_plot_spec(analysis: Any, saved_plot: dict) -> dict:
@@ -515,7 +523,17 @@ def time_capacity_data_signature(
 
 def _result_path(kind: str, key: str) -> Path:
     safe_kind = "".join(character if character.isalnum() or character in "_-" else "_" for character in kind)
+    key = key.removeprefix(_PUBLICATION)
     return _RESULTS / safe_kind / key[:2] / f"{key}.json.gz"
+
+
+def _complete_badges(header: object) -> list[dict] | None:
+    badges = header.get("badges") if isinstance(header, dict) else None
+    if not isinstance(badges, list) or not all(
+        isinstance(b, dict) and isinstance(b.get("kind"), str) and b["kind"] for b in badges
+    ):
+        return None
+    return None if withheld_input(badges) else badges
 
 
 def load_result(kind: str, key: str) -> dict | None:
@@ -533,16 +551,24 @@ def load_result(kind: str, key: str) -> dict | None:
         # sidecar; older ones still carry them inline. Either way callers get
         # the whole result back.
         sidecar = _sidecar_path(kind, key)
-        if sidecar.is_file():
-            try:
-                result["badges"] = json.loads(sidecar.read_bytes()).get("badges") or []
-            except (OSError, json.JSONDecodeError, AttributeError):
-                result.setdefault("badges", [])
-        if withheld_input(result.get("badges")):
+        if not isinstance(result, dict):
             return None
+        if "badges" in result:
+            # Only pre-split entries carry independent inline evidence.
+            badges = _complete_badges(result)
+        else:
+            try:
+                badges = _complete_badges(json.loads(sidecar.read_bytes()))
+            except (OSError, ValueError):
+                return None
+        if badges is None:
+            return None
+        result["badges"] = badges
+        if result.get("data_signature") == key.removeprefix(_PUBLICATION):
+            result["data_signature"] = key
         result["cache_status"] = "hit"
         return result
-    except (OSError, EOFError, json.JSONDecodeError):
+    except (OSError, EOFError, ValueError):
         _forget_budgeted(path)
         path.unlink(missing_ok=True)
         return None
@@ -618,8 +644,8 @@ def load_result_body(kind: str, key: str) -> tuple[bytes, list[dict]] | None:
     if not path.is_file() or not sidecar.is_file():
         return None
     try:
-        badges = json.loads(sidecar.read_bytes()).get("badges") or []
-        if withheld_input(badges):
+        badges = _complete_badges(json.loads(sidecar.read_bytes()))
+        if badges is None:
             return None
         with gzip.open(path, "rb") as source:
             body = source.read()
@@ -627,8 +653,13 @@ def load_result_body(kind: str, key: str) -> tuple[bytes, list[dict]] | None:
             os.utime(path, None)
         except OSError:
             pass
+        # Split bodies use the compact encoding in _json_bytes. Upgrade
+        # only the top-level response signature on a verified legacy hit.
+        if key.startswith(_PUBLICATION):
+            old = b'"data_signature":' + _json_bytes(key.removeprefix(_PUBLICATION))
+            body = body.replace(old, b'"data_signature":' + _json_bytes(key), 1)
         return body, badges
-    except (OSError, EOFError, json.JSONDecodeError, AttributeError):
+    except (OSError, EOFError, ValueError):
         return None
 
 

@@ -460,7 +460,9 @@ prove that an analysis is ready. Register `analysis_refresh.RefreshBatch` before
 adoption, including outstanding checks when checksum transfer overlaps adoption. Finish it
 before queueing plot preparation. Durable `analysis-refresh/` records hold the affected Cell,
 source and preceding digest. A failed or interrupted input stays blocked until verified,
-replaced or detached. A retry must leave other live batches intact.
+replaced or detached. A retry must leave other live batches intact. At the end of a
+check, release provisional checks that never demonstrated a change for this batch only.
+An unrelated offline check cannot clear a previously confirmed failure.
 
 Use the editor's actual selection for `/api/analysis-readiness`. The snapshot reads group
 membership, ordered source revisions, parse state and programmed extent in a short SQLite
@@ -484,7 +486,13 @@ the replacement is available, even after source adoption finishes.
 Check for withheld inputs after computation too. An offline source with usable cached
 rows is valid. A missing chain member, skipped online-only source, missing reference or
 unavailable cache prevents publication. A pre-existing result carrying that warning is
-a cache miss even on the fast path that reads only the badge sidecar.
+a cache miss even on the fast path that reads only the badge sidecar. A split body
+without its valid badge list has lost that evidence. Only a genuine inline list can
+be upgraded. Missing protocol mappings and absent raw reads must be distinguished
+from valid empty selections before caching. The public result key carries a publication
+generation so images, prepared markers and portable snapshots from before this check
+cannot match. Strip the generation only for reusable scientific result file paths.
+A hidden editor stays mounted, so scope its readiness query to each new activation.
 
 Opening the Cell Database or Analysis Database should only read compact relational summaries. It
 must not inspect source files, read Parquet caches, import the scientific stack, or recompute

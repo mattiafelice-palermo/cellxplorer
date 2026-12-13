@@ -31,6 +31,16 @@ function belongsToAnalysis(queryKey: readonly unknown[], analysisId: number): bo
   return ANALYSIS_QUERY_ROOTS.has(String(queryKey[0])) && Number(queryKey[1]) === analysisId;
 }
 
+/** Hidden editors stay mounted. Every return needs an independent check,
+ * even when a previous request is still in flight and its data is fresh. */
+export function readinessOptions(analysisId: number, entries: readonly unknown[], activation: number) {
+  return {
+    queryKey: ["analysis-readiness", analysisId, entries, activation],
+    staleTime: 0,
+    gcTime: 0,
+  };
+}
+
 export function discardScientificResults(qc: QueryClient, analysisId: number): void {
   qc.removeQueries({
     predicate: ({ queryKey }) => queryKey[0] !== "analysis" && belongsToAnalysis(queryKey, analysisId),

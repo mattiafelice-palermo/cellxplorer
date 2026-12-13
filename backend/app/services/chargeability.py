@@ -641,6 +641,8 @@ def compute(
                 if matching_candidates
                 else None
             )
+            if matching_candidates and raw is None:
+                engine.record_missing_raw(cell, badges)
             for candidate in detected:
                 candidate = {
                     **candidate,

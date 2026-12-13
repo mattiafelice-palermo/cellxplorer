@@ -201,6 +201,121 @@ class AnalysisUpdatesTests(unittest.TestCase):
                 analysis_refresh.require_complete(result)
             self.assertEqual(caught.exception.detail["code"], "source_data_incomplete")
 
+    def test_provisional_checks_cannot_create_or_clear_an_offline_failure(self):
+        for participants in ((1,), (1, 2)):  # offline before or after the first adoption
+            batch = self._begin(*participants)
+            batch.finish(self.db, {1}, confirmed={1})
+            self.assertEqual(analysis_refresh.blocked_cells(self.db), {})
+        cancelled = self._begin(1, 2)
+        cancelled.finish(self.db, {1}, confirmed={1, 2})
+        retry = self._begin(1, 2)
+        retry.finish(self.db, {1}, confirmed={1})
+        with self.factory() as reopened:
+            self.assertEqual(analysis_refresh.blocked_cells(reopened), {2: "needs_attention"})
+
+    def test_split_body_requires_evidence_and_reuses_only_verified_legacy_results(self):
+        import gzip
+        import json
+        from app.services import analysis_cache as cache
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(cache, "_RESULTS", Path(temp)):
+            old = "a" * 64
+            key = cache._PUBLICATION + old
+            path = cache._result_path("cycles", old)
+            path.parent.mkdir(parents=True)
+            data = {"data_signature": old, "rows": [1, 2, 3]}
+            path.write_bytes(gzip.compress(cache._json_bytes(data)))
+            meta = cache._sidecar_path("cycles", old)
+            for raw in (None, b"", b"{}", b"\xff", b'{"badges":null}', b'{"badges":[{}]}',
+                        b'{"badges":[{"kind":"cache_missing"}]}',
+                        b'{"badges":[{"kind":"protocol_mapping_cache_missing"}]}'):
+                if raw is not None:
+                    meta.write_bytes(raw)
+                self.assertIsNone(cache.load_result_body("cycles", key))
+                self.assertIsNone(cache.load_result("cycles", key))
+            meta.write_bytes(b'{"badges":[]}')
+            self.assertEqual(cache.load_result("cycles", key)["data_signature"], key)
+            body, badges = cache.load_result_body("cycles", key)
+            self.assertEqual(json.loads(body), {**data, "data_signature": key})
+            self.assertEqual(badges, [])
+            meta.unlink()
+            path.write_bytes(gzip.compress(cache._json_bytes({**data, "badges": []})))
+            self.assertEqual(cache.load_result("cycles", key)["data_signature"], key)
+
+    def test_export_rejects_an_image_from_before_completeness_validation(self):
+        from app.services import analysis_cache as cache, portable_analysis
+
+        plot = {"id": "p", "tab": "cycles"}
+        analysis = self.db.get(Analysis, 1)
+        analysis.spec = {"saved_plots": [plot], "selection": {"entries": []}}
+        signature = cache.saved_plot_data_signature(self.db, analysis, plot)
+        view = {**plot, "data_signature": signature.removeprefix(cache._PUBLICATION)}
+        with self.assertRaises(HTTPException) as stale:
+            portable_analysis._validate_portable_view_identity(self.db, analysis, view)
+        self.assertEqual(stale.exception.status_code, 409)
+        view["data_signature"] = signature
+        portable_analysis._validate_portable_view_identity(self.db, analysis, view)
+
+    def test_missing_raw_cannot_turn_protocol_filters_into_negative_matches(self):
+        from app.services import analysis_engine as engine
+
+        source, cell = self.db.get(SourceFile, 1), self.db.get(Cell, 1)
+        for mode, exists in (("only", False), ("excluded", True)):
+            badges = []
+            with (patch.object(engine.cache, "load_raw_columns", return_value=None),
+                  patch.object(engine.cache, "raw_path", return_value=SimpleNamespace(exists=lambda: exists))):
+                engine._protocol_cycle_sets([source], [{"segment": 0}], {source.hash: "v"},
+                                            {0: {mode: {1}}}, {"badge_keys": set()}, badges, cell)
+            with self.assertRaises(engine.CanonicalCyclingUnavailable):
+                analysis_refresh.require_complete({"badges": badges})
+        badges = []
+        engine.record_missing_raw(cell, badges)
+        with self.assertRaises(engine.CanonicalCyclingUnavailable):
+            analysis_refresh.require_complete({"badges": badges})
+
+    def test_revision_bound_default_uses_stitched_extent_despite_stale_three_cycle_hint(self):
+        import json
+        from app.services import analysis_engine as engine, time_capacity_compute
+
+        spec = engine.default_spec("Window")
+        spec["selection"]["entries"] = [{"kind": "cell", "ref_id": 1}]
+        spec["computation"]["time_capacity"] = {"cycle_start": 1, "cycle_end": 3}
+        revision = analyses._require_ready(self.db, spec)
+        plan = SimpleNamespace(complete=True, segments=[{"cycle_end": 50}])
+
+        def compute(db, resolved, *args, **kwargs):
+            settings = resolved["computation"]["time_capacity"]
+            return {"window": [settings["cycle_start"], settings["cycle_end"]]}
+
+        def read(**kwargs):
+            req = analyses.ComputeRequest(spec=spec, expected_source_revision=revision, **kwargs)
+            return json.loads(analyses.compute_time_capacity_analysis(1, req, self.db).body)
+
+        with (patch.object(engine.time_capacity_path, "build_time_capacity_stitch_plan", return_value=plan),
+              patch.object(engine.analysis_cycle_pairing, "needs_cycle_check", return_value=False),
+              patch.object(time_capacity_compute, "compute_time_capacity_miss", compute),
+              patch.object(analyses.analysis_cache, "load_result_body", return_value=None),
+              patch.object(analyses.analysis_cache, "load_result", return_value=None),
+              patch.object(analyses.analysis_cache, "store_result")):
+            first = read(default_window={"latest": 30, "maximum": 3})
+            subset = read()
+        self.assertEqual(first["window"], [21, 50])
+        self.assertEqual(first["resolved_window"], {"start": 21, "end": 50})
+        self.assertEqual(subset["window"], [1, 3])
+        self.assertNotIn("resolved_window", subset)
+
+        req = analyses.TimeCapacityFigureExportRequest(
+            spec=spec, expected_source_data_signature="superseded-overview", max_points_per_cell=1000)
+        with patch.object(time_capacity_compute, "compute_figure_rows", return_value={"cell_traces": []}) as rows:
+            with self.assertRaises(HTTPException) as changed:
+                analyses.time_capacity_figure_export_data(1, req, self.db)
+            self.assertEqual(changed.exception.status_code, 409)
+            rows.assert_not_called()
+            req.expected_source_data_signature = analyses.analysis_cache.time_capacity_data_signature(
+                self.db, spec, None, use_current_versions=False)
+            analyses.time_capacity_figure_export_data(1, req, self.db)
+            rows.assert_called_once()
+
     def test_programmed_extent_keeps_a_real_three_cycle_run_and_its_continuation(self):
         spec = {"selection": {"entries": [{"kind": "cell", "ref_id": 1}]}}
         self.db.get(SourceFile, 1).cycle_count = 3

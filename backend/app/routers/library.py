@@ -3046,7 +3046,9 @@ def _run_source_check_job(
         snapshot = _source_check_job_snapshot(job_id) or {}
         resolved = {row["file_id"] for row in snapshot.get("files", []) if row["status"] == "online"}
         if refresh.inputs:
-            refresh.finish(db, resolved.union(updated_file_ids))
+            confirmed = (update_done.union(snapshot["changed_file_ids"], snapshot["deferred_file_ids"])
+                         if snapshot else None)
+            refresh.finish(db, resolved.union(updated_file_ids), confirmed=confirmed)
         elif resolved and snapshot.get("update_after_check"):
             # A retry can prove a previously deferred source is unchanged.
             analysis_refresh.settle(db, resolved)

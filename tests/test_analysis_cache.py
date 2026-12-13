@@ -989,11 +989,15 @@ class ResultBodySplitTests(_CacheRootCase):
 
     def test_entries_without_a_sidecar_fall_back_and_then_upgrade(self):
         """Existing caches must keep working and then get the fast path."""
+        # A damaged split entry has no evidence. Only genuine pre-split
+        # bodies contain the inline list that makes migration safe.
         analysis_cache.store_result("cycles", "k2", self.RESULT)
         analysis_cache._sidecar_path("cycles", "k2").unlink()
-
-        # No sidecar -> no fast path, but the slow path still reads correctly.
         self.assertIsNone(analysis_cache.load_result_body("cycles", "k2"))
+        self.assertIsNone(analysis_cache.load_result("cycles", "k2"))
+        analysis_cache._store_budgeted(
+            analysis_cache._result_path("cycles", "k2"), analysis_cache._json_bytes(self.RESULT)
+        )
         recovered = analysis_cache.load_result("cycles", "k2")
         self.assertEqual(recovered["cell_series"], self.RESULT["cell_series"])
 

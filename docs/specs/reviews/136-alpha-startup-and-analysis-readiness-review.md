@@ -68,7 +68,7 @@ cycles matched independent full parsing. Incremental reading remains enabled.
   and matching or missing historical plots.
 - `test_portable_analysis.py` rejects a report with a withheld series before repeating
   the Excel round trip with the matching reader cache.
-- `test_analysis_engine.py` distinguishes a stale default-window hint from a requested subset.
+- `test_analysis_updates.py` also distinguishes a stale default-window hint from a requested subset.
 - `timeCapacityDefaultWindow.test.ts` checks which provisional rows can populate a settled
   query. `analysisQueryCache.test.ts` resolves a discarded request after a newer result.
   `plotVisibilityLifecycle.test.ts` verifies that transient figures cannot replace the last
@@ -218,3 +218,21 @@ seconds with eight workers. Version consistency, all 201 backend modules, all 18
 test files, TypeScript and the production bundle passed. The test runner reported 533
 suite-wide test or module timing warnings. No budget or exception changed. These are
 correctness checks, separate from the five-run cost check for a proposed merge.
+
+## Review of the first branch push
+
+GPT-6.3 Astra at Max reviewed `e7d1b5b3` and rechecked the fixes. A split cached
+response now needs a valid badge list. Only a genuine inline legacy result can be
+upgraded without a sidecar. A publication generation prevents reuse of older figures
+and portable snapshots while keeping verified Cycles and Time/Capacity cache files.
+Steps, DCIR, Chargeability and Rate capability each have a new result generation because
+their older negative results could hide missing raw reads. Missing protocol-step evidence
+blocks both inclusion and exclusion. A completed checksum pass releases provisional
+offline participants without clearing an earlier confirmed failure. Returning to a
+mounted analysis starts an independent readiness check.
+
+The second review found no remaining blocker in these fixes. The focused missing-raw
+regression exercises the common family warning and protocol filters. It does not inject
+a raw failure into every family end to end. The Windows full preflight passed all four
+stages and 386 modules/files in 234.46 seconds, with a concurrent disposable package build.
+This run is functional evidence only. The merge check measures cost separately.

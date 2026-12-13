@@ -512,6 +512,12 @@ def _reparse_or_record_unreadable(
     return False
 
 
+def record_missing_raw(cell, badges: list) -> None:
+    # A missing read must not masquerade as a valid empty protocol search.
+    badges.append({"kind": "cache_missing", "cell_id": cell.id, "cell_name": cell.name,
+                   "detail": "Raw data required for this analysis is missing. Check the source files and retry."})
+
+
 def left_out_only_online(missing, online_only_hashes: set[str]) -> bool:
     """Whether every missing source of an incomplete chain is online only.
 
@@ -3741,6 +3747,8 @@ def compute_steps(
                 selective_used = True
         else:
             raw, _raw_segments, _missing = stitch.stitch_raw(refs)
+        if _missing:
+            record_missing_raw(cell, badges)
         if segment and not raw.empty:
             raw_start = raw.attrs.get("raw_timestamp_start")
             if raw_start is None:
@@ -4100,6 +4108,8 @@ def compute_dcir(
                     raw, _raw_segments, _missing = selective
             else:
                 raw, _raw_segments, _missing = stitch.stitch_raw(refs)
+            if _missing:
+                record_missing_raw(cell, badges)
             source_context_started = _dcir_profile_started(profiling)
             raw_start = raw.attrs.get("raw_timestamp_start")
             if raw_start is None:

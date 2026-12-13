@@ -1340,6 +1340,8 @@ def compute(
             ):
                 scanner.parse_file(db, source)
             raw = cache.load_raw(source.hash, parser_version)
+            if raw is None:
+                engine.record_missing_raw(cell, badges)
             execution_index = None
             if raw is not None:
                 started = _profile_started(profiling)

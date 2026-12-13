@@ -1,7 +1,7 @@
 import { useLayoutEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { post, type AnalysisSpec } from "../../../api";
-import { discardScientificResults } from "../workspace/analysisQueryCache";
+import { discardScientificResults, readinessOptions } from "../workspace/analysisQueryCache";
 
 type Snapshot = {
   revision: string;
@@ -17,8 +17,13 @@ export function useSourceReadiness(
   const client = useQueryClient();
   const entries = (spec?.selection.entries ?? []).map(({ kind, ref_id }) => ({ kind, ref_id }));
   const enabled = visible && entries.length > 0;
+  // Derive the new key before rendering any controls, not in an effect.
+  const [session, setSession] = useState({ enabled, activation: 0 });
+  if (session.enabled !== enabled) {
+    setSession({ enabled, activation: session.activation + Number(enabled) });
+  }
   const query = useQuery({
-    queryKey: ["analysis-readiness", analysisId, entries],
+    ...readinessOptions(analysisId, entries, session.activation),
     queryFn: ({ signal }) => post<Snapshot>("/api/analysis-readiness", entries, { signal }),
     enabled,
     refetchOnMount: "always",
@@ -39,7 +44,7 @@ export function useSourceReadiness(
   }, [accepted, analysisId, clearRendered, client, enabled, revision]);
   return {
     waiting: enabled && (!revision || revision !== accepted),
-    updating: query.isFetchedAfterMount && Boolean(current?.status),
+    updating: (session.activation > 0 && !query.isFetchedAfterMount) || Boolean(current?.status),
     failed: query.isError || current?.status === "needs_attention",
     retry: query.refetch,
     maximum: current?.maximum || null,

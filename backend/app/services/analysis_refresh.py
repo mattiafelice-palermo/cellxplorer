@@ -46,13 +46,13 @@ class RefreshBatch:
             self.inputs = []
             raise
 
-    def finish(self, db: Session, resolved: set[int]) -> None:
+    def finish(self, db: Session, resolved: set[int], *, confirmed: set[int] | None = None) -> None:
         if not self.inputs:
             return
         try:
             # Keep failures across restarts. A later successful check of the
             # same file also clears an interrupted attempt, never a live peer.
-            settle(db, resolved, self.key)
+            settle(db, resolved, self.key, confirmed=confirmed)
         finally:
             with _lock:
                 _active.discard(self.key)
@@ -65,14 +65,20 @@ def _markers(db):
     ).all()
 
 
-def settle(db: Session, resolved: set[int], owner: str | None = None) -> None:
+def settle(db: Session, resolved: set[int], owner: str | None = None, *,
+           confirmed: set[int] | None = None) -> None:
     changed = False
     for key, value in _markers(db):
         with _lock:
             if key != owner and key in _active:
                 continue
         inputs = json.loads(value)
-        remaining = [row for row in inputs if row[1] not in resolved]
+        # An outstanding checksum was only a possible participant. Offline,
+        # failed or cancelled checks do not prove a change, nor can they
+        # discharge an earlier batch's proven failure. On a crash (no
+        # finish snapshot) keep the conservative durable marker.
+        remaining = [row for row in inputs if row[1] not in resolved
+                     and (key != owner or confirmed is None or row[1] in confirmed)]
         if len(remaining) == len(inputs):
             continue
         # A concurrent retry may have settled this entry already.
@@ -198,7 +204,10 @@ def require_current(db: Session, spec: dict, expected: str | None = None) -> str
 
 # A parsed registration does not guarantee that the worker could actually
 # read its data. A disconnected source with a complete cache is still usable.
-_WITHHELD = {"continuation_source_missing", "cache_missing", "source_online_only", "missing_reference"}
+_WITHHELD = {
+    "continuation_source_missing", "cache_missing", "source_online_only", "missing_reference",
+    "protocol_mapping_cache_missing", "protocol_mapping_unavailable",
+}
 
 
 def withheld_input(badges) -> dict | None:

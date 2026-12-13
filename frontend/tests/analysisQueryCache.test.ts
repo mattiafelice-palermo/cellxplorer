@@ -26,6 +26,7 @@ test("lost analysis responses settle, abort transport and permit retry without t
 
 import {
   discardScientificResults,
+  readinessOptions,
   invalidateAnalysisQueries,
   invalidateSourceScientificQueries,
   refreshPersistedAnalysisQueries,
@@ -262,4 +263,26 @@ test("an older reply cannot restore plots or thumbnails discarded during a sourc
   assert.equal(client.getQueryData(["analysis", 7]), "recipe");
   assert.equal(client.getQueryData(["compute", 8]), "unrelated");
   client.clear();
+});
+
+test("returning to a retained tab waits for this activation even with a late old response", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  const first = readinessOptions(4, [1], 0);
+  client.setQueryData(first.queryKey, "old");
+  const check = Promise.withResolvers<string>();
+  const observer = new QueryObserver(client, {
+    ...readinessOptions(4, [1], 1), queryFn: () => check.promise,
+  });
+  const unsubscribe = observer.subscribe(() => {});
+  try {
+    client.setQueryData(first.queryKey, "late");
+    assert.equal(observer.getCurrentResult().data, undefined);
+    assert.equal(observer.getCurrentResult().isFetchedAfterMount, false);
+    check.resolve("new");
+    assert.equal((await observer.refetch()).data, "new");
+    assert.equal(observer.getCurrentResult().isFetchedAfterMount, true);
+  } finally {
+    unsubscribe();
+    client.clear();
+  }
 });
