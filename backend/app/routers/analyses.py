@@ -2150,6 +2150,8 @@ def refine_time_capacity_analysis(
         )
     except time_capacity_workers.RefinementUnavailable as exc:
         raise HTTPException(409, str(exc)) from exc
+    # A cached overview can outlive a raw input needed for this viewport.
+    analysis_refresh.require_complete(result)
     # Deliberately do not call analysis_cache.store_result and do not mutate
     # Analysis.spec/provenance: this response is an ephemeral viewport view.
     result["data_signature"] = overview_key

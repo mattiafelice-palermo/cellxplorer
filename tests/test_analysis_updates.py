@@ -215,6 +215,28 @@ class AnalysisUpdatesTests(unittest.TestCase):
                 analysis_refresh.require_complete(result)
             self.assertEqual(caught.exception.detail["code"], "source_data_incomplete")
 
+    def test_refinement_requires_complete_inputs_even_with_an_unchanged_overview(self):
+        import json
+
+        spec = analyses.engine.default_spec("Detail")
+        spec["selection"]["entries"] = [{"kind": "cell", "ref_id": 1}]
+        spec["computation"]["time_capacity"] = {"x_axis": "time", "display_mode": "consecutive"}
+        request = analyses.TimeCapacityRefinementRequest(
+            spec=spec, viewport_x_min=0, viewport_x_max=10, cycle_start=1, cycle_end=3,
+            request_generation="zoom", expected_source_revision=analyses._require_ready(self.db, spec))
+        missing = {"badges": [{"kind": "continuation_source_missing"}], "cell_traces": []}
+        complete = {"badges": [], "cell_traces": [{"cycle": [1, 2, 3]}]}
+        with patch.object(analyses.engine, "compute_time_capacity", side_effect=[missing, complete]):
+            with self.assertRaises(HTTPException) as caught:
+                analyses.refine_time_capacity_analysis(1, request, self.db)
+            self.assertEqual(caught.exception.status_code, 409)
+            self.assertEqual(caught.exception.detail["code"], "source_data_incomplete")
+            self.assertNotIn("overview_data_signature", missing)
+            result = json.loads(analyses.refine_time_capacity_analysis(1, request, self.db).body)
+        self.assertEqual(result["overview_data_signature"], result["data_signature"])
+        self.assertEqual(result["request_generation"], "zoom")
+        self.assertEqual(result["cell_traces"], complete["cell_traces"])
+
     def test_provisional_checks_cannot_create_or_clear_an_offline_failure(self):
         for participants in ((1,), (1, 2)):  # offline before or after the first adoption
             batch = self._begin(*participants)

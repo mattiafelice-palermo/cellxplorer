@@ -171,7 +171,7 @@ import {
   timeCapacityRefinementChunks,
   TimeCapacityDetailCache,
   timeCapacityBufferedRefinementViewport,
-  mergeTimeCapacityRefinementChunks,
+  loadTimeCapacityRefinement,
   includeOffscreenLegendRows,
   timeCapacityRefinementCanSchedule,
   timeCapacityRefinementDisplayIsCurrent,
@@ -3585,11 +3585,8 @@ function TimeCapacityPlotCardView({
     if (!cached && !(cfg.x_axis === "time" && timeCapacityViewportContains(refinementCoverageRef.current, viewport))) {
       clearDisplayedRefinement();
     }
-    if (
-      worthwhile &&
-      cycleRange &&
-      currentResultRef.current?.data_signature
-    ) {
+    const overview = currentResultRef.current;
+    if (worthwhile && cycleRange && overview?.data_signature) {
       const generation = refinementLifecycle.beginRequest(viewport);
       const coverage = { ...requestViewport, viewSpan: Math.abs(viewport.max - viewport.min) };
       pendingCoverageRef.current = coverage;
@@ -3608,23 +3605,16 @@ function TimeCapacityPlotCardView({
       const controller = new AbortController();
       refinementAbortRef.current = controller;
       void (async () => {
-        const received: TimeCapacityRefinementResult[] = [];
-        // Spec 133 C: a refill during a pan, and any request widened by the Continuous-time
-        // margin, is one request shown only when complete. Chunks run in cycle order, so the
-        // first chunk of a widened range is the off-screen left margin: shown alone it would
-        // blank the view, and its coverage would claim the whole margin. Until it lands the
-        // plot keeps the detail it has, or the overview.
+        // A capacity zoom may need several reads. Until the last one arrives,
+        // keep the overview available for display and export.
         const chunks = reveal && cfg.x_axis !== "time" ? timeCapacityRefinementChunks(cycleRange) : [cycleRange];
         let foregroundCached = false;
         try {
-          for (let index = 0; index < chunks.length; index += 1) {
-            if (controller.signal.aborted) break;
-            const chunk = chunks[index];
-            const response = await postTimeCapacity<TimeCapacityRefinementResult>(
+          const streamed = await loadTimeCapacityRefinement(
+            chunks, overview, generation, controller.signal,
+            (chunk) => postTimeCapacity<TimeCapacityRefinementResult>(
               `/api/analyses/${analysisId}/time-capacity/refine`,
               {
-                // Time views keep the whole previous trace until all visible
-                // cycles arrive together. Capacity views stream in batches.
                 // Analysis-sample visibility remains live render state.
                 spec: scientificRenderSpec,
                 expected_source_revision: sourceRevision,
@@ -3640,32 +3630,21 @@ function TimeCapacityPlotCardView({
                 request_generation: generation,
               },
               { signal: controller.signal },
-            );
-            received.push(response);
-            const streamed = mergeTimeCapacityRefinementChunks(received);
-            if (!streamed) continue;
-            streamed.settings = {
-              ...streamed.settings,
-              cycle_start: cycleRange.start,
-              cycle_end: cycleRange.end,
-            };
-            if (!reveal && navigationGestureRef.current && generation === refinementLifecycle.generation) {
-              heldRefillRef.current = { response: streamed, generation, viewport, coverage };
-              continue;
-            }
-            if (!refinementLifecycle.acceptResponse(
-              streamed,
-              currentResultRef.current,
-              generation,
-              viewport,
-              compatibilitySignature,
-            )) continue;
-            if (reveal) prepareRefinementReveal(generation);
-            setRefinedResult(streamed);
-            refinementCoverageRef.current = coverage;
-            if (cfg.x_axis === "time" && index === chunks.length - 1) {
-              foregroundCached = detailCacheRef.current.put(streamed, compatibilitySignature, requestViewport, cycleRange);
-            }
+            ),
+          );
+          if (!streamed || controller.signal.aborted) return;
+          if (!reveal && navigationGestureRef.current && generation === refinementLifecycle.generation) {
+            heldRefillRef.current = { response: streamed, generation, viewport, coverage };
+            return;
+          }
+          if (!refinementLifecycle.acceptResponse(
+            streamed, currentResultRef.current, generation, viewport, compatibilitySignature,
+          )) return;
+          if (reveal) prepareRefinementReveal(generation);
+          setRefinedResult(streamed);
+          refinementCoverageRef.current = coverage;
+          if (cfg.x_axis === "time") {
+            foregroundCached = detailCacheRef.current.put(streamed, compatibilitySignature, requestViewport, cycleRange);
           }
           // Continuous time already asked for its margin with the view.
           const buffered = panMarginEligible ? null : timeCapacityBufferedRefinementViewport(viewport, viewportSummary?.overview ?? null);
@@ -3691,18 +3670,8 @@ function TimeCapacityPlotCardView({
             } catch { /* Optional resident margin: the foreground result remains valid. */ }
           }
         } catch {
-          // An incomplete batch sequence cannot stand in for the full
-          // requested viewport. Fall back to the overview if we had
-          // already published a partial result; the viewport's request
-          // identity remains recorded so failures do not trigger a tight
-          // automatic retry loop.
-          if (
-            !controller.signal.aborted &&
-            received.length > 0 &&
-            refinementLifecycle.generation === generation
-          ) {
-            clearDisplayedRefinement();
-          }
+          // No partial result was displayed. Retain the complete view and
+          // the request identity so failures do not cause a tight retry loop.
         } finally {
           if (refinementAbortRef.current === controller) refinementAbortRef.current = null;
           if (pendingCoverageRef.current === coverage) pendingCoverageRef.current = null;

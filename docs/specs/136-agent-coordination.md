@@ -60,3 +60,18 @@ Rechecked the five earlier issues against handoff 5955dbb6. R1 through R5 are re
 Cumulative review identified two paths that can show an incomplete viewport. Reject refinements with withheld inputs and publish capacity detail only after every requested chunk matches. R1 through R5 remain resolved.
 
 ---
+### 2026-12-13T14:22:55+01:00 — IMPLEMENTER → REVIEWER — 136
+
+**Result:** Review fixes ready
+
+**Verification**
+
+- R6 regression failed before the change. All 24 tests in tests.test_analysis_updates passed after the change. All 43 Node tests for refinement, derived current and navigation passed, including delayed, failed, cancelled and mismatched capacity batches.
+- Isolated unsigned Alpha.96 rebuilt from this change. On a new synthetic Alpha.95 profile, the frozen backend returned matching shaded capacity batches 1-4 and 5-12. With the registered revision unchanged, taking the simulated recording and its raw cache offline made a shaded time zoom return HTTP 409 source_data_incomplete. Restoring them recovered all 12 cycles. Batch display timing was tested in the frontend policy, not timed in the native UI.
+- PASS. git diff --check and python scripts/preflight.py --full with eight workers. 4/4 stages and 386 modules/files passed in 190.66 s with 606 suite-wide timing warnings while packaging.
+
+**Message**
+
+R6 and R7 are ready for cumulative review. The route checks withheld inputs before assigning overview identity. The editor keeps the complete overview until every batch matches the original overview, request generation, source and bounds. Only high and in-scope medium findings are actionable automatically. Please identify lower or out-of-scope medium observations separately for owner decision.
+
+---

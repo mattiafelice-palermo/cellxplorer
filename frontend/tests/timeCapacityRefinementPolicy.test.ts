@@ -6,6 +6,7 @@ import { TimeCapacityRefinementLifecycle } from "../src/features/analyses/editor
 import {
   timeCapacityCycleRangeForViewport,
   timeCapacityRefinementChunks,
+  loadTimeCapacityRefinement,
   mergeTimeCapacityRefinementChunks,
   includeOffscreenLegendRows,
   timeCapacityOverviewExtent,
@@ -334,7 +335,39 @@ test("tab-change generation invalidates a pending in-flight response", () => {
   assert.equal(timeCapacityRefinementRequestIsCurrent(response, current, "g2"), false);
 });
 
-test("refinement windows publish a small first chunk and merge row-aligned data", () => {
+test("capacity zoom keeps the complete overview until every matching batch arrives", async () => {
+  const overview = { ...result(), source_data_signature: "source" };
+  const chunks = timeCapacityRefinementChunks({ start: 1, end: 9 });
+  const part = ({ start, end }: typeof chunks[number]): TimeCapacityRefinementResult => ({
+    ...overview, request_generation: "zoom", overview_data_signature: "overview",
+    settings: { ...overview.settings, cycle_start: start, cycle_end: end },
+    cell_traces: [{ ...overview.cell_traces[0], cycle: Array.from({ length: end - start + 1 }, (_, i) => start + i) }],
+  });
+  const controller = new AbortController();
+  const load = (second: () => Promise<TimeCapacityRefinementResult>) =>
+    loadTimeCapacityRefinement(chunks, overview, "zoom", controller.signal,
+      async chunk => chunk.start === 1 ? part(chunk) : second());
+  const tail = part(chunks[1]);
+  let release!: (value: TimeCapacityRefinementResult) => void;
+  let displayed: TimeCapacityResult = overview;
+  const pending = load(() => new Promise(resolve => { release = resolve; }))
+    .then(detail => { if (detail) displayed = detail; });
+  await Promise.resolve();
+  assert.equal(displayed, overview);
+  release(tail);
+  await pending;
+  assert.deepEqual(displayed.cell_traces[0].cycle, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  assert.equal(displayed.settings.cycle_start, 1);
+  assert.equal(displayed.settings.cycle_end, 9);
+  await assert.rejects(load(async () => { throw new Error("offline"); }), /offline/);
+  for (const mismatch of [{ request_generation: "old" }, { overview_data_signature: "old" },
+    { source_data_signature: "old" }, { data_signature: "old" }, { settings: part(chunks[0]).settings }]) {
+    assert.equal(await load(async () => ({ ...tail, ...mismatch })), null);
+  }
+  assert.equal(await load(async () => { controller.abort(); return tail; }), null);
+});
+
+test("refinement windows bound the first read and merge row-aligned data", () => {
   assert.deepEqual(timeCapacityRefinementChunks({ start: 210, end: 229 }), [
     { start: 210, end: 213 },
     { start: 214, end: 221 },

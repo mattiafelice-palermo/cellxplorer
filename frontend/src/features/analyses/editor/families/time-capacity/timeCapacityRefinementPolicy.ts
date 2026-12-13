@@ -8,7 +8,7 @@ import type {
 export type TimeCapacityViewport = { min: number; max: number };
 export type TimeCapacityCycleRange = { start: number; end: number };
 
-/** Publish the first few cycles quickly, then use at most four follow-up batches. */
+/** Bound capacity reads to an initial window and at most four follow-up batches. */
 export function timeCapacityRefinementChunks(range: TimeCapacityCycleRange): TimeCapacityCycleRange[] {
   const chunks: TimeCapacityCycleRange[] = [];
   let start = range.start;
@@ -23,6 +23,29 @@ export function timeCapacityRefinementChunks(range: TimeCapacityCycleRange): Tim
     start = end + 1;
   }
   return chunks;
+}
+
+/** Keep detail private until every requested window belongs to the same overview. */
+export async function loadTimeCapacityRefinement(
+  chunks: readonly TimeCapacityCycleRange[],
+  overview: TimeCapacityResult,
+  generation: string,
+  signal: AbortSignal,
+  read: (range: TimeCapacityCycleRange) => Promise<TimeCapacityRefinementResult>,
+): Promise<TimeCapacityRefinementResult | null> {
+  const received: TimeCapacityRefinementResult[] = [];
+  for (const chunk of chunks) {
+    if (signal.aborted) return null;
+    const part = await read(chunk);
+    if (signal.aborted || !timeCapacityRefinementRequestIsCurrent(part, overview, generation) ||
+        part.source_data_signature !== overview.source_data_signature ||
+        part.settings.cycle_start !== chunk.start || part.settings.cycle_end !== chunk.end) return null;
+    received.push(part);
+  }
+  const detail = mergeTimeCapacityRefinementChunks(received);
+  if (!detail) return null;
+  detail.settings = { ...detail.settings, cycle_start: chunks[0].start, cycle_end: chunks[chunks.length - 1].end };
+  return detail;
 }
 
 function traceIdentity(trace: TimeCapacityTrace): string {

@@ -494,6 +494,13 @@ generation so images, prepared markers and portable snapshots from before this c
 cannot match. Strip the generation only for reusable scientific result file paths.
 A hidden editor stays mounted, so scope its readiness query to each new activation.
 
+Zoom detail requires the same checks. A raw cache may disappear after a successful
+overview read without changing the registered source revision. Check the refinement's
+badges before assigning the overview signature. For a capacity zoom, collect all
+requested cycle windows before updating the display or its coverage. Check each
+reply's bounds, generation and signatures before merging, since the merged object
+can only retain one set of identifiers.
+
 Opening the Cell Database or Analysis Database should only read compact relational summaries. It
 must not inspect source files, read Parquet caches, import the scientific stack, or recompute
 capacity totals. `/api/cells` uses one bulk source query and bulk metadata loading; avoid restoring
