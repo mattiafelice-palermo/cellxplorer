@@ -7,8 +7,8 @@
     "136"
   ],
   "turn": "REVIEWER",
-  "action": "REVIEW",
+  "action": "FINAL_REVIEW",
   "findings": [],
   "resume_review": null,
-  "updated_at": "2026-12-13T14:10:53+01:00"
+  "updated_at": "2026-12-13T14:12:14+01:00"
 }

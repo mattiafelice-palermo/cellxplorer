@@ -284,3 +284,98 @@ lock holders against one prepared source. Astra rechecked the changes for covera
 The full Windows preflight passed all four stages, 201 backend modules and 185 frontend
 files in 187.73 seconds with eight workers. It reported 627 suite-wide timing warnings.
 No application code, version, test limit or policy changed after the packaged checks.
+
+## Independent review of handoff `5955dbb6`
+
+The first review of `e7d1b5b3` preceded workflow initialization. This entry assigns
+IDs to the five issues from that review. **Current** describes the original defect.
+I checked each fix in `10e9a769` against the handoff, including the test changes in
+`de0a7b23`. The coordination log records the time of this formal review.
+
+### R1 · P1 · Missing evidence in cached results
+
+**Affected files** — `backend/app/services/analysis_cache.py` and `tests/test_analysis_cache.py`.
+
+**Current** — Losing the sidecar let the fallback reader treat a split body as complete
+even when the missing badges had warned of a withheld source.
+
+**Target** — Require valid completeness evidence on both cache read paths.
+
+**Acceptance criteria** — Missing, malformed and withheld badge lists give a cache miss.
+Genuine inline legacy entries and valid split entries remain usable.
+
+**Disposition** — Resolved. Both paths use `_complete_badges`. The split-body regression
+in `test_analysis_updates.py` covers both readers. The frozen backend also recomputed
+after removal of the badge field and reused the repaired entry.
+
+### R2 · P1 · Previously rendered images
+
+**Affected files** — `backend/app/services/analysis_cache.py`, `portable_analysis.py`
+and `frontend/src/features/analyses/editor/artifacts/SavedPlotPreviews.tsx`.
+
+**Current** — An older figure could have the same source fingerprint as a complete
+figure. A portable snapshot made from that image carried no badges to recheck.
+
+**Target** — Only accept figures published under the completeness checks as current.
+
+**Acceptance criteria** — An old signature fails current image lookup and portable
+validation. Verified images still work. Compatible raw caches remain reusable.
+
+**Disposition** — Resolved. Current lookups, prepared markers and portable validation
+share the new publication signature. Scientific cache paths preserve the underlying key.
+The portable identity regression rejects the older signature and accepts the current one.
+
+### R3 · P1 · Missing raw evidence in protocol calculations
+
+**Affected files** — `analysis_engine.py`, `analysis_refresh.py`, `analysis_cache.py`,
+`chargeability.py` and `rate_capability.py` in `backend/app/services/`.
+
+**Current** — Missing step data could change an inclusion or exclusion filter.
+Steps, DCIR, Chargeability and Rate capability could return a negative match when
+required raw data was unreadable.
+
+**Target** — Withhold results whose requested calculation could not be evaluated.
+
+**Acceptance criteria** — Missing evidence blocks publication on a hit or miss.
+Genuine empty matches remain valid. Ambiguous older family results cannot be reused.
+
+**Disposition** — Resolved. The gate covers both protocol mapping warnings. All four
+family paths report missing required reads and use new result generations. I checked
+the four call sites and the shared warning and filter tests. The test coverage limit
+described above still applies.
+
+### R4 · P1 · Unrelated offline Cells after a checksum pass
+
+**Affected files** — `backend/app/routers/library.py` and `backend/app/services/analysis_refresh.py`.
+
+**Current** — If another Cell updated first, an unfinished offline check could leave
+a permanent failure marker on an unchanged Cell with usable cached data.
+
+**Target** — Release provisional participants after a completed check while retaining
+confirmed update failures.
+
+**Acceptance criteria** — Both completion orders leave the unrelated Cell available.
+A subsequent inconclusive check cannot clear an earlier confirmed failure.
+
+**Disposition** — Resolved. The owner of a finished batch passes confirmed IDs into
+settlement. The regression checks both orders and reopens the session to verify that
+the earlier failure persists. An interrupted batch still fails closed.
+
+### R5 · P2 · Returning to an open analysis
+
+**Affected files** — `editor/useSourceReadiness.ts` and `workspace/analysisQueryCache.ts`
+under `frontend/src/features/analyses/`.
+
+**Current** — A retained tab could reuse its previous successful check before a fresh
+reply arrived, exposing old results with live controls.
+
+**Target** — Require a fresh check each time the tab becomes visible.
+
+**Acceptance criteria** — A delayed response from an earlier activation cannot enable
+the current editor. A fresh response restores the verified view.
+
+**Disposition** — Resolved. Readiness keys include the activation. The query regression
+delivers the old reply during a new check and verifies that only the new reply qualifies.
+The packaged tab switch also preserved the selected range.
+
+All five findings are closed. The standalone review can advance to cumulative review.
