@@ -26,6 +26,7 @@ import {
   IconFolder,
   IconFolderOpen,
   IconLayoutSidebar,
+  IconMinus,
   IconSettings,
   IconPlus,
   IconUpload,
@@ -78,6 +79,9 @@ const ProjectsPage = lazy(() =>
 const SettingsPage = lazy(() =>
   import("./pages/SettingsPage").then((module) => ({ default: module.SettingsPage })),
 );
+
+const MIN_UI_ZOOM = 0.7;
+const MAX_UI_ZOOM = 1.6;
 
 function RouteLoadingFallback() {
   return (
@@ -141,7 +145,7 @@ export default function App({
   const [workspaceStyle, setWorkspaceStyle] = useState(readWorkspaceStyle);
   const [uiZoom, setUiZoom] = useState(() => {
     const stored = Number(window.localStorage.getItem("cellxplorer-ui-zoom"));
-    return Number.isFinite(stored) && stored >= 0.7 && stored <= 1.6 ? stored : 1;
+    return Number.isFinite(stored) && stored >= MIN_UI_ZOOM && stored <= MAX_UI_ZOOM ? stored : 1;
   });
   const databaseStatus = useQuery(startupStatusOptions(
     (signal) => get<DatabaseStatus>("/api/database/status", { signal }),
@@ -203,9 +207,11 @@ export default function App({
     const timer = window.setTimeout(() => window.dispatchEvent(new Event("resize")), 60);
     return () => window.clearTimeout(timer);
   }, [uiZoom]);
+  const zoomLabel = Math.round(uiZoom * 100) + "%";
+  const adjustZoom = useCallback((steps: number) => {
+    setUiZoom((current) => Math.min(MAX_UI_ZOOM, Math.max(MIN_UI_ZOOM, (Math.round(current * 10) + steps) / 10)));
+  }, []);
   useEffect(() => {
-    const adjust = (delta: number) =>
-      setUiZoom((current) => Math.min(1.6, Math.max(0.7, Math.round((current + delta) * 10) / 10)));
     const onKeyDown = (event: KeyboardEvent) => {
       if (document.getElementById("root")?.inert) return;
       if (!event.ctrlKey && !event.metaKey) return;
@@ -225,10 +231,10 @@ export default function App({
       if (!event.ctrlKey) return;
       if (event.key === "+" || event.key === "=") {
         event.preventDefault();
-        adjust(0.1);
+        adjustZoom(1);
       } else if (event.key === "-" || event.key === "_") {
         event.preventDefault();
-        adjust(-0.1);
+        adjustZoom(-1);
       } else if (event.key === "0") {
         event.preventDefault();
         setUiZoom(1);
@@ -237,7 +243,7 @@ export default function App({
     const onWheel = (event: WheelEvent) => {
       if (!event.ctrlKey) return;
       event.preventDefault();
-      adjust(event.deltaY < 0 ? 0.1 : -0.1);
+      adjustZoom(event.deltaY < 0 ? 1 : -1);
     };
     window.addEventListener("keydown", onKeyDown, { capture: true });
     window.addEventListener("wheel", onWheel, { passive: false, capture: true });
@@ -245,7 +251,7 @@ export default function App({
       window.removeEventListener("keydown", onKeyDown, { capture: true });
       window.removeEventListener("wheel", onWheel, { capture: true });
     };
-  }, []);
+  }, [adjustZoom]);
   useEffect(() => {
     if (!isTauriApp()) return;
     let disposed = false;
@@ -553,7 +559,7 @@ export default function App({
             flexDirection: "column",
           }}
         >
-          <ScrollArea type="auto" scrollbars="y" style={{ flex: 1 }}>
+          <ScrollArea className="cx-primary-navigation" type="auto" scrollbars="y" style={{ flex: 1 }}>
           <NavLink
             className="database-nav-link"
             label="Cell Database"
@@ -606,12 +612,36 @@ export default function App({
           />
           </ScrollArea>
           <Divider my="xs" />
-          <NavLink
-            label="Settings"
-            leftSection={<IconSettings size={16} />}
-            active={location.pathname.startsWith("/settings")}
-            onClick={() => guardedNavigate("/settings")}
-          />
+          <Group wrap="nowrap" gap="xs">
+            <NavLink
+              flex={1}
+              label="Settings"
+              leftSection={<IconSettings size={16} />}
+              active={location.pathname.startsWith("/settings")}
+              onClick={() => guardedNavigate("/settings")}
+            />
+            <Group role="group" aria-label="Interface zoom" className="cx-interface-zoom" gap={0} wrap="nowrap">
+              <Tooltip label="Zoom out (Ctrl + Minus)" withArrow>
+                <ActionIcon variant="subtle" color="gray" aria-label="Zoom out interface"
+                  disabled={uiZoom <= MIN_UI_ZOOM} onClick={() => adjustZoom(-1)}>
+                  <IconMinus size={16} />
+                </ActionIcon>
+              </Tooltip>
+              <Tooltip label="Reset zoom to 100% (Ctrl + 0)" withArrow>
+                <Button variant="subtle" color="gray" size="xs" w={52} px={0}
+                  aria-label={zoomLabel + " interface zoom. Reset to 100%"}
+                  onClick={() => setUiZoom(1)}>
+                  {zoomLabel}
+                </Button>
+              </Tooltip>
+              <Tooltip label="Zoom in (Ctrl + Plus)" withArrow>
+                <ActionIcon variant="subtle" color="gray" aria-label="Zoom in interface"
+                  disabled={uiZoom >= MAX_UI_ZOOM} onClick={() => adjustZoom(1)}>
+                  <IconPlus size={16} />
+                </ActionIcon>
+              </Tooltip>
+            </Group>
+          </Group>
         </div>
       </AppShell.Navbar>
 

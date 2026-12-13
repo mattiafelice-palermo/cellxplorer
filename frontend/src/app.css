@@ -81,6 +81,14 @@ html:has(.cx-shell) { overscroll-behavior-y: none; }
 .cx-navigation .mantine-NavLink-root { border-radius: 8px; min-height: 42px; }
 .cx-navigation .mantine-NavLink-label { font-size: 15px; font-weight: 500; }
 .cx-navigation .mantine-NavLink-section > svg { width: 18px; height: 18px; }
+.cx-navigation .cx-primary-navigation .mantine-NavLink-label { font-size: 16px; }
+.cx-navigation .cx-primary-navigation .mantine-NavLink-section > svg { width: 20px; height: 20px; }
+.cx-interface-zoom {
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-md);
+  font-variant-numeric: tabular-nums;
+}
+.cx-interface-zoom button:enabled { color: var(--mantine-color-text); }
 .cx-navigation .mantine-NavLink-root[data-active] {
   background: color-mix(in srgb, var(--mantine-primary-color-7) 9%, var(--cx-frame));
   color: light-dark(var(--mantine-primary-color-8), var(--mantine-primary-color-2));
