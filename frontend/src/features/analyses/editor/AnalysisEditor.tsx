@@ -108,6 +108,7 @@ import {
   AnalysisTabKey,
   ANALYSIS_TAB_KEYS,
   Badge as ApiBadge,
+  type SourceCheckJob,
   CellMetrics,
   AnalysisSummary,
   CellSummary,
@@ -4477,6 +4478,18 @@ function AnalysisEditorView({
     afterUpdate?: (saved: AnalysisSpec) => void;
   } | null>(null);
   const [leaveSaving, setLeaveSaving] = useState(false);
+  const [familyBadges, setFamilyBadges] = useState<ApiBadge[]>();
+  const checkSelected = useMutation({
+    mutationFn: (cellIds: number[]) => post<SourceCheckJob>("/api/cells/check-update-sources/jobs", {
+      cell_ids: cellIds, include_complete: true,
+    }),
+    onSuccess: job => {
+      qc.setQueryData(["source-check-job"], job);
+      void qc.invalidateQueries({ queryKey: ["background-jobs"] });
+      notifications.show({ message: "Checking selected sources. Follow progress in Activity Center." });
+    },
+    onError: (error: Error) => notifications.show({ message: error.message, color: "red" }),
+  });
   const [rendered, setRendered] = useState<{ result: ComputeResult; spec: AnalysisSpec } | null>(null);
   const [saveStatus, setSaveStatus] = useState<"saved" | "saving" | "error">("saved");
   const [initialComputeReady, setInitialComputeReady] = useState(false);
@@ -5154,12 +5167,17 @@ function AnalysisEditorView({
   }
 
   const currentAnalysis = analysis.data!;
+  const visibleBadges = (activeTab === "cycles" || activeTab === "recap" ? displayResult?.badges : familyBadges) ?? [];
+  const omitted = visibleBadges.filter(b => b.kind === "sample_unavailable");
+  const unavailableIds = [...new Set(omitted.flatMap(b => b.cell_id ? [b.cell_id] : []))];
+  const failedIds = readiness.issues?.map(issue => issue.cell_id) ?? [];
+  const publicationBlocked = readiness.waiting || omitted.length > 0;
   const sourceProblem = readiness.unavailable || readiness.failed;
   const sourceLabel = readiness.unavailable ? "Library unavailable" : "Update paused";
   const sourceHelp = readiness.unavailable
     ? "The local service did not respond. Retry to reload the library details."
     : readiness.issues?.map(issue =>
-        issue.name + (issue.reason === "read_error" ? " could not be read." : " has an unfinished update.")
+        issue.name + (issue.reason === "read_error" ? " could not be read." : " could not finish updating. Check that the file is accessible.")
       ).join(" ") || "A source update did not finish.";
   const sampleGroups = groupsQuery.data ?? currentAnalysis.selection_groups;
   const displaySubtitle = plotSubtitle(activeTab, displayResult, spec);
@@ -5633,6 +5651,11 @@ function AnalysisEditorView({
 
   const commitSavedPlot = () => {
     if (!saveDraft || !spec || saveStatus === "saving") return;
+    // All paths, including Enter and the open/new/switch dialogs, share this check.
+    if (activeTab === "time_capacity" && !timeCapacityReady) {
+      notifications.show({ message: "Wait for the cycle range to finish loading before saving.", color: "yellow" });
+      return;
+    }
     const afterSave = saveDraft.afterSave ?? "none";
     const targetTab = saveDraft.targetTab;
     const source = saveDraft.source;
@@ -6097,7 +6120,8 @@ function AnalysisEditorView({
     label: TAB_DEFS.find((item) => item.value === tab)?.label ?? tab,
     active: activeTab === tab,
     visible: workspaceVisible && (readiness.readable || !hasSamples),
-    publishable: !readiness.waiting,
+    publishable: !readiness.waiting && !omitted.length,
+    onBadges: tab === "cycles" || tab === "recap" ? undefined : setFamilyBadges,
     sourceRevision: readiness.revision,
     preparing: preparingFamily(tab),
     retain: !hasMetadataOnlySources && familyRetention.retain && (workspaceVisible || familyRetention.visited.has(tab)),
@@ -6315,6 +6339,7 @@ function AnalysisEditorView({
         activeSavedPlotId={activeSavedPlotId}
         activePlotDirty={activePlotDirty}
         hasSamples={hasSamples}
+        showSaveNew={!draftPlotSession}
         canSaveNew={!hasMetadataOnlySources && activeTabPlotSession && tab === activeTab && (tab !== "time_capacity" || timeCapacityReady)}
         draft={null}
         liveUnsaved={liveUnsavedDraft && tab === activeTab}
@@ -6340,11 +6365,11 @@ function AnalysisEditorView({
         onDelete={deleteSavedPlots}
         onApplyStyle={(plots) => setApplyStyleTargets(plots)}
         onExportImages={
-          readiness.waiting || tab === "recap"
+          publicationBlocked || tab === "recap"
             ? undefined
             : (plots) => setExportImageTargets({ plots, viewSize: tabPlotViewSize(aid, tab) })
         }
-        allowPreviewGeneration={!readiness.waiting && !hasMetadataOnlySources && (
+        allowPreviewGeneration={!readiness.waiting && !omitted.length && !hasMetadataOnlySources && (
           tab === "time_capacity"
             ? timeCapacityReady
             : tab === "chargeability"
@@ -6375,7 +6400,7 @@ function AnalysisEditorView({
       />
       {aid !== undefined && aid !== null ? (
         <BatchImageExportModal
-          opened={!readiness.waiting && exportImageTargets !== null}
+          opened={!publicationBlocked && exportImageTargets !== null}
           analysisId={aid}
           analysisTitle={title.trim() || "Analysis"}
           tab={exportImageTargets?.plots[0]?.tab ?? activeTab}
@@ -6414,9 +6439,12 @@ function AnalysisEditorView({
                 <Popover.Dropdown>
                   <Stack gap="xs">
                     <Text size="sm">{sourceHelp}</Text>
-                    {!readiness.unavailable && <Text size="sm">Use Check and update in the Cell Database to retry the affected sources.</Text>}
+                    {!readiness.unavailable && !failedIds.length && <Text size="sm">Use Check and update in the Cell Database to retry the affected sources.</Text>}
                     <Text size="sm" c="dimmed">You can save settings. Export resumes when the data is ready.</Text>
-                    <Button size="compact-sm" variant="light" onClick={readiness.retry}>Reload library details</Button>
+                    {readiness.unavailable
+                      ? <Button size="compact-sm" variant="light" onClick={readiness.retry}>Reload library details</Button>
+                      : failedIds.length > 0 && <Button size="compact-sm" variant="light" loading={checkSelected.isPending}
+                          onClick={() => checkSelected.mutate(failedIds)}>Check and update</Button>}
                   </Stack>
                 </Popover.Dropdown>
               </Popover>
@@ -6433,7 +6461,7 @@ function AnalysisEditorView({
             {saveStatus === "error" ? "Not saved" : saveStatus === "saving" ? "Saving" : dirty ? "Unsaved" : "Saved"}
           </Badge>
           <Tooltip label="Duplicate and keep this record intact">
-            <Button variant="default" leftSection={<IconCopy size={16} />} disabled={readiness.waiting} onClick={() => duplicate.mutate()}>
+            <Button variant="default" leftSection={<IconCopy size={16} />} disabled={publicationBlocked} onClick={() => duplicate.mutate()}>
               Duplicate
             </Button>
           </Tooltip>
@@ -6444,7 +6472,7 @@ function AnalysisEditorView({
             analysis={analysis.data}
             availableCells={cellsQuery.data}
             availableGroups={groupsQuery.data}
-            sourceCompatibilityPending={readiness.waiting || activeProtocolPolicy.pending}
+            sourceCompatibilityPending={publicationBlocked || activeProtocolPolicy.pending}
             normalizeSpec={normalizeSpec}
             persistSpec={buildPersistPayload}
             persistAnalysis={(stableSpec, specTitle) => persistAnalysisSpec(stableSpec, specTitle)}
@@ -6467,7 +6495,27 @@ function AnalysisEditorView({
         </Group>
       </Group>
 
-      {displayResult && <BadgeBar badges={displayResult.badges} />}
+      <BadgeBar badges={visibleBadges.filter(b => b.kind !== "sample_unavailable")} />
+      {omitted.length > 0 && (
+        <Alert color="orange" title="Some samples are missing from this view">
+          <Stack gap={4}>
+            {omitted.map(b => (
+              <Group gap="xs" key={b.entry_kind + "/" + b.entry_ref_id}>
+                <Text size="sm"><b>{b.cell_name}</b> · {b.detail}</Text>
+                <Button size="compact-xs" variant="light" color="red" onClick={() => {
+                  const index = spec.selection.entries.findIndex(e => e.kind === b.entry_kind && e.ref_id === b.entry_ref_id);
+                  if (index >= 0) removeAnalysisEntry(index);
+                }}>Remove from analysis</Button>
+              </Group>
+            ))}
+            <Group gap="xs">
+              <Text size="sm">Export is paused until all selected samples are available.</Text>
+              {unavailableIds.length > 0 && <Button size="compact-xs" variant="light" loading={checkSelected.isPending}
+                onClick={() => checkSelected.mutate(unavailableIds)}>Check and update</Button>}
+            </Group>
+          </Stack>
+        </Alert>
+      )}
       {hasMetadataOnlySources && (
         <Alert color="orange" title="Analysis unavailable for metadata-only sources">
           One or more selected BioLogic sources has readable metadata but no independently verified canonical cycling rows. Cache-backed plots and recompute remain disabled until a verified cycle identity is available.
@@ -6583,7 +6631,10 @@ function AnalysisEditorView({
                     {...newPlotHeaderProps}
                   />
                   <Divider mb="sm" />
-                  <MetricsTable result={displayResult} />
+                  {compute.isError ? <Alert color="red">Could not load the selected samples.
+                    <Button ml="sm" size="compact-xs" variant="light" onClick={() => void compute.refetch()}>Retry</Button>
+                  </Alert> : displayResult?.cell_series.length || !hasSamples ? <MetricsTable result={displayResult} />
+                    : <Center h={500}>{compute.isFetching ? <Loader size="sm" /> : null}</Center>}
                 </Paper>,
               )}
               {activeTab === "recap" ? savedPlotsPanelFor("recap") : null}
@@ -6782,7 +6833,7 @@ function AnalysisEditorView({
             <Button variant="default" onClick={() => setSaveDraft(null)}>
               Cancel
             </Button>
-            <Button onClick={commitSavedPlot}>Save</Button>
+            <Button disabled={activeTab === "time_capacity" && !timeCapacityReady} onClick={commitSavedPlot}>Save</Button>
           </Group>
         </Stack>
       </Modal>

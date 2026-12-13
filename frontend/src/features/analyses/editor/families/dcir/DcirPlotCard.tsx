@@ -379,7 +379,7 @@ export function useDcirResult(
       try {
         return await post<DcirResult>(`/api/analyses/${analysisId}/dcir`, {
           spec,
-          expected_source_revision: familyActivity.sourceRevision, cache_only: familyActivity.cacheOnly,
+          display_available: true, expected_source_revision: familyActivity.sourceRevision, cache_only: familyActivity.cacheOnly,
           job_token: familyActivity.cacheOnly ? undefined : token,
         });
       } finally {
@@ -410,6 +410,7 @@ function useDcirProtocols(analysisId: number, spec: AnalysisSpec) {
     queryFn: () =>
       post<DcirProtocolResult>(`/api/analyses/${analysisId}/dcir-protocols`, {
         spec,
+        expected_source_revision: familyActivity.sourceRevision,
         ...filter,
       }),
     staleTime: 5 * 60_000,

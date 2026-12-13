@@ -11,6 +11,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from functools import wraps
 from inspect import signature
+import json
 import math
 from pathlib import Path
 import re
@@ -585,6 +586,8 @@ class TimeCapacityDefaultWindow(BaseModel):
 
 
 class ComputeRequest(BaseModel):
+    # Only interactive plots may opt into a labelled, non-publishable view.
+    display_available: bool = False
     expected_source_revision: str | None = None
     spec: dict | None = None  # compute unsaved edits without persisting
     recompute: bool = False  # explicit: use current parser/calc versions
@@ -736,6 +739,7 @@ def _capacity_refinement_origins(
 
 
 class DcirProtocolRequest(BaseModel):
+    expected_source_revision: str | None = None
     spec: dict | None = None
     min_rest_s: float = Field(default=600, ge=1, le=86400)
     max_pulse_s: float = Field(default=120, ge=0.1, le=3600)
@@ -1167,6 +1171,70 @@ def _reject_uncached_preload(req: ComputeRequest) -> None:
         raise HTTPException(409, "Saved result is not ready for automatic view preparation")
 
 
+def _available_plot(db, analysis_id, req, spec, result, job_id, route, *, resolved=None):
+    """Retry once on whole entries, under the original selection's revision guard.
+
+    Never filter already computed aggregates, protocol comparisons or candidate
+    lists. The reduced request must pass the ordinary completeness checks and
+    cannot seed a cache entry for the original selection.
+    """
+    if not (db.info.get("editor_read") and getattr(req, "display_available", False)
+            and not req.background and not req.cache_only and not req.profile):
+        analysis_refresh.require_complete(result)
+    badges = result.get("badges") or []
+    units, missing = engine.resolve_selection(db, spec)
+    omitted = {(item["kind"], item["ref_id"]): None for item in missing}
+    unavailable = set()
+    for badge in badges:
+        if not analysis_refresh.withheld_input([badge]):
+            continue
+        if badge["kind"] == "missing_reference" and missing:
+            continue
+        if not badge.get("cell_id"):
+            analysis_refresh.require_complete(result)
+        unavailable.add(badge["cell_id"])
+    for unit in units:
+        if unit["cell"].id in unavailable:
+            omitted[unit["entry_kind"], unit["entry_ref_id"]] = unit
+    subset = deepcopy(spec)
+    entries = subset["selection"]["entries"]
+    kept, notices = [], []
+    for entry in entries:
+        kind, ref = entry["kind"], entry["ref_id"]
+        key = (kind, ref)
+        if key not in omitted:
+            kept.append(entry)
+            continue
+        unit = omitted[key]
+        group = kind == "replicate_group"
+        name = (unit["label"] if unit else entry.get("label_override")) or (
+            f"Replicate group #{ref}" if group else f"Cell #{ref}")
+        reason = "This sample is no longer in the library." if not unit else (
+            f"{unit['cell'].name} is unavailable. The group is omitted to preserve its membership."
+            if group else "The saved data for this Cell is incomplete.")
+        notices.append({"kind": "sample_unavailable", "entry_kind": kind, "entry_ref_id": ref,
+                        "cell_id": unit["cell"].id if unit else None, "cell_name": name, "detail": reason})
+    if not notices:
+        analysis_refresh.require_complete(result)
+    subset["selection"]["entries"] = kept
+    retry = req.model_copy(update={"spec": subset, "display_available": False, "persist": False,
+                                   "job_id": None, "job_token": None})
+    # The outer _stable_output still checks the full revision after this read.
+    _check_publication(db)
+    response = route.__wrapped__(analysis_id=analysis_id, req=retry, db=db)
+    view = json.loads(response.body)
+    analysis_refresh.require_complete(view)
+    view["badges"] = [*view.get("badges", []), *notices]
+    view.pop("data_signature", None)
+    view.pop("source_data_signature", None)
+    if resolved:
+        # The outer request already chose the opening range. The transient
+        # retry uses that exact range and cannot make another choice.
+        view.update(resolved)
+    _finish_job(job_id)
+    return fast_json(view)
+
+
 @router.post("/analyses/{analysis_id}/compute")
 @_stable_output(editor=True)
 def compute_analysis(analysis_id: int, req: ComputeRequest, db: Session = Depends(get_db)):
@@ -1223,6 +1291,8 @@ def compute_analysis(analysis_id: int, req: ComputeRequest, db: Session = Depend
             )
             result["cache_status"] = "miss"
             result["data_signature"] = key
+            if analysis_refresh.withheld_input(result.get("badges")):
+                return _available_plot(db, analysis_id, req, spec, result, job_id, compute_analysis)
             analysis_refresh.require_complete(result)
             _check_publication(db)
             analysis_cache.store_result("cycles", key, result)
@@ -1340,7 +1410,11 @@ def compute_steps_analysis(analysis_id: int, req: ComputeRequest, db: Session = 
             )
             result["cache_status"] = "miss"
             result["data_signature"] = key
+            if analysis_refresh.withheld_input(result.get("badges")):
+                return _available_plot(db, analysis_id, req, spec, result, job_id, compute_steps_analysis)
             analysis_refresh.require_complete(result)
+            if db.info.get("editor_read"):
+                engine.refresh_availability_badges(db, spec, result, request_context=request_context)
             _check_publication(db)
             analysis_cache.store_result("steps", key, result)
         result["data_signature"] = key
@@ -1352,7 +1426,7 @@ def compute_steps_analysis(analysis_id: int, req: ComputeRequest, db: Session = 
 
 
 @router.post("/analyses/{analysis_id}/dcir-protocols")
-@_stable_output
+@_stable_output(editor=True)
 def get_dcir_protocols(
     analysis_id: int,
     req: DcirProtocolRequest,
@@ -1467,7 +1541,11 @@ def compute_dcir_analysis(
             )
             result["cache_status"] = "miss"
             result["data_signature"] = key
+            if analysis_refresh.withheld_input(result.get("badges")):
+                return _available_plot(db, analysis_id, req, spec, result, job_id, compute_dcir_analysis)
             analysis_refresh.require_complete(result)
+            if db.info.get("editor_read"):
+                engine.refresh_availability_badges(db, spec, result, request_context=request_context)
             _check_publication(db)
             analysis_cache.store_result("dcir", key, result)
         result["data_signature"] = key
@@ -1570,7 +1648,11 @@ def compute_chargeability_analysis(
             )
             result["cache_status"] = "miss"
             result["data_signature"] = key
+            if analysis_refresh.withheld_input(result.get("badges")):
+                return _available_plot(db, analysis_id, req, spec, result, job_id, compute_chargeability_analysis)
             analysis_refresh.require_complete(result)
+            if db.info.get("editor_read"):
+                engine.refresh_availability_badges(db, spec, result, request_context=request_context)
             _check_publication(db)
             analysis_cache.store_result("chargeability", key, result)
         result["data_signature"] = key
@@ -1673,7 +1755,11 @@ def compute_rate_capability_analysis(
             )
             result["cache_status"] = "miss"
             result["data_signature"] = key
+            if analysis_refresh.withheld_input(result.get("badges")):
+                return _available_plot(db, analysis_id, req, spec, result, job_id, compute_rate_capability_analysis)
             analysis_refresh.require_complete(result)
+            if db.info.get("editor_read"):
+                engine.refresh_availability_badges(db, spec, result, request_context=request_context)
             _check_publication(db)
             analysis_cache.store_result("rate_capability", key, result)
         result["data_signature"] = key
@@ -1876,7 +1962,14 @@ def compute_time_capacity_analysis(analysis_id: int, req: ComputeRequest, db: Se
             result["cache_status"] = "miss"
             result["data_signature"] = key
             result["source_data_signature"] = source_data_signature
+            if analysis_refresh.withheld_input(result.get("badges")):
+                return _available_plot(
+                    db, analysis_id, req, spec, result, job_id, compute_time_capacity_analysis,
+                    resolved=resolved_extra,
+                )
             analysis_refresh.require_complete(result)
+            if db.info.get("editor_read"):
+                engine.refresh_availability_badges(db, spec, result, request_context=request_context)
             with time_capacity_profiling.profiled_stage(request_profile, "result_cache_persistence"):
                 if req.persist:
                     _check_publication(db)

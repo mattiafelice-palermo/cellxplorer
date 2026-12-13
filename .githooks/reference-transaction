@@ -6,6 +6,25 @@ while read -r old new ref
 do
     case "$ref" in
         refs/heads/main)
+            # No-op reset/stash and the first half of packing retain the tip.
+            # An unspecified old oid is zero, even for an actual deletion.
+            current=$(git rev-parse --verify "$ref" 2>/dev/null) || current=
+            if [ -n "$current" ] && [ "$new" = "$current" ]; then
+                continue
+            fi
+            case "$new" in
+                *[!0]*) ;;
+                *)
+                    # pack-refs published this oid and is pruning only its
+                    # loose copy. A packed deletion takes the packed-refs lock.
+                    packed=$(git rev-parse --git-path packed-refs) || exit 1
+                    if [ -n "$current" ] && [ "$old" = "$current" ] &&
+                       [ ! -e "$packed.lock" ] && [ ! -e "$packed.new" ] &&
+                       grep -Fqx "$old $ref" "$packed" 2>/dev/null; then
+                        continue
+                    fi
+                    ;;
+            esac
             git merge-checked --reference-transaction "$old" "$new" </dev/null || {
                 echo "Main update refused. Run git status, then git merge-checked <branch>. See AGENTS.md, section Merge su main." >&2
                 exit 1

@@ -76,12 +76,12 @@ export function importRegistrationSuccessMessage(
   );
 
   if (!hasCanonicalSources) {
-    return `${importedLabel} accepted. Registration is being committed; no cycling data preparation is queued.`;
+    return `${importedLabel} accepted. No cycling data preparation is queued.`;
   }
   if (!hasMetadataOnlySources) {
-    return `${importedLabel} accepted. Registration is being committed; cycling data will be prepared in the background if needed.`;
+    return `${importedLabel} accepted. Cycling data will be prepared in the background if needed.`;
   }
-  return `${importedLabel} accepted. Registration is being committed; cycling data will be prepared for canonical sources in the background if needed.`;
+  return `${importedLabel} accepted. Cycling data will be prepared for canonical sources in the background if needed.`;
 }
 
 export function importRegistrationUiState(

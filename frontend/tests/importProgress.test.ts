@@ -51,7 +51,7 @@ test("metadata-only import success does not claim a cycling-preparation job", ()
     importRegistrationSuccessMessage(1, [
       { canonical_cycling: false, metadata_only: true },
     ]),
-    "1 cell accepted. Registration is being committed; no cycling data preparation is queued.",
+    "1 cell accepted. No cycling data preparation is queued.",
   );
 });
 
@@ -60,7 +60,7 @@ test("canonical import success keeps preparation feedback conditional", () => {
     importRegistrationSuccessMessage(2, [
       { canonical_cycling: true, metadata_only: false },
     ]),
-    "2 cells accepted. Registration is being committed; cycling data will be prepared in the background if needed.",
+    "2 cells accepted. Cycling data will be prepared in the background if needed.",
   );
 });
 
@@ -70,7 +70,7 @@ test("mixed import success names canonical sources with conditional preparation 
       { canonical_cycling: true, metadata_only: false },
       { canonical_cycling: false, metadata_only: true },
     ]),
-    "1 cell accepted. Registration is being committed; cycling data will be prepared for canonical sources in the background if needed.",
+    "1 cell accepted. Cycling data will be prepared for canonical sources in the background if needed.",
   );
 });
 

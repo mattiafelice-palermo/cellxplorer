@@ -95,9 +95,9 @@ export function mergeIndexedSelection(current: ReadonlyMap<string, ImportBrowseE
 }
 
 export function searchIndexProgressLabel(phase: string | undefined, discovered: number, completed: number, total: number) {
-  if (phase === "complete") return total > 0 ? `Scan complete · ${completed} / ${total} headers checked` : "Scan complete · no headers needed checking";
-  if (phase === "discovering" || !phase) return `Finding files · ${discovered} candidates found`;
-  return total > 0 ? `Checking source headers · ${completed} / ${total}` : "Finishing scan · no headers need checking";
+  if (phase === "complete") return total > 0 ? `Scan complete · ${completed} / ${total} files checked` : "Scan complete · no files needed checking";
+  if (phase === "discovering" || !phase) return `Finding files · ${discovered} found`;
+  return total > 0 ? `Checking files · ${completed} / ${total}` : "Finishing scan · no files need checking";
 }
 
 /** Spec 127 D1: the request header that marks an automatic search-list refresh. */

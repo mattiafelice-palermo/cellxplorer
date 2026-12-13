@@ -411,6 +411,9 @@ class WarmupCoordinator:
         self._job_id: int | None = None
         self._fingerprint: str | None = None
         self._probe: str | None = None
+        # Idle preparation must not recreate a failed job on every browser poll.
+        # A manual rebuild or an invalidation can retry the same plot immediately.
+        self._failures: dict[tuple, int] = {}
         self._generation_lock = threading.Lock()
         self._generation = 0
         self._paused = False
@@ -430,6 +433,7 @@ class WarmupCoordinator:
                         description="Superseded by a manual cache rebuild",
                         completed=current.get("total", current.get("completed", 0)),
                     )
+            self._failures.clear()
             self._tasks = []
             self._next_index = 0
             self._job_id = None
@@ -547,6 +551,10 @@ class WarmupCoordinator:
             f"{count}:{latest.isoformat() if latest else ''}"
         )
 
+    @staticmethod
+    def _identity(task):
+        return (task["analysis_id"], task["plot_id"], task.get("plot_modified_at"), task["expected_data_signature"])
+
     def start(self, db: Session, *, force: bool = False) -> dict[str, Any]:
         probe = self._analysis_probe(db)
         with self._lock:
@@ -561,6 +569,10 @@ class WarmupCoordinator:
         tasks = self._tasks_for_analyses(db, analyses)
         # Plot-level identity: an analysis autosave that does not touch any
         # saved plot must not spawn a fresh warmup job over all plots.
+        with self._lock:
+            wanted = {self._identity(task) for task in tasks}
+            self._failures = {} if force else {k: v for k, v in self._failures.items() if k in wanted}
+            tasks = [task for task in tasks if self._failures.get(self._identity(task), 0) < 2]
         fingerprint = json.dumps(
             [
                 (
@@ -618,6 +630,8 @@ class WarmupCoordinator:
         if not fresh:
             return {"analyses": len(analyses), "plots": 0}
         with self._lock:
+            for task in fresh:
+                self._failures.pop(self._identity(task), None)
             pending_revisions = {
                 (
                     task["analysis_id"],
@@ -972,12 +986,17 @@ class WarmupCoordinator:
                     status = "failed"
                     detail = "Thumbnail was not persisted"
                     error = "The saved-row thumbnail is required"
+            identity = self._identity(completed_task)
             if error:
-                # A completed scan is only reusable when every item actually
-                # reached durable storage. Let the next idle pass rebuild the
-                # missing item instead of returning this failed job forever.
-                self._fingerprint = None
-                self._probe = None
+                # A missing write may be transient. Give it one retry. A refused
+                # computation waits for new inputs or a deliberate retry.
+                attempts = self._failures.get(identity, 0) + 1
+                self._failures[identity] = attempts if error == "The saved-row thumbnail is required" else 2
+                if self._failures[identity] < 2:
+                    self._fingerprint = None
+                    self._probe = None
+            else:
+                self._failures.pop(identity, None)
             completed_task["activity_state"] = "failed" if error else status
             if job_id is not None:
                 background_jobs.record_result(

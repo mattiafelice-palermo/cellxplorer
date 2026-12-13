@@ -1748,7 +1748,7 @@ export const TimeCapacitySettings = memo(function TimeCapacitySettings({
                 }
               />}
               <Text size="xs" c="dimmed">
-                {effectiveLimit ? `Overview budget · ${effectiveLimit.toLocaleString()} points per cell. ` : ""}
+                {effectiveLimit ? `The overview shows up to ${effectiveLimit.toLocaleString()} points per cell. ` : ""}
                 {supportsAdaptiveDisplay(cfg) && quality === "auto"
                   ? "Adapts on the next plot or cycle range using device speed and plot size. "
                   : "Large selections share a total point budget. "}
@@ -2431,6 +2431,7 @@ function TimeCapacityPlotCardView({
       try {
         const result = await postTimeCapacity<TimeCapacityResult>(`/api/analyses/${analysisId}/time-capacity`, {
           spec: scientificRequestSpec,
+          display_available: true,
           expected_source_revision: sourceRevision,
           ...(token ? { job_token: token } : {}),
           cache_only: familyActivity.cacheOnly,
@@ -4307,6 +4308,7 @@ function TimeCapacityPlotCardView({
               </Text>
               <Button
                 size="compact-xs"
+                style={{ flexShrink: 0 }}
                 variant="light"
                 loading={timeResult.isFetching}
                 onClick={() => void timeResult.refetch()}
@@ -4330,7 +4332,7 @@ function TimeCapacityPlotCardView({
               <ComputeProgress job={computeJob.data ?? undefined} label="Preparing time/capacity plot" />
             ) : null}
           </Center>
-         ) : traces.length === 0 && !heldFigure ? (
+         ) : !heldFigure && !traces.length && (timeResult.isError || currentResult?.badges.some(b => b.kind === "sample_unavailable")) ? <Center h={500} /> : traces.length === 0 && !heldFigure ? (
            <Center h={500}>
              <Text size="sm" c="dimmed">
                {cfg.view === "charge_balance"

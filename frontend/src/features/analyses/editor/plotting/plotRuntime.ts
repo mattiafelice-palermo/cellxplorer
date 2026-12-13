@@ -289,7 +289,7 @@ type ZoomMemory = {
 };
 
 /** One remembered user zoom per plot card; the rules live in zoomMemory.ts. */
-export function useZoomMemory(signature: string, enabled = true, secondary = false): ZoomMemory {
+export function useZoomMemory(signature: string, enabled = true, secondary: boolean | "right" = false): ZoomMemory {
   const core = useRef<ZoomMemoryCore | null>(null);
   core.current ??= createZoomMemory();
   const memory = core.current;

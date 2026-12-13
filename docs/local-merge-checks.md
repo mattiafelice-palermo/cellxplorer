@@ -5,6 +5,13 @@ review and release steps in [AGENTS.md](../AGENTS.md#merge-su-main). The check n
 service, pull request or push. Its purpose is to prevent accidental bypass by any Git client
 using this clone.
 
+A transaction retaining the current main commit needs no ticket. Git may also
+report packing as two updates, writing the same commit to packed refs and then
+pruning its loose copy. Only a matching packed entry with no pending packed
+replacement qualifies for that second step. An all-zero old ID can mean an
+unspecified old value, including on deletion. Never accept two zero IDs as
+proof that the branch stayed put.
+
 ## Install after review
 
 From a reviewed checkout containing [the hook](../.githooks/reference-transaction) and scripts,

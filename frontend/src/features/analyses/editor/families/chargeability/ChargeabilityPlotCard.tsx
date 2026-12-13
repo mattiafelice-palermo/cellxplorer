@@ -235,7 +235,7 @@ export function useChargeabilityResult(
       try {
         return await post<ChargeabilityResult>(
           `/api/analyses/${analysisId}/chargeability`,
-          { spec, expected_source_revision: familyActivity.sourceRevision, cache_only: familyActivity.cacheOnly, job_token: familyActivity.cacheOnly ? undefined : token },
+          { spec, display_available: true, expected_source_revision: familyActivity.sourceRevision, cache_only: familyActivity.cacheOnly, job_token: familyActivity.cacheOnly ? undefined : token },
         );
       } finally {
         window.setTimeout(() => {

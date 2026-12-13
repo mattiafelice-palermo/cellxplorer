@@ -2204,6 +2204,8 @@ export interface SourceDescriptor extends MprReadPresentation {
 }
 
 export interface Badge {
+  entry_kind?: "cell" | "replicate_group";
+  entry_ref_id?: number;
   kind: string;
   detail: string;
   source_id?: number;

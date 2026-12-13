@@ -505,11 +505,11 @@ function statusBadgeProps(status: CellLibraryStatus): {
 function CellStatusBadges({ cell }: { cell: CellSummary }) {
   const statuses = new Set(cellLibraryStatuses(cell));
   return (
-    <Group gap={4} wrap="nowrap">
+    <Group gap={4} wrap="wrap">
       {STATUS_BADGE_ORDER.filter((status) => statuses.has(status)).map((status) => {
         const badge = statusBadgeProps(status);
         return (
-          <Badge key={status} color={badge.color} variant={badge.variant}>
+          <Badge key={status} color={badge.color} variant={badge.variant} style={{ flexShrink: 0, height: "auto", whiteSpace: "normal" }}>
             {badge.label}
           </Badge>
         );
@@ -593,7 +593,7 @@ const LIBRARY_CELL_TABLE_COL_WIDTHS = {
   maxSpecific: 156,
   charge: 112,
   discharge: 120,
-  status: 188,
+  status: 214,
   created: 96,
   updated: 160,
   actions: 132,
@@ -2373,7 +2373,7 @@ export function LibraryPage() {
         )}
         <Paper withBorder>
           <StickyTableScrollArea>
-            <Table highlightOnHover style={{ tableLayout: "fixed", width: Object.values(cellWidths).reduce((a, b) => a + b, 0) }}>
+            <Table highlightOnHover style={{ tableLayout: "fixed", minWidth: "100%", width: Object.values(cellWidths).reduce((a, b) => a + b, 0) }}>
               <colgroup>
                 <col style={{ width: cellWidths.select }} />
                 <col style={{ width: cellWidths.cell }} />

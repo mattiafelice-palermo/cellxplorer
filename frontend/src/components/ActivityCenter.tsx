@@ -1,4 +1,4 @@
-import { SearchIndexProgress } from "./SearchIndexProgress";
+import { SearchIndexProgressBar } from "./SearchIndexProgress";
 import {
   Accordion, ActionIcon, Alert, Badge, Box, Button, Divider, Group, Modal,
   Paper, Progress, ScrollArea, Stack, Tabs, Text, Tooltip,
@@ -327,7 +327,7 @@ function ProcessingJobs({ jobs, loading, failed, onViewed }: {
             {(jobs ?? []).map((job) => {
               const progress = importProgressPercent(job) ?? (job.total ? 0 : 100);
               const count = importProgressCount(job);
-              const jobColor = job.status === "failed" ? "red" : job.status === "running" ? "teal" : "gray";
+              const jobColor = job.status === "failed" ? "red" : job.status === "running" ? undefined : "gray";
               return (
                 <Accordion.Item key={jobKey(job)} value={jobKey(job)}>
                   <Accordion.Control>
@@ -340,13 +340,13 @@ function ProcessingJobs({ jobs, loading, failed, onViewed }: {
                         <Text size="sm" c="dimmed" mt={2}>{job.description}</Text>
                       </div>
                       <Text size="sm" c="dimmed" style={{ flexShrink: 0 }}>
-                        {job.kind === "source_search_index" ? (job.status === "running" ? (job.phase === "discovering" || !job.phase ? `${job.discovered_files ?? 0} candidates found` : `${job.completed} / ${job.total} headers`) : `${job.completed} headers checked`) : `${count.current} / ${count.total}`}
+                        {job.kind === "source_search_index" ? (job.status === "running" ? (job.phase === "discovering" || !job.phase ? `${job.discovered_files ?? 0} files found` : `${job.completed} / ${job.total} files`) : `${job.completed} files checked`) : `${count.current} / ${count.total}`}
                       </Text>
                     </Group>
                   </Accordion.Control>
                   <Accordion.Panel>
                     <Stack gap="sm">
-                      {job.kind === "source_search_index" && job.status === "running" ? <SearchIndexProgress phase={job.phase} discovered={job.discovered_files} completed={job.completed} total={job.total} /> : <Progress
+                      {job.kind === "source_search_index" && job.status === "running" ? <SearchIndexProgressBar phase={job.phase} discovered={job.discovered_files} completed={job.completed} total={job.total} /> : <Progress
                         value={progress}
                         animated={job.status === "running"}
                         color={jobColor}

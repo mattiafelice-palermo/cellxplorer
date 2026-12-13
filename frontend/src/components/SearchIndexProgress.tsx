@@ -10,7 +10,7 @@ export function SearchIndexProgressBar({ phase, discovered = 0, completed = 0, t
   const label = searchIndexProgressLabel(phase, discovered, completed, total);
   return <Progress.Root size={size} radius="xl" role="progressbar" aria-label={label}
     aria-valuemin={0} aria-valuemax={100} aria-valuenow={discovering ? undefined : percent}
-    aria-valuetext={discovering ? "Total unknown while discovering files" : `${completed} of ${total} headers checked`}>
+    aria-valuetext={discovering ? "Total unknown while discovering files" : `${completed} of ${total} files checked`}>
     <Progress.Section value={discovering ? 100 : percent} animated={discovering} striped={discovering} withAria={false} />
   </Progress.Root>;
 }

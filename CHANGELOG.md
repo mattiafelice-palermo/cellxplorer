@@ -31,6 +31,14 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.98 - 2026-12-13
+
+### Bug fixes
+
+- Keep complete cached Cells visible when files go offline. Identify missing samples and keep incomplete plots out of exports.
+- Stop retrying unavailable saved plots until inputs change. Recover missed folder changes after reconnecting.
+- Preserve the right-axis zoom, protect opening cycle ranges and make legends, export controls and activity messages clearer.
+
 ## 0.29.0-alpha.97 - 2026-12-13
 
 ### New features

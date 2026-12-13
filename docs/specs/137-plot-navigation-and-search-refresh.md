@@ -7,6 +7,8 @@ index entry. Start implementation on a fresh branch from the main commit contain
 Follow [the visual style guide](../agent-knowledge/visual-style-guide.md) and the
 [spec lifecycle](README.md#lifecycle).
 
+Review document: [Cumulative review and follow-up](reviews/137-plot-navigation-and-search-refresh-review.md).
+
 ## What was observed
 
 Checks used the original components with synthetic traces and jobs, a simulated watcher and

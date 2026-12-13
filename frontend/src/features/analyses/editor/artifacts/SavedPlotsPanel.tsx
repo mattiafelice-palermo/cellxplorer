@@ -190,6 +190,7 @@ export function SavedPlotsPanel({
   allowPreviewGeneration,
   hasSamples,
   canSaveNew,
+  showSaveNew,
   draft,
   liveUnsaved,
   onOpenDraft,
@@ -211,6 +212,7 @@ export function SavedPlotsPanel({
   allowPreviewGeneration: boolean;
   hasSamples: boolean;
   canSaveNew: boolean;
+  showSaveNew: boolean;
   draft: AnalysisDraftPlot | null;
   liveUnsaved: boolean;
   onOpenDraft: () => void;
@@ -498,7 +500,7 @@ export function SavedPlotsPanel({
                 Delete
               </Button>
             </Group>
-          ) : (
+          ) : showSaveNew && (
             // Saves the open plot, not the selection, so it is hidden while
             // plots are selected (Spec 125 Revision 1).
             <Button

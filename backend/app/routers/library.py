@@ -3042,14 +3042,23 @@ def _run_source_check_job(
         "background_job_id": (_source_check_job_snapshot(job_id) or {}).get("background_job_id"),
     }
 
+    verified: set[int] = set()
+
+    def record_checksum(source_job: dict, result: dict) -> None:
+        _record_source_check_result(job_id, db, source_job, result)
+        if (result.get("location_status") == "online" and result.get("hashed")
+                and result.get("hash") == source_job["hash"]):
+            verified.add(source_job["id"])
+
     def finish_refresh() -> None:
         snapshot = _source_check_job_snapshot(job_id) or {}
-        resolved = {row["file_id"] for row in snapshot.get("files", []) if row["status"] == "online"}
+        resolved = {row["file_id"] for row in snapshot.get("files", [])
+                    if row["status"] == "online" and (snapshot.get("update_after_check") or row["file_id"] in verified)}
         if refresh.inputs:
             confirmed = (update_done.union(snapshot["changed_file_ids"], snapshot["deferred_file_ids"])
                          if snapshot else None)
             refresh.finish(db, resolved.union(updated_file_ids), confirmed=confirmed)
-        elif resolved and snapshot.get("update_after_check"):
+        elif resolved and (snapshot.get("update_after_check") or scan_mode == "checksum"):
             # A retry can prove a previously deferred source is unchanged.
             analysis_refresh.settle(db, resolved)
 
@@ -3253,7 +3262,7 @@ def _run_source_check_job(
                         "location_status": "error",
                         "error": str(exc),
                     }
-                _record_source_check_result(job_id, db, source_job, result)
+                record_checksum(source_job, result)
         else:
             pending = iter(jobs)
             with _make_process_executor(ProcessPoolExecutor, worker_count) as executor:
@@ -3296,7 +3305,7 @@ def _run_source_check_job(
                                 "location_status": "error",
                                 "error": str(exc),
                             }
-                        _record_source_check_result(job_id, db, source_job, result)
+                        record_checksum(source_job, result)
                         submit_next()
                         if (
                             pipeline
@@ -3358,6 +3367,8 @@ def _run_source_check_job(
                 queue_deferred_warmup()
             record_update_results()
             snapshot = _source_check_job_snapshot(job_id)
+        if snapshot and not snapshot.get("update_after_check") and scan_mode == "checksum":
+            finish_refresh()
         _close_stopped_source_check(job_id, updates_stopped=bool(update_state.get("updates_stopped")))
         snapshot = _source_check_job_snapshot(job_id)
         if snapshot and snapshot["status"] == "running":

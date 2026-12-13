@@ -4,17 +4,18 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { analysisHealth, type AnalysisTabKey, type SavedAnalysisPlot } from "../../../api";
 import { ANALYSIS_WORKSPACE_POLICY_EVENT, loadAnalysisWorkspaceMemoryPolicy } from "../workspace/analysisWorkspace";
 import { estimatedPreloadedViewMemoryBytes, familyPreloadAdmissionAllowed, familyPreloadCandidates, familyPreloadIdentity, FAMILY_PRELOAD_RESERVATION_BYTES } from "./policies/analysisFamilyRetention";
-import { PlotFamilyActivityContext } from "./plotting/plotFamilyActivity";
+import { PlotFamilyActivityContext, type PlotFamilyActivity } from "./plotting/plotFamilyActivity";
 
 /** Freeze the committed subtree as well as its spec while a different family is active. */
 export function RetainedAnalysisPanel({
-  value, label, active, visible, publishable, sourceRevision, retain, preparing, retainable, validPlotIds, plotId, onSettled, children,
+  value, label, active, visible, publishable, onBadges, sourceRevision, retain, preparing, retainable, validPlotIds, plotId, onSettled, children,
 }: {
   value: AnalysisTabKey;
   label: string;
   active: boolean;
   visible: boolean;
   publishable: boolean;
+  onBadges?: PlotFamilyActivity["onBadges"];
   sourceRevision?: string;
   retain: boolean;
   preparing: boolean;
@@ -35,10 +36,10 @@ export function RetainedAnalysisPanel({
   }, [active, children, plotId, preparing, retain, retainable, validPrevious]);
   const activity = useMemo(() => ({
     enabled: visible && (active || preparing),
-    publishable, sourceRevision,
+    publishable, onBadges, sourceRevision,
     cacheOnly: preparing && !active,
     onSettled,
-  }), [active, onSettled, preparing, publishable, sourceRevision, visible]);
+  }), [active, onBadges, onSettled, preparing, publishable, sourceRevision, visible]);
   if (!content) return null;
   return (
     <Box

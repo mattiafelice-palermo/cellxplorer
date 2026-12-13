@@ -119,6 +119,12 @@ class PolicyTests(unittest.TestCase):
                 live.tick(start_watchers=False)
                 self.assertEqual(owner.pending, ["other", "root"])
                 self.assertEqual(live.incomplete_scan("root", "before")["retry_after"], 1000 + delay)
+            # Reconnecting, including Every launch, bypasses the day-long
+            # retry delay once. Repeating the failed walk still backs off.
+            live._connected("root", item)
+            self.assertTrue(live.can_scan("root"))
+            self.assertEqual(owner.pending, ["other", "root"])
+            self.assertEqual(live.incomplete_scan("root", "before")["retry_after"], 87400)
             owner.refresh("root")
             owner.refresh("root")
             self.assertEqual(owner.pending, ["other", "root"])
@@ -414,10 +420,13 @@ class LifecycleTests(_LiveCase):
         item = dict(path=str(self.root), process=process, queue=messages, overflow=overflow,
             state="connected", events={"old": "old.ndax"}, changed=0, heartbeat=time.monotonic(),
             failures=0, retry=0, recovery=False, message=None)
+        item.update(scan_failures=4, rescan_at=time.monotonic() + 86400)
         indexer.live.items["root"] = item
         with indexer.lock:
             indexer.live.tick()
         self.assertEqual(indexer.pending, ["root"])
+        self.assertTrue(indexer.live.can_scan("root"))
+        self.assertEqual(item["scan_failures"], 4)
         self.assertEqual(item["events"], {})
         self.assertEqual(self.catalog.search(self.config)["total"], 1)
         # Periodic refresh cannot queue healthy roots even if their scan is ancient.

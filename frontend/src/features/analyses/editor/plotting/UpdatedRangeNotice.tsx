@@ -106,8 +106,8 @@ export function useUpdatedRangeNotice({
       <Popover.Target>
         <ActionIcon data-updated-range="" size="sm" color="yellow" variant="light"
           aria-label="Show new data beyond X range" onClick={() => toggle(!current.open)}
-          style={{ position: "absolute", right: Math.max(4, (margin?.r ?? 24) - 32),
-            bottom: Math.max(4, (margin?.b ?? 30) - 19), zIndex: 4 }}>
+          style={{ position: "absolute", right: 4,
+            bottom: Math.max(2, (margin?.b ?? 30) - 32), zIndex: 4 }}>
           <IconChevronRight size={16} />
         </ActionIcon>
       </Popover.Target>

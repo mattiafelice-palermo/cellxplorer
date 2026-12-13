@@ -1243,6 +1243,28 @@ class CacheMaintenanceTests(unittest.TestCase):
                 self.assertEqual(signature, f"{kind}-signature")
                 self.assertEqual(result_key.call_args.args[1], kind)
 
+    def test_refused_plot_waits_for_a_new_identity_or_explicit_retry(self):
+        db = self.make_session()
+        plot = {"id": "p", "tab": "cycles", "name": "Unavailable"}
+        analysis = Analysis(title="Study", spec={"selection": {"entries": []}, "saved_plots": [plot]})
+        db.add(analysis)
+        db.commit()
+        queue = cache_maintenance.WarmupCoordinator()
+        queue.start(db)
+        task = queue.next_task(db)
+        queue.complete(task["id"], status="failed", detail="Unavailable", error="missing", db=db)
+        for _ in range(3):
+            queue.start(db)
+            self.assertIsNone(queue.next_task(db))
+        analysis.spec = {**analysis.spec, "saved_plots": [{**plot, "modified_at": "2026-12-13T12:00:00Z"}]}
+        db.commit()
+        queue.start(db)
+        changed = queue.next_task(db)
+        self.assertIsNotNone(changed)
+        queue.complete(changed["id"], status="failed", detail="Unavailable", error="missing", db=db)
+        queue.start(db, force=True)
+        self.assertIsNotNone(queue.next_task(db))
+
     def test_skipped_unavailable_warmup_is_durable_for_current_identity(self):
         db = self.make_session()
         analysis = Analysis(

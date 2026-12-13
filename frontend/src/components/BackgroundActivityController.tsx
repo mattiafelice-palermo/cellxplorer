@@ -288,11 +288,7 @@ export function BackgroundActivityController({
           className="background-activity-button"
           size="compact-sm"
           variant="subtle"
-          color={
-            unseen.length
-              ? "red"
-              : APP_BRANDING.primaryColor
-          }
+          color={APP_BRANDING.primaryColor}
           rightSection={unseen.length ? <Badge variant="light" size="xs" color="red">{unseen.length} failed</Badge> : undefined}
           leftSection={
             activeJob ? (
@@ -308,7 +304,7 @@ export function BackgroundActivityController({
               <Group gap="xs" justify="space-between" wrap="nowrap">
                 <Text size="xs" fw={600} truncate maw={210}>
                   {activeJob.kind === "source_search_index"
-                    ? activeJob.phase_detail ?? "Finding source files"
+                    ? activeJob.phase === "discovering" ? "Finding files" : "Checking files"
                     : activeJob.description}
                 </Text>
                 <Text size="xs" c="dimmed">

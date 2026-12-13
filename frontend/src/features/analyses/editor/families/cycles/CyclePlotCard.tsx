@@ -10,7 +10,6 @@ import {
   Box,
   Center,
   Group,
-  LoadingOverlay,
   NumberInput,
   Paper,
   Select,
@@ -316,6 +315,7 @@ export function useCyclesResult({
       try {
         return await post<ComputeResult>(`/api/analyses/${analysisId}/compute`, {
           spec,
+          display_available: true,
           expected_source_revision: sourceRevision,
           cache_only: familyActivity.cacheOnly,
           job_token: familyActivity.cacheOnly ? undefined : token,
@@ -1636,10 +1636,12 @@ export function CyclePlotCard({
     (spec.computation.protocol_filter?.only_segment_ids?.length ?? 0) > 0 ||
     (spec.computation.protocol_filter?.excluded_segment_ids?.length ?? 0) > 0 ||
     (spec.presentation.hidden_protocol_segment_ids?.length ?? 0) > 0;
+  const ceOverlayActive =
+    (spec.presentation.ce_overlay ?? false) && CAPACITY_LIKE_KEYS.has(spec.presentation.quantity);
   const zoomSignature = `${plotKey ?? analysisId}|${spec.presentation.quantity}|${
     spec.presentation.normalize_by_mass ? "g" : "abs"
-  }|${spec.presentation.reindex_diagnostic_cycles ? "reidx" : "noreidx"}|${spec.presentation.cycles_x_axis ?? "cycle"}`;
-  const zoom = useZoomMemory(zoomSignature);
+  }|${spec.presentation.reindex_diagnostic_cycles ? "reidx" : "noreidx"}|${spec.presentation.cycles_x_axis ?? "cycle"}|${ceOverlayActive}`;
+  const zoom = useZoomMemory(zoomSignature, true, ceOverlayActive ? "right" : false);
   // The figure before any user zoom: Back to my axis ranges returns to it (Spec 133 B).
   const homeLayout = useMemo(
     () => {
@@ -1738,8 +1740,6 @@ export function CyclePlotCard({
   const quantity = spec.presentation.quantity ?? "discharge_capacity";
   const missingDuration = quantity === "cycle_duration" && traces.length > 0 &&
     !numericTraceExtent(traces, "y", ["y"]);
-  const ceOverlayActive =
-    (spec.presentation.ce_overlay ?? false) && CAPACITY_LIKE_KEYS.has(quantity);
   const yTitlePlaceholder = result ? cycleQuantityLabel(result, spec) : "Voltage (V)";
   /**
    * The preview is the real plot: the same trace and layout builders, called
@@ -1781,11 +1781,6 @@ export function CyclePlotCard({
         withBorder
         style={{ minHeight: 590, position: "relative", flex: 1, minWidth: 520, overflow: "hidden" }}
       >
-        <LoadingOverlay
-          visible={updating && traces.length === 0}
-          overlayProps={{ blur: 1.5, backgroundOpacity: 0.18 }}
-          loaderProps={{ size: "sm" }}
-        />
         <PlotHeader
           analysisTitle={analysisTitle}
           tabName="Cycles"
@@ -1865,7 +1860,7 @@ export function CyclePlotCard({
         )}
         {traces.length === 0 || missingDuration ? (
           <Center h={500}>
-            {updating ? (
+            {error || result?.badges.some(b => b.kind === "sample_unavailable") ? null : updating ? (
               showComputeProgress ? (
                 <ComputeProgress job={computeJob} label="Preparing cycle plot" />
               ) : null
@@ -1873,7 +1868,7 @@ export function CyclePlotCard({
               <Text size="sm" c="dimmed">
                 {missingDuration
                   ? "Cycle duration is unavailable. These cycles have no verified start and end times."
-                  : "Add cells or replicates to start plotting."}
+                  : spec.selection.entries.length ? "No cycles are available in this view." : "Add cells or replicates to start plotting."}
               </Text>
             )}
           </Center>

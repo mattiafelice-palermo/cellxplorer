@@ -43,7 +43,7 @@ export function wrapLegend(label: string, width: number, measure: (text: string)
   if (measure(label) <= width) return [label];
   const lines: string[] = [];
   let line = "";
-  for (const word of label.split(/(?<=[\s_./-])/u)) {
+  for (const word of label.split(/(?<=[\s_/-])|(?<=\.)(?!\d)|(?<=[^\d]\.)/u)) {
     if (line && measure(line + word) > width) {
       lines.push(line.trimEnd());
       line = "";
@@ -200,20 +200,25 @@ export type LegendPlan = ReturnType<typeof planLegend>;
 
 /** Vertical page growth is possible without changing the layout width.
  * Cap the live WebGL surface. Exact image sizes always require a user choice. */
+function paperGrowth(plan: LegendPlan) {
+  // Growing top/bottom legends get their own space outside the original axes.
+  return plan.lateral ? plan.fullHeight - plan.h : plan.fullHeight + plan.gap;
+}
+
 export function canExtendLivePaper(plan: LegendPlan, frame: Frame) {
   return plan.outside && plan.overflow && plan.fullWidth === plan.w &&
-    frame.height + plan.fullHeight - plan.h <= 4096;
+    frame.height + paperGrowth(plan) <= 4096;
 }
 
 /** Match the live extended paper to "Expand canvas" without changing the axes. */
 export function expandOutsideLegend(plan: LegendPlan, frame: Frame) {
-  const extraH = plan.fullHeight - plan.h;
+  const extraH = paperGrowth(plan);
   const extraW = plan.fullWidth - plan.w;
   const margin = { ...plan.margin };
-  margin[plan.side === "t" ? "t" : "b"] += extraH;
+  margin[plan.side === "t" ? "t" : "b"] += plan.fullHeight - plan.h;
   margin[plan.side === "l" ? "l" : "r"] += extraW;
   const legend = { ...plan, margin, w: plan.fullWidth, h: plan.fullHeight,
     x: !plan.lateral && extraW ? frame.margin.l + 4 : plan.x,
-    y: plan.lateral && extraH ? frame.margin.t + 4 : plan.y, overflow: false };
+    y: plan.side === "b" ? frame.height + plan.gap : plan.lateral && extraH ? frame.margin.t + 4 : plan.y, overflow: false };
   return { legend, extraW, extraH };
 }

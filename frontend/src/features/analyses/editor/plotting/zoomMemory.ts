@@ -13,7 +13,7 @@ import { createZoomArmLatch, type ZoomArmLatch } from "./zoomArmLatch.ts";
 
 export type ZoomMemoryCore = {
   /** Returns true when the relayout originated from a pointer interaction. */
-  onRelayout: (event: Readonly<Record<string, unknown>>, signature: string, enabled: boolean, secondary?: boolean) => boolean;
+  onRelayout: (event: Readonly<Record<string, unknown>>, signature: string, enabled: boolean, secondary?: boolean | "right") => boolean;
   apply: (layout: Partial<Plotly.Layout>, signature: string, enabled: boolean) => Partial<Plotly.Layout>;
   /** A real pointer press on the plot: the next relayout may be the user's gesture. */
   armOnPointerDown: () => void;
@@ -30,15 +30,16 @@ export type ZoomMemoryCore = {
 const AUTORANGE_KEYS = ["xaxis.autorange", "xaxis2.autorange", "yaxis.autorange", "yaxis2.autorange"];
 
 export function createZoomMemory(latch: ZoomArmLatch = createZoomArmLatch()): ZoomMemoryCore {
-  let stored: { signature: string; x?: [number, number]; y?: [number, number] } | null = null;
+  let stored: { signature: string; x?: [number, number]; y?: [number, number]; y2?: [number, number] } | null = null;
   let injected = false;
+  let injectedRight = false;
 
   const reset = () => {
     stored = null;
     latch.disarm();
   };
 
-  const onRelayout = (event: Readonly<Record<string, unknown>>, signature: string, enabled: boolean, secondary = false) => {
+  const onRelayout = (event: Readonly<Record<string, unknown>>, signature: string, enabled: boolean, secondary: boolean | "right" = false) => {
     const pointerDriven = latch.armed();
     if (AUTORANGE_KEYS.some((key) => event[key] === true)) {
       stored = null; // double-click / modebar Fit to data
@@ -54,13 +55,18 @@ export function createZoomMemory(latch: ZoomArmLatch = createZoomArmLatch()): Zo
     const yr1 = event["yaxis.range[1]"] ?? yRange[1];
     const hasX = typeof xr0 === "number" && typeof xr1 === "number";
     const hasY = typeof yr0 === "number" && typeof yr1 === "number";
-    if (!hasX && !hasY) {
+    const right = Array.isArray(event["yaxis2.range"]) ? event["yaxis2.range"] : [];
+    const lo = event["yaxis2.range[0]"] ?? right[0];
+    const hi = event["yaxis2.range[1]"] ?? right[1];
+    // Stacked Time/Capacity owns its second and third ranges separately.
+    const hasRight = secondary === "right" && typeof lo === "number" && typeof hi === "number";
+    if (!hasX && !hasY && !hasRight) {
       // A user gesture that moved only another axis (the right axis, a lower stacked panel)
       // records nothing, but it is the armed event: close the latch, or a later programmatic
       // relayout would count as a user zoom (Spec 133 review round 2).
       if (Object.keys(event).some((key) => /^[xy]axis\d*\.range/.test(key))) {
         latch.disarm();
-        return secondary;
+        return Boolean(secondary);
       }
       return false;
     }
@@ -69,6 +75,7 @@ export function createZoomMemory(latch: ZoomArmLatch = createZoomArmLatch()): Zo
     const prev = stored?.signature === signature ? stored : null;
     stored = {
       signature,
+      y2: hasRight ? [lo, hi] : prev?.y2,
       x: hasX ? [xr0 as number, xr1 as number] : prev?.x,
       y: hasY ? [yr0 as number, yr1 as number] : prev?.y,
     };
@@ -80,6 +87,10 @@ export function createZoomMemory(latch: ZoomArmLatch = createZoomArmLatch()): Zo
     const mem = stored;
     if (mem && mem.signature === signature) {
       const out = { ...layout } as Record<string, unknown>;
+      if (mem.y2 && layout.yaxis2) {
+        injectedRight = true;
+        out.yaxis2 = { ...layout.yaxis2, range: [...mem.y2], autorange: false };
+      }
       if (mem.x) out.xaxis = { ...(layout.xaxis ?? {}), range: [...mem.x], autorange: false };
       if (mem.y) out.yaxis = { ...(layout.yaxis ?? {}), range: [...mem.y], autorange: false };
       injected = true;
@@ -92,10 +103,12 @@ export function createZoomMemory(latch: ZoomArmLatch = createZoomArmLatch()): Zo
       injected = false;
       stored = null;
       const out = { ...layout } as Record<string, unknown>;
-      for (const name of ["xaxis", "yaxis"] as const) {
+      for (const name of ["xaxis", "yaxis", "yaxis2"] as const) {
+        if (name === "yaxis2" && (!injectedRight || !layout.yaxis2)) continue;
         const axis = (layout[name] ?? {}) as { autorange?: unknown };
         if (axis.autorange !== false) out[name] = { ...axis, autorange: true };
       }
+      injectedRight = false;
       return out as Partial<Plotly.Layout>;
     }
     return layout;

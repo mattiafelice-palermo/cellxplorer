@@ -3,6 +3,7 @@
 - [137 — Plot navigation, axis ranges, search refresh and Processing failures](137-plot-navigation-and-search-refresh.md).
   **Implemented for review on `codex/137-plot-navigation-and-search-refresh`.** Cancel and size zoom boxes precisely, isolate current ranges, allow signed bounds,
   control startup folder walks and acknowledge failures without losing job details.
+  Review document: [Cumulative review and follow-up](reviews/137-plot-navigation-and-search-refresh-review.md).
 
 - [136 — Alpha startup, analysis readiness and cycle navigation](136-alpha-startup-and-analysis-readiness.md).
   **Implemented for Alpha.96.** [Review and measurements for all six reports](reviews/136-alpha-startup-and-analysis-readiness-review.md) · [Review cycle](136-agent-coordination.md).

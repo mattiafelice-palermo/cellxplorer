@@ -640,10 +640,11 @@ export function PlotHeader({
                         Download {image.separate ? "PNG + legend (.zip)" : selectedFormat.toUpperCase()}
                       </Button>
                       {selectedFormat === "png" && <>
+                        <Text size="xs" fw={600} mt="xs">PNG layers</Text>
                         {image.legend?.outside && <Switch label="Reveal legend entries with their series"
                           checked={image.reveal} onChange={e => image.setReveal(e.currentTarget.checked)} />}
                         <Group justify="space-between">
-                          <Text size="xs" c="dimmed">{image.seriesCount} series · {plan.pixelWidth} × {plan.pixelHeight} px · {exportStyle.export_transparent ? "Transparent" : "Plot background"}</Text>
+                          <Text size="xs" c="dimmed">{image.seriesCount} series · {exportStyle.export_transparent ? "Transparent" : "Plot background"}</Text>
                           <Button variant="light" size="xs" disabled={!plotExportEnabled || busy || !image.seriesCount || !!image.issue || !!exportSizeProblem}
                             onClick={() => void image.save(renderedFilename, true, () => setExportPopoverOpen(false))}>Download PNG layers (.zip)</Button>
                         </Group>

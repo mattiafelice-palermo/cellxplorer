@@ -151,3 +151,15 @@ test("Transparency applies only to the cloned PNG, preserving custom size and ve
   assert.equal(figure.layout.plot_bgcolor, "#ffffff");
   assert.equal(source.showlegend, true);
 });
+
+test("Decimal concentrations stay together and an extended legend keeps the axis height", () => {
+  assert.deepEqual(wrapLegend("Salt 1.2 M LiPF6", 7, s => s.length), ["Salt", "1.2 M", "LiPF6"]);
+  const frame = { ...size, margin: axisMargins(layout, style) };
+  const names = Array.from({ length: 69 }, (_, i) => ({ name: "Sample concentration " + i }));
+  for (const legend_side of ["top", "bottom"] as const) {
+    const plan = planLegend(legendEntries(names), { ...style, legend_side, legend_columns: 1 }, frame);
+    const { legend, extraH } = expandOutsideLegend(plan, frame);
+    assert.equal(height + extraH - legend.margin.t - legend.margin.b, height - frame.margin.t - frame.margin.b);
+    assert.equal(legend.y + legend.h, legend_side === "bottom" ? height + extraH : legend.h);
+  }
+});

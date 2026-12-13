@@ -138,12 +138,16 @@ class LiveRoots:
             if since + root.get("startup_reuse_hours", 0) * 3600 > time.time():
                 item.update(deferred_since=since, recovery=False)
                 return
-        self._recover(key, item)
+        self._recover(key, item, "connected")
 
     def _recover(self, key, item, trigger="watcher_recovery"):
         item.pop("startup", None)
         item.pop("deferred_since", None)
-        if self.cooling_down(key):
+        # A missed notification or a new watcher connection creates a new
+        # coverage gap. Backoff only applies to repeating the same failed walk.
+        if trigger in {"overflow", "connected", "startup_catch_up"}:
+            item["rescan_at"] = 0
+        elif self.cooling_down(key):
             return
         trace("monitor_recovery", root_id=key, trigger=trigger, state=item.get("state"),
               active_root=self.owner.active_root, pending=list(self.owner.pending))

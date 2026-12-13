@@ -345,6 +345,10 @@ test("the editor can save a recipe while publication and previews are paused", (
   assert.match(save, /expected_modified_at: expectedModifiedAt/);
   assert.doesNotMatch(save, /readiness.waiting|expected_source_revision/);
   assert.doesNotMatch(view, /Saving is paused|!readiness.waiting && leavePrompt/);
+  const commit = view.slice(view.indexOf("const commitSavedPlot ="), view.indexOf("const startNewPlotReset ="));
+  assert.match(commit, /activeTab === "time_capacity" && !timeCapacityReady[\s\S]*?return;/);
+  assert.match(view, /disabled=\{activeTab === "time_capacity" && !timeCapacityReady\} onClick=\{commitSavedPlot\}/);
+  assert.match(view, /publishable: !readiness.waiting && !omitted.length/);
   assert.match(view, /allowPreviewGeneration=\{!readiness.waiting/);
   assert.match(view, /recompute: true,\s*expected_source_revision: readiness.revision/);
   const header = readFileSync(new URL("plotting/PlotHeader.tsx", editor), "utf8");

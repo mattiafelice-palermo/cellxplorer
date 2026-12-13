@@ -1,3 +1,4 @@
+import { useLayoutEffect } from "react";
 import { LegendControls } from "./LegendControls";
 import {
   Accordion,
@@ -194,6 +195,14 @@ export function PlotStylePanel({
   const [referenceInitialId, setReferenceInitialId] = useState<string | null>(null);
   const [pendingAnchor, setPendingAnchor] = useState<{ anchor: string; nonce: number } | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    if (!opened || !panelRef.current) return;
+    const panel = panelRef.current;
+    const bounds = panel.getBoundingClientRect();
+    if (bounds.right > window.innerWidth || bounds.bottom > window.innerHeight || bounds.top < 0) {
+      panel.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }, [opened]);
   const [expandedSections, setExpandedSections] = useState<string[]>(() =>
     readRememberedPlotStyleSections(plotKey),
   );
@@ -450,7 +459,7 @@ export function PlotStylePanel({
       ref={panelRef}
       withBorder
       p="sm"
-      style={{ width: 310, flexShrink: 0, minHeight: 0, maxHeight: 590, display: "flex", flexDirection: "column", overflow: "hidden" }}
+      style={{ width: 310, flexShrink: 0, minHeight: 0, maxHeight: "min(590px, calc(100dvh - 120px))", display: "flex", flexDirection: "column", overflow: "hidden" }}
     >
       <Group
         data-plot-style-header
@@ -1056,13 +1065,6 @@ export function PlotStylePanel({
                   onCommit={(value) => setStyle((next) => void (next.tick_font_size = value ?? 12))}
                 />
               </Group>
-              <DebouncedNumberInput
-                label="Legend size"
-                min={5}
-                max={32}
-                value={style.legend_font_size}
-                onCommit={(value) => setStyle((next) => void (next.legend_font_size = value ?? 12))}
-              />
               <Select
                 label="Tick marks"
                 data={[

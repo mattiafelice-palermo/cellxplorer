@@ -478,7 +478,7 @@ export function useRateCapabilityResult(
       try {
         return await post<RateCapabilityResult>(
           `/api/analyses/${analysisId}/rate-capability`,
-          { spec, expected_source_revision: familyActivity.sourceRevision, cache_only: familyActivity.cacheOnly, job_token: familyActivity.cacheOnly ? undefined : token },
+          { spec, display_available: true, expected_source_revision: familyActivity.sourceRevision, cache_only: familyActivity.cacheOnly, job_token: familyActivity.cacheOnly ? undefined : token },
         );
       } finally {
         window.setTimeout(() => {

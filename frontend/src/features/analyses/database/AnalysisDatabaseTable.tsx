@@ -125,8 +125,13 @@ function humanize(value: string): string {
   return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
 }
 
+// SQLite timestamps without a zone are UTC. Date filters use local days.
+function analysisDate(value: string) {
+  return new Date(/(?:Z|[+-]\d\d:?\d\d)$/i.test(value) ? value : value + "Z");
+}
+
 function formatDate(value: string): string {
-  const date = new Date(value);
+  const date = analysisDate(value);
   return Number.isNaN(date.getTime()) ? "-" : date.toLocaleString();
 }
 
@@ -139,7 +144,7 @@ function sampleCount(row: AnalysisSummary): number {
 }
 
 function dateMatches(value: string, from: string, to: string): boolean {
-  const timestamp = new Date(value).getTime();
+  const timestamp = analysisDate(value).getTime();
   if (from && timestamp < new Date(`${from}T00:00:00`).getTime()) return false;
   if (to && timestamp > new Date(`${to}T23:59:59.999`).getTime()) return false;
   return true;
@@ -183,8 +188,8 @@ function sortValue(row: AnalysisSummary, column: ColumnKey): string | number {
   if (column === "samples") return sampleCount(row);
   if (column === "plots") return savedPlots(row).length;
   if (column === "folder") return (row.folder?.name ?? "").toLocaleLowerCase();
-  if (column === "created") return new Date(row.created_at).getTime();
-  return new Date(row.modified_at).getTime();
+  if (column === "created") return analysisDate(row.created_at).getTime();
+  return analysisDate(row.modified_at).getTime();
 }
 
 function SampleSummary({

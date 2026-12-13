@@ -327,7 +327,7 @@ def require_current(db: Session, spec: dict, expected: str | None = None) -> str
 # A parsed registration does not guarantee that the worker could actually
 # read its data. A disconnected source with a complete cache is still usable.
 _WITHHELD = {
-    "continuation_source_missing", "cache_missing", "source_online_only", "missing_reference",
+    "continuation_source_missing", "cache_missing", "source_online_only", "missing_reference", "sample_unavailable",
     "protocol_mapping_cache_missing", "protocol_mapping_unavailable",
 }
 

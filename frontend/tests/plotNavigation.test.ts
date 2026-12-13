@@ -408,3 +408,18 @@ test("Escape discards the whole drag, and a fresh press commits once without liv
     }
   }
 });
+
+test("Cycles can restore both Y axes across a live update and forget the right zoom on reset", () => {
+  const memory = createZoomMemory();
+  memory.armOnPointerDown();
+  memory.onRelayout({ "xaxis.range": [5, 20], "yaxis.range": [2, 4], "yaxis2.range": [96, 99] }, "ce", true, "right");
+  const updated = memory.apply({ yaxis2: { side: "right" } }, "ce", true);
+  assert.deepEqual(updated.yaxis2?.range, [96, 99]);
+  memory.armOnPointerDown();
+  memory.onRelayout({ "yaxis2.range[0]": 94, "yaxis2.range[1]": 98 }, "ce", true, "right");
+  const right = memory.apply({ yaxis2: {} }, "ce", true);
+  assert.deepEqual(right.yaxis2?.range, [94, 98]);
+  assert.deepEqual(right.yaxis?.range, [2, 4]);
+  memory.reset();
+  assert.equal(memory.apply({ yaxis2: {} }, "ce", true).yaxis2?.autorange, true);
+});

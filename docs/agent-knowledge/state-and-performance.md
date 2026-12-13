@@ -2262,6 +2262,21 @@ down with `cancel_futures=True`.
 
 ## Serving a cached analysis result
 
+The registered revision and the location of its original file are independent.
+An offline original with sufficient cached data remains usable. Build the offline
+callout from stored availability on the first result as well as a cache hit.
+An editor request binds to a revision and can explicitly request a view of
+available samples. If a worker reports missing required inputs, recompute on
+whole remaining entries inside the original revision guard. Drop a replicate
+group as a unit if any required member is unavailable. The omitted-entry notice
+and lack of a publication signature prevent reusing this view as a complete
+result. Configuration saves are independent. Never opt background preparation,
+provenance writes, portable reports or exports into this display path.
+
+Idle saved-plot preparation remembers failed plot identities for the session.
+A changed plot or source signature, explicit rebuild or targeted invalidation
+can retry. Polling alone must never keep adding jobs for an unavailable plot.
+
 The active Time/Capacity card admits one idle per-Cell preparation batch through
 `useTimeCapacityProgressiveWarmup.ts` and `timeCapacityWarmupPolicy.ts` (Spec 058, superseding
 the Spec 057 overlapping-window sweep). The `/time-capacity/prepare` endpoint builds exact sorted
