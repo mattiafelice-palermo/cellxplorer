@@ -471,7 +471,7 @@ export default function App({
       data-workspace-style={workspaceStyle}
       header={{ height: 52 * uiZoom + (customCaption ? CAPTION_HEIGHT : 0) }}
       navbar={{
-        width: 290 * uiZoom,
+        width: 255 * uiZoom,
         breakpoint: "xs",
         collapsed: { desktop: navbarCollapsed, mobile: navbarCollapsed },
       }}

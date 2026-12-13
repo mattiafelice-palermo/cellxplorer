@@ -324,7 +324,7 @@ The application shell is an invariant:
   and the sticky table scroll control. Preserve forced colors. Keep Mantine's
   native viewport at `scrollbar-width: none` so its managed thumbs never compete
   with a second set of native arrows.
-- navigation width: 290 px before UI zoom. The three main links use 16 px labels and 20 px
+- navigation width: 255 px before UI zoom. The three main links use 16 px labels and 20 px
   icons. Settings uses a 15 px label and an 18 px icon beside the interface zoom control;
 - main content padding: `md`;
 - The displayed 100% corresponds to a CSS zoom of 0.9. Use `interfaceScale` from
