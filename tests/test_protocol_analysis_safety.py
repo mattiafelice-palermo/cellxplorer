@@ -4,6 +4,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fastapi import HTTPException
@@ -18,7 +19,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 from app.db import Base
 from app.models import Analysis, Cell, SourceFile, Test, TestFile
 from app.routers import analyses
-from app.services import analysis_engine, cache_maintenance
+from app.services import analysis_engine, analysis_refresh, cache_maintenance, scanner
 from tests.db_template import copy_schema  # noqa: E402
 
 
@@ -72,6 +73,93 @@ class ProtocolAnalysisSafetyTests(unittest.TestCase):
             self.db.flush()
             self.db.add(TestFile(test_id=test.id, file_id=source.id, position=position))
         return cell
+
+    def _registered_sources(self):
+        sources = [
+            source for cell in (self.multi, self.single)
+            for source in analysis_engine.cell_ordered_hashes(self.db, cell)[1]
+        ]
+        for source in sources:
+            source.parse_status = "parsed"
+        return sources
+
+    def test_editor_receives_registered_extent_and_specific_failure_with_its_recipe(self):
+        # The editor needs the whole ordered chain, including earlier sources.
+        head, tail, single = self._registered_sources()
+        head.cycle_count, tail.cycle_count, single.cycle_count = 15, 30, 20
+        self.db.commit()
+        ready = analyses.get_analysis(self.analysis.id, self.db)["source_snapshot"]
+        self.assertEqual(ready["maximum"], 45)
+        self.assertIsNone(ready["status"])
+        tail.parse_status = "error"
+        self.db.commit()
+        failed = analyses.get_analysis(self.analysis.id, self.db)["source_snapshot"]
+        self.assertEqual(failed["status"], "needs_attention")
+        self.assertEqual(failed["issues"], [
+            {"cell_id": self.multi.id, "name": self.multi.name, "reason": "read_error"},
+        ])
+
+    def test_previous_inputs_remain_navigable_after_a_peer_fails_but_cannot_be_published(self):
+        spec = self.analysis.spec
+        _, peer, first = self._registered_sources()
+        first.cycle_count = 45
+        first.nominal_capacity_mah = 11
+        self.db.commit()
+        start = analysis_refresh.snapshot(self.db, spec)
+        batch = analysis_refresh.RefreshBatch()
+        batch.begin(self.db, [
+            {"id": first.id, "cell_id": self.single.id, "hash": first.hash},
+            {"id": peer.id, "cell_id": self.multi.id, "hash": peer.hash},
+        ])
+        try:
+            analysis_refresh.retain_before_replacement(self.db, first)
+            first.hash, first.cycle_count, first.nominal_capacity_mah = "d" * 64, 70, 22
+            self.db.commit()
+            request = SimpleNamespace(spec=spec, expected_source_revision=start["revision"])
+
+            @analyses._stable_output(editor=True)
+            def read_view(req, db):
+                cell = db.get(Cell, self.single.id)
+                hashes, sources = analysis_engine.cell_ordered_hashes(db, cell)
+                self.assertEqual(hashes, ["c" * 64])
+                self.assertEqual(sources[0].cycle_count, 45)
+                self.assertEqual(analysis_engine.cell_nominal_capacity_mah(cell, {}), 11)
+                self.assertFalse(analysis_engine.request_reparse_allowed(sources[0]))
+                with patch.object(analysis_engine, "_bounded_source_stats", side_effect=AssertionError):
+                    analysis_engine.source_status_badges(db, cell, sources)
+                peer_hashes, _ = analysis_engine.cell_ordered_hashes(db, db.get(Cell, self.multi.id))
+                self.assertEqual(peer_hashes, ["a" * 64, "b" * 64])
+
+            read_view(request, self.db)
+            self.assertNotIn("previous_sources", self.db.info)
+        finally:
+            batch.finish(self.db, {first.id})
+        with sessionmaker(bind=self.database, expire_on_commit=False)() as reopened:
+            previous = analysis_refresh.snapshot(reopened, spec, explain=True)
+            self.assertTrue(previous["previous"])
+            self.assertEqual(previous["maximum"], 45)
+            self.assertEqual(previous["revision"], start["revision"])
+            self.assertEqual(previous["status"], "needs_attention")
+            read_view(request, reopened)
+            with self.assertRaises(HTTPException):
+                analyses.export_time_capacity_data(self.analysis.id, request, db=reopened)
+            with self.assertRaises(HTTPException):
+                write = SimpleNamespace(**vars(request), save_provenance=True)
+                analyses.compute_analysis(self.analysis.id, write, db=reopened)
+            self.assertIn("c" * 64, analysis_refresh.retained_hashes(reopened))
+            with patch.object(cache_maintenance, "_source_file_state", return_value=(True, False)):
+                labels = cache_maintenance._source_labels(reopened)
+                self.assertFalse(labels["c" * 64]["source_available"])
+                self.assertTrue(labels["d" * 64]["source_available"])
+            with self.assertRaises(PermissionError):
+                cache_maintenance.cleanup_offender(reopened, "scientific", "c" * 64, force=True)
+            with patch.object(scanner, "_remove_replaced_cache") as cleanup:
+                analysis_refresh.settle(reopened, {peer.id})
+                cleanup.assert_called_once_with(reopened, "c" * 64, "")
+            self.assertFalse(analysis_refresh.retained_hashes(reopened))
+            self.assertEqual(analysis_refresh.snapshot(reopened, spec)["maximum"], 70)
+            with self.assertRaises(HTTPException):
+                read_view(request, reopened)
 
     def test_support_predicate_reports_only_multi_source_cells(self):
         detail = analysis_engine.protocol_analysis_guard(

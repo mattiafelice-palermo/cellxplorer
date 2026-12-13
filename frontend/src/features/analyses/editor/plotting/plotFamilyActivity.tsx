@@ -3,6 +3,8 @@ import { estimatedPreloadedViewMemoryBytes } from "../policies/analysisFamilyRet
 
 export type PlotFamilyActivity = {
   enabled: boolean;
+  publishable?: boolean;
+  sourceRevision?: string;
   cacheOnly: boolean;
   onSettled?: (estimatedBytes?: number) => void;
 };

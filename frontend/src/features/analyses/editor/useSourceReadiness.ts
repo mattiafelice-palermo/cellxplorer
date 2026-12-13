@@ -1,53 +1,56 @@
 import { useLayoutEffect, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { post, type AnalysisSpec } from "../../../api";
+import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { post, type AnalysisFull, type AnalysisSourceSnapshot, type AnalysisSpec } from "../../../api";
 import { discardScientificResults, readinessOptions } from "../workspace/analysisQueryCache";
 
-type Snapshot = {
-  revision: string;
-  maximum: number;
-  status: "preparing_data" | "needs_attention" | null;
-};
+function references(spec?: AnalysisSpec | null) {
+  return (spec?.selection?.entries ?? []).map(({ kind, ref_id }) => ({ kind, ref_id }));
+}
 
-/** The selection, source revision and programmed extent must travel together.
- * The library picker can be stale or still loading when a notice is opened. */
+/** The saved recipe already carries its registered revision. Only a different
+ * draft selection needs a metadata request. Neither path opens a source file. */
 export function useSourceReadiness(
-  analysisId: number, spec: AnalysisSpec | null, visible: boolean, clearRendered: () => void,
+  analysisId: number, spec: AnalysisSpec | null, analysis: UseQueryResult<AnalysisFull>, clearRendered: () => void,
 ) {
   const client = useQueryClient();
-  const entries = (spec?.selection.entries ?? []).map(({ kind, ref_id }) => ({ kind, ref_id }));
-  const enabled = visible && entries.length > 0;
-  // Derive the new key before rendering any controls, not in an effect.
-  const [session, setSession] = useState({ enabled, activation: 0 });
-  if (session.enabled !== enabled) {
-    setSession({ enabled, activation: session.activation + Number(enabled) });
-  }
-  const query = useQuery({
-    ...readinessOptions(analysisId, entries, session.activation),
-    queryFn: ({ signal }) => post<Snapshot>("/api/analysis-readiness", entries, { signal }),
-    enabled,
-    refetchOnMount: "always",
-    refetchInterval: (q) => q.state.data?.status === "preparing_data" ? 500 : 3000,
+  const entries = references(spec);
+  const scope = JSON.stringify([analysisId, entries]);
+  const saved = analysis.data?.source_snapshot;
+  const useSaved = Boolean(saved && JSON.stringify(references(analysis.data?.spec)) === JSON.stringify(entries));
+  const draft = useQuery({
+    ...readinessOptions(analysisId, entries),
+    queryFn: ({ signal }) => post<AnalysisSourceSnapshot>("/api/analysis-readiness", entries, { signal }),
+    enabled: !useSaved && entries.length > 0,
     retry: 1,
   });
-  const [accepted, setAccepted] = useState<string | null>(null);
-  const current = query.data;
-  const revision = query.isFetchedAfterMount && !query.isError && current && !current.status
-    ? current.revision : null;
+  const query = useSaved ? analysis : draft;
+  const current = useSaved ? saved : draft.data;
+  const selected = entries.length > 0;
+  const verified = selected && current && (!current.status || current.previous) ? current : undefined;
+  const [accepted, setAccepted] = useState<{ scope: string; snapshot: AnalysisSourceSnapshot }>();
+  const retained = accepted?.scope === scope ? accepted.snapshot : undefined;
+
   useLayoutEffect(() => {
-    if (!enabled || revision === accepted) return;
-    // Drop retained plots before any new family mounts. Cancelled query
-    // responses must not put an earlier revision back into the live editor.
+    if (verified && verified.revision === retained?.revision) return;
+    if (!verified && (!accepted || retained)) return;
+    // A changed selection cannot inherit a plot. For the same selection keep
+    // the entire editor intact until a different complete revision arrives.
     discardScientificResults(client, analysisId);
     clearRendered();
-    setAccepted(revision);
-  }, [accepted, analysisId, clearRendered, client, enabled, revision]);
+    setAccepted(verified ? { scope, snapshot: verified } : undefined);
+  }, [accepted, analysisId, clearRendered, client, retained, scope, verified]);
+
   return {
-    waiting: enabled && (!revision || revision !== accepted),
-    updating: (session.activation > 0 && !query.isFetchedAfterMount) || Boolean(current?.status),
-    failed: query.isError || current?.status === "needs_attention",
-    retry: query.refetch,
-    maximum: current?.maximum || null,
-    revision: revision ?? undefined,
+    scope,
+    waiting: selected && (query.isError || query.isFetching || Boolean(current?.status) ||
+      !verified || verified.revision !== retained?.revision),
+    readable: Boolean(retained && verified && verified.revision === retained.revision),
+    updating: selected && current?.status === "preparing_data",
+    failed: selected && current?.status === "needs_attention",
+    unavailable: selected && query.isError,
+    issues: current?.issues,
+    retry: () => void query.refetch(),
+    maximum: retained?.maximum || null,
+    revision: retained?.revision,
   };
 }

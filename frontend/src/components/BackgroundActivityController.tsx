@@ -19,7 +19,7 @@ import { get, getMcpChanges, getMcpSettings, getMcpTasks, type BackgroundJob, ty
 import { APP_BRANDING } from "../appChannel";
 import { isTauriApp } from "../downloads";
 import {
-  invalidateAnalysisQueries,
+  refreshRegisteredSources,
   invalidateSourceScientificQueries,
 } from "../features/analyses/workspace/analysisQueryCache";
 import {
@@ -152,6 +152,7 @@ export function BackgroundActivityController({
   );
   const handledSourceCheckJob = useRef<number | null>(null);
   const handledSourceChangingState = useRef("");
+  const sourceJobTransitions = useRef<string>();
   const backgroundJobSnapshots = useRef(new Map<number, string>());
   const lastImportCacheRefreshAt = useRef(0);
 
@@ -170,6 +171,14 @@ export function BackgroundActivityController({
         void queryClient.invalidateQueries({ queryKey });
       });
     };
+    // The existing jobs feed also covers scheduled updates started by the
+    // sidecar. A terminal transition releases a pending view even on failure.
+    const transition = jobs.filter(job => job.kind === "source_check_update")
+      .map(job => [job.id, job.status, Boolean(job.counters?.updated)].join("/")).join(",");
+    if (sourceJobTransitions.current !== undefined && sourceJobTransitions.current !== transition) {
+      void refreshRegisteredSources(queryClient);
+    }
+    sourceJobTransitions.current = transition;
     const plan = backgroundImportRefreshPlan(
       backgroundJobSnapshots.current,
       jobs,
@@ -192,6 +201,7 @@ export function BackgroundActivityController({
       refresh([["cells"], ["files"]]);
     }
     if (plan.cacheTerminal) {
+      void refreshRegisteredSources(queryClient);
       refresh([["cells"], ["files"], ["activity"], ["background-jobs"]]);
     }
   }, [backgroundJobs.data, queryClient]);
@@ -227,7 +237,7 @@ export function BackgroundActivityController({
       const state = [job.id, job.deferred ?? 0, job.phase].join(":");
       if (handledSourceChangingState.current !== state) {
         handledSourceChangingState.current = state;
-        void queryClient.invalidateQueries({ queryKey: ["analysis-readiness"] });
+        if (job.update_after_check && job.phase === "updating") void refreshRegisteredSources(queryClient);
         queryClient.invalidateQueries({ queryKey: ["cells"] });
         queryClient.invalidateQueries({ queryKey: ["cell"] });
       }
@@ -245,7 +255,7 @@ export function BackgroundActivityController({
     queryClient.invalidateQueries({ queryKey: ["analyses"] });
     // Source adoption can affect any analysis that references the changed
     // Cell, not only the currently visible tab.
-    void invalidateAnalysisQueries(queryClient);
+    if (job.update_after_check) void refreshRegisteredSources(queryClient);
     if (job.update_after_check && job.ready_cell_ids?.length) {
       void invalidateSourceScientificQueries(queryClient, {
         cellIds: job.ready_cell_ids,
@@ -368,7 +378,7 @@ export function BackgroundActivityController({
             setActivityOpen(false);
             // The editor can already be mounted behind the activity center.
             // Retire its old readiness answer before exposing the workspace.
-            void queryClient.resetQueries({ queryKey: ["analysis-readiness", id] });
+            void refreshRegisteredSources(queryClient, id);
             const query = new URLSearchParams();
             if (view?.tab) query.set("tab", view.tab);
             if (view?.plot) query.set("plot", view.plot);

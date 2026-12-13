@@ -193,6 +193,13 @@ def _source_labels(db: Session) -> dict[str, dict[str, Any]]:
             "source_available": present and not online_only,
             "source_online_only": online_only,
         }
+    # A previous revision is still in use, even after its live SourceFile
+    # moves on. Give inventory, automatic cleanup and the budget the same view.
+    from .analysis_refresh import retained_hashes
+
+    for digest in retained_hashes(db):
+        entry = labels.setdefault(digest, {"label": "Previous analysis data"})
+        entry["source_available"] = False
     return labels
 
 
@@ -345,6 +352,9 @@ def cleanup_eligible_scientific(db: Session) -> dict[str, int]:
 
 def cleanup_offender(db: Session, kind: str, identifier: str, *, force: bool = False) -> int:
     if kind == "scientific":
+        from .analysis_refresh import retained_hashes
+        if identifier in retained_hashes(db):
+            raise PermissionError("This cache is in use by an analysis update.")
         source = db.query(SourceFile).filter(SourceFile.hash == identifier).one_or_none()
         present, online_only = _source_file_state(source.path) if source else (True, False)
         if source and (not present or online_only) and not force:
