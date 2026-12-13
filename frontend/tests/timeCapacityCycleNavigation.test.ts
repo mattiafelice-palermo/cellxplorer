@@ -210,7 +210,10 @@ test("cycle navigation keeps endpoint actions inside the fields and the window m
   assert.match(source, /extreme="first"/);
   assert.match(source, /extreme="last"/);
   assert.match(source, /leftSectionPointerEvents="all"/);
-  assert.doesNotMatch(source, /rightSectionPointerEvents="all"/);
+  const endpoint = source.slice(source.indexOf("function DraftCycleNumberInput"), source.indexOf("function withControlTooltip"));
+  assert.doesNotMatch(endpoint, /rightSectionPointerEvents="all"/);
+  assert.match(source, /rightSection=\{compactField \? syntaxHelp : undefined\}/);
+  assert.match(source, /placeholder=\{compactField \? "Specific cycles"/);
   assert.match(source, /IconPlayerTrackPrev/);
   assert.match(source, /IconPlayerTrackNext/);
   assert.match(source, /Specific cycle/);

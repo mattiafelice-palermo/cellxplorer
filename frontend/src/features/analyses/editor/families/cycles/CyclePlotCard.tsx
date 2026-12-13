@@ -1117,7 +1117,6 @@ export function cyclePlotLayout(
       },
       ...axisLayout(style.y_axis, yRange),
       ...timeAxisRange(quantity, style.y_axis, yRange),
-      automargin: true,
     },
     ...(showCeOverlay
       ? {
@@ -1135,7 +1134,6 @@ export function cyclePlotLayout(
             linecolor: style.frame_color,
             linewidth: style.frame_width,
             ...tickLayout(style, style.y2_axis),
-            automargin: true,
             ...axisLayout(style.y2_axis, y2Range),
           },
         }

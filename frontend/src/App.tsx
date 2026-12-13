@@ -52,7 +52,10 @@ import { CacheWarmupCoordinator } from "./features/analyses/editor/artifacts/Cac
 import { BetaBootstrapCoordinator } from "./components/BetaBootstrapCoordinator";
 import { QuickSettingsMenu, PAUSE_QUERY_KEY } from "./components/QuickSettingsMenu";
 import { WhatsNewCoordinator } from "./components/WhatsNewCoordinator";
-import { readWorkspaceStyle, saveWorkspaceStyle, WorkspaceStyleContext } from "./workspaceStyle";
+import {
+  interfaceScale, MAX_UI_ZOOM, MIN_UI_ZOOM, readWorkspaceStyle, readZoomPercent,
+  saveWorkspaceStyle, saveZoomPercent, WorkspaceStyleContext,
+} from "./workspaceStyle";
 import { AnalysisWorkspaceTabs } from "./features/analyses/workspace/AnalysisWorkspaceTabs";
 import { addDebugEvent, getDebugEvents } from "./debug";
 import { CAPTION_HEIGHT, DesktopTitleBar, useDesktopCaption } from "./components/DesktopTitleBar";
@@ -79,9 +82,6 @@ const ProjectsPage = lazy(() =>
 const SettingsPage = lazy(() =>
   import("./pages/SettingsPage").then((module) => ({ default: module.SettingsPage })),
 );
-
-const MIN_UI_ZOOM = 0.7;
-const MAX_UI_ZOOM = 1.6;
 
 function RouteLoadingFallback() {
   return (
@@ -143,10 +143,8 @@ export default function App({
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [navbarCollapsed, setNavbarCollapsed] = useState(false);
   const [workspaceStyle, setWorkspaceStyle] = useState(readWorkspaceStyle);
-  const [uiZoom, setUiZoom] = useState(() => {
-    const stored = Number(window.localStorage.getItem("cellxplorer-ui-zoom"));
-    return Number.isFinite(stored) && stored >= MIN_UI_ZOOM && stored <= MAX_UI_ZOOM ? stored : 1;
-  });
+  const [zoomPercent, setZoomPercent] = useState(readZoomPercent);
+  const uiZoom = interfaceScale(zoomPercent);
   const databaseStatus = useQuery(startupStatusOptions(
     (signal) => get<DatabaseStatus>("/api/database/status", { signal }),
   ));
@@ -203,13 +201,13 @@ export default function App({
   useEffect(() => {
     document.documentElement.style.removeProperty("zoom");
     document.documentElement.style.setProperty("--cellxplorer-ui-zoom", String(uiZoom));
-    window.localStorage.setItem("cellxplorer-ui-zoom", String(uiZoom));
+    saveZoomPercent(zoomPercent);
     const timer = window.setTimeout(() => window.dispatchEvent(new Event("resize")), 60);
     return () => window.clearTimeout(timer);
-  }, [uiZoom]);
-  const zoomLabel = Math.round(uiZoom * 100) + "%";
+  }, [uiZoom, zoomPercent]);
+  const zoomLabel = zoomPercent + "%";
   const adjustZoom = useCallback((steps: number) => {
-    setUiZoom((current) => Math.min(MAX_UI_ZOOM, Math.max(MIN_UI_ZOOM, (Math.round(current * 10) + steps) / 10)));
+    setZoomPercent((current) => Math.min(MAX_UI_ZOOM, Math.max(MIN_UI_ZOOM, current + steps * 10)));
   }, []);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -237,7 +235,7 @@ export default function App({
         adjustZoom(-1);
       } else if (event.key === "0") {
         event.preventDefault();
-        setUiZoom(1);
+        setZoomPercent(100);
       }
     };
     const onWheel = (event: WheelEvent) => {
@@ -623,20 +621,20 @@ export default function App({
             <Group role="group" aria-label="Interface zoom" className="cx-interface-zoom" gap={0} wrap="nowrap">
               <Tooltip label="Zoom out (Ctrl + Minus)" withArrow>
                 <ActionIcon variant="subtle" color="gray" aria-label="Zoom out interface"
-                  disabled={uiZoom <= MIN_UI_ZOOM} onClick={() => adjustZoom(-1)}>
+                  disabled={zoomPercent <= MIN_UI_ZOOM} onClick={() => adjustZoom(-1)}>
                   <IconMinus size={16} />
                 </ActionIcon>
               </Tooltip>
               <Tooltip label="Reset zoom to 100% (Ctrl + 0)" withArrow>
                 <Button variant="subtle" color="gray" size="xs" w={52} px={0}
                   aria-label={zoomLabel + " interface zoom. Reset to 100%"}
-                  onClick={() => setUiZoom(1)}>
+                  onClick={() => setZoomPercent(100)}>
                   {zoomLabel}
                 </Button>
               </Tooltip>
               <Tooltip label="Zoom in (Ctrl + Plus)" withArrow>
                 <ActionIcon variant="subtle" color="gray" aria-label="Zoom in interface"
-                  disabled={uiZoom >= MAX_UI_ZOOM} onClick={() => adjustZoom(1)}>
+                  disabled={zoomPercent >= MAX_UI_ZOOM} onClick={() => adjustZoom(1)}>
                   <IconPlus size={16} />
                 </ActionIcon>
               </Tooltip>

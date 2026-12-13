@@ -33,3 +33,30 @@ export function readFrameSaturation() {
 export function saveFrameSaturation(value: number) {
   try { window.localStorage.setItem(saturationKey, String(value)); } catch { /* Session only. */ }
 }
+
+// Stored percentages are relative to the compact interface. CSS zoom uses the
+// physical scale, including on portalled dialogs and the Plotly surfaces.
+export const MIN_UI_ZOOM = 70;
+export const MAX_UI_ZOOM = 160;
+const zoomKey = "cellxplorer-ui-zoom-percent";
+export function interfaceScale(percent: number) {
+  return (percent * 0.9) / 100;
+}
+
+export function readZoomPercent() {
+  try {
+    const saved = Number(window.localStorage.getItem(zoomKey));
+    if (saved >= MIN_UI_ZOOM && saved <= MAX_UI_ZOOM && saved % 10 === 0) return saved;
+    // The old app persisted 1 even when the user never adjusted zoom.
+    // Keep other explicit sizes as close as possible on the new scale.
+    const previous = Number(window.localStorage.getItem("cellxplorer-ui-zoom"));
+    if (previous >= 0.7 && previous <= 1.6 && previous !== 1) {
+      return Math.min(MAX_UI_ZOOM, Math.round(previous / interfaceScale(10)) * 10);
+    }
+  } catch { /* Use the default when storage is disabled. */ }
+  return 100;
+}
+
+export function saveZoomPercent(percent: number) {
+  try { window.localStorage.setItem(zoomKey, String(percent)); } catch { /* Session only. */ }
+}

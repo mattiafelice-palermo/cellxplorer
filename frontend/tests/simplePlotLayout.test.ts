@@ -11,6 +11,7 @@ import {
 } from "../src/features/analyses/editor/plotting/plotStyle.ts";
 import {
   hoverLabelLayout,
+  tickLayout,
   simpleCartesianLayout,
 } from "../src/features/analyses/editor/plotting/plotLayout.ts";
 import {
@@ -70,9 +71,21 @@ test("simple plot families apply manual ranges, ticks, title gaps, and legend ma
   assert.equal(layout.yaxis?.title && "standoff" in layout.yaxis.title
     ? layout.yaxis.title.standoff
     : undefined, 28);
+  assert.equal(layout.xaxis?.automargin, true);
+  assert.equal(layout.yaxis?.automargin, true);
   assert.equal(layout.legend?.orientation, "v");
   assert.equal(layout.legend?.x, 1.02);
   assert.equal(layout.margin?.r, 140);
+});
+
+test("Time/Capacity and Cycles reserve space for measured tick labels on all axes", () => {
+  const style = normalizePlotStyle({ ...DEFAULT_PLOT_STYLE, tick_font_size: 18, axis_title_size: 20 });
+  for (const axis of [style.x_axis, style.y_axis, style.y2_axis]) {
+    const ticks = tickLayout(style, { ...axis, tick_label_standoff: 9 });
+    assert.equal(ticks.automargin, true);
+    assert.equal(ticks.tickfont.size, 18);
+    assert.equal(ticks.ticklabelstandoff, 9);
+  }
 });
 
 test("categorical X layouts keep category ordering without applying numeric X controls", () => {

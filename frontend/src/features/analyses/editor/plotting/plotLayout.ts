@@ -34,7 +34,7 @@ export function plotAxisStyle(
     tickwidth: style.tick_width,
     tickcolor: style.frame_color,
     tickfont: { size: style.tick_font_size },
-    ...(axis ? { ticklabelstandoff: axis.tick_label_standoff } : {}),
+    ...(axis ? { automargin: true, ticklabelstandoff: axis.tick_label_standoff } : {}),
   };
 }
 
@@ -68,6 +68,9 @@ export function tickLayout(style: PlotStyle, axis: PlotStyle["x_axis"]) {
     tickwidth: style.tick_width,
     tickcolor: style.frame_color,
     tickfont: { size: style.tick_font_size },
+    // Plotly clamps title standoff to the available margin. Let measured
+    // tick labels grow that margin as the range, font or zoom changes.
+    automargin: true,
     ticklabelstandoff: axis.tick_label_standoff,
   };
 }

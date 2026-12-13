@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { startCellPreview } from "../src/cellPreviewSession.ts";
-import { readFrameSaturation, saveFrameSaturation, readWorkspaceStyle, saveWorkspaceStyle } from "../src/workspaceStyle.ts";
+import { interfaceScale, readZoomPercent, saveZoomPercent, readFrameSaturation, saveFrameSaturation, readWorkspaceStyle, saveWorkspaceStyle } from "../src/workspaceStyle.ts";
 
 test("the power menu choice survives reload, independently of appearance", () => {
   const storage = new Map([["mantine-color-scheme-value", "dark"]]);
@@ -13,6 +13,16 @@ test("the power menu choice survives reload, independently of appearance", () =>
   Object.defineProperty(globalThis, "window", { value: fake, configurable: true });
   try {
     assert.equal(readWorkspaceStyle(), "iris");
+    assert.equal(interfaceScale(readZoomPercent()), 0.9);
+    for (const [previous, expected] of [["0.9", 100], ["1", 100], ["1.2", 130], ["1.6", 160], ["oops", 100]] as const) {
+      storage.set("cellxplorer-ui-zoom", previous);
+      assert.equal(readZoomPercent(), expected);
+    }
+    saveZoomPercent(90);
+    assert.equal(readZoomPercent(), 90);
+    assert.equal(interfaceScale(readZoomPercent()), 0.81);
+    saveZoomPercent(100);
+    assert.equal(interfaceScale(readZoomPercent()), 0.9);
     assert.equal(readFrameSaturation(), 10);
     saveFrameSaturation(0);
     saveWorkspaceStyle("inset");
@@ -29,6 +39,8 @@ test("the power menu choice survives reload, independently of appearance", () =>
     assert.equal(storage.get("mantine-color-scheme-value"), "dark");
     Object.defineProperty(fake, "localStorage", { get() { throw Error("unavailable"); } });
     assert.doesNotThrow(() => saveWorkspaceStyle("inset"));
+    assert.doesNotThrow(() => saveZoomPercent(80));
+    assert.equal(readZoomPercent(), 100);
     assert.equal(readWorkspaceStyle(), "iris");
   } finally {
     if (original) Object.defineProperty(globalThis, "window", original);

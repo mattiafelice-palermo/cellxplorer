@@ -1086,7 +1086,24 @@ export function TimeCapacityCycleNavigation({
       : "Move cycle window";
   const previousDisabled = timeCapacityPreviousViewDisabled(config.cycles, history.length);
   const previousDisabledReason = "No previous cycle view";
-  const twoRowNavigation = navigationWidth === 0 || navigationWidth < 760;
+  // Reserve equal side columns around the actual controls (about 416 px).
+  // Collapse the labels before the 140 px compact field would hit the arrows.
+  const compactField = navigationWidth < 940;
+  const showNavigationLabel = navigationWidth >= 830;
+  const twoRowNavigation = navigationWidth < 720;
+  const syntaxHelp = (
+    <Tooltip
+      label="Enter one cycle (145), a comma-separated list (1, 5, 10), or a range (120-140). Combine values and ranges, then press Enter. Clear the field and press Enter to remove the selection."
+      multiline
+      w={300}
+      withArrow
+      events={{ hover: true, focus: true, touch: true }}
+    >
+      <ActionIcon size="sm" variant="subtle" aria-label="Specific cycle syntax">
+        <IconInfoCircle size={14} />
+      </ActionIcon>
+    </Tooltip>
+  );
 
   return (
     <Paper
@@ -1105,8 +1122,8 @@ export function TimeCapacityCycleNavigation({
         style={{
           display: "grid",
           gridTemplateColumns: twoRowNavigation
-            ? "repeat(2, minmax(0, 1fr))"
-            : "minmax(0, 1fr) minmax(0, max-content) minmax(0, 1fr)",
+            ? "minmax(0, 1fr) max-content"
+            : "minmax(0, 1fr) max-content minmax(0, 1fr)",
           gridTemplateAreas: twoRowNavigation ? '"left right" "center center"' : undefined,
           alignItems: "center",
           columnGap: 6,
@@ -1118,7 +1135,7 @@ export function TimeCapacityCycleNavigation({
           gap={4}
           align="center"
           justify="flex-start"
-          wrap="wrap"
+          wrap="nowrap"
           style={{
             minWidth: 0,
             width: "100%",
@@ -1176,6 +1193,18 @@ export function TimeCapacityCycleNavigation({
           >
             <IconHome size={15} />
           </NavigationIconAction>
+          {!hasBound || specificCyclesActive ? (
+            <Tooltip label={!hasBound ? disabledReason : "Specific cycles are selected. Cycle navigation remains available."} withArrow>
+              <Text size="xs" c="dimmed" ml="auto" truncate>
+                {!hasBound ? (compactField ? "Pending" : "Cycle extent pending")
+                  : (compactField ? "Selected" : "Specific cycles selected")}
+              </Text>
+            </Tooltip>
+          ) : showNavigationLabel && (
+            <Text size="xs" fw={700} ml="auto" style={{ whiteSpace: "nowrap" }}>
+              Cycle navigation
+            </Text>
+          )}
         </Group>
 
         <Group
@@ -1188,13 +1217,11 @@ export function TimeCapacityCycleNavigation({
             width: "100%",
             maxWidth: "100%",
             justifySelf: "stretch",
+            justifyContent: "safe center",
             overflowX: twoRowNavigation ? "auto" : undefined,
             gridArea: twoRowNavigation ? "center" : undefined,
           }}
         >
-          <Text size="xs" fw={700} style={{ flex: "0 0 auto" }}>
-            Cycle navigation
-          </Text>
           {withControlTooltip(
             "Cycle window size",
             <Select
@@ -1326,27 +1353,13 @@ export function TimeCapacityCycleNavigation({
               <IconChevronsRight size={14} />
             </NavigationSegmentButton>
           </Button.Group>
-          {specificCyclesActive && (
-            <Tooltip label="Specific cycles are selected; cycle navigation remains available." withArrow>
-              <Text size="xs" c="dimmed" style={{ flex: "0 1 auto" }}>
-                Specific cycles selected
-              </Text>
-            </Tooltip>
-          )}
-          {!hasBound && (
-            <Tooltip label={disabledReason} withArrow>
-              <Text size="xs" c="dimmed" style={{ flex: "0 1 auto" }}>
-                Cycle extent pending
-              </Text>
-            </Tooltip>
-          )}
         </Group>
 
         <Group
           gap={4}
           align="center"
           justify="flex-end"
-          wrap="wrap"
+          wrap="nowrap"
           style={{
             minWidth: 0,
             width: "100%",
@@ -1354,24 +1367,19 @@ export function TimeCapacityCycleNavigation({
             gridArea: twoRowNavigation ? "right" : undefined,
           }}
         >
-          <Text size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }}>
-            Specific cycle
-          </Text>
-          <Tooltip
-            label="Enter one cycle (145), a comma-separated list (1, 5, 10), or a range (120-140). Combine values and ranges, then press Enter. Clear the field and press Enter to remove the selection."
-            multiline
-            w={300}
-            withArrow
-          >
-            <ActionIcon size="sm" variant="subtle" aria-label="Specific cycle syntax">
-              <IconInfoCircle size={14} />
-            </ActionIcon>
-          </Tooltip>
+          {!compactField && (
+            <>
+              <Text size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }}>Specific cycle</Text>
+              {syntaxHelp}
+            </>
+          )}
           {withControlTooltip(
             "Specific cycle",
             <TextInput
               aria-label="Specific cycle"
-              placeholder="145, 1, 5, 120-140"
+              placeholder={compactField ? "Specific cycles" : "145, 1, 5, 120-140"}
+              rightSection={compactField ? syntaxHelp : undefined}
+              rightSectionPointerEvents="all"
               value={specificCyclesDraft}
               onChange={(event) => setSpecificCyclesDraft(event.currentTarget.value)}
               onKeyDown={(event) => {
@@ -1381,7 +1389,7 @@ export function TimeCapacityCycleNavigation({
                 }
               }}
               size="xs"
-              w={132}
+              w={compactField ? 140 : 132}
               disabled={!hasBound}
             />,
             !hasBound,

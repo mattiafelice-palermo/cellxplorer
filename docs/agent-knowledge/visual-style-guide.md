@@ -324,9 +324,12 @@ The application shell is an invariant:
   and the sticky table scroll control. Preserve forced colors. Keep Mantine's
   native viewport at `scrollbar-width: none` so its managed thumbs never compete
   with a second set of native arrows.
-- navigation width: 290 px before UI zoom;
+- navigation width: 290 px before UI zoom. The three main links use 16 px labels and 20 px
+  icons. Settings uses a 15 px label and an 18 px icon beside the interface zoom control;
 - main content padding: `md`;
-- UI zoom applies to chrome/layout, not to scientific export dimensions.
+- The displayed 100% corresponds to a CSS zoom of 0.9. Use `interfaceScale` from
+  `workspaceStyle.ts` for the conversion. The sidebar, keyboard and wheel share one
+  remembered percentage. Keep scientific export dimensions independent of UI zoom.
 - Mantine modals portal outside App's zoomed surfaces. Their shared `app.css` inner wrapper
   applies `--cellxplorer-ui-zoom` once; viewport dimensions and offsets are divided by that
   factor. Import-shell viewport height must use the same compensation. Do not increase loader
@@ -374,8 +377,11 @@ normalization base for partial styles in saved plots, drafts and imported report
 - white paper and plot background;
 - 2.5 px solid lines;
 - markers hidden by default, 5 px when enabled;
-- grid on, zero line off, frame off;
-- new full-size plots use 14 px ticks and legend text, 17 px axis titles and a derived 20 px export title;
+- new full-size plots use a 2 px #616161 frame, no grid, zero line or legend by default,
+  18 px ticks, 14 px legend text and 20 px axis titles;
+- use Plotly automatic margins through `tickLayout` and `plotAxisStyle`. Fixed margins
+  alone cause Plotly to reduce the configured title gap, which can overlap wide tick labels.
+  Keep the configured gap and measure the rendered text when testing changes;
 - legacy normalization retains 12 px ticks and legend text and 14 px axis titles;
 - no automatic dark-mode recoloring of traces or paper.
 
