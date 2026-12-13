@@ -28,6 +28,10 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.91 - 2026-12-13
+
+- Give Iris and Inset a softer matte frame. Restore scrollbar colors, the lower table edge and the fade beside Actions in packaged builds. Keep setup visible during upgrades.
+
 ## 0.29.0-alpha.90 - 2026-12-13
 
 - Choose Iris or Inset from the power menu. Cell previews clear when scrolling, and interactive setup restores its window after removing an older installation.

@@ -292,22 +292,22 @@ Var ReinstallPageCheck
 ; section can generate the current setup's uninstaller under $PLUGINSDIR.
 Var RunCurrentUninstaller
 
-; Hide only for the lifetime of the child. Bringing a minimized window to
-; the front alone leaves the user looking at a taskbar button.
+; Keep setup on screen throughout removal. Once a hidden parent has lost
+; foreground activation, SW_RESTORE can leave it behind another application.
 !macro CxRunPreviousUninstaller
-  ${IfNot} ${Silent}
-  ${AndIf} $PassiveMode <> 1
-  ${AndIf} $UpdateMode <> 1
-    HideWindow
-  ${EndIf}
   ClearErrors
   ExecWait '$R1' $0
   ${IfThen} ${Errors} ${|} StrCpy $0 2 ${|}
   ${IfNot} ${Silent}
   ${AndIf} $PassiveMode <> 1
   ${AndIf} $UpdateMode <> 1
-    ShowWindow $HWNDPARENT ${SW_RESTORE}
-    BringToFront
+    System::Call 'user32::IsIconic(p $HWNDPARENT)i.r1'
+    ${If} $1 <> 0
+      ShowWindow $HWNDPARENT ${SW_RESTORE}
+    ${EndIf}
+    ${If} $WixMode = 1
+      BringToFront
+    ${EndIf}
   ${EndIf}
 !macroend
 Page custom PageReinstall PageLeaveReinstall
@@ -1232,12 +1232,32 @@ Function un.CellXplorerNativeNext
   SendMessage $0 ${BM_CLICK} 0 0
 FunctionEnd
 
+; Treat the replacement uninstaller as an owned dialog. Windows keeps it
+; above setup and returns to the owner on close. Standalone removal has no owner.
+Function un.CxAttachSetup
+  ClearErrors
+  ${GetOptions} $CMDLINE "/CXSETUP=" $0
+  ${IfNot} ${Errors}
+  ${AndIf} $0 != ""
+    System::Call 'user32::GetPropW(p r0, w "CellXplorer.Reinstall")p.r1'
+    ${If} $1 = 1
+      !if ${NSIS_PTR_SIZE} > 4
+        System::Call 'user32::SetWindowLongPtrW(p $HWNDPARENT, i -8, p r0)'
+      !else
+        System::Call 'user32::SetWindowLongW(p $HWNDPARENT, i -8, p r0)'
+      !endif
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+FunctionEnd
+
 Function un.CellXplorerUninstallPage
   ${If} $PassiveMode = 1
   ${OrIf} $UpdateMode = 1
   ${OrIf} ${Silent}
     Abort
   ${EndIf}
+  Call un.CxAttachSetup
   Call un.CxPrepareWindow
   nsDialogs::Create 1018
   Pop $CxDialog
@@ -1503,13 +1523,20 @@ Section Install
     ${EndIf}
     ${IfThen} $PassiveMode = 1 ${|} StrCpy $R1 "$R1 /P" ${|}
     ${IfThen} $UpdateMode = 1 ${|} StrCpy $R1 "$R1 /UPDATE" ${|}
+    ${IfNot} ${Silent}
+    ${AndIf} $PassiveMode <> 1
+    ${AndIf} $UpdateMode <> 1
+      StrCpy $R1 "$R1 /CXSETUP=$HWNDPARENT"
+    ${EndIf}
     StrCpy $R1 "$R1 _?=$4"
     StrLen $0 $R1
     ${If} $0 >= 1000
       Call CxScopeError
     ${EndIf}
 
+    System::Call 'user32::SetPropW(p $HWNDPARENT, w "CellXplorer.Reinstall", p 1)'
     !insertmacro CxRunPreviousUninstaller
+    System::Call 'user32::RemovePropW(p $HWNDPARENT, w "CellXplorer.Reinstall")'
 
     ${If} $0 <> 0
     ${OrIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"

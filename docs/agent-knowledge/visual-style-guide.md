@@ -294,6 +294,13 @@ The application shell is an invariant:
   Keep the main viewport anchored at x=0. The shell paints the paper behind it,
   and the clip follows the sidebar offset so sticky controls respect the corners.
   Use the inherited body color on sticky elements to match the paper in both modes.
+  The frame uses one static texture and soft highlights across the shell. Below
+  the xs breakpoint, navigation overlays the page and needs an opaque background.
+- Verify theme changes with the production bundle. The default CSS target
+  lowered `light-dark()` to Lightning CSS variables that Mantine's runtime
+  theme never defines. This can combine two colors into one invalid value
+  and turn sticky cells transparent. Keep native `light-dark()` support in
+  Vite's CSS target and test computed backgrounds, gradients and scrollbar colors.
 - Cell summaries share one pending or visible preview. Arm hover on pointer
   movement only. Scrolling moves rows under a stationary cursor and can trigger
   pointer entry. A portaled preview must let wheel input through to the page.

@@ -44,7 +44,18 @@ const bootSplashBranding: Plugin = {
 };
 
 export default defineConfig({
-  plugins: [react(), bootSplashBranding],
+  plugins: [react(), bootSplashBranding, {
+    name: "cellxplorer-native-theme-colors",
+    enforce: "post",
+    generateBundle(_, bundle) {
+      for (const asset of Object.values(bundle)) {
+        if (asset.type !== "asset" || !asset.fileName.endsWith(".css")) continue;
+        if (String(asset.source).includes("var(--lightningcss-light,")) {
+          this.error(`Unresolved light-dark() fallback in ${asset.fileName}. Preserve native theme colors for WebView2.`);
+        }
+      }
+    },
+  }],
   server: {
     proxy: {
       "/api": {
@@ -54,6 +65,9 @@ export default defineConfig({
     },
   },
   build: {
+    // The WebView uses Mantine's runtime color-scheme. Lowering light-dark()
+    // to CSS variables loses both backgrounds and gradients in built CSS.
+    cssTarget: "chrome123",
     chunkSizeWarningLimit: 5000,
     emptyOutDir: process.env.CELLXPLORER_PREFLIGHT_BUILD !== "1",
   },

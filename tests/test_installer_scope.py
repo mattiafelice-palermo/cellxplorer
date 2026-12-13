@@ -48,18 +48,24 @@ class InstallerScopeTests(unittest.TestCase):
         self.assertIn('${If} $3 ==', self.scope)
         self.assertIn('Choose a local folder writable', self.nsis)
 
-    def test_only_interactive_uninstall_hides_and_restores_the_parent(self):
+    def test_setup_stays_visible_and_owns_the_interactive_uninstaller(self):
         body = self.nsis.split('!macro CxRunPreviousUninstaller\n', 1)[1].split('!macroend', 1)[0]
         self.assertEqual(self.nsis.count('!insertmacro CxRunPreviousUninstaller'), 2)
-        self.assertEqual(self.nsis.count('HideWindow'), 1)
-        before, after = body.split("ExecWait '$R1' $0")
-        for part, action in [(before, 'HideWindow'), (after, 'ShowWindow $HWNDPARENT ${SW_RESTORE}')]:
+        self.assertNotIn('HideWindow', body)
+        after = body.split("ExecWait '$R1' $0")[1]
+        child = self.nsis.split('${If} $RunCurrentUninstaller = 1', 1)[1].split('!ifmacrodef NSIS_HOOK_PREINSTALL', 1)[0]
+        for part, action in [(child, '/CXSETUP=$HWNDPARENT'), (after, 'ShowWindow $HWNDPARENT ${SW_RESTORE}')]:
             guarded = part.split('${IfNot} ${Silent}', 1)[1].split('${EndIf}', 1)[0]
             self.assertIn('${AndIf} $PassiveMode <> 1', guarded)
             self.assertIn('${AndIf} $UpdateMode <> 1', guarded)
             self.assertIn(action, guarded)
         self.assertLess(after.index('${Errors}'), after.index('ShowWindow'))
-        self.assertLess(after.index('ShowWindow'), after.index('BringToFront'))
+        self.assertLess(child.index('/CXSETUP='), child.index('_?=$4'))
+        self.assertLess(child.index('SetPropW'), child.index('CxRunPreviousUninstaller'))
+        self.assertLess(child.index('CxRunPreviousUninstaller'), child.index('RemovePropW'))
+        attach = self.nsis.split('Function un.CxAttachSetup', 1)[1].split('FunctionEnd', 1)[0]
+        self.assertLess(attach.index('GetPropW'), attach.index('SetWindowLong'))
+        self.assertIn('Call un.CxAttachSetup', self.nsis)
 
     def test_update_child_scope_directory_and_update_flag_precede_final_directory(self):
         child = self.nsis.split('${If} $RunCurrentUninstaller = 1', 1)[1].split('!ifmacrodef NSIS_HOOK_PREINSTALL', 1)[0]
