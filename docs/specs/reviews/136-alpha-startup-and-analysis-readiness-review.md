@@ -430,3 +430,57 @@ Cover these cases with a focused regression.
 
 R1 through R5 remain resolved. Return R6 and R7 to the implementer and repeat
 cumulative review after the fixes.
+
+## Final cumulative review of `1b81a27d`
+
+GitHub and the local checkout agree on the reviewed commit and the Alpha.95 merge
+base `923e8e44`. The two returned findings are resolved.
+
+- **R6** — The refinement route now calls `require_complete` before assigning the
+  overview signature. The route regression checks the 409 response, verifies that
+  the withheld result received no overview identity and checks the signature and
+  generation of a successful retry. The implementer also verified this with the rebuilt
+  unsigned Alpha.96 backend. Taking a synthetic recording and its raw cache offline
+  left the registered revision unchanged. The shaded zoom returned
+  `source_data_incomplete` and recovered all 12 cycles when the data returned.
+- **R7** — The card awaits the entire sequence before changing the displayed detail
+  or its coverage. Each reply must match the requested bounds, source, overview
+  and generation. The card checks the active request again before display. The
+  frontend regression delays the second batch, checks ordered completion and
+  exercises failure, cancellation and mismatched replies. The frozen backend
+  returned the expected 1–4 and 5–12 batches. No native frame timings are claimed
+  for that experiment.
+
+I rechecked all six reports against the branch, including retry persistence and
+catalog retention, targeted cache repair, revision checks from notice to export,
+startup dismissal, recovery from lost reads and navigation under load. R1 through
+R5 remain closed. The feature keeps incremental reads enabled and calculation
+version 1.6.5. The release declarations, change notes, spec index and knowledge
+guide reflect the Alpha.96 work.
+
+The handoff records 24 passing analysis update tests, 43 passing frontend tests
+and all four preflight stages passing in 190.66 seconds across 386 modules and files.
+It reports 606 timing warnings. I reviewed those results and the implementation
+without running another suite. The checks used isolated data. They cannot establish
+the cause of every symptom in the original session. Installation, signing and updater
+delivery remain outside the packaged smoke check.
+
+**Decision** — Review complete. No high or in-scope medium findings remain.
+The branch is ready for the checked merge. Merge verification and main CI are
+separate gates.
+
+### Observations for the owner
+
+Two low-priority items are deferred for owner decision. No out-of-scope medium
+items were identified.
+
+1. **Low · Missing raw data in individual families.** The protocol regression
+   exercises the shared warning and filter behavior. A future change could omit
+   the warning from one of the four family call sites without breaking that test.
+   Consider a small parameterized test for Steps, DCIR, Chargeability and Rate
+   capability that distinguishes missing data from a genuine empty match.
+2. **Low · Future cache version coverage.** The plot-schema check in
+   `test_scientific_cache_compatibility.py` runs when a fixed fixture version
+   matches `CALC_VERSION`. It runs today at 1.6.5. A later version bump could skip
+   that branch silently. Consider adding an explicit current-version fixture or
+   asserting that the schema transition was exercised when changing the version.
