@@ -46,7 +46,7 @@ export type PanGestureKind = "pan" | "pan-locked";
 /**
  * Decide whether a pointer press on the plot area becomes the app's pan.
  * Ctrl (Cycles point selection) and Meta stay with their owners; in the Pan tool,
- * Shift + drag keeps Plotly's own swap to box zoom.
+ * Shift + drag swaps to box zoom.
  */
 export function panGestureFor(input: {
   dragmode: unknown;
@@ -166,6 +166,26 @@ export function axisValueAt(axis: NavigationAxis, range: [number, number], pixel
   const fraction = axis.length > 0 ? (pixel - axis.offset) / axis.length : 0.5;
   const along = axis.letter === "y" ? 1 - fraction : fraction;
   return range[0] + along * (range[1] - range[0]);
+}
+
+/** Spec 137. One clamped rectangle for the preview and the final relayout.
+ * Plotly already gives us log axes in exponent space. Keep the drawn direction. */
+export function zoomBox(plot: NavigationSubplot, x: number, y: number, dx: number, dy: number) {
+  const edge = (axis: NavigationAxis, pixel: number) =>
+    Math.min(axis.offset + axis.length, Math.max(axis.offset, pixel));
+  const endX = edge(plot.x[0], x + dx);
+  const endY = edge(plot.y[0], y + dy);
+  const left = Math.min(x, endX), right = Math.max(x, endX);
+  const top = Math.min(y, endY), bottom = Math.max(y, endY);
+  if (left === right || top === bottom) return null;
+  const ranges: NavigationRanges = {};
+  for (const axis of [...plot.x, ...plot.y]) {
+    const at = (pixel: number) => axisValueAt(axis, axis.range, pixel);
+    const [a, b] = axis.letter === "x" ? [at(left), at(right)] : [at(bottom), at(top)];
+    if (!Number.isFinite(a) || !Number.isFinite(b) || a === b) return null;
+    ranges[axis.name] = [a, b];
+  }
+  return { left, top, width: right - left, height: bottom - top, ranges };
 }
 
 /** Scale a range around a fixed value (the one under the pointer). */

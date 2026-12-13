@@ -903,9 +903,9 @@ export function PlotStylePanel({
               </Group>
               {showRightAxisControls && (
                 <>
-                  <Divider label={ceOverlayActive ? "Right axis (CE)" : "Second current axis"} labelPosition="left" />
+                  <Divider label={ceOverlayActive ? "Right axis (CE)" : "Lower current axis"} labelPosition="left" />
                   <DebouncedTextInput
-                    label="Right axis title"
+                    label={ceOverlayActive ? "Right axis title" : "Current axis title"}
                     data-edit-anchor="axis_y2"
                     placeholder={ceOverlayActive ? "CE (%)" : "Current / C-rate"}
                     value={style.y2_title ?? ""}
@@ -913,7 +913,7 @@ export function PlotStylePanel({
                   />
                   <Group align="flex-end" wrap="nowrap" gap="xs">
                     <Select
-                      label="Right axis range"
+                      label={ceOverlayActive ? "Right axis range" : "Current axis range"}
                       data={[
                         { value: "auto", label: "Auto" },
                         { value: "manual", label: "Manual" },
@@ -924,10 +924,10 @@ export function PlotStylePanel({
                       }
                       style={{ flex: "1 1 auto", minWidth: 0 }}
                     />
-                    <Tooltip label="Reset right axis range to auto">
+                    <Tooltip label={ceOverlayActive ? "Reset right axis range to auto" : "Reset current axis range to auto"}>
                       <ActionIcon
                         variant="default"
-                        aria-label="Reset right axis range to auto"
+                        aria-label={ceOverlayActive ? "Reset right axis range to auto" : "Reset current axis range to auto"}
                         disabled={style.y2_axis.mode === "auto"}
                         onClick={() => setAxis("y2_axis", (axis) => {
                           axis.mode = "auto";
@@ -942,7 +942,7 @@ export function PlotStylePanel({
                   {style.y2_axis.mode === "manual" && (
                     <Group grow>
                       <DebouncedNumberInput
-                        label="Right min"
+                        label={ceOverlayActive ? "Right min" : "Current min"}
                         placeholder="Auto"
                         step={0.1}
                         decimalScale={8}
@@ -951,7 +951,7 @@ export function PlotStylePanel({
                         onCommit={(value) => setAxis("y2_axis", (axis) => void (axis.min = value))}
                       />
                       <DebouncedNumberInput
-                        label="Right max"
+                        label={ceOverlayActive ? "Right max" : "Current max"}
                         placeholder="Auto"
                         step={0.1}
                         decimalScale={8}
@@ -961,7 +961,7 @@ export function PlotStylePanel({
                     </Group>
                   )}
                   <Select
-                    label="Right ticks"
+                    label={ceOverlayActive ? "Right ticks" : "Current ticks"}
                     data={[
                       { value: "auto", label: "Automatic" },
                       { value: "step", label: "Step size" },
@@ -978,7 +978,7 @@ export function PlotStylePanel({
                   />
                   {style.y2_axis.tick_mode === "step" && (
                     <DebouncedNumberInput
-                      label="Right tick step"
+                      label={ceOverlayActive ? "Right tick step" : "Current tick step"}
                       min={0}
                       step={0.1}
                       decimalScale={8}
@@ -990,7 +990,7 @@ export function PlotStylePanel({
                   )}
                   {style.y2_axis.tick_mode === "count" && (
                     <DebouncedNumberInput
-                      label="Right tick count"
+                      label={ceOverlayActive ? "Right tick count" : "Current tick count"}
                       min={2}
                       max={30}
                       step={1}
@@ -1006,7 +1006,7 @@ export function PlotStylePanel({
                   )}
                   <Group grow>
                     <DebouncedNumberInput
-                      label="Right title gap"
+                      label={ceOverlayActive ? "Right title gap" : "Current title gap"}
                       description="Axis title to tick labels"
                       min={0}
                       max={80}
@@ -1016,7 +1016,7 @@ export function PlotStylePanel({
                       }
                     />
                     <DebouncedNumberInput
-                      label="Right label gap"
+                      label={ceOverlayActive ? "Right label gap" : "Current label gap"}
                       description="Tick labels to axis"
                       min={0}
                       max={40}

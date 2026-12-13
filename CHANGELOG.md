@@ -31,6 +31,18 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.97 - 2026-12-13
+
+### New features
+
+- Choose whether each search location scans at launch or reuses a complete scan for one, three or seven days.
+
+### Bug fixes
+
+- Cancel a zoom box with Escape and zoom both dimensions of thin rectangles. Stacked plots keep the other panel's vertical range.
+- Keep lower current ranges separate by unit and preserve negative axis bounds and reference positions while typing.
+- Viewing Processing clears the failure count and keeps error details available.
+
 ## 0.29.0-alpha.96 - 2026-12-13
 
 ### Bug fixes

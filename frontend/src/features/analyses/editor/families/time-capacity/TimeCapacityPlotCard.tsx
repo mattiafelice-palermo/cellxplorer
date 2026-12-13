@@ -101,6 +101,7 @@ import Plot from "../../../../../components/Plot";
 import { getTimeCapacityExplainer } from "../../plotting/plotExplainers";
 import {
   axisLayout,
+  currentAxisLayout,
   numericTraceExtent,
   paddedAutoRange,
 } from "../../plotting/plotAxisLayout";
@@ -130,6 +131,7 @@ import {
 } from "../../plotting/plotRuntime";
 import {
   currentPlotStyle,
+  changeTimeAxes,
   writeScopedStyle,
 } from "../../plotting/plotStyle";
 import { timeCapacityRenderSpec, timeCapacityViewSignature } from "./timeCapacityRenderSpec";
@@ -1103,7 +1105,10 @@ function timeCapacityAxesLayout(
       cfg.display_mode === "consecutive" && !timeCapacityUsesContinuousTime(cfg),
   };
   const yRange = numericTraceExtent(traces, "y", ["y"]);
-  const y2Range = numericTraceExtent(traces, "y", balance ? ["y2"] : ["y2", "y3"]);
+  const domain = style.x_axis.mode === "manual" ? style.x_axis : undefined;
+  const y2Range = numericTraceExtent(traces, "y", ["y2"], domain);
+  const rightAxis = { ...style.y2_axis, type: "linear" as const, mode: "auto" as const,
+    min: null, max: null, tick_mode: "auto" as const };
   if (cfg.view !== "voltage_current" && !(balance && cfg.stacked)) {
     const specific = cfg.derivative_specific;
     const xTitle = balance ? timeCapacityXAxisTitle(cfg) : cfg.view === "dqdv" ? "Voltage (V)" : specific ? "Specific capacity (mAh/g)" : "Capacity (mAh)";
@@ -1248,7 +1253,7 @@ function timeCapacityAxesLayout(
             anchor: "x2",
             showline: false,
             mirror: false,
-            ...axisLayout(style.y2_axis, y2Range),
+            ...currentAxisLayout(style.y2_axis, y2Range),
           },
           ...(voltageOverlay ? {
             yaxis3: {
@@ -1260,7 +1265,7 @@ function timeCapacityAxesLayout(
           ...(hasRightCurrent
             ? {
                 yaxis3: {
-                  ...baseAxis(style.y2_axis),
+                  ...baseAxis(rightAxis),
                   title: {
                     text: rightCurrentLabel,
                     font: titleFont,
@@ -1272,7 +1277,7 @@ function timeCapacityAxesLayout(
                   showgrid: false,
                   showline: false,
                   mirror: false,
-                  ...axisLayout(style.y2_axis, y2Range),
+                  ...currentAxisLayout(rightAxis, numericTraceExtent(traces, "y", ["y3"], domain)),
                 },
               }
             : {}),
@@ -1449,6 +1454,7 @@ export const TimeCapacitySettings = memo(function TimeCapacitySettings({
     update((s) => {
       const next = timeCapacityConfig(s);
       fn(next);
+      changeTimeAxes(s, cfg, next);
       s.computation.time_capacity = next;
     });
 
@@ -1490,6 +1496,7 @@ export const TimeCapacitySettings = memo(function TimeCapacitySettings({
                       next.voltage_channel = "voltage";
                       if (next.x_axis !== "capacity_mah") next.x_axis = "time";
                     }
+                    changeTimeAxes(s, cfg, next);
                     s.computation.time_capacity = next;
                     resetAxis(s, "x_axis");
                     resetAxis(s, "y_axis");
@@ -2975,13 +2982,14 @@ function TimeCapacityPlotCardView({
     () => numericTraceExtent(visiblePlotTraces, "y", ["y"]),
     [visiblePlotTraces],
   );
+  const manualX = plotAxisStyle.x_axis.mode === "manual" ? plotAxisStyle.x_axis : undefined;
   const visibleY2AxisExtent = useMemo(
-    () => numericTraceExtent(visiblePlotTraces, "y", ["y2"]),
-    [visiblePlotTraces],
+    () => numericTraceExtent(visiblePlotTraces, "y", ["y2"], manualX),
+    [visiblePlotTraces, manualX],
   );
   const visibleY3AxisExtent = useMemo(
-    () => numericTraceExtent(visiblePlotTraces, "y", ["y3"]),
-    [visiblePlotTraces],
+    () => numericTraceExtent(visiblePlotTraces, "y", ["y3"], manualX),
+    [visiblePlotTraces, manualX],
   );
   const traceVisibilityLayoutUpdate = useMemo(() => {
     const update: Record<string, unknown> = {};
@@ -3003,7 +3011,7 @@ function TimeCapacityPlotCardView({
     fit("yaxis", plotAxisStyle.y_axis, visibleYAxisExtent);
     if (cfg.stacked) {
       fit("yaxis2", plotAxisStyle.y2_axis, visibleY2AxisExtent);
-      fit("yaxis3", plotAxisStyle.y2_axis, visibleY3AxisExtent);
+      if (visibleY3AxisExtent) fit("yaxis3", { ...plotAxisStyle.y2_axis, mode: "auto" }, visibleY3AxisExtent);
     }
     return update;
   }, [
@@ -3043,8 +3051,9 @@ function TimeCapacityPlotCardView({
     stacked: cfg.stacked,
   });
   const lastVisibleAutoFitSignatureRef = useRef<string | null>(null);
-  const zoomSignature = `${plotKey ?? analysisId}|${cfg.view}|${cfg.view === "charge_balance" ? JSON.stringify(cfg.balance) : ""}|${cfg.x_axis}|${cfg.time_unit}|${cfg.display_mode}|${cfg.time_reference ?? "selected_range"}|${plotAxisStyle.x_axis.mode}|${plotAxisStyle.y_axis.mode}|${plotAxisStyle.y2_axis.mode}|${sampleMembershipSignature}`;
-  const zoom = useZoomMemory(zoomSignature, !cfg.stacked || (cfg.view !== "voltage_current" && cfg.view !== "charge_balance"));
+  const zoomSignature = `${plotKey ?? analysisId}|${cfg.view}|${cfg.view === "charge_balance" ? JSON.stringify(cfg.balance) : ""}|${cfg.x_axis}|${cfg.time_unit}|${cfg.display_mode}|${cfg.time_reference ?? "selected_range"}|${plotAxisStyle.x_axis.mode}|${plotAxisStyle.y_axis.mode}|${sampleMembershipSignature}`;
+  const zoom = useZoomMemory(zoomSignature, true, cfg.stacked);
+  const secondarySignature = JSON.stringify([cfg.current_left, cfg.current_right, plotAxisStyle.y2_axis]);
   const zoomResetRef = useRef(zoom.reset);
   zoomResetRef.current = zoom.reset;
   // Matched x axes cannot use Plotly uirevision. Retain a pointer-selected
@@ -3053,6 +3062,9 @@ function TimeCapacityPlotCardView({
     signature: string;
     x?: [number, number];
     y?: [number, number];
+    secondarySignature: string;
+    y2?: [number, number];
+    y3?: [number, number];
   } | null>(null);
   // Review 2, G1: like zoom memory, a stacked viewport belongs to the sample
   // membership and axis setup (`zoomSignature`); hiding a sample keeps it.
@@ -3062,6 +3074,8 @@ function TimeCapacityPlotCardView({
   if (stackedViewportFitSignatureRef.current !== stackedViewportScope) {
     stackedViewportFitSignatureRef.current = stackedViewportScope;
     stackedViewportRef.current = null;
+  } else if (stackedViewportRef.current && stackedViewportRef.current.secondarySignature !== secondarySignature) {
+    stackedViewportRef.current = { ...stackedViewportRef.current, secondarySignature, y2: undefined, y3: undefined };
   }
 
   // Spec 052.8: y is frozen for the duration of one drag. Letting Plotly
@@ -3142,6 +3156,13 @@ function TimeCapacityPlotCardView({
     // keeps the user's zoom and refits only Auto axes (see the visibility fit).
     if (base.uirevision != null && plotKey) next.uirevision = `${plotKey}|${base.uirevision}|${textSignature(sampleMembershipSignature)}`;
     const rememberedViewport = stackedViewportRef.current;
+    if (cfg.stacked && rememberedViewport?.signature === zoomSignature) {
+      for (const key of ["y2", "y3"] as const) {
+        const name = key === "y2" ? "yaxis2" : "yaxis3";
+        const range = rememberedViewport[key];
+        if (range && base[name]) next[name] = { ...base[name], range: [...range], autorange: false };
+      }
+    }
     const retainedY = panFrozenYRef.current ?? (
       cfg.stacked && rememberedViewport?.signature === zoomSignature
         ? rememberedViewport.y ?? null
@@ -3155,15 +3176,27 @@ function TimeCapacityPlotCardView({
       cfg.stacked && activeRefinedResult
         ? refinementLifecycle.displayed?.viewport ?? null
         : null;
+    const mainX = zoom.held().x ? base.xaxis?.range : null;
     const retainedX = (
       cfg.stacked && rememberedViewport?.signature === zoomSignature
-        ? rememberedViewport.x ?? null
-        : null
+        ? rememberedViewport.x ?? mainX
+        : cfg.stacked ? mainX : null
     ) ?? (refinementViewport ? [refinementViewport.min, refinementViewport.max] : null);
     if (retainedX) {
       const range = retainedX;
       next.xaxis = { ...(base.xaxis ?? {}), range: [...range], autorange: false };
       next.xaxis2 = { ...(base.xaxis2 ?? {}), range: [...range], autorange: false };
+      // Adding current to a zoomed plot, or changing units, starts with
+      // the actual visible X window rather than any loaded detail margin.
+      const domain = { min: Math.min(...range), max: Math.max(...range) };
+      for (const key of ["y2", "y3"] as const) {
+        const name = key === "y2" ? "yaxis2" : "yaxis3";
+        if (!base[name] || rememberedViewport?.[key] ||
+            (key === "y2" && plotAxisStyle.y2_axis.mode !== "auto") ||
+            (key === "y3" && cfg.view === "charge_balance")) continue;
+        const fit = paddedAutoRange(numericTraceExtent(visiblePlotTraces, "y", [key], domain));
+        if (fit) next[name] = { ...base[name], range: fit, autorange: false };
+      }
     }
     const liveX = panPresentationActive ? panLiveXRef.current : null;
     if (liveX) {
@@ -3386,9 +3419,9 @@ function TimeCapacityPlotCardView({
     [fitYModebarButton, gridModebarButton, yOutOfView],
   );
   // Like the card's own autoscale handling: with samples hidden, Auto axes fit the shown
-  // ones. Stacked plots fit through their matched bottom axis, so they keep Plotly's fit.
+  // ones. The matched bottom axis carries the X fit on stacked plots.
   const visibleFitRef = useRef<Record<string, unknown> | null>(null);
-  visibleFitRef.current = !cfg.stacked && plotTraceVisibility.some((visible) => visible === false)
+  visibleFitRef.current = plotTraceVisibility.some((visible) => visible === false)
     ? Object.fromEntries(Object.entries(traceVisibilityLayoutUpdate).filter(([key]) => key.endsWith(".range")))
     : null;
   // Spec 133 D: double-click a plot element to open its settings.
@@ -3422,6 +3455,8 @@ function TimeCapacityPlotCardView({
     if (stackedViewport?.signature === zoomSignature) {
       if (stackedViewport.x) heldAxes.add("xaxis").add("xaxis2");
       if (stackedViewport.y) heldAxes.add("yaxis");
+      if (stackedViewport.y2) heldAxes.add("yaxis2");
+      if (stackedViewport.y3) heldAxes.add("yaxis3");
     }
     if (cfg.stacked && activeRefinedResult && refinementLifecycle.displayed?.viewport) heldAxes.add("xaxis").add("xaxis2");
     if (panPresentationActive) heldAxes.add("xaxis").add("xaxis2");
@@ -3757,14 +3792,26 @@ function TimeCapacityPlotCardView({
             clearDisplayedRefinement();
       }
     } else {
-      if (pointerDriven && cfg.stacked && (viewport || yViewport)) {
+      if (pointerDriven && cfg.stacked && (viewport || yViewport || readRange("yaxis2") || readRange("yaxis3"))) {
         const previous = stackedViewportRef.current?.signature === zoomSignature
           ? stackedViewportRef.current
           : null;
+        // Preserve the opposite panel too. A refinement can replace all its data
+        // and Plotly has no uirevision for this matched-axis layout.
+        const drawn = (plotDivRef.current as { _fullLayout?: Record<string, { range?: number[] }> } | null)?._fullLayout;
+        const keep = (name: string, prior?: [number, number]): [number, number] | undefined => {
+          const changed = readRange(name);
+          if (changed) return [changed.min, changed.max];
+          const range = drawn?.[name]?.range;
+          return prior ?? (viewport && range?.length === 2 && range.every(Number.isFinite)
+            ? [range[0], range[1]] : undefined);
+        };
         stackedViewportRef.current = {
-          signature: zoomSignature,
+          signature: zoomSignature, secondarySignature,
           x: viewport ? [viewport.min, viewport.max] : previous?.x,
-          y: yViewport ? [yViewport.min, yViewport.max] : previous?.y,
+          y: keep("yaxis", previous?.y),
+          y2: keep("yaxis2", previous?.y2),
+          y3: keep("yaxis3", previous?.y3),
         };
       }
       const viewportSummary = pointerDriven && viewport
@@ -4319,7 +4366,8 @@ function TimeCapacityPlotCardView({
                 {...(heldFigure ?? figure)}
                 allowPrevious={canPublish && !heldFigure && !panActive && !transientPreviewRequest &&
                   !committedNavigationRequest && !timeResult.isFetching && currentResult === queryResult}
-                navigation={{ ...ANALYSIS_PLOT_NAVIGATION, armUserZoom: zoom.armOnPointerDown, onFrame: handleNavigationFrame }}
+                navigation={{ ...ANALYSIS_PLOT_NAVIGATION, armUserZoom: zoom.armOnPointerDown, onFrame: handleNavigationFrame,
+                  onBoxCancel: () => { zoom.disarm(); zoomMotion.current?.cancel(); } }}
                 editing={plotEditing.plotEditing}
                 legendStyle={style}
                 onLegendMove={(x, y) => update((draft) => writeScopedStyle(draft, "time_capacity", (next) => {

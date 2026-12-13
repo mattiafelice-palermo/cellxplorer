@@ -1888,7 +1888,7 @@ export function CyclePlotCard({
               .cycle-selection-surface[data-cycle-selecting] .hoverlayer { visibility: hidden; }`}</style>
             <Plot
               entrance
-              navigation={{ ...ANALYSIS_PLOT_NAVIGATION, armUserZoom: zoom.armOnPointerDown }}
+              navigation={{ ...ANALYSIS_PLOT_NAVIGATION, armUserZoom: zoom.armOnPointerDown, onBoxCancel: () => { zoom.disarm(); pointSelection.cancelPlainClick(); } }}
               editing={plotEditing.plotEditing}
               data={traces}
               layout={layout}

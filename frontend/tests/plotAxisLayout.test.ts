@@ -89,3 +89,18 @@ test("cycle-aligned manual X ranges stay fixed when the new cycle window is shor
   assert.deepEqual(axisLayout({ ...manualAxis, max: null }, [0, 10], { preserveManualRange: true }).autorangeoptions,
     { minallowed: 0 });
 });
+
+import { numericDraft } from "../src/components/numericDraft.ts";
+
+test("signed drafts survive a pause, distinguish clearing from invalid, and respect limits", () => {
+  for (const draft of ["-", "-0", "-0.", "1.", "", ".", "-."]) {
+    assert.equal(numericDraft(draft, false, {}), undefined);
+  }
+  assert.equal(numericDraft("-", true, {}), undefined);
+  assert.equal(numericDraft("", true, {}), null);
+  assert.equal(numericDraft("-0.25", false, {}), -0.25);
+  assert.equal(numericDraft("0", true, {}), 0);
+  assert.equal(numericDraft("-3", true, { min: 1 }), 1);
+  assert.equal(numericDraft("2.5", true, { allowDecimal: false }), undefined);
+  assert.equal(numericDraft("9".repeat(400), true, {}), undefined);
+});

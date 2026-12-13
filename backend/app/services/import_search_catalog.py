@@ -108,6 +108,8 @@ class Catalog:
             # Additive scheduler state in the disposable catalog. Keep all
             # previously indexed rows on upgrade, including incomplete roots.
             root_columns = {row[1] for row in db.execute("PRAGMA table_info(roots)")}
+            if "scan_policy" not in root_columns:
+                db.execute("ALTER TABLE roots ADD COLUMN scan_policy TEXT")
             if "retry_after" not in root_columns:
                 db.execute("ALTER TABLE roots ADD COLUMN retry_after REAL")
             if "scan_failures" not in root_columns:
@@ -277,7 +279,7 @@ class Catalog:
 
     def root_state(self, root_id: str, **values):
         allowed = {"status", "last_attempt", "last_success", "message", "generation", "canonical_root",
-                   "discovered", "retry_after", "scan_failures"}
+                   "discovered", "retry_after", "scan_failures", "scan_policy"}
         if not values or not set(values).issubset(allowed):
             raise ValueError("Invalid catalog root state")
         with self.connect() as db:

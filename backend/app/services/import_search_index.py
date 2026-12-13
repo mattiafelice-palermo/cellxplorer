@@ -23,7 +23,7 @@ from .import_search_catalog import Catalog, FORMATS, METADATA_VERSION, now, path
 from .import_search_headers import DEFAULT_HEADER_THREADS, MAX_HEADER_READERS, MAX_HEADER_THREADS, read_headers
 from .import_search_worker import FAILURE_IO, FAILURE_TIMEOUT, counts_as_warning, scan_root
 from .import_search_worker import scan_changes
-from .import_search_live import LiveRoots, refresh_deadline
+from .import_search_live import LiveRoots, refresh_deadline, scan_policy
 
 SETTING_KEY = "import_search"
 # Spec 127 D3: bounded candidate-row loading and batched header publication.
@@ -39,6 +39,8 @@ def load_config(db) -> dict:
         value = json.loads(row.value) if row else {}
     except (ValueError, TypeError):
         value = {}
+    for root in value.get("roots", []):
+        root.setdefault("startup_reuse_hours", 0)
     return {**DEFAULT_CONFIG, **value}
 
 
@@ -54,13 +56,17 @@ def validate_config(value: dict) -> dict:
             raise ValueError("This search location is already configured.")
         keys.add(key)
         hours = int(root.get("refresh_hours", value.get("refresh_hours", 24)))
+        reuse = root.get("startup_reuse_hours", 0)
+        if type(reuse) is not int or reuse not in (0, 24, 72, 168):
+            raise ValueError("Choose every launch or reuse a scan for 1, 3 or 7 days.")
         acknowledged = root.get("network_load_acknowledged") is True
         if hours not in (0, 1, 4, 12, 24, 72, 168):
             raise ValueError("Choose a supported refresh interval.")
         if 0 < hours < 24 and not acknowledged:
             raise ValueError("Acknowledge the network-load warning before choosing refresh more often than daily.")
         roots.append(dict(id=str(root.get("id") or uuid.uuid4()), path=path,
-            enabled=bool(root.get("enabled", True)), refresh_hours=hours, network_load_acknowledged=acknowledged))
+            enabled=bool(root.get("enabled", True)), startup_reuse_hours=reuse,
+            refresh_hours=hours, network_load_acknowledged=acknowledged))
     if len(roots) > 32 or len({r["id"] for r in roots}) != len(roots):
         raise ValueError("Use at most 32 distinct search locations.")
     formats = [item for item in FORMATS if item in value.get("formats", FORMATS)]
@@ -72,7 +78,10 @@ def validate_config(value: dict) -> dict:
 
 
 def save_config(db, value: dict) -> dict:
-    config = validate_config(value)
+    # Older clients omit the field even when changing unrelated settings.
+    saved = {r["id"]: r["startup_reuse_hours"] for r in load_config(db)["roots"]}
+    roots = [{"startup_reuse_hours": saved.get(r.get("id"), 0), **r} for r in value.get("roots", [])]
+    config = validate_config({**value, "roots": roots})
     row = db.get(AppSetting, SETTING_KEY)
     if row is None:
         db.add(AppSetting(key=SETTING_KEY, value=json.dumps(config)))
@@ -120,6 +129,7 @@ class SearchIndexer:
         with self.lock:
             states = self.catalog.roots(counts=counts)
             for state in states:
+                state.pop("scan_policy", None)
                 state.update(self.progress.get(state["id"], {}))
             return self.live.snapshots(states) if self.live else states
 
@@ -248,7 +258,7 @@ class SearchIndexer:
             with self.catalog.connect() as db:
                 db.execute("DELETE FROM memberships")
                 db.execute("DELETE FROM entries")
-                db.execute("UPDATE roots SET last_attempt=NULL,last_success=NULL,discovered=0")
+                db.execute("UPDATE roots SET last_attempt=NULL,last_success=NULL,scan_policy=NULL,discovered=0")
             for root_id in self.pending:
                 if self.live:
                     self.live.reset_scan_retry(root_id)
@@ -666,11 +676,13 @@ class SearchIndexer:
                     message = root_error or (None if status == "ready" else
                         "Some source headers could not be read. File results remain searchable; refresh to retry." if complete and finished else
                         "Some folders could not be scanned. Results may be incomplete; check access and refresh.")
-                    values = dict(status=status, message=message)
+                    values = dict(status=status, message=message, scan_policy=None)
                     if complete and finished:
-                        values.update(last_success=now(), retry_after=None, scan_failures=0)
+                        values.update(last_success=now(), retry_after=None, scan_failures=0,
+                                      scan_policy=scan_policy(config))
                         if self.live:
                             self.live.reset_scan_retry(root["id"])
+                            self.live.items.get(root["id"], {}).pop("deferred_since", None)
                     elif self.live and root["id"] in self.live.items:
                         values.update(self.live.incomplete_scan(root["id"], generation))
                     trace("scan_end", root_id=root["id"], generation=generation, complete=complete,

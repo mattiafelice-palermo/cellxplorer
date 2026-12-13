@@ -3,6 +3,7 @@
 // spec only after a pause (or blur/Enter). Committing per keystroke re-built
 // the whole spec, re-rendered the Plotly figure and (for computation fields)
 // fired a compute request per character — that was the typing lag.
+import { numericDraft } from "./numericDraft";
 import { ColorInput, NumberInput, TextInput } from "@mantine/core";
 import { useEffect, useRef, useState, type ComponentProps } from "react";
 
@@ -81,22 +82,31 @@ export function DebouncedNumberInput({
   ComponentProps<typeof NumberInput>,
   "value" | "onChange"
 >) {
-  const { local, change, flush, focusedRef } = useDebouncedCommit<number | "">(
-    value ?? "",
-    (v) => onCommit(typeof v === "number" ? v : null)
+  // Mantine converts many drafts to floats in onChange. The original decimal
+  // string (including trailing zeroes) is still available in onValueChange.
+  const commit = (draft: string, final: boolean) => {
+    const next = props.required && !draft ? undefined : numericDraft(draft, final, props);
+    if (next !== undefined && next !== value) onCommit(next);
+    if (final) reset(String((next === undefined ? value : next) ?? ""));
+  };
+  const { local, change, reset, focusedRef } = useDebouncedCommit(
+    String(value ?? ""), draft => commit(draft, false),
   );
   return (
     <NumberInput
       {...props}
       value={local}
-      onChange={(v) => change(typeof v === "number" ? v : "")}
+      onValueChange={(payload, info) => {
+        if (info.source !== "prop") change(payload.value);
+        props.onValueChange?.(payload, info);
+      }}
       onFocus={() => (focusedRef.current = true)}
       onBlur={() => {
         focusedRef.current = false;
-        flush();
+        commit(local, true);
       }}
       onKeyDown={(e) => {
-        if (e.key === "Enter") flush();
+        if (e.key === "Enter") commit(local, true);
         props.onKeyDown?.(e);
       }}
     />

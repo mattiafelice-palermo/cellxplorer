@@ -1,43 +1,30 @@
-// Pure helpers for activity acknowledgement state, unit-testable without DOM.
-// Stores highest acknowledged failed job ID in localStorage to persist across app restarts.
+import type { BackgroundJob } from "./api";
 
-const ACKNOWLEDGED_FAILED_JOB_ID_KEY = "cellxplorer-acknowledged-failed-job-id";
+type Job = Pick<BackgroundJob, "id" | "started_at" | "status">;
+type StorageLike = Pick<Storage, "getItem" | "setItem">;
+const limit = 100;
+const key = (library: string) => `cellxplorer-seen-failures:${library}`;
 
-/**
- * Read the highest acknowledged failed job ID from storage.
- * Returns null if not set or if the stored value is not a valid number.
- */
-export function readAcknowledgedFailedJobId(storage: Pick<Storage, "getItem">): number | null {
-  const stored = storage.getItem(ACKNOWLEDGED_FAILED_JOB_ID_KEY);
-  if (!stored) return null;
-  const parsed = Number(stored);
-  if (!Number.isFinite(parsed) || parsed < 0) return null;
-  return parsed;
+// Numeric high-water marks can't identify a job across restarts or out-of-order
+// completions. Leave the old key alone and show retained failures once.
+export function readSeenFailures(library: string | null, storage?: StorageLike): string[] {
+  if (!library) return [];
+  try {
+    const raw = JSON.parse((storage ?? window.localStorage).getItem(key(library)) ?? "[]");
+    if (Array.isArray(raw)) return raw.filter(id => typeof id === "string" && id.length <= 96).slice(-limit);
+  } catch { /* Private or unavailable storage. */ }
+  return [];
 }
 
-/**
- * Write the highest acknowledged failed job ID to storage.
- */
-export function writeAcknowledgedFailedJobId(
-  storage: Pick<Storage, "setItem">,
-  jobId: number,
-): void {
-  storage.setItem(ACKNOWLEDGED_FAILED_JOB_ID_KEY, String(jobId));
+export function unseenFailures(jobs: readonly Job[], seen: readonly string[]) {
+  const identities = new Set(jobs.filter(job => job.status === "failed").map(job => `${job.id}:${job.started_at}`));
+  for (const id of seen) identities.delete(id);
+  return [...identities];
 }
 
-/**
- * Determine if the Activity button should show the failed state (red).
- * Returns true if there exists a failed job with ID > the acknowledged mark.
- *
- * @param failedJobIds Array of job IDs that have status "failed"
- * @param acknowledgedFailedJobId The highest acknowledged failed job ID (or null if none acknowledged)
- * @returns true if button should be red
- */
-export function shouldShowActivityFailed(
-  failedJobIds: number[],
-  acknowledgedFailedJobId: number | null,
-): boolean {
-  if (failedJobIds.length === 0) return false;
-  const maxFailedId = Math.max(...failedJobIds);
-  return maxFailedId > (acknowledgedFailedJobId ?? -1);
+export function acknowledgeFailures(library: string, seen: string[], presented: string[], storage?: StorageLike) {
+  const next = [...new Set([...seen, ...presented])].slice(-limit);
+  try { (storage ?? window.localStorage).setItem(key(library), JSON.stringify(next)); }
+  catch { /* Still keep the new identities in memory. */ }
+  return next;
 }

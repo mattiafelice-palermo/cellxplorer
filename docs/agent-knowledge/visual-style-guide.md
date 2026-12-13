@@ -423,7 +423,8 @@ through the shared modules rather than configure Plotly's mode bar itself.
   area both axes, tick band one axis) and `PREVIEW_PLOT_NAVIGATION` to small previews embedded in
   scrolling pages (only Ctrl + wheel zooms; a plain wheel scrolls and shows a short
   "Ctrl + wheel to zoom" hint drawn like a Mantine tooltip). Shift + drag pans in Zoom mode and
-  Alt + drag locks the pan to one axis. One relayout per animation frame; never move data less
+  Alt + drag locks the pan to one axis. Plain box zoom stays in the starting panel and
+  honors both nonzero dimensions. Escape removes the preview before any ranges change. One relayout per animation frame; never move data less
   smoothly than the pointer.
 - **Double-click to edit** (`plotting/plotEditTargets.ts`, `plotEditRuntime.ts`,
   `usePlotEditing.ts`): the title, an axis, the legend, a series or a reference line opens its

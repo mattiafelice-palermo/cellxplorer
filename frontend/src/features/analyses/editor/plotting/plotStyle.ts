@@ -431,3 +431,27 @@ export function hexToRgba(color: string, alpha: number): string {
   if (normalized.startsWith("rgb(")) return normalized.replace("rgb(", "rgba(").replace(")", `, ${alpha})`);
   return normalized;
 }
+
+type TimeConfig = NonNullable<AnalysisSpec["computation"]["time_capacity"]>;
+
+/** Only an explicit transition can identify a legacy Y2. Never reinterpret it on load. */
+export function changeTimeAxes(spec: AnalysisSpec, previous: TimeConfig, next: TimeConfig) {
+  const role = (cfg: TimeConfig) => {
+    if (!cfg.stacked || (cfg.view !== "charge_balance" && cfg.view !== "voltage_current")) return "single";
+    return cfg.view === "charge_balance" ? "balance:current_ma" : "voltage:" + cfg.current_left;
+  };
+  const from = role(previous), to = role(next);
+  if (from === to) return;
+  const axes = spec.presentation.time_secondary_axes ??= {};
+  writeScopedStyle(spec, "time_capacity", style => {
+    axes[from] = { axis: style.y2_axis, title: style.y2_title };
+    const saved = axes[to];
+    style.y2_axis = saved ? { ...saved.axis } : {
+      ...DEFAULT_AXIS,
+      title_standoff: style.y2_axis.title_standoff,
+      tick_label_standoff: style.y2_axis.tick_label_standoff,
+    };
+    style.y2_title = saved?.title ?? null;
+    delete axes[to];
+  });
+}

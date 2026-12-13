@@ -281,6 +281,7 @@ type ZoomMemory = {
   /** Attach to the plot wrapper's onPointerDownCapture so only relayouts
    *  triggered by real pointer interaction are ever recorded. */
   armOnPointerDown: () => void;
+  disarm: () => void;
   /** Forget a user viewport before application-owned navigation or a toolbar reset. */
   reset: () => void;
   /** Which axes hold a remembered user zoom for the current signature. */
@@ -288,14 +289,15 @@ type ZoomMemory = {
 };
 
 /** One remembered user zoom per plot card; the rules live in zoomMemory.ts. */
-export function useZoomMemory(signature: string, enabled = true): ZoomMemory {
+export function useZoomMemory(signature: string, enabled = true, secondary = false): ZoomMemory {
   const core = useRef<ZoomMemoryCore | null>(null);
   core.current ??= createZoomMemory();
   const memory = core.current;
   return {
-    onRelayout: (event) => memory.onRelayout(event as Record<string, unknown>, signature, enabled),
+    onRelayout: (event) => memory.onRelayout(event as Record<string, unknown>, signature, enabled, secondary),
     apply: (layout) => memory.apply(layout, signature, enabled),
     armOnPointerDown: memory.armOnPointerDown,
+    disarm: memory.disarm,
     reset: memory.reset,
     held: () => memory.held(signature, enabled),
   };

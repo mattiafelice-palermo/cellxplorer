@@ -36,6 +36,7 @@ export function numericTraceExtent(
   traces: Plotly.Data[],
   coordinate: "x" | "y",
   axisNames: string[],
+  domain?: { min: number | null; max: number | null },
 ): [number, number] | undefined {
   let min = Number.POSITIVE_INFINITY;
   let max = Number.NEGATIVE_INFINITY;
@@ -47,7 +48,14 @@ export function numericTraceExtent(
     if (!values || typeof (values as { [Symbol.iterator]?: unknown })[Symbol.iterator] !== "function") {
       continue;
     }
+    const xs = trace.x as ArrayLike<number> | undefined;
+    let index = 0;
     for (const rawValue of values as Iterable<unknown>) {
+      if (domain && xs) {
+        const x = xs[index++];
+        if (!Number.isFinite(x) || (domain.min != null && x < domain.min) ||
+            (domain.max != null && x > domain.max)) continue;
+      }
       if (rawValue == null || rawValue === "") continue;
       const value = typeof rawValue === "number" ? rawValue : Number(rawValue);
       if (!Number.isFinite(value)) continue;
@@ -199,4 +207,13 @@ export function withPlotTitle(layout: Partial<Plotly.Layout>, style: PlotStyle):
     title: { text, font: { size: style.axis_title_size + 3 } },
     margin: { ...margin, t: Number(margin.t ?? 20) + style.axis_title_size + 22 },
   };
+}
+
+/** Current uses one extent per representation. The optional right scale is independent. */
+export function currentAxisLayout(axis: PlotAxisStyle, extent?: [number, number]): AxisOverrides {
+  const layout = axisLayout(axis, extent, { preserveManualRange: true });
+  const range = paddedAutoRange(extent);
+  return axis.mode === "auto" && axis.type !== "log" && range
+    ? { ...layout, range, autorange: false }
+    : layout;
 }

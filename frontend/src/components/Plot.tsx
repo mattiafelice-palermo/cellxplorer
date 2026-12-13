@@ -165,6 +165,7 @@ export type PlotEditing = {
 export type PlotNavigation = PlotNavigationOptions & {
   /** Arm the card's zoom memory just before the finished gesture is reported (wheel has no press). */
   armUserZoom?: () => void;
+  onBoxCancel?: () => void;
   /** The ranges of each frame drawn during a gesture. */
   onFrame?: (ranges: NavigationRanges) => void;
 };
@@ -283,6 +284,7 @@ function Plot({ legendStyle, onLegendMove, traceVisibility, traceVisibilityLayou
   useEffect(() => {
     if (!navigationGraph || !navigationWheel) return;
     return attachPlotNavigation(navigationGraph, { wheel: navigationWheel }, {
+      onBoxCancel: () => navigationRef.current?.onBoxCancel?.(),
       onGestureStart: () => {
         navigatingRef.current = true;
       },

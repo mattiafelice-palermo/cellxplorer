@@ -1,6 +1,6 @@
 # 137 — Plot navigation, axis ranges, search refresh and Processing failures
 
-**Plan · 13 December 2026 · Baseline 7a81e17f (Alpha.96)**
+**Implementation for review · 13 December 2026 · Baseline 7a81e17f (Alpha.96)**
 
 This is one implementation batch. The planning change contains only this document and its
 index entry. Start implementation on a fresh branch from the main commit containing this plan.
@@ -206,4 +206,60 @@ fetch and another library.
 
 ## Implementation record
 
-Pending. Record branch, changes, verification and outstanding limitations here when work begins.
+Branch `codex/137-plot-navigation-and-search-refresh` from main `8f780d7a`.
+
+Development version 0.29.0-alpha.97. No tag or installer. The implementation is one review batch.
+
+### Decisions and evidence
+
+1. The shared navigation runtime owns mouse and pen boxes on numeric plot areas. The 4 px
+   gesture threshold applies to total motion in graph pixels. The preview and commit share
+   one clamped rectangle. Capture loss, blur, cancellation and detach discard the preview.
+   Only release submits a GUI relayout. The Time/Capacity card retains the opposite panel
+   and overlay ranges explicitly across replacements. Ctrl selection stays with Cycles.
+2. On an explicit stacking, view or left-current change, store the old axis and title on
+   that plot and restore a matching entry or start linear Auto. Leave saved Y2 untouched
+   on load. The optional right current has an independent automatic scale. The shared
+   layout used by previews and exports pads finite current values by 4% with the existing
+   flat-data fallback. Preserve main zoom separately from secondary units and bounds.
+3. DebouncedInputs uses Mantine's decimal string. Partial edits wait, explicit empty
+   optional fields clear, and invalid final edits revert. Reviewed X/Y/Y2 bounds for CE,
+   voltage, charge balance and current, reference positions, span endpoints, rotation and
+   offsets. Checked the constrained callers in cycle and Time/Capacity settings, SOC
+   calibration, image export, legends, series shades, ticks and plot headings.
+4. Store the opt-in period in each root setting. Old clients can omit it on unrelated edits.
+   A catalog with no evidence of compatible discovery and metadata settings needs one
+   confirming scan. A healthy subscription then has only its deferred catch-up, measured
+   from full success. A successful manual scan satisfies it. Events leave the deadline
+   alone. The fallback interval and network acknowledgement remain independent.
+5. The header and Processing use one unseen set keyed by library, ID and start timestamp.
+   The existing poll requests up to the backend retention limit of 30 jobs. Keep up to
+   100 seen identities per library. A legacy high-water mark cannot identify a failure,
+   so retained failures may appear once again. Storage errors leave in-memory state usable.
+
+### Verification
+
+- `python -m pytest -q tests/test_import_search_startup.py tests/test_import_search_live.py::PolicyTests --durations=6 --tb=short` passed 11 tests. Synthetic local discovery with a fake header reader
+  counted two walks and one header for two default launches, no increase on a deferred launch,
+  then one walk and one new header at expiry. Fake clock and watchers covered restart, retry,
+  pause, notification loss, offline recovery, manual refresh and fallback.
+- `node --test frontend/tests/{plotNavigation,timeCapacityTraceRenderer,spec123PlotFeedback,plotAxisLayout,activityAcknowledgement,importSearch}.test.ts` passed 74 tests (paths supplied individually).
+  The shared renderer produced −108 to +108 mA and −54 to +54 C on the synthetic ±100 mA
+  trace. A manual −5 to +20 mA survived JSON round trip and unit and stacking changes.
+- `npm.cmd run build` in frontend and `python scripts/check_versions.py` passed.
+- Temporary isolated React fixtures used production components and synthetic data.
+  Headless Edge measured five gestures including both 2 px strips, crossings from both
+  panels and Shift in Pan mode at 100% or 125%. Drawn corners and final ranges agreed
+  within 1 screen pixel. Each successful box committed once. Escape followed by outside
+  release and zero height committed nothing. Checked click, double-click reset and Escape
+  inside a modal. With 520 ms between keys, minus, negative zero and trailing decimal did
+  not publish. A synthetic CE axis reopened at −0.25 after reload. Also checked replacement,
+  negative insertion, zero, clear, invalid blur and a positive integer minimum.
+- The in-app browser verified independent startup and fallback selections, Updates and AI
+  preserving the failure, Processing reverting to the active count, retained timestamps
+  and error text and reload. Edge checked Light, Dark and Auto at 860 px and 125% zoom,
+  a long synthetic path, keyboard operation, save failure and retry, failed job fetch,
+  lower IDs arriving while open, ID reuse and independent libraries.
+- Not exercised in the live Alpha window, installed WebView, real database or on a share.
+  Save/reopen used serialized specs and browser fixture storage. Preview/export checks
+  used the shared renderer, without a desktop thumbnail or image-file comparison.

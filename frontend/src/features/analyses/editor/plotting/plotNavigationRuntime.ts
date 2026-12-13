@@ -14,6 +14,7 @@
 // ends, in the shape of Plotly's own zoom, and records it as the user's zoom.
 
 import {
+  zoomBox,
   createFrameScheduler,
   cssZoomScale,
   panGestureFor,
@@ -42,6 +43,7 @@ export type PlotNavigationOptions = {
 };
 
 export type PlotNavigationHooks = {
+  onBoxCancel?: () => void;
   /** A gesture began moving the axes: Plotly's relayout events are withheld until it ends. */
   onGestureStart: () => void;
   /** The ranges of each drawn frame (Time/Capacity loads more data as the view moves). */
@@ -174,6 +176,8 @@ export function attachPlotNavigation(
 ): () => void {
   const requestFrame = deps.requestFrame ?? ((callback: () => void) => window.requestAnimationFrame(callback));
   let lastDrawn: NavigationRanges = {};
+  // A box has no intermediate data frames. Only settle may request detail.
+  let boxCommit: NavigationRanges | null = null;
   const scheduler = createFrameScheduler<NavigationRanges>({
     requestFrame,
     apply: (ranges) => {
@@ -181,15 +185,18 @@ export function attachPlotNavigation(
       const all = withMatchedAxes(graphDiv, ranges);
       lastDrawn = ranges;
       const result = deps.relayout(graphDiv, rangesRelayout(all));
-      hooks.onFrame?.(ranges);
+      if (ranges !== boxCommit) hooks.onFrame?.(ranges);
+      boxCommit = null;
       return result;
     },
   });
 
-  // ---- pan -------------------------------------------------------------------------
-  type Pan = {
+  // ---- pan and box zoom -------------------------------------------------------------------------
+  type Drag = {
     pointerId: number;
-    kind: PanGestureKind;
+    kind: PanGestureKind | "box";
+    px: number;
+    py: number;
     subplot: NavigationSubplot;
     start: NavigationRanges;
     startX: number;
@@ -199,7 +206,9 @@ export function attachPlotNavigation(
     target: Element;
     latest: NavigationRanges;
   };
-  let pan: Pan | null = null;
+  let pan: Drag | null = null;
+  let preview: HTMLElement | null = null;
+  let escapeTarget: Element | null = null;
   let gestureActive = false;
 
   // Bumped by every gesture that starts moving: a gesture still finishing its last frame
@@ -229,7 +238,7 @@ export function attachPlotNavigation(
     });
   };
 
-  const forwardClick = (state: Pan, event: PointerEvent) => {
+  const forwardClick = (state: Drag, event: PointerEvent) => {
     // The press never moved: give Plotly its click, so double-click reset still works.
     const init: MouseEventInit = {
       bubbles: true,
@@ -250,15 +259,17 @@ export function attachPlotNavigation(
     if (event.defaultPrevented || event.pointerType === "touch") return;
     const target = event.target instanceof Element ? event.target.closest(".nsewdrag") : null;
     if (!target) return;
+    const mode = (graphDiv as GraphDiv)._fullLayout?.dragmode;
     const kind = panGestureFor({
-      dragmode: (graphDiv as GraphDiv)._fullLayout?.dragmode,
+      dragmode: mode,
       button: event.button,
       shiftKey: event.shiftKey,
       altKey: event.altKey,
       ctrlKey: event.ctrlKey,
       metaKey: event.metaKey,
     });
-    if (!kind) return;
+    if (pan || (!kind && (event.button !== 0 || event.ctrlKey || event.metaKey ||
+        !(mode === "zoom" || mode === "pan" || mode === undefined)))) return;
     const { px, py } = graphPoint(graphDiv, event);
     const subplot = subplotAt(readNavigationSubplots(graphDiv), px, py);
     if (!subplot || wheelTargetAxes(subplot, px, py).length !== subplot.x.length + subplot.y.length) return;
@@ -268,7 +279,8 @@ export function attachPlotNavigation(
     const start = currentRanges(subplot);
     pan = {
       pointerId: event.pointerId,
-      kind,
+      kind: kind ?? "box",
+      px, py,
       subplot,
       start,
       startX: event.clientX,
@@ -283,7 +295,22 @@ export function attachPlotNavigation(
     } catch {
       // The release below still ends the gesture when capture is refused.
     }
-    graphDiv.style.cursor = "move";
+    graphDiv.style.cursor = kind ? "move" : "crosshair";
+    window.addEventListener("pointermove", onPointerMove, true);
+    window.addEventListener("pointerup", onPointerUp, true);
+    window.addEventListener("pointercancel", onPointerCancel, true);
+    window.addEventListener("blur", cancelDrag);
+    graphDiv.addEventListener("lostpointercapture", onPointerCancel);
+    if (!kind) {
+      // Mantine modal handlers may already be registered on window capture.
+      // Protect only the focused element for this press, leaving idle Esc alone.
+      const focus = document.activeElement;
+      if (graphDiv.closest('[role="dialog"]') && focus && !focus.hasAttribute("data-mantine-stop-propagation")) {
+        escapeTarget = focus;
+        focus.setAttribute("data-mantine-stop-propagation", "true");
+      }
+      window.addEventListener("keydown", onEscape, true);
+    }
   };
 
   const onPointerMove = (event: PointerEvent) => {
@@ -296,32 +323,83 @@ export function attachPlotNavigation(
       if (Math.hypot(dx, dy) < PAN_LOCK_THRESHOLD_PX) return;
       pan.moved = true;
       if (pan.kind === "pan-locked") pan.lock = panLockDirection(dx, dy);
-      beginGesture();
+      if (pan.kind !== "box") beginGesture();
     }
     event.preventDefault();
+    if (pan.kind === "box") {
+      const box = zoomBox(pan.subplot, pan.px, pan.py, dx, dy);
+      pan.latest = box?.ranges ?? {};
+      if (!box) {
+        preview?.remove();
+        preview = null;
+        return;
+      }
+      if (!preview) {
+        preview = document.createElement("div");
+        preview.className = "cx-plot-zoom-box";
+        preview.setAttribute("aria-hidden", "true");
+        preview.style.cssText = "position:absolute;pointer-events:none;z-index:2;" +
+          "background:var(--mantine-primary-color-light);outline:1px solid var(--mantine-primary-color-filled)";
+        (graphDiv.querySelector(".svg-container") ?? graphDiv).appendChild(preview);
+      }
+      Object.assign(preview.style, {
+        left: box.left + "px", top: box.top + "px", width: box.width + "px", height: box.height + "px",
+      });
+      return;
+    }
     pan.latest = panRanges(pan.subplot, pan.start, dx, dy, pan.lock);
     scheduler.push(pan.latest);
   };
 
-  const finishPan = (event: PointerEvent, cancelled: boolean) => {
-    if (!pan || event.pointerId !== pan.pointerId) return;
+  const finishPan = (event?: PointerEvent) => {
+    if (!pan || (event && event.pointerId !== pan.pointerId)) return;
+    if (event && pan.kind === "box") onPointerMove(event);
     const state = pan;
     pan = null;
+    window.removeEventListener("pointermove", onPointerMove, true);
+    window.removeEventListener("pointerup", onPointerUp, true);
+    window.removeEventListener("pointercancel", onPointerCancel, true);
+    window.removeEventListener("blur", cancelDrag);
+    window.removeEventListener("keydown", onEscape, true);
+    escapeTarget?.removeAttribute("data-mantine-stop-propagation");
+    escapeTarget = null;
+    graphDiv.removeEventListener("lostpointercapture", onPointerCancel);
+    preview?.remove();
+    preview = null;
     graphDiv.style.cursor = "";
     try {
-      graphDiv.releasePointerCapture(event.pointerId);
+      graphDiv.releasePointerCapture(state.pointerId);
     } catch {
       // Already released.
     }
+    if (state.kind === "box") {
+      if (!event || (state.moved && !Object.keys(state.latest).length)) {
+        hooks.onBoxCancel?.();
+        return;
+      }
+      if (state.moved) {
+        boxCommit = state.latest;
+        beginGesture();
+      }
+    }
     if (!state.moved) {
-      if (!cancelled) forwardClick(state, event);
+      if (event) forwardClick(state, event);
       return;
     }
     // A cancelled drag (the window lost the pointer) keeps where it got to.
     endGesture(state.latest);
   };
-  const onPointerUp = (event: PointerEvent) => finishPan(event, false);
-  const onPointerCancel = (event: PointerEvent) => finishPan(event, true);
+  const cancelDrag = () => finishPan();
+  const onPointerUp = (event: PointerEvent) => finishPan(event);
+  const onPointerCancel = (event: PointerEvent) => {
+    if (event.pointerId === pan?.pointerId) cancelDrag();
+  };
+  const onEscape = (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || pan?.kind !== "box") return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    cancelDrag();
+  };
 
   // ---- wheel -----------------------------------------------------------------------
   let wheelTarget: NavigationRanges | null = null;
@@ -375,20 +453,15 @@ export function attachPlotNavigation(
   };
 
   graphDiv.addEventListener("pointerdown", onPointerDown, true);
-  graphDiv.addEventListener("pointermove", onPointerMove, true);
-  graphDiv.addEventListener("pointerup", onPointerUp, true);
-  graphDiv.addEventListener("pointercancel", onPointerCancel, true);
   graphDiv.addEventListener("wheel", onWheel, { capture: true, passive: false });
 
   return () => {
     graphDiv.removeEventListener("pointerdown", onPointerDown, true);
-    graphDiv.removeEventListener("pointermove", onPointerMove, true);
-    graphDiv.removeEventListener("pointerup", onPointerUp, true);
-    graphDiv.removeEventListener("pointercancel", onPointerCancel, true);
     graphDiv.removeEventListener("wheel", onWheel, true);
     if (wheelTimer !== null) window.clearTimeout(wheelTimer);
     if (hintTimer !== null) window.clearTimeout(hintTimer);
     hint?.remove();
+    cancelDrag();
     scheduler.cancel();
     pan = null;
     if (gestureActive) {

@@ -10,7 +10,7 @@ export function zoomTransform(from: number[], to: number[], inverted = false) {
   return { scale, offset: inverted ? 1 - scale - offset : offset };
 }
 
-// Plotly owns the actual zoom. Lift only the old WebGL data rectangle at
+// The navigation runtime owns the zoom. Lift only the old WebGL data rectangle at
 // release, leaving the axes, legend and interaction targets in place.
 export function armTimeZoom(graph: Graph | null, down: PointerEvent) {
   const old = graph?._fullLayout;

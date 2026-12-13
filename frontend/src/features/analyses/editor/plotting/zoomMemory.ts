@@ -13,10 +13,11 @@ import { createZoomArmLatch, type ZoomArmLatch } from "./zoomArmLatch.ts";
 
 export type ZoomMemoryCore = {
   /** Returns true when the relayout originated from a pointer interaction. */
-  onRelayout: (event: Readonly<Record<string, unknown>>, signature: string, enabled: boolean) => boolean;
+  onRelayout: (event: Readonly<Record<string, unknown>>, signature: string, enabled: boolean, secondary?: boolean) => boolean;
   apply: (layout: Partial<Plotly.Layout>, signature: string, enabled: boolean) => Partial<Plotly.Layout>;
   /** A real pointer press on the plot: the next relayout may be the user's gesture. */
   armOnPointerDown: () => void;
+  disarm: () => void;
   /**
    * Forget the remembered zoom and close the pointer latch. Used before application-owned
    * navigation and before the toolbar's resets (Spec 133 B), so neither is recorded as a zoom.
@@ -37,7 +38,7 @@ export function createZoomMemory(latch: ZoomArmLatch = createZoomArmLatch()): Zo
     latch.disarm();
   };
 
-  const onRelayout = (event: Readonly<Record<string, unknown>>, signature: string, enabled: boolean) => {
+  const onRelayout = (event: Readonly<Record<string, unknown>>, signature: string, enabled: boolean, secondary = false) => {
     const pointerDriven = latch.armed();
     if (AUTORANGE_KEYS.some((key) => event[key] === true)) {
       stored = null; // double-click / modebar Fit to data
@@ -57,7 +58,10 @@ export function createZoomMemory(latch: ZoomArmLatch = createZoomArmLatch()): Zo
       // A user gesture that moved only another axis (the right axis, a lower stacked panel)
       // records nothing, but it is the armed event: close the latch, or a later programmatic
       // relayout would count as a user zoom (Spec 133 review round 2).
-      if (Object.keys(event).some((key) => /^[xy]axis\d*\.range/.test(key))) latch.disarm();
+      if (Object.keys(event).some((key) => /^[xy]axis\d*\.range/.test(key))) {
+        latch.disarm();
+        return secondary;
+      }
       return false;
     }
     latch.disarm();
@@ -102,5 +106,5 @@ export function createZoomMemory(latch: ZoomArmLatch = createZoomArmLatch()): Zo
     return { x: Boolean(mem?.x), y: Boolean(mem?.y) };
   };
 
-  return { onRelayout, apply, armOnPointerDown: () => latch.arm(), reset, held };
+  return { onRelayout, apply, disarm: latch.disarm, armOnPointerDown: () => latch.arm(), reset, held };
 }

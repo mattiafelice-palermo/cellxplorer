@@ -357,6 +357,7 @@ Cellxplorer/
 │   │   ├── api.ts                  Typed backend client
 │   │   ├── components/             Reusable UI and analysis/cell components
 │   │   │   ├── AiConnectionSettings.tsx  Settings → AI connection tab: access, clients, setup (Specs 126.1/126.14)
+│   │   │   ├── DebouncedInputs.tsx, numericDraft.ts  Signed numeric drafts and finite commits (Spec 137)
 │   │   │   ├── ActivityCenter.tsx   Updates notices and retained Processing job details
 │   │   │   ├── AnalysisUpdateIndicator.tsx  Persistent unread badge and anchored notification bubble
 │   │   │   ├── CellPreviewPlot.tsx Shared controls, legend, and Plotly surface for cell previews
@@ -433,7 +434,7 @@ Cellxplorer/
 │   │   │       │   │                ImageExportControls.tsx (shared export controls), imageSizeLimits.ts
 │   │   │       │   │                (canvas limits) and storedZip.ts (in-app ZIP writer) (Spec 125),
 │   │   │       │   │                plotToolbar.ts/usePlotToolbar.ts (one toolbar), zoomMemory.ts (remembered
-│   │   │       │   │                zoom), plotNavigation.ts/plotNavigationRuntime.ts (live pan, wheel zoom) and
+│   │   │       │   │                zoom), plotNavigation.ts/plotNavigationRuntime.ts (live pan, wheel and box zoom) and
 │   │   │       │   │                plotEditTargets.ts/plotEditRuntime.ts/usePlotEditing.ts (double-click to edit) (Spec 133)
 │   │   │       │   ├── SourceAvailabilityNotices.tsx  One header notice per kind for offline, changed, not-prepared and archived Cells (Spec 131)
 │   │   │       │   ├── SampleFolderRows.tsx  Analysis samples folder header, drag rows and lazy row drawing (Spec 133)
@@ -473,6 +474,7 @@ Cellxplorer/
 │   │   ├── notificationPreferences.ts  Independent notification preferences and native batch baseline
 │   │   ├── aiChangeNotifications.ts    Native Windows AI-change notification adapter (Spec 126.12)
 │   │   ├── analysisUpdateNotifications.ts  Desktop data-update toast and activation bridge
+│   │   ├── activityAcknowledgement.ts  Unseen Processing failures per library and job start (Spec 137)
 │   │   ├── analysisUpdateNoticePolicy.ts  Database-scoped update acknowledgement and counts
 │   │   ├── useImportJobProgress.ts   Tokenized staged import progress polling (Spec 035.6)
 │   │   ├── useFocusAfterRemoval.ts   Focus the next import review card after its X, kept until applied (Spec 131 F2)
@@ -588,6 +590,7 @@ Cellxplorer/
 │   ├── test_import_search_damaged.py Damaged versus unreadable search files: failure kinds, catalog groups, attention count (Spec 131)
 │   ├── test_biologic_cv_current.py  Derived CV current rule, 217/219-like landmarks, trace, export and MCP origin (Spec 131)
 │   ├── test_compare_eclab_cv_current.py EC-Lab comparison script against a synthetic export (Spec 131)
+│   ├── test_import_search_startup.py Startup scan reuse, fake clock and watcher, counted local discovery (Spec 137)
 │   ├── test_import_search_live.py   Native changes, safe deltas, fallback and interval gates (Spec 063)
 │   ├── test_biologic_mpr.py          Independent BioLogic MPR reader tests (Spec 041.1)
 │   ├── test_biologic_gcpl.py         BioLogic GCPL canonical mapping tests (Spec 041.2)

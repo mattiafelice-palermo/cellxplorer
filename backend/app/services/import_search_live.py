@@ -8,6 +8,7 @@ import time
 from datetime import datetime, timezone
 
 from .import_search_watch import watch_root
+from . import import_search_catalog as catalog
 from .import_search_diagnostics import trace
 
 MAX_WATCHERS = 8
@@ -30,6 +31,30 @@ def refresh_deadline(root: dict, config: dict, state: dict) -> float | None:
     jitter = int(hashlib.sha256(root["id"].encode()).hexdigest()[:8], 16) % 1800
     return max(datetime.fromisoformat(stamp).timestamp() + hours * 3600 + jitter,
                state.get("retry_after") or 0)
+
+
+def scan_policy(config):
+    # Compatibility follows the discovery and header contracts, never the app version.
+    formats = ",".join(sorted(config["formats"]))
+    return f"{catalog.SCHEMA_VERSION}/{catalog.METADATA_VERSION}/{int(config['metadata_enabled'])}/{formats}"
+
+
+def startup_success(config, state):
+    if (state.get("status") not in ("ready", "needs_attention") or state.get("scan_failures")
+            or state.get("retry_after") or state.get("scan_policy") != scan_policy(config)):
+        return None
+    try:
+        stamp = datetime.fromisoformat(state["last_success"])
+        if stamp.tzinfo and stamp.timestamp() <= time.time():
+            return stamp.timestamp()
+    except (KeyError, TypeError, ValueError, OSError, OverflowError):
+        pass
+    return None
+
+
+def catch_up_at(root, item):
+    since = item.get("deferred_since")
+    return since + root.get("startup_reuse_hours", 0) * 3600 if since is not None else None
 
 
 class LiveRoots:
@@ -73,10 +98,13 @@ class LiveRoots:
                 delay = min(86400, max(0, (state.get("retry_after") or 0) - time.time()))
                 self.items[key] = dict(path=root["path"], state="connecting", events={},
                     changed=0, retry=0, failures=0, recovery=True, message=None,
+                    startup=startup_success(self.owner.config, state),
                     scan_failures=state.get("scan_failures", 0),
                     rescan_at=time.monotonic() + delay if delay else 0)
             item = self.items[key]
             if paused:
+                item.pop("startup", None)
+                item.pop("deferred_since", None)
                 self._close(item)
                 item.update(state="paused", recovery=True, force_scan=True)
                 continue
@@ -86,7 +114,7 @@ class LiveRoots:
                 self._close(item)
                 item.update(state="refresh_only", limit=True, message=f"Live monitoring is limited to {MAX_WATCHERS} locations. This location uses refresh-only mode.")
                 if item["recovery"]:
-                    self._recover(key, item)
+                    self._connected(key, item)
                     item.update(recovery=False, force_scan=False)
                 continue
             if item.pop("limit", False):
@@ -101,7 +129,20 @@ class LiveRoots:
                 item.update(process=process, queue=messages, stop=stop, overflow=overflow,
                             heartbeat=time.monotonic(), state="connecting", recovery=True)
 
+    def _connected(self, key, item):
+        # Only the very first connection may skip the walk. Keep the original
+        # clock through deltas, policy edits and repeated launches.
+        since = item.pop("startup", None)
+        if since is not None and key not in self.owner.pending:
+            root = next(r for r in self.owner.config["roots"] if r["id"] == key)
+            if since + root.get("startup_reuse_hours", 0) * 3600 > time.time():
+                item.update(deferred_since=since, recovery=False)
+                return
+        self._recover(key, item)
+
     def _recover(self, key, item, trigger="watcher_recovery"):
+        item.pop("startup", None)
+        item.pop("deferred_since", None)
         if self.cooling_down(key):
             return
         trace("monitor_recovery", root_id=key, trigger=trigger, state=item.get("state"),
@@ -124,6 +165,7 @@ class LiveRoots:
         item = self.items[key]
         attempt = item.get("scan_failures", 0) + 1
         delay = SCAN_RETRY_DELAYS[attempt - 1] if attempt <= len(SCAN_RETRY_DELAYS) else 86400
+        item.pop("deferred_since", None)
         item.update(scan_failures=attempt, rescan_at=time.monotonic() + delay)
         if key in self.owner.pending:
             self.owner.pending.remove(key)
@@ -136,6 +178,9 @@ class LiveRoots:
         item = self.items.get(key)
         if not item:
             return
+        item.pop("startup", None)
+        item.pop("deferred_since", None)
+        self.owner.catalog.root_state(key, scan_policy=None)
         self._close(item)
         attempts = item.get("recovery_failures", 0) + 1
         item.update(state="reconnecting", recovery=True, recovery_failures=attempts,
@@ -163,14 +208,14 @@ class LiveRoots:
                 if kind == "connected":
                     item.update(state="connected", failures=0, message=None)
                     if item["recovery"]:
-                        self._recover(key, item)
+                        self._connected(key, item)
                         item["recovery"] = False
                 elif kind == "unsupported":
                     reason = message.get("message")
                     item.update(state="refresh_only", message=(reason + " " if reason else "") +
                         "Live monitoring is unavailable. This location uses refresh-only mode.")
                     if item["recovery"]:
-                        self._recover(key, item)
+                        self._connected(key, item)
                         item.update(recovery=False, force_scan=False)
                     failed = True
                 elif kind == "failed":
@@ -184,16 +229,19 @@ class LiveRoots:
             if item["overflow"].is_set() or len(item["events"]) > MAX_EVENTS:
                 item["overflow"].clear()
                 item["events"].clear()
+                self.owner.catalog.root_state(key, scan_policy=None)
                 self._recover(key, item, "overflow")
                 item["message"] = "Some change notifications were lost. Reconciling this location."
             if failed or not process.is_alive() or time.monotonic() - item["heartbeat"] > self.owner.timeout:
                 self._close(item)
                 if item["state"] != "refresh_only":
+                    item.pop("startup", None)
+                    item.pop("deferred_since", None)
                     item["failures"] += 1
                     item.update(state="reconnecting", recovery=True,
                         retry=time.monotonic() + min(3600, 30 * 2 ** min(item["failures"] - 1, 7)),
                         message="Monitoring disconnected. Last known results are retained; reconnecting automatically.")
-                    self.owner.catalog.root_state(key, status="offline", message=None)
+                    self.owner.catalog.root_state(key, status="offline", message=None, scan_policy=None)
         states = {s["id"]: s for s in self.owner.catalog.roots(counts=False)}
         for root in self.owner.config["roots"]:
             item = self.items.get(root["id"])
@@ -204,6 +252,14 @@ class LiveRoots:
                 self._recover(root["id"], item, "incomplete_retry")
                 item["recovery"] = False
                 continue
+            if item and self.can_scan(root["id"]):
+                deadline = catch_up_at(root, item)
+                if deadline is not None and time.time() >= deadline:
+                    # An in-flight full traversal can satisfy this deadline.
+                    # A delta cannot. The pending queue coalesces manual/fallback work.
+                    if states.get(root["id"], {}).get("status") != "scanning":
+                        self._recover(root["id"], item, "startup_catch_up")
+                        item["recovery"] = False
             if item and item["state"] == "refresh_only":
                 deadline = refresh_deadline(root, self.owner.config, states.get(root["id"], {}))
                 if deadline is not None and time.time() >= deadline:
@@ -230,6 +286,8 @@ class LiveRoots:
             item = self.items.get(state["id"], {})
             state["monitor_state"] = item.get("state", "connecting") if root.get("enabled") else "disabled"
             state["monitor_message"] = item.get("message")
+            pending = catch_up_at(root, item)
+            state["startup_catch_up"] = datetime.fromtimestamp(pending, timezone.utc).isoformat() if pending is not None else None
             deadline = refresh_deadline(root, self.owner.config, state) if state["monitor_state"] == "refresh_only" else None
             if state["monitor_state"] == "reconnecting":
                 deadline = time.time() + max(0, item.get("retry", 0) - time.monotonic())

@@ -201,9 +201,9 @@ function AiActivity({ tasks, onOpenAnalysis, onWatch, focusTaskId }: {
   );
 }
 
-export function ActivityCenter({ opened, onClose, jobs, loading, failed, onOpenAnalysis, onProcessingViewed, databaseId, onUpdatesViewed, onSettings, initialTab = "updates", focusTaskId = null }: {
+export function ActivityCenter({ opened, onClose, jobs, loading, failed, failedCount, onOpenAnalysis, onProcessingViewed, databaseId, onUpdatesViewed, onSettings, initialTab = "updates", focusTaskId = null }: {
   opened: boolean; onClose: () => void; jobs: BackgroundJob[]; loading: boolean; failed: boolean;
-  onOpenAnalysis: OpenAnalysis; onProcessingViewed: () => void;
+  failedCount: number; onOpenAnalysis: OpenAnalysis; onProcessingViewed: () => void;
   databaseId: string | null; onUpdatesViewed: (notices: AnalysisUpdateNotice[]) => void;
   onSettings: () => void; initialTab?: string; focusTaskId?: string | null;
 }) {
@@ -239,12 +239,12 @@ export function ActivityCenter({ opened, onClose, jobs, loading, failed, onOpenA
   // another effect observe the previous Processing tab and acknowledge failures
   // even though the user is being shown the default Updates tab.
   useEffect(() => { if (!opened) { setTab(initialTab); setWatchTaskId(null); } }, [opened, initialTab]);
-  useEffect(() => { if (opened && tab === "processing") onProcessingViewed(); }, [opened, tab, onProcessingViewed]);
+
   // The AI tab disappears when the connection is turned off with no tasks left.
   const aiKnown = mcpSettings.data !== undefined && aiTasks.data !== undefined;
   useEffect(() => { if (tab === "ai" && aiKnown && !aiVisible) setTab("updates"); }, [tab, aiKnown, aiVisible]);
   const activeCount = jobs.filter((job) => job.status === "running" || job.status === "paused").length;
-  const failedCount = jobs.filter((job) => job.status === "failed").length;
+
   return (
     <Modal opened={opened} onClose={onClose} title={<Group gap="xs"><Text fw={600}>Activity Center</Text><Tooltip label="Notification settings"><ActionIcon variant="subtle" color="gray" aria-label="Notification settings" onClick={onSettings}><IconSettings size={17} /></ActionIcon></Tooltip></Group>} size="lg">
       <Tabs value={tab} onChange={setTab} keepMounted={false}>
@@ -272,7 +272,7 @@ export function ActivityCenter({ opened, onClose, jobs, loading, failed, onOpenA
         <Tabs.Panel value="processing">
           <Text size="xs" c="dimmed" mb="sm">Cache preparation, previews, and other background work.</Text>
           <ScrollArea.Autosize mah="65vh" type="auto" offsetScrollbars>
-            <ProcessingJobs jobs={jobs} loading={loading} failed={failed} />
+            <ProcessingJobs jobs={jobs} loading={loading} failed={failed} onViewed={opened ? onProcessingViewed : undefined} />
           </ScrollArea.Autosize>
         </Tabs.Panel>
         {aiVisible ? (
@@ -294,7 +294,17 @@ export function ActivityCenter({ opened, onClose, jobs, loading, failed, onOpenA
   );
 }
 
-function ProcessingJobs({ jobs, loading, failed }: { jobs: BackgroundJob[]; loading: boolean; failed: boolean }) {
+function ProcessingJobs({ jobs, loading, failed, onViewed }: {
+  jobs: BackgroundJob[]; loading: boolean; failed: boolean; onViewed?: () => void;
+}) {
+  // keepMounted=false mounts this component only for the selected panel.
+  useEffect(() => {
+    if (!onViewed || loading || failed) return;
+    const present = () => { if (document.visibilityState === "visible") onViewed(); };
+    present();
+    document.addEventListener("visibilitychange", present);
+    return () => document.removeEventListener("visibilitychange", present);
+  }, [jobs, loading, failed, onViewed]);
   const activeJob = jobs.find((job) => job.status === "running") ?? null;
   return <>
 {loading ? (

@@ -121,7 +121,9 @@ test("the card scopes zoom memory and Plotly UI state by sample membership", () 
   // Review 3, H1: switching the stacked layout off and on drops it as well.
   assert.match(source, /const stackedViewportScope = `\$\{zoomSignature\}\|\$\{cfg\.stacked \? "stacked" : "single"\}`;/);
   assert.match(source, /if \(stackedViewportFitSignatureRef\.current !== stackedViewportScope\) \{/);
-  assert.match(source, /plotAxisStyle\.y2_axis\.mode\}\|\$\{sampleMembershipSignature\}`;\r?\n  const zoom = useZoomMemory\(/);
+  // Spec 137 isolates the secondary axis without dropping X or primary Y.
+  assert.match(source, /sampleMembershipSignature\}`;\r?\n  const zoom = useZoomMemory\(zoomSignature, true, cfg.stacked\)/);
+  assert.match(source, /secondarySignature = JSON.stringify\(\[cfg.current_left, cfg.current_right, plotAxisStyle.y2_axis\]/);
   assert.match(source, /next\.uirevision = `\$\{plotKey\}\|\$\{base\.uirevision\}\|\$\{textSignature\(sampleMembershipSignature\)\}`/);
 });
 

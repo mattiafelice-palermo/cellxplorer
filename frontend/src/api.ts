@@ -1938,6 +1938,8 @@ export interface AnalysisSpec {
     plot_style?: PlotStyle;
     /** One fully independent style per plot tab. */
     plot_styles?: Partial<Record<AnalysisTabKey, Partial<PlotStyle>>>;
+    /** Dormant Time/Capacity axes for this plot only, outside transferable styles. */
+    time_secondary_axes?: Record<string, { axis: PlotAxisStyle; title: string | null }>;
   };
   saved_plots?: SavedAnalysisPlot[];
   /**

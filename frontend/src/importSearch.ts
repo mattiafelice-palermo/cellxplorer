@@ -1,7 +1,7 @@
 import { importSourcePathKey } from "./importSourceReadability.ts";
 import type { ImportBrowseEntry } from "./api";
 
-export interface SearchRoot { id: string; path: string; enabled: boolean; refresh_hours?: number; network_load_acknowledged?: boolean }
+export interface SearchRoot { id: string; path: string; enabled: boolean; refresh_hours?: number; startup_reuse_hours?: 0 | 24 | 72 | 168; network_load_acknowledged?: boolean }
 export interface FileSearchConfig {
   roots: SearchRoot[]; formats: string[]; metadata_enabled: boolean; refresh_hours: number; paused: boolean;
 }
@@ -12,7 +12,7 @@ export interface SearchRootState {
   /** Spec 131 D: header failed on the file's own bytes; never a warning. */
   damaged?: number;
   scan_phase?: string; headers_completed?: number; headers_total?: number;
-  monitor_state?: string; monitor_message?: string | null; next_refresh?: string | null;
+  monitor_state?: string; monitor_message?: string | null; next_refresh?: string | null; startup_catch_up?: string | null;
 }
 export interface FileSearchSettings { config: FileSearchConfig; roots: SearchRootState[]; revision?: number }
 export interface IndexedFile extends ImportBrowseEntry {

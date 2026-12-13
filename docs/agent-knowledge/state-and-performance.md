@@ -344,7 +344,12 @@ SMB's 64 KiB limit; queue overflow has a separate signal and causes reconciliati
 must be armed before enumeration. The independent monitor retains/coalesces events while the
 single discovery/delta worker runs; a two-second burst ceiling prevents starvation. Startup,
 pause/resume and notification-loss gaps reconcile only after monitoring reconnects. Healthy
-connected roots do not receive scheduled full scans. Unsupported/over-limit roots use per-root
+connected roots have no recurring fallback timer. Spec 137 permits a one-time startup
+catch-up at the original full success plus the chosen reuse interval. The disposable root's
+`scan_policy` records the schema and metadata versions, enabled formats and metadata switch.
+Only a complete traversal with finished enrichment writes it, even when individual headers
+have warnings. A missing signature requires a confirming walk. Deltas change generation,
+so neither generation nor a last-attempt timestamp establishes freshness. Unsupported/over-limit roots use per-root
 background refresh (daily by default), with stable jitter and backend acknowledgement checks for
 subdaily intervals. Manual refresh remains available. API polling reports connection separately
 from the last full reconciliation and refetches results via a local catalog revision.
@@ -1662,6 +1667,14 @@ unchanged. Unknown result kinds fail closed instead of falling back to a broad w
 
 ## Plot navigation, editing and sample folders (Spec 133)
 
+- **Box zoom** (Spec 137). Claim a mouse press on the numerical plot area before Plotly
+  handles mousedown. Draw an HTML preview only, then send one settled relayout. Calling
+  the live frame hook here starts a pan-margin request before the normal box refinement.
+  On cancellation disarm the pointer latch without clearing remembered ranges. Stacked
+  Time/Capacity restores matched X and the drawn Y ranges explicitly across refinement.
+  Only an explicit change of axis role moves Y2 into `presentation.time_secondary_axes`.
+  This keeps dormant settings with that plot, outside presets. Existing saved Y2 values
+  have no reliable provenance and must be respected on load.
 - **Live pan and wheel zoom** (`plotting/plotNavigationRuntime.ts`) set a target view on every
   pointer move or wheel step and run at most one Plotly relayout per animation frame; a target
   overtaken before it is drawn is dropped. The minified Plotly bundle does not export

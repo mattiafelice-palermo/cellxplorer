@@ -4,11 +4,7 @@ import { IconActivity, IconLoader2 } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import {
-  readAcknowledgedFailedJobId,
-  shouldShowActivityFailed,
-  writeAcknowledgedFailedJobId,
-} from "../activityAcknowledgement";
+import { acknowledgeFailures, readSeenFailures, unseenFailures } from "../activityAcknowledgement";
 import {
   ANALYSIS_UPDATES_VIEWED,
   acknowledgeUpdates,
@@ -147,17 +143,16 @@ export function BackgroundActivityController({
     }
     seenAiSaves.current = aiSaved;
   }, [aiSaved, queryClient]);
-  const [acknowledgedFailedJobId, setAcknowledgedFailedJobId] = useState<number | null>(
-    () => readAcknowledgedFailedJobId(window.localStorage),
-  );
+  const [seen, setSeen] = useState(() => ({ library: databaseId, ids: readSeenFailures(databaseId) }));
+  if (seen.library !== databaseId) setSeen({ library: databaseId, ids: readSeenFailures(databaseId) });
   const handledSourceCheckJob = useRef<number | null>(null);
   const handledSourceChangingState = useRef("");
   const backgroundJobSnapshots = useRef(new Map<number, string>());
   const lastImportCacheRefreshAt = useRef(0);
 
   const backgroundJobs = useQuery({
-    queryKey: ["background-jobs"],
-    queryFn: () => get<BackgroundJob[]>("/api/background-jobs?limit=20"),
+    queryKey: ["background-jobs", databaseId],
+    queryFn: () => get<BackgroundJob[]>("/api/background-jobs?limit=30"),
     enabled,
     refetchInterval: (query) =>
       query.state.data?.some((job) => job.status === "running") ? 700 : 5000,
@@ -196,21 +191,10 @@ export function BackgroundActivityController({
     }
   }, [backgroundJobs.data, queryClient]);
 
-  const failedJobIds = useMemo(
-    () =>
-      (backgroundJobs.data ?? [])
-        .filter((job) => job.status === "failed")
-        .map((job) => job.id),
-    [backgroundJobs.data],
-  );
-
+  const unseen = useMemo(() => unseenFailures(backgroundJobs.data ?? [], seen.ids), [backgroundJobs.data, seen]);
   const acknowledgeFailedJobs = () => {
-    if (failedJobIds.length === 0) return;
-    const highestFailedId = Math.max(...failedJobIds);
-    if (highestFailedId > (acknowledgedFailedJobId ?? -1)) {
-      writeAcknowledgedFailedJobId(window.localStorage, highestFailedId);
-      setAcknowledgedFailedJobId(highestFailedId);
-    }
+    if (!enabled || !databaseId || !unseen.length || !backgroundJobs.isSuccess) return;
+    setSeen({ library: databaseId, ids: acknowledgeFailures(databaseId, seen.ids, unseen) });
   };
 
   const sourceCheckJob = useQuery({
@@ -295,10 +279,11 @@ export function BackgroundActivityController({
           size="compact-sm"
           variant="subtle"
           color={
-            shouldShowActivityFailed(failedJobIds, acknowledgedFailedJobId)
+            unseen.length
               ? "red"
               : APP_BRANDING.primaryColor
           }
+          rightSection={unseen.length ? <Badge variant="light" size="xs" color="red">{unseen.length} failed</Badge> : undefined}
           leftSection={
             activeJob ? (
               <IconLoader2 size={14} className="source-check-spin" />
@@ -384,6 +369,7 @@ export function BackgroundActivityController({
             showAnalysisWorkspaceView(id);
             window.requestAnimationFrame(() => onNavigate(path));
           }}
+          failedCount={unseen.length}
           onProcessingViewed={acknowledgeFailedJobs}
         />
       ) : null}

@@ -255,6 +255,8 @@ type Renderer = (
   includeExportColumns?: boolean,
 ) => RenderedTrace[];
 
+import { currentPlotStyle, writeScopedStyle, changeTimeAxes } from "../src/features/analyses/editor/plotting/plotStyle.ts";
+let axesLayout: (result: TimeCapacityResult, spec: AnalysisSpec, traces: Plotly.Data[]) => Partial<Plotly.Layout>;
 let rendererPromise: Promise<Renderer> | undefined;
 
 async function loadRenderer(): Promise<Renderer> {
@@ -306,6 +308,7 @@ async function loadRenderer(): Promise<Renderer> {
         stubs: Object.fromEntries(Object.entries(stubs).filter(([key]) => !key.startsWith("__"))),
         suffixStubs: Object.fromEntries(Object.entries(suffixStubs).map(([suffix, key]) => [suffix, stubs[key]])),
       });
+      axesLayout = card.timeCapacityLayout;
       return card.timeCapacityTracesForResult as Renderer;
     })();
   }
@@ -851,4 +854,44 @@ test("declared CP loop breaks reach all three interactive and exported voltage c
     assert.deepEqual(rendered.x, [0, 1, 1000, 1001, null, 1002, 1003, 1004, 1005]);
     assert.equal((rendered.y as unknown[]).filter(v => v != null).length, 8);
   }
+});
+
+test("current scales follow each plot and quantity through save, reset and unstacking", async () => {
+  const render = await loadRenderer();
+  let spec = makeSpec({ current_left: "current_ma", current_right: "c_rate" });
+  for (const tab of ["cycles", "time_capacity"] as const) writeScopedStyle(spec, tab, style => {
+    Object.assign(style.y2_axis, { mode: "manual", min: 86, max: 101 });
+  });
+  const result = makeResult();
+  result.cell_traces[0].current_ma = [100, 0, null, -100, 100, 0, -100, -100];
+  const change = (patch: Partial<Settings>) => {
+    const old = spec.computation.time_capacity!, next = { ...old, ...patch };
+    changeTimeAxes(spec, old, next);
+    spec.computation.time_capacity = next;
+  };
+  const layout = (live = false) => axesLayout(result, spec, render(result, spec, live, live, !live));
+  const style = () => currentPlotStyle(spec, "time_capacity");
+  change({ stacked: true });
+  assert.equal(style().y2_axis.mode, "auto");
+  assert.deepEqual(layout(true).yaxis2?.range, [-108, 108]);
+  assert.deepEqual(layout().yaxis3?.range, [-54, 54]);
+  writeScopedStyle(spec, "time_capacity", s => Object.assign(s.y2_axis, { mode: "manual", min: -5, max: 20 }));
+  spec = JSON.parse(JSON.stringify(spec));
+  assert.deepEqual(layout().yaxis2?.range, [-5, 20]);
+  assert.deepEqual(layout().yaxis3?.range, [-54, 54]);
+  change({ current_left: "current_density" });
+  assert.deepEqual(layout().yaxis2?.range, [-27, 27]);
+  change({ current_left: "current_ma" });
+  assert.deepEqual(layout().yaxis2?.range, [-5, 20]);
+  change({ stacked: false });
+  assert.deepEqual(style().y2_axis, currentPlotStyle(spec, "cycles").y2_axis);
+  change({ stacked: true });
+  assert.deepEqual(layout().yaxis2?.range, [-5, 20]);
+  change({ view: "charge_balance" });
+  assert.equal(style().y2_axis.mode, "auto");
+  const current = [{ yaxis: "y2", x: [1, 2, 3], y: [-100, 0, 100] }];
+  assert.deepEqual(axesLayout(result, spec, current).yaxis2?.range, [-108, 108]);
+  writeScopedStyle(spec, "time_capacity", s => Object.assign(s.x_axis, { mode: "manual", min: 1.5, max: 2.5 }));
+  assert.deepEqual(axesLayout(result, spec, current).yaxis2?.range, [-0.01, 0.01]);
+  assert.equal(axesLayout(result, spec, []).yaxis2?.range, undefined);
 });

@@ -53,9 +53,11 @@ export function FileSearchSettings({ initialPath, onDialogChange, compact = fals
     document.querySelector<HTMLElement>(`[data-rescan-root="${CSS.escape(id)}"]`)?.focus();
   };
   useEffect(() => { onDialogChange?.(rebuilding || browse || attentionRoot !== null); return () => onDialogChange?.(false); }, [rebuilding, browse, attentionRoot, onDialogChange]);
+  const saving = useRef(false);
   const mutation = useMutation({
+    onSettled: () => { saving.current = false; },
     mutationFn: (config: FileSearchConfig) => put<Settings>("/api/import-search/settings", config),
-    onSuccess: (result) => { queryClient.setQueryData(["file-search-settings"], result); setAdding(false); setBrowse(false); },
+    onSuccess: async (result) => { await queryClient.cancelQueries({ queryKey: ["file-search-settings"] }); queryClient.setQueryData(["file-search-settings"], result); setAdding(false); setBrowse(false); },
     onError: (error: Error) => notifications.show({ color: "red", message: error.message }),
   });
   const operation = useMutation({
@@ -64,10 +66,17 @@ export function FileSearchSettings({ initialPath, onDialogChange, compact = fals
     onError: (error: Error) => notifications.show({ color: "red", message: error.message }),
   });
   const config = query.data?.config;
-  const save = (patch: Partial<FileSearchConfig>) => config && mutation.mutate({ ...config, ...patch });
+  const save = (patch: Partial<FileSearchConfig>) => {
+    if (!config || saving.current || operation.isPending) return;
+    saving.current = true;
+    mutation.mutate({ ...config, ...patch });
+  };
   const busy = mutation.isPending || operation.isPending;
   return <Stack gap="md">
     {!compact && <Group gap="xs"><Title order={4}>File search</Title><SearchHelp label="file search" text="Search the folders you choose, including network locations. The catalog stays on this computer. Scanning runs in the background; progress appears in Activity Center → Processing. Offline locations keep their last known results." /></Group>}
+    {mutation.isError && <Alert color="red" title="Could not save search settings">
+      The last confirmed settings are shown. {mutation.error.message} Change the setting again to retry.
+    </Alert>}
     {query.isError && <Alert color="red">Could not load search settings. <Button variant="subtle" onClick={() => void query.refetch()}>Retry</Button></Alert>}
     {config && <>
       <Group gap="xs"><Button size="sm" disabled={busy} leftSection={<IconFolderPlus size={16} />} onClick={() => { setPath(initialPath ?? ""); setBrowse(true); }}>Add search location</Button>{initialPath && <Tooltip label={initialPath}><Button size="sm" variant="default" disabled={busy || config.roots.some((r) => importPathsEqual(r.path, initialPath))} onClick={() => save({ roots: [...config.roots, { id: crypto.randomUUID(), path: initialPath, enabled: true }] })}>Add {searchLocationName(initialPath)}</Button></Tooltip>}<Button size="sm" variant="default" leftSection={<IconRefresh size={16} />} disabled={busy || !config.roots.some((r) => r.enabled)} onClick={() => operation.mutate({ url: "/api/import-search/refresh" })}>Refresh all</Button><Button size="sm" variant="default" disabled={busy} onClick={() => save({ paused: !config.paused })}>{config.paused ? "Resume indexing" : "Pause indexing"}</Button><Button size="compact-sm" variant="subtle" onClick={() => setAdding((value) => !value)}>Enter path</Button></Group>
@@ -80,17 +89,30 @@ export function FileSearchSettings({ initialPath, onDialogChange, compact = fals
         const saveRoot = (patch: Partial<typeof root>) => save({ roots: config.roots.map((r) => r.id === root.id ? { ...r, ...patch } : r) });
         return <Paper key={root.id} withBorder p="sm"><Stack gap="xs">
           <Group wrap="nowrap"><Switch aria-label={`Enable ${root.path}`} checked={root.enabled} disabled={busy} onChange={(event) => save({ roots: config.roots.map((r) => r.id === root.id ? { ...r, enabled: event.currentTarget.checked } : r) })} /><Text size="sm" fw={600} style={{ flex: 1, overflowWrap: "anywhere" }}>{root.path}</Text><Badge variant="light" color={state?.status === "offline" ? "red" : state?.status === "needs_attention" ? "orange" : "gray"}>{!root.enabled ? "Disabled" : config.paused && ["queued", "scanning", "paused"].includes(state?.status ?? "") ? "Indexing paused" : searchRootStatus(state?.status ?? "queued")}</Badge></Group>
-          <Group gap="xs"><Badge variant="light" color={state?.monitor_state === "connected" ? "teal" : state?.monitor_state === "refresh_only" ? "orange" : "gray"}>{searchMonitorStatus(!root.enabled ? "disabled" : state?.monitor_state ?? "connecting")}</Badge><SearchHelp label={`monitoring ${root.path}`} text="Discovery counts candidates before format checks. Unsupported files are excluded as headers are checked, so searchable counts may decrease. Pending files may not yet have searchable metadata. One recursive subscription listens for changes in this location. Connected monitoring updates changed paths without scheduled full scans. Startup gaps, reconnection or lost notifications trigger reconciliation. Connection alone cannot guarantee that every network device reports every change." /><Text size="xs" c="dimmed">{state?.next_refresh ? `Next refresh ${new Date(state.next_refresh).toLocaleString()}` : state?.monitor_state === "refresh_only" && !hours ? "Manual refresh only" : null}</Text></Group>
+          <Group gap="xs"><Badge variant="light" color={state?.monitor_state === "connected" ? "teal" : state?.monitor_state === "refresh_only" ? "orange" : "gray"}>{searchMonitorStatus(!root.enabled ? "disabled" : state?.monitor_state ?? "connecting")}</Badge><SearchHelp label={`monitoring ${root.path}`} text="Discovery counts candidates before format checks. Unsupported files are excluded as headers are checked, so searchable counts may decrease. Pending files may not yet have searchable metadata. One recursive subscription listens for changes in this location. Connected locations watch live changes. Scan on startup controls when to check for changes made while closed. Reconnecting or losing notifications triggers a scan. Connection alone cannot guarantee that every network device reports every change." /><Text size="xs" c="dimmed">{state?.next_refresh ? `Next refresh ${new Date(state.next_refresh).toLocaleString()}` : state?.monitor_state === "refresh_only" && !hours ? "Manual refresh only" : null}</Text></Group>
           <Group justify="space-between" wrap="nowrap" align="center"><Text size="xs" c="dimmed" style={{ flex: 1, minWidth: 0 }}>{state?.count ?? 0} searchable candidates / {state?.pending ?? 0} pending / {state?.excluded ?? 0} excluded / {state?.metadata_ready ?? 0} with metadata / {state?.metadata_unavailable ?? 0} metadata unavailable{state?.online_only ? ` / ${state.online_only} online only` : ""}{state?.damaged ? ` / ${state.damaged} damaged` : ""}{state?.last_success ? ` · Last full scan ${new Date(state.last_success).toLocaleString()}` : " · Not scanned yet"}{searchRootHasAttentionFiles(state) && <>{" · "}<Anchor component="button" type="button" size="xs" aria-haspopup="dialog" onClick={() => setAttentionRoot(root.id)}>View files</Anchor></>}</Text><Group gap="xs" wrap="nowrap"><Button size="xs" variant="default" data-rescan-root={root.id} disabled={busy || !root.enabled} onClick={() => operation.mutate({ url: "/api/import-search/refresh", body: { root_id: root.id } })}>Rescan</Button><Button size="xs" variant="subtle" leftSection={<IconTrash size={14} />} disabled={busy} onClick={() => save({ roots: config.roots.filter((r) => r.id !== root.id) })}>Remove</Button></Group></Group>
           {state?.status === "scanning" && <SearchIndexProgress phase={state.scan_phase} discovered={state.discovered} completed={state.headers_completed} total={state.headers_total} />}
           {state?.scan_phase === "complete" && ["ready", "needs_attention"].includes(state.status) && <Text size="xs" c="dimmed" role="status">{searchIndexProgressLabel("complete", state.discovered ?? 0, state.headers_completed ?? 0, state.headers_total ?? 0)}</Text>}
+          {state?.startup_catch_up && <Text size="xs" c="dimmed">
+            Startup catch-up due {new Date(state.startup_catch_up).toLocaleString()}
+          </Text>}
           {state?.monitor_message && <Text size="xs" c={state.monitor_state === "refresh_only" ? "orange" : "dimmed"}>{state.monitor_message}{state.monitor_state === "refresh_only" ? hours ? ` Refreshes every ${hours} hours while the app runs.` : " Use Rescan to update results." : ""}</Text>}
           {state?.message && !(state.message.startsWith(HEADER_RETRY_HINT) && searchRootHasAttentionFiles(state)) && <Text size="xs" c="dimmed">{state.message}</Text>}
           <Button size="compact-xs" variant="subtle" style={{ alignSelf: "flex-start" }} rightSection={<IconChevronDown size={14} style={{ transform: refreshRoot === root.id ? "rotate(180deg)" : undefined }} />} aria-expanded={refreshRoot === root.id} onClick={() => setRefreshRoot(refreshRoot === root.id ? null : root.id)}>Refresh settings</Button>
           <Collapse in={refreshRoot === root.id}><Stack gap="xs">
-            <Select label="Fallback refresh interval" aria-label={`Fallback refresh interval for ${root.path}`} size="sm" value={String(hours)} disabled={busy} data={[{ value: "0", label: "Manual only" }, ...[1, 4, 12, 24, 72, 168].map((value) => ({ value: String(value), label: value === 1 ? "Every hour" : value === 24 ? "Every day (recommended)" : value === 72 ? "Every 3 days" : value === 168 ? "Every week" : `Every ${value} hours`, disabled: value < 24 && !acknowledged }))]} onChange={(value) => value && saveRoot({ refresh_hours: Number(value) })} />
+            <Group gap="xs" align="flex-end">
+              <Select size="sm" label="Scan on startup" aria-label={`Scan on startup for ${root.path}`}
+                style={{ flex: "1 1 200px" }} allowDeselect={false} disabled={busy}
+                value={String(root.startup_reuse_hours ?? 0)}
+                data={[{ value: "0", label: "Every launch" }, { value: "24", label: "Reuse for 1 day" },
+                  { value: "72", label: "Reuse for 3 days" }, { value: "168", label: "Reuse for 7 days" }]}
+                onChange={value => value && saveRoot({ startup_reuse_hours: Number(value) as typeof root.startup_reuse_hours })} />
+              <Select style={{ flex: "1 1 200px" }} allowDeselect={false} label="Fallback refresh interval" aria-label={`Fallback refresh interval for ${root.path}`} size="sm" value={String(hours)} disabled={busy} data={[{ value: "0", label: "Manual only" }, ...[1, 4, 12, 24, 72, 168].map((value) => ({ value: String(value), label: value === 1 ? "Every hour" : value === 24 ? "Every day (recommended)" : value === 72 ? "Every 3 days" : value === 168 ? "Every week" : `Every ${value} hours`, disabled: value < 24 && !acknowledged }))]} onChange={(value) => value && saveRoot({ refresh_hours: Number(value) })} />
+            </Group>
+            <Text size="xs" c="dimmed">Connected locations still watch live changes. Reuse starts at the last successful full scan.
+              Changes made while closed may be missing until the next scan. Rescan checks now.</Text>
             <Checkbox size="sm" checked={acknowledged} disabled={busy} label="I understand frequent scans can increase network/server load and should be avoided for large shared folders used by multiple people." onChange={(event) => saveRoot({ network_load_acknowledged: event.currentTarget.checked, ...(!event.currentTarget.checked && hours > 0 && hours < 24 ? { refresh_hours: 24 } : {}) })} />
-            <Text size="xs" c="dimmed">Used when live monitoring is unavailable. Connected locations do not run scheduled full scans.</Text>
+            <Text size="xs" c="dimmed">Fallback runs only when live monitoring is unavailable. Manual only turns off that timer. Startup catch-up and recovery still run.</Text>
           </Stack></Collapse>
         </Stack></Paper>;
       })}

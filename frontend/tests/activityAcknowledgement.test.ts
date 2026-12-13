@@ -1,84 +1,36 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { acknowledgeFailures, readSeenFailures, unseenFailures } from "../src/activityAcknowledgement.ts";
 
-import {
-  readAcknowledgedFailedJobId,
-  writeAcknowledgedFailedJobId,
-  shouldShowActivityFailed,
-} from "../src/activityAcknowledgement.ts";
+const failed = (id: number, started_at = "2026-12-13T10:00:00Z") => ({ id, started_at, status: "failed" as const });
 
-// Mock storage for testing
-function createMockStorage(): Pick<Storage, "getItem" | "setItem"> {
-  const data = new Map<string, string>();
-  return {
-    getItem: (key: string) => data.get(key) ?? null,
-    setItem: (key: string, value: string) => {
-      data.set(key, value);
-    },
-  };
-}
-
-test("no failed jobs means button should not be red", () => {
-  assert.equal(shouldShowActivityFailed([], null), false);
-  assert.equal(shouldShowActivityFailed([], 5), false);
+test("one identity per failure, including lower IDs and restarts, persisted per library", () => {
+  const values = new Map([["cellxplorer-acknowledged-failed-job-id", "999"]]);
+  const storage = { getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value); } };
+  const jobs = [{ ...failed(1), status: "running" as const }, failed(2), failed(3), failed(2)];
+  const first = unseenFailures(jobs, readSeenFailures("a", storage));
+  assert.equal(first.length, 2);
+  const seen = acknowledgeFailures("a", [], first, storage);
+  assert.deepEqual(readSeenFailures("a", storage), seen);
+  assert.deepEqual(unseenFailures(jobs, seen), []);
+  assert.deepEqual(unseenFailures(jobs, readSeenFailures("b", storage)), first);
+  const later = [failed(1), failed(2, "2026-12-13T11:00:00Z")];
+  assert.equal(unseenFailures([...jobs, ...later], seen).length, 2);
+  const all = acknowledgeFailures("a", seen, unseenFailures(later, seen), storage);
+  assert.deepEqual(unseenFailures([...jobs, ...later], all), []);
+  assert.deepEqual(unseenFailures([], seen), []);
 });
 
-test("unacknowledged failed job makes button red", () => {
-  assert.equal(shouldShowActivityFailed([10], null), true);
-  assert.equal(shouldShowActivityFailed([10], 5), true);
-});
-
-test("acknowledged failed job does not make button red if no newer failures", () => {
-  assert.equal(shouldShowActivityFailed([10], 10), false);
-  assert.equal(shouldShowActivityFailed([5], 10), false);
-});
-
-test("newer failed job makes button red even after acknowledgement", () => {
-  // Acknowledged job 10, but job 15 failed afterwards
-  assert.equal(shouldShowActivityFailed([15], 10), true);
-});
-
-test("multiple failed jobs, highest unacknowledged makes button red", () => {
-  // Multiple failed jobs, highest is 20, acknowledged is 15
-  assert.equal(shouldShowActivityFailed([5, 10, 20], 15), true);
-  // All failed jobs acknowledged
-  assert.equal(shouldShowActivityFailed([5, 10, 20], 20), false);
-});
-
-test("read/write acknowledged ID persists across storage operations", () => {
-  const storage = createMockStorage();
-  assert.equal(readAcknowledgedFailedJobId(storage), null);
-
-  writeAcknowledgedFailedJobId(storage, 42);
-  assert.equal(readAcknowledgedFailedJobId(storage), 42);
-
-  writeAcknowledgedFailedJobId(storage, 100);
-  assert.equal(readAcknowledgedFailedJobId(storage), 100);
-});
-
-test("corrupt or absent stored value returns null", () => {
-  assert.equal(readAcknowledgedFailedJobId({ getItem: (key: string) => null }), null);
-  assert.equal(readAcknowledgedFailedJobId({ getItem: (key: string) => "not-a-number" }), null);
-  assert.equal(readAcknowledgedFailedJobId({ getItem: (key: string) => "-42" }), null);
-  assert.equal(readAcknowledgedFailedJobId({ getItem: (key: string) => "" }), null);
-});
-
-test("acknowledgement workflow: failure -> red -> acknowledge -> not red -> new failure -> red", () => {
-  const storage = createMockStorage();
-
-  // No failures
-  assert.equal(shouldShowActivityFailed([1], null), true);
-
-  // Acknowledge job 1
-  writeAcknowledgedFailedJobId(storage, 1);
-  const ack1 = readAcknowledgedFailedJobId(storage);
-  assert.equal(shouldShowActivityFailed([1], ack1), false);
-
-  // New failure arrives
-  assert.equal(shouldShowActivityFailed([1, 5], ack1), true);
-
-  // Acknowledge the new failure
-  writeAcknowledgedFailedJobId(storage, 5);
-  const ack2 = readAcknowledgedFailedJobId(storage);
-  assert.equal(shouldShowActivityFailed([1, 5], ack2), false);
+test("broken or denied storage leaves bounded in-memory acknowledgement usable", () => {
+  for (const raw of ["", "oops", "42", "{}", "[null,1]"]) {
+    assert.deepEqual(readSeenFailures("a", { getItem: () => raw, setItem() {} }), []);
+  }
+  const denied = () => { throw new Error("disabled"); };
+  const storage = { getItem: denied, setItem: denied };
+  assert.deepEqual(readSeenFailures("a", storage), []);
+  const jobs = Array.from({ length: 130 }, (_, i) => failed(i));
+  const seen = acknowledgeFailures("a", [], unseenFailures(jobs, []), storage);
+  assert.equal(seen.length, 100);
+  assert.deepEqual(unseenFailures(jobs.slice(-30), seen), []);
 });

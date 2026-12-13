@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
+  zoomBox,
   axisValueAt,
   createFrameScheduler,
   panGestureFor,
@@ -42,7 +43,7 @@ test("which presses become the app's pan", () => {
   assert.equal(panGestureFor({ ...press, dragmode: "zoom" }), null, "a plain drag in Zoom stays a box zoom");
   assert.equal(panGestureFor({ ...press, dragmode: "zoom", shiftKey: true }), "pan");
   assert.equal(panGestureFor({ ...press, dragmode: "pan" }), "pan");
-  assert.equal(panGestureFor({ ...press, dragmode: "pan", shiftKey: true }), null, "Pan tool + Shift keeps Plotly's box zoom");
+  assert.equal(panGestureFor({ ...press, dragmode: "pan", shiftKey: true }), null, "Pan tool + Shift swaps to box zoom");
   assert.equal(panGestureFor({ ...press, dragmode: "zoom", altKey: true }), "pan-locked");
   assert.equal(panGestureFor({ ...press, dragmode: "pan", altKey: true }), "pan-locked");
   assert.equal(panGestureFor({ ...press, dragmode: "zoom", shiftKey: true, ctrlKey: true }), null, "Ctrl is Cycles point selection");
@@ -341,4 +342,69 @@ test("a settle inside the margin of the request on its way does not restart it",
     "utf8",
   );
   assert.match(source, /timeCapacityMarginServes\(pendingCoverageRef\.current, viewport, overview\)/);
+});
+
+test("box zoom clamps to the starting panel and preserves narrow and reversed ranges", () => {
+  const box = zoomBox(subplot, 160, 120, 100, 2)!;
+  assert.deepEqual(box.ranges.xaxis, [25, 50]);
+  assert.equal(box.height, 2);
+  assert.ok(Math.abs(box.ranges.yaxis[0] - 1.98) < 1e-10);
+  assert.ok(box.ranges.yaxis2[1] - box.ranges.yaxis2[0] < 0.07);
+  assert.deepEqual(zoomBox(subplot, 260, 122, -100, -2), box);
+  const reversed: NavigationSubplot = { ...subplot, x: [{ ...subplot.x[0], range: [2, -2] }] };
+  const narrow = zoomBox(reversed, 160, 120, 2, 700)!;
+  assert.deepEqual(narrow.ranges.xaxis, [1, 0.98]);
+  assert.equal(narrow.ranges.yaxis[0], 0);
+  assert.equal(narrow.height, 200);
+  assert.equal(zoomBox(subplot, 160, 120, 0, 100), null);
+  assert.equal(zoomBox(subplot, 160, 120, 100, 0), null);
+});
+
+test("Escape discards the whole drag, and a fresh press commits once without live frames", async () => {
+  const { attachPlotNavigation } = await import("../src/features/analyses/editor/plotting/plotNavigationRuntime.ts");
+  const saved = [...browserGlobals(), ["document", Object.getOwnPropertyDescriptor(globalThis, "document")] as const];
+  const handlers = new Map<string, (event: any) => void>();
+  const listeners = {
+    addEventListener: (key: string, callback: (event: any) => void) => handlers.set(key, callback),
+    removeEventListener: (key: string) => handlers.delete(key),
+  };
+  let preview = false, captures = 0, frames = 0, commits = 0, draws = 0;
+  const graph = Object.assign(stubGraph().graph, listeners, {
+    style: {}, closest: () => null, appendChild: () => { preview = true; },
+    setPointerCapture: () => captures++, releasePointerCapture: () => captures--,
+    getBoundingClientRect: () => ({ left: 10, top: 20, width: 625, height: 500 }),
+  });
+  class Target { closest() { return this; } }
+  const fire = (key: string, x = 200, y = 100) => handlers.get(key)?.({
+    key: "Escape", pointerId: 1, target: new Target(), button: 0,
+    clientX: x * 1.25 + 10, clientY: y * 1.25 + 20, preventDefault() {}, stopImmediatePropagation() {},
+  });
+  try {
+    Object.assign(globalThis, { Element: Target, window: listeners, document: {
+      createElement: () => ({ style: {}, setAttribute() {}, remove() { preview = false; } }),
+    } });
+    let outcome: unknown;
+    const detach = attachPlotNavigation(graph as any, { wheel: "plain" }, {
+      onGestureStart() {}, onAbandon() {}, onFrame: () => frames++,
+      onSettle: ranges => { commits++; outcome = ranges; },
+    }, { requestFrame: cb => cb(), relayout: () => draws++ });
+    for (const reason of ["keydown", "blur", "pointercancel", "lostpointercapture"]) {
+      fire("pointerdown"); fire("pointermove", 300, 102);
+      assert.equal(preview, true);
+      fire(reason); fire("pointermove", 600, 500); fire("pointerup", 600, 500);
+      assert.deepEqual([preview, captures, commits, frames, draws], [false, 0, 0, 0, 0]);
+    }
+    fire("pointerdown"); fire("pointermove", 300, 102); fire("pointerup", 300, 102);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual([preview, captures, commits, frames, draws], [false, 0, 1, 0, 1]);
+    assert.deepEqual(outcome, { xaxis: [37.5, 62.5], yaxis: [100 * (1 - 82/300), 100 * (1 - 80/300)],
+      yaxis2: [100 * (1 - 82/300), 100 * (1 - 80/300)] });
+    fire("pointerdown"); fire("pointermove", 300, 102); detach();
+    assert.deepEqual([preview, captures, handlers.size], [false, 0, 0]);
+  } finally {
+    for (const [key, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
 });
