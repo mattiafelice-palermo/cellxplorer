@@ -1,3 +1,4 @@
+import { SeriesColour } from "../../plotting/SampleSwatch";
 import { referenceAxis, applyReferenceLabelMoves } from "../../plotting/plotReferenceLines";
 import { familyPlotViewSignature } from "../../policies/analysisFamilyRetention";
 import { usePlotFamilyActivity, usePlotFamilyQuerySettled } from "../../plotting/plotFamilyActivity";
@@ -60,7 +61,7 @@ import { PlotStylePanel } from "../../plotting/PlotStylePanel";
 import { hasManualAxisRanges, snapshotAxisRanges } from "../../plotting/plotToolbar";
 import { ANALYSIS_PLOT_NAVIGATION, usePlotToolbarConfig } from "../../plotting/usePlotToolbar";
 import { usePlotEditing } from "../../plotting/usePlotEditing";
-import { usePlotSizeSync } from "../../plotting/plotRuntime";
+import { usePlotSizeSync, useZoomMemory } from "../../plotting/plotRuntime";
 import {
   currentPlotStyle,
   writeScopedStyle,
@@ -76,6 +77,7 @@ import {
 } from "../../policies/analysisVisibility";
 import {
   decimatePreviewTraces,
+  applySeriesOverridePatch,
   resolveSeriesStyle,
   seriesLegendRanks,
   seriesPlotlyMode,
@@ -240,6 +242,7 @@ export function dcirApplicableSeries(
  */
 export function dcirSeriesDescriptors(items: DcirResultSeries[]): SeriesDescriptor[] {
   return items.map((item) => ({
+    sampleKey: "c" + item.cell_id,
     key: `dcir-${item.series_id}`,
     kind: "cell",
     label: item.label,
@@ -663,12 +666,14 @@ export function DcirSettings({
     error: string | null;
   }>({ open: false, id: null, cellId: null, segmentId: null, error: null });
 
-  // Match each row's dot to the default colour the plot draws.
-  const seriesColor = useMemo(() => {
+  const rowStyles = useMemo(() => {
     const items = result.data?.cell_series ?? [];
-    const baseFor = lineBaseFor(currentPlotStyle(spec, "dcir"), dcirLineKeys(items));
-    return new Map(dcirSeriesDescriptors(items).map((descriptor, index) =>
-      [items[index].series_id, baseFor(descriptor).color]));
+    const style = currentPlotStyle(spec, "dcir");
+    const baseFor = lineBaseFor(style, dcirLineKeys(items));
+    return new Map(dcirSeriesDescriptors(items).map((descriptor, index) => {
+      const row = resolveSeriesStyle(baseFor(descriptor), descriptor, style.series_rules, style.series_overrides);
+      return [items[index].series_id, { ...row, key: descriptor.key, label: descriptor.label }] as const;
+    }));
   }, [result.data, spec]);
 
   const openSeriesEditor = (item: DcirSeriesSpec | null) => {
@@ -909,18 +914,10 @@ export function DcirSettings({
                       }}
                     >
                       <Group gap={8} wrap="nowrap" style={{ minWidth: 0 }}>
-                        <Box
-                          style={{
-                            width: 10,
-                            height: 10,
-                            borderRadius: 5,
-                            flexShrink: 0,
-                            background: hidden
-                              ? "var(--mantine-color-gray-4)"
-                              : seriesColor.get(item.id) ??
-                                "var(--mantine-color-gray-4)",
-                          }}
-                        />
+                        {rowStyles.has(item.id) && <SeriesColour items={[rowStyles.get(item.id)!]}
+                          change={(row, color) => update(draft => writeScopedStyle(draft, "dcir", style => {
+                            style.series_overrides = applySeriesOverridePatch(style.series_overrides ?? {}, [row.key], { color });
+                          }))} />}
                         <Tooltip
                           label={`${cellName} — ${segmentName}`}
                           openDelay={400}
@@ -1219,15 +1216,19 @@ export function DcirPlotCard({
     () => (result.data ? dcirTracesForResult(result.data, spec) : []),
     [result.data, viewSignature]
   );
-  const layout = useMemo(() => dcirLayoutForSpec(spec, traces), [viewSignature, traces]);
+  const zoomSignature = JSON.stringify([plotKey ?? analysisId, view, style.x_axis, style.y_axis]);
+  const zoom = useZoomMemory(zoomSignature);
+  const homeLayout = useMemo(() => dcirLayoutForSpec(spec, traces), [viewSignature, traces]);
+  const layout = useMemo(() => zoom.apply(homeLayout), [homeLayout, zoomSignature]);
   // Spec 133 B: the shared toolbar; Back to my axis ranges returns to this figure.
   // Copied before Plotly sees the figure: Plotly writes later zooms into it.
-  const homeAxes = useMemo(() => snapshotAxisRanges(layout as Record<string, unknown>), [layout]);
+  const homeAxes = useMemo(() => snapshotAxisRanges(homeLayout as Record<string, unknown>), [homeLayout]);
   // Spec 133 D: double-click a plot element to open its settings.
   const plotEditing = usePlotEditing();
   const plotConfig = usePlotToolbarConfig({
     manualRanges: hasManualAxisRanges(style, homeAxes),
     homeAxes: () => homeAxes,
+    forgetZoom: zoom.reset,
   });
   const recognitionProgress = useDelayedRecognitionProgress(
     result.computeToken,
@@ -1353,6 +1354,7 @@ export function DcirPlotCard({
           edited={edited}
           onNewPlot={onNewPlot}
           newPlotEnabled={newPlotEnabled}
+          manualZoom={{ pending: zoom.pending, style, layout, reset: zoom.reset, setStyle: (fn) => update((draft) => writeScopedStyle(draft, "dcir", fn)) }}
           onUpdatePlot={onUpdatePlot}
           updatePlotEnabled={updatePlotEnabled}
           updatePlotLabel={updatePlotLabel}
@@ -1400,6 +1402,7 @@ export function DcirPlotCard({
             </Text>
             <Box
               ref={containerRef}
+              onPointerDownCapture={zoom.armOnPointerDown}
               style={{
                 width: "100%",
                 minWidth: 0,
@@ -1409,7 +1412,8 @@ export function DcirPlotCard({
             >
               <Plot
                 entrance
-                navigation={ANALYSIS_PLOT_NAVIGATION}
+                navigation={{ ...ANALYSIS_PLOT_NAVIGATION, armUserZoom: zoom.armOnPointerDown, onBoxCancel: zoom.disarm }}
+                onRelayout={zoom.onRelayout}
                 editing={plotEditing.plotEditing}
                 data={traces}
                 layout={layout}

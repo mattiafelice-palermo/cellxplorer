@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { startCellPreview } from "../src/cellPreviewSession.ts";
-import { readWorkspaceStyle, saveWorkspaceStyle } from "../src/workspaceStyle.ts";
+import { readFrameSaturation, saveFrameSaturation, readWorkspaceStyle, saveWorkspaceStyle } from "../src/workspaceStyle.ts";
 
 test("the power menu choice survives reload, independently of appearance", () => {
   const storage = new Map([["mantine-color-scheme-value", "dark"]]);
@@ -13,7 +13,14 @@ test("the power menu choice survives reload, independently of appearance", () =>
   Object.defineProperty(globalThis, "window", { value: fake, configurable: true });
   try {
     assert.equal(readWorkspaceStyle(), "iris");
+    assert.equal(readFrameSaturation(), 10);
+    saveFrameSaturation(0);
     saveWorkspaceStyle("inset");
+    assert.equal(readFrameSaturation(), 0);
+    saveFrameSaturation(100);
+    assert.equal(readFrameSaturation(), 100);
+    storage.set("cellxplorer-frame-saturation", "oops");
+    assert.equal(readFrameSaturation(), 10);
     assert.equal(readWorkspaceStyle(), "inset");
     saveWorkspaceStyle("iris");
     assert.equal(readWorkspaceStyle(), "iris");

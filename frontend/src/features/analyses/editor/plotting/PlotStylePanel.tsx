@@ -1,3 +1,4 @@
+import { useSampleSwatches } from "./SampleSwatch";
 import { useLayoutEffect } from "react";
 import { LegendControls } from "./LegendControls";
 import {
@@ -116,6 +117,7 @@ export function PlotStylePanel({
   xAxisNumeric = true,
   yTitlePlaceholder,
   xTitlePlaceholder,
+  sampleBars = false,
   seriesDescriptors: seriesDescriptorsProp,
   seriesBaseFor: seriesBaseForStyle,
   cycleShadingSupported = false,
@@ -153,6 +155,7 @@ export function PlotStylePanel({
    * their own series shape (DCIR, Steps, Chargeability, C-rate) supply this
    * instead.
    */
+  sampleBars?: boolean;
   seriesDescriptors?: SeriesDescriptor[];
   /** The plot's own default-style resolver, for tabs that supply their own descriptors. */
   seriesBaseFor?: (style: PlotStyle) => SeriesBaseFor;
@@ -292,6 +295,7 @@ export function PlotStylePanel({
     if (computeResult) return cyclesEditorBaseFor(spec, computeResult, style);
     return lineBaseFor(style, []);
   }, [style, spec, seriesBaseForStyle, timeCapacityResult, computeResult]);
+  useSampleSwatches(plotKey, seriesDescriptors, seriesBaseFor, style, sampleBars);
   const customisedSeriesCount = Object.keys(style.series_overrides ?? {}).length;
   const seriesRuleCount = (style.series_rules ?? []).length;
   const seriesStyleSummary =

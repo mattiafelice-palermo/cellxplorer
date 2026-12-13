@@ -1617,6 +1617,16 @@ figure mounts; an extra `Plotly.relayout` on that initial no-change path can lea
 zoom interaction unresponsive. Keep the supplemental relayout guarded by a non-empty visibility
 change.
 
+**Applying a plot view.** The range action reads only settled, pointer-armed
+relayouts from the active plot. Plotly log ranges are exponents, while Style
+stores data values. Matched stacked X axes share one setting. Only X, Y and Y2
+have persistent range controls. For saved plots, inspect
+`presentation.plot_styles[tab]` before the legacy `plot_style` fallback.
+A combined apply-and-save must use the callback from the render containing the
+committed limits. Sample swatches use stable series identities and the same
+style rules as Series appearance. Preloaded plots must never publish swatches
+to the active sample list.
+
 Time/Capacity zoom memory (Spec 123) saves a relayout as a user zoom only while
 `zoomArmLatch.ts` is armed by a pointer press on the plot (a drag, a double-click or a modebar
 click; since Spec 133 the app's own pan and wheel gestures arm it too, through the navigation

@@ -1,3 +1,4 @@
+import { SeriesColour } from "./SampleSwatch";
 import {
   ActionIcon,
   Alert,
@@ -1368,6 +1369,8 @@ export function SeriesStyleModal({
                             key={descriptor.key}
                             descriptor={descriptor}
                             resolvedStyle={resolvedByKey.get(descriptor.key)}
+                            onColour={(color) => setOverride(descriptor.key,
+                              { color, ...(isSecondarySeries(descriptor) ? { link_color: false } : {}) })}
                             colors={[...new Set((rowStyles.get(descriptor.key) ?? []).map((style) => style.color))]}
                             customised={!isEmptyOverride(draftOverrides[descriptor.key])}
                             selected={selectedKeys.has(descriptor.key)}
@@ -2561,6 +2564,7 @@ const LegendNameInput = memo(function LegendNameInput({
 function SortableSeriesRow({
   descriptor,
   resolvedStyle,
+  onColour,
   colors,
   customised,
   selected,
@@ -2573,6 +2577,7 @@ function SortableSeriesRow({
 }: {
   descriptor: SeriesDescriptor;
   resolvedStyle: ResolvedSeriesStyle | undefined;
+  onColour: (color: string) => void;
   /** Distinct colours of the lines this row stands for. More than one only for a mixed replicate group. */
   colors: string[];
   customised: boolean;
@@ -2710,19 +2715,8 @@ function SortableSeriesRow({
             <IconGripVertical size={14} />
           </ActionIcon>
         )}
-        <div
-          aria-hidden="true"
-          style={{
-            width: 14,
-            height: 3,
-            borderRadius: 2,
-            flex: "none",
-            background: colors.length > 1
-              ? `linear-gradient(to right, ${colors.map((color, index) =>
-                `${color} ${(index / colors.length) * 100}% ${((index + 1) / colors.length) * 100}%`).join(", ")})`
-              : resolvedStyle?.color ?? "#888",
-          }}
-        />
+        {resolvedStyle && <SeriesColour items={[{ ...resolvedStyle, key: descriptor.key, label, colors }]}
+          change={(_, color) => onColour(color)} />}
         {!seriesCollapsed && (
           <>
             <Text size="xs" truncate style={{ flex: 1 }} title={label}>

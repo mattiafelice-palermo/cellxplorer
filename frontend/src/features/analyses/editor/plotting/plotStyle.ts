@@ -175,7 +175,11 @@ export function defaultPlotStyleForTab(
   style?: Partial<PlotStyle>,
 ): PlotStyle {
   // Saved and imported styles still normalize with their historical defaults.
-  const next = normalizePlotStyle({ tick_font_size: 14, legend_font_size: 14, axis_title_size: 17, ...style });
+  const next = normalizePlotStyle({
+    tick_font_size: 18, legend_font_size: 14, axis_title_size: 20,
+    show_grid: false, show_frame: true, frame_width: 2, frame_color: "#616161",
+    ...style,
+  });
   if (scope === "time_capacity") {
     next.marker_mode = "none";
     next.ce_marker_mode = "none";

@@ -4272,6 +4272,7 @@ function TimeCapacityPlotCardView({
           edited={edited}
           onNewPlot={onNewPlot}
           newPlotEnabled={newPlotEnabled}
+          manualZoom={heldFigure ? undefined : { pending: zoom.pending, style, layout, reset: () => resetPlotViewportForNavigation(false), setStyle: updatePlotStyle }}
           onUpdatePlot={onUpdatePlot}
           updatePlotEnabled={canPublish && updatePlotEnabled}
           updatePlotLabel={updatePlotLabel}

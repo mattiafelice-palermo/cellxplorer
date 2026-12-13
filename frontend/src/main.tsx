@@ -43,6 +43,8 @@ const theme = createTheme({
   primaryColor: APP_BRANDING.primaryColor,
   ...channelTheme,
   defaultRadius: "md",
+  // Let a click on the preview reach the ColorInput that opens its picker.
+  components: { ColorInput: { defaultProps: { leftSectionPointerEvents: "none" } } },
 });
 
 const queryClient = new QueryClient({

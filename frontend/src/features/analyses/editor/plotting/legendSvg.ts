@@ -10,8 +10,8 @@ function element<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<str
 function color(value?: string) {
   return typeof value === "string" && CSS.supports("color", value) ? value : "#343a40";
 }
-const dashes: Record<string,string> = { dash: "9 4", dot: "2 4", dashdot: "9 4 2 4", longdash: "14 5", longdashdot: "14 4 2 4" };
-const symbols: Record<string,string> = {
+export const dashes: Record<string,string> = { dash: "9 4", dot: "2 4", dashdot: "9 4 2 4", longdash: "14 5", longdashdot: "14 4 2 4" };
+export const symbols: Record<string,string> = {
   square: "M-1,-1H1V1H-1Z", diamond: "M0,-1.3L1,0 0,1.3 -1,0Z",
   "triangle-up": "M0,-1.25L1.1,.85 -1.1,.85Z",
   cross: "M-.35,-1H.35V-.35H1V.35H.35V1H-.35V.35H-1V-.35H-.35Z",

@@ -1,20 +1,12 @@
 import { ActionIcon, Button, Group, Popover, Stack, Text } from "@mantine/core";
 import { useReducedMotion, useWindowEvent } from "@mantine/hooks";
 import { IconArrowLeft, IconInfoCircle, IconX } from "@tabler/icons-react";
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 
 import type { TimeCapacityCycleRange } from "./timeCapacityCycleNavigationPolicy";
 import type { TimeCapacityOutOfWindowNoticeInfo } from "./timeCapacityOutOfWindowNoticePolicy";
 
-function formatCellRangeSummary(info: TimeCapacityOutOfWindowNoticeInfo): string {
-  const preview = info.cells
-    .slice(0, 3)
-    .map((cell) => `${cell.name} (${cell.totalCycles === 1 ? "cycle 1" : `1–${cell.totalCycles}`})`);
-  const remaining = info.cells.length - preview.length;
-  return remaining > 0
-    ? `${preview.join(", ")}, and ${remaining} more.`
-    : `${preview.join(", ")}.`;
-}
+const PREVIEW_SIZE = 3;
 
 export function OutOfWindowCellsNotice({
   info,
@@ -24,6 +16,8 @@ export function OutOfWindowCellsNotice({
   onJumpToRange: (range: TimeCapacityCycleRange) => void;
 }) {
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const listId = useId();
   const button = useRef<HTMLButtonElement>(null);
   const dropdown = useRef<HTMLDivElement>(null);
   const reducedMotion = useReducedMotion();
@@ -33,6 +27,7 @@ export function OutOfWindowCellsNotice({
   const dismiss = (returnFocus: boolean) => {
     if (info === null) return;
     setDismissedKey(info.dismissKey);
+    setExpandedKey(null);
     if (returnFocus) button.current?.focus({ preventScroll: true });
   };
   const focusInside = () => Boolean(dropdown.current?.contains(document.activeElement));
@@ -43,6 +38,8 @@ export function OutOfWindowCellsNotice({
   if (info === null) return null;
 
   const count = info.cells.length;
+  const expanded = expandedKey === info.dismissKey;
+  const shown = expanded ? info.cells : info.cells.slice(0, PREVIEW_SIZE);
   const heading =
     count === 1
       ? "1 selected cell has data in earlier cycles"
@@ -66,7 +63,7 @@ export function OutOfWindowCellsNotice({
       position="bottom"
       withArrow
       arrowSize={10}
-      width={330}
+      width="min(390px, calc(100vw - 32px))"
       shadow="sm"
       transitionProps={{ transition: "fade", duration: reducedMotion ? 0 : 150 }}
       styles={{
@@ -97,9 +94,30 @@ export function OutOfWindowCellsNotice({
               {heading}
             </Text>
             <Text size="xs">
-              This view shows {windowLabel}, which is after{" "}
-              {count === 1 ? "that cell ended" : "those cells ended"}: {formatCellRangeSummary(info)}
+              {count === 1 ? "This cell ended" : "These cells ended"} before {windowLabel}.
             </Text>
+            <ul id={listId} style={{ margin: 0, paddingInlineStart: 18, fontSize: "var(--mantine-font-size-xs)",
+              maxHeight: "min(32vh, 260px)", overflowY: "auto" }}>
+              {shown.map(cell => (
+                <li key={cell.id} style={{ paddingBlock: 2 }}>
+                  <Group gap="xs" wrap="nowrap">
+                    <Text component="span" size="xs" truncate title={cell.name} style={{ minWidth: 0, flex: 1 }}>
+                      {cell.name}
+                    </Text>
+                    <Text component="span" size="xs" style={{ whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                      {cell.totalCycles === 1 ? "Cycle 1" : "1–" + cell.totalCycles}
+                    </Text>
+                  </Group>
+                </li>
+              ))}
+            </ul>
+            {count > PREVIEW_SIZE && (
+              <Button size="compact-xs" variant="subtle" color="blue" style={{ alignSelf: "flex-start" }}
+                aria-controls={listId} aria-expanded={expanded}
+                onClick={() => setExpandedKey(expanded ? null : info.dismissKey)}>
+                {expanded ? "Show fewer" : "+" + (count - PREVIEW_SIZE) + " more"}
+              </Button>
+            )}
             <Group gap="xs">
               <Button
                 size="compact-xs"
@@ -107,7 +125,7 @@ export function OutOfWindowCellsNotice({
                 color="blue"
                 leftSection={<IconArrowLeft size={13} />}
                 onClick={() => {
-                  setDismissedKey(info.dismissKey);
+                  dismiss(false);
                   onJumpToRange(info.jumpRange);
                 }}
               >

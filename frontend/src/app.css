@@ -12,7 +12,10 @@ body {
 html:has(.cx-shell) { overscroll-behavior-y: none; }
 
 .cx-shell {
-  --cx-frame: color-mix(in srgb, var(--mantine-primary-color-7) 1.5%, light-dark(#eff1f7, #1e1e21));
+  /* Tint the shell paint only. Never filter plots, text, controls or children. */
+  --cx-tint: var(--cx-saturation, .1);
+  --cx-base: light-dark(#f2f2f2, #1e1e1e);
+  --cx-frame: color-mix(in srgb, var(--mantine-primary-color-7) calc(24% * var(--cx-tint)), var(--cx-base));
   --cx-paper: light-dark(white, #1d1d21);
   --cx-gap: 0px;
   --cx-radius: 16px 0 0;
@@ -22,7 +25,7 @@ html:has(.cx-shell) { overscroll-behavior-y: none; }
   background-color: var(--cx-frame);
 }
 .cx-shell[data-workspace-style="inset"] {
-  --cx-frame: color-mix(in srgb, var(--mantine-primary-color-7) 2%, light-dark(#edeff6, #1f1f22));
+  --cx-base: light-dark(#eeeeee, #202020);
   --cx-gap: 10px;
   --cx-radius: 15px;
 }
@@ -32,8 +35,8 @@ html:has(.cx-shell) { overscroll-behavior-y: none; }
 @media (forced-colors: none) and (prefers-reduced-transparency: no-preference) {
   .cx-shell {
     --cx-frame-tint: light-dark(
-      color-mix(in srgb, var(--mantine-primary-color-5) 11%, transparent),
-      color-mix(in srgb, var(--mantine-primary-color-5) 2.5%, transparent)
+      color-mix(in srgb, var(--mantine-primary-color-5) calc(58% * var(--cx-tint)), transparent),
+      color-mix(in srgb, var(--mantine-primary-color-5) calc(48% * var(--cx-tint)), transparent)
     );
     background-image:
       url("./frame-grain.svg"),
@@ -42,7 +45,7 @@ html:has(.cx-shell) { overscroll-behavior-y: none; }
       radial-gradient(ellipse 38% 66% at 0% 0%, var(--cx-frame-tint), transparent),
       radial-gradient(ellipse 45% 38% at 86% 0%, var(--cx-frame-tint), transparent),
       radial-gradient(ellipse 36% 44% at 10% 110%, var(--cx-frame-tint), transparent),
-      linear-gradient(to bottom, light-dark(#ffffff26, #ffffff02), transparent 36%, light-dark(#37345106, #00000016));
+      linear-gradient(to bottom, light-dark(#ffffff26, #ffffff02), transparent 36%, light-dark(#34343406, #00000016));
   }
 }
 

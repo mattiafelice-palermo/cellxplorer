@@ -1,7 +1,7 @@
 import PlotlyLib from "plotly.js-dist-min";
 import { useEffect, useRef, useState } from "react";
 
-import { createZoomMemory, type ZoomMemoryCore } from "./zoomMemory";
+import { createZoomMemory, gestureBounds, type ZoomBounds, type ZoomMemoryCore } from "./zoomMemory";
 
 export function useDelayedFlag(active: boolean, delay = 250, minimum = 400): boolean {
   const [visible, setVisible] = useState(false);
@@ -275,6 +275,7 @@ export function plotlyGuiRelayout(graphDiv: HTMLElement, update: Record<string, 
 }
 
 type ZoomMemory = {
+  pending: ZoomBounds;
   /** Returns true when the relayout originated from a pointer interaction. */
   onRelayout: (event: Readonly<Plotly.PlotRelayoutEvent>) => boolean;
   apply: (layout: Partial<Plotly.Layout>) => Partial<Plotly.Layout>;
@@ -293,12 +294,26 @@ export function useZoomMemory(signature: string, enabled = true, secondary: bool
   const core = useRef<ZoomMemoryCore | null>(null);
   core.current ??= createZoomMemory();
   const memory = core.current;
+  const [gesture, setGesture] = useState<{ signature: string; bounds: ZoomBounds } | null>(null);
+  useEffect(() => {
+    setGesture(prev => enabled && prev?.signature === signature ? prev : null);
+  }, [enabled, signature]);
   return {
-    onRelayout: (event) => memory.onRelayout(event as Record<string, unknown>, signature, enabled, secondary),
+    pending: enabled && gesture?.signature === signature ? gesture.bounds : {},
+    onRelayout: (event) => {
+      const data = event as Record<string, unknown>;
+      const user = memory.onRelayout(data, signature, enabled, secondary);
+      if (enabled && user) {
+        setGesture(prev => ({ signature, bounds: gestureBounds(data, prev?.signature === signature ? prev.bounds : {}) }));
+      } else if (Object.entries(data).some(([key, value]) => key.endsWith(".autorange") && value === true)) {
+        setGesture(null);
+      }
+      return user;
+    },
     apply: (layout) => memory.apply(layout, signature, enabled),
     armOnPointerDown: memory.armOnPointerDown,
     disarm: memory.disarm,
-    reset: memory.reset,
+    reset: () => { memory.reset(); setGesture(null); },
     held: () => memory.held(signature, enabled),
   };
 }

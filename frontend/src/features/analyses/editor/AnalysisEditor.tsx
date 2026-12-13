@@ -1,3 +1,4 @@
+import { SampleStyleProvider, SampleSwatch } from "./plotting/SampleSwatch";
 import { analysisHealth, postTimeCapacity } from "../../../api";
 import { AnalysisSourceLimitations } from "../../../components/AnalysisSourceLimitations";
 import { SourceAvailabilityNotices } from "./SourceAvailabilityNotices";
@@ -3703,6 +3704,7 @@ function SamplePanelView({
                   aria-label={`Select ${group?.name ?? `replicate #${entry.ref_id}`}`}
                 />
               )}
+              <SampleSwatch id={"g" + entry.ref_id} />
               <Box style={{ minWidth: 0, flex: "1 1 auto" }}>
                 <Text
                   size="sm"
@@ -3766,6 +3768,7 @@ function SamplePanelView({
                   }
                   style={{ cursor: selectionMode && !groupHidden ? "pointer" : undefined }}
                 >
+                  <SampleSwatch id={"c" + cell.id} group={"g" + entry.ref_id} />
                   <Box style={{ minWidth: 0, flex: "1 1 auto" }}>
                     <CellHoverCard cell={cellFactsById.get(cell.id) ?? cell} result={result}>
                       <Text
@@ -3848,6 +3851,7 @@ function SamplePanelView({
               aria-label={`Select ${cell?.name ?? `cell #${entry.ref_id}`}`}
             />
           )}
+          <SampleSwatch id={"c" + entry.ref_id} />
           <Box style={{ minWidth: 0, flex: "1 1 auto" }}>
             <CellHoverCard
               cell={cellFactsById.get(entry.ref_id) ?? cell ?? { id: entry.ref_id, name: `cell #${entry.ref_id}` }}
@@ -5757,6 +5761,7 @@ function AnalysisEditorView({
       s.aggregation = clone(DEFAULT_AGGREGATION);
       s.presentation = {
         ...clone(DEFAULT_PRESENTATION),
+        legend: false,
         plot_style: initialStyle,
         plot_styles: {
           ...existingStyles,
@@ -6100,7 +6105,7 @@ function AnalysisEditorView({
       : updateActivePlot,
     updatePlotEnabled: (activeTab !== "time_capacity" || timeCapacityReady) && saveStatus !== "saving" && !hasMetadataOnlySources && activeProtocolPolicy.supported && (draftPlotSession
       ? true
-      : Boolean(activeSavedPlotId && activePlotDirty && activePlot?.tab === activeTab)),
+      : Boolean(activeSavedPlotId && (activePlotDirty || activeTab !== "recap") && activePlot?.tab === activeTab)),
     updatePlotLabel: draftPlotSession ? "Save as" : "Update",
   };
 
@@ -6385,6 +6390,7 @@ function AnalysisEditorView({
   };
 
   return (
+    <SampleStyleProvider active={activeTabPlotSession ? familyPlotKey(activeTab) : ""} scope={activeTab} update={update}>
     <Stack gap="sm" data-analysis-editor={aid}>
       <ApplyStyleToPlotsModal
         opened={applyStyleTargets !== null}
@@ -7024,6 +7030,7 @@ function AnalysisEditorView({
         </Stack>
       </Modal>
     </Stack>
+    </SampleStyleProvider>
   );
 }
 

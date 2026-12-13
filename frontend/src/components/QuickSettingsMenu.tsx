@@ -12,6 +12,7 @@ import {
   Menu,
   Popover,
   SegmentedControl,
+  Slider,
   Stack,
   Text,
   ThemeIcon,
@@ -45,7 +46,7 @@ import {
 } from "../appUpdater";
 import { isTauriApp } from "../downloads";
 import { useOptionalAppUpdate } from "./AppUpdateCoordinator";
-import type { WorkspaceStyle } from "../workspaceStyle";
+import { readFrameSaturation, saveFrameSaturation, type WorkspaceStyle } from "../workspaceStyle";
 
 const PAUSE_QUERY_KEY = ["automation-pause"] as const;
 
@@ -100,6 +101,10 @@ export function QuickSettingsMenu({
   suppressUpdateBubble?: boolean;
 }) {
   const queryClient = useQueryClient();
+  const [saturation, setSaturation] = useState(readFrameSaturation);
+  useEffect(() => {
+    document.documentElement.style.setProperty("--cx-saturation", String(saturation / 100));
+  }, [saturation]);
   const { colorScheme, setColorScheme } = useMantineColorScheme();
   const tauri = isTauriApp();
   const appUpdate = useOptionalAppUpdate();
@@ -334,6 +339,13 @@ export function QuickSettingsMenu({
               { label: "Inset", value: "inset" },
             ]}
           />
+          <Group justify="space-between" mt="xs" mb={6}>
+            <Text size="xs" c="dimmed" id="cx-frame-label">Frost saturation</Text>
+            <Text size="xs" style={{ fontVariantNumeric: "tabular-nums" }}>{saturation}%</Text>
+          </Group>
+          <Slider size="sm" mx={5} mb={8} thumbLabel="Frost saturation" value={saturation}
+            label={null} onChange={setSaturation} onChangeEnd={saveFrameSaturation}
+            onKeyDown={(event) => event.stopPropagation()} />
         </Box>
 
         <Divider my={6} />

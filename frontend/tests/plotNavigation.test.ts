@@ -26,7 +26,7 @@ import {
   timeCapacityPanMarginEligible,
 } from "../src/features/analyses/editor/families/time-capacity/timeCapacityPanMargin.ts";
 import { createZoomArmLatch } from "../src/features/analyses/editor/plotting/zoomArmLatch.ts";
-import { createZoomMemory } from "../src/features/analyses/editor/plotting/zoomMemory.ts";
+import { createZoomMemory, gestureBounds, manualBounds } from "../src/features/analyses/editor/plotting/zoomMemory.ts";
 
 // A 400 x 300 px plot area at (60, 20), with a right-hand y2 axis.
 const subplot: NavigationSubplot = {
@@ -422,4 +422,20 @@ test("Cycles can restore both Y axes across a live update and forget the right z
   assert.deepEqual(right.yaxis?.range, [2, 4]);
   memory.reset();
   assert.equal(memory.apply({ yaxis2: {} }, "ce", true).yaxis2?.autorange, true);
+});
+
+test("only zoomed numeric axes become manual, in data units, with one shared stacked X", () => {
+  const axis = { mode: "auto" };
+  const style = { x_axis: axis, y_axis: axis, y2_axis: axis } as any;
+  const x = gestureBounds({ "xaxis2.range": [5, 15] }, {});
+  const view = gestureBounds({ "yaxis2.range[0]": -1, "yaxis2.range[1]": 2, "yaxis3.range": [1, 4] }, x);
+  const layout = { xaxis: {}, yaxis: {}, yaxis2: { type: "log" as const } };
+  assert.deepEqual(manualBounds(view, style, layout), [
+    { field: "x_axis", label: "X", min: 5, max: 15 },
+    { field: "y2_axis", label: "Y2", min: 0.1, max: 100 },
+  ]);
+  assert.deepEqual(manualBounds(x, style, { xaxis: { type: "category" } }), []);
+  assert.deepEqual(gestureBounds({ "xaxis.autorange": true, "yaxis.range": [4, NaN] }, x), {});
+  style.x_axis = { mode: "manual", min: 5, max: 15 };
+  assert.deepEqual(manualBounds(x, style, layout), []);
 });

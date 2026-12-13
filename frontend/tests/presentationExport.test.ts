@@ -18,9 +18,11 @@ const data = Array.from({length: 48}, (_, i) => ({ name: "Trial_" + "long_label_
 
 test("New text sizes leave existing saved styles and explicit preset values alone", () => {
   const fonts = (s: typeof style) => [s.tick_font_size, s.legend_font_size, s.axis_title_size];
-  assert.deepEqual(fonts(style), [14,14,17]);
+  assert.deepEqual(fonts(style), [18,14,20]);
+  assert.deepEqual([style.show_frame, style.frame_color, style.frame_width, style.show_grid], [true, "#616161", 2, false]);
+  assert.equal(defaultPlotStyleForTab("dcir", { show_grid: true }).show_grid, true);
   assert.deepEqual(fonts(normalizePlotStyle({})), [12,12,14]);
-  assert.deepEqual(fonts(defaultPlotStyleForTab("steps", { tick_font_size: 11 })), [11,14,17]);
+  assert.deepEqual(fonts(defaultPlotStyleForTab("steps", { tick_font_size: 11 })), [11,14,20]);
 });
 
 test("Flow follows explicit orientation at every anchor and Outside ignores stale custom coordinates", () => {

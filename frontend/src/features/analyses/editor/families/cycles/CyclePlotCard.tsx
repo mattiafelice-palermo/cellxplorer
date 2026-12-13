@@ -1803,6 +1803,7 @@ export function CyclePlotCard({
           edited={edited}
           onNewPlot={onNewPlot}
           newPlotEnabled={!updating && !error && newPlotEnabled}
+          manualZoom={{ pending: zoom.pending, style, layout, reset: zoom.reset, setStyle: updatePlotStyle }}
           onUpdatePlot={onUpdatePlot}
           updatePlotEnabled={!updating && !error && updatePlotEnabled}
           updatePlotLabel={updatePlotLabel}

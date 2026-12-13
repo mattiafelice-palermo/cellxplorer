@@ -9,6 +9,7 @@
 // ranges from the next layout is NOT enough to bring autorange back (Plotly keeps
 // the last explicit range), so withdrawal must set autorange:true exactly once.
 
+import type { PlotStyle } from "../../../../api";
 import { createZoomArmLatch, type ZoomArmLatch } from "./zoomArmLatch.ts";
 
 export type ZoomMemoryCore = {
@@ -120,4 +121,37 @@ export function createZoomMemory(latch: ZoomArmLatch = createZoomArmLatch()): Zo
   };
 
   return { onRelayout, apply, disarm: latch.disarm, armOnPointerDown: () => latch.arm(), reset, held };
+}
+
+// Only completed, pointer-armed gestures supply candidates. Never copy a fitted
+// neighbour from Plotly's full layout (especially on stacked figures).
+export type AxisField = "x_axis" | "y_axis" | "y2_axis";
+export type ZoomBounds = Partial<Record<AxisField, [number, number]>>;
+export function gestureBounds(event: Readonly<Record<string, unknown>>, previous: ZoomBounds): ZoomBounds {
+  const next = { ...previous };
+  for (const [prefix, field] of [["xaxis2","x_axis"], ["xaxis","x_axis"], ["yaxis","y_axis"], ["yaxis2","y2_axis"]] as const) {
+    const pair = event[prefix + ".range"];
+    const a = event[prefix + ".range[0]"] ?? (Array.isArray(pair) ? pair[0] : null);
+    const b = event[prefix + ".range[1]"] ?? (Array.isArray(pair) ? pair[1] : null);
+    if (event[prefix + ".autorange"] === true) delete next[field];
+    else if (typeof a === "number" && typeof b === "number" && Number.isFinite(a) && Number.isFinite(b) && a < b)
+      next[field] = [a,b];
+  }
+  return next;
+}
+
+export function manualBounds(bounds: ZoomBounds, style: PlotStyle, layout: Partial<Plotly.Layout>) {
+  const changes = [];
+  for (const [field, key, label] of [["x_axis","xaxis","X"], ["y_axis","yaxis","Y"], ["y2_axis","yaxis2","Y2"]] as const) {
+    const pair = bounds[field];
+    const axis = layout[key] ?? (key === "xaxis" ? layout.xaxis2 : undefined);
+    if (!pair || !axis || (axis.type && !["linear","log","-"].includes(axis.type))) continue;
+    const saved = style[field];
+    const log = axis.type === "log" || saved.type === "log";
+    const [min, max] = log ? pair.map(n => 10 ** n) : pair;
+    if (!Number.isFinite(min) || !Number.isFinite(max) || min >= max || (log && min <= 0)) continue;
+    if (saved.mode === "manual" && saved.min === min && saved.max === max) continue;
+    changes.push({ field, label, min, max });
+  }
+  return changes;
 }

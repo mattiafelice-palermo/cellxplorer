@@ -1,3 +1,4 @@
+import { RangeActions, type ManualZoom } from "./RangeActions";
 import { usePlotFamilyActivity } from "./plotFamilyActivity";
 import { usePresentationExport, type ImageSource } from "./usePresentationExport";
 import {
@@ -200,6 +201,7 @@ export function PlotHeader({
   onNewPlot,
   newPlotEnabled = false,
   onUpdatePlot,
+  manualZoom,
   updatePlotEnabled = false,
   updatePlotLabel = "Update",
 }: {
@@ -237,6 +239,7 @@ export function PlotHeader({
   /** Green and clickable when the analysis has samples. */
   newPlotEnabled?: boolean;
   onUpdatePlot?: () => void;
+  manualZoom?: ManualZoom;
   /** Amber/active when the open saved plot has unsaved edits, or when saving a draft. */
   updatePlotEnabled?: boolean;
   /** `Save as` for new drafts; `Update` for edited saved plots. */
@@ -346,7 +349,7 @@ export function PlotHeader({
         <Button variant="default" onClick={image.cancel}>Cancel</Button>
       </Stack>
     </Modal>}
-    <Group justify="space-between" mb="xs" align="start">
+    <Group justify="space-between" mb="xs" align="center">
       <div>
         <Group gap={8} align="center" wrap="nowrap">
           <Text fw={800} size="lg">
@@ -375,7 +378,9 @@ export function PlotHeader({
           </Box>
         ) : null}
       </div>
-      <Group gap="xs" align="start">
+      <Group gap="xs" align="center" justify="flex-end" ml="auto">
+        <RangeActions zoom={manualZoom} save={onUpdatePlot} label={updatePlotLabel}
+          enabled={updatePlotEnabled} edited={edited}>
         {onDataExport && style && (
           <Button.Group>
             <Button
@@ -655,17 +660,7 @@ export function PlotHeader({
             </Popover>
           </Button.Group>
         )}
-        {onUpdatePlot ? (
-          <Button
-            size="xs"
-            color="yellow"
-            variant={updatePlotEnabled ? "filled" : "light"}
-            disabled={!updatePlotEnabled}
-            onClick={onUpdatePlot}
-          >
-            {updatePlotLabel}
-          </Button>
-        ) : null}
+        </RangeActions>
         {onNewPlot ? (
           <Button
             size="xs"
