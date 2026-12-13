@@ -590,8 +590,9 @@ Run `cargo test --locked --manifest-path scripts/installer_helper/Cargo.toml
 --features test-fixtures --target-dir src-tauri/target/installer-helper` and
 `python scripts/check_installer_helper.py` (disposable files only) when changing it.
 
-Agents use this when the user asks for a release. Unless a spec defers tagging (for example a
-multi-spec release train), operate on `main` after the relevant features are merged.
+Use this checklist for an authorized release. Prepare the bump on the final feature branch
+or a release branch from `main` if the features already landed. Keep pushing branch checkpoints.
+Reserve the final push of `main` for the release command.
 
 1. Bump every maintained version declaration and add the exact-version section to `CHANGELOG.md`.
    Use `python scripts\bump_version.py --patch --notes "..."` for Stable, or an explicit version
@@ -608,11 +609,10 @@ multi-spec release train), operate on `main` after the relevant features are mer
    `--no-cache` preflight (Spec 134): the finished feature already ran its one full preflight, and the
    GitHub `main` run is the release gate.
 4. Confirm `TAURI_SIGNING_PRIVATE_KEY` and password are configured in GitHub repository secrets.
-5. Commit the version bump on `main`, push `main`, then tag and push:
+5. Commit the bump, complete the full branch preflight and follow **Merge su main** in
+   `AGENTS.md`. Launch from clean local `main` with one atomic push of the commit and annotated tag.
    ```powershell
-   git tag -a v<version> -m "CellXplorer <version>"
-   git push origin main
-   git push origin v<version>
+   python scripts\push_release.py --tag v<version>
    ```
    Validate the tag with `python scripts\release_tag.py --tag v<version>`. Stable tags use
    `vX.Y.Z`; Beta uses `vX.Y.Z-beta.N` or its established compact form; Alpha uses
@@ -620,12 +620,13 @@ multi-spec release train), operate on `main` after the relevant features are mer
    `.github/workflows/release.yml`. A Beta or Alpha core must be strictly greater than the highest
    published exact Stable tag; Beta and Alpha are not ordered against each other. Do not re-run a
    published tag to replace binaries.
-   If the workflow fails on an early step, fix on `main`, push, move the tag to the fixed commit,
-   and push the tag again.
-6. The workflow runs no-cache preflight, explicitly builds/stamps the selected frontend channel,
-   stages a draft, verifies the installer/signature/manifest with the base public key, and only then
-   undrafts. Beta and Alpha releases are GitHub prereleases; Stable remains GitHub's normal latest
-   release.
+   If the push fails, inspect both remote refs. An unchanged local annotated tag is safe to retry.
+6. Monitor both runs. While building the frontend, sidecar and installer helper, the release
+   looks for the matching `main` run for up to 60 seconds and follows the Windows job within
+   the existing ten-minute deadline. An existing green result can be reused immediately.
+   A failed Windows job blocks publication. If no eligible result exists, the release runs
+   the full fallback before staging. The signed draft and installer checks still gate publication.
+   Beta and Alpha are GitHub prereleases. Stable remains the normal latest release.
 7. Inspect the GitHub Release assets: product-specific NSIS setup executable, matching `.sig`, and
    `latest.json`. Confirm only the selected channel pointer changed and the public raw pointer
    verifies.

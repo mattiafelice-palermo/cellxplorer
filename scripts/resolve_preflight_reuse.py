@@ -105,6 +105,8 @@ def classify_completed_run(
     """Classify the canonical job independently of unrelated workflow jobs."""
 
     matching_jobs = [job for job in _jobs(jobs_payload) if job.get("name") == job_name]
+    if not matching_jobs and run.get("status") in ACTIVE_RUN_STATUSES:
+        return "active", f"waiting for canonical job {job_name!r} to appear"
     if len(matching_jobs) != 1:
         return "fallback", f"canonical job {job_name!r} is missing or ambiguous"
 
@@ -164,13 +166,14 @@ def resolve_preflight(
     workflow_name: str = DEFAULT_WORKFLOW_NAME,
     job_name: str = DEFAULT_JOB_NAME,
     wait_seconds: int = 600,
+    discovery_seconds: int = 0,
     poll_seconds: int = 15,
     api_call: ApiCall,
     sleep: Sleep = time.sleep,
     clock: Clock = time.monotonic,
     accept_docs_only_distance: bool = True,
 ) -> dict[str, str | int]:
-    """Resolve the reuse decision, waiting only for an active run.
+    """Allow for GitHub to list a simultaneous main push, then follow its job.
 
     The exact commit's own canonical run decides when there is one. Without a
     usable one, the newest green run on an ancestor is reused when only
@@ -179,25 +182,13 @@ def resolve_preflight(
 
     if not repository or not sha:
         raise PreflightResolutionError("Repository and exact commit SHA are required.")
-    if wait_seconds < 0 or poll_seconds <= 0:
-        raise ValueError("wait_seconds must be non-negative and poll_seconds must be positive")
+    if min(wait_seconds, discovery_seconds) < 0 or poll_seconds <= 0:
+        raise ValueError("Waits must be non-negative and poll_seconds must be positive")
 
-    outcome, reason, run_id = _inspect_latest(
-        repository=repository,
-        sha=sha,
-        workflow_path=workflow_path,
-        workflow_name=workflow_name,
-        job_name=job_name,
-        api_call=api_call,
-    )
-    deadline = clock() + wait_seconds
-    while outcome == "active":
-        remaining = deadline - clock()
-        if remaining <= 0:
-            raise PreflightResolutionError(
-                f"Timed out waiting for the exact-SHA canonical preflight ({reason})."
-            )
-        sleep(min(float(poll_seconds), remaining))
+    start = clock()
+    deadline = start + wait_seconds
+    discovery_deadline = min(deadline, start + discovery_seconds)
+    while True:
         outcome, reason, run_id = _inspect_latest(
             repository=repository,
             sha=sha,
@@ -206,6 +197,19 @@ def resolve_preflight(
             job_name=job_name,
             api_call=api_call,
         )
+        if outcome == "active":
+            remaining = deadline - clock()
+            if remaining <= 0:
+                raise PreflightResolutionError(
+                    f"Timed out waiting for the exact-SHA canonical preflight ({reason})."
+                )
+        elif run_id is None:
+            remaining = discovery_deadline - clock()
+            if remaining <= 0:
+                break
+        else:
+            break
+        sleep(min(float(poll_seconds), remaining))
 
     if outcome == "failure":
         raise PreflightResolutionError(
@@ -285,6 +289,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workflow-name", default=DEFAULT_WORKFLOW_NAME)
     parser.add_argument("--job-name", default=DEFAULT_JOB_NAME)
     parser.add_argument("--wait-seconds", type=int, default=600)
+    parser.add_argument("--discovery-seconds", type=int, default=0)
     parser.add_argument("--poll-seconds", type=int, default=15)
     args = parser.parse_args(argv)
 
@@ -296,6 +301,7 @@ def main(argv: list[str] | None = None) -> int:
             workflow_name=args.workflow_name,
             job_name=args.job_name,
             wait_seconds=args.wait_seconds,
+            discovery_seconds=args.discovery_seconds,
             poll_seconds=args.poll_seconds,
             api_call=lambda endpoint: github_api(args.repository, endpoint),
         )

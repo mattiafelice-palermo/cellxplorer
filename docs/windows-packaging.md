@@ -534,16 +534,19 @@ Stable, Beta, and Alpha releases are published by pushing exact SemVer tags. Alp
 `vMAJOR.MINOR.PATCH-alpha.N` and is a GitHub prerelease; Beta remains a prerelease and Stable
 remains the normal latest release.
 
+Follow the [release checklist](agent-knowledge/change-playbooks.md#tag-and-release-checklist).
+After the checked merge, launch from clean local `main`. Do not push `main` separately.
+Choose the single command matching the authorized version.
+
 ```powershell
-git tag v0.15.0
-git push origin v0.15.0
-
-git tag v0.16.0-beta.1
-git push origin v0.16.0-beta.1
-
-git tag v0.28.0-alpha.1
-git push origin v0.28.0-alpha.1
+python scripts/push_release.py --tag v0.15.0
+python scripts/push_release.py --tag v0.16.0-beta.1
+python scripts/push_release.py --tag v0.28.0-alpha.1
 ```
+
+The command pushes `main` and its annotated tag atomically to `origin`. Both workflows can
+start together when runners are available. If remote `main` already points to that commit,
+only the tag changes and the release looks up the existing preflight.
 
 The `.github/workflows/release.yml` workflow then:
 
@@ -559,8 +562,10 @@ The `.github/workflows/release.yml` workflow then:
 4. snapshots every non-target blob SHA, including README, so publication can update only the
    selected pointer;
 5. refuses to replace an already published non-draft release and requires a public repository;
-6. extracts exact release notes and runs `python scripts/preflight.py --no-cache`;
-7. explicitly builds and verifies the selected frontend channel stamp, then builds the sidecar;
+6. extracts exact release notes and starts the frontend, sidecar and installer helper builds
+   while checking for preflight reuse, allowing 60 seconds for the main run to appear;
+7. waits for the Windows result, runs `python scripts/preflight.py --no-cache` only if a
+   fallback is required, then verifies the selected frontend channel stamp and package inputs;
 8. stages a **draft** GitHub Release with the pinned `tauri-apps/tauri-action`, signed NSIS
    installer, `.sig`, and workspace-root `latest.json`;
 9. validates exact channel version/product/asset/signature against release metadata with

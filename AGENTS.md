@@ -714,6 +714,7 @@ Cellxplorer/
 │   ├── rust_time_capacity_display/ Benchmark-only coarse native display boundary (Spec 050.13)
 │   ├── release_notes.py            Extract exact-version notes from CHANGELOG.md (Spec 019)
 │   ├── release_tag.py              Exact Stable/Beta/Alpha SemVer tag validation
+│   ├── push_release.py             Atomic push of local main and its annotated release tag
 │   ├── compare_eclab_cv_current.py EC-Lab text export vs derived CV current, per hold and interval (Spec 131)
 │   ├── release_channel_policy.py   Future-Stable Beta/Alpha release gate (Specs 023/053.2)
 │   ├── release_channels.py         Manifest-only three-channel branch contract gate (Specs 023/053.2)
@@ -843,7 +844,7 @@ python scripts\bump_version.py --patch --notes "Short release note."
 python scripts\bump_version.py 0.15.4 --notes-file notes.txt
 ```
 
-Then run preflight and push the release tag.
+Follow the release workflow below for an authorized release.
 
 ## Release workflow
 
@@ -852,8 +853,10 @@ example a coordinated release train that defers tagging until several specs land
 isolated and uses the same signed draft-verify-publish workflow with an exact dotted
 `vMAJOR.MINOR.PATCH-alpha.N` tag.
 
-1. Finish and merge feature work to `main`, or confirm `main` already contains the release scope.
-2. Bump every maintained version declaration and prepend `CHANGELOG.md`:
+1. Prepare the release on the feature branch before its checked merge. If the feature already
+   landed, use a release branch from `main`. Continue pushing feature checkpoints. Reserve the
+   final push of `main` for step 6 so both GitHub workflows can start together.
+2. On that branch, bump every maintained version declaration and prepend `CHANGELOG.md`:
    ```powershell
    python scripts\bump_version.py --patch --notes "Short release note."
    python scripts\bump_version.py 0.16.2-beta.1 --notes "Beta release note."
@@ -866,19 +869,20 @@ isolated and uses the same signed draft-verify-publish workflow with an exact do
 5. Do not run a local `--no-cache` preflight for the release (Spec 134). The GitHub `main` run is the
    release gate: the release reuses the tagged commit's green run, or the newest green run on an
    ancestor when only documentation changed since, and otherwise runs its own `--no-cache` fallback.
-6. Commit the version bump on `main`, push `main`, then create and push the tag:
+6. Commit the bump and follow **Merge su main**, including the full branch preflight. From clean
+   local `main`, launch the authorized release in a single push without waiting for GitHub CI.
    ```powershell
-   git tag -a v<version> -m "CellXplorer <version>"
-   git push origin main
-   git push origin v<version>
+   python scripts\push_release.py --tag v<version>
    ```
-Tags must pass `python scripts\release_tag.py --tag v<version>`. Stable uses `vX.Y.Z`; Beta
-prereleases use `vX.Y.Z-beta.N` (or the established compact form); Alpha prereleases use
-`vX.Y.Z-alpha.N`. Beta and Alpha cores must be greater than the highest published exact Stable tag.
-The tag commit must be reachable from `main`.
-7. Publishing is triggered by `.github/workflows/release.yml` on tag push. Monitor the Actions run;
-   if a tag push fails early (for example preflight cancel), fix on `main`, push, delete and
-   re-create the tag on the fixed commit, then push the tag again.
+   This checks the version, creates an annotated tag and atomically pushes only `main` and that
+   tag. If the same commit is already on remote `main`, only the new tag triggers a workflow.
+   The command applies the same checks as `python scripts\release_tag.py --tag v<version>`.
+   Stable uses `vX.Y.Z`, Beta uses `vX.Y.Z-beta.N` (or the established compact form) and
+   Alpha uses `vX.Y.Z-alpha.N`. Beta and Alpha cores must be greater than the highest published
+   exact Stable tag. The tag commit must be reachable from `main`.
+7. Monitor both Actions runs. Release builds can overlap Windows preflight. Publication still
+   requires a passing result. If the push fails, inspect both remote refs before retrying.
+   The command can reuse the same local annotated tag on the same commit. Never move a published tag.
 8. Confirm GitHub Release assets: channel-specific NSIS installer, matching `.sig`, and
    `latest.json`. Beta and Alpha tags are true GitHub prereleases; Stable remains GitHub's latest
    normal release. Verify only the selected public raw channel pointer changed and every other

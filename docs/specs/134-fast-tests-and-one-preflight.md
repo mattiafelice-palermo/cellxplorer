@@ -324,8 +324,10 @@ Part A report.
    docs-only under the same rule. The release changelog commit then no longer triggers a second
    full run. Add tests for the rule in `tests/test_release_workflow.py` and the resolver tests.
 4. **The release checklist** in `AGENTS.md` and `change-playbooks.md` drops the local
-   `--no-cache` preflight. The tag is pushed once GitHub's preflight for `main` is green, and the
-   workflow keeps verifying that.
+   `--no-cache` preflight. Push the release commit on `main` and its annotated tag atomically
+   with `scripts/push_release.py`. Independent builds can run alongside GitHub preflight.
+   The release must resolve the Windows result or pass the existing fallback before staging.
+   A failed Windows job still blocks publication.
 
 ## Verification
 

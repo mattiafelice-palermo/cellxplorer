@@ -401,6 +401,7 @@ jobs:
             python scripts/resolve_preflight_reuse.py `
               --repository "$env:GITHUB_REPOSITORY" `
               --sha "$env:GITHUB_SHA" `
+              --discovery-seconds 60 `
               --output "$env:GITHUB_OUTPUT"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {

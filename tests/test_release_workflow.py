@@ -8,6 +8,8 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
+from scripts import push_release
+
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE_WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
@@ -435,6 +437,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("gh run cancel", self.release)
         self.assertIn("Resolve exact-SHA canonical main preflight", self.release)
         self.assertIn("scripts/resolve_preflight_reuse.py", self.release)
+        self.assertIn("--discovery-seconds 60", self.release)
         self.assertIn("--repository", self.release)
         self.assertIn("--sha", self.release)
         self.assertIn("reuse_preflight", self.release)
@@ -948,6 +951,35 @@ class ReleaseWorkflowTests(unittest.TestCase):
             self.assertNotIn(f"{name}=", self.release)
 
 
+class ReleaseLaunchTests(unittest.TestCase):
+    @mock.patch.object(push_release, "check_versions", return_value=([], [], []))
+    @mock.patch.object(push_release, "git")
+    def test_release_pushes_only_pinned_main_and_annotated_tag_together(self, git, versions):
+        commit, tag_id = "a" * 40, "b" * 40
+        replies = {
+            ("symbolic-ref", "HEAD"): "refs/heads/main",
+            ("rev-parse", "--verify", "refs/heads/main"): commit,
+            ("rev-parse", "--verify", "refs/tags/v1.2.3-alpha.1"): tag_id,
+            ("cat-file", "-t", tag_id): "tag",
+            ("rev-parse", tag_id + "^{commit}"): commit,
+        }
+        git.side_effect = lambda *args: replies.get(args, "")
+        push_release.push_release("v1.2.3-alpha.1")
+        versions.assert_called_once_with(ROOT, expected_version="1.2.3-alpha.1")
+        git.assert_any_call("tag", "-a", "v1.2.3-alpha.1", "-m", "CellXplorer 1.2.3-alpha.1", commit)
+        self.assertEqual([call for call in git.call_args_list if call.args[0] == "push"], [
+            mock.call("push", "--atomic", "--no-follow-tags", "origin",
+                      f"{commit}:refs/heads/main", f"{tag_id}:refs/tags/v1.2.3-alpha.1")
+        ])
+
+    @mock.patch.object(push_release, "check_versions", return_value=([], ["wrong version"], []))
+    @mock.patch.object(push_release, "git", side_effect=["refs/heads/main", "a" * 40, ""])
+    def test_version_mismatch_stops_before_tag_creation(self, git, versions):
+        with self.assertRaisesRegex(ValueError, "wrong version"):
+            push_release.push_release("v1.2.3")
+        self.assertEqual(git.call_count, 3)
+
+
 class PreflightReuseResolutionTests(unittest.TestCase):
     SHA = "a" * 40
 
@@ -1058,6 +1090,39 @@ class PreflightReuseResolutionTests(unittest.TestCase):
                 sleep=lambda _seconds: None,
                 clock=lambda: 0.0,
             )
+
+    def test_simultaneous_push_waits_for_run_then_job_and_honors_its_result(self):
+        queued = self.run_row(1, status="queued", conclusion=None)
+        for conclusion in ("success", "failure"):
+            with self.subTest(conclusion=conclusion):
+                runs = iter([[], [queued], [self.run_row(1, conclusion=conclusion)]])
+                jobs = iter([{"jobs": []}, self.jobs(conclusion)])
+                delays = []
+
+                def resolve():
+                    return resolve_preflight_reuse.resolve_preflight(
+                        repository="owner/repo", sha=self.SHA, discovery_seconds=15,
+                        api_call=lambda url: next(jobs) if "/jobs?" in url else {"workflow_runs": next(runs)},
+                        clock=lambda: sum(delays), sleep=delays.append,
+                    )
+
+                if conclusion == "failure":
+                    with self.assertRaisesRegex(resolve_preflight_reuse.PreflightResolutionError, "blocked"):
+                        resolve()
+                else:
+                    self.assertEqual(resolve()["reuse_preflight"], "true")
+                self.assertEqual(delays, [15, 15])
+
+    def test_discovery_ends_at_deadline_when_only_an_unrelated_run_exists(self):
+        delays = []
+        other = self.run_row(2, head_sha="b" * 40)
+        result = resolve_preflight_reuse.resolve_preflight(
+            repository="owner/repo", sha=self.SHA, discovery_seconds=20,
+            api_call=lambda url: {"workflow_runs": [other]},
+            clock=lambda: sum(delays), sleep=delays.append, accept_docs_only_distance=False,
+        )
+        self.assertEqual(delays, [15, 5])
+        self.assertEqual(result["reuse_preflight"], "false")
 
     def test_missing_trusted_run_uses_full_fallback(self):
         result = resolve_preflight_reuse.resolve_preflight(
