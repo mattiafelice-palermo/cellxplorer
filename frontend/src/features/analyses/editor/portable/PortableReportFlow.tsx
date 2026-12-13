@@ -850,7 +850,7 @@ export function PortableReportFlow({
             <Button
               leftSection={<IconFileExport size={16} />}
               loading={portableExportBusy}
-              disabled={portablePlotIds.length === 0}
+              disabled={sourceCompatibilityPending || portablePlotIds.length === 0}
               onClick={() =>
                 preparedPortableShare
                   ? sharePreparedPortable()

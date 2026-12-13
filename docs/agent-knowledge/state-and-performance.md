@@ -464,7 +464,10 @@ replaced or detached. A retry must leave other live batches intact. At the end o
 check, release provisional checks that never demonstrated a change for this batch only.
 An unrelated offline check cannot clear a previously confirmed failure.
 
-Use the editor's actual selection for `/api/analysis-readiness`. The snapshot reads group
+Opening an analysis returns the registered `source_snapshot` with the recipe. Only a
+different draft selection needs `/api/analysis-readiness`. Tab visibility never starts
+a source check or invalidates this snapshot. Source jobs, import completion, explicit
+library changes and update notices drive refreshes. The snapshot reads group
 membership, ordered source revisions, parse state and programmed extent in a short SQLite
 savepoint. Release it before computing and compare again before publishing, including cached
 outputs and exports. A second batch may have finished during the request. The plot query
@@ -473,15 +476,23 @@ When an image uses an overview layout and a second request for detail, bind the 
 the source revision or the overview's `source_data_signature`. The rendering keys can
 differ between screen and export resolutions. An HTTP 409 must stop image generation.
 
-For an update in progress, preserve a whole published plot. Taking the latest cache for
-each Cell separately can reproduce the mixed result. The active editor retains display
-props only. `previous-plot` can recover a matching published overview by its cache key or
-an independently budgeted saved SVG. Its response is historical and never enters a live
-query, a thumbnail index, a report or an export. Preserve the image on source invalidation
-and remove it on analysis deletion. Cache eviction is a normal preparation-only case.
-Only a settled, current Time/Capacity overview can supply a previous figure. A default
-window probe, drag preview or retained placeholder cannot. Keep the read-only label until
-the replacement is available, even after source adoption finishes.
+During adoption retain the entire interactive editor. Never replace it with a saved image,
+a separately loaded overview or a blocking status screen. Keep the existing plot and
+selection while a compact chip describes an actual pending or failed update. For a cold
+open or a new range, the engine must be able to compute from the same complete inputs.
+`analysis-before/` holds the original batch membership and displaced source metadata.
+Commit the old header with the replacement and pin its checksum directory until the
+last outstanding member settles. The outstanding list alone loses successful peers
+after a partial failure. Historical sources have no readable path because the instrument
+file can already contain newer bytes.
+
+Only explicit revision-bound editor reads can use this prior dataset. Resolve the header,
+mass, nominal capacity, parser, cycle extent and raw cache together. Keep the override
+request-local. A missing or ambiguous historical input cannot be replaced with a current
+one. Never allow a previous result to authorize a save, recompute, artifact or export.
+Verify actual plotted cycle IDs during a blocked multi-Cell update and after releasing it.
+On tab switches assert editor and plot identity throughout the transition as well as the
+absence of requests for source maintenance, readiness or a previous image.
 
 Check for withheld inputs after computation too. An offline source with usable cached
 rows is valid. A missing chain member, skipped online-only source, missing reference or
@@ -1221,7 +1232,8 @@ its space changes only these attributes and the pinned/unpinned bits, never size
 - Cache cleanup and the scientific size limit treat an online-only source like an offline one
   (`cache_maintenance._source_file_state`): rebuilding its cache would download it, and renders
   leave the Cell out rather than download, so its cache is the only usable copy.
-- The Cycles render's source check (`analysis_engine.source_status_badges`, serial and owner-side
+- Passive revision-bound Cycles requests use recorded availability, including on a
+  compute miss. Outside that path, the Cycles render's source check (`analysis_engine.source_status_badges`, serial and owner-side
   for family workers) never stats a network source stored `offline`, and stats the other network
   sources on a small pool within one per-request waiting budget (`SourceStatBudget`); an
   unanswered source keeps its stored status and badge. Tests use `network_paths.treat_as_network`
@@ -1767,8 +1779,8 @@ while a usable plot remains visible; short navigation requests must not create p
 renders. Cached Time/Capacity availability badges reuse the current request's resolved owner
 context rather than repeating the selection and source queries.
 Source availability (Spec 131 B): cached views rebuild `source_offline`/`source_changed` badges
-from `SourceFile.location_status` only, never by statting files. The stored status is corrected by
-a fresh compute (its stat sets a missing file `offline` and puts a found `offline` file back
+from `SourceFile.location_status` only, never by statting files. Revision-bound interactive
+reads follow the same rule. The stored status is corrected by explicit recomputation (its stat sets a missing file `offline` and puts a found `offline` file back
 `online` only when its size and mtime equal the stored stat of the registered content) and by
 source checks. Family workers hold path-less `WorkerSource` copies (`path=""`), so a worker never
 checks sources (`compute(None, ...)` skips `source_status_badges`); for a promoted Cycles miss the
@@ -2165,8 +2177,8 @@ analysis autosave that does not touch saved plots cannot spawn a new warmup job.
 changes bypass the probe via `enqueue_analyses`. The analysis-cache budget keeps a running size
 total adjusted on every store/unlink; the full directory walk happens only when the total says
 the budget overflowed, and the periodic maintenance loop resets the total to self-heal drift. After the replacement source has parsed and its
-new Parquet cache is durable, remove the previous source-checksum directory immediately; no
-`SourceFile` references it anymore. Preserve that old directory when replacement parsing fails so
+new Parquet cache is durable, remove the previous source-checksum directory once no
+`SourceFile` or pending analysis batch references it. Preserve that old directory when replacement parsing fails so
 recovery remains possible. Old checksum-keyed multi-cell analysis results remain harmless and are
 removed by normal LRU cleanup.
 

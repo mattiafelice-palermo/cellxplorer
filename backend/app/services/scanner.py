@@ -1494,7 +1494,9 @@ def parse_file(db: Session, sf: SourceFile) -> SourceFile:
 
 def _remove_replaced_cache(db: Session, previous_hash: str, current_hash: str) -> int:
     """Discard an old scientific cache only when no source still references it."""
-    if previous_hash == current_hash:
+    from .analysis_refresh import retained_hashes
+
+    if previous_hash == current_hash or previous_hash in retained_hashes(db):
         return 0
     referenced = db.query(SourceFile.id).filter(SourceFile.hash == previous_hash).first()
     if referenced is not None:
@@ -1682,6 +1684,9 @@ def _update_source_from_path(
         if copy is not None:
             cache.discard_registration_copy(copy)
 
+    if new_hash != previous_hash:
+        from .analysis_refresh import retain_before_replacement
+        retain_before_replacement(db, sf)
     sf.hash = new_hash
     sf.filename = p.name
     sf.size = fingerprint.size
@@ -1796,6 +1801,9 @@ def update_source_from_path_if_stable(
         raise SourceChangedDuringRead(str(exc)) from exc
     _assert_stable_fingerprint(p, expected_fingerprint)
 
+    if new_hash != previous_hash:
+        from .analysis_refresh import retain_before_replacement
+        retain_before_replacement(db, sf)
     sf.hash = new_hash
     sf.filename = p.name
     sf.size = expected_size

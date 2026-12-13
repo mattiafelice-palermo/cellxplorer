@@ -379,8 +379,14 @@ def cell_ordered_hashes(db: Session, cell: Cell) -> tuple[list[str], list[Source
     hashes: list[str] = []
     files: list[SourceFile] = []
     for link in ordered_cell_source_links(cell):
-        hashes.append(link.file.hash)
-        files.append(link.file)
+        source = db.info.get("previous_sources", {}).get(link.file_id, link.file)
+        if "editor_hashes" in db.info and db.info["editor_hashes"].get(source.id) != source.hash:
+            raise CanonicalCyclingUnavailable({
+                "code": "source_update_pending",
+                "message": "The selected source changed during this request. Retry the plot.",
+            })
+        hashes.append(source.hash)
+        files.append(source)
     return hashes, files
 
 
@@ -1773,6 +1779,12 @@ def _cell_metadata_values(cell: Cell, keys: tuple[str, ...]) -> dict[str, str]:
     return dict(rows)
 
 
+def _analysis_link_source(link):
+    # Mass and nominal capacity must come from the same header as the rows.
+    db = object_session(link) if isinstance(link, TestFile) else None
+    return db.info.get("previous_sources", {}).get(link.file_id, link.file) if db else link.file
+
+
 def cell_active_mass_mg(cell: Cell, metadata: dict[str, str] | None = None) -> float | None:
     keys = ("override.active_mass_mg", "active_material_mg", "active_mass_mg")
     if metadata is None:
@@ -1784,7 +1796,7 @@ def cell_active_mass_mg(cell: Cell, metadata: dict[str, str] | None = None) -> f
     source_values: list[float] = []
     for test in cell.tests:
         for link in test.file_links:
-            value = _metadata_float(link.file.active_mass_mg)
+            value = _metadata_float(_analysis_link_source(link).active_mass_mg)
             if value is not None:
                 source_values.append(value)
     return source_values[0] if source_values else None
@@ -1801,7 +1813,7 @@ def cell_nominal_capacity_mah(cell: Cell, metadata: dict[str, str] | None = None
     source_values: list[float] = []
     for test in cell.tests:
         for link in test.file_links:
-            value = _metadata_float(link.file.nominal_capacity_mah)
+            value = _metadata_float(_analysis_link_source(link).nominal_capacity_mah)
             if value is not None:
                 source_values.append(value)
     return source_values[0] if source_values else None
@@ -2910,7 +2922,10 @@ def source_status_badges(
     badges: list[dict] = []
     offline: set[str] = set()
     files = list(files)
-    stats = _bounded_source_stats(files, budget if budget is not None else SourceStatBudget())
+    # Passive editor navigation uses the location recorded by source maintenance.
+    # A plot request must never probe the live paths to refresh a badge.
+    stats = ([_STAT_UNANSWERED] * len(files) if db.info.get("editor_read") else
+             _bounded_source_stats(files, budget if budget is not None else SourceStatBudget()))
     for f, source_stat in zip(files, stats):
         if source_stat is _STAT_UNANSWERED:
             # Not answered in time (or a network source already offline): the

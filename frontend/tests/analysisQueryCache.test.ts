@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { analysisDeadline, boundedAnalysisRead } from "../src/analysisRequest.ts";
 import { isTransientApiError } from "../src/apiRetryPolicy.ts";
@@ -27,6 +28,7 @@ test("lost analysis responses settle, abort transport and permit retry without t
 import {
   discardScientificResults,
   readinessOptions,
+  refreshRegisteredSources,
   invalidateAnalysisQueries,
   invalidateSourceScientificQueries,
   refreshPersistedAnalysisQueries,
@@ -265,24 +267,61 @@ test("an older reply cannot restore plots or thumbnails discarded during a sourc
   client.clear();
 });
 
-test("returning to a retained tab waits for this activation even with a late old response", async () => {
-  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
-  const first = readinessOptions(4, [1], 0);
-  client.setQueryData(first.queryKey, "old");
-  const check = Promise.withResolvers<string>();
+test("switching tabs reuses the plot and registered selection without a request", async () => {
+  const client = new QueryClient();
+  const options = readinessOptions(4, [{ kind: "cell", ref_id: 1 }]);
+  let requests = 0;
+  client.setQueryData(options.queryKey, "same");
+  const plot = ["time-capacity", 4, "plot", "same"];
+  client.setQueryData(plot, "interactive");
   const observer = new QueryObserver(client, {
-    ...readinessOptions(4, [1], 1), queryFn: () => check.promise,
+    ...options, queryFn: async () => { requests++; return "new"; },
   });
   const unsubscribe = observer.subscribe(() => {});
   try {
-    client.setQueryData(first.queryKey, "late");
-    assert.equal(observer.getCurrentResult().data, undefined);
-    assert.equal(observer.getCurrentResult().isFetchedAfterMount, false);
-    check.resolve("new");
-    assert.equal((await observer.refetch()).data, "new");
-    assert.equal(observer.getCurrentResult().isFetchedAfterMount, true);
+    for (let i = 0; i < 3; i++) {
+      observer.setOptions({ ...observer.options, enabled: false });
+      observer.setOptions({ ...observer.options, enabled: true });
+    }
+    assert.equal(requests, 0);
+    assert.equal(observer.getCurrentResult().data, "same");
+    await refreshRegisteredSources(client, 4);
+    assert.equal(requests, 1);
+    assert.equal(observer.getCurrentResult().data, "new");
+    assert.equal(client.getQueryData(plot), "interactive");
   } finally {
     unsubscribe();
     client.clear();
   }
+});
+
+test("a real source event supersedes even an unfinished first selection request", async () => {
+  const client = new QueryClient();
+  const first = Promise.withResolvers<string>();
+  let calls = 0;
+  const observer = new QueryObserver(client, {
+    ...readinessOptions(4, [1]),
+    queryFn: () => ++calls === 1 ? first.promise : Promise.resolve("new"),
+  });
+  const unsubscribe = observer.subscribe(() => {});
+  try {
+    await refreshRegisteredSources(client, 4);
+    first.resolve("late");
+    await first.promise;
+    assert.equal(observer.getCurrentResult().data, "new");
+  } finally {
+    unsubscribe();
+    client.clear();
+  }
+});
+
+test("the full analysis editor owns update feedback without an activation check or image fallback", () => {
+  const editor = new URL("../src/features/analyses/editor/", import.meta.url);
+  const hook = readFileSync(new URL("useSourceReadiness.ts", editor), "utf8");
+  const view = readFileSync(new URL("AnalysisEditor.tsx", editor), "utf8");
+  assert.doesNotMatch(hook, /workspaceVisible|activation|refetchInterval|setInterval/);
+  assert.match(hook, /enabled: !useSaved && entries.length > 0/);
+  assert.doesNotMatch(view, /PreviousAnalysisPlot|PreviousFigureContext|previous-plot|holdPrevious/);
+  assert.match(view, /visible: workspaceVisible && \(readiness.readable \|\| !hasSamples\)/);
+  assert.match(view, /publishable: !readiness.waiting/);
 });

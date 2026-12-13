@@ -224,9 +224,9 @@ export function useStepsResult(
     [spec.selection.entries, spec.protocol_segments, series, mode]
   );
   const result = useQuery({
-    queryKey: ["steps", analysisId, signature],
+    queryKey: ["steps", analysisId, signature, familyActivity.sourceRevision],
     meta: { cacheOnly: familyActivity.cacheOnly },
-    queryFn: () => post<StepsResult>(`/api/analyses/${analysisId}/steps`, { spec, cache_only: familyActivity.cacheOnly }),
+    queryFn: () => post<StepsResult>(`/api/analyses/${analysisId}/steps`, { spec, expected_source_revision: familyActivity.sourceRevision, cache_only: familyActivity.cacheOnly }),
     enabled: familyActivity.enabled && series.length > 0,
     retry: familyActivity.cacheOnly ? false : undefined,
     staleTime: 5 * 60_000,

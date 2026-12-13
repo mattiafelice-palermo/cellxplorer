@@ -1900,6 +1900,7 @@ function TimeCapacityPlotCardView({
   const committedNavigationContextSignature = useMemo(
     () => JSON.stringify({
       navigationResetKey: navigationResetKey ?? "",
+      sourceRevision,
       compatibility: timeCapacityCompatibilitySignature(
         spec,
         cfg,
@@ -1908,7 +1909,7 @@ function TimeCapacityPlotCardView({
       cycles: cfg.cycles,
       max_points_per_cell: cfg.max_points_per_cell,
     }),
-    [cfg, navigationResetKey, spec],
+    [cfg, navigationResetKey, sourceRevision, spec],
   );
   const cancelCommittedNavigation = useCallback(() => {
     committedNavigationSchedulerRef.current = timeCapacityCommittedNavigationCancel(
@@ -2733,10 +2734,10 @@ function TimeCapacityPlotCardView({
   }, [cancelPendingRefinement, clearDisplayedRefinement]);
   useEffect(() => {
     invalidateRefinement();
-  }, [invalidateRefinement, currentResult?.data_signature, dataSignature]);
+  }, [invalidateRefinement, currentResult?.data_signature, dataSignature, sourceRevision]);
   useEffect(() => {
     detailCacheRef.current.clear();
-  }, [currentResult?.data_signature, compatibilitySignature]);
+  }, [currentResult?.data_signature, compatibilitySignature, sourceRevision]);
   useLayoutEffect(() => {
     if (stackedModeChanged) invalidateRefinement();
   }, [cfg.stacked, invalidateRefinement, stackedModeChanged]);
@@ -4317,8 +4318,6 @@ function TimeCapacityPlotCardView({
               <Plot
                 entrance
                 {...(heldFigure ?? figure)}
-                allowPrevious={canPublish && !heldFigure && !panActive && !transientPreviewRequest &&
-                  !committedNavigationRequest && !timeResult.isFetching && currentResult === queryResult}
                 navigation={{ ...ANALYSIS_PLOT_NAVIGATION, armUserZoom: zoom.armOnPointerDown, onFrame: handleNavigationFrame }}
                 editing={plotEditing.plotEditing}
                 legendStyle={style}

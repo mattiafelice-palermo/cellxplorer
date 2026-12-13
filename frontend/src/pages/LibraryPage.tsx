@@ -94,6 +94,7 @@ import { PlaceInFoldersModal } from "../components/PlaceInFoldersModal";
 import { nominalCapacityFromMass } from "../scientificMetadata";
 import {
   invalidateAnalysisQueries,
+  refreshRegisteredSources,
   invalidateSourceScientificQueries,
   sourceUpdateCellId,
 } from "../features/analyses/workspace/analysisQueryCache";
@@ -1634,7 +1635,7 @@ export function LibraryPage() {
         qc.invalidateQueries({ queryKey: ["files"] }),
         qc.invalidateQueries({ queryKey: ["tree"] }),
         qc.invalidateQueries({ queryKey: ["analyses"] }),
-        invalidateAnalysisQueries(qc),
+        refreshRegisteredSources(qc),
       ]);
       if (ready.size > 0) {
         setSelectedCellIds((current) => {

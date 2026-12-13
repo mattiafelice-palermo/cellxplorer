@@ -364,7 +364,7 @@ test("live and saved-preview Time/Capacity queries forward React Query cancellat
   assert.match(liveSource, /timeCapacityTracesForResult\(plotResult, scientificRenderSpec, false, true, false\)/);
   assert.match(liveSource, /const fullTraces = timeCapacityTracesForResult\(fullResult, exportSpec, false, false, true, true\)/);
   assert.match(liveSource, /onReadyChange\?\.\(readyForParent, timeResult\.isError\)/);
-  assert.match(liveSource, /allowPrevious=\{canPublish && !heldFigure && !panActive && !transientPreviewRequest/);
+  assert.doesNotMatch(liveSource, /PreviousFigureContext|allowPrevious/);
   assert.match(liveSource, /panSettlingWindowRef\.current = \{ \.\.\.range \}/);
   assert.match(liveSource, /interpolatedXRangeForCycleIndex\(/);
   assert.match(liveSource, /queryClient\.prefetchQuery\(/);
@@ -400,7 +400,7 @@ test("live and saved-preview Time/Capacity queries forward React Query cancellat
   assert.match(liveSource, /generation !== refinementLifecycle\.generation/);
   assert.match(liveSource, /timeCapacityRefinementCanSchedule\(active, scientificRenderSpec\)/);
   assert.match(liveSource, /refinementLifecycle\.acceptResponse\(/);
-  assert.match(headerSource, /const plotExportEnabled = canPlotExport \?\? canExport/);
+  assert.match(headerSource, /const plotExportEnabled = publishable && \(canPlotExport \?\? dataReady\)/);
   assert.match(headerSource, /getExportPreview && plotExportEnabled/);
   assert.match(headerSource, /disabled=\{!plotExportEnabled\}/);
   assert.match(savedPreviewSource, /queryFn: \(\{ signal \}\) =>/);

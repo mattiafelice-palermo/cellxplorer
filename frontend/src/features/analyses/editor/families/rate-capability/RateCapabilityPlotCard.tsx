@@ -470,7 +470,7 @@ export function useRateCapabilityResult(
   );
   const tokenKey = `rate-capability:${analysisId}:${signature}`;
   const result = useQuery({
-    queryKey: ["rate-capability", analysisId, signature],
+    queryKey: ["rate-capability", analysisId, signature, familyActivity.sourceRevision],
     meta: { cacheOnly: familyActivity.cacheOnly },
     queryFn: async () => {
       const token = newRecognitionToken();
@@ -478,7 +478,7 @@ export function useRateCapabilityResult(
       try {
         return await post<RateCapabilityResult>(
           `/api/analyses/${analysisId}/rate-capability`,
-          { spec, cache_only: familyActivity.cacheOnly, job_token: familyActivity.cacheOnly ? undefined : token },
+          { spec, expected_source_revision: familyActivity.sourceRevision, cache_only: familyActivity.cacheOnly, job_token: familyActivity.cacheOnly ? undefined : token },
         );
       } finally {
         window.setTimeout(() => {

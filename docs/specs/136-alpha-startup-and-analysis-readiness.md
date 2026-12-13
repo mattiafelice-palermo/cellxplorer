@@ -11,6 +11,38 @@ Review document: [Investigation and verification for all six reports](reviews/13
 Implemented on `codex/136-analysis-readiness` for Alpha.96. The [handoff log](136-agent-coordination.md)
 records the formal review cycle. The incident evidence below remains the original baseline.
 
+## Owner correction after Alpha.96
+
+This supersedes review R5's proposed activation check and the image fallback. Preserve
+the full interactive editor on ordinary opens, tab switches, updates and failures.
+Opening or returning to a tab must never initiate source checking. Honor manual actions
+and the Settings schedule. Drop the editor polling timer. A normal open uses the
+registered revision and extent delivered with the recipe.
+
+While the incremental update is running, keep the last complete dataset navigable,
+including on a cold open. Show a compact status chip inside the editor. Switch to
+the new revision after the whole update succeeds. Preserve the selected view and
+withhold publication when the visible result is historical or incomplete. On failure,
+continue using the last complete inputs and identify the affected Cells. When no
+complete inputs can be proven, keep the controls available and leave only the data
+area unavailable. Never substitute an image for the editor.
+
+### Verification of the correction
+
+The production web bundle ran in headless Edge against a temporary backend, synthetic
+Neware data and a separate browser profile. With two analyses open, 20 returns after
+route activation retained the same editor and plot nodes. The request trace contained
+no source maintenance, readiness or previous-plot requests during those switches.
+The test waited for both the selected tab and the route because the workspace paints
+before it commits the URL.
+
+With incremental reading enabled, the test held the second source during a scheduled
+update. The previous 19-cycle dataset remained navigable from 1–12 through 8–19.
+Reloading during the hold restored an interactive 1–12 plot. Releasing the update
+made 9–20 available without another reload. In a separate failure case, reopening
+and advancing to 2–13 still worked. These checks compared plotted cycle IDs and
+control positions. They did not exercise an installed desktop package.
+
 ## Incident evidence
 
 The previous long-running session used Alpha.61. A short Alpha.81 session migrated the database
