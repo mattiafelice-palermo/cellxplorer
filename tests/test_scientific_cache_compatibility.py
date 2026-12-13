@@ -56,11 +56,7 @@ class ScientificCacheCompatibilityTests(unittest.TestCase):
         parser = parsing.current_parser_identity_for_extension(ext)
         raw = derived_frame()
         cache._publish_optimized_raw(raw, cache.raw_path(file_hash, parser), parser)
-        # All variants use the same synthetic frame. Derive its expected
-        # summary once per test, but publish separate files for each version.
-        if not hasattr(self, "_expected_cycles"):
-            self._expected_cycles = calc.per_cycle(raw)
-        cycles = self._expected_cycles.copy()
+        cycles = calc.per_cycle(raw)
         for version in versions:
             cycles.to_parquet(cache.cycles_path(file_hash, parser, version), index=False)
         # Represent an old, fully valid prepared cache without changing its science.
@@ -96,10 +92,20 @@ class ScientificCacheCompatibilityTests(unittest.TestCase):
         return stack
 
     def test_existing_neware_artifacts_are_reused_in_place_at_either_version(self):
+        # All nine source/version fixtures describe the same input rows.
+        # Reuse only the calculation during seeding, never during admission.
+        frame = derived_frame()
+        summary = calc.per_cycle(frame)
+
+        def fixture_summary(raw):
+            pd.testing.assert_frame_equal(raw, frame)
+            return summary.copy()
+
         for ext in ("nda", "ndax", "xlsx"):
             for versions in (("1.6.4",), ("1.6.5",), ("1.6.4", "1.6.5")):
                 with self.subTest(ext=ext, versions=versions):
-                    source, expected = self.seed(ext, versions)
+                    with patch.object(calc, "per_cycle", fixture_summary):
+                        source, expected = self.seed(ext, versions)
                     before = self.snapshot(source)
                     with self.forbid_rebuild(), patch.object(parsing.neware_excel, "is_supported_workbook", return_value=True):
                         self.assertTrue(scanner._has_current_scientific_cache(source))

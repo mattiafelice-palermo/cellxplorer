@@ -583,22 +583,27 @@ class CheckAndUpdateJobTests(_JobCase):
 
         import threading
 
-        first_update = threading.Event()
+        release_slow_check = threading.Event()
         observed = []
         from app.services import analysis_refresh
 
+        def allow_overlap():
+            # The scheduler has a changed file and a check still in flight.
+            # On battery the decision itself releases that check.
+            if not boost:
+                release_slow_check.set()
+            return boost
+
         def worker(source_job):
             if source_job["path"] == slow:
-                # The unchanged file is still being checked: until an update
-                # starts, or (without overlap) for a short while.
-                first_update.wait(30 if boost else 0.5)
+                self.assertTrue(release_slow_check.wait(30))
             result = real_worker(source_job)
             events.append(f"checked {Path(source_job['path']).name}")
             return result
 
         def update(db, sf, **kwargs):
             events.append(f"update {sf.filename}")
-            first_update.set()
+            release_slow_check.set()
             result = real_update(db, sf, **kwargs)
             observed.append(analysis_refresh.snapshot(db, self.analysis.spec)["status"])
             return result
@@ -606,7 +611,7 @@ class CheckAndUpdateJobTests(_JobCase):
         job, _enqueue, _unchanged = self.run_job([
             patch.object(library, "_source_check_worker", worker),
             patch.object(scanner, "update_source_from_path", update),
-            patch.object(library.power_state, "boost_allowed", lambda: boost),
+            patch.object(library.power_state, "boost_allowed", allow_overlap),
             patch.object(library, "cell_source_check_worker_count", lambda *a, **k: 3),
         ])
         self.assertEqual(observed, ["preparing_data", "preparing_data"])

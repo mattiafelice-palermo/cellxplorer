@@ -985,13 +985,18 @@ class PortableAnalysisTests(unittest.TestCase):
         for path in (cache.raw_path, cache.cycles_path):
             shutil.copyfile(path(source_hash, original), path(source_hash, source.parser_version))
         db.commit()
-        portable_analysis.export_analysis_html(
-            db,
-            analysis,
-            destination,
-            include_original_files=True,
-            strict_original_files=True,
-        )
+        # This test decodes the original workbook payload. The separate
+        # runtime tests exercise the multi-megabyte Plotly bundle.
+        runtime = self.root / "runtime.js"
+        runtime.write_bytes(b"window.Plotly = {};")
+        with patch.object(portable_analysis, "_plotly_runtime_path", return_value=runtime):
+            portable_analysis.export_analysis_html(
+                db,
+                analysis,
+                destination,
+                include_original_files=True,
+                strict_original_files=True,
+            )
         # Read both the manifest and the report using the same HTML index.
         bounds = portable_analysis._index_script_bounds(destination)
         manifest = portable_analysis.read_manifest(destination, bounds)
@@ -1009,6 +1014,8 @@ class PortableAnalysisTests(unittest.TestCase):
         self.assertEqual(source_document["hash"], source_hash)
         self.assertEqual(len(original_payloads), 1)
         self.assertEqual(original_payloads[0]["filename"], "cell.xlsx")
+        embedded = self._decoded_payload(destination, original_payloads[0], bounds)
+        self.assertEqual(embedded.read_bytes(), xlsx_path.read_bytes())
 
     def test_linked_import_marks_missing_source_offline(self):
         destination, source_hash = self.create_export(include_original_files=False)
