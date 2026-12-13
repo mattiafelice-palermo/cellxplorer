@@ -2803,8 +2803,11 @@ function TimeCapacityPlotCardView({
     voltageCapabilitySignature,
     voltageDataIdentity,
   ]);
+  const waitingForRange = preparingWindow && !timeResult.isError;
+  const loadingWithoutResult =
+    waitingForRange || ((timeResult.isLoading || timeResult.isFetching) && !currentResult);
   const showComputeProgress = useDelayedFlag(
-    (timeResult.isLoading || timeResult.isFetching) && !currentResult,
+    loadingWithoutResult,
     // Channel selection changes the render/cache identity and therefore makes
     // one compact request even when the indexed data is warm. Keep the normal
     // sub-second path silent; a genuinely slow miss can still explain the
@@ -2812,8 +2815,6 @@ function TimeCapacityPlotCardView({
     700,
     450,
   );
-  const loadingWithoutResult =
-    (timeResult.isLoading || timeResult.isFetching) && !currentResult;
   const computeProgressEligible = loadingWithoutResult && showComputeProgress;
   computeProgressEligibleRef.current = computeProgressEligible;
   useEffect(() => {
@@ -3493,10 +3494,10 @@ function TimeCapacityPlotCardView({
     traceVisibilityLayoutKey: `${visibleAutoFitSignature}|${Object.keys(plotVisibilityLayoutUpdate).sort().join(",")}` };
   const previousFigure = useRef<typeof figure>();
   useLayoutEffect(() => {
-    if (calibrationNeeded || (!loadingWithoutResult && !traces.length)) previousFigure.current = undefined;
+    if (preparingWindow || calibrationNeeded || (!loadingWithoutResult && !traces.length)) previousFigure.current = undefined;
     else if (!loadingWithoutResult) previousFigure.current = figure;
   });
-  const heldFigure = loadingWithoutResult && !calibrationNeeded ? previousFigure.current : undefined;
+  const heldFigure = loadingWithoutResult && !preparingWindow && !calibrationNeeded ? previousFigure.current : undefined;
   const explainer = getTimeCapacityExplainer(
     cfg.x_axis,
     cfg.stacked ? (cfg.current_right !== "none" ? cfg.current_right : cfg.current_left) : "none",
@@ -4214,9 +4215,6 @@ function TimeCapacityPlotCardView({
       </Group>
     );
 
-  if (preparingWindow && !timeResult.isError) {
-    return <Paper p="sm" withBorder><Text role="status" size="sm">Preparing cycle range...</Text></Paper>;
-  }
   return (
     <Group align="stretch" wrap="nowrap">
       <Paper
@@ -4227,7 +4225,7 @@ function TimeCapacityPlotCardView({
         {/* spinner only when there is nothing to show yet — background
             refetches of cached data keep the subtle opacity dim instead */}
         <LoadingOverlay
-          visible={timeResult.isFetching && traces.length === 0 && !timeResult.isLoading && !heldFigure && !calibrationNeeded}
+          visible={!waitingForRange && timeResult.isFetching && traces.length === 0 && !timeResult.isLoading && !heldFigure && !calibrationNeeded}
           overlayProps={{ blur: 1.5, backgroundOpacity: 0.18 }}
           loaderProps={{ size: "sm" }}
         />
@@ -4287,6 +4285,7 @@ function TimeCapacityPlotCardView({
           maxAvailableCycle={maxAvailableCycle}
           viewportCycleRange={plotViewportCycleRange}
           isVirgin={isVirginNavigation && !defaultWindowAdopted}
+          preparingRange={waitingForRange}
           defaultExtentReady={extentConfirmed}
           navigationResetKey={navigationResetKey}
           viewportChangeKey={plotViewportChangeKey}

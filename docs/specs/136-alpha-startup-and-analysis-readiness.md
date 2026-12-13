@@ -59,6 +59,53 @@ reopened. Time/Capacity Auto X expanded from 969 to 2,295 minutes without a noti
 Mouse zoom retained both axes through adoption on both plots. Extending a zoom
 preserved the lower X bound and Y range.
 
+### First click on New
+
+Keep the pre-136 plot layout in all six families. Range discovery uses the ordinary
+Time/Capacity card and reserves the space for navigation while the range is unknown.
+The highlighted family and the New action use the same committed selection. The old
+delay between the two predated Spec 136 and could start a Time/Capacity draft even
+after a different tab had lit up.
+
+In a temporary Edge profile with synthetic data, the pre-136 Time/Capacity workspace
+went from 420 to 686 to 746 px. The regression inserted a 46 px status row in place
+of the card. With delayed responses and New clicked on the frame after tab selection,
+all six families now stay at least 420 px high and open their own full cards. The
+45-cycle example first displays cycles 16–45. A settled Cycles tab did not reproduce
+the collapse independently.
+
+## Remaining behaviour choices
+
+This list compares Alpha.95 (`923e8e44`) with Spec 136 through `8ee90656` after
+the editor corrections and the layout fix above. It excludes Spec 137's later
+startup scan, mouse navigation, axis editing and failure acknowledgement changes.
+The recommendations are for review. These behaviours are unchanged by the layout fix.
+
+| ID | What changes for the user | Recommendation |
+|---|---|---|
+| 1 | An incomplete folder listing keeps the searchable catalog and any working file watcher. Automatic retries back off for 30 seconds, 2 minutes, 10 minutes, then a day. The delay survives restart. Manual refresh bypasses it. | Keep. Accessible folders remain useful. A recovered folder can take longer to reconcile automatically. |
+| 2 | Repairing missing raw data keeps an existing cycle summary only if the new calculation matches exactly. Diagnostics distinguish actual writes from probes and reuse. | Keep. This avoids redundant writes without relaxing validation. |
+| 3 | Reading a Cell's plot index can proceed while an unrelated Cell writes its cache. Previously that contention could force a much larger read. | Keep. This reduces one source of lag. It does not establish the cause of the reported minute-long delay. |
+| 4 | An unseen What's New waits for startup dialogs to close and rechecks dismissal. A long dialog used to suppress it for that launch. | Keep if the introduction should appear once. Manual opening still works. |
+| 5 | Saved-plot preparation starts a Processing job on a calculation cache miss. An interrupted handoff used to leave a job running without a calculation. | Keep. Activity more closely tracks real work. |
+| 6 | Opening and metadata or preview lookups have a 30-second limit per request. Scientific reads have 120 seconds. Retry is available. The backend may finish after a timeout. | Review the durations for large datasets. Keep a way out of a stalled read. Writes are not automatically repeated. |
+| 7 | Opening an analysis reads the registered Cell information with the recipe. A changed draft selection can request library metadata. Source jobs, imports, library changes and update notices refresh that information. | Keep. Only explicit actions and configured schedules should check source files. A location badge can reflect the last check. |
+| 8 | Update notices consider the entire analysis selection, including replicate members. While relevant changes are unresolved they show preparation or attention and withhold the added-cycle count. | Keep. The first file to finish cannot speak for the whole analysis. |
+| 9 | During replacement the editor can use the previous complete rows and matching metadata, including on reopen. Cleanup protects the old cache while needed. The selection advances together. | Keep. This costs temporary disk space and allows continued navigation. |
+| 10 | A compact Updating chip appears after 350 ms. A failed update identifies affected Cells. With no complete input set, the controls stay available and the plot area waits. | Keep a clear distinction between previous and current results. The wording and delay are optional. |
+| 11 | While the analysis is waiting, saving edits, updating saved plots, duplication, preview generation and exports can pause. Unsaved edits need the tab to stay open. | Review whether to allow separate draft-only saves. Keep publication of historical or incomplete data blocked. |
+| 12 | Results, saved figures, portable reports and affected MCP operations check the selected inputs and reject incomplete or superseded work. Missing required raw data cannot count as a genuine empty protocol match. An unrelated offline Cell does not invalidate the selection. | Keep. This protects scientific correctness even when an update finishes during a request. |
+| 13 | Old Steps, DCIR, Chargeability and C-rate result entries require fresh computation. Old rendered assets can regenerate. Cycles and Time/Capacity results can be reused with valid evidence. | Keep. This is a one-time compatibility cost for affected entries. It does not require rebuilding every raw file. |
+| 14 | A new Cycle-aligned plot waits for the confirmed range and opens on up to the latest 30 cycles. A deliberate saved subset or a genuine three-cycle experiment stays short. | Keep. The last-30 intent predates Spec 136. Discovery rows stay hidden. |
+| 15 | Rapid cycle navigation allows the newest queued range to proceed after 150 ms even if an older request is still running. A retained plot is labelled during replacement. Save and export wait for the requested view. | Keep. An older reply cannot overwrite the user's last choice. |
+| 16 | Time/Capacity zoom keeps the complete overview while detail loads. Only matching, complete batches replace it. A failed refinement leaves the overview available. | Keep. Partial detail must never look like the full selection. |
+| 17 | In Cycles and Time/Capacity, automatic X refits on update. A manual upper limit or zoom stays put. If a visible series grows beyond it in a comparable view, Extend range or Keep current is offered. Extension changes the draft and preserves the cycle selection. | Keep automatic fitting. The prompt is optional. Dismissing it leaves a way to reopen it. |
+| 18 | The backend still remembers recent overview references and can store one previous image per saved plot. The previous-plot endpoint remains. The editor no longer requests either fallback. | Candidate for removal after checking other callers. This storage is separate from the complete Cell inputs in item 9. |
+
+Alpha.96's activation check, editor polling and replacement screen with a read-only
+image are gone. Incremental reading remains enabled. Spec 136 did not change
+`CALC_VERSION` or introduce the Time/Capacity result schema transition from 20 to 21.
+
 ## Incident evidence
 
 The previous long-running session used Alpha.61. A short Alpha.81 session migrated the database

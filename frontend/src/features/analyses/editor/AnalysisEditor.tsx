@@ -447,7 +447,6 @@ function AnalysisTabHeader({
   value: AnalysisTabKey;
   onCommit: (value: AnalysisTabKey) => void;
 }) {
-  const [visualValue, setVisualValue] = useState(value);
   const bar = useRef<HTMLDivElement>(null);
   const [away, setAway] = useState(false);
 
@@ -477,39 +476,15 @@ function AnalysisTabHeader({
       cancelAnimationFrame(frame);
     };
   }, [value]);
-  const frameRef = useRef<number | null>(null);
-  const timerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    setVisualValue(value);
-  }, [value]);
-
-  useEffect(
-    () => () => {
-      if (frameRef.current !== null) window.cancelAnimationFrame(frameRef.current);
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    },
-    [],
-  );
-
+  // The highlight and New must belong to the same committed workspace,
+  // including when the draft-discard dialog delays or cancels a switch.
   const selectTab = (nextValue: string | null) => {
-    if (!nextValue) return;
-    const next = nextValue as AnalysisTabKey;
-    setVisualValue(next);
-    if (frameRef.current !== null) window.cancelAnimationFrame(frameRef.current);
-    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    frameRef.current = window.requestAnimationFrame(() => {
-      frameRef.current = null;
-      timerRef.current = window.setTimeout(() => {
-        timerRef.current = null;
-        onCommit(next);
-      }, 0);
-    });
+    if (nextValue) onCommit(nextValue as AnalysisTabKey);
   };
 
   return (
     <div className="cx-analysis-family-bar" ref={bar}>
-    <Tabs value={visualValue} onChange={selectTab} style={{ flex: 1, minWidth: 0 }}>
+    <Tabs value={value} onChange={selectTab} style={{ flex: 1, minWidth: 0 }}>
       <Tabs.List>
         {TAB_DEFS.map((tab) => {
           const Icon = tab.icon;

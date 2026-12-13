@@ -1500,6 +1500,14 @@ window is adopted. Do not drop the extra key part or the seeding: the first lets
 `1-3` request read a 192-221 result for 30 minutes, the second sends the second request this exists
 to remove.
 
+**First plot click.** The active family highlight and the New action must use the same
+committed family. Deferring the switch by one animation frame plus a timer lets a
+quick click create the previous family's draft. To check this, click New on the frame
+after selecting each family and trace both the requested plot type and the card height.
+Time/Capacity range discovery belongs inside the normal loading body. Reserve the real
+navigation rows while hiding their provisional values. An early return with a status
+line shrinks the 420 px empty workspace to one row until the first response arrives.
+
 **Plot entrance (spec 122).** `<Plot entrance>` hides the surface in a layout effect, before the
 browser paints Plotly's first frame, and `plotEntrance.ts` fades it in with one compositor-only
 Web Animations opacity animation once Plotly has drawn. A per-series fade (redrawing Plotly's WebGL

@@ -78,7 +78,7 @@ test("the card sends the request, seeds the settled query and stops navigation's
   assert.match(card, /\.\.\.\(defaultWindow \? \{ default_window: defaultWindow \} : \{\}\),\s*\}, \{ signal \}\);/);
   assert.match(card, /if \(!openingWindow \|\| !result \|\| timeResult.isPlaceholderData \|\| timeResult.isError\) return;/);
   assert.match(card, /if \(seed && defaultWindow\)/);
-  assert.match(card, /if \(preparingWindow && !timeResult.isError\) \{\s*return <Paper/);
+  assert.doesNotMatch(card, /if \(preparingWindow && !timeResult.isError\) \{\s*return <Paper/);
   assert.doesNotMatch(card, /settleDefaultWindow\(result\)/);
   // The seeded key must be exactly the ordinary key the settled range asks for.
   assert.match(card, /queryClient\.setQueryData\(\[\s*"time-capacity",\s*analysisId,\s*timeCapacityCompatibilitySignature\(settledSpec, settledCfg, viewportWidth\),\s*timeCapacityDataSignature\(settledSpec, settledCfg, viewportWidth, null\),\s*sourceRevision,\s*\], result\);/);
@@ -90,4 +90,17 @@ test("the card sends the request, seeds the settled query and stops navigation's
   assert.match(card, /if \(!timeCapacityDefaultWindowStillApplies\(next, asked\)\) return;/);
   // The ordinary key used after adoption has no extra part.
   assert.match(card, /timeCapacityDataSignature\(\s*scientificRequestSpec,\s*requestCfg,\s*viewportWidth,\s*panBufferRequestActive && panRequest \? panRequest\.window\.start : null,\s*\)/);
+});
+
+test("range discovery uses the full plot card without exposing provisional controls", () => {
+  const family = new URL("../src/features/analyses/editor/families/time-capacity/", import.meta.url);
+  const card = readFileSync(new URL("TimeCapacityPlotCard.tsx", family), "utf8");
+  const nav = readFileSync(new URL("TimeCapacityCycleNavigation.tsx", family), "utf8");
+  assert.match(card, /const waitingForRange = preparingWindow && !timeResult.isError;/);
+  assert.match(card, /const loadingWithoutResult =\s*waitingForRange \|\|/);
+  assert.match(card, /minHeight: 590/);
+  assert.match(card, /preparingRange=\{waitingForRange\}/);
+  assert.match(card, /loadingWithoutResult && !heldFigure \? \([\s\S]*?<Center h=\{500\}>/);
+  assert.match(nav, /visibility: preparingRange \? "hidden" : undefined/);
+  assert.match(nav, /defaultExtentReady && !preparingRange \? maxAvailableCycle : null/);
 });

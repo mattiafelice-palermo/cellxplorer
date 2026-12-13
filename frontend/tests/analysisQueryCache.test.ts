@@ -319,6 +319,13 @@ test("a real source event supersedes even an unfinished first selection request"
   }
 });
 
+test("the selected plot tab and the New action use the same committed family", () => {
+  const editor = readFileSync(new URL("../src/features/analyses/editor/AnalysisEditor.tsx", import.meta.url), "utf8");
+  const header = editor.slice(editor.indexOf("function AnalysisTabHeader("), editor.indexOf("const DEFAULT_STEPS_COMPUTATION"));
+  assert.match(header, /<Tabs value=\{value\} onChange=\{selectTab\}/);
+  assert.match(header, /const selectTab = [^{]+\{\s*if \(nextValue\) onCommit\(nextValue as AnalysisTabKey\);/);
+});
+
 test("the full analysis editor owns update feedback without an activation check or image fallback", () => {
   const editor = new URL("../src/features/analyses/editor/", import.meta.url);
   const hook = readFileSync(new URL("useSourceReadiness.ts", editor), "utf8");

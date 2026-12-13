@@ -660,6 +660,7 @@ export function TimeCapacityCycleNavigation({
   onPreviewRangeChange,
   onWarmRange,
   isVirgin = false,
+  preparingRange = false,
   defaultExtentReady = true,
   navigationResetKey = "",
   viewportChangeKey,
@@ -677,6 +678,7 @@ export function TimeCapacityCycleNavigation({
   ) => void;
   onWarmRange?: (range: TimeCapacityCycleRange) => void;
   isVirgin?: boolean;
+  preparingRange?: boolean;
   defaultExtentReady?: boolean;
   navigationResetKey?: string | number;
   viewportChangeKey?: number;
@@ -850,7 +852,7 @@ export function TimeCapacityCycleNavigation({
       virginDefaultPendingRef.current,
       virginDefaultAppliedRef.current,
       specificCyclesActive,
-      defaultExtentReady ? maxAvailableCycle : null,
+      defaultExtentReady && !preparingRange ? maxAvailableCycle : null,
     )) return;
     const next = timeCapacityVirginCycleRange(maxAvailableCycle);
     if (!next) return;
@@ -859,7 +861,7 @@ export function TimeCapacityCycleNavigation({
     applyingVirginDefaultRef.current = false;
     virginDefaultAppliedRef.current = true;
     virginDefaultPendingRef.current = false;
-  }, [commitRange, defaultExtentReady, isVirgin, maxAvailableCycle, specificCyclesActive]);
+  }, [commitRange, defaultExtentReady, isVirgin, maxAvailableCycle, preparingRange, specificCyclesActive]);
 
   const commitManualStart = useCallback(
     (value: number | null) => {
@@ -1095,7 +1097,9 @@ export function TimeCapacityCycleNavigation({
       mb="sm"
       withBorder
       radius="sm"
-      style={{ minWidth: 0 }}
+      // Measure the real responsive rows without exposing a provisional range.
+      style={{ minWidth: 0, visibility: preparingRange ? "hidden" : undefined }}
+      {...(preparingRange ? { inert: "" } : {})}
     >
       <Box
         style={{
