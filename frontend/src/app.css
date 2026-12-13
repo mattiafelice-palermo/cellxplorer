@@ -26,11 +26,14 @@ body {
    The tile is static. No live backdrop filter over the scrolling workspace. */
 @media (forced-colors: none) and (prefers-reduced-transparency: no-preference) {
   .cx-shell {
+    --cx-glass-tint: color-mix(in srgb, var(--mantine-primary-color-5) 7%, transparent);
     background-image:
       url("./frame-grain.svg"),
-      radial-gradient(ellipse at 18% 0%, light-dark(#ffffffad, #ffffff05), transparent 49%),
-      linear-gradient(118deg, transparent 4%, light-dark(#ffffff66, #ffffff03) 22%, transparent 42%),
-      radial-gradient(ellipse at 100% 100%, color-mix(in srgb, var(--mantine-primary-color-5) 3%, transparent), transparent 58%);
+      linear-gradient(112deg, transparent 21%, light-dark(#fffffff2, #ffffff0f) 34%, transparent 49%),
+      radial-gradient(ellipse 42% 46% at 0% 60%, light-dark(#ffffffed, #ffffff0b), transparent),
+      radial-gradient(ellipse 36% 68% at 0% 0%, var(--cx-glass-tint), transparent),
+      radial-gradient(ellipse 45% 36% at 86% 0%, var(--cx-glass-tint), transparent),
+      linear-gradient(to bottom, light-dark(#ffffff52, #ffffff04), transparent 36%, light-dark(#3734510b, #0000001f));
   }
 }
 
@@ -104,7 +107,11 @@ body {
   .cx-caption { border-bottom: 1px solid CanvasText; }
 }
 .cx-caption-drag { flex: 1; align-self: stretch; }
-.cx-caption > button[aria-label]:not(.mantine-ActionIcon-root) {
+/* Keep the whole caption button clickable, including the window edge.
+   Inset just the highlight so it never paints over the divider. */
+.cx-caption-control {
+  position: relative;
+  isolation: isolate;
   height: 100%;
   width: 46px;
   padding: 0;
@@ -113,12 +120,39 @@ body {
   border: 0;
   font: 11px "Segoe Fluent Icons", "Segoe MDL2 Assets", sans-serif;
 }
-.cx-caption > button[aria-label]:not(.mantine-ActionIcon-root):hover {
-  background: var(--mantine-color-default-hover);
+.cx-caption-control::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 7px 5px;
+  border-radius: 7px;
+  background: light-dark(#17152517, #ffffff1a);
+  opacity: 0;
+  pointer-events: none;
 }
-.cx-caption > button.cx-caption-close[aria-label]:hover {
-  background: #c42b1c;
-  color: white;
+.cx-caption-control:hover::before { opacity: 1; }
+.cx-caption-control:active::before { background: light-dark(#17152522, #ffffff29); }
+.cx-caption-close::before { background: light-dark(#cf25251a, #ff6b6b26); }
+.cx-caption-close:hover { color: light-dark(#b42323, #ff9999); }
+.cx-caption-close:active::before { background: light-dark(#cf25252b, #ff6b6b40); }
+@media (forced-colors: none) {
+  .cx-caption-control:focus-visible {
+    outline: none;
+    color: light-dark(white, #161619);
+  }
+  .cx-caption-control:focus-visible::before {
+    opacity: 1;
+    background: light-dark(#63636b, #bdbdc6);
+  }
+  .cx-caption-close:focus-visible::before {
+    background: light-dark(#b42323, #ff9999);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cx-caption-control::before { transition: opacity 100ms ease-out; }
+}
+@media (forced-colors: active) {
+  .cx-caption-control:hover::before { outline: 2px solid Highlight; }
 }
 @media (forced-colors: none) {
   :root {
@@ -264,6 +298,35 @@ body {
   box-sizing: border-box;
   transform-origin: top left;
   --cx-workspace-tabs-height: 41px;
+}
+
+/* Keep the recess inside the sticky row's height. The family toolbar
+   below it uses that same height as its scroll offset. */
+.cx-workspace-tabs {
+  background: light-dark(#e9ebf0, #34343b);
+  border-top: 1px solid light-dark(#d5d9e2, #494950);
+  padding: 4px 0 0 5px;
+  box-shadow: inset 0 -1px var(--mantine-color-default-border);
+}
+.cx-workspace-tab {
+  position: relative;
+  border-radius: 8px 8px 0 0;
+  border-bottom: 2px solid transparent;
+  outline-offset: -2px;
+}
+.cx-workspace-tab:hover {
+  background: light-dark(#ffffff80, #ffffff0d);
+}
+.cx-workspace-tab:is([aria-selected="true"], [data-active]) {
+  background: var(--cx-paper);
+  border-bottom-color: var(--mantine-primary-color-6);
+}
+.cx-workspace-tab:not([data-active], [aria-selected="true"]):has(+ [aria-selected="false"])::after {
+  content: "";
+  position: absolute;
+  inset: 7px 0 7px auto;
+  border-right: 1px solid light-dark(#cbd0da, #55555d);
+  pointer-events: none;
 }
 
 .cx-analysis-family-bar {

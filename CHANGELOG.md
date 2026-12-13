@@ -28,6 +28,10 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.92 - 2026-12-13
+
+- Add soft, borderless window button highlights, separate the open analysis tabs from the frame and make the matte finish more visible in both themes.
+
 ## 0.29.0-alpha.91 - 2026-12-13
 
 - Give Iris and Inset a softer matte frame. Restore scrollbar colors, the lower table edge and the fade beside Actions in packaged builds. Keep setup visible during upgrades.

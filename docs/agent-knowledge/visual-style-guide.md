@@ -284,6 +284,11 @@ The application shell is an invariant:
   non-client top inset on Windows 11 that can expose the native caption color.
   The divider below the action row starts at the sidebar offset and spans the whole window
   when collapsed. In browser mode keep the sidebar toggle in the action row.
+- Preserve 46 × 46 px caption hit areas. Only the 36 × 32 px inset highlight
+  should change on hover. Keep the 41 px open-analysis strip inclusive of its
+  upper inset and border. The analysis family toolbar uses that exact offset.
+  When testing after changing tabs, measure the visible editor. Retained
+  hidden editors still have their own family toolbars in the DOM.
 - The unzoomed `.cx-page-scroll` main area owns page scrolling below the full header.
   Listen and scroll there. Sticky page controls start at zero, with the analysis family
   bar offset by the workspace tabs alone. Adding the header height again leaves a gap.

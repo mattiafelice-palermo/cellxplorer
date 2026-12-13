@@ -36,10 +36,10 @@ export function DesktopTitleBar({ children }: { children: ReactNode }) {
   return <div className="cx-caption" style={{ height: CAPTION_HEIGHT }}>
     {children}
     <div className="cx-caption-drag" data-tauri-drag-region />
-    <button type="button" aria-label="Minimize" onClick={() => void win.minimize()}>&#xE921;</button>
-    <button type="button" aria-label={maximized ? "Restore down" : "Maximize"}
+    <button type="button" className="cx-caption-control" aria-label="Minimize" onClick={() => void win.minimize()}>&#xE921;</button>
+    <button type="button" className="cx-caption-control" aria-label={maximized ? "Restore down" : "Maximize"}
       onClick={() => void win.toggleMaximize()}>{maximized ? "\uE923" : "\uE922"}</button>
-    <button type="button" className="cx-caption-close" aria-label="Close to tray"
+    <button type="button" className="cx-caption-control cx-caption-close" aria-label="Close to tray"
       onClick={() => void win.close()}>&#xE8BB;</button>
   </div>;
 }

@@ -424,6 +424,7 @@ export function AnalysisWorkspaceTabs() {
       <Box
         key={tab.id}
         component="div"
+        className="cx-workspace-tab"
         data-analysis-tab-id={tab.id}
         role="tab"
         tabIndex={0}
@@ -459,15 +460,10 @@ export function AnalysisWorkspaceTabs() {
           alignItems: "stretch",
           minWidth: 150,
           maxWidth: 230,
-          height: 40,
-          borderRight: "1px solid var(--mantine-color-gray-3)",
-          borderBottom: active ? "2px solid var(--mantine-primary-color-6)" : "2px solid transparent",
           background:
             dragTargetId === tab.id && draggedId !== tab.id
               ? "light-dark(var(--mantine-primary-color-0), var(--mantine-primary-color-9))"
-              : active
-                ? "light-dark(var(--mantine-color-white), var(--mantine-color-dark-6))"
-                : "light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6))",
+              : undefined,
           opacity: draggedId === tab.id ? 0.78 : 1,
           outline: draggedId === tab.id ? "1px solid var(--mantine-primary-color-5)" : undefined,
           boxShadow:
@@ -529,6 +525,7 @@ export function AnalysisWorkspaceTabs() {
   return (
     <>
     <Box
+      className="cx-workspace-tabs"
       mx="calc(-1 * var(--mantine-spacing-md))"
       mt="calc(-1 * var(--mantine-spacing-md))"
       mb="md"
@@ -538,8 +535,6 @@ export function AnalysisWorkspaceTabs() {
         position: "sticky",
         top: 0,
         zIndex: 90,
-        borderBottom: "1px solid var(--mantine-color-gray-3)",
-        background: "light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6))",
       }}
     >
       <Box
@@ -553,14 +548,12 @@ export function AnalysisWorkspaceTabs() {
         }}
       >
         <Box
+          className="cx-workspace-tab"
+          data-active={onHome || undefined}
           style={{
             display: "flex",
             alignItems: "stretch",
-            height: 40,
             flexShrink: 0,
-            borderRight: "1px solid var(--mantine-color-gray-3)",
-            borderBottom: onHome ? "2px solid var(--mantine-primary-color-6)" : "2px solid transparent",
-            background: onHome ? "light-dark(var(--mantine-color-white), var(--mantine-color-dark-6))" : "light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6))",
           }}
         >
           <UnstyledButton
@@ -581,11 +574,12 @@ export function AnalysisWorkspaceTabs() {
           <ActionIcon
             variant="subtle"
             color="gray"
-            h={40}
-            w={42}
-            radius={0}
+            h={30}
+            w={34}
+            mx={4}
+            radius="md"
             aria-label="Open analysis tabs"
-            style={{ flexShrink: 0, borderLeft: "1px solid var(--mantine-color-gray-3)" }}
+            style={{ flexShrink: 0 }}
           >
             <IconChevronDown size={16} />
           </ActionIcon>
