@@ -21,6 +21,7 @@
   - [134.3 — Reduce repeated work and qualify the full preflight](134.3-qualify-full-preflight.md) — implemented, [qualification and findings](reviews/134-fast-tests-and-one-preflight-review.md#cumulative-implementation-review-of-13411343) recorded. Independent review and owner approval pending.
   - [134.4 — Run the complete preflight in 30 seconds](134.4-fresh-preflight.md) — implemented. [Five fresh runs](reviews/134-fast-tests-and-one-preflight-review.md#1344-implementation-evidence) passed at 128.71 s median. One routine run took 41.03 s. The 75 s milestone and reliable Windows CI remain open.
   - [134.5 — Local merge checks and test costs](134.5-local-merge-checks.md) — implemented. [Local guard](../local-merge-checks.md) enabled in the owner's clone. [Preflight priority follow-up](reviews/134-fast-tests-and-one-preflight-review.md#1345-preflight-priority).
+  - [134.6 — Calibrated merge costs and owner review](134.6-calibrated-merge-costs.md) — implemented. [Local instructions](../local-merge-checks.md#after-two-failed-checked-attempts).
 - [133 — Plot navigation, double-click editing, Cell adder columns and sample folders](133-plot-navigation-and-cell-adder-columns.md).
   **Implemented (0.29.0-alpha.80), merged to main 2026-12-11.** Columns menu and an Added column in the Cell adder, a
   simpler plot toolbar, live Shift + drag panning with data drawn as the plot moves (except

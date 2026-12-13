@@ -16,6 +16,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import cost_calibration as calibration
 from preflight_lock import _owner_path, _try_lock, _unlock, lock_path, preflight_lock
 from test_cost_policy import (GateError, REPETITIONS, decode, evaluate, full_costs, module_name, policy,
                               policy_changes, positive, select)
@@ -93,9 +94,7 @@ def spent_ms(root, base, spec):
     return round(total, 3)
 
 
-def approvals(root, plan, path):
-    if not path:
-        return {}
+def signed_request(root, plan, path):
     # Only the owner holds the signing key. Neither the allowed signers file
     # nor a successful local check can be supplied by a candidate checkout.
     allowed = state_dir(root) / "allowed_signers"
@@ -110,6 +109,13 @@ def approvals(root, plan, path):
     doc = json.loads(payload)
     if any(doc.get(k) != plan[k] for k in ("base", "tip", "tree", "spec")):
         raise GateError("Owner approval belongs to a different merge")
+    return doc
+
+
+def approvals(root, plan, path):
+    if not path:
+        return {}
+    doc = signed_request(root, plan, path)
     result = {}
     for entry in doc["exceptions"]:
         key = entry["kind"], entry["id"]
@@ -291,19 +297,39 @@ def verify_full(root, right, result, after, budget, grants, limits, *, prepared)
             raise GateError("Missing full preflight ID or candidate inputs changed")
         source = "temporary candidate"
     full, count = full_costs(data["modules"], after, result.get("tests", {}))
-    result["full_preflight"] = dict(source=source, tests=count, modules=len(full))
+    profile = calibration.parallel_profile(data["modules"])
+    if profile is None and (right / "backend/app").is_dir():
+        raise GateError("No reference cases found in full preflight")
+    result["full_preflight"] = dict(source=source, tests=count, modules=len(full), calibration=profile)
     for path in result["selection"]:
         name = module_name(path)
         limit = grants.get(("module", name), budget.for_module(name))
         row = result["modules"][name]
-        row.update(full_ms=full[name], full_limit_ms=limit)
-        if full[name] > limit:
-            result["issues"].append(f"Full module over budget: {name} ({full[name]:g} / {limit:g} ms)")
-            result["status"] = "blocked"
+        normalized = round(full[name] / calibration.scale(profile, name), 3)
+        row.update(full_ms=normalized, full_raw_ms=full[name], full_limit_ms=limit)
+        if normalized > limit or (profile and profile["unstable"]):
+            message = (f"Full module over budget: {name} ({normalized:g} / {limit:g} ms)"
+                       if not profile or not profile["unstable"] else "Full run calibration inconclusive")
+            bucket = "waived" if result.get("owner_decision") == "override" else "issues"
+            if message not in result.setdefault(bucket, []):
+                result[bucket].append(message)
+            if bucket == "issues":
+                result["status"] = "inconclusive" if profile and profile["unstable"] else "blocked"
     result.pop("stage", None)
 
 
-def measure(root, result, *, focus=(), approval=None, guarded=False):
+def calibrate(left, limits, label):
+    if not (left / "backend/app").is_dir():
+        return None  # The tiny standalone Git verification repositories have no application.
+    output = left.parent / (label + ".calibration.json")
+    run_bounded([sys.executable, "-u", str(Path(calibration.__file__).resolve()), str(output)],
+                left, output.with_suffix(".log"), **limits)
+    return calibration.profile(json.loads(output.read_bytes()))
+
+
+def measure(root, result, *, focus=(), approval=None, guarded=False, owner_decision=None):
+    if owner_decision:
+        result["owner_decision"] = owner_decision
     grants = approvals(root, result, approval)
     with tempfile.TemporaryDirectory(prefix="cxg-") as directory:
         left, right = (Path(directory) / n for n in ("base", "candidate"))
@@ -331,8 +357,20 @@ def measure(root, result, *, focus=(), approval=None, guarded=False):
             if guarded and not issues:
                 verify_full(root, right, result, after, budget, grants, limits, prepared=parse_node)
             return
-        new_files = selected
-        runs = {left: [], right: []}
+
+        def batch(scopes, previous, label):
+            result["stage"] = label + " calibration"
+            profile = calibrate(left, limits, label)
+            result[label + "_calibration"] = profile
+            runs = {left: [], right: []}
+            for i in range(REPETITIONS + 1):
+                for folder, files in ((right, scopes), (left, previous)):
+                    result["stage"] = f"{label} {folder.name} run {i} (0 is warm-up)"
+                    runs[folder].append(sample(folder, files, f"{label}-{i}", limits, baseline=folder == left))
+            measured = evaluate(runs[left], runs[right], scopes, budget, limit, spent, grants, focus=bool(focus))
+            issues.extend(measured["functional_issues"])
+            return measured, profile
+
         started = time.monotonic()
 
         def wait(seconds):
@@ -345,23 +383,62 @@ def measure(root, result, *, focus=(), approval=None, guarded=False):
         cost_lock = lock_path().with_name("cellxplorer-test-cost.lock")
         with preflight_lock(root, path=cost_lock, sleep=wait,
                             announce=lambda msg: print(msg.replace("preflight", "cost check"), file=sys.stderr)):
-            for folder, files in ((right, new_files), (left, base_files)):
+            for folder, files in ((right, selected), (left, base_files)):
                 if files and not (folder == right and parse_node):
                     result["stage"] = f"{folder.name} dependencies"
                     dependencies(folder, limits)
-            for i in range(REPETITIONS + 1):
-                for folder, files in ((right, new_files), (left, base_files)):
-                    result["stage"] = f"{folder.name} run {i} (0 is warm-up)"
-                    runs[folder].append(sample(folder, files, i, limits, baseline=folder == left))
+            scores, ruler = batch(selected, base_files, "initial")
+            calibration.rescore(scores, ruler)
+            if scores["uncertain"] and not (issues or scores["timing_issues"] or owner_decision == "override"):
+                unreliable = ruler and ruler["unstable"]
+                retry = selected if unreliable else calibration.retry_scope(selected, scores["tests"], scores["uncertain"])
+                if not retry:
+                    raise GateError("No matching cases for uncertain measurements", "selection_error")
+                prior = {p: (base_files[p] if names is None else
+                             [n for n in names if base_files[p] is None or n in base_files[p]])
+                         for p, names in retry.items() if p in base_files}
+                result.update(retry_scope=retry, initial_uncertain=scores["uncertain"])
+                extra, second = batch(retry, prior, "retry")
+                expected = {key for key, row in scores["tests"].items() for p, ids in retry.items()
+                            if key.startswith(module_name(p) + ("." if p.endswith(".py") else "::"))
+                            and (ids is None or key in ids)}
+                if expected != extra["tests"].keys():
+                    raise GateError("Test inventory changed during retry")
+                for key, row in extra["tests"].items():
+                    if key not in scores["tests"] or row["outcome"] != scores["tests"][key]["outcome"]:
+                        raise GateError("Test inventory or outcome changed during retry")
+                # Only compare complete, identical scopes for setup and module times.
+                for path, names in selected.items():
+                    if path not in retry or names != retry[path]:
+                        extra["modules"].pop(module_name(path), None)
+                        extra["shared"].pop(module_name(path), None)
+                        if path.endswith(".ts"):
+                            extra["shared"].pop("Node startup and fixtures", None)
+                result["retry_wall_ms"] = extra["group"]["samples_ms"]
+                if unreliable:
+                    # Preserve all outcomes. Never pool times measured against
+                    # an unusable ruler with a stable set of observations.
+                    result["discarded_calibration_series"] = scores
+                    scores = extra
+                    calibration.rescore(scores, second)
+                else:
+                    calibration.rescore(scores, ruler, extra=extra, second=second)
         for folder in (left, right):
             if git(folder, "status", "--porcelain", "--untracked-files=no"):
                 raise GateError("Tracked inputs changed during measurement")
         result.pop("stage", None)
-        scores = evaluate(runs[left], runs[right], selected, budget, limit, spent, grants, focus=bool(focus))
         scores["removed"] = sorted(set(scores["removed"] + removed))
-        scores["issues"].extend(issues)
-        result.update(scores, status="blocked" if scores["issues"] else "passed")
-        if guarded and not scores["issues"]:
+        timing = list(scores["timing_issues"])
+        if scores["uncertain"]:
+            timing.append("Inconclusive timing: " + ", ".join(scores["uncertain"]))
+        if owner_decision == "override":
+            result["waived"] = timing
+            timing = []
+        scores["issues"] = issues + timing
+        status = ("blocked" if issues or (timing and scores["timing_issues"]) else
+                  "inconclusive" if timing else "passed")
+        result.update(scores, status=status)
+        if guarded and status == "passed":
             verify_full(root, right, result, after, budget, grants, limits, prepared=True)
 
 
@@ -391,6 +468,11 @@ def display(result, output=None):
     if output:
         write_json(Path(output), result)
     print(f"Test cost check  {result['status'].upper()}  {result.get('spec', '')}")
+    if ruler := result.get("initial_calibration"):
+        print("Reference ms. Local/reference ratios " + ", ".join(
+            f"{k} {v:.2f}x" for k, v in ruler["factors"].items()))
+    for issue in result.get("waived", ()):
+        print("  Owner timing override: " + issue)
     if full := result.get("full_preflight"):
         print(f"Full preflight passed ({full['source']}, {full['tests']} tests in {full['modules']} modules).")
     for reason in result.get("reasons", ()):

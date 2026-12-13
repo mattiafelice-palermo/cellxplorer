@@ -16,16 +16,19 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from check_test_cost import (MAIN, STATE, GateError, display, environment, evaluate_plan, git,
-                             plan, resolve, state_dir, write_json)
+                             plan, resolve, signed_request, state_dir, write_json)
+from preflight_lock import _try_lock, _unlock
 
 TICKET = "CELLXPLORER_MERGE_TICKET"
 HOOK = "reference-transaction"
 ORIGINAL_FILES = ("merge_checked.py", "check_test_cost.py", "test_cost_policy.py",
                   "run_backend_tests.py", "preflight_lock.py")
-FILES = (*ORIGINAL_FILES, "test_case_index.cjs", "test_worker.py")
+CASE_FILES = (*ORIGINAL_FILES, "test_case_index.cjs", "test_worker.py")
+FILES = (*CASE_FILES, "cost_calibration.py")
 ALIAS = "alias.merge-checked"
 HELP = "Run git status before retrying git merge-checked <branch>. See AGENTS.md, section Merge su main."
 
@@ -56,7 +59,11 @@ def verify_installation(root, *, upgrading=False):
     if (git(root, "config", "--get", ALIAS, check=False).stdout.strip() != manifest["alias"]
             or not os.access(hook, os.X_OK) or digest(hook) != manifest[HOOK]):
         raise GateError("Local hook or alias changed. Inspect the installation before merging.")
-    files = ORIGINAL_FILES if upgrading and set(manifest) == {*ORIGINAL_FILES, HOOK, "alias"} else FILES
+    files = FILES
+    if upgrading:
+        for old in (ORIGINAL_FILES, CASE_FILES):
+            if set(manifest) == {*old, HOOK, "alias"}:
+                files = old
     for name in files:
         if digest(state / "bin" / name) != manifest[name]:
             raise GateError(f"Installed checker changed: {name}")
@@ -177,7 +184,67 @@ def ready(root):
             raise GateError(f"Operation in progress: {marker}")
 
 
-def merge(root, branch, spec=None, approval=None):
+@contextmanager
+def review_lock(state, spec):
+    """Keep simultaneous attempts for one parent from losing a failure or reusing consent."""
+    directory = state / "reviews" / hashlib.sha256(spec.encode()).hexdigest()
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / "lock").open("a+b") as handle:
+        if not _try_lock(handle):
+            raise GateError("A checked merge for this spec is already running.")
+        try:
+            yield directory
+        finally:
+            _unlock(handle)
+
+
+def confirm_on_desktop(branch, result, choice, failures):
+    """Interactive owner action only. No command-line switch can answer the prompt."""
+    if os.name != "nt":
+        raise GateError("Use a signed owner decision on this platform.")
+    import ctypes
+
+    action = ("Override all timing and confidence limits for this merge only"
+              if choice == "override" else "Allow one more checked attempt without waiving limits")
+    message = (f"{action}?\n\nBranch: {branch}\nSpec: {result['spec']}\n"
+               f"Main: {result['base']}\nTip: {result['tip']}\nTree: {result['tree']}\n\n"
+               f"Last failure: {failures['reason'][:600]}\n\n"
+               "All correctness checks must pass. If they do, this updates main immediately.")
+    # MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND. Default to No.
+    if ctypes.windll.user32.MessageBoxW(None, message, "CellXplorer owner review", 0x10134) != 6:
+        raise GateError("Owner declined. Keep the merge paused.")
+
+
+def review_message(directory, branch):
+    return ("Two checked merges failed. STOP. Run git status and ask the user for feedback. "
+            "Do not retry, change branch names or approve an override yourself. "
+            f"The owner can run git merge-checked {branch} --owner-review retry "
+            "or --owner-review override for timing only. "
+            f"Signed decision template: {directory / 'request.json'}")
+
+
+def review_request(directory, result, failures):
+    request = {key: result[key] for key in ("base", "tip", "tree", "spec")}
+    request.update(challenge=failures["challenge"], decision="retry", exceptions=[])
+    write_json(directory / "request.json", request)
+
+
+def previous_failures(state, record, result):
+    if record.exists():
+        return json.loads(record.read_bytes())
+    # An upgraded 134.5 clone can substantiate at most its most recent
+    # rejection. Never infer earlier failures from a branch name alone.
+    last = state / "last.json"
+    if last.exists():
+        saved = json.loads(last.read_bytes())
+        if (saved.get("status") in ("failed", "error", "blocked", "timeout", "selection_error")
+                and "failed_attempts" not in saved and saved.get("mode") == "diff"
+                and all(saved.get(k) == result[k] for k in ("base", "tip", "tree", "spec"))):
+            return {"count": 1}
+    return {"count": 0}
+
+
+def merge(root, branch, spec=None, approval=None, review=None):
     state = state_dir(root)
     if not (state / "installed.json").exists():
         raise GateError("Install the local hook with python scripts/merge_checked.py --install first.")
@@ -190,18 +257,63 @@ def merge(root, branch, spec=None, approval=None):
     if result["candidate"] == result["base"]:
         print("Already up to date.")
         return
-    evaluate_plan(root, result, approval=approval, guarded=True)
-    if (resolve(root, MAIN) != result["base"] or resolve(root, target) != result["tip"]
-            or verify_installation(root) != installed):
-        result.update(status="stale", issues=["Main, the source branch or the checker changed during tests"])
-    display(result, state / "last.json")
-    if result["status"] not in ("passed", "no_test_changes"):
-        raise GateError(f"Verification {result['status']}. Main was not updated.")
+    with review_lock(state, result["spec"]) as directory:
+        record = directory / "failures.json"
+        failures = previous_failures(state, record, result)
+        decision = None
+        if failures["count"] >= 2:
+            review_request(directory, result, failures)
+            if review:
+                confirm_on_desktop(branch, result, review, failures)
+                decision = review
+            elif approval:
+                doc = signed_request(root, result, approval)
+                if doc.get("challenge") == failures["challenge"]:
+                    decision = doc.get("decision")
+            if decision not in ("retry", "override"):
+                raise GateError(review_message(directory, branch))
+            # Consume before running anything. A crash or failed attempt cannot
+            # turn this one decision into an unlimited retry permission.
+            failures["challenge"] = secrets.token_hex(24)
+            write_json(record, failures)
+            review_request(directory, result, failures)
+        elif review:
+            raise GateError("Owner review is available only after two failed checked attempts.")
+        if resolve(root, MAIN) != result["base"] or resolve(root, target) != result["tip"]:
+            raise GateError("Merge changed during review. Inspect git status.")
+        evaluate_plan(root, result, approval=approval, guarded=True, owner_decision=decision)
+        if (resolve(root, MAIN) != result["base"] or resolve(root, target) != result["tip"]
+                or verify_installation(root) != installed):
+            result.update(status="stale", issues=["Main, the source branch or the checker changed during tests"])
+        if result["status"] in ("passed", "no_test_changes"):
+            display(result, state / "last.json")
+            try:
+                land(root, state, result)
+            except GateError as exc:
+                if resolve(root, MAIN) != result["base"]:
+                    raise
+                result.update(status="error", issues=[str(exc)])
+        if result["status"] not in ("passed", "no_test_changes"):
+            failures = dict(count=failures["count"] + 1, challenge=secrets.token_hex(24),
+                            reason=" | ".join(result["issues"])[:1500], tip=result["tip"], base=result["base"])
+            write_json(record, failures)
+            result["failed_attempts"] = failures["count"]
+            if failures["count"] >= 2:
+                review_request(directory, result, failures)
+                result["issues"].append(review_message(directory, branch))
+            display(result, state / "last.json")
+            raise GateError(f"Verification {result['status']}. Main was not updated.")
+        record.unlink(missing_ok=True)
+        (directory / "request.json").unlink(missing_ok=True)
+
+
+def land(root, state, result):
     ready(root)
     token = secrets.token_hex(32)
     path = state / "tickets" / token
     entry = {key: result[key] for key in ("base", "tip", "candidate", "tree", "spec", "status")}
     entry.update(added_ms=result["group"]["added_ms"], cumulative_ms=result["group"]["cumulative_ms"],
+                 owner_decision=result.get("owner_decision"), waived=result.get("waived", []),
                  tests=len(result.get("tests", {})), grants=result["grants"], expires=time.time() + 120)
     write_json(path, entry)
     try:
@@ -223,6 +335,8 @@ def main():
     setup.add_argument("--upgrade", action="store_true", help="Update a verified checker from this checkout")
     parser.add_argument("--spec")
     parser.add_argument("--approval", type=Path)
+    parser.add_argument("--owner-review", choices=("retry", "override"),
+                        help="Owner only. Confirm a single action in a Windows dialog after two failures.")
     parser.add_argument("--reference-transaction", nargs=2, help=argparse.SUPPRESS)
     parser.add_argument("branch", nargs="?")
     args = parser.parse_args()
@@ -233,7 +347,7 @@ def main():
         elif args.install or args.upgrade:
             install(root, upgrade=args.upgrade)
         elif args.branch:
-            merge(root, args.branch, args.spec, args.approval)
+            merge(root, args.branch, args.spec, args.approval, args.owner_review)
         else:
             parser.error("Provide a local branch or --install")
     except (GateError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:

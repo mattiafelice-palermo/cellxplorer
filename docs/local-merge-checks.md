@@ -74,6 +74,7 @@ All other states block the merge.
 | `selection_error` | The requested selection could not be established. |
 | `failed` | A test or an assertion failed. |
 | `blocked` | A cost, policy or new skip needs attention. |
+| `inconclusive` | A timing decision remains uncertain. This is a separate outcome from a proven overrun. |
 | `timeout` | The runner or lock wait exceeded a configured deadline. |
 | `error` | For example, an invalid report, incomplete environment or signature failure. |
 | `stale` | Starting main, source tip or the installed guard changed during verification. |
@@ -127,6 +128,26 @@ run stops immediately and reports its stage and issues. It cannot supply five va
   [Spec 134.5](specs/134.5-local-merge-checks.md). The checker reads policy from the
   starting main and flags proposed relaxations.
 
+### Reference milliseconds
+
+The local checker uses [three existing cases](specs/134.6-calibrated-merge-costs.md).
+It measures them on starting main in an isolated worker and a Node process, once to warm
+up and five times for the median. Both sides of the comparison use the same calibration.
+The numerical and database ratios give the backend geometric mean. Database and file
+access calibrate shared Python setup. JavaScript calibrates Node. Each ratio stays within
+0.8–1.25 times the middle ratio and within 0.5–3 overall. The complete module measurement
+uses the corresponding three observations already present in the parallel full report.
+The timeout, group wall time and hosted checks use actual elapsed time.
+
+The JSON retains `raw_samples_ms`, `raw_base_samples_ms`, `raw_median_ms`, calibration
+ratios, normalized samples and any repeat samples. On five observations, the middle three
+determine whether an individual cost clearly passes or exceeds the limit. The group range
+recalculates the same positive increases while omitting one paired round at a time.
+If the range crosses a limit, the checker repeats its variable contributors once and pools
+the evidence. A shared cost needs the same selection for its module. An unreliable reference
+set triggers one new calibration and measurement of the selection. If uncertainty remains,
+the merge stops. This is a sensitivity check, not a statistical guarantee.
+
 ### One full correctness run
 
 Run `python scripts/preflight.py --full` on the clean committed branch before landing.
@@ -175,6 +196,37 @@ main. Read the latest local merge report in PowerShell with
 $common = git rev-parse --path-format=absolute --git-common-dir
 Get-Content -Raw (Join-Path $common 'cellxplorer-merge/last.json')
 ```
+
+## After two failed checked attempts
+
+The counter belongs to the parent spec in the common Git directory. A new commit, child
+or worktree cannot restart it. For unnumbered work it follows the branch. Advisory
+benchmarks and internal measurement repeats do not count as merge attempts. An upgrade
+can recognize the preceding checker's last failed report for the exact same proposal.
+
+**Agents must stop, run `git status` and ask the user.** Report what failed, uncertainty,
+the affected scope and the path to `last.json`. Do not click a confirmation, sign a request,
+delete records, or attempt to change the branch or spec identity to clear a stop.
+
+On Windows the owner can choose one of these commands from clean local main.
+
+| Action | Command |
+| --- | --- |
+| Allow one normal retry | `git merge-checked <branch> --owner-review retry` |
+| Accept any timing or confidence finding on this merge | `git merge-checked <branch> --owner-review override` |
+
+The owner reviews the exact base, tip and proposed tree in a Windows confirmation.
+The default is No. Confirming starts one checked attempt and updates main immediately
+if it succeeds. A failure keeps the stop in force. The override preserves the measured
+cost in the parent ledger and records any waived findings. All test assertions, fresh
+full evidence, skip, timeout, policy and Git checks remain mandatory. No change to future
+limits or agent permissions is implied. This is a local safeguard against accidental
+updates, not a security boundary against a hostile process on the owner's desktop.
+
+For a signed decision, use the `request.json` path printed by the guard. Keep its exact
+identifiers and single-use challenge. Set `decision` to `retry` or `override`. Sign it as
+described below and use `--approval`. Only the owner should sign. After a stop an existing
+named exception also needs a fresh signed challenge. The old signature cannot be replayed.
 
 ## Owner-approved exceptions
 

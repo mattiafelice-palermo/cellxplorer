@@ -1238,3 +1238,23 @@ The first full run passed in 169.85 s, but the cost check independently blocked 
 an entire mock checkout for each case. The focused test now uses a single module
 and controlled input hashes with real report publication and invalidation on disk.
 The existing tests for the full input inventory and scientific evidence remain intact.
+
+### 134.6 calibrated timing and owner review
+
+The owner requested a three-case calibration and focused verification, with no additional
+full suite run for this change. The existing five parallel reports supplied the full-run
+reference medians. Two warmed five-observation sets at 100% maximum CPU with the lid
+open supplied the serial medians. The brief switch to the existing custom plan ended
+with Balanced restored after 3.76 seconds. Opening the lid subsequently allowed the
+100% measurements on Balanced. No checker code changes power settings.
+
+An illustrative replay of the saved 136 measurements at `7a81e17f` charged 279.763 reference
+ms using restricted-profile observations, compared with the recorded 549.736 wall ms.
+This replay used separately measured references. It cannot certify that proposal or
+predict performance under a different load.
+
+All 32 focused policy checks passed. Nine disposable Git scenarios passed, including
+the stop after two attempts, signed retry, one-use override, mandatory correctness,
+upgrade, concurrent main update, timeout, cumulative charge and direct fast-forward
+rejection. The interactive desktop confirmation was not exercised on the owner's desktop.
+The guard still requires one successful full preflight before moving main.

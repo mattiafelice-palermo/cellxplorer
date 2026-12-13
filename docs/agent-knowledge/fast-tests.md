@@ -18,6 +18,12 @@ imports the existing file without running unrelated tests. Only the complete pre
 provides a whole-module measurement. Use the clean committed branch tip for that run so the
 guard can match its record to the exact pair of commits. Routine reuse cannot certify a merge.
 
+Spec 134.6 uses three reference cases. The serial comparison measures those cases on starting
+main and uses the same factors on both sides. The parallel full report has a separate baseline.
+Never infer the speed correction from processor utilization or a power-plan percentage.
+Keep the raw evidence and treat uncertainty as a distinct result. On two failed attempts
+the owner must decide. A timing override cannot substitute for full scientific evidence.
+
 Never hold the normal preflight lock during a merge benchmark. The checker uses its own
 lock and yields the current private worker to a normal full run. A stale owner record can
 survive process termination, so check the OS lock before waiting. A bare production module

@@ -88,14 +88,21 @@ See [local merge checks](docs/local-merge-checks.md) for setup, reports and indi
    the branch or spec changes. Never split the same parent's cost across different IDs.
 3. Keep new tests near 10 ms. The default limits are 100 ms per test and 2,000 ms per module.
    The initial parent allowance is 500 ms of cumulative additional work, including shared setup.
-   Only new, changed and shared-setup-dependent cases repeat five times after warm-up.
-   The single full run supplies whole-module times. Failures, timeouts, missing evidence,
+   Use reference milliseconds. Three fixed cases calibrate the new, changed and shared-setup
+   cases. The checker can repeat uncertain measurements once. The single full run supplies
+   whole-module times. Failures, timeouts, missing evidence,
    excessive costs and stale verification block the update. Only the owner can approve a
    measured exception. Do not waive a failure or change the policy to pass a check.
 4. **After any rejection, run `git status` before retrying.** A direct merge may already have
    changed the working files or index even though `main` did not move. Preserve user edits,
    inspect the report and fix the source branch or obtain a specific owner decision. Never
-   automatically reset or stash. Run the checked command again from a clean `main`.
+   automatically reset or stash.
+5. **Stop after two failed checked attempts for the same parent.** Ask the user for feedback
+   and give them the status, timing range, failing checks and report path. Do not retry,
+   change the spec ID, clear the record, sign a decision or operate the owner dialog yourself.
+   The owner can run `git merge-checked <branch> --owner-review retry` for one more attempt or
+   `git merge-checked <branch> --owner-review override` to waive timing and confidence only.
+   Both actions require confirmation and can complete the merge. Correctness remains mandatory.
 
 ## Feature specs and reviews
 

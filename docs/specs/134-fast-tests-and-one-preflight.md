@@ -15,6 +15,12 @@ runs and how tests are built. It does not change what the application does. No p
 changes are expected except small seams that let tests inject a clock, a cache or a file system,
 and each seam must leave production behaviour identical.
 
+## Calibrated merge costs, 2026-12-13
+
+[134.6 — Calibrated merge costs and owner review](134.6-calibrated-merge-costs.md)
+adds reference measurements, bounded retries for uncertainty and owner control after two
+failed attempts. Only timing and confidence findings can be waived.
+
 ## Local merge follow-up, 2026-12-12
 
 [134.5 — Local merge checks and test costs](134.5-local-merge-checks.md)

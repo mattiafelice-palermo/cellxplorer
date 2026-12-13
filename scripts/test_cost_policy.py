@@ -420,14 +420,14 @@ def evaluate(base, candidate, selection, budget: Budget, group_limit, spent=0, g
     if missing:
         raise GateError("No results for " + ", ".join(sorted(missing)), "selection_error")
     removed = sorted(old.keys() - new.keys())
-    tests, modules, shared, issues = {}, {}, {}, []
+    tests, modules, shared, issues, functional = {}, {}, {}, [], []
     for test, (name, _, outcome) in sorted(new.items()):
         added = test not in old
         affected = (added and not focus) or scope[name] is None or test in scope[name]
         if outcome not in ("ok", "skip"):
             raise GateError(f"Test failed: {test}", "failed")
         if outcome == "skip" and (added or old[test][2] != "skip"):
-            issues.append(f"New skip: {test}")
+            functional.append(f"New skip: {test}")
         if not affected:
             continue
         samples = [s["tests"][test][1] for s in candidate]
@@ -460,4 +460,4 @@ def evaluate(base, candidate, selection, budget: Budget, group_limit, spent=0, g
     warnings = [f"Expensive {name}: {row['score']:g}% of budget" for name, row in tests.items()
                 if row["rating"] == "expensive"]
     return dict(tests=tests, modules=modules, shared=shared, removed=removed, group=group,
-                warnings=warnings, issues=issues)
+                warnings=warnings, functional_issues=functional, issues=functional + issues)

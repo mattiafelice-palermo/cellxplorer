@@ -6,6 +6,7 @@ import json
 import sys
 import tempfile
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
@@ -199,13 +200,13 @@ class CostTests(unittest.TestCase):
             checker.write_json(path, dict(payload=payload, sha256=digest))
             result = dict(base="base", candidate="tip", selection=[FILE], issues=[], modules={MOD: {}})
             with patch.object(checker, "_run_once") as run:
-                checker.verify_full(ROOT, ROOT, result, [FILE], DEFAULT, {}, {}, prepared=True)
+                checker.verify_full(ROOT, Path(tmp), result, [FILE], DEFAULT, {}, {}, prepared=True)
                 run.assert_not_called()
             self.assertEqual(result["status"], "blocked")
             self.assertIn("Full module over budget", result["issues"][0])
             checker.write_json(path, dict(payload=payload, sha256="stale"))
             with self.assertRaises(cost.GateError):
-                checker.verify_full(ROOT, ROOT, result, [FILE], DEFAULT, {}, {}, prepared=True)
+                checker.verify_full(ROOT, Path(tmp), result, [FILE], DEFAULT, {}, {}, prepared=True)
 
     def test_equal_evidence_gives_equal_scores_at_every_boundary(self):
         for value, label in ((10, "excellent"), (25, "good"), (50, "acceptable"),
@@ -290,6 +291,107 @@ class CostTests(unittest.TestCase):
         report["timeline"] = []
         with self.assertRaises(cost.GateError):
             cost.decode(report, [NODE])
+
+
+class CalibrationTests(unittest.TestCase):
+    def test_selective_repeat_cannot_loop_or_repeat_the_stable_neighbour(self):
+        source = SOURCE.replace("return 1", "return 3").replace("return 2", "return 4")
+        observed = []
+        def sample(folder, scope, label, limits, *, baseline):
+            observed.append((folder.name, scope[FILE]))
+            times = {key: 10 for key in scope[FILE]}
+            if not baseline:
+                times[FIRST] = [70, 70, 90, 99, 101, 105][int(label[-1])]
+            return runs(times)[0]
+        with (patch.object(checker, "checkout", side_effect=[{FILE: SOURCE}, {FILE: source}]),
+              patch.object(checker, "policy", return_value=(DEFAULT, cost.DEFAULTS)),
+              patch.object(checker, "spent_ms", return_value=0),
+              patch.object(checker, "sample", side_effect=sample),
+              patch.object(checker, "preflight_lock", side_effect=lambda *a, **k: nullcontext()),
+              patch.object(checker, "git", return_value="")):
+            result = checker.evaluate_plan(ROOT, dict(base="old", candidate="tip", changed=[FILE], spec="555"))
+        self.assertEqual(result["status"], "inconclusive", result.get("issues"))
+        self.assertEqual(len(observed), 24)
+        self.assertTrue(all(ids == [FIRST, SECOND] for _, ids in observed[:12]))
+        self.assertTrue(all(ids == [FIRST] for _, ids in observed[12:]))
+
+    def test_an_upgrade_counts_only_a_matching_old_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            record = state / "failures.json"
+            plan = dict(base="base", tip="tip", tree="tree", spec="775")
+            checker.write_json(state / "last.json", dict(**plan, status="blocked", mode="diff"))
+            self.assertEqual(guard.previous_failures(state, record, plan)["count"], 1)
+            plan["tip"] = "other"
+            self.assertFalse(guard.previous_failures(state, record, plan)["count"])
+            checker.write_json(record, {"count": 2})
+            self.assertEqual(guard.previous_failures(state, record, plan)["count"], 2)
+
+    def profile(self, factor=1):
+        return checker.calibration.profile({k: [row[1] * factor] * 5
+                                            for k, row in checker.calibration.REFERENCES.items()})
+
+    def test_equal_work_has_equal_cost_under_throttling(self):
+        for rate in (1, 2.5):
+            scores = compare(runs({FIRST: 12 * rate}, setup=4 * rate),
+                             runs({FIRST: 50 * rate, SECOND: 45 * rate}, setup=8 * rate), spent=413)
+            checker.calibration.rescore(scores, self.profile(rate))
+            self.assertEqual(scores["group"]["cumulative_ms"], 500)
+            self.assertEqual(scores["tests"][FIRST]["median_ms"], 50)
+            self.assertEqual(scores["tests"][FIRST]["raw_median_ms"], 50 * rate)
+            self.assertFalse(scores["timing_issues"] or scores["uncertain"])
+
+    def test_threshold_straddling_repeats_only_the_uncertain_case_once(self):
+        profile = self.profile()
+        scores = compare(runs({}), runs({FIRST: [20, 84, 89, 99, 110, 125], SECOND: 10}))
+        checker.calibration.rescore(scores, profile)
+        retry = checker.calibration.retry_scope({FILE: None}, scores["tests"], scores["uncertain"])
+        self.assertEqual(retry, {FILE: [FIRST]})
+        extra = compare(runs({}), runs({FIRST: 75}))
+        extra["modules"].clear()
+        extra["shared"].clear()
+        checker.calibration.rescore(scores, profile, extra=extra, second=profile)
+        self.assertFalse(scores["uncertain"])
+        self.assertEqual(len(scores["tests"][FIRST]["samples_ms"]), 10)
+        self.assertEqual(len(scores["tests"][SECOND]["samples_ms"]), 5)
+
+    def test_persistent_uncertainty_is_not_a_pass_or_a_proven_overrun(self):
+        profile = self.profile()
+        runs1 = runs({FIRST: [10, 70, 90, 99, 101, 105]})
+        scores = compare(runs({}), runs1)
+        checker.calibration.rescore(scores, profile)
+        checker.calibration.rescore(scores, profile, extra=compare(runs({}), runs1), second=profile)
+        self.assertEqual(scores["uncertain"], [FIRST])
+        self.assertFalse(scores["timing_issues"])
+        slow = compare(runs({}), runs({FIRST: 111}))
+        checker.calibration.rescore(slow, profile)
+        self.assertIn("Test over budget", str(slow["timing_issues"]))
+
+    def test_group_repeats_only_variable_charges_and_keeps_spend(self):
+        scores = compare(runs({}), runs({FIRST: [80, 60, 70, 80, 95, 98], SECOND: 10}), spent=410)
+        checker.calibration.rescore(scores, self.profile())
+        self.assertEqual(scores["uncertain"], [FIRST])
+        self.assertEqual(scores["group"]["cumulative_ms"], 500)
+        self.assertGreater(scores["group"]["central_ms"][1], 500)
+
+    def test_parallel_references_and_bounded_outlier(self):
+        c = checker.calibration
+        rows = [[key, ms / 1000, "ok"] for key, _, ms in c.REFERENCES.values()]
+        profile = c.parallel_profile([dict(report=dict(tests=rows))])
+        self.assertEqual(profile["factors"], {"node": 1, "shared": 1, "backend": 1})
+        rows[2][1] *= 100
+        profile = c.parallel_profile([dict(report=dict(tests=rows))])
+        self.assertEqual(profile["factors"]["node"], 1.25)
+        with self.assertRaises(cost.GateError):
+            c.parallel_profile([dict(report=dict(tests=rows[:-1]))])
+
+    def test_bad_calibration_cannot_turn_a_failure_into_success(self):
+        scores = compare(runs({}), runs({FIRST: 10}, status="skip"))
+        checker.calibration.rescore(scores, self.profile(8))
+        self.assertTrue(scores["uncertain"])
+        self.assertIn("New skip", scores["functional_issues"][0])
+        with self.assertRaises(cost.GateError):
+            self.profile(0)
 
 
 class VerificationTests(unittest.TestCase):

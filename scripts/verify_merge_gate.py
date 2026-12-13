@@ -179,7 +179,13 @@ raise SystemExit(main(["--isolation", "process", "--jobs", "2", *flags]))
         self.invoke("git", "merge-checked", "codex/777-budget", "--approval", request, success=False)
         self.assertIn("signature", str(self.report()["issues"]))
         self.assertEqual(self.git("rev-parse", "main"), self.base)
-        request.write_text(data)
+        # A bad signature was the second rejection. The re-signed request must
+        # now also answer the fresh review challenge.
+        challenge, = (self.state / "reviews").glob("*/request.json")
+        payload.update(decision="retry", challenge=json.loads(challenge.read_bytes())["challenge"])
+        request = self.repo.parent / "reviewed-exception.json"
+        request.write_text(json.dumps(payload))
+        self.invoke("ssh-keygen", "-Y", "sign", "-f", key, "-n", "cellxplorer-test-cost", request)
         self.git("merge-checked", "codex/777-budget", "--approval", request)
         self.assertEqual(self.git("rev-parse", "main"), tip)
         self.assertEqual(self.report()["tests"][name]["limit_ms"], 300)
@@ -271,7 +277,7 @@ raise SystemExit(main(["--isolation", "process", "--jobs", "2", *flags]))
         self.assertNotEqual(installed.read_bytes(), expected)
         manifest = self.state / "installed.json"
         data = json.loads(manifest.read_bytes())
-        for name in ("test_case_index.cjs", "test_worker.py"):
+        for name in ("test_case_index.cjs", "test_worker.py", "cost_calibration.py"):
             del data[name]
             (self.state / "bin" / name).unlink()
         data[installed.name] = hashlib.sha256(installed.read_bytes()).hexdigest()
@@ -283,6 +289,50 @@ raise SystemExit(main(["--isolation", "process", "--jobs", "2", *flags]))
         self.install()
         self.branch("after", "next.txt", "after")
         self.direct("after", "verifica mancante")
+
+    def signed_decision(self, decision):
+        path, = (self.state / "reviews").glob("*/request.json")
+        payload = json.loads(path.read_bytes())
+        payload["decision"] = decision
+        key = self.repo.parent / "temporary-decision-owner"
+        if not key.exists():
+            self.invoke("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key)
+            (self.state / "allowed_signers").write_text("owner " + key.with_suffix(".pub").read_text())
+        request = self.repo.parent / (payload["challenge"] + ".json")
+        request.write_text(json.dumps(payload))
+        self.invoke("ssh-keygen", "-Y", "sign", "-f", key, "-n", "cellxplorer-test-cost", request)
+        return request
+
+    def test_owner_override_after_two_failures(self):
+        self.install()
+        tip = self.branch("codex/775-slow", MODULE, case("time.sleep(.14)"))
+        for i in (1, 2):
+            report = self.blocked("codex/775-slow", "blocked")
+            self.assertEqual(report["failed_attempts"], i)
+        review = self.invoke("git", "merge-checked", "codex/775-slow", success=False)
+        self.assertIn("STOP", review.stderr)
+        self.assertIn("ask the user", review.stderr)
+        self.assertEqual(self.git("rev-parse", "main"), self.base)
+        approval = self.signed_decision("override")
+        self.git("merge-checked", "codex/775-slow", "--approval", approval)
+        self.assertEqual(self.git("rev-parse", "main"), tip)
+        history = json.loads((self.state / "history" / (tip + ".json")).read_bytes())
+        self.assertEqual(history["owner_decision"], "override")
+        self.assertIn("Test over budget", str(history["waived"]))
+        self.assertGreater(history["added_ms"], 100)
+        self.assertTrue(self.report()["full_preflight"])
+
+    def test_owner_override_cannot_waive_correctness_or_be_replayed(self):
+        self.install()
+        self.branch("codex/776-fail", MODULE, case("self.fail('correctness')"))
+        self.blocked("codex/776-fail", "failed")
+        self.blocked("codex/776-fail", "failed")
+        approval = self.signed_decision("override")
+        self.invoke("git", "merge-checked", "codex/776-fail", "--approval", approval, success=False)
+        self.assertEqual(self.report()["status"], "failed")
+        replay = self.invoke("git", "merge-checked", "codex/776-fail", "--approval", approval, success=False)
+        self.assertIn("STOP", replay.stderr)
+        self.assertEqual(self.git("rev-parse", "main"), self.base)
 
     def test_hung_worker(self):
         self.put("tests/test_cost_policy.json", '{"timeout_s": 2}')
