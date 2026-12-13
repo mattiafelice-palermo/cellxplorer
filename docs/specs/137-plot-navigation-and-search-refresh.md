@@ -263,3 +263,17 @@ Development version 0.29.0-alpha.97. No tag or installer. The implementation is 
 - Not exercised in the live Alpha window, installed WebView, real database or on a share.
   Save/reopen used serialized specs and browser fixture storage. Preview/export checks
   used the shared renderer, without a desktop thumbnail or image-file comparison.
+
+### Review checkpoint
+
+The checks below ran on [implementation 611ad72a](https://github.com/mattiafelice-palermo/cellxplorer/commit/611ad72a7d23c9dfbe68f2f82e600605a979211c)
+against main at `8f780d7a`. The [branch diff](https://github.com/mattiafelice-palermo/cellxplorer/compare/8f780d7a...codex/137-plot-navigation-and-search-refresh)
+includes the subsequent verification record. Independent review is pending.
+
+- `python scripts/check_test_cost.py --base main --json .test-cellxplorer/cost137.json`
+  passed. Spec 137 added 299.662 ms of the 500 ms allowance. Three existing wheel timer
+  tests produced timing warnings. No exception was used.
+- `python scripts/preflight.py --full` passed all four stages in 138.93 s, including
+  version consistency, all 387 local test files and modules, frontend type checking and
+  the production bundle. The local count includes the pre-existing untracked
+  `tests/test_convert_neware_protocol.py`, which remains outside the branch.
