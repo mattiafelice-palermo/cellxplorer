@@ -295,8 +295,9 @@ The application shell is an invariant:
   When testing after changing tabs, measure the visible editor. Retained
   hidden editors still have their own family toolbars in the DOM.
 - The unzoomed `.cx-page-scroll` main area owns page scrolling below the full header.
-  Listen and scroll there. Sticky page controls start at zero, with the analysis family
-  bar offset by the workspace tabs alone. Adding the header height again leaves a gap.
+  Listen and scroll there. The analysis title, actions and family tabs share one sticky
+  header offset by the workspace tabs alone. Adding the app header height again leaves a gap.
+  Keep multi-line sample notices below the sticky header so they scroll with the plot.
   Portals that need extra vertical scroll space must extend this viewport. Use
   fixed positioning here. Modal scroll lock positions the body, which can
   otherwise become a zero-height containing block and hide the workspace.

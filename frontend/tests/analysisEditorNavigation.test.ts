@@ -15,8 +15,15 @@ test("the shell scrolls below the header and analysis navigation uses that same 
   assert.match(page, /overflow: auto/);
   assert.match(page, /min-height: 0/);
   assert.match(page, /padding-top: 0/);
-  assert.match(css, /\.cx-analysis-family-bar\s*\{[^}]*top: var\(--cx-workspace-tabs-height\)/);
+  assert.match(css, /\.cx-analysis-header\s*\{[^}]*position: sticky;[^}]*top: var\(--cx-workspace-tabs-height\)/);
+  assert.match(css, /\.cx-analysis-header\[data-scrolled\]\s*\{[^}]*box-shadow:/);
   const editor = source("../src/features/analyses/editor/AnalysisEditor.tsx");
+  const header = editor.slice(editor.indexOf("<AnalysisTabHeader "), editor.indexOf("</AnalysisTabHeader>"));
+  assert.match(header, /aria-label="Analysis title"/);
+  assert.match(header, /Duplicate/);
+  assert.match(header, /<PortableReportFlow/);
+  assert.match(header, /aria-label="Delete analysis"[\s\S]*modals\.openConfirmModal/);
+  assert.doesNotMatch(header, /<BadgeBar|<Alert/);
   assert.match(editor, /page\.addEventListener\("scroll", schedule/);
   assert.match(editor, /page\.removeEventListener\("scroll", schedule/);
   assert.doesNotMatch(editor, /window\.scroll(To|Y)/);

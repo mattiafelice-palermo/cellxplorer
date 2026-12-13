@@ -445,12 +445,15 @@ const TAB_DEFS: {
 function AnalysisTabHeader({
   value,
   onCommit,
+  children,
 }: {
+  children: ReactNode;
   value: AnalysisTabKey;
   onCommit: (value: AnalysisTabKey) => void;
 }) {
   const bar = useRef<HTMLDivElement>(null);
   const [away, setAway] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
 
   useEffect(() => {
     const header = bar.current;
@@ -461,6 +464,7 @@ function AnalysisTabHeader({
     const measure = () => {
       frame = 0;
       if (!header.getClientRects().length) return;
+      setScrolled(page.scrollTop > 0);
       const panel = editor.querySelector(`[data-retained-family="${value}"]`);
       const plot = panel?.querySelector(".js-plotly-plot, [data-plot-workspace-empty]");
       setAway(plot ? plot.getBoundingClientRect().bottom <= header.getBoundingClientRect().bottom
@@ -469,6 +473,7 @@ function AnalysisTabHeader({
     const schedule = () => { if (!frame) frame = requestAnimationFrame(measure); };
     const observer = new ResizeObserver(schedule);
     observer.observe(editor);
+    observer.observe(header);
     observer.observe(page);
     page.addEventListener("scroll", schedule, { passive: true });
     schedule();
@@ -485,31 +490,34 @@ function AnalysisTabHeader({
   };
 
   return (
-    <div className="cx-analysis-family-bar" ref={bar}>
-    <Tabs value={value} onChange={selectTab} style={{ flex: 1, minWidth: 0 }}>
-      <Tabs.List>
-        {TAB_DEFS.map((tab) => {
-          const Icon = tab.icon;
-          return (
-            <Tabs.Tab key={tab.value} value={tab.value} leftSection={<Icon size={14} />}>
-              {tab.label}
-            </Tabs.Tab>
-          );
-        })}
-      </Tabs.List>
-    </Tabs>
-    <Tooltip label="Back to top" disabled={!away}>
-      <ActionIcon variant="subtle" aria-label="Back to top" style={{ visibility: away ? "visible" : "hidden", flexShrink: 0 }}
-        onClick={() => {
-          bar.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
-          bar.current?.closest(".cx-page-scroll")?.scrollTo({
-            top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
-          });
-        }}>
-        <IconArrowUp size={17} />
-      </ActionIcon>
-    </Tooltip>
-    </div>
+    <Stack className="cx-analysis-header" ref={bar} gap="sm" data-scrolled={scrolled || undefined}>
+      {children}
+      <div className="cx-analysis-family-bar">
+        <Tabs value={value} onChange={selectTab} style={{ flex: 1, minWidth: 0 }}>
+          <Tabs.List>
+            {TAB_DEFS.map((tab) => {
+              const Icon = tab.icon;
+              return (
+                <Tabs.Tab key={tab.value} value={tab.value} leftSection={<Icon size={14} />}>
+                  {tab.label}
+                </Tabs.Tab>
+              );
+            })}
+          </Tabs.List>
+        </Tabs>
+        <Tooltip label="Back to top" disabled={!away}>
+          <ActionIcon variant="subtle" aria-label="Back to top" style={{ visibility: away ? "visible" : "hidden", flexShrink: 0 }}
+            onClick={() => {
+              bar.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
+              bar.current?.closest(".cx-page-scroll")?.scrollTo({
+                top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+              });
+            }}>
+            <IconArrowUp size={17} />
+          </ActionIcon>
+        </Tooltip>
+      </div>
+    </Stack>
   );
 }
 
@@ -6422,84 +6430,91 @@ function AnalysisEditorView({
           onClose={() => setExportImageTargets(null)}
         />
       ) : null}
-      <Group justify="space-between" align="start">
-        <TextInput
-          value={title}
-          onChange={(e) => {
-            setTitle(e.currentTarget.value);
-            setDirty(true);
-          }}
-          variant="unstyled"
-          style={{ flex: 1, maxWidth: 620 }}
-          styles={{ input: { fontSize: 22, fontWeight: 700 } }}
-        />
-        <Group gap="xs">
-          {readiness.waiting && (sourceProblem || showSourceProgress) && (
-            sourceProblem ? (
-              <Popover position="bottom-end" width={310} withArrow shadow="md" returnFocus>
-                <Popover.Target>
-                  <Button size="compact-sm" variant="light" color="orange">
-                    {sourceLabel}{readiness.revision ? " \u00b7 Previous results" : ""}
-                  </Button>
-                </Popover.Target>
-                <Popover.Dropdown>
-                  <Stack gap="xs">
-                    <Text size="sm">{sourceHelp}</Text>
-                    {!readiness.unavailable && !failedIds.length && <Text size="sm">Use Check and update in the Cell Database to retry the affected sources.</Text>}
-                    <Text size="sm" c="dimmed">You can save settings. Export resumes when the data is ready.</Text>
-                    {readiness.unavailable
-                      ? <Button size="compact-sm" variant="light" onClick={readiness.retry}>Reload library details</Button>
-                      : failedIds.length > 0 && <Button size="compact-sm" variant="light" loading={checkSelected.isPending}
-                          onClick={() => checkSelected.mutate(failedIds)}>Check and update</Button>}
-                  </Stack>
-                </Popover.Dropdown>
-              </Popover>
-            ) : (
-              <Badge role="status" variant="light" leftSection={<Loader size={11} />}>
-                {readiness.revision ? "Updating \u00b7 Previous results" : "Updating"}
-              </Badge>
-            )
-          )}
-          <Badge
-            variant="light"
-            color={saveStatus === "error" ? "red" : saveStatus === "saving" || dirty ? "yellow" : "teal"}
-          >
-            {saveStatus === "error" ? "Not saved" : saveStatus === "saving" ? "Saving" : dirty ? "Unsaved" : "Saved"}
-          </Badge>
-          <Tooltip label="Duplicate and keep this record intact">
-            <Button variant="default" leftSection={<IconCopy size={16} />} disabled={publicationBlocked} onClick={() => duplicate.mutate()}>
-              Duplicate
-            </Button>
-          </Tooltip>
-          <PortableReportFlow
-            analysisId={aid}
-            title={title}
-            spec={spec}
-            analysis={analysis.data}
-            availableCells={cellsQuery.data}
-            availableGroups={groupsQuery.data}
-            sourceCompatibilityPending={publicationBlocked || activeProtocolPolicy.pending}
-            normalizeSpec={normalizeSpec}
-            persistSpec={buildPersistPayload}
-            persistAnalysis={(stableSpec, specTitle) => persistAnalysisSpec(stableSpec, specTitle)}
+      <AnalysisTabHeader value={activeTab} onCommit={activateAnalysisTab}>
+        <Group justify="space-between" align="center">
+          <TextInput
+            aria-label="Analysis title"
+            value={title}
+            onChange={(e) => {
+              setTitle(e.currentTarget.value);
+              setDirty(true);
+            }}
+            variant="unstyled"
+            style={{ flex: "1 1 160px", minWidth: 0, maxWidth: 620 }}
+            styles={{ input: { fontSize: 22, fontWeight: 700 } }}
           />
-          <ActionIcon
-            variant="subtle"
-            color="red"
-            onClick={() =>
-              modals.openConfirmModal({
-                title: "Delete this analysis?",
-                children: <Text size="sm">The recipe and provenance are removed. Data is untouched.</Text>,
-                labels: { confirm: "Delete", cancel: "Cancel" },
-                confirmProps: { color: "red" },
-                onConfirm: () => remove.mutate(),
-              })
-            }
-          >
-            <IconTrash size={16} />
-          </ActionIcon>
+          <Group gap="xs">
+            {readiness.waiting && (sourceProblem || showSourceProgress) && (
+              sourceProblem ? (
+                <Popover position="bottom-end" width={310} withArrow shadow="md" returnFocus>
+                  <Popover.Target>
+                    <Button size="compact-sm" variant="light" color="orange">
+                      {sourceLabel}{readiness.revision ? " \u00b7 Previous results" : ""}
+                    </Button>
+                  </Popover.Target>
+                  <Popover.Dropdown>
+                    <Stack gap="xs">
+                      <Text size="sm">{sourceHelp}</Text>
+                      {!readiness.unavailable && !failedIds.length && <Text size="sm">Use Check and update in the Cell Database to retry the affected sources.</Text>}
+                      <Text size="sm" c="dimmed">You can save settings. Export resumes when the data is ready.</Text>
+                      {readiness.unavailable
+                        ? <Button size="compact-sm" variant="light" onClick={readiness.retry}>Reload library details</Button>
+                        : failedIds.length > 0 && <Button size="compact-sm" variant="light" loading={checkSelected.isPending}
+                            onClick={() => checkSelected.mutate(failedIds)}>Check and update</Button>}
+                    </Stack>
+                  </Popover.Dropdown>
+                </Popover>
+              ) : (
+                <Badge role="status" variant="light" leftSection={<Loader size={11} />}>
+                  {readiness.revision ? "Updating \u00b7 Previous results" : "Updating"}
+                </Badge>
+              )
+            )}
+            <Badge
+              variant="light"
+              color={saveStatus === "error" ? "red" : saveStatus === "saving" || dirty ? "yellow" : "teal"}
+            >
+              {saveStatus === "error" ? "Not saved" : saveStatus === "saving" ? "Saving" : dirty ? "Unsaved" : "Saved"}
+            </Badge>
+            <Tooltip label="Duplicate and keep this record intact">
+              <Button variant="default" leftSection={<IconCopy size={16} />} disabled={publicationBlocked} onClick={() => duplicate.mutate()}>
+                Duplicate
+              </Button>
+            </Tooltip>
+            <PortableReportFlow
+              analysisId={aid}
+              title={title}
+              spec={spec}
+              analysis={analysis.data}
+              availableCells={cellsQuery.data}
+              availableGroups={groupsQuery.data}
+              sourceCompatibilityPending={publicationBlocked || activeProtocolPolicy.pending}
+              normalizeSpec={normalizeSpec}
+              persistSpec={buildPersistPayload}
+              persistAnalysis={(stableSpec, specTitle) => persistAnalysisSpec(stableSpec, specTitle)}
+            />
+            <Tooltip label="Delete analysis" withArrow>
+              <ActionIcon
+                aria-label="Delete analysis"
+                className="cx-delete-analysis"
+                variant="light"
+                color="red"
+                onClick={() =>
+                  modals.openConfirmModal({
+                    title: "Delete this analysis?",
+                    children: <Text size="sm">The recipe and provenance are removed. Data is untouched.</Text>,
+                    labels: { confirm: "Delete", cancel: "Cancel" },
+                    confirmProps: { color: "red" },
+                    onConfirm: () => remove.mutate(),
+                  })
+                }
+              >
+                <IconTrash size={16} />
+              </ActionIcon>
+            </Tooltip>
+          </Group>
         </Group>
-      </Group>
+      </AnalysisTabHeader>
 
       <BadgeBar badges={visibleBadges.filter(b => b.kind !== "sample_unavailable")} />
       {omitted.length > 0 && (
@@ -6528,7 +6543,6 @@ function AnalysisEditorView({
         </Alert>
       )}
 
-      <AnalysisTabHeader value={activeTab} onCommit={activateAnalysisTab} />
       <Tabs value={activeTab} keepMounted={false} pos="relative">
 
         <RetainedAnalysisPanel {...retainedPanelProps("cycles")}>

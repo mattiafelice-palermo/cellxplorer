@@ -390,11 +390,28 @@ html:has(.cx-shell) { overscroll-behavior-y: none; }
   .cx-workspace-tab:is([aria-selected="true"], [data-active]) { border-bottom: 2px solid Highlight; }
 }
 
-.cx-analysis-family-bar {
+/* Pin both rows together so wrapping actions or tabs need no measured offsets. */
+.cx-analysis-header {
   position: sticky;
   top: var(--cx-workspace-tabs-height);
   z-index: 89;
+  margin: calc(-1 * var(--mantine-spacing-md)) calc(-1 * var(--mantine-spacing-md)) 0;
+  padding: var(--mantine-spacing-md) var(--mantine-spacing-md) 0;
   background: var(--mantine-color-body);
+}
+.cx-analysis-header[data-scrolled] {
+  /* Cover fractional-pixel seams against the higher workspace tabs at CSS zoom. */
+  box-shadow: 0 -2px 0 var(--mantine-color-body), 0 1px 0 var(--mantine-color-default-border), 0 3px 6px #0000000a;
+}
+.cx-analysis-header .cx-delete-analysis {
+  background-color: light-dark(var(--mantine-color-red-0), color-mix(in srgb, var(--mantine-color-red-9) 35%, var(--cx-paper)));
+  color: light-dark(var(--mantine-color-red-8), var(--mantine-color-red-3));
+}
+.cx-analysis-header .cx-delete-analysis:is(:hover, :focus-visible) {
+  background-color: light-dark(var(--mantine-color-red-1), color-mix(in srgb, var(--mantine-color-red-9) 60%, var(--cx-paper)));
+  color: light-dark(var(--mantine-color-red-9), var(--mantine-color-red-1));
+}
+.cx-analysis-family-bar {
   display: flex;
   align-items: center;
   gap: var(--mantine-spacing-xs);
