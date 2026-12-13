@@ -25,23 +25,37 @@ from tests.db_template import copy_schema  # noqa: E402
 
 
 class AnalysisUpdatesTests(unittest.TestCase):
-    def setUp(self):
-        self.engine = create_engine("sqlite://")
-        copy_schema(self.engine, Base.metadata)
-        self.factory = sessionmaker(bind=self.engine, expire_on_commit=False)
-        self.db = self.factory()
-        self.db.add_all([Cell(id=1, name="Cell A"), Cell(id=2, name="Cell B"),
-                         Analysis(id=1, title="Cycling", spec={}), Analysis(id=2, title="Bump", spec={})])
-        for i in (1, 2):
-            self.db.add_all([Test(id=i, cell_id=i, name=f"internal {i}"),
-                             SourceFile(id=i, hash=str(i) * 64, path=f"missing-{i}.ndax",
-                                        filename=f"{i}.ndax", size=10, ext="ndax", parse_status="parsed")])
-        self.db.flush()
-        self.db.add_all([TestFile(test_id=i, file_id=i, position=0) for i in (1, 2)])
-        self.db.commit()
+    @classmethod
+    def setUpClass(cls):
+        import sqlite3
 
-        # Settle outstanding batches before disposing the in-memory database.
-        self.addCleanup(self.engine.dispose)
+        # A fresh SQLite image and identity map for each test, with one
+        # engine so the identical readiness queries compile only once.
+        cls.engine = create_engine("sqlite://")
+        cls.addClassCleanup(cls.engine.dispose)
+        cls.factory = sessionmaker(bind=cls.engine, expire_on_commit=False)
+        copy_schema(cls.engine, Base.metadata)
+        db = cls.factory()
+        db.add_all([Cell(id=1, name="Cell A"), Cell(id=2, name="Cell B"),
+                    Analysis(id=1, title="Cycling", spec={}), Analysis(id=2, title="Bump", spec={})])
+        for i in (1, 2):
+            db.add_all([Test(id=i, cell_id=i, name=f"internal {i}"),
+                        SourceFile(id=i, hash=str(i) * 64, path=f"missing-{i}.ndax",
+                                   filename=f"{i}.ndax", size=10, ext="ndax", parse_status="parsed")])
+        db.flush()
+        db.add_all([TestFile(test_id=i, file_id=i, position=0) for i in (1, 2)])
+        db.commit()
+
+        db.close()
+        cls.seed = sqlite3.connect(":memory:")
+        cls.addClassCleanup(cls.seed.close)
+        with cls.engine.connect() as conn:
+            conn.connection.driver_connection.backup(cls.seed)
+
+    def setUp(self):
+        with self.engine.connect() as conn:
+            self.seed.backup(conn.connection.driver_connection)
+        self.db = self.factory()
         self.addCleanup(self.db.close)
 
     def record(self, cell_id=1, source_id=1, titles=None, batch="first", cycles=5):
@@ -345,6 +359,7 @@ class AnalysisUpdatesTests(unittest.TestCase):
         self.record(batch="second")
         self.db.close()
         self.db = self.factory()
+        self.addCleanup(self.db.close)
         notices = self.read()
         self.assertEqual(len(notices), 2)
         self.assertGreater(notices[0]["id"], notices[1]["id"])

@@ -196,7 +196,8 @@ class RawCacheLayoutTests(unittest.TestCase):
         path = "prepared.ndax"
         identity = parsing.parser_identity(path)
         frame = canonical_frame()
-        cycles = calc.per_cycle(frame)
+        # Only the summary comparison and publication are under test.
+        cycles = pd.DataFrame({"cycle": [1, 2, 4], "capacity": [1.0, 0.9, 0.8]})
         summary = cache.cycles_path(self.FILE_HASH, identity)
         summary.parent.mkdir(parents=True, exist_ok=True)
         summary.touch()

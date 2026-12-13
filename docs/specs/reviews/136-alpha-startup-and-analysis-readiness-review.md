@@ -207,9 +207,9 @@ responses, a 4.5-second dialog left the key unset. The introduction opened after
 dialog closed. Dismissal persisted across reload. Coordinator tests also interrupt the
 wait with an update modal. Manual opening remains independent of the startup gate.
 
-The owner's dismissal and setup state remain unknown. The real shell registers a
-single-instance handler. Launching another installed Alpha could activate the live
-session, so native installer and private-session confirmation remain outstanding.
+The owner's dismissal and setup state remain unknown. A second installed Alpha can
+activate an existing window via the shell's single-instance handler. The packaged
+check below used a separate identifier to protect the running application.
 
 ## Combined verification
 
@@ -236,3 +236,51 @@ regression exercises the common family warning and protocol filters. It does not
 a raw failure into every family end to end. The Windows full preflight passed all four
 stages and 386 modules/files in 234.46 seconds, with a concurrent disposable package build.
 This run is functional evidence only. The merge check measures cost separately.
+
+## Packaged Windows verification
+
+The Windows x64 release build used the scientific and frontend code from `10e9a769`,
+version `0.29.0-alpha.96`, with incremental reading enabled. The disposable build
+used a distinct bundle identifier in the Tauri configuration, channel lookup and NSIS
+templates. This isolates single-instance activation and WebView storage. The unsigned
+installer built successfully. The test ran the release executable and bundled frozen
+backend directly. It did not install, sign or test the updater. No private profile
+or live library was used.
+
+The Alpha.95 source at `923e8e44` created disposable profiles with two synthetic
+recordings, saved plots and caches. The native Alpha.96 shell opened What's New
+on the first launch. Dismissal persisted on relaunch. Check and update changed
+one of two Cells from 3 to 45 cycles. The Activity notice reported 42 added cycles.
+The saved 1-3 plot opened with forward navigation available. The scrollbar moved
+it to 42-44 and Next reached 43-45. The second analysis displayed its saved 1-12
+window from 51 cycles. Switching back retained 43-45. These are UI observations,
+not frame timing measurements.
+
+The frozen Alpha backend ran separate checks with disposable data and a window token.
+
+- All four original raw and cycle files survived upgrade. Cached plots hit. Removing
+  the badge field from a split result forced a fresh calculation and the next request
+  hit. After growth the log recorded exactly one incremental raw and cycle build.
+  The unchanged Cell retained both file IDs and byte digests. Cache reads can change
+  modification times, so timestamps alone cannot count rebuilds.
+- A superseded request returned HTTP 409. With a stale three-cycle hint, the default
+  window covered 16-45. An explicit 1-3 request stayed at 1-3. Six requests for 12
+  cycles in both directions matched the cycle and voltage pairs of the full 45-cycle
+  selection in order. The three misses took 60-81 ms and the three hits 23-44 ms.
+  These are loopback request times for a small synthetic dataset.
+- After list access was denied on one disposable child, the catalog retained all 41
+  entries. An accessible new file raised that count to 42. The first retry completed
+  about 31 seconds later and scheduled the second for 120 seconds. Restoring access
+  and refreshing returned the root to ready with zero failures.
+- A persisted interrupted two-Cell adoption blocked live plotting, save, CSV, image
+  rows and portable export with HTTP 409. The title was unchanged. A subsequent
+  successful source check restored the two traces.
+
+These checks do not establish which events coincided in the original private session.
+
+The final test-only revision reuses a populated SQLite snapshot and existing scientific
+fixtures, scopes the mocked import completion to the parity case, and exercises two
+lock holders against one prepared source. Astra rechecked the changes for coverage.
+The full Windows preflight passed all four stages, 201 backend modules and 185 frontend
+files in 187.73 seconds with eight workers. It reported 627 suite-wide timing warnings.
+No application code, version, test limit or policy changed after the packaged checks.

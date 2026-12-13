@@ -105,26 +105,28 @@ class SourcePlanMemoTests(unittest.TestCase):
 
     def test_busy_boundary_invalidates_memo_without_waiting(self):
         first = self.plan()
-        other = self.publish("c" * 64)
-        locked, release = threading.Event(), threading.Event()
+        for file_hash in ("c" * 64, self.ref.file_hash):
+            locked, release = threading.Event(), threading.Event()
 
-        def hold_boundary():
-            with cache._raw_layout_lock(self.ref.file_hash):
-                locked.set()
-                release.wait(5)
+            def hold_boundary():
+                with cache._raw_layout_lock(file_hash):
+                    locked.set()
+                    release.wait(5)
 
-        thread = threading.Thread(target=hold_boundary)
-        thread.start()
-        try:
-            self.assertTrue(locked.wait(2))
-            self.assertEqual(self.plan(other).path, first.path)
-            self.assertIsNotNone(cache.try_load_raw_layout_index(other.file_hash, other.parser_version))
-            self.assertEqual(self.plan().path, "legacy")
-            self.assertEqual(planning.source_plan_memo_stats()["entries"], 1)
-        finally:
-            release.set()
-            thread.join(2)
-        self.assertFalse(thread.is_alive())
+            thread = threading.Thread(target=hold_boundary)
+            thread.start()
+            try:
+                self.assertTrue(locked.wait(2))
+                if file_hash == self.ref.file_hash:
+                    self.assertEqual(self.plan().path, "legacy")
+                    self.assertEqual(planning.source_plan_memo_stats()["entries"], 0)
+                else:
+                    self.assertIs(self.plan().sources[0], first.sources[0])
+                    self.assertIsNotNone(cache.try_load_raw_layout_index(self.ref.file_hash, self.ref.parser_version))
+            finally:
+                release.set()
+                thread.join(2)
+            self.assertFalse(thread.is_alive())
         self.assertIsNot(self.plan().sources[0], first.sources[0])
 
     def test_source_parser_namespace_and_validated_generation_are_distinct(self):

@@ -91,20 +91,6 @@ class ScientificCacheCompatibilityTests(unittest.TestCase):
             stack.enter_context(patch.object(owner, name, side_effect=AssertionError(f"unexpected {name}")))
         return stack
 
-    def test_plot_schema_upgrade_and_unchanged_reopen_preserve_scientific_files(self):
-        source, _ = self.seed("ndax", (cache.CALC_VERSION,))
-        before = self.snapshot(source)
-        with self.forbid_rebuild():
-            for schema in (20, 21, 21):
-                cache.clear_raw_layout_index_cache()
-                with patch.dict(analysis_cache.RESULT_SCHEMA_VERSIONS, time_capacity=schema):
-                    self.assertTrue(cache.build(source.hash, source.path)["cached"])
-        self.assertEqual(self.snapshot(source), before)
-        with self.assertLogs(cache.logger, "DEBUG") as records:
-            self.assertIsNone(cache.load_raw_columns(source.hash, source.parser_version, ["cycle", "optional"]))
-        self.assertIn("missing columns ['optional']", records.output[-1])
-        self.assertNotIn(str(self.root), records.output[-1])
-
     def test_existing_neware_artifacts_are_reused_in_place_at_either_version(self):
         for ext in ("nda", "ndax", "xlsx"):
             for versions in (("1.6.4",), ("1.6.5",), ("1.6.4", "1.6.5")):
@@ -123,6 +109,18 @@ class ScientificCacheCompatibilityTests(unittest.TestCase):
                         self.assertFalse(cache.prepare_time_capacity_derived(source.hash, source.parser_version)["prepared"])
                         selected = cache.load_time_capacity_derived(source.hash, source.parser_version, [2], ["phase_code", "phase_capacity_mah"])
                         self.assertEqual(selected.record_index.tolist(), [4, 5, 6, 7])
+                        # Reopen the existing current NDAX fixture across the plot
+                        # schema transition, then once more at the same schema.
+                        if ext == "ndax" and versions == (cache.CALC_VERSION,):
+                            for schema in (20, 21, 21):
+                                cache.clear_raw_layout_index_cache()
+                                with patch.dict(analysis_cache.RESULT_SCHEMA_VERSIONS, time_capacity=schema):
+                                    self.assertTrue(cache.build(source.hash, source.path)["cached"])
+                            with self.assertLogs(cache.logger, "DEBUG") as records:
+                                missing = cache.load_raw_columns(source.hash, source.parser_version, ["cycle", "optional"])
+                            self.assertIsNone(missing)
+                            self.assertIn("missing columns ['optional']", records.output[-1])
+                            self.assertNotIn(str(self.root), records.output[-1])
                     self.assertEqual(self.snapshot(source), before)
 
     def test_startup_does_not_queue_compatible_sources_even_after_biologic_upgrade(self):

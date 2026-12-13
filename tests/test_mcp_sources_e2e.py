@@ -170,11 +170,6 @@ class Env:
         for source in self.db.query(SourceFile).all():
             # Prepare the same source cache once for the workers in this run.
             cache_assets.build_source(cache, source.hash, source.path)
-            # The mocked import worker also owns the ready transition.
-            if source.parse_status == "parsing":
-                source.parser_version = cache.parsing.parser_identity(source.path)
-                source.parse_status = "parsed"
-        self.db.commit()
         return job
 
     def cell_id(self, name: str) -> int:
@@ -568,15 +563,26 @@ class CycleValueParityTests(EndToEndBase):
         return json.dumps(data["samples"][0], sort_keys=True)
 
     def test_merged_cycle_values_equal_a_cell_imported_from_both_files(self):
+        def finish_mocked_import(target):
+            # Only the parity check consumes scientific rows. Complete the
+            # mocked worker transition here after its real caches exist.
+            for source in target.db.query(SourceFile).filter_by(parse_status="parsing"):
+                source.parser_version = cache.parsing.parser_identity(source.path)
+                self.assertTrue(cache.raw_path(source.hash, source.parser_version).is_file())
+                source.parse_status = "parsed"
+            target.db.commit()
+
         env = self.env
         env.import_cells(
             [{"name": "A", "files": [env.path("cell one.ndax")]}, {"name": "B", "files": [env.path("cell three.ndax")]}]
         )
+        finish_mocked_import(env)
         structured(call(self.db, "merge_continuation_cell", cell_id=env.cell_id("A"), from_cell_id=env.cell_id("B")))
         merged = self.values(env, "A")
         # A second library where the same two files were imported together as one continued cell.
         other = Env(self)
         other.import_cells([{"name": "A", "files": [other.path("cell one.ndax"), other.path("cell three.ndax")]}])
+        finish_mocked_import(other)
         together = self.values(other, "A")
         merged_cell = json.loads(merged)
         together_cell = json.loads(together)

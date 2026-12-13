@@ -980,10 +980,10 @@ class PortableAnalysisTests(unittest.TestCase):
             )
         self.assertEqual(incomplete.exception.detail["code"], "source_data_incomplete")
         self.assertFalse(destination.exists())
+        original = source.parser_version
         source.parser_version = parsing.current_parser_identity_for_source(source)
-        raw = raw_frame()
-        cache._write_atomic(raw, cache.raw_path(source_hash, source.parser_version))
-        cache._write_atomic(calc.per_cycle(raw), cache.cycles_path(source_hash, source.parser_version))
+        for path in (cache.raw_path, cache.cycles_path):
+            shutil.copyfile(path(source_hash, original), path(source_hash, source.parser_version))
         db.commit()
         portable_analysis.export_analysis_html(
             db,
