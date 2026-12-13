@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "spec": "136",
+  "branch": "codex/136-analysis-readiness",
+  "active_child": "136",
+  "children": [
+    "136"
+  ],
+  "turn": "IMPLEMENTER",
+  "action": "IMPLEMENT",
+  "findings": [],
+  "resume_review": null,
+  "updated_at": "2026-12-13T14:09:56+01:00"
+}
