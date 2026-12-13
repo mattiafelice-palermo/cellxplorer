@@ -11,12 +11,12 @@
         "discharge_capacity": {
           "default": {
             "title": "Discharge capacity",
-            "formula": "Absolute: max discharge capacity reached in each cycle, in mAh.",
+            "formula": "Sum of discharge capacity increments across the cycle’s discharge steps, in mAh.",
             "requires": [
               "discharge_capacity_mah"
             ],
             "notes": [
-              "Neware reports capacity at each time point; CellXplorer stores the per-cycle maximum from the discharge step."
+              "For step-based counters each discharge step contributes its maximum minus its minimum."
             ]
           },
           "per_gram": {
@@ -28,7 +28,7 @@
               "active_material_mg"
             ],
             "notes": [
-              "Neware reports capacity at each time point; CellXplorer stores the per-cycle maximum from the discharge step.",
+              "For step-based counters each discharge step contributes its maximum minus its minimum.",
               "Cells without active material mass cannot contribute normalized values."
             ]
           }
@@ -36,12 +36,12 @@
         "charge_capacity": {
           "default": {
             "title": "Charge capacity",
-            "formula": "Absolute: max charge capacity reached in each cycle, in mAh.",
+            "formula": "Sum of charge capacity increments across the cycle’s charge steps, in mAh.",
             "requires": [
               "charge_capacity_mah"
             ],
             "notes": [
-              "Neware reports capacity at each time point; CellXplorer stores the per-cycle maximum from the charge step."
+              "For step-based counters each charge step contributes its maximum minus its minimum."
             ]
           },
           "per_gram": {
@@ -53,7 +53,7 @@
               "active_material_mg"
             ],
             "notes": [
-              "Neware reports capacity at each time point; CellXplorer stores the per-cycle maximum from the charge step.",
+              "For step-based counters each charge step contributes its maximum minus its minimum.",
               "Cells without active material mass cannot contribute normalized values."
             ]
           }
@@ -80,7 +80,7 @@
               "discharge_energy_mwh"
             ],
             "notes": [
-              "Energy values come from the cached per-cycle summary generated from raw cycling records."
+              "Native energy takes precedence. Verified GCPL without a discharge energy column uses signed voltage integrated over measured capacity increments. A higher plateau can outweigh a brief voltage dip."
             ]
           },
           "per_gram": {
@@ -92,7 +92,7 @@
               "active_material_mg"
             ],
             "notes": [
-              "Energy values come from the cached per-cycle summary generated from raw cycling records.",
+              "Native energy takes precedence. Verified GCPL without a discharge energy column uses signed voltage integrated over measured capacity increments. A higher plateau can outweigh a brief voltage dip.",
               "Cells without active material mass cannot contribute normalized values."
             ]
           }
@@ -105,7 +105,7 @@
               "charge_energy_mwh"
             ],
             "notes": [
-              "Energy values come from the cached per-cycle summary generated from raw cycling records."
+              "Native energy takes precedence. Verified GCPL without a charge energy column uses signed voltage integrated over measured capacity increments."
             ]
           },
           "per_gram": {
@@ -117,7 +117,7 @@
               "active_material_mg"
             ],
             "notes": [
-              "Energy values come from the cached per-cycle summary generated from raw cycling records.",
+              "Native energy takes precedence. Verified GCPL without a charge energy column uses signed voltage integrated over measured capacity increments.",
               "Cells without active material mass cannot contribute normalized values."
             ]
           }
@@ -139,14 +139,14 @@
         "voltaic_efficiency": {
           "default": {
             "title": "Voltaic efficiency",
-            "formula": "VE (%) = energy efficiency / coulombic efficiency x 100.",
-            "equation_reading": "VE (%) = EE / CE × 100",
+            "formula": "VE (%) = mean discharge voltage / mean charge voltage x 100.",
+            "equation_reading": "VE (%) = mean discharge voltage / mean charge voltage × 100",
             "requires": [
-              "energy_efficiency_pct",
-              "coulombic_efficiency_pct"
+              "mean_discharge_voltage_v",
+              "mean_charge_voltage_v"
             ],
             "notes": [
-              "This is derived from the cached CE and EE values for each cycle."
+              "Each voltage sample has equal weight. The ratio can differ from energy efficiency divided by coulombic efficiency."
             ]
           }
         },
@@ -197,7 +197,7 @@
             "title": "Polarization (% DeltaV)",
             "formula": "% DeltaV = DeltaV / selected reference voltage x 100.",
             "equation_reading": "%ΔV = ΔV / V ref × 100",
-            "formula_note": "V ref is the reference voltage selected in the Polarization settings.",
+            "formula_note": "V ref is the subtracted voltage for the selected direction.",
             "requires": [
               "voltage_v",
               "status"
@@ -224,13 +224,13 @@
         "discharge_capacity_loss": {
           "default": {
             "title": "Discharge capacity loss",
-            "formula": "Loss (mAh/cycle) = reference discharge capacity - discharge capacity.",
-            "equation_reading": "Loss (mAh/cycle) = reference discharge capacity − discharge capacity",
+            "formula": "Loss (mAh/cycle) = previous discharge capacity - current discharge capacity.",
+            "equation_reading": "Loss (mAh/cycle) = previous discharge capacity − current discharge capacity",
             "requires": [
               "discharge_capacity_mah"
             ],
             "notes": [
-              "The reference follows the Retention reference setting in the Cycles section."
+              "The first cycle has no previous comparison. Negative values indicate a capacity gain."
             ]
           },
           "per_gram": {
@@ -242,7 +242,7 @@
               "active_material_mg"
             ],
             "notes": [
-              "The reference follows the Retention reference setting in the Cycles section.",
+              "The first cycle has no previous comparison. Negative values indicate a capacity gain.",
               "Cells without active material mass cannot contribute normalized values."
             ]
           }
@@ -250,13 +250,13 @@
         "charge_capacity_loss": {
           "default": {
             "title": "Charge capacity loss",
-            "formula": "Loss (mAh/cycle) = reference charge capacity - charge capacity.",
-            "equation_reading": "Loss (mAh/cycle) = reference charge capacity − charge capacity",
+            "formula": "Loss (mAh/cycle) = previous charge capacity - current charge capacity.",
+            "equation_reading": "Loss (mAh/cycle) = previous charge capacity − current charge capacity",
             "requires": [
               "charge_capacity_mah"
             ],
             "notes": [
-              "The reference follows the Retention reference setting in the Cycles section."
+              "The first cycle has no previous comparison. Negative values indicate a capacity gain."
             ]
           },
           "per_gram": {
@@ -268,7 +268,7 @@
               "active_material_mg"
             ],
             "notes": [
-              "The reference follows the Retention reference setting in the Cycles section.",
+              "The first cycle has no previous comparison. Negative values indicate a capacity gain.",
               "Cells without active material mass cannot contribute normalized values."
             ]
           }
@@ -276,24 +276,25 @@
         "cycle_duration": {
           "default": {
             "title": "Cycle duration",
-            "formula": "Cycle duration (h) = last timestamp in cycle - first timestamp in cycle.",
+            "formula": "Cycle duration (h) = last recorded time minus first recorded time in the cycle.",
             "equation_reading": "Cycle duration (h) = t last − t first",
-            "formula_note": "t first and t last are the first and last timestamps in the cycle.",
+            "formula_note": "The recorded span includes rests within the cycle. A recording that ends early has a shorter observed span.",
             "requires": [
-              "timestamp",
+              "timestamp or verified elapsed time",
               "cycle"
             ],
             "notes": [
-              "Reported in hours from the cached per-cycle summary."
+              "When calendar timestamps are missing, a verified GCPL cycle can use its contiguous elapsed clock within one source."
             ]
           }
         },
         "charge_time": {
           "default": {
             "title": "Charge time",
-            "formula": "Charge time (h) = duration of rows identified as charge steps.",
+            "formula": "Sum of charge step durations in hours, excluding rest steps.",
             "requires": [
-              "timestamp",
+              "time_s",
+              "step",
               "status"
             ],
             "notes": [
@@ -304,9 +305,10 @@
         "discharge_time": {
           "default": {
             "title": "Discharge time",
-            "formula": "Discharge time (h) = duration of rows identified as discharge steps.",
+            "formula": "Sum of discharge step durations in hours, excluding rest steps.",
             "requires": [
-              "timestamp",
+              "time_s",
+              "step",
               "status"
             ],
             "notes": [

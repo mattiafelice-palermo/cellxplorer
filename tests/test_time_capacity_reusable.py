@@ -34,9 +34,11 @@ class ReusableTimeCapacityTests(unittest.TestCase):
         cls.raw_patch = patch.object(cache, "CACHE_DIR", Path(cls.raw_root.name))
         cls.raw_patch.start()
         fixture_support.AnalysisEngineTests.setUpClass()
+        cls.full_plan = None
 
     @classmethod
     def tearDownClass(cls):
+        cls.full_plan = None
         fixture_support.AnalysisEngineTests.tearDownClass()
         cls.raw_patch.stop()
         cls.raw_root.cleanup()
@@ -66,7 +68,15 @@ class ReusableTimeCapacityTests(unittest.TestCase):
         }
 
     def jobs(self, spec=None):
-        built = workers._build_jobs(self.db, spec or self.spec, None, use_current_versions=False,
+        # Each test has its own DB and artifact directory, but the same two
+        # immutable indexed sources. Only share the full preparation plan.
+        if spec is None:
+            if self.full_plan is None:
+                full = deepcopy(self.spec)
+                full["computation"]["time_capacity"].update(cycle_end=None, cycles=[])
+                type(self).full_plan = self.jobs(full)
+            return deepcopy(self.full_plan)
+        built = workers._build_jobs(self.db, spec, None, use_current_versions=False,
                                    viewport_width=1200, precision="standard", compact=True)
         self.assertIsNotNone(built)
         return built[:2]
@@ -160,20 +170,32 @@ class ReusableTimeCapacityTests(unittest.TestCase):
         self.assertEqual(self.compute(self.spec)["cell_traces"], expected["cell_traces"])
 
     def test_memory_and_disk_limits_and_oversized_sources(self):
-        reusable.prepare(self.db, self.spec, None)
+        # Reuse the production full-range plans for both admission limits.
         jobs, request = self.jobs()
+        with (
+            patch.object(workers, "_build_jobs", return_value=(jobs, request, [])),
+            patch.object(reusable, "MAX_ARRAY_BYTES", 1),
+            patch.object(workers, "_materialize_read", side_effect=AssertionError("oversized read")),
+        ):
+            self.assertEqual(reusable.prepare(self.db, self.spec, None)["skipped"], 2)
         keys = [reusable.artifact_key(job, request) for job in jobs]
-        reusable.clear_memory()
+        # Exercise eviction on real files with minimal valid arrays. Full
+        # source preparation and range parity have their own integration test.
+        self.assertNotIn(None, keys)
+        self.assertEqual(len(set(keys)), 2)
         with patch.object(reusable, "MEMORY_LIMIT_ENTRIES", 1):
+            # store_arrays reads back each file, populating the same LRU as load_arrays.
             for key in keys:
-                self.assertIsNotNone(reusable.load_arrays(key))
+                stream = BytesIO()
+                np.savez(stream, identity=np.array(key), cycle=[1], source_cycle=[1],
+                         time_s=[0.0], voltage_v=[3.5], current_ma=[1.0])
+                self.assertTrue(reusable.store_arrays(key, stream.getvalue()))
+            self.assertEqual(reusable.memory_stats()["entries"], 1)
+            self.assertIsNotNone(reusable.load_arrays(keys[0]))
             self.assertEqual(reusable.memory_stats()["entries"], 1)
         reusable.clear_memory()
         with patch.object(reusable, "MEMORY_LIMIT_BYTES", 1):
             self.assertIsNone(reusable.load_arrays(keys[0]))
-        with patch.object(reusable, "MAX_ARRAY_BYTES", 1), \
-             patch.object(workers, "_materialize_read", side_effect=AssertionError("oversized read")):
-            self.assertEqual(reusable.prepare(self.db, self.spec, None)["skipped"], 2)
         with analysis_cache._lock:
             analysis_cache._prune_locked(0)
         self.assertTrue(all(not reusable.artifact_path(key).exists() for key in keys))

@@ -38,6 +38,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AnalysisFull,
   AnalysisSummary,
+  ApiError,
   del,
   FolderNode,
   get,
@@ -51,6 +52,7 @@ import {
 import { clearAnalysisQueryCache } from "../workspace/analysisQueryCache";
 import { SelectInitialTitleInput } from "../SelectInitialTitleInput";
 import { AnalysisDatabaseTable } from "./AnalysisDatabaseTable";
+import { defaultAnalysisTitle } from "./defaultAnalysisTitle";
 import {
   ANALYSIS_WORKSPACE_TABS_EVENT,
   loadAnalysisWorkspace,
@@ -291,28 +293,34 @@ function PortableFolderTree({
   );
 }
 
+type NewAnalysis = { title: string; folder_id: number | null; automatic: boolean };
+
 function AnalysisCreateForm({
+  analyses,
   folders,
   loading,
   onSubmit,
 }: {
+  analyses: AnalysisSummary[];
   folders: { value: string; label: string }[];
   loading: boolean;
-  onSubmit: (payload: { title: string; folder_id: number | null }) => void;
+  onSubmit: (payload: NewAnalysis) => void;
 }) {
-  const [title, setTitle] = useState("Untitled analysis");
+  const [edited, setEdited] = useState<string | null>(null);
   const [folder, setFolder] = useState<string | null>("none");
+  const folderId = folder && folder !== "none" ? Number(folder) : null;
+  const title = edited ?? defaultAnalysisTitle(analyses, folderId);
   const submit = () => {
     const trimmed = title.trim();
-    if (!trimmed) return;
-    onSubmit({ title: trimmed, folder_id: folder && folder !== "none" ? Number(folder) : null });
+    if (!trimmed || loading) return;
+    onSubmit({ title: trimmed, folder_id: folderId, automatic: edited === null });
   };
   return (
     <Stack>
       <SelectInitialTitleInput
         label="Title"
         value={title}
-        onChange={(event) => setTitle(event.currentTarget.value)}
+        onChange={(event) => setEdited(event.currentTarget.value)}
         onKeyDown={(event) => {
           if (event.key === "Enter") submit();
         }}
@@ -369,27 +377,28 @@ export function AnalysesIndexView({
   const tree = useQuery({ queryKey: ["tree"], queryFn: () => get<Tree>("/api/tree") });
   const folderOptions = flattenFolders(tree.data?.folders ?? []);
 
-  const openCreateAnalysis = () => {
-    modals.open({
-      title: "New analysis",
-      children: (
-        <AnalysisCreateForm
-          folders={folderOptions}
-          loading={create.isPending}
-          onSubmit={(payload) => create.mutate(payload)}
-        />
-      ),
-    });
-  };
+  const [createOpen, setCreateOpen] = useState(false);
 
   const create = useMutation({
-    mutationFn: (body: { title: string; folder_id: number | null }) =>
-      post<AnalysisFull>("/api/analyses", body),
+    mutationFn: async ({ automatic, ...body }: NewAnalysis) => {
+      try {
+        return await post<AnalysisFull>("/api/analyses", body);
+      } catch (error) {
+        // A second client can take the suggestion while the dialog is open.
+        // Refresh and retry once, and never rename a user-entered title.
+        if (!automatic || !(error instanceof ApiError) || error.status !== 409) throw error;
+        const fresh = await analyses.refetch({ throwOnError: true });
+        if (!fresh.data) throw error;
+        const title = defaultAnalysisTitle(fresh.data, body.folder_id);
+        if (title === body.title) throw error;
+        return post<AnalysisFull>("/api/analyses", { ...body, title });
+      }
+    },
     onSuccess: async (a) => {
       await clearAnalysisQueryCache(qc, a.id);
       qc.invalidateQueries({ queryKey: ["analyses"] });
       qc.invalidateQueries({ queryKey: ["tree"] });
-      modals.closeAll();
+      setCreateOpen(false);
       navigateToAnalysis(a.id);
     },
     onError: (e: Error) => notifications.show({ message: e.message, color: "red" }),
@@ -606,9 +615,9 @@ export function AnalysesIndexView({
     }
     if (createRequestHandled.current) return;
     createRequestHandled.current = true;
-    openCreateAnalysis();
+    setCreateOpen(true);
     consumeRouteKeys(["new"]);
-  }, [consumeRouteKeys, openCreateAnalysis, routeIntent.openCreate]);
+  }, [consumeRouteKeys, routeIntent.openCreate]);
   const portableUnresolved = Boolean(
     portableReview?.sources.some(
       (source) =>
@@ -642,7 +651,7 @@ export function AnalysesIndexView({
           </Button>
           <Button
             leftSection={<IconPlus size={16} />}
-            onClick={openCreateAnalysis}
+            onClick={() => setCreateOpen(true)}
             loading={create.isPending}
           >
             New analysis
@@ -697,6 +706,18 @@ export function AnalysesIndexView({
           removing={remove.isPending}
         />
       )}
+      <Modal opened={createOpen} title="New analysis" onClose={() => !create.isPending && setCreateOpen(false)}>
+        {createOpen && (analyses.data ? (
+          <AnalysisCreateForm
+            analyses={analyses.data}
+            folders={folderOptions}
+            loading={create.isPending}
+            onSubmit={(payload) => create.mutate(payload)}
+          />
+        ) : analyses.isError ? (
+          <Button variant="light" onClick={() => void analyses.refetch()}>Retry loading analyses</Button>
+        ) : <Loader size="sm" />)}
+      </Modal>
       <Modal
         opened={portableImportOpen}
         onClose={() => !importPortable.isPending && resetPortable()}

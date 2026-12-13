@@ -36,6 +36,7 @@ import { Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import {
   get,
   post,
+  ApiError,
   type AutomationPauseState,
   type DatabaseStatus,
   type SourceCheckJob,
@@ -50,9 +51,13 @@ import { CacheWarmupCoordinator } from "./features/analyses/editor/artifacts/Cac
 import { BetaBootstrapCoordinator } from "./components/BetaBootstrapCoordinator";
 import { QuickSettingsMenu, PAUSE_QUERY_KEY } from "./components/QuickSettingsMenu";
 import { WhatsNewCoordinator } from "./components/WhatsNewCoordinator";
+import { readWorkspaceStyle, saveWorkspaceStyle, WorkspaceStyleContext } from "./workspaceStyle";
 import { AnalysisWorkspaceTabs } from "./features/analyses/workspace/AnalysisWorkspaceTabs";
 import { addDebugEvent, getDebugEvents } from "./debug";
+import { CAPTION_HEIGHT, DesktopTitleBar, useDesktopCaption } from "./components/DesktopTitleBar";
 import { isTauriApp } from "./downloads";
+import { InvalidStartupStatus, startupStatusOptions } from "./startupStatus";
+import { useLaunchSplash } from "./useLaunchSplash";
 import { LibraryPage } from "./pages/LibraryPage";
 import { ANALYSIS_LEAVE_EVENT, type AnalysisLeaveRequestDetail } from "./navigationEvents";
 import { startupQueryPersistence } from "./startupQueryPersistence";
@@ -133,20 +138,16 @@ export default function App({
   const openWhatsNew = useCallback(() => setWhatsNewOpen(true), []);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [navbarCollapsed, setNavbarCollapsed] = useState(false);
+  const [workspaceStyle, setWorkspaceStyle] = useState(readWorkspaceStyle);
   const [uiZoom, setUiZoom] = useState(() => {
     const stored = Number(window.localStorage.getItem("cellxplorer-ui-zoom"));
     return Number.isFinite(stored) && stored >= 0.7 && stored <= 1.6 ? stored : 1;
   });
-  const databaseStatus = useQuery({
-    queryKey: ["database-status"],
-    queryFn: () => get<DatabaseStatus>("/api/database/status"),
-    // The desktop backend needs a few seconds to boot before it can answer.
-    // Poll quickly so the app opens the moment it is reachable; the
-    // unreachable screen only appears after sustained failure (~18s).
-    retry: 60,
-    retryDelay: 300,
-    staleTime: Infinity,
-  });
+  const databaseStatus = useQuery(startupStatusOptions(
+    (signal) => get<DatabaseStatus>("/api/database/status", { signal }),
+  ));
+  const customCaption = useDesktopCaption(databaseStatus.data?.compatible === true);
+  const reportLaunchPhase = useLaunchSplash(databaseStatus.isPending, databaseStatus.data?.compatible === true);
   useEffect(() => {
     if (databaseStatus.data) {
       startupQueryPersistence.reconcile(queryClient, databaseStatus.data);
@@ -206,6 +207,7 @@ export default function App({
     const adjust = (delta: number) =>
       setUiZoom((current) => Math.min(1.6, Math.max(0.7, Math.round((current + delta) * 10) / 10)));
     const onKeyDown = (event: KeyboardEvent) => {
+      if (document.getElementById("root")?.inert) return;
       if (!event.ctrlKey && !event.metaKey) return;
       const key = event.key.toLowerCase();
       // Ctrl+K opens global search, Ctrl+B toggles the sidebar. Both are safe
@@ -333,22 +335,34 @@ export default function App({
     if (window.dispatchEvent(event)) navigate(path);
   }, [navigate]);
 
-  if (databaseStatus.isError || (!databaseStatus.isLoading && !databaseStatus.data)) {
+  const openFolder = async (kind: "data" | "logs") => {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("open_app_folder", { kind });
+    } catch {
+      notifications.show({ message: "Folder opening is available in the Windows application.", color: "orange" });
+    }
+  };
+  // A paused retry is pending even though isLoading is false.
+  if (databaseStatus.isError && !databaseStatus.data) {
     return (
       <>
-        <BetaBootstrapCoordinator
-          backendReady={false}
-          gateRequiredOnLaunch={betaBootstrapGateRequired}
-          onBlockingChange={setBootstrapBlocking}
-        />
         <Group h="100vh" justify="center" p="xl">
           <Alert
             color="red"
             title="Could not contact the CellXplorer backend"
             maw={680}
           >
-            The application could not determine whether the database is compatible.
-            Check the backend log or restart CellXplorer.
+            {databaseStatus.error instanceof InvalidStartupStatus
+              ? "The local service returned an invalid database status."
+              : databaseStatus.error instanceof ApiError && [401, 403].includes(databaseStatus.error.status)
+                ? "The local service rejected this window’s credentials. Restart CellXplorer."
+                : "The local service did not respond successfully. Database compatibility is still unknown."}
+            <Group mt="sm" gap="xs">
+              <Button onClick={() => void databaseStatus.refetch()}>Retry</Button>
+              {isTauriApp() && <Button variant="default" leftSection={<IconFolderOpen size={16} />}
+                onClick={() => void openFolder("logs")}>Open log folder</Button>}
+            </Group>
           </Alert>
         </Group>
       </>
@@ -365,17 +379,6 @@ export default function App({
           : status.status === "database_unrecognized"
             ? "This database is not recognized"
             : "The database could not be upgraded";
-    const openFolder = async (kind: "data" | "logs") => {
-      try {
-        const { invoke } = await import("@tauri-apps/api/core");
-        await invoke("open_app_folder", { kind });
-      } catch {
-        notifications.show({
-          message: "Folder opening is available in the Windows application.",
-          color: "orange",
-        });
-      }
-    };
     return (
       <Group h="100vh" justify="center" p="xl" bg="light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6))">
         <Paper withBorder p="xl" maw={760} w="100%">
@@ -446,9 +449,23 @@ export default function App({
     );
   }
 
+  const sidebarToggle = (
+    <Tooltip label="Toggle sidebar (Ctrl+B)" withArrow>
+      <ActionIcon
+        variant="subtle"
+        color="gray"
+        aria-label="Toggle sidebar"
+        onClick={() => setNavbarCollapsed((collapsed) => !collapsed)}
+      >
+        <IconLayoutSidebar size={18} />
+      </ActionIcon>
+    </Tooltip>
+  );
   return (
     <AppShell
-      header={{ height: 52 * uiZoom }}
+      className="cx-shell"
+      data-workspace-style={workspaceStyle}
+      header={{ height: 52 * uiZoom + (customCaption ? CAPTION_HEIGHT : 0) }}
       navbar={{
         width: 290 * uiZoom,
         breakpoint: "xs",
@@ -464,6 +481,7 @@ export default function App({
       {databaseStatus.data?.compatible === true ? <McpRenderHost /> : null}
       <BetaBootstrapCoordinator
         backendReady={databaseStatus.data?.compatible === true}
+        onLaunchPhase={reportLaunchPhase}
         gateRequiredOnLaunch={betaBootstrapGateRequired}
         onBlockingChange={setBootstrapBlocking}
       />
@@ -471,7 +489,8 @@ export default function App({
         bootstrapBlocking={bootstrapBlocking}
         ready={databaseStatus.data?.compatible === true} version={databaseStatus.data?.app_version ?? null}
         onTrySearch={() => guardedNavigate("/settings/file-search")} />
-      <AppShell.Header>
+      <AppShell.Header withBorder={false} className="cx-app-header">
+        {customCaption && <DesktopTitleBar>{sidebarToggle}</DesktopTitleBar>}
         <Group
           className="cellxplorer-scaled-surface"
           h={52}
@@ -480,26 +499,19 @@ export default function App({
           style={{ zoom: uiZoom, width: "100%" }}
         >
           <Group gap="xs">
-            <Tooltip label="Toggle sidebar (Ctrl+B)" withArrow>
-              <ActionIcon
-                variant="subtle"
-                color="gray"
-                aria-label="Toggle sidebar"
-                onClick={() => setNavbarCollapsed((collapsed) => !collapsed)}
-              >
-                <IconLayoutSidebar size={18} />
-              </ActionIcon>
-            </Tooltip>
-            <img
-              src={APP_BRANDING.appIconPath}
-              alt=""
+            {!customCaption && sidebarToggle}
+            <span
               aria-hidden="true"
-              style={{ width: 24, height: 24, display: "block" }}
+              style={{
+                width: 24, height: 24, display: "block",
+                mask: 'url("/app-icon.png") center / contain no-repeat',
+                background: "var(--mantine-primary-color-5)",
+              }}
             />
             <Group gap={6} wrap="nowrap" align="center">
               <Title order={4}>{APP_BRANDING.headerTitle}</Title>
               {APP_BRANDING.badgeLabel ? (
-                <Badge size="xs" color={APP_BRANDING.primaryColor} variant="filled" radius="sm">
+                <Badge size="sm" color={APP_BRANDING.primaryColor} variant="filled" radius="sm" className="cx-channel-badge">
                   {APP_BRANDING.badgeLabel}
                 </Badge>
               ) : null}
@@ -514,6 +526,11 @@ export default function App({
             <NavigationWarmupDebugButton />
             <DownloadsButton />
             <QuickSettingsMenu
+              workspaceStyle={workspaceStyle}
+              onWorkspaceStyleChange={(style) => {
+                setWorkspaceStyle(style);
+                saveWorkspaceStyle(style);
+              }}
               onOpenDebug={() => setDebugOpen(true)}
               onOpenWhatsNew={openWhatsNew}
               onOpenUpdateSettings={() => guardedNavigate("/settings/updates")}
@@ -523,19 +540,20 @@ export default function App({
         </Group>
       </AppShell.Header>
 
-      <AppShell.Navbar p={0}>
+      <AppShell.Navbar p={0} withBorder={false} className="cx-navigation">
         <div
           className="cellxplorer-scaled-surface"
           style={{
             zoom: uiZoom,
             width: "100%",
-            height: `${100 / uiZoom}%`,
+            flex: 1,
+            minHeight: 0,
             padding: "var(--mantine-spacing-xs)",
             display: "flex",
             flexDirection: "column",
           }}
         >
-          <ScrollArea type="auto" style={{ flex: 1 }}>
+          <ScrollArea type="auto" scrollbars="y" style={{ flex: 1 }}>
           <NavLink
             className="database-nav-link"
             label="Cell Database"
@@ -597,7 +615,7 @@ export default function App({
         </div>
       </AppShell.Navbar>
 
-      <AppShell.Main>
+      <AppShell.Main className="cx-page-scroll" tabIndex={0} aria-label="Workspace">
         <div
           className="cellxplorer-scaled-surface"
           style={{
@@ -610,7 +628,11 @@ export default function App({
           <RouteErrorBoundary routeKey={location.pathname}>
             <Suspense fallback={<RouteLoadingFallback />}>
               <Routes>
-                <Route path="/" element={<LibraryPage />} />
+                <Route path="/" element={
+                  <WorkspaceStyleContext.Provider value={workspaceStyle}>
+                    <LibraryPage />
+                  </WorkspaceStyleContext.Provider>
+                } />
                 <Route path="/inbox" element={<InboxPage />} />
                 <Route path="/projects" element={<ProjectsPage />} />
                 <Route path="/analyses/*" element={<AnalysisWorkspaceContent />} />

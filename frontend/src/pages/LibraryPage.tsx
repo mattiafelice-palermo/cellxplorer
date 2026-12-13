@@ -573,13 +573,13 @@ function loadCellPageSize(): CellPageSize {
 
 const LIBRARY_STICKY_BAR_STYLE = {
   position: "sticky" as const,
-  top: "var(--app-shell-header-height, 52px)",
+  top: 0,
   zIndex: 40,
   marginInline: "calc(-1 * var(--mantine-spacing-md))",
   paddingInline: "var(--mantine-spacing-md)",
   paddingBlock: 8,
   borderBottom: "1px solid light-dark(var(--mantine-color-gray-3), var(--mantine-color-dark-4))",
-  background: "light-dark(var(--mantine-color-body), var(--mantine-color-dark-7))",
+  background: "var(--mantine-color-body)",
 };
 
 const CELL_SEARCH_DEBOUNCE_MS = 300;

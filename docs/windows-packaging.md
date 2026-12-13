@@ -177,6 +177,11 @@ Alpha icons are generated with `python scripts\build_alpha_icons.py`; committed 
 `frontend/public/app-icon-alpha.png` and `src-tauri/icons-alpha/`. Large Alpha frames contain a
 high-contrast `ALPHA` badge; 16/24/32 px ICO frames use a separately rendered `A` badge.
 
+Both generators use the four checked-in lettering masks in `scripts/icon-labels/`. Only
+when deliberately changing the lettering, run `python scripts\channel_badge.py` on Windows
+with Segoe UI Variable installed, then regenerate both channels. Ordinary builds and tests
+need no system font.
+
 Expected outputs:
 
 - `src-tauri/target/release/bundle/nsis/CellXplorer_<version>_x64-setup.exe`
@@ -190,8 +195,10 @@ It never selects an arbitrary newest installer.
 
 The Stable app icon is sourced from `frontend/public/app-icon.png`. The Tauri bundle uses
 `src-tauri/icons/icon.ico` (Stable), `src-tauri/icons-beta/icon.ico` (Beta overlay), or
-`src-tauri/icons-alpha/icon.ico` (Alpha overlay). The runtime window/taskbar icon is set from the
-matching `icon-256.rgba` in `src-tauri/src/main.rs`.
+`src-tauri/icons-alpha/icon.ico` (Alpha overlay). Windows can select the large taskbar icon
+from the executable. For the small window and tray icons, `src-tauri/build.rs` extracts
+the 16/24/32 px Alpha and Beta frames from the ICO. `AppChannel::small_icon` selects a
+frame based on the display scale. Stable continues to use its original 256 px artwork.
 
 ## Mandatory release reinstall/upgrade gate
 
@@ -372,8 +379,8 @@ Expected output, once the toolchain is installed:
 
 The Stable app icon is sourced from `frontend/public/app-icon.png`.
 The Tauri bundle uses channel-specific icons under `src-tauri/icons/` (Stable),
-`src-tauri/icons-beta/` (Beta overlay), or `src-tauri/icons-alpha/` (Alpha overlay), and the
-runtime window/taskbar icon uses the matching `icon-256.rgba`. Regenerate preview assets with
+`src-tauri/icons-beta/` (Beta overlay), or `src-tauri/icons-alpha/` (Alpha overlay).
+Regenerate preview assets with
 `python scripts\build_beta_icons.py` or `python scripts\build_alpha_icons.py` after changing the
 Stable source icon; Stable committed assets must remain byte-for-byte unchanged unless
 intentionally replaced.

@@ -1,3 +1,7 @@
+import { sourceNote } from "./presentationPlan.ts";
+import { addVectorLegend, prepareImage, withLegend } from "./presentationImage.ts";
+import type { OverflowChoice } from "./presentationPlan";
+import type { LegendPlan } from "./legendPlan";
 import { notifications } from "@mantine/notifications";
 import type { PlotAspectRatioKey, PlotExportFormat, PlotStyle } from "../../../../api";
 import type { SourceExportColumn, SourceExportValue } from "./sourceChainPlot";
@@ -530,6 +534,12 @@ export function resolveExportPlan(
     layoutHeight = Math.max(layoutHeight, (margin.l + margin.r + 120) / outerRatio);
     layoutWidth = layoutHeight * outerRatio;
     innerRatio = (layoutWidth - margin.l - margin.r) / (layoutHeight - margin.t - margin.b);
+  } else if (aspect === "view") {
+    // The original margins still include the old fixed legend allowance.
+    // Do not widen a narrow live card before measuring the actual legend.
+    layoutWidth = viewWidth;
+    layoutHeight = viewHeight;
+    innerRatio = viewRatio;
   } else {
     innerRatio = aspectRatioValue(aspect, viewRatio);
     layoutWidth = viewInnerHeight * innerRatio + margin.l + margin.r;
@@ -581,14 +591,8 @@ export function exportFigure(
   }
   const note = layout.meta?.cellxplorer_source_note;
   if (typeof note === "string" && note) {
-    const charsPerLine = Math.max(16, Math.floor((plan.layoutWidth - plan.margin.l - plan.margin.r) / 6.5));
-    const lines: string[] = [];
-    for (const word of note.split(/\s+/)) {
-      const last = lines.length - 1;
-      if (last < 0 || lines[last].length + word.length + 1 > charsPerLine) lines.push(word);
-      else lines[last] += " " + word;
-    }
-    const bottom = plan.margin.b + 14 * lines.length + 10;
+    const { lines, height } = sourceNote(note, plan);
+    const bottom = plan.margin.b + height;
     exportLayout.margin = { ...plan.margin, b: bottom };
     exportLayout.annotations = [...(exportLayout.annotations ?? []), {
       text: lines.map(line => line.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")).join("<br>"),
@@ -608,12 +612,16 @@ export async function styledPlotExportPreview(
 ): Promise<string | null> {
   if (traces.length === 0) return null;
   const plan = resolveExportPlan(style, viewSize, layout);
-  return plotlyToImage(exportFigure(traces, layout, style, plotName, plan), {
-    format: "png",
-    width: plan.layoutWidth,
-    height: plan.layoutHeight,
-    scale: Math.min(1, 420 / plan.layoutWidth),
-  });
+  return previewImage(exportFigure(traces, layout, style, plotName, plan), plan, style);
+}
+
+export async function previewImage(figure: ReturnType<typeof exportFigure>, original: ExportPlan, style: PlotStyle, choice: OverflowChoice = "fit") {
+  const resolved = prepareImage(figure, original, style, style.export_format === "png", choice);
+  const { plan, legend } = resolved;
+  const scale = Math.min(1, 520 / plan.layoutWidth, 460 / plan.layoutHeight);
+  const url = await plotlyToImage(resolved.figure, { format: "png", width: plan.layoutWidth, height: plan.layoutHeight, scale });
+  return legend ? withLegend(url, legend, { ...plan, scale, pixelWidth: rasterSide(plan.layoutWidth, scale),
+    pixelHeight: rasterSide(plan.layoutHeight, scale) }, style) : url;
 }
 
 let glMaxSideMemo: number | null | undefined;
@@ -656,24 +664,24 @@ export async function renderPlotImage(
   plan: ExportPlan,
   style: PlotStyle,
 ): Promise<Blob> {
-  if (format === "pdf") {
-    const svgUrl = await plotlyToImage(figure, {
-      format: "svg",
-      width: plan.layoutWidth,
-      height: plan.layoutHeight,
-    });
-    return makeVectorPdf(svgUrl, plan.pixelWidth / plan.pixelHeight, style.export_aspect_ratio);
-  }
-  if (format === "svg") {
-    // The scale sets the SVG's nominal width and height to the export size,
-    // as before; the drawing stays vector.
-    const svgUrl = await plotlyToImage(figure, {
-      format: "svg",
-      width: plan.layoutWidth,
-      height: plan.layoutHeight,
-      scale: plan.scale,
-    });
-    return blobFromDataUrl(svgUrl, "image/svg+xml");
+  const prepared = prepareImage(figure, plan, style, format === "png");
+  return renderPreparedImage(prepared.figure, format, prepared.plan, style, prepared.legend);
+}
+
+export async function renderPreparedImage(
+  figure: ReturnType<typeof exportFigure>, format: PlotExportFormat, plan: ExportPlan, style: PlotStyle,
+  legend?: LegendPlan,
+): Promise<Blob> {
+  if (format !== "png") {
+    let svgUrl = await plotlyToImage(figure, { format: "svg", width: plan.layoutWidth, height: plan.layoutHeight,
+      scale: format === "pdf" ? 1 : plan.scale });
+    if (legend) {
+      const root = svgElementFromDataUrl(svgUrl);
+      addVectorLegend(root, legend, style);
+      svgUrl = "data:image/svg+xml," + encodeURIComponent(new XMLSerializer().serializeToString(root));
+    }
+    return format === "pdf" ? makeVectorPdf(svgUrl, plan.pixelWidth / plan.pixelHeight, style.export_aspect_ratio)
+      : blobFromDataUrl(svgUrl, "image/svg+xml");
   }
   const problem = plotExportSizeProblem(format, plan);
   if (problem) throw new Error(`The image is too large to draw: ${problem}`);
@@ -696,7 +704,7 @@ export async function renderPlotImage(
       `The image could not be drawn at ${plan.pixelWidth} × ${plan.pixelHeight} px. Try a smaller width.`,
     );
   }
-  return pngWithPpi(dataUrl, Math.max(36, style.export_ppi ?? 96));
+  return pngWithPpi(legend ? await withLegend(dataUrl, legend, plan, style) : dataUrl, Math.max(36, style.export_ppi ?? 96));
 }
 
 export async function downloadStyledPlotExport(

@@ -5,7 +5,7 @@ Complements tests/test_stitch.py (stitching), tests/test_analysis_engine.py
 and tests/test_analysis_cache.py (per-source provenance/cache keys and the
 silent-recompute regression).
 """
-from backend.app.services.filesystem_cleanup import remove_tree
+from backend.app.services.filesystem_cleanup import TemporaryDirectory
 import os
 import shutil
 import sys
@@ -131,45 +131,20 @@ class CacheBuildIdentityTests(unittest.TestCase):
     HASH_EXCEL = "20" * 32
 
     def setUp(self):
-        self._orig = parsing.parse_timeseries
-        parsing.parse_timeseries = lambda path: _minimal_frame()
-        for h in (self.HASH_BINARY, self.HASH_EXCEL):
-            d = cache.raw_path(h, parsing.PARSER_VERSION).parent
-            remove_tree(d, ignore_errors=True)
+        root = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(cache, "CACHE_DIR", Path(root)))
+        self.enterContext(patch.object(parsing, "parse_timeseries", lambda path: _minimal_frame()))
+        # This contract covers raw and cycle files. Plot warmup is independent.
+        self.enterContext(patch.object(cache, "prepare_time_capacity_derived", return_value=None))
 
-    def tearDown(self):
-        parsing.parse_timeseries = self._orig
-        for h in (self.HASH_BINARY, self.HASH_EXCEL):
-            remove_tree(cache.raw_path(h, parsing.PARSER_VERSION).parent, ignore_errors=True)
-
-    def test_build_writes_raw_and_cycles_under_the_sources_own_identity(self):
-        binary_identity = parsing.parser_identity("source.ndax")
-        with _fake_xlsx_recognized():
-            excel_identity = parsing.parser_identity("source.xlsx")
-        self.assertNotEqual(binary_identity, excel_identity)
-
-        info_binary = cache.build(self.HASH_BINARY, "source.ndax")
-        with _fake_xlsx_recognized(), patch.object(
-            parsing.neware_excel, "validate_cycles", return_value=None
-        ):
-            info_excel = cache.build(self.HASH_EXCEL, "source.xlsx")
-
-        self.assertEqual(info_binary["parser_version"], binary_identity)
-        self.assertEqual(info_excel["parser_version"], excel_identity)
-        self.assertTrue(cache.raw_path(self.HASH_BINARY, binary_identity).exists())
-        self.assertTrue(cache.cycles_path(self.HASH_BINARY, binary_identity).exists())
-        self.assertTrue(cache.raw_path(self.HASH_EXCEL, excel_identity).exists())
-        self.assertTrue(cache.cycles_path(self.HASH_EXCEL, excel_identity).exists())
-        # each source's cache lives at ITS OWN identity only
-        self.assertFalse(cache.raw_path(self.HASH_BINARY, excel_identity).exists())
-        self.assertFalse(cache.raw_path(self.HASH_EXCEL, binary_identity).exists())
-
-    def test_scanner_persists_the_actual_built_identity_on_source_file(self):
+    def scan_binary(self):
         engine = create_engine(
             "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
         )
+        self.addCleanup(engine.dispose)
         copy_schema(engine, Base.metadata)
         db = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
+        self.addCleanup(db.close)
         sf = SourceFile(
             hash=self.HASH_BINARY,
             path="source.ndax",
@@ -182,11 +157,42 @@ class CacheBuildIdentityTests(unittest.TestCase):
         db.commit()
 
         scanner.parse_file(db, sf)
-
+        db.refresh(sf)
         self.assertEqual(sf.parse_status, "parsed")
-        self.assertEqual(sf.parser_version, parsing.parser_identity("source.ndax"))
-        self.assertNotEqual(sf.parser_version, parsing.PARSER_VERSION)
-        db.close()
+        return sf
+
+    def test_build_writes_raw_and_cycles_under_the_sources_own_identity(self):
+        binary_identity = parsing.parser_identity("source.ndax")
+        with _fake_xlsx_recognized():
+            excel_identity = parsing.parser_identity("source.xlsx")
+        self.assertNotEqual(binary_identity, excel_identity)
+
+        # Exercise the cold binary build through the scanner once, including
+        # the persisted parser version and the actual Parquet destinations.
+        binary = self.scan_binary()
+        with _fake_xlsx_recognized(), patch.object(
+            parsing.neware_excel, "validate_cycles", return_value=None
+        ):
+            info_excel = cache.build(self.HASH_EXCEL, "source.xlsx")
+
+        self.assertEqual(binary.parser_version, binary_identity)
+        self.assertEqual(info_excel["parser_version"], excel_identity)
+        self.assertTrue(cache.raw_path(self.HASH_BINARY, binary_identity).exists())
+        self.assertTrue(cache.cycles_path(self.HASH_BINARY, binary_identity).exists())
+        self.assertTrue(cache.raw_path(self.HASH_EXCEL, excel_identity).exists())
+        self.assertTrue(cache.cycles_path(self.HASH_EXCEL, excel_identity).exists())
+        # each source's cache lives at ITS OWN identity only
+        self.assertFalse(cache.raw_path(self.HASH_BINARY, excel_identity).exists())
+        self.assertFalse(cache.raw_path(self.HASH_EXCEL, binary_identity).exists())
+
+    def test_scanner_persists_the_actual_built_identity_on_source_file(self):
+        # A distinct build result catches a scanner that re-guesses the parser
+        # from the suffix instead of recording the identity used by the build.
+        version = parsing.parser_identity("source.ndax") + "-fixture"
+        with patch.object(cache, "build", return_value={"parser_version": version, "rows": 2, "cycles": 1}):
+            source = self.scan_binary()
+        self.assertEqual(source.parser_version, version)
+        self.assertNotEqual(source.parser_version, parsing.PARSER_VERSION)
 
 
 class SurgicalCacheInvalidationTests(unittest.TestCase):

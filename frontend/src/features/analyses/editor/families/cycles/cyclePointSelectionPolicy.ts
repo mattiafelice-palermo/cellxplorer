@@ -54,15 +54,19 @@ export function cyclePointInspectorPosition(
   const maxHeight = Math.max(minimumContentHeight, Math.min(
     viewportHeight * (minimumContentHeight ? 0.85 : 0.7), viewportHeight - padding * 2));
   const height = Math.min(contentHeight, maxHeight);
+  // When the plot scrolls out of view, only count visible space for fixed
+  // placement. The offscreen part must not push the inspector over the header.
+  const below = Math.max(padding, anchor.bottom + gap);
+  const above = Math.min(viewportHeight - padding, anchor.top - gap);
   const slots = [
     { side: "right", left: anchor.right + gap, top: padding,
       width: viewportWidth - padding - anchor.right - gap, height: viewportHeight - padding * 2 },
     { side: "left", left: padding, top: padding,
       width: anchor.left - gap - padding, height: viewportHeight - padding * 2 },
-    { side: "below", left: padding, top: anchor.bottom + gap,
-      width: viewportWidth - padding * 2, height: viewportHeight - padding - anchor.bottom - gap },
+    { side: "below", left: padding, top: below,
+      width: viewportWidth - padding * 2, height: viewportHeight - padding - below },
     { side: "above", left: padding, top: padding,
-      width: viewportWidth - padding * 2, height: anchor.top - gap - padding },
+      width: viewportWidth - padding * 2, height: above - padding },
   ];
   const full = slots.find((slot) => slot.width >= width && slot.height >= height);
   // Prefer a readable width. Only narrow further when none of the four sides can hold it.
@@ -74,8 +78,9 @@ export function cyclePointInspectorPosition(
     Math.min(a.width, width) * Math.min(a.height, height))[0];
   if (!slot) {
     // A selection occupying the whole viewport cannot coexist with the inspector there.
-    // Place it after the selection in document space, so it remains reachable by scrolling.
-    return { left: padding, top: Math.max(padding, anchor.bottom + gap), width,
+    // Keep the original anchor for scrollable placement. Clamping here would
+    // move the inspector down the page every time the user scrolls past it.
+    return { left: padding, top: anchor.bottom + gap, width,
       maxHeight, outsideViewport: true };
   }
   const actualWidth = Math.min(width, slot.width);
@@ -86,7 +91,7 @@ export function cyclePointInspectorPosition(
       ? anchor.left - gap - actualWidth
       : clamp(anchor.left, padding, viewportWidth - padding - actualWidth),
     top: slot.side === "below" ? slot.top : slot.side === "above"
-      ? anchor.top - gap - actualHeight
+      ? above - actualHeight
       : clamp(anchor.top - gap, padding, viewportHeight - padding - actualHeight),
     width: actualWidth,
     maxHeight: Math.min(maxHeight, slot.height),

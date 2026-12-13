@@ -4,6 +4,9 @@ This changelog is based on the git history after the initial CellXplorer baselin
 (`81b79a1`). Technical-only changes and test updates are summarized in terms of their
 user-facing impact.
 
+For 0.29.0, Alpha.82–94 are unpublished development checkpoints.
+Alpha.95 summarizes their accumulated changes since published Alpha.81.
+
 For 0.29.0, Alpha.70–79 are unpublished development checkpoints. Alpha.80
 summarizes their accumulated changes since published Alpha.69.
 
@@ -27,6 +30,89 @@ summarizes their accumulated changes since published Alpha.16.
 
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
+
+## 0.29.0-alpha.95 - 2026-12-13
+
+### New features
+
+- Go straight from the final import review to an analysis of the selected Cells. New untitled analyses are numbered within their folder.
+- Export a transparent PNG or a ZIP of aligned slide layers. Place the base on a slide, then reveal one series at a time. New plots use larger labels.
+- Choose Auto, Performance, Quality or Custom rendering for consecutive time plots. Dense voltage and charge-balance overviews retain more peaks and dips, and zooming into voltage starts loading finer detail during the transition.
+- Switch between Iris and Inset in the power menu. Analysis tabs stay in reach while you scroll, and Back to top returns you to the plot.
+- Open the Tide tour in What's new to try cycle shading, AI connections, import and slide figures. The new startup animation respects your reduced-motion setting.
+
+### Bug fixes
+
+- Returning to a launch that paused in the background resumes the database check. If the local service is still unavailable, you can retry from the startup screen.
+- Cycles can show elapsed duration for eligible BioLogic GCPL cycles recorded without calendar timestamps. Nearly constant charge and discharge times have readable axes. Calculated discharge-energy details explain how a brief voltage dip contributes to the total.
+- Plots and exported PNGs keep full legend names and honor the chosen alignment, spacing and wrapping. Voltage traces keep a steady brightness as zoom detail arrives.
+- On Windows, setup stays visible during interactive upgrades. Scrolling past either end of the Cells table keeps the window frame in place.
+
+## 0.29.0-alpha.94 - 2026-12-13
+
+- Refine the frosted window frame in both themes and keep the active analysis tab accent at the bottom during tab switches.
+
+## 0.29.0-alpha.93 - 2026-12-13
+
+- Frost analysis tabs blend into the active page, with a colored underline in light mode. The outer frame is darker in dark mode and has a more visible frosted finish in light mode.
+- Keep the frame still when scrolling past the first or last cell and the workspace border visible alongside sticky controls.
+
+## 0.29.0-alpha.92 - 2026-12-13
+
+- Add soft, borderless window button highlights, separate the open analysis tabs from the frame and make the matte finish more visible in both themes.
+
+## 0.29.0-alpha.91 - 2026-12-13
+
+- Give Iris and Inset a softer matte frame. Restore scrollbar colors, the lower table edge and the fade beside Actions in packaged builds. Keep setup visible during upgrades.
+
+## 0.29.0-alpha.90 - 2026-12-13
+
+- Choose Iris or Inset from the power menu. Cell previews clear when scrolling, and interactive setup restores its window after removing an older installation.
+
+## 0.29.0-alpha.89 - 2026-12-13
+
+- Keep the Cell Database visible behind a lighter What’s new panel. Soften scrollbars, remove stray sidebar arrows and request rounded, borderless windows on Windows 11.
+
+## 0.29.0-alpha.88 - 2026-12-12
+
+- Open What’s new to try examples of AI connections, plot navigation, cycle shading, importing and presentation figures. See measured performance gains and finish with grouped bug fixes.
+
+## 0.29.0-alpha.87 - 2026-12-12
+
+- The page scrollbar now starts below the fixed app controls. The desktop divider fades toward the logo. Library controls and analysis tabs stay pinned below the header.
+- When a cycle selection fills a short window, you can scroll through the point inspector without its controls getting stuck above the window.
+
+## 0.29.0-alpha.86 - 2026-12-12
+
+### New features
+
+- A taller desktop title bar separates window controls from app actions. Scrollbars follow the channel color.
+- Time plots can adapt to your computer. Choose Auto, Performance, Quality or Custom in plot settings.
+
+### Bug fixes
+
+- Dense voltage and charge balance overviews retain more cycle peaks and dips. Zooming into a voltage trace starts fetching detail during the transition.
+
+## 0.29.0-alpha.85 - 2026-12-12
+
+### Bug fixes
+
+- See full series names in the plot and exported image. Legends use the available width, follow the chosen layout and match the wrapping in Current view at each app zoom level.
+
+## 0.29.0-alpha.84 - 2026-12-12
+
+- Export transparent PNGs or a set of aligned slide layers. New plots use larger labels and provide legend alignment, wrapping, spacing and overflow options.
+
+## 0.29.0-alpha.83 - 2026-12-12
+
+### New features
+
+- A gently moving wave fades into your library at startup. The screen respects your theme and reduced motion preference.
+- Import and open an analysis from the final review step. Keep analysis tabs in reach and return to the plot when scrolled down.
+
+### Bug fixes
+
+- Recover paused startup checks, show observed cycle durations for verified GCPL data without dates and keep nearly constant time axes readable.
 
 ## 0.29.0-alpha.82 - 2026-12-11
 

@@ -1,8 +1,10 @@
 import { ActionIcon, Badge, Box, Button, Divider, Group, Popover, Stack, Text, Tooltip, UnstyledButton } from "@mantine/core";
-import { IconChevronRight, IconChevronDown, IconPlus } from "@tabler/icons-react";
-import { useEffect, useRef, useState } from "react";
+import { IconChevronRight, IconChevronDown, IconInfoCircle, IconPlus } from "@tabler/icons-react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 
 import type { CellSummary, ComputeResult } from "../api";
+import { WorkspaceStyleContext } from "../workspaceStyle";
+import { startCellPreview } from "../cellPreviewSession";
 import {
   cellFacts,
   relatedAnalysesForCell,
@@ -12,8 +14,7 @@ import {
 export type { CellFacts, RelatedAnalysis } from "../cellSamplePopoverLogic";
 export { cellFacts, relatedAnalysesForCell };
 
-const CELL_HOVER_OPEN_DELAY_MS = 350;
-const CELL_HOVER_CLOSE_DELAY_MS = 80;
+const CELL_HOVER_OPEN_DELAY_MS = 480;
 
 /**
  * Read-only summary shown on hover; never triggers a request.
@@ -31,103 +32,84 @@ export function CellHoverCard({
   children: React.ReactNode;
 }) {
   const [opened, setOpened] = useState(false);
-  const timerRef = useRef<number | null>(null);
-
-  const clearTimer = () => {
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
+  const explicit = useContext(WorkspaceStyleContext) === "inset";
+  const summaryId = useId();
+  const session = useRef<ReturnType<typeof startCellPreview>>();
+  const close = () => session.current?.dismiss();
+  useEffect(() => () => session.current?.dismiss(), [cell.id, explicit]);
+  // Rows moving under a stationary pointer synthesize enter events. Only
+  // actual pointer movement can arm the hover after a scroll.
+  const hover = (event: React.PointerEvent) => {
+    if (event.pointerType === "touch") return;
+    if (session.current && !session.current.signal.aborted) session.current.restart();
+    else session.current = startCellPreview(setOpened, CELL_HOVER_OPEN_DELAY_MS);
   };
-
-  useEffect(() => clearTimer, []);
-
-  const scheduleOpen = () => {
-    clearTimer();
-    if (opened) return;
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = null;
-      setOpened(true);
-    }, CELL_HOVER_OPEN_DELAY_MS);
-  };
-
-  const cancelClose = () => {
-    clearTimer();
-  };
-
-  const scheduleClose = () => {
-    clearTimer();
-    if (!opened) return;
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = null;
-      setOpened(false);
-    }, CELL_HOVER_CLOSE_DELAY_MS);
-  };
-
-  if (!opened) {
-    return (
-      <Box
-        style={{ minWidth: 0 }}
-        onMouseEnter={scheduleOpen}
-        onMouseLeave={clearTimer}
-      >
-        {children}
-      </Box>
-    );
-  }
-
-  const facts = cellFacts(cell, result);
+  const facts = opened ? cellFacts(cell, result) : [];
   return (
-    <Popover
-      opened={opened}
-      onChange={setOpened}
-      width={280}
-      shadow="md"
-      position="right"
-      withArrow
-      withinPortal
-      trapFocus={false}
-    >
-      <Popover.Target>
-        <Box
-          style={{ minWidth: 0 }}
-          onMouseEnter={cancelClose}
-          onMouseLeave={scheduleClose}
-        >
-          {children}
-        </Box>
-      </Popover.Target>
-      <Popover.Dropdown onMouseEnter={cancelClose} onMouseLeave={scheduleClose}>
-        <Text size="sm" fw={700} style={{ wordBreak: "break-word" }}>
-          {cell.name}
-        </Text>
-        {facts.length === 0 ? (
-          <Text size="xs" c="dimmed" mt={6}>
-            No cycling summary yet for this cell.
+    <Box style={{ minWidth: 0, position: "relative", display: explicit ? "flex" : "block", alignItems: "center" }}
+      onPointerMove={explicit ? undefined : hover}
+      onPointerLeave={explicit ? undefined : close}
+      onPointerDown={explicit ? undefined : close}>
+      <Box style={{ flex: 1, minWidth: 0 }}>{children}</Box>
+      {explicit && <ActionIcon size="sm" variant="subtle" color="gray" ml={4}
+        aria-label={`Cell summary for ${cell.name}`} aria-expanded={opened}
+        aria-describedby={opened ? summaryId : undefined}
+        onBlur={close}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (opened) close();
+          else session.current = startCellPreview(setOpened, 0);
+        }}>
+        <IconInfoCircle size={16} />
+      </ActionIcon>}
+      {opened && <Popover
+        opened={opened}
+        onClose={close}
+        closeOnClickOutside={false}
+        withRoles={false}
+        transitionProps={{ duration: 0 }}
+        width={280}
+        shadow="md"
+        position="right"
+        withArrow
+        withinPortal
+        trapFocus={false}
+      >
+        <Popover.Target>
+          <span aria-hidden style={{ position: "absolute", inset: 0, pointerEvents: "none" }} />
+        </Popover.Target>
+        <Popover.Dropdown id={summaryId} role="tooltip" style={{ pointerEvents: "none" }}>
+          <Text size="sm" fw={700} style={{ wordBreak: "break-word" }}>
+            {cell.name}
           </Text>
-        ) : (
-          <>
-            <Stack gap={2} mt={8}>
-              {facts.map((fact) => (
-                <Group key={fact.label} justify="space-between" gap="xs" wrap="nowrap">
-                  <Text size="xs" c="dimmed">
-                    {fact.label}
-                  </Text>
-                  <Text size="xs" fw={600} style={{ whiteSpace: "nowrap" }}>
-                    {fact.value}
-                  </Text>
-                </Group>
-              ))}
-            </Stack>
-            <Text size="10px" c="dimmed" mt={8}>
-              {facts[0].fromAnalysis
-                ? "From this analysis, as plotted."
-                : "From the cell record; open the analysis to compute more."}
+          {facts.length === 0 ? (
+            <Text size="xs" c="dimmed" mt={6}>
+              No cycling summary yet for this cell.
             </Text>
-          </>
-        )}
-      </Popover.Dropdown>
-    </Popover>
+          ) : (
+            <>
+              <Stack gap={2} mt={8}>
+                {facts.map((fact) => (
+                  <Group key={fact.label} justify="space-between" gap="xs" wrap="nowrap">
+                    <Text size="xs" c="dimmed">
+                      {fact.label}
+                    </Text>
+                    <Text size="xs" fw={600} style={{ whiteSpace: "nowrap" }}>
+                      {fact.value}
+                    </Text>
+                  </Group>
+                ))}
+              </Stack>
+              <Text size="10px" c="dimmed" mt={8}>
+                {facts[0].fromAnalysis
+                  ? "From this analysis, as plotted."
+                  : "From the cell record; open the analysis to compute more."}
+              </Text>
+            </>
+          )}
+        </Popover.Dropdown>
+      </Popover>}
+    </Box>
   );
 }
 

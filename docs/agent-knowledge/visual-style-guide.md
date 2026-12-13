@@ -277,7 +277,53 @@ not as a replacement for an unfamiliar action label.
 
 The application shell is an invariant:
 
-- header: 52 px before UI zoom;
+- The action row is 52 px before UI zoom. On a ready Windows desktop add a 46 px
+  unscaled caption above it with just the sidebar toggle, drag area and window buttons.
+  Fade the caption divider from full strength at the right to transparent on the left.
+  Leave the restored window corners to Windows. Tao's undecorated shadow adds a
+  non-client top inset on Windows 11 that can expose the native caption color.
+  The divider below the action row starts at the sidebar offset and spans the whole window
+  when collapsed. In browser mode keep the sidebar toggle in the action row.
+- Preserve 46 × 46 px caption hit areas. Only the 36 × 32 px inset highlight
+  should change on hover. Keep the 41 px open-analysis strip inclusive of its
+  upper inset. The analysis family toolbar uses that exact offset. The active
+  Frost tab joins the page with curved corners. In light mode, inset its 2 px
+  accent from the corners. Forced colors use a system highlight.
+  Transition only the tab fill with `background-color`. Animating the entire
+  `background` moves the new underline from the top left to the bottom.
+  Check its position on the first selected frame as well as after the fade.
+  When testing after changing tabs, measure the visible editor. Retained
+  hidden editors still have their own family toolbars in the DOM.
+- The unzoomed `.cx-page-scroll` main area owns page scrolling below the full header.
+  Listen and scroll there. Sticky page controls start at zero, with the analysis family
+  bar offset by the workspace tabs alone. Adding the header height again leaves a gap.
+  Portals that need extra vertical scroll space must extend this viewport. Use
+  fixed positioning here. Modal scroll lock positions the body, which can
+  otherwise become a zero-height containing block and hide the workspace.
+- The power menu stores Iris or Inset independently of light/dark appearance.
+  Keep the main viewport anchored at x=0. The shell paints the paper behind it,
+  and the clip follows the sidebar offset so sticky controls respect the corners.
+  Use the inherited body color on sticky elements to match the paper in both modes.
+  Full-width sticky bars can cover a border painted behind the scrollport.
+  Paint the outline over it with a pointer-transparent layer and keep the
+  paper behind it. Pin the textured shell to the viewport and suppress vertical
+  overscroll on the main scrollport and root. Verify with extra wheel input at
+  both limits of a long Cells table, including at 150% display scaling. Below
+  the xs breakpoint, navigation overlays the page and needs an opaque background.
+- Verify theme changes with the production bundle. The default CSS target
+  lowered `light-dark()` to Lightning CSS variables that Mantine's runtime
+  theme never defines. This can combine two colors into one invalid value
+  and turn sticky cells transparent. Keep native `light-dark()` support in
+  Vite's CSS target and test computed backgrounds, gradients and scrollbar colors.
+- Cell summaries share one pending or visible preview. Arm hover on pointer
+  movement only. Scrolling moves rows under a stationary cursor and can trigger
+  pointer entry. A portaled preview must let wheel input through to the page.
+  Inset uses an explicit info button in the Cell Database. Link the open summary
+  to its button and keep Escape and focus dismissal available.
+- Use the shared muted `--cx-scroll-thumb` for native scrollbars, Mantine thumbs
+  and the sticky table scroll control. Preserve forced colors. Keep Mantine's
+  native viewport at `scrollbar-width: none` so its managed thumbs never compete
+  with a second set of native arrows.
 - navigation width: 290 px before UI zoom;
 - main content padding: `md`;
 - UI zoom applies to chrome/layout, not to scientific export dimensions.
@@ -321,20 +367,40 @@ Plot chrome follows the application theme; Plotly paper does not. Plot backgroun
 presentation settings and default to white so figures and exports remain publication-ready in
 both light and dark UI modes.
 
-Default plot styling is owned by `DEFAULT_PLOT_STYLE` in
-`features/analyses/editor/plotting/plotStyle.ts`. Important defaults:
+Use `defaultPlotStyleForTab` in `features/analyses/editor/plotting/plotStyle.ts` for new
+analysis plots. Apply the user's preset on top. Keep `DEFAULT_PLOT_STYLE` as the legacy
+normalization base for partial styles in saved plots, drafts and imported reports.
 
 - white paper and plot background;
 - 2.5 px solid lines;
 - markers hidden by default, 5 px when enabled;
 - grid on, zero line off, frame off;
-- tick/legend text 12 px and axis titles 14 px;
+- new full-size plots use 14 px ticks and legend text, 17 px axis titles and a derived 20 px export title;
+- legacy normalization retains 12 px ticks and legend text and 14 px axis titles;
 - no automatic dark-mode recoloring of traces or paper.
 
 Every analysis plot must use the shared plot-style, axis, export, and filename helpers. The live
 plot, thumbnail, image export, portable figure, and CSV/XLSX export must describe the same final
 figure and visibility state. A new plot tab is incomplete if only its on-screen Plotly figure
 works.
+
+Full-size editor plots and image exports use `legendPlan.ts` and `legendSvg.ts` for wrapping,
+placement and keys. Reserve the outside legend once. Use full names without scrollbars or
+actions on the figure. Measure the card with `clientWidth` and the family's base layout height.
+The bounding rectangle includes app zoom and the rendered height may already include extra
+legend space. Applying either again in export changes wrapping or counts the extension twice.
+Use the same measured layout for Current view. Preserve explicit Legend settings when the
+aspect ratio changes. A tall outside key can extend the live figure and Current view up to
+4096 logical px high. Offer review outside the figure for unresolved conflicts. Exact image
+sizes require a choice before expansion. Compact previews and standalone HTML retain native
+Plotly legends.
+
+PNG transparency belongs to the export copy. Preserve the paper and plot colours on screen
+and in vector files. For slide layers, keep each scientific series' identity on all auxiliary
+traces, independent of the label and legend visibility. Freeze axes and margins from the whole
+figure before rendering any layer. Keep zero-opacity peers for grouped bars or Plotly will
+recalculate the category grid, bar widths and positions. See `pngLayers.ts` and the
+[Spec 135.1 verification cases](../specs/reviews/135.1-presentation-pngs-and-legends-review.md).
 
 Simple single-axis families (DCIR, C-rate, chargeability, and steps) use
 `plotting/plotLayout.ts:simpleCartesianLayout` and pass the final rendered traces into it. This
@@ -596,21 +662,24 @@ open. Mantine's window capture listener can otherwise run before a popup's own
 listener: stopping propagation alone is not sufficient. Escape closes Select
 choices first, then the saved-search popup, leaving the loader open.
 
-### File-search release introduction
+### What's new and the file-search guide
 
-`ReleaseIntroduction` owns the four scientific release cards. Its synthetic
-examples reuse the production Plot wrapper, shared analysis styling, voltage
-trace builder, imported-source identity panel and source-limitations disclosure. Do
-not fabricate screenshot-like controls or navigate to real Cell IDs in examples.
-Keep Previous visible, and reset the tour on close. The isolated browser fixture
-is `frontend/tests/fixtures/releaseIntroductionPreview.html` (no backend required).
-Release-specific, channel-scoped dismissal must not reuse an older search-tour key.
+`ReleaseIntroduction` owns one sequence. The five feature cards have direct dots.
+The last feature leads to Performance, then Bug fixes, where Done closes the tour.
+Keep all three section shortcuts visible. The approved Tide treatment uses an
+accent wash, a larger feature heading and a moving wave on feature cards only.
+Apply 40% opacity to the composited wave, not to the dialog or individual strokes.
+Freeze it for reduced motion and suspend drawing while the page is hidden.
+Keep the current page visible beneath the tour with a 32% backdrop and a 1.5 px
+blur. Verify this in the full app. The standalone preview has no workspace.
 
-The release tour follows the user's initial composition: centred category/title/
-description, a compact framed example and one footer with count/dots and navigation.
-At ordinary desktop size, verify every default card has no vertical overflow;
-do not accept a clipped example/location merely because scrolling still works.
-Keep compact plot legends outside the axes so they cannot overlap axis titles.
+Keep the examples local. `ReleaseExample` draws synthetic traces with the production
+Plot wrapper and shared axis styling. A sample import, prompt or export must never
+call an API or navigate to a real Cell. Keep example legends outside the axes.
+Use `frontend/tests/fixtures/releaseIntroductionPreview.html` without a backend
+to check that default cards fit at desktop size and larger UI zoom scrolls only
+the content. When replacing the introduction, change the channel-scoped dismissal
+identity in `whatsNew.ts` and set the baseline to the preceding build.
 
 `SearchIntroduction` remains the file-search guide inside the release tour, with
 its static example, requested local walkthrough and expandable guide.

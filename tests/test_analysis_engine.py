@@ -2755,11 +2755,30 @@ class AnalysisEngineTests(unittest.TestCase):
             )
             return json.loads(analyses_router.refine_time_capacity_analysis(analysis.id, request, self.db).body)
 
-        plain = refine()
-        wide = refine(detail_width=3600)
+        # Both views read the same rows. Reuse the indexed payload, but run
+        # planning, sampling, signature generation and serialization twice.
+        read = time_capacity_workers._materialize_read
+        payload = None
+
+        def read_once(job, submitted_at):
+            nonlocal payload
+            if payload is None:
+                payload = read(job, submitted_at)
+            self.assertEqual(job.refs, payload.job.refs)
+            self.assertEqual(job.requested_cycles, payload.job.requested_cycles)
+            self.assertEqual(job.requested_columns, payload.job.requested_columns)
+            self.assertEqual(job.derived_columns, payload.job.derived_columns)
+            return payload
+
+        with patch.object(time_capacity_workers, "_materialize_read", read_once):
+            plain = refine()
+            wide = refine(detail_width=3600)
+        self.assertTrue(wide["cell_traces"])
         self.assertEqual(wide["data_signature"], plain["data_signature"])
         self.assertEqual(wide["overview_data_signature"], plain["overview_data_signature"])
         self.assertEqual(wide["rendering"]["viewport_width"], 3600)
+        self.assertEqual(wide["rendering"]["max_points_per_cell"], 12000)
+        self.assertEqual(plain["rendering"]["max_points_per_cell"], 4000)
         self.assertEqual(plain["rendering"]["viewport_width"], 1200)
         with self.assertRaises(HTTPException) as raised:
             refine(detail_width=3601)

@@ -1,3 +1,4 @@
+import { usePresentationExport, type ImageSource } from "./usePresentationExport";
 import {
   ActionIcon,
   Badge,
@@ -10,6 +11,8 @@ import {
   Progress,
   Select,
   Stack,
+  Switch,
+  Modal,
   Text,
   TextInput,
   Tooltip,
@@ -25,7 +28,6 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import {
   type BackgroundJob,
-  type PlotExportFormat,
   type PlotStyle,
 } from "../../../../api";
 import { DebouncedNumberInput } from "../../../../components/DebouncedInputs";
@@ -180,10 +182,12 @@ export function PlotHeader({
   titleNotice,
   subtitle,
   explainer,
-  onExport,
+  imageTraces,
+  onEditLegend,
+  pngTraces,
+  loadDetail,
   onDataExport,
   dataExportScopeEnabled = false,
-  getExportPreview,
   style,
   viewSize,
   layout,
@@ -198,6 +202,7 @@ export function PlotHeader({
   updatePlotEnabled = false,
   updatePlotLabel = "Update",
 }: {
+  onEditLegend?: () => void;
   analysisTitle?: string;
   tabName?: string;
   plotName: string;
@@ -207,7 +212,7 @@ export function PlotHeader({
   xAxisName?: string;
   sampleSummary?: string;
   explainer?: PlotExplainer;
-  onExport?: (format: PlotExportFormat, baseName: string, exportStyle: PlotStyle) => void;
+
   onDataExport?: (
     baseName: string,
     exportStyle: PlotStyle,
@@ -215,7 +220,7 @@ export function PlotHeader({
   ) => void;
   /** Time/Capacity can export either the full series or the current plot range. */
   dataExportScopeEnabled?: boolean;
-  getExportPreview?: (exportStyle: PlotStyle) => Promise<string | null>;
+
   style?: PlotStyle;
   viewSize?: { width: number; height: number } | null;
   layout?: Partial<Plotly.Layout>;
@@ -235,7 +240,7 @@ export function PlotHeader({
   updatePlotEnabled?: boolean;
   /** `Save as` for new drafts; `Update` for edited saved plots. */
   updatePlotLabel?: string;
-}) {
+} & ImageSource) {
   const persistedExportStyle = normalizePlotStyle(style);
   const persistedStyleSignature = JSON.stringify(persistedExportStyle);
   const [exportStyle, setExportStyleState] = useState<PlotStyle>(
@@ -255,7 +260,11 @@ export function PlotHeader({
   const [dataExportScope, setDataExportScope] = useState<PlotDataExportScope>("full_series");
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const exportPreviewSignature = JSON.stringify(exportStyle);
-  const plan = resolveExportPlan(exportStyle, viewSize ?? null, layout ?? {});
+  const image = usePresentationExport({ imageTraces, pngTraces, loadDetail }, layout ?? {}, exportStyle, plotName,
+    resolveExportPlan(exportStyle, viewSize ?? null, layout ?? {}), plotExportEnabled);
+  const { plan, preview: getExportPreview } = image;
+  const [previewError, setPreviewError] = useState("");
+  const busy = !!image.progress;
   const exportSizeProblem = plotExportSizeProblem(selectedFormat, plan);
   const setExportStyle = (fn: (style: PlotStyle) => void) => {
     setExportStyleState((current) => {
@@ -277,8 +286,8 @@ export function PlotHeader({
   }, [defaultFilenameSignature]);
   const renderedFilename = sanitizeExportFilename(filename, "plot");
   const exportPlot = () => {
-    onExport?.(selectedFormat, renderedFilename, exportStyle);
-    setExportPopoverOpen(false);
+    if (image.issue || exportSizeProblem) { setExportPopoverOpen(true); return; }
+    void image.save(renderedFilename, false, () => setExportPopoverOpen(false));
   };
   const exportData = () => {
     onDataExport?.(renderedFilename, exportStyle, dataExportScope);
@@ -288,15 +297,17 @@ export function PlotHeader({
   // live thumbnail of the actual export output (same figure, scaled down),
   // regenerated while the popover is open and settings change
   useEffect(() => {
-    if (!exportPopoverOpen || !getExportPreview || !plotExportEnabled) return;
+    setPreviewUrl(null);
+    setPreviewError("");
+    if (!exportPopoverOpen || !getExportPreview || !plotExportEnabled || image.issue) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      getExportPreview(exportStyle)
+      getExportPreview()
         .then((url) => {
           if (!cancelled) setPreviewUrl(url);
         })
-        .catch(() => {
-          if (!cancelled) setPreviewUrl(null);
+        .catch((error: Error) => {
+          if (!cancelled) { setPreviewUrl(null); setPreviewError(error.message); }
         });
     }, 250);
     return () => {
@@ -307,6 +318,9 @@ export function PlotHeader({
   }, [
     exportPopoverOpen,
     exportPreviewSignature,
+    image.choice,
+    image.issue,
+    imageTraces,
     plotExportEnabled,
     viewSize?.width,
     viewSize?.height,
@@ -320,6 +334,13 @@ export function PlotHeader({
 
   return (
     <>
+    {image.progress && image.progress.total > 0 && <Modal opened title="Preparing PNG files" onClose={image.cancel} size="sm">
+      <Stack>
+        <Text size="sm">{image.progress.done} of {image.progress.total} images</Text>
+        <Progress value={100 * image.progress.done / image.progress.total} />
+        <Button variant="default" onClick={image.cancel}>Cancel</Button>
+      </Stack>
+    </Modal>}
     <Group justify="space-between" mb="xs" align="start">
       <div>
         <Group gap={8} align="center" wrap="nowrap">
@@ -516,13 +537,14 @@ export function PlotHeader({
             </Popover>
           </Button.Group>
         )}
-        {onExport && (
+        {imageTraces && (
           <Button.Group>
             <Button
               size="xs"
               variant="default"
               leftSection={<IconDownload size={14} />}
               disabled={!plotExportEnabled}
+              loading={busy}
               onClick={exportPlot}
             >
               {selectedFormat.toUpperCase()}
@@ -532,7 +554,9 @@ export function PlotHeader({
               position="bottom-end"
               shadow="md"
               width="min(760px, calc(100vw - 24px))"
-              opened={exportPopoverOpen}
+              // Mantine popovers sit above modals. Hide the menu while the progress
+              // dialog owns input, and keep the settings available after cancellation.
+              opened={exportPopoverOpen && !busy}
               onChange={setExportPopoverOpen}
             >
               <Popover.Target>
@@ -547,7 +571,7 @@ export function PlotHeader({
                   <IconChevronDown size={14} />
                 </Button>
               </Popover.Target>
-              <Popover.Dropdown>
+              <Popover.Dropdown style={{ maxHeight: "85vh", overflowY: "auto" }}>
                 <div
                   style={{
                     display: "grid",
@@ -559,20 +583,34 @@ export function PlotHeader({
                   }}
                 >
                   {getExportPreview && plotExportEnabled && (
-                    <ExportPreviewFrame label={exportPreviewLabel(selectedFormat, plan)} url={previewUrl} />
+                    <ExportPreviewFrame label={exportPreviewLabel(selectedFormat, plan)} url={previewUrl} failure={image.issue || previewError} />
                   )}
-                  <ImageExportSettingsFields exportStyle={exportStyle} plan={plan} onChange={setExportStyle} />
+                  <ImageExportSettingsFields exportStyle={exportStyle} plan={plan} onChange={setExportStyle} disabled={busy} />
                     <Stack
                       gap="xs"
                       style={{ gridColumn: "1 / -1" }}
                     >
                       <Divider />
+                      {image.crowded && <Stack gap={4}>
+                        <Text size="sm" fw={600}>{image.matchLive
+                          ? `Legend · ${image.count} entries`
+                          : `${image.count} legend entries exceed the available space`}</Text>
+                        <Group gap="xs">
+                          {exportStyle.legend_mode === "outside" && <Button size="xs" variant={image.legend && !image.issue ? "filled" : "light"}
+                            onClick={() => image.setChoice(image.matchLive ? "fit" : "expand")}>
+                            {image.matchLive ? "Match live plot" : "Expand canvas to fit"}
+                          </Button>}
+                          {selectedFormat === "png" && <Button size="xs" variant={image.choice === "separate" ? "filled" : "light"}
+                            onClick={() => image.setChoice("separate")}>Separate legend</Button>}
+                          <Button size="xs" variant="subtle" onClick={() => { image.setChoice("fit"); setExportPopoverOpen(false); onEditLegend?.(); }}>Edit layout</Button>
+                        </Group>
+                      </Stack>}
                       <TextInput
                         label="Filename"
                         value={filename}
                         rightSection={
                           <Text size="xs" c="dimmed" style={{ pointerEvents: "none" }}>
-                            .{selectedFormat}
+                            .{image.separate ? "zip" : selectedFormat}
                           </Text>
                         }
                         rightSectionWidth={filenameSuffixWidth(`.${selectedFormat}`)}
@@ -590,11 +628,20 @@ export function PlotHeader({
                       <Button
                         fullWidth
                         leftSection={<IconDownload size={14} />}
-                        disabled={!plotExportEnabled || exportSizeProblem !== null}
+                        disabled={!plotExportEnabled || !!image.issue || busy || exportSizeProblem !== null}
                         onClick={exportPlot}
                       >
-                        Download {selectedFormat.toUpperCase()}
+                        Download {image.separate ? "PNG + legend (.zip)" : selectedFormat.toUpperCase()}
                       </Button>
+                      {selectedFormat === "png" && <>
+                        {image.legend?.outside && <Switch label="Reveal legend entries with their series"
+                          checked={image.reveal} onChange={e => image.setReveal(e.currentTarget.checked)} />}
+                        <Group justify="space-between">
+                          <Text size="xs" c="dimmed">{image.seriesCount} series · {plan.pixelWidth} × {plan.pixelHeight} px · {exportStyle.export_transparent ? "Transparent" : "Plot background"}</Text>
+                          <Button variant="light" size="xs" disabled={busy || !image.seriesCount || !!image.issue || !!exportSizeProblem}
+                            onClick={() => void image.save(renderedFilename, true, () => setExportPopoverOpen(false))}>Download PNG layers (.zip)</Button>
+                        </Group>
+                      </>}
                     </Stack>
                 </div>
               </Popover.Dropdown>

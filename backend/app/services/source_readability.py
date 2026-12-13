@@ -173,9 +173,6 @@ def clear() -> None:
         _rejection_aliases.clear()
 
 
-def reset_for_tests() -> None:
-    """Forget every remembered rejection, as a new process starts (test workers, Spec 134)."""
-    with _lock:
-        _rejections.clear()
-        _aliases.clear()
-        _rejection_aliases.clear()
+# Long-lived test workers call this hook between modules. An unrelated rejection
+# would otherwise make clear_staged_success stat the next module's source.
+reset_for_tests = clear

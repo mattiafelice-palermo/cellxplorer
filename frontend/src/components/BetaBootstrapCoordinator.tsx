@@ -43,10 +43,12 @@ export function BetaBootstrapCoordinator({
   backendReady,
   gateRequiredOnLaunch,
   onBlockingChange,
+  onLaunchPhase,
 }: {
   backendReady: boolean;
   gateRequiredOnLaunch: boolean;
   onBlockingChange?: (blocking: boolean) => void;
+  onLaunchPhase?: (title: string | null) => void;
 }) {
   const queryClient = useQueryClient();
   const tauri = isTauriApp();
@@ -507,12 +509,23 @@ export function BetaBootstrapCoordinator({
       ? !preparationContinuesInBackground
       : gateOpen);
 
+  // Only passive startup belongs on the borderless surface. A choice, error,
+  // or preparation with actions needs the full window and its existing modal.
+  const launchPhase = !enabled || preparationPending || showBlocked || errorMessage
+    ? null
+    : autoUseEligible || automaticSetup
+      ? `Opening your ${isAlpha ? "Alpha" : "Beta"} library…`
+      : showLoading ? loadingStatus.title : null;
+  useEffect(() => {
+    if (backendReady) onLaunchPhase?.(launchPhase);
+  }, [backendReady, launchPhase, onLaunchPhase]);
+
   // Report the actual UI gate, including copy preparation and restart phases.
   useEffect(() => {
     onBlockingChange?.(enabled && (modalOpen || busy));
   }, [enabled, modalOpen, busy, onBlockingChange]);
 
-  if (!enabled || !modalOpen) {
+  if (!enabled || !modalOpen || (onLaunchPhase && launchPhase)) {
     return null;
   }
 

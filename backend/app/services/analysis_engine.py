@@ -1360,6 +1360,26 @@ def _downsample_indices(
     return selected
 
 
+def time_overview_indices(settings, cycles, display_x, limit, visible, series):
+    """Same decision on the serial, indexed-worker and reusable-array paths."""
+    if (settings["x_axis"] == "time" and settings["display_mode"] == "consecutive"
+            and not settings["cycles"] and np.all(visible)
+            and ((settings["view"] == "voltage_current" and len(series) == 2)
+                 or (settings["view"] == "charge_balance" and len(series) == 3
+                     and not settings.get("balance", {}).get("show_voltage")))):
+        from .cycle_sampling import cycle_rows
+
+        take = cycle_rows(cycles, display_x, series[0],
+                          series[1] if settings["view"] == "voltage_current" else None, limit)
+        if take is not None:
+            spare = limit - len(take)
+            if spare > 1:
+                extra = _downsample_indices(len(display_x), spare, visible, series)
+                take = np.union1d(take, np.setdiff1d(extra, take)[:spare])
+            return take
+    return _downsample_indices(len(display_x), limit, visible, series)
+
+
 def time_capacity_boundary_sample_rows(raw: pd.DataFrame, source_boundaries: np.ndarray) -> np.ndarray:
     """Retain both sides of explicit boundaries before display decimation."""
     boundaries = np.asarray(source_boundaries, dtype="int64")
@@ -2288,6 +2308,8 @@ def time_capacity_display_budget(
     configured_max: int,
     viewport_width: int,
     visible_cell_count: int,
+    *,
+    detail: bool = False,
 ) -> int:
     """Return the deterministic interactive point budget for one Cell.
 
@@ -2297,7 +2319,9 @@ def time_capacity_display_budget(
     """
 
     ceiling = max(100, int(configured_max))
-    width = max(320, min(10000, int(viewport_width or 1200)))
+    # Details can cover up to three view widths. Bound the total here,
+    # after replicate groups have expanded to their actual resident Cells.
+    width = max(320, min(30000 if detail else 10000, int(viewport_width or 1200)))
     visible = max(1, int(visible_cell_count))
     candidate = int((2 * width * 6) // visible)
     return min(ceiling, max(800, candidate))
@@ -3273,9 +3297,9 @@ def compute(
                 (computation.get("fec") or {}).get("convention", "combined_throughput"),
             )
             cumulative_series.append({"x": [int(c) for c in full_history.cycle], "quantities": _jsonsafe_columns(full_history, list(cycle_throughput.STRICT_COLUMNS)), "energy_provenance": energy_provenance})
-            # Resolve only energy here; other primitive metrics retain their definitions.
+            # Verified GCPL may also supply a recorded span without calendar dates.
             metric_frame = stitched.copy()
-            for column in ("charge_energy_mwh", "discharge_energy_mwh", "energy_efficiency_pct"):
+            for column in ("charge_energy_mwh", "discharge_energy_mwh", "energy_efficiency_pct", "cycle_duration_h"):
                 if column in resolved_energy:
                     metric_frame[column] = resolved_energy[column]
             for column in cycle_throughput.STRICT_COLUMNS:
@@ -4593,13 +4617,12 @@ def compute_time_capacity(
         if exclusion_for_unit(exclusions, unit) is None
         and unit["group_id"] not in hidden_group_ids
     )
+    time_detail = refinement and settings["x_axis"] == "time"
     display_max = (
         configured_max
-        if precision == "full" or not compact or refinement
+        if precision == "full" or not compact or (refinement and not time_detail)
         else time_capacity_display_budget(
-            configured_max,
-            width,
-            visible_cell_count,
+            configured_max, viewport_width or width, visible_cell_count, detail=time_detail,
         )
     )
     if display_max_points is not None:
@@ -5454,7 +5477,10 @@ def compute_time_capacity(
             else:
                 visible_values = ~plot_mask & np.isfinite(primary_values)
             with time_capacity_path.timed_stage(cell_diagnostics, "display_downsampling"):
-                if export_rows is None:
+                if export_rows is None and not figure_export and not shade_quantities:
+                    take = time_overview_indices(settings, raw["cycle"].to_numpy(), display_x,
+                                                 display_max, visible_values, envelope_series)
+                elif export_rows is None:
                     take = _downsample_indices(
                         len(raw), display_max, visible_values, envelope_series
                     )

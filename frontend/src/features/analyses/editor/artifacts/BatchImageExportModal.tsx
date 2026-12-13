@@ -13,6 +13,7 @@ import {
   styledPlotExportPreview,
 } from "../plotting/plotExport";
 import { ExportPreviewFrame, exportPreviewLabel, ImageExportSettingsFields } from "../plotting/ImageExportControls";
+import { presentationPlan } from "../plotting/presentationPlan";
 import { normalizePlotStyle } from "../plotting/plotStyle";
 import { PLOT_STYLE_FIELD_GROUPS } from "../plotting/plotStyleGroups";
 import { buildStoredZip, storedZipSize, uniqueFileNamesFor, ZIP_MAX_BYTES } from "../plotting/storedZip";
@@ -78,7 +79,7 @@ export function BatchImageExportModal({
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewFailure, setPreviewFailure] = useState<string | null>(null);
   const [progress, setProgress] = useState<Progress | null>(null);
-  const [currentLayout, setCurrentLayout] = useState<Partial<Plotly.Layout>>({});
+  const [currentSource, setCurrentSource] = useState<SavedPlotExportSource | null>(null);
   const cancelRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const sourcesRef = useRef(new Map<string, Promise<SavedPlotExportSource>>());
@@ -91,7 +92,7 @@ export function BatchImageExportModal({
     setCommon(plots[0] ? normalizePlotStyle(savedPlotStyle(plots[0], tab)) : null);
     setPreviewUrl(null);
     setProgress(null);
-    setCurrentLayout({});
+    setCurrentSource(null);
     sourcesRef.current = new Map();
     // Only when the dialog opens or its plots change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -118,9 +119,16 @@ export function BatchImageExportModal({
   const shownStyle = useEach ? currentStyle : common;
   // The plot in the preview, with the settings it will be exported with.
   const plan = useMemo(
-    () => (currentStyle ? resolveExportPlan(currentStyle, viewSize, currentLayout) : null),
+    () => {
+      if (!currentStyle) return null;
+      const layout = currentSource?.layout ?? {};
+      const original = resolveExportPlan(currentStyle, viewSize, layout);
+      if (!currentSource) return original;
+      const traces = currentStyle.export_format === "png" ? currentSource.pngTraces : currentSource.traces;
+      return presentationPlan(traces, layout, currentStyle, original).plan;
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [JSON.stringify(currentStyle), viewSize, currentLayout],
+    [JSON.stringify(currentStyle), viewSize, currentSource],
   );
   const format = currentStyle?.export_format ?? "png";
   const previewSignature = JSON.stringify([current?.id, currentStyle]);
@@ -134,7 +142,7 @@ export function BatchImageExportModal({
       previewSource(current)
         .then(async (source) => {
           if (cancelled) return;
-          setCurrentLayout(source.layout);
+          setCurrentSource(source);
           if (source.traces.length === 0) {
             setPreviewFailure(savedPlotEmptyReason(specForSavedPlotView(baseSpec, current), current.tab, source));
             return;

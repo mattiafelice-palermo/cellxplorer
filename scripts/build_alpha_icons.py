@@ -9,7 +9,12 @@ import struct
 import sys
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image
+
+if __name__ == "__main__" and not __package__:
+    from channel_badge import render_badge
+else:
+    from scripts.channel_badge import render_badge
 
 ROOT = Path(__file__).resolve().parents[1]
 STABLE_ICON = ROOT / "frontend" / "public" / "app-icon.png"
@@ -19,7 +24,6 @@ ALPHA_DIR = ROOT / "src-tauri" / "icons-alpha"
 ALPHA_RGB = (0xB1, 0x97, 0xFC)
 BADGE_RGB = (0x70, 0x48, 0xE8)
 ICO_SIZES = (16, 24, 32, 48, 256)
-LARGE_BADGE_MIN_SIZE = 48
 STABLE_BRAND_ANCHORS = (
     (0x12, 0xB8, 0x86),
     (0x20, 0xC9, 0x97),
@@ -27,13 +31,6 @@ STABLE_BRAND_ANCHORS = (
     (0x63, 0xE6, 0xB7),
     (0x96, 0xF2, 0xD7),
 )
-
-PIXEL_FONT = {
-    "A": ("01110", "10001", "10001", "11111", "10001", "10001", "10001"),
-    "H": ("10001", "10001", "10001", "11111", "10001", "10001", "10001"),
-    "L": ("10000", "10000", "10000", "10000", "10000", "10000", "11111"),
-    "P": ("11110", "10001", "10001", "11110", "10000", "10000", "10000"),
-}
 
 
 def _distance(a: tuple[int, int, int], b: tuple[int, int, int]) -> float:
@@ -63,65 +60,8 @@ def recolor_icon(source: Path) -> Image.Image:
     return image
 
 
-def _draw_pixel_text(
-    draw: ImageDraw.ImageDraw,
-    text: str,
-    x: int,
-    y: int,
-    scale: int,
-) -> None:
-    cursor = x
-    for letter in text:
-        rows = PIXEL_FONT[letter]
-        for row_index, row in enumerate(rows):
-            for column_index, value in enumerate(row):
-                if value != "1":
-                    continue
-                x0 = cursor + column_index * scale
-                y0 = y + row_index * scale
-                draw.rectangle(
-                    (x0, y0, x0 + scale - 1, y0 + scale - 1),
-                    fill="white",
-                )
-        cursor += 6 * scale
-
-
 def render_size(base: Image.Image, size: int) -> Image.Image:
-    image = base.resize((size, size), Image.Resampling.LANCZOS)
-    draw = ImageDraw.Draw(image)
-
-    if size >= LARGE_BADGE_MIN_SIZE:
-        text = "ALPHA"
-        scale = max(1, size // 64)
-        width = (len(text) * 6 - 1) * scale
-        height = 7 * scale
-        padding_x = max(2, 2 * scale)
-        padding_y = max(1, scale)
-        margin = max(2, size // 32)
-        right = size - margin - 1
-        bottom = size - margin - 1
-        left = right - width - 2 * padding_x
-        top = bottom - height - 2 * padding_y
-        draw.rounded_rectangle(
-            (left, top, right, bottom),
-            radius=max(1, size // 32),
-            fill=BADGE_RGB + (255,),
-        )
-        _draw_pixel_text(draw, text, left + padding_x, top + padding_y, scale)
-    else:
-        text = "A"
-        scale = 1 if size <= 24 else 2
-        width = 5 * scale
-        height = 7 * scale
-        padding = 1
-        right = size - 1
-        bottom = size - 1
-        left = right - width - 2 * padding
-        top = bottom - height - 2 * padding
-        draw.rectangle((left, top, right, bottom), fill=BADGE_RGB + (255,))
-        _draw_pixel_text(draw, text, left + padding, top + padding, scale)
-
-    return image
+    return render_badge(base, size, "ALPHA", BADGE_RGB)
 
 
 def write_rgba(image: Image.Image, destination: Path) -> None:

@@ -48,6 +48,7 @@ export function numericTraceExtent(
       continue;
     }
     for (const rawValue of values as Iterable<unknown>) {
+      if (rawValue == null || rawValue === "") continue;
       const value = typeof rawValue === "number" ? rawValue : Number(rawValue);
       if (!Number.isFinite(value)) continue;
       min = Math.min(min, value);
@@ -55,6 +56,17 @@ export function numericTraceExtent(
     }
   }
   return Number.isFinite(min) && Number.isFinite(max) ? [min, max] : undefined;
+}
+
+/** Keep sub-second timing jitter in perspective. Never round the trace or the export. */
+export function timeAxisRange(quantity: string, axis: PlotAxisStyle, extent?: [number, number]): AxisOverrides {
+  if (!extent || axis.mode !== "auto" || axis.type === "log" || axis.tick_mode !== "auto" ||
+      !["cycle_duration", "charge_time", "discharge_time", "cv_charge_time"].includes(quantity)) return {};
+  const [lo, hi] = extent;
+  if (lo < 0 || hi <= 0 || (hi - lo) * 3600 >= 1) return {};
+  const mid = (lo + hi) / 2;
+  const pad = Math.max(mid * 0.01, 1 / 3600);
+  return { autorange: false, range: [Math.max(0, mid - pad), mid + pad] };
 }
 
 /** Give an explicit auto-fit range a small margin around visible trace data. */

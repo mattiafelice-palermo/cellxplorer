@@ -272,7 +272,9 @@ test("export settings do not dirty a saved-view signature", () => {
     "utf8",
   );
   assert.doesNotMatch(headerSource, /updateStyle/);
-  assert.match(headerSource, /onExport\?\.\(selectedFormat, renderedFilename, exportStyle\)/);
+  assert.match(headerSource, /usePresentationExport\(\{ imageTraces, pngTraces, loadDetail \}, layout \?\? \{\}, exportStyle, plotName/);
+  assert.match(headerSource, /image\.save\(renderedFilename, false,/);
+  assert.match(headerSource, /image\.save\(renderedFilename, true,/);
   assert.match(headerSource, /onDataExport\?\.\(renderedFilename, exportStyle, dataExportScope\)/);
 });
 

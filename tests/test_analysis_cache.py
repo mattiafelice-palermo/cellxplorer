@@ -683,7 +683,7 @@ class AnalysisCacheTests(_CacheRootCase):
         self.assertNotEqual(specs, specs_legacy)
 
     def test_time_capacity_result_schema_version_only_invalidates_time_capacity_results(self):
-        self.assertEqual(analysis_cache.RESULT_SCHEMA_VERSIONS["time_capacity"], 20)
+        self.assertEqual(analysis_cache.RESULT_SCHEMA_VERSIONS["time_capacity"], 21)
         spec = {
             "selection": {"units": []},
             "computation": {},

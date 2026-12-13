@@ -111,6 +111,34 @@ therefore renders its normal shell immediately, retries connectivity and transie
 and lets the backend compatibility middleware remain authoritative. Do not reintroduce a global
 startup gate merely to hide short sidecar startup time.
 
+The desktop shell creates the main WebView hidden. Only manual launch creates a second,
+undecorated `splash` WebView. Vite emits `splash.html` from the part of `frontend/index.html`
+before the React root, with the same branding replacements. Keep that part self-contained.
+It must never start another query client or issue API requests. The browser build uses the
+sibling of `#root` directly. The desktop main WebView skips that animation and mounts the app
+while inert. `useLaunchSplash.ts` relays only passive phase titles from the existing setup
+coordinator via BroadcastChannel. A dialog, recovery screen or completed check releases the
+shell exactly once. Native `finish_startup` does nothing without a splash, including on
+`--hidden` launches and later tray restores. Keep handoff independent of list loading and warmup.
+
+TanStack Query's `networkMode: "always"` bypasses connectivity checks but still pauses retries
+when the main document is hidden. During native launch only, explicitly enable focus and
+restore the normal visibility policy on handoff. Otherwise a single early connection refusal
+can leave both windows waiting for each other. Test with the main document hidden for the
+entire startup, including a refused request, and verify one handoff without a focus event.
+The Alpha and Beta icon files already contain lettering. Use the plain mark as a mask
+and a separate text label at UI sizes to avoid a second badge. For the native window and
+tray, use the small frames extracted from the channel ICO by `src-tauri/build.rs`.
+Passing the 256 px artwork to the runtime icon APIs shrinks the entire channel name into
+the space reserved for a single initial.
+
+For the database-status query, TanStack Query distinguishes a pending result from an active
+fetch. After a refused first request, hiding the page can pause retries. A paused query can have
+no data and `isLoading === false` while `isPending === true`. Test launch recovery by refusing the
+first status request, holding the document hidden through the retry delay, restoring the service
+and dispatching the visibility change. Check the alert **during** the pause as well as after the
+second request. Testing only the final visible screen misses a premature connection error.
+
 ## AI connector boundary (Spec 126.1)
 
 AI clients (MCP) reach the library only through `/api/mcp/...`, and only while Settings → AI

@@ -322,7 +322,17 @@ class FigureStyle(_Strict):
         ]
         | None
     ) = Field(None, description="legend_mode inside: where in the plot ('custom' uses legend_custom_x/y).")
-    legend_orientation: Literal["h", "v"] | None = None
+    legend_orientation: Literal["auto", "h", "v"] | None = None
+    legend_align: Literal["start", "center", "end"] | None = None
+    legend_columns: int | None = Field(None, ge=0, le=12)
+    legend_row_gap: int | None = Field(None, ge=0, le=32)
+    legend_gap: int | None = Field(None, ge=8, le=80)
+    legend_bg: str | None = Field(None, pattern=HEX.pattern)
+    legend_opacity: float | None = Field(None, ge=0, le=1)
+    legend_border: bool | None = None
+    legend_padding: int | None = Field(None, ge=0, le=32)
+    legend_entry_width: int | None = Field(None, ge=0, le=600)
+    export_transparent: bool | None = None
     legend_custom_x: float | None = Field(None, ge=0, le=1)
     legend_custom_y: float | None = Field(None, ge=0, le=1)
     # Titles and axes
@@ -377,7 +387,8 @@ _SIMPLE_FIELDS = (
     "ce_opacity",
     "tick_font_size", "axis_title_size", "legend_font_size",
     "legend_mode", "legend_side", "legend_inside_position", "legend_orientation", "legend_custom_x",
-    "legend_custom_y",
+    "legend_custom_y", "legend_entry_width",
+    "legend_align", "legend_columns", "legend_row_gap", "legend_gap", "legend_bg", "legend_opacity", "legend_border", "legend_padding", "export_transparent",
     "show_grid", "show_zero_line", "show_frame", "frame_color", "frame_width", "tick_marks",
     "plot_bgcolor", "paper_bgcolor",
 )  # fmt: skip

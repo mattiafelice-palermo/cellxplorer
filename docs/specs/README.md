@@ -1,5 +1,18 @@
 # Feature specs
 
+- [135 — Startup recovery, analysis navigation, import and Cycles accuracy](135-startup-import-and-discharge-energy.md).
+  **Implemented through Alpha.94.** Includes the three follow-up children below.
+  [Classic borderless splash](assets/135-classic.png) with Crosscurrent at 1.3× and one fading status line.
+  - [135.1 — Presentation PNGs, larger text and legend layout](135.1-presentation-pngs-and-legends.md).
+    **Implemented and reviewed through Alpha.85.** Transparent PNGs, aligned layers and full series names in live and exported legends.
+    Review document: [135.1 verification and screenshots](reviews/135.1-presentation-pngs-and-legends-review.md).
+  - [135.2 — Desktop frame and adaptive time plots](135.2-desktop-and-adaptive-rendering.md).
+    **Implemented and reviewed through Alpha.94.** Two-row desktop header, Iris and Inset, Frost analysis tabs, scrolling, adaptive time plots and setup window ownership.
+    Review document: [135.2 verification and screenshots](reviews/135.2-desktop-and-adaptive-rendering-review.md).
+  - [135.3 — Tide What’s new tour](135.3-tide-whats-new.md).
+    **Alpha.88.** Five interactive features, performance measurements and grouped bug fixes.
+    Review document: [135.3 verification and screenshots](reviews/135.3-tide-whats-new-review.md).
+
 - [134 — Fast tests and one preflight](134-fast-tests-and-one-preflight.md).
   **Alpha.82 on main, parent open.** Children share `codex/134-preflight`.
   [134.3 routine local preflight](reviews/134-fast-tests-and-one-preflight-review.md#verified-routine-preflight) met the revised 30 s target at 18.23 s median. The 134.3 fresh full baseline took 114.24 s.
@@ -992,6 +1005,9 @@ Rules:
 - [040.4-canonical-multi-voltage-path-review.md](reviews/040.4-canonical-multi-voltage-path-review.md)
 - [040.5-existing-format-regression-and-architecture-closure-review.md](reviews/040.5-existing-format-regression-and-architecture-closure-review.md)
 - [042-parser-identity-upgrade-preparation-review.md](reviews/042-parser-identity-upgrade-preparation-review.md)
+- [135.3-tide-whats-new-review.md](reviews/135.3-tide-whats-new-review.md)
+- [135.2-desktop-and-adaptive-rendering-review.md](reviews/135.2-desktop-and-adaptive-rendering-review.md)
+- [135.1-presentation-pngs-and-legends-review.md](reviews/135.1-presentation-pngs-and-legends-review.md)
 
 ## Index
 

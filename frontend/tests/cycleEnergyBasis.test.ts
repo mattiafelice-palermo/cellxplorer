@@ -30,6 +30,9 @@ test("shared image and saved-plot layouts qualify only visible calculated energy
   const traces = [{ x: [1], y: [1], customdata: [["charge: calculated net ∫V dQ"]] }] as unknown as Plotly.Data[];
   assert.equal(withCycleEnergyNotice({}, traces, "charge_energy").annotations?.[0].text, "Calculated net energy ⓘ");
   assert.match(withCycleEnergyNotice({}, traces, "charge_energy").annotations?.[0].hovertext ?? "", /signed cell voltage/);
+  assert.doesNotMatch(withCycleEnergyNotice({}, traces, "charge_energy").annotations?.[0].hovertext ?? "", /voltage dip/);
+  const discharge = [{ x: [1], y: [5.05], customdata: [["discharge: calculated net ∫V dQ"]] }] as unknown as Plotly.Data[];
+  assert.match(withCycleEnergyNotice({}, discharge, "discharge_energy").annotations?.[0].hovertext ?? "", /voltage dip/);
   assert.equal(withCycleEnergyNotice({}, traces, "fec").annotations, undefined);
   assert.equal(withCycleEnergyNotice({}, [{ ...traces[0], visible: "legendonly" }], "charge_energy").annotations, undefined);
   assert.equal(withCycleEnergyNotice({}, [{ ...traces[0], y: [null] }] as Plotly.Data[], "charge_energy").annotations, undefined);

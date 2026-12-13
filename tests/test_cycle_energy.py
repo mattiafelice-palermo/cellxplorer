@@ -41,6 +41,51 @@ class CycleEnergyTests(unittest.TestCase):
         self.assertEqual(totals.fec.iloc[0], 1)
         self.assertEqual(provenance["charge"][0]["basis"], "calculated")
 
+    def test_programmed_gcpl_duration_uses_only_complete_contiguous_clock(self):
+        raw = self.raw().assign(cycle_complete=True)
+        raw.loc[3:, "total_time_s"] += 30  # include the recorded pause
+        # Resolve all three cases together so native and cross-source rules
+        # must be applied per cycle even within the same recording.
+        recording = pd.concat([raw] * 3, ignore_index=True)
+        recording["cycle"] = np.repeat([1, 2, 3], len(raw))
+        recording["record_index"] = np.arange(len(recording))
+        recording["total_time_s"] += (recording.cycle - 1) * 36
+        summary = calc.per_cycle(recording)
+        self.assertTrue(summary.cycle_duration_h.isna().all())
+        summary.loc[summary.cycle == 2, "cycle_duration_h"] = 1.5
+        summary.attrs["cross_source_gcpl_cycle_ids"] = [3]
+        result, _, _ = self.resolve(recording, summary=summary)
+        self.assertEqual(result.cycle.tolist(), [1, 2, 3])
+        self.assertAlmostEqual(result.cycle_duration_h.iloc[0], 35 / 3600)
+        self.assertTrue(pd.isna(result.start_timestamp.iloc[0]))
+        self.assertTrue(pd.isna(summary.cycle_duration_h.iloc[0]))
+        self.assertEqual(result.cycle_duration_h.iloc[1], 1.5)
+        self.assertTrue(pd.isna(result.cycle_duration_h.iloc[2]))
+        for field, value in (("record_index", 99), ("total_time_s", np.nan),
+                             ("total_time_s", -1), ("cycle_complete", False),
+                             ("segment", 1), ("mpr_acquisition_segment", 2)):
+            with self.subTest(field=field, value=value):
+                broken = raw.copy()
+                if field not in broken:
+                    broken[field] = 1
+                broken.loc[3, field] = value
+                self.assertIsNone(energy.recorded_duration_h(broken))
+
+    def test_discharge_first_plateau_can_outweigh_a_deeper_dip(self):
+        # Compare all three plateaus in one acquisition with the same discharge capacity.
+        raw = self.raw().iloc[[3, 4, 4, 5, 0, 1, 2] * 3].reset_index(drop=True)
+        raw["cycle"] = np.repeat([1, 2, 3], 7)
+        raw["record_index"] = range(len(raw))
+        raw["total_time_s"] = np.arange(len(raw), dtype=float)
+        raw["discharge_capacity_mah"] = [0., 1., 3., 4., 0., 0., 0.] * 3
+        raw.loc[raw.current_ma < 0, "voltage_v"] = [1.2] * 4 + [1.3, 1.3, 1.3, 1.0] + [1.3, 1., 1., 1.]
+        result, _, provenance = self.resolve(raw)
+        self.assertEqual(result.cycle.tolist(), [1, 2, 3])
+        self.assertEqual(result.discharge_capacity_mah.tolist(), [4, 4, 4])
+        for i, expected in enumerate((4.8, 5.05, 4.15)):
+            self.assertAlmostEqual(result.discharge_energy_mwh.iloc[i], expected)
+            self.assertEqual(provenance["discharge"][i]["basis"], "calculated")
+
     def test_signed_cancellation_and_negative_net(self):
         raw = self.raw()
         raw.loc[:2, "voltage_v"] = [3, -1, 3]

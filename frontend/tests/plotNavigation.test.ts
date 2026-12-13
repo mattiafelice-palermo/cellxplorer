@@ -218,7 +218,7 @@ test("the Continuous margin keeps the overview's identity and never shows a part
   // A refill during a pan, and every margin-widened request, is one request shown only when
   // complete: chunks run in cycle order, so a widened range's first chunk is the off-screen
   // left margin and would blank the view (review finding 1).
-  assert.match(source, /const chunks = reveal && !panMarginEligible \? timeCapacityRefinementChunks\(cycleRange\) : \[cycleRange\];/);
+  assert.match(source, /const chunks = reveal && cfg.x_axis !== "time" \? timeCapacityRefinementChunks\(cycleRange\) : \[cycleRange\];/);
   // Coverage is recorded with each accepted response; one request means only once complete.
   assert.match(source, /setRefinedResult\(streamed\);\s*refinementCoverageRef\.current = coverage;/);
   // A refill landing during a gesture is held and shown when the gesture settles.

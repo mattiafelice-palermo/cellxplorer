@@ -40,7 +40,6 @@ import {
   type AnalysisSpec,
   type CellProtocol,
   type CellSummary,
-  type PlotExportFormat,
   type PlotStyle,
   type SeriesStyleOverride,
   type SeriesStyleRule,
@@ -50,8 +49,6 @@ import {
 import { simpleCartesianLayout } from "../../plotting/plotLayout";
 import {
   downloadDataExport,
-  downloadStyledPlotExport,
-  styledPlotExportPreview,
   tracesToColumns,
 } from "../../plotting/plotExport";
 import { PlotHeader } from "../../plotting/PlotHeader";
@@ -874,8 +871,7 @@ export function StepsPlotCard({
   const rememberPlotDiv = (graphDiv: unknown) => {
     const element = graphDiv as HTMLElement;
     plotDivRef.current = element;
-    const rect = element.getBoundingClientRect();
-    const next = { width: Math.round(rect.width), height: Math.round(rect.height) };
+    const next = { width: element.clientWidth, height: layout.height ?? element.clientHeight };
     setPlotSize((current) =>
       current && current.width === next.width && current.height === next.height
         ? current
@@ -952,32 +948,6 @@ export function StepsPlotCard({
     [data, spec],
   );
 
-  const exportPlot = async (
-    format: PlotExportFormat,
-    baseName: string,
-    exportStyle: PlotStyle = style,
-  ) => {
-    try {
-      await downloadStyledPlotExport(
-        traces,
-        layout,
-        exportStyle,
-        plotName,
-        format,
-        baseName,
-        plotSize,
-      );
-    } catch (error) {
-      notifications.show({
-        message: error instanceof Error ? error.message : "Plot export failed.",
-        color: "red",
-      });
-    }
-  };
-
-  const getExportPreview = (exportStyle: PlotStyle = style) =>
-    styledPlotExportPreview(traces, layout, exportStyle, plotName, plotSize);
-
   const handleDataExport = async (baseName: string, exportStyle: PlotStyle = style) => {
     try {
       await downloadDataExport(tracesToColumns(traces, layout), exportStyle, baseName);
@@ -1004,9 +974,9 @@ export function StepsPlotCard({
           quantityName={yLabel}
           xAxisName={style.x_title ?? defaultXTitle}
           sampleSummary={`${traces.length} ${traces.length === 1 ? "series" : "series"}`}
-          onExport={exportPlot}
+          onEditLegend={() => plotEditing.plotEditing.onEdit({ kind: "legend" })}
+          imageTraces={traces}
           onDataExport={handleDataExport}
-          getExportPreview={getExportPreview}
           style={style}
           edited={edited}
           onNewPlot={onNewPlot}
@@ -1067,6 +1037,13 @@ export function StepsPlotCard({
                 data={traces}
                 layout={layout}
                 config={plotConfig}
+                legendStyle={style}
+                onLegendMove={(x, y) => update((draft) => writeScopedStyle(draft, "steps", (next) => {
+                  next.legend_mode = "inside";
+                  next.legend_inside_position = "custom";
+                  next.legend_custom_x = x;
+                  next.legend_custom_y = y;
+                }))}
                 onReferenceLabelMove={(moves) => update((draft) => writeScopedStyle(draft, "steps", (next) => applyReferenceLabelMoves(next, moves)))}
                 style={{ width: "100%", height: 470 }}
                 useResizeHandler

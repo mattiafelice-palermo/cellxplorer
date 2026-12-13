@@ -443,10 +443,11 @@ dependencies = [
 
 [[package]]
 name = "cellxplorer"
-version = "0.29.0-alpha.82"
+version = "0.29.0-alpha.95"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
+ "ico",
  "minisign-verify",
  "notify-rust",
  "rusqlite",

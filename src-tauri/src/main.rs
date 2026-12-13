@@ -24,7 +24,6 @@ use std::thread;
 use std::time::Duration;
 
 use tauri::{
-    image::Image,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager, WindowEvent,
@@ -56,47 +55,58 @@ unsafe extern "system" {
 struct PendingDeepLink(Mutex<Option<String>>);
 
 #[cfg(target_os = "windows")]
-fn set_dwm_color(hwnd: *mut std::ffi::c_void, attribute: u32, color: u32) {
+fn set_dwm_attribute(hwnd: *mut std::ffi::c_void, attribute: u32, value: u32) {
     unsafe {
         let _ = DwmSetWindowAttribute(
             hwnd,
             attribute,
-            &color as *const u32 as *const std::ffi::c_void,
+            &value as *const u32 as *const std::ffi::c_void,
             std::mem::size_of::<u32>() as u32,
         );
     }
 }
 
 #[cfg(target_os = "windows")]
-fn apply_window_frame_color_to_hwnd(hwnd: *mut std::ffi::c_void, channel: AppChannel) {
-    let frame_color = channel.frame_color_bgr();
+fn apply_window_frame(hwnd: *mut std::ffi::c_void, channel: AppChannel, decorated: bool) {
     const WHITE: u32 = 0x00ff_ffff;
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWCP_ROUND: u32 = 2;
     const DWMWA_BORDER_COLOR: u32 = 34;
     const DWMWA_CAPTION_COLOR: u32 = 35;
     const DWMWA_TEXT_COLOR: u32 = 36;
 
-    set_dwm_color(hwnd, DWMWA_BORDER_COLOR, frame_color);
-    set_dwm_color(hwnd, DWMWA_CAPTION_COLOR, frame_color);
-    set_dwm_color(hwnd, DWMWA_TEXT_COLOR, WHITE);
+    const DWMWA_COLOR_NONE: u32 = 0xffff_fffe;
+    const DWMWA_COLOR_DEFAULT: u32 = 0xffff_ffff;
+    // DWM handles the square maximized/snap state. Older Windows ignores
+    // unsupported attributes. Only the native startup caption gets a tint.
+    set_dwm_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
+    set_dwm_attribute(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
+    let (caption, text) = if decorated {
+        (channel.frame_color_bgr(), WHITE)
+    } else {
+        (DWMWA_COLOR_DEFAULT, DWMWA_COLOR_DEFAULT)
+    };
+    set_dwm_attribute(hwnd, DWMWA_CAPTION_COLOR, caption);
+    set_dwm_attribute(hwnd, DWMWA_TEXT_COLOR, text);
 }
 
 #[cfg(target_os = "windows")]
 fn apply_webview_window_frame_color(window: &tauri::WebviewWindow, channel: AppChannel) {
     if let Ok(hwnd) = window.hwnd() {
-        apply_window_frame_color_to_hwnd(hwnd.0 as *mut std::ffi::c_void, channel);
+        apply_window_frame(hwnd.0, channel, window.is_decorated().unwrap_or(false));
     }
 }
 
 #[cfg(target_os = "windows")]
 fn apply_native_window_frame_color(window: &tauri::Window, channel: AppChannel) {
     if let Ok(hwnd) = window.hwnd() {
-        apply_window_frame_color_to_hwnd(hwnd.0 as *mut std::ffi::c_void, channel);
+        apply_window_frame(hwnd.0, channel, window.is_decorated().unwrap_or(false));
     }
 }
 
 fn apply_window_icon(window: &tauri::WebviewWindow, channel: AppChannel) {
-    let icon = Image::new(channel.window_icon_rgba(), 256, 256);
-    let _ = window.set_icon(icon);
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let _ = window.set_icon(channel.small_icon(scale));
 }
 
 fn finish_window_branding(window: &tauri::WebviewWindow, channel: AppChannel) {
@@ -106,10 +116,60 @@ fn finish_window_branding(window: &tauri::WebviewWindow, channel: AppChannel) {
 }
 
 fn show_main_window(app: &AppHandle) {
+    if let Some(splash) = app.get_webview_window("splash") {
+        let _ = splash.unminimize();
+        let _ = splash.set_focus();
+        return;
+    }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+    }
+}
+
+// Only a manual launch owns a splash. A late response, reload, or --hidden
+// startup must never bring a window back from the tray.
+#[tauri::command]
+fn finish_startup(app: AppHandle) -> Result<(), String> {
+    let Some(splash) = app.get_webview_window("splash") else {
+        return Ok(());
+    };
+    let main = app.get_webview_window("main").ok_or("Missing main window")?;
+    let focused = splash.is_focused().unwrap_or(false);
+    main.show().map_err(|e| e.to_string())?;
+    splash.destroy().map_err(|e| e.to_string())?;
+    if focused {
+        let _ = main.set_focus();
+    }
+    Ok(())
+}
+
+fn show_startup(app: &AppHandle, channel: AppChannel) {
+    // The transparent margin accommodates the shadow of the 528 × 308 card.
+    let splash = tauri::WebviewWindowBuilder::new(
+        app, "splash", tauri::WebviewUrl::App("splash.html".into()),
+    )
+    .title(channel.product_name())
+    .inner_size(576.0, 356.0)
+    .center()
+    .decorations(false)
+    .resizable(false)
+    .maximizable(false)
+    .shadow(false)
+    .transparent(true)
+    .build();
+    match splash {
+        Ok(window) => {
+            apply_window_icon(&window, channel);
+            // Fail open if WebView2 cannot deliver the frontend handoff.
+            let handle = app.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_secs(35));
+                let _ = finish_startup(handle);
+            });
+        }
+        Err(_) => show_main_window(app),
     }
 }
 
@@ -612,7 +672,19 @@ fn main() {
         }
     }
 
-    let context = tauri::generate_context!();
+    let mut context = tauri::generate_context!();
+    // Hide before WebView2 creates the decorated window to avoid a white flash.
+    for window in &mut context.config_mut().app.windows {
+        if window.label == "main" {
+            window.visible = false;
+            // Tao's undecorated shadow reserves a 1–2 px native caption strip
+            // above WebView2. Keep edge resizing without that inset.
+            #[cfg(target_os = "windows")]
+            {
+                window.shadow = false;
+            }
+        }
+    }
     let channel = AppChannel::from_identifier(context.config().identifier.as_str())
         .expect("unsupported application identifier");
     let start_hidden = std::env::args().any(|arg| arg == "--hidden");
@@ -662,6 +734,7 @@ fn main() {
             backend_api_token,
             is_autostart_enabled,
             is_main_window_visible,
+            finish_startup,
             open_app_folder,
             open_download,
             copy_download_file,
@@ -718,6 +791,9 @@ fn main() {
             }
             let (_rx, child) = command.spawn()?;
             app.manage(BackendChild(Mutex::new(Some(child))));
+            if !start_hidden {
+                show_startup(app.handle(), app_channel);
+            }
 
             let open_label = format!("Open {}", app_channel.product_name());
             let open_item = MenuItem::with_id(app, "open", open_label, true, None::<&str>)?;
@@ -734,8 +810,9 @@ fn main() {
             let menu =
                 Menu::with_items(app, &[&open_item, &maintain_item, &separator, &quit_item])?;
 
+            let tray_scale = app.primary_monitor().ok().flatten().map(|m| m.scale_factor()).unwrap_or(1.0);
             TrayIconBuilder::with_id("cellxplorer-tray")
-                .icon(app.default_window_icon().expect("application icon").clone())
+                .icon(app_channel.small_icon(tray_scale))
                 .tooltip(app_channel.product_name())
                 .menu(&menu)
                 .show_menu_on_left_click(false)
@@ -778,13 +855,6 @@ fn main() {
 
             if let Some(window) = app.get_webview_window("main") {
                 finish_window_branding(&window, app_channel);
-                if start_hidden {
-                    let _ = window.hide();
-                } else {
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
             }
             if let Some(url) = initial_deep_link.clone() {
                 queue_deep_link(app.handle(), app_channel, url);
@@ -792,6 +862,13 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == "splash" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.destroy();
+                }
+                return;
+            }
             #[cfg(target_os = "windows")]
             if matches!(
                 event,

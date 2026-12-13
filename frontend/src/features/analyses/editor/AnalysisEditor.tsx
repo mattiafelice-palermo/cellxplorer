@@ -50,6 +50,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   IconActivity,
   IconArrowsSort,
+  IconArrowUp,
   IconBolt,
   IconChartLine,
   IconStack2,
@@ -446,6 +447,35 @@ function AnalysisTabHeader({
   onCommit: (value: AnalysisTabKey) => void;
 }) {
   const [visualValue, setVisualValue] = useState(value);
+  const bar = useRef<HTMLDivElement>(null);
+  const [away, setAway] = useState(false);
+
+  useEffect(() => {
+    const header = bar.current;
+    const editor = header?.closest("[data-analysis-editor]");
+    const page = header?.closest<HTMLElement>(".cx-page-scroll");
+    if (!header || !editor || !page) return;
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      if (!header.getClientRects().length) return;
+      const panel = editor.querySelector(`[data-retained-family="${value}"]`);
+      const plot = panel?.querySelector(".js-plotly-plot, [data-plot-workspace-empty]");
+      setAway(plot ? plot.getBoundingClientRect().bottom <= header.getBoundingClientRect().bottom
+        : page.scrollTop > page.clientHeight * 0.75);
+    };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(measure); };
+    const observer = new ResizeObserver(schedule);
+    observer.observe(editor);
+    observer.observe(page);
+    page.addEventListener("scroll", schedule, { passive: true });
+    schedule();
+    return () => {
+      page.removeEventListener("scroll", schedule);
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [value]);
   const frameRef = useRef<number | null>(null);
   const timerRef = useRef<number | null>(null);
 
@@ -477,7 +507,8 @@ function AnalysisTabHeader({
   };
 
   return (
-    <Tabs value={visualValue} onChange={selectTab}>
+    <div className="cx-analysis-family-bar" ref={bar}>
+    <Tabs value={visualValue} onChange={selectTab} style={{ flex: 1, minWidth: 0 }}>
       <Tabs.List>
         {TAB_DEFS.map((tab) => {
           const Icon = tab.icon;
@@ -489,6 +520,18 @@ function AnalysisTabHeader({
         })}
       </Tabs.List>
     </Tabs>
+    <Tooltip label="Back to top" disabled={!away}>
+      <ActionIcon variant="subtle" aria-label="Back to top" style={{ visibility: away ? "visible" : "hidden", flexShrink: 0 }}
+        onClick={() => {
+          bar.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
+          bar.current?.closest(".cx-page-scroll")?.scrollTo({
+            top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+          });
+        }}>
+        <IconArrowUp size={17} />
+      </ActionIcon>
+    </Tooltip>
+    </div>
   );
 }
 
@@ -678,9 +721,10 @@ function tabPlotViewSize(
   const editor = document.querySelector(`[data-analysis-editor="${analysisId}"]`);
   const panel = editor?.querySelector(`[data-retained-family="${tab}"]`);
   for (const element of Array.from(panel?.querySelectorAll<HTMLElement>(".js-plotly-plot") ?? [])) {
-    const rect = element.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) {
-      const size = { width: Math.round(rect.width), height: Math.round(rect.height) };
+    // Match the live legend's logical pixels. Each saved plot plans its own
+    // extra paper from the family height, independent of the currently open key.
+    if (element.clientWidth > 0 && element.clientHeight > 0) {
+      const size = { width: element.clientWidth, height: CARD_PLOT_HEIGHT[tab] ?? 0 };
       lastTabPlotViewSize.set(key, size);
       return size;
     }
@@ -688,7 +732,7 @@ function tabPlotViewSize(
   const remembered = lastTabPlotViewSize.get(key);
   if (remembered) return remembered;
   const empty = panel?.querySelector<HTMLElement>("[data-plot-workspace-empty]");
-  const width = empty ? empty.getBoundingClientRect().width : 0;
+  const width = empty?.clientWidth ?? 0;
   if (width <= 0) return null;
   // The card's plot fills the same Paper, inside its padding and border (25 px measured).
   return { width: Math.round(width - 25), height: CARD_PLOT_HEIGHT[tab] ?? 0 };
@@ -4461,6 +4505,7 @@ function AnalysisEditorView({
   const [saveStatus, setSaveStatus] = useState<"saved" | "saving" | "error">("saved");
   const [initialComputeReady, setInitialComputeReady] = useState(false);
   const [timeCapacityReady, setTimeCapacityReady] = useState(false);
+  const [timeDisplayLimit, setTimeDisplayLimit] = useState<number>();
   const [timeCapacityVoltageChannels, setTimeCapacityVoltageChannels] =
     useState<TimeCapacityResult["voltage_channels"]>(undefined);
   const [chargeabilityReady, setChargeabilityReady] = useState(false);
@@ -5975,6 +6020,7 @@ function AnalysisEditorView({
           update={update}
           resetAxis={resetTimeCapacityAxis}
           voltageChannels={timeCapacityVoltageChannels}
+          effectiveLimit={timeDisplayLimit}
           selectedCells={selectedTimeCapacityCells}
         />
       )}
@@ -6537,6 +6583,7 @@ function AnalysisEditorView({
                   active={activeTab === "time_capacity"}
                   onReadyChange={setTimeCapacityReady}
                   onVoltageChannelsChange={setTimeCapacityVoltageChannels}
+                  onLimitChange={setTimeDisplayLimit}
                   edited={activePlotDirty && activePlot?.tab === "time_capacity"}
                   {...newPlotHeaderProps}
                 />,

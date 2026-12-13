@@ -1,3 +1,4 @@
+import { LegendControls } from "./LegendControls";
 import {
   Accordion,
   ActionIcon,
@@ -1209,67 +1210,7 @@ export function PlotStylePanel({
                       })
                     }
                   />
-                  {style.legend_mode === "outside" ? (
-                    <Select
-                      label="Side"
-                      data={[
-                        { value: "bottom", label: "Bottom" },
-                        { value: "top", label: "Top" },
-                        { value: "left", label: "Left" },
-                        { value: "right", label: "Right" },
-                      ]}
-                      value={style.legend_side}
-                      onChange={(value) =>
-                        value &&
-                        setStyle((next) => void (next.legend_side = value as PlotStyle["legend_side"]))
-                      }
-                    />
-                  ) : (
-                    <>
-                      <Select
-                        label="Position"
-                        data={LEGEND_INSIDE_POSITION_OPTIONS}
-                        value={style.legend_inside_position}
-                        onChange={(value) =>
-                          value &&
-                          setStyle((next) => {
-                            next.legend_mode = "inside";
-                            next.legend_inside_position = value as PlotStyle["legend_inside_position"];
-                          })
-                        }
-                      />
-                      <SegmentedControl
-                        size="xs"
-                        fullWidth
-                        radius={4}
-                        data={[
-                          { value: "h", label: "Horizontal" },
-                          { value: "v", label: "Vertical" },
-                        ]}
-                        value={style.legend_orientation}
-                        onChange={(value) =>
-                          setStyle((next) => void (next.legend_orientation = value as "h" | "v"))
-                        }
-                      />
-                      <Text size="10px" c="dimmed">
-                        Drag the legend directly on the plot for a custom position. The dragged position is saved with the plot.
-                      </Text>
-                    </>
-                  )}
-                  {((style.legend_mode === "outside" && ["top", "bottom"].includes(style.legend_side)) ||
-                    (style.legend_mode !== "outside" && style.legend_orientation === "h")) && (
-                    <DebouncedNumberInput
-                      label="Legend entry width (px)"
-                      description="Use 0 for automatic sizing. Wider entries flow onto additional rows sooner."
-                      min={0}
-                      max={600}
-                      step={20}
-                      value={style.legend_entry_width}
-                      onCommit={(value) =>
-                        setStyle((next) => void (next.legend_entry_width = Math.max(0, value ?? 0)))
-                      }
-                    />
-                  )}
+                  <LegendControls style={style} change={setStyle} positions={LEGEND_INSIDE_POSITION_OPTIONS} />
                 </>
               )}
             </Stack>

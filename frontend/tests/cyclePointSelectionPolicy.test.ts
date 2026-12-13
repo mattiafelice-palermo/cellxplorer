@@ -473,6 +473,19 @@ test("inspector uses above or below space before reducing its height", () => {
   assert.equal(position.outsideViewport, false);
 });
 
+test("scrolling a selection offscreen keeps the inspector clear of the fixed header", () => {
+  const hidden = { left: 0, right: 1040, top: -420, bottom: -180 };
+  const fixed = cyclePointInspectorPosition(hidden, 1040, 740, 610, 1, 530);
+  assert.equal(fixed.outsideViewport, false);
+  assert.equal(fixed.top, 8);
+  const short = cyclePointInspectorPosition(hidden, 1040, 482, 610, 1, 530);
+  assert.equal(short.outsideViewport, true);
+  const earlier = cyclePointInspectorPosition({ ...hidden, top: -120, bottom: 120 }, 1040, 482, 610, 1, 530);
+  assert.equal(short.top + 300, earlier.top);
+  const below = cyclePointInspectorPosition({ ...hidden, top: 840, bottom: 1020 }, 1040, 740, 610, 1, 530);
+  assert.ok(below.top + 610 <= 740 - 8);
+});
+
 test("inspector permits document scrolling only when the selection leaves no usable viewport space", () => {
   const position = cyclePointInspectorPosition({ left: 0, right: 1100, top: 0, bottom: 620 }, 1100, 620, 600, 1);
   assert.equal(position.outsideViewport, true);

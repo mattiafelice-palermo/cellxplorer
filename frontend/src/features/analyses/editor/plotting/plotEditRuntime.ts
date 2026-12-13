@@ -87,7 +87,8 @@ function legendEntries(graph: HTMLElement): Element[] {
 
 function legendEntryTrace(graph: EditGraph, entry: Element): Record<string, unknown> | null {
   const datum = (entry as Element & { __data__?: Array<{ trace?: { index?: number } }> }).__data__;
-  const index = datum?.[0]?.trace?.index;
+  const index = entry.hasAttribute("data-trace-index")
+    ? Number(entry.getAttribute("data-trace-index")) : datum?.[0]?.trace?.index;
   return typeof index === "number" ? graph.data?.[index] ?? null : null;
 }
 
@@ -131,7 +132,9 @@ export function plotEditTargetAt(graph: EditGraph, x: number, y: number): PlotEd
       return { kind: "reference_line", id: reference.id };
     }
   }
-  for (const entry of legendEntries(graph)) {
+  const legend = graph.querySelector(".legend");
+  // Scrolled entries retain their off-screen DOM rectangles.
+  for (const entry of rectContains(relativeRect(legend, origin), x, y) ? legendEntries(graph) : []) {
     if (rectContains(relativeRect(entry, origin), x, y)) {
       return { kind: "series", key: plotEditSeriesKey(legendEntryTrace(graph, entry) as never) };
     }

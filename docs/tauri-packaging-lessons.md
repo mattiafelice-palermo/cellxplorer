@@ -162,6 +162,13 @@ same command with elevated sandbox permission, then continue the documented buil
   the icon from the target executable and cached it inconsistently across Start/taskbar.
   `src-tauri/nsis-hooks.nsh` rewrites Start/Desktop shortcuts after install with an explicit
   icon location: `$INSTDIR\cellxplorer.exe,0`.
+- Keep setup visible across removal. Hiding it can leave another application
+  in front even when Windows reports setup visible and restored. For interactive
+  NSIS removal the parent passes its handle before the final `_?=` argument
+  and marks its window for the duration of the wait. The generated child checks
+  the marker and sets its own GWLP_HWNDPARENT to make setup its owner. Test
+  GW_OWNER and continuous visibility during removal as well as after it.
+  Keep standalone removal and unattended updates independent of this handoff.
 - Pre-install and pre-uninstall hooks embed and execute the reusable
   `installation_process_scope.ps1` boundary together with
   `kill_installation_processes.ps1` from NSIS's private plugin directory. Keep the PowerShell

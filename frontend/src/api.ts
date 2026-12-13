@@ -1733,7 +1733,17 @@ export interface PlotStyle {
     | "bottom_center"
     | "bottom_right"
     | "custom";
-  legend_orientation: "h" | "v";
+  legend_orientation: "auto" | "h" | "v";
+  legend_align: "start" | "center" | "end";
+  legend_columns: number;
+  legend_row_gap: number;
+  legend_gap: number;
+  legend_bg: string;
+  legend_opacity: number;
+  legend_border: boolean;
+  legend_padding: number;
+  export_transparent: boolean;
+
   /** Width allocated to each horizontal legend entry; 0 lets Plotly size it. */
   legend_entry_width: number;
   /** Paper coordinates (0..1) of the legend center when legend_mode=custom. */
