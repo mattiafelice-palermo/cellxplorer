@@ -2125,82 +2125,160 @@ export function LibraryPage() {
       </Group>
 
       <Stack gap="xs">
-      <Stack gap={6} style={LIBRARY_STICKY_BAR_STYLE}>
-        <Group justify="space-between" align="center" wrap="nowrap">
-          <TextInput
-            size="sm"
-            w={220}
-            style={{ flexShrink: 0 }}
-            leftSection={<IconSearch size={15} />}
-            placeholder="Search cells"
-            value={searchInput}
-            onChange={(event) => setSearchInput(event.currentTarget.value)}
-          />
-          <Group ml="auto" justify="flex-end" gap="xs" wrap="wrap">
-          <LazyImportCellsLauncher
-            targetFolderId={null}
-            onSaved={() => {
-              qc.invalidateQueries({ queryKey: ["cells"] });
-              qc.invalidateQueries({ queryKey: ["replicate-groups"] });
-              qc.invalidateQueries({ queryKey: ["tree"] });
-            }}
-            openCellImportRef={openCellImportRef}
-            openIndexedSearchRef={openIndexedSearchRef}
-          />
-          <Menu withinPortal position="bottom-start" width="target">
-            <Menu.Target>
-              <Box component="span" display="inline-block">
-                <Button.Group>
-                  <Button
-                    variant="default"
-                    size="sm"
-                    leftSection={<IconRefresh size={15} />}
-                    loading={sourceMaintenanceBusy}
-                    disabled={!sourceMaintenanceAvailable || sourceMaintenanceBusy}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      startSourceMaintenance.mutate({ cellIds: selectedIds, updateAfterCheck: true });
-                    }}
-                  >
-                    Check and update
-                  </Button>
-                  <Button
-                    variant="default"
-                    size="sm"
-                    px={6}
-                    aria-label="Source maintenance options"
-                    disabled={!sourceMaintenanceAvailable || sourceMaintenanceBusy}
-                  >
-                    <IconChevronDown size={14} />
-                  </Button>
-                </Button.Group>
-              </Box>
-            </Menu.Target>
-            <Menu.Dropdown>
-              <Menu.Item
-                disabled={sourceMaintenanceBusy}
-                onClick={() =>
-                  startSourceMaintenance.mutate({ cellIds: selectedIds, updateAfterCheck: false })
-                }
-              >
-                Check only
-              </Menu.Item>
-            </Menu.Dropdown>
-          </Menu>
-          </Group>
-        </Group>
-        <Group gap="sm" justify="space-between" align="center" wrap="nowrap">
-          <Group gap={8} align="center" wrap="nowrap">
-            <IconDatabase size={18} color="var(--mantine-primary-color-6)" />
-            <Title order={4}>Cells</Title>
+      <Stack gap="xs" style={LIBRARY_STICKY_BAR_STYLE}>
+        <Group align="center" gap="sm">
+          <Group align="center" gap="sm" wrap="nowrap" style={{ flex: "1 1 340px", minWidth: 0 }}>
+            <Group gap={8} wrap="nowrap">
+              <IconDatabase size={18} color="var(--mantine-primary-color-6)" />
+              <Title order={4}>Cells</Title>
+            </Group>
+            <TextInput
+              size="sm"
+              style={{ flex: "1 1 220px", minWidth: 0, maxWidth: 220 }}
+              leftSection={<IconSearch size={15} />}
+              placeholder="Search cells"
+              value={searchInput}
+              onChange={(event) => setSearchInput(event.currentTarget.value)}
+            />
             {selectedCellIds.size > 0 && (
               <Badge color="var(--mantine-primary-color-6)" variant="light">
                 {selectedCellIds.size} selected
               </Badge>
             )}
           </Group>
+          <Group ml="auto" justify="flex-end" gap="xs">
+            <LazyImportCellsLauncher
+              targetFolderId={null}
+              onSaved={() => {
+                qc.invalidateQueries({ queryKey: ["cells"] });
+                qc.invalidateQueries({ queryKey: ["replicate-groups"] });
+                qc.invalidateQueries({ queryKey: ["tree"] });
+              }}
+              openCellImportRef={openCellImportRef}
+              openIndexedSearchRef={openIndexedSearchRef}
+            />
+            <Menu withinPortal position="bottom-start" width="target">
+              <Menu.Target>
+                <Box component="span" display="inline-block">
+                  <Button.Group>
+                    <Button
+                      variant="default"
+                      size="sm"
+                      leftSection={<IconRefresh size={15} />}
+                      loading={sourceMaintenanceBusy}
+                      disabled={!sourceMaintenanceAvailable || sourceMaintenanceBusy}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        startSourceMaintenance.mutate({ cellIds: selectedIds, updateAfterCheck: true });
+                      }}
+                    >
+                      Check and update
+                    </Button>
+                    <Button
+                      variant="default"
+                      size="sm"
+                      px={6}
+                      aria-label="Source maintenance options"
+                      disabled={!sourceMaintenanceAvailable || sourceMaintenanceBusy}
+                    >
+                      <IconChevronDown size={14} />
+                    </Button>
+                  </Button.Group>
+                </Box>
+              </Menu.Target>
+              <Menu.Dropdown>
+                <Menu.Item
+                  disabled={sourceMaintenanceBusy}
+                  onClick={() =>
+                    startSourceMaintenance.mutate({ cellIds: selectedIds, updateAfterCheck: false })
+                  }
+                >
+                  Check only
+                </Menu.Item>
+              </Menu.Dropdown>
+            </Menu>
+          </Group>
+        </Group>
+        {/* Keep actions mounted when nothing is selected. On narrow screens
+            pagination wraps below the actions as a group. */}
+        <Group align="center" gap="sm">
+          <Group gap="xs" align="center">
+            <Menu withinPortal position="bottom-end">
+              <Menu.Target>
+                <Button
+                  variant="default"
+                  size="xs"
+                  rightSection={<IconChevronDown size={14} />}
+                  leftSection={<IconLayersIntersect size={14} />}
+                  disabled={selectedCellIds.size === 0}
+                >
+                  Replicate
+                </Button>
+              </Menu.Target>
+              <Menu.Dropdown>
+                <Menu.Item
+                  leftSection={<IconLayersIntersect size={14} />}
+                  disabled={selectedCellIds.size < 2}
+                  onClick={() => openCreateReplicateDialog()}
+                >
+                  Group selected as replicate
+                </Menu.Item>
+                <Menu.Item
+                  leftSection={<IconLayersIntersect size={14} />}
+                  disabled={selectedCellIds.size === 0 || (replicateGroups.data ?? []).length === 0}
+                  onClick={() => {
+                    setTargetGroupId(null);
+                    setAddToGroupDialogOpen(true);
+                  }}
+                >
+                  Add selected to replicate
+                </Menu.Item>
+              </Menu.Dropdown>
+            </Menu>
+            <Button
+              variant="default"
+              size="xs"
+              leftSection={<IconChartLine size={14} />}
+              disabled={selectedCellIds.size === 0}
+              onClick={() => setNewAnalysisOpen(true)}
+            >
+              New analysis
+            </Button>
+            <Button
+              variant="default"
+              size="xs"
+              leftSection={<IconFolder size={14} />}
+              disabled={selectedCellIds.size === 0}
+              onClick={() => setPlaceCellsOpen(true)}
+            >
+              Place in folders
+            </Button>
+            <Button
+              variant="default"
+              size="xs"
+              leftSection={nextStatus === "complete" ? <IconCircleCheck size={14} /> : <IconPlayerPlay size={14} />}
+              loading={setCellStatus.isPending}
+              disabled={selectedCellIds.size === 0}
+              onClick={() => setCellStatus.mutate({ cellIds: selectedIds, cyclingStatus: nextStatus })}
+            >
+              {statusButtonLabel}
+            </Button>
+            <Tooltip label="Remove selected">
+              <ActionIcon
+                variant="default"
+                color="red"
+                size={30}
+                aria-label="Remove selected"
+                loading={removeCells.isPending}
+                disabled={selectedCellIds.size === 0}
+                onClick={confirmRemoveSelected}
+              >
+                <IconTrash size={14} />
+              </ActionIcon>
+            </Tooltip>
+          </Group>
           {filteredSortedRows.length > 0 && (
-            <Group gap="sm" align="center" wrap="nowrap">
+            <Group ml="auto" gap="sm" align="center" justify="flex-end">
               <Group gap={6} align="center" wrap="nowrap">
                 <Text size="xs" c="dimmed">
                   Per page
@@ -2225,84 +2303,6 @@ export function LibraryPage() {
             </Group>
           )}
         </Group>
-        {/* Selection actions have their own row, so the toolbar above stays
-            one short row (Spec 129 C). The row is always there, so selecting a
-            Cell never moves the table under the pointer. */}
-          <Group gap="xs" wrap="wrap">
-          <Menu withinPortal position="bottom-end">
-            <Menu.Target>
-              <Button
-                variant="default"
-                size="xs"
-                rightSection={<IconChevronDown size={14} />}
-                leftSection={<IconLayersIntersect size={14} />}
-                disabled={selectedCellIds.size === 0}
-              >
-                Replicate
-              </Button>
-            </Menu.Target>
-            <Menu.Dropdown>
-              <Menu.Item
-                leftSection={<IconLayersIntersect size={14} />}
-                disabled={selectedCellIds.size < 2}
-                onClick={() => openCreateReplicateDialog()}
-              >
-                Group selected as replicate
-              </Menu.Item>
-              <Menu.Item
-                leftSection={<IconLayersIntersect size={14} />}
-                disabled={selectedCellIds.size === 0 || (replicateGroups.data ?? []).length === 0}
-                onClick={() => {
-                  setTargetGroupId(null);
-                  setAddToGroupDialogOpen(true);
-                }}
-              >
-                Add selected to replicate
-              </Menu.Item>
-            </Menu.Dropdown>
-          </Menu>
-          <Button
-            variant="default"
-            size="xs"
-            leftSection={<IconChartLine size={14} />}
-            disabled={selectedCellIds.size === 0}
-            onClick={() => setNewAnalysisOpen(true)}
-          >
-            New analysis
-          </Button>
-          <Button
-            variant="default"
-            size="xs"
-            leftSection={<IconFolder size={14} />}
-            disabled={selectedCellIds.size === 0}
-            onClick={() => setPlaceCellsOpen(true)}
-          >
-            Place in folders
-          </Button>
-          <Button
-            variant="default"
-            size="xs"
-            leftSection={nextStatus === "complete" ? <IconCircleCheck size={14} /> : <IconPlayerPlay size={14} />}
-            loading={setCellStatus.isPending}
-            disabled={selectedCellIds.size === 0}
-            onClick={() => setCellStatus.mutate({ cellIds: selectedIds, cyclingStatus: nextStatus })}
-          >
-            {statusButtonLabel}
-          </Button>
-          <Tooltip label="Remove selected">
-            <ActionIcon
-              variant="default"
-              color="red"
-              size={30}
-              aria-label="Remove selected"
-              loading={removeCells.isPending}
-              disabled={selectedCellIds.size === 0}
-              onClick={confirmRemoveSelected}
-            >
-              <IconTrash size={14} />
-            </ActionIcon>
-          </Tooltip>
-          </Group>
       </Stack>
 
       <Stack gap="xs">
