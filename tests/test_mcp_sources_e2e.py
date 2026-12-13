@@ -581,6 +581,10 @@ class CycleValueParityTests(EndToEndBase):
         merged = self.values(env, "A")
         # A second library where the same two files were imported together as one continued cell.
         other = Env(self)
+        # Reuse the two immutable source assets before continuation inspection.
+        # The second library still imports its own files and computes its own chain.
+        for source in env.db.query(SourceFile):
+            cache_assets.build_source(cache, source.hash, other.path(source.filename))
         other.import_cells([{"name": "A", "files": [other.path("cell one.ndax"), other.path("cell three.ndax")]}])
         finish_mocked_import(other)
         together = self.values(other, "A")

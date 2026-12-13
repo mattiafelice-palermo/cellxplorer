@@ -1,8 +1,18 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import test from "node:test";
-import ts from "typescript";
+import { build } from "rolldown";
+
+// Compile the actual coordinator once with Vite's compiler. Each case still
+// evaluates the module in its own VM with fresh timers, hooks and storage.
+const { output } = await build({
+  input: fileURLToPath(new URL("../src/components/WhatsNewCoordinator.tsx", import.meta.url)),
+  external: (_, importer) => Boolean(importer),
+  transform: { define: { "import.meta.env.DEV": "false" } },
+  write: false,
+  output: { format: "cjs" },
+});
 
 /** Run the production coordinator with native IO isolated, not a second policy. */
 function harness() {
@@ -31,11 +41,8 @@ function harness() {
     "./ReleaseIntroduction.module.css": { default: {} },
     "./AppUpdateCoordinator": { useOptionalAppUpdate: () => ({ modalOpen: updating }) },
   };
-  const source = ts.transpileModule(readFileSync(new URL("../src/components/WhatsNewCoordinator.tsx", import.meta.url), "utf8").replaceAll("import.meta.env.DEV", "false"), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
   const exports: any = {};
-  runInNewContext(source, {
+  runInNewContext(output[0].code, {
     exports, require: (name: string) => { assert.ok(name in modules, name); return modules[name]; },
     document: { body: {}, querySelector: () => dialog ? {} : null },
     window: { localStorage: {}, setTimeout: (fn: () => void) => { callback = fn; return 1; }, clearTimeout: () => { callback = undefined; } },

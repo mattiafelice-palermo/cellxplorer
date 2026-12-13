@@ -992,9 +992,12 @@ class PortableAnalysisTests(unittest.TestCase):
             include_original_files=True,
             strict_original_files=True,
         )
-        manifest = portable_analysis.read_manifest(destination)
-        report = self.read_report(destination)
-        source_document = report["sources"][0]
+        # Read both the manifest and the report using the same HTML index.
+        bounds = portable_analysis._index_script_bounds(destination)
+        manifest = portable_analysis.read_manifest(destination, bounds)
+        descriptor = next(p for p in manifest["payloads"] if p["id"] == "report")
+        report_path = self._decoded_payload(destination, descriptor, bounds)
+        source_document = json.loads(report_path.read_bytes())["sources"][0]
         original_payloads = [
             payload
             for payload in manifest["payloads"]

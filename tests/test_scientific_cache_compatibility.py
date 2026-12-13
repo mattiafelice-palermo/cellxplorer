@@ -56,7 +56,11 @@ class ScientificCacheCompatibilityTests(unittest.TestCase):
         parser = parsing.current_parser_identity_for_extension(ext)
         raw = derived_frame()
         cache._publish_optimized_raw(raw, cache.raw_path(file_hash, parser), parser)
-        cycles = calc.per_cycle(raw)
+        # All variants use the same synthetic frame. Derive its expected
+        # summary once per test, but publish separate files for each version.
+        if not hasattr(self, "_expected_cycles"):
+            self._expected_cycles = calc.per_cycle(raw)
+        cycles = self._expected_cycles.copy()
         for version in versions:
             cycles.to_parquet(cache.cycles_path(file_hash, parser, version), index=False)
         # Represent an old, fully valid prepared cache without changing its science.
