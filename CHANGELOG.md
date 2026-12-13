@@ -28,6 +28,10 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.94 - 2026-12-13
+
+- Refine the frosted window frame in both themes and keep the active analysis tab accent at the bottom during tab switches.
+
 ## 0.29.0-alpha.93 - 2026-12-13
 
 - Frost analysis tabs blend into the active page, with a colored underline in light mode. The outer frame is darker in dark mode and has a more visible frosted finish in light mode.

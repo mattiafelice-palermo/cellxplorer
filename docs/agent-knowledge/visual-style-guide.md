@@ -289,6 +289,9 @@ The application shell is an invariant:
   upper inset. The analysis family toolbar uses that exact offset. The active
   Frost tab joins the page with curved corners. In light mode, inset its 2 px
   accent from the corners. Forced colors use a system highlight.
+  Transition only the tab fill with `background-color`. Animating the entire
+  `background` moves the new underline from the top left to the bottom.
+  Check its position on the first selected frame as well as after the fade.
   When testing after changing tabs, measure the visible editor. Retained
   hidden editors still have their own family toolbars in the DOM.
 - The unzoomed `.cx-page-scroll` main area owns page scrolling below the full header.

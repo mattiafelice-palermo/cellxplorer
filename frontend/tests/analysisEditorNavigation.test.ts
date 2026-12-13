@@ -32,6 +32,16 @@ test("the frame stays pinned and the workspace outline paints above full-width s
   assert.match(css, /\[data-workspace-style="inset"\]::after\s*\{[^}]*border-width: 1px;/);
 });
 
+test("the selected analysis underline stays at the bottom throughout activation", () => {
+  const css = source("../src/app.css");
+  const tabs = source("../src/features/analyses/workspace/AnalysisWorkspaceTabs.tsx");
+  assert.match(css, /\.cx-workspace-tab:is\([^)]*\)\s*\{[^}]*background-position: center bottom/);
+  const rules = css.match(/\.cx-workspace-tab\b[^{]*\{[^}]*\}/g) ?? [];
+  for (const rule of [...rules, tabs]) {
+    assert.doesNotMatch(rule, /transition:\s*[^;\n]*(?:\ball\b|\bbackground(?!-color)\b)/);
+  }
+});
+
 test("analysis editor delegates route destinations to its adapters", () => {
   const editor = source("../src/features/analyses/editor/AnalysisEditor.tsx");
   const page = source("../src/pages/AnalysisPage.tsx");

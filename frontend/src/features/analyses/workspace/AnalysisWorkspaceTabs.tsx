@@ -460,7 +460,7 @@ export function AnalysisWorkspaceTabs() {
           alignItems: "stretch",
           minWidth: 88,
           maxWidth: 230,
-          background:
+          backgroundColor:
             dragTargetId === tab.id && draggedId !== tab.id
               ? "light-dark(var(--mantine-primary-color-0), var(--mantine-primary-color-9))"
               : undefined,
@@ -472,7 +472,6 @@ export function AnalysisWorkspaceTabs() {
               : dragTargetId === tab.id
                 ? "inset 2px 0 var(--mantine-primary-color-6)"
                 : undefined,
-          transition: "background 100ms ease, box-shadow 100ms ease, opacity 100ms ease",
           cursor: draggedId === tab.id ? "grabbing" : "grab",
           userSelect: "none",
           touchAction: "none",

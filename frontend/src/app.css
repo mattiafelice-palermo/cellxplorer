@@ -12,7 +12,7 @@ body {
 html:has(.cx-shell) { overscroll-behavior-y: none; }
 
 .cx-shell {
-  --cx-frame: color-mix(in srgb, var(--mantine-primary-color-7) 1.5%, light-dark(#f6f7fa, #202023));
+  --cx-frame: color-mix(in srgb, var(--mantine-primary-color-7) 1.5%, light-dark(#eff1f7, #1e1e21));
   --cx-paper: light-dark(white, #1d1d21);
   --cx-gap: 0px;
   --cx-radius: 16px 0 0;
@@ -22,7 +22,7 @@ html:has(.cx-shell) { overscroll-behavior-y: none; }
   background-color: var(--cx-frame);
 }
 .cx-shell[data-workspace-style="inset"] {
-  --cx-frame: color-mix(in srgb, var(--mantine-primary-color-7) 2%, light-dark(#f4f5f9, #212124));
+  --cx-frame: color-mix(in srgb, var(--mantine-primary-color-7) 2%, light-dark(#edeff6, #1f1f22));
   --cx-gap: 10px;
   --cx-radius: 15px;
 }
@@ -31,14 +31,18 @@ html:has(.cx-shell) { overscroll-behavior-y: none; }
    The tile is static. No live backdrop filter over the scrolling workspace. */
 @media (forced-colors: none) and (prefers-reduced-transparency: no-preference) {
   .cx-shell {
-    --cx-glass-tint: color-mix(in srgb, var(--mantine-primary-color-5) 6%, transparent);
+    --cx-frame-tint: light-dark(
+      color-mix(in srgb, var(--mantine-primary-color-5) 11%, transparent),
+      color-mix(in srgb, var(--mantine-primary-color-5) 2.5%, transparent)
+    );
     background-image:
       url("./frame-grain.svg"),
-      linear-gradient(112deg, transparent 15%, light-dark(#fffffffa, #ffffff0d) 34%, transparent 53%),
-      radial-gradient(ellipse 42% 46% at 0% 60%, light-dark(#fffffffa, #ffffff09), transparent),
-      radial-gradient(ellipse 36% 68% at 0% 0%, var(--cx-glass-tint), transparent),
-      radial-gradient(ellipse 45% 36% at 86% 0%, var(--cx-glass-tint), transparent),
-      linear-gradient(to bottom, light-dark(#ffffff38, #ffffff03), transparent 36%, light-dark(#3734510e, #00000018));
+      linear-gradient(112deg, transparent 12%, light-dark(#fffffffa, #ffffff08) 34%, transparent 56%),
+      radial-gradient(ellipse 40% 42% at 0% 53%, light-dark(#ffffffef, #ffffff07), transparent),
+      radial-gradient(ellipse 38% 66% at 0% 0%, var(--cx-frame-tint), transparent),
+      radial-gradient(ellipse 45% 38% at 86% 0%, var(--cx-frame-tint), transparent),
+      radial-gradient(ellipse 36% 44% at 10% 110%, var(--cx-frame-tint), transparent),
+      linear-gradient(to bottom, light-dark(#ffffff26, #ffffff02), transparent 36%, light-dark(#37345106, #00000016));
   }
 }
 
@@ -324,7 +328,7 @@ html:has(.cx-shell) { overscroll-behavior-y: none; }
   .cx-workspace-tabs {
     background-image:
       linear-gradient(112deg, transparent 4%, light-dark(#ffffffde, #ffffff08) 38%, transparent 62%),
-      radial-gradient(ellipse 46% 200% at 91% 0%, var(--cx-glass-tint), transparent);
+      radial-gradient(ellipse 46% 200% at 91% 0%, color-mix(in srgb, var(--mantine-primary-color-5) 6%, transparent), transparent);
   }
 }
 .cx-workspace-tab-list {
@@ -338,11 +342,17 @@ html:has(.cx-shell) { overscroll-behavior-y: none; }
   color: light-dark(#555663, #b9b9c3);
   outline-offset: -2px;
 }
+@media (prefers-reduced-motion: no-preference) {
+  .cx-workspace-tab {
+    /* Transitioning the background shorthand moves the underline from the top. */
+    transition: background-color 100ms ease, box-shadow 100ms ease, opacity 100ms ease;
+  }
+}
 .cx-workspace-tab:hover {
-  background: light-dark(#3e31530d, #ffffff0d);
+  background-color: light-dark(#3e31530d, #ffffff0d);
 }
 .cx-workspace-tab:is([aria-selected="true"], [data-active]) {
-  background: var(--cx-paper);
+  background-color: var(--cx-paper);
   color: light-dark(var(--mantine-primary-color-8), var(--mantine-primary-color-2));
   box-shadow: 0 -1px 2px light-dark(#211b4519, #00000032);
 }
