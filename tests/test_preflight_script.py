@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from functools import cache
 from pathlib import Path
 from unittest import mock
 
@@ -66,6 +67,12 @@ class PreflightScriptTests(unittest.TestCase):
 
     def setUp(self):
         self.repo = make_repo()
+        self.addCleanup(remove_tree, self.repo)
+        # These simulated runs edit source, test and policy files only. Probe
+        # the real toolchain once per test and discard it with this checkout.
+        # Keep the actual input walks and both cache comparisons on every run.
+        self.enterContext(mock.patch.object(preflight, "frontend_toolchain_fingerprint",
+                                            new=cache(preflight.frontend_toolchain_fingerprint)))
         self.calls: list[tuple[list[str], Path, dict[str, str]]] = []
 
     def mock_run(self, command, cwd, env):
@@ -113,15 +120,15 @@ class PreflightScriptTests(unittest.TestCase):
         self.assertIn("Total preflight wall time:", stdout)
 
         version_cmd = self.command_for("check_versions.py")
+        self.assertEqual(self.calls[0][0], version_cmd)
         backend_cmd = self.command_for("run_backend_tests.py")
         frontend_cmd = self.command_for("run_backend_tests.py")
-        npm_cmds = self.npm_exec_commands()
-        self.assertEqual(len(npm_cmds), 2)
-        self.assertEqual(npm_cmds[0], [r"C:\Node\npm.cmd", "exec", "--", "tsc", "-b"])
-        self.assertEqual(
-            npm_cmds[1],
+        # Both commands must run exactly once after the version check. They
+        # run in parallel, so either worker may reach the recorder first.
+        self.assertCountEqual(self.npm_exec_commands(), [
+            [r"C:\Node\npm.cmd", "exec", "--", "tsc", "-b"],
             [r"C:\Node\npm.cmd", "exec", "--", "vite", "build"],
-        )
+        ])
         self.assertEqual(version_cmd[0], r"C:\Python\python.exe")
         self.assertEqual(backend_cmd[0], r"C:\Python\python.exe")
         self.assertEqual(backend_cmd[2], "--jobs")
@@ -132,11 +139,13 @@ class PreflightScriptTests(unittest.TestCase):
             r"C:\Node\node.exe",
         )
 
-    def test_default_backend_jobs_restores_sixteen_worker_cap(self):
+    def test_preflight_leaves_headroom_and_respects_smaller_budgets(self):
         with mock.patch.dict(os.environ, {"CELLXPLORER_PREFLIGHT_CPU_BUDGET": "16"}, clear=False):
-            self.assertEqual(preflight.default_backend_jobs(), 16)
+            self.assertEqual(preflight.default_backend_jobs(), 12)
+        with mock.patch.dict(os.environ, {"CELLXPLORER_PREFLIGHT_CPU_BUDGET": "4"}, clear=False):
+            self.assertEqual(preflight.default_backend_jobs(), 4)
 
-    def test_frontend_build_cache_skips_repeat_run(self):
+    def test_build_cache_hit_still_runs_every_frontend_test(self):
         first_code, first_stdout, _stderr = self.run_preflight(no_cache=True)
         self.assertEqual(first_code, 0)
         self.assertEqual(len(self.calls), 4)
@@ -151,7 +160,7 @@ class PreflightScriptTests(unittest.TestCase):
         self.assertEqual(second_code, 0)
         self.assertEqual(len(self.calls), 2)
         self.assertIn(preflight.SKIP_FRONTEND_BUILD_MESSAGE, second_stdout)
-        self.assertIn("--skip-frontend-tests", self.command_for("run_backend_tests.py"))
+        self.assertNotIn("--skip-frontend-tests", self.command_for("run_backend_tests.py"))
         self.assertNotIn("tsc", " ".join(" ".join(cmd) for cmd, _, _ in self.calls))
 
     def test_frontend_build_cache_invalidated_by_source_change(self):
@@ -331,6 +340,7 @@ class PreflightScriptTests(unittest.TestCase):
     def test_successful_stages_return_zero(self):
         code, stdout, _stderr = self.run_preflight(no_cache=True)
         self.assertEqual(code, 0)
+        self.assertLess(stdout.index("temporary data cleanup:"), stdout.index("Total preflight wall time:"))
         self.assertIn("PREFLIGHT PASSED", stdout)
         self.assertIn("4/4 stages completed successfully", stdout)
 
@@ -360,6 +370,35 @@ class PreflightScriptTests(unittest.TestCase):
 
 
 class PreflightRepoRootTests(unittest.TestCase):
+    def test_node_and_installed_package_changes_invalidate_both_hashes(self):
+        repo = make_repo()
+        self.addCleanup(remove_tree, repo)
+
+        def hashes():
+            return preflight.frontend_build_input_hash(repo), preflight.frontend_policy_input_hash(repo)
+
+        def assert_changed(before, after):
+            for old, new in zip(before, after, strict=True):
+                self.assertNotEqual(old, new)
+
+        with mock.patch.object(preflight, "find_node_executable", return_value="node"), \
+                mock.patch.object(preflight.subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, "v22.1.0\n")
+            first = hashes()
+            self.assertEqual(run.call_args.args[0], ["node", "--version"])
+            run.return_value = subprocess.CompletedProcess([], 0, "v22.2.0\n")
+            current = hashes()
+            assert_changed(first, current)
+            installed = repo / "frontend/node_modules"
+            for path in (".package-lock.json", "typescript/package.json", "vite/package.json"):
+                with self.subTest(path=path):
+                    target = installed / path
+                    target.parent.mkdir(exist_ok=True)
+                    target.write_text('{"version":"1.0.0"}', encoding="utf-8")
+                    updated = hashes()
+                    assert_changed(current, updated)
+                    current = updated
+
     def test_repo_root_from_script_location(self):
         self.assertEqual(preflight.repo_root(SCRIPT_PATH), ROOT)
 

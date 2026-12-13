@@ -57,7 +57,7 @@ class GoldenScienceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         try:
-            cls.env = golden_analysis_support.GoldenFixtureEnvironment.create(data_root=_MODULE_DATA_ROOT)
+            cls.env = golden_analysis_support.GoldenFixtureEnvironment.create(data_root=_MODULE_DATA_ROOT, prepared=True)
         except Exception:
             remove_tree(_MODULE_DATA_ROOT, ignore_errors=True)
             golden_analysis_support.restore_data_root_binding(_PRIOR_DATA)

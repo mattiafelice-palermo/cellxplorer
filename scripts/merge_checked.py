@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Install the local ref guard or verify and merge a branch from a clean main checkout."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import secrets
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from check_test_cost import (MAIN, STATE, GateError, display, environment, evaluate_plan, git,
+                             plan, resolve, state_dir, write_json)
+
+TICKET = "CELLXPLORER_MERGE_TICKET"
+HOOK = "reference-transaction"
+FILES = ("merge_checked.py", "check_test_cost.py", "test_cost_policy.py",
+         "run_backend_tests.py", "preflight_lock.py")
+ALIAS = "alias.merge-checked"
+HELP = "Run git status before retrying git merge-checked <branch>. See AGENTS.md, section Merge su main."
+
+
+def launcher():
+    exe = shlex.quote(Path(sys.executable).as_posix())
+    return ('!f() { d=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1; '
+            f'exec {exe} "$d/{STATE}/bin/merge_checked.py" "$@"; }}; f')
+
+
+def hook_path(root):
+    hooks = Path(git(root, "rev-parse", "--path-format=absolute", "--git-path", "hooks"))
+    if git(root, "config", "--get", "core.hooksPath", check=False).returncode != 1:
+        raise GateError("Existing core.hooksPath. Preserve it and arrange explicit integration first.")
+    if hooks.resolve() != (state_dir(root).parent / "hooks").resolve():
+        raise GateError("Unexpected hooks directory")
+    return hooks / HOOK
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def verify_installation(root):
+    state = state_dir(root)
+    manifest = json.loads((state / "installed.json").read_bytes())
+    hook = hook_path(root)
+    if (git(root, "config", "--get", ALIAS, check=False).stdout.strip() != manifest["alias"]
+            or not os.access(hook, os.X_OK) or digest(hook) != manifest[HOOK]):
+        raise GateError("Local hook or alias changed. Inspect the installation before merging.")
+    for name in FILES:
+        if digest(state / "bin" / name) != manifest[name]:
+            raise GateError(f"Installed checker changed: {name}")
+    return manifest
+
+
+def install(root):
+    state = state_dir(root)
+    hook = hook_path(root)
+    src = Path(__file__).resolve().parent
+    template = src.parent / ".githooks" / HOOK
+    hashes = {n: digest(src / n) for n in FILES}
+    hashes.update({HOOK: digest(template), "alias": launcher()})
+    if (state / "installed.json").exists():
+        if verify_installation(root) == hashes:
+            print("Local main protection is already installed.")
+            return
+        raise GateError("A different version is installed. Preserve the existing hook and review the upgrade.")
+    if (os.path.lexists(hook) or (state / "bin").exists()
+            or git(root, "config", "--get", ALIAS, check=False).returncode != 1):
+        raise GateError("Existing reference-transaction hook, checker or alias. Nothing overwritten.")
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    (state / "bin").mkdir(parents=True)
+    for name in FILES:
+        shutil.copyfile(src / name, state / "bin" / name)
+    git(root, "config", "--local", ALIAS, hashes["alias"])
+    write_json(state / "installed.json", hashes)
+    with hook.open("xb") as handle:
+        handle.write(template.read_bytes())
+    hook.chmod(hook.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    verify_installation(root)
+    print(f"Installed {hook}. Use git merge-checked <branch> from main.")
+
+
+def rejection(state, old, new):
+    try:
+        last = json.loads((state / "last.json").read_bytes())
+    except (OSError, ValueError):
+        last = {}
+    if last.get("base") == old and last.get("candidate") == new:
+        reasons = {"failed": "test falliti (tests failed)", "blocked": "limiti superati (cost check blocked)",
+                   "timeout": "timeout", "error": "verification error", "selection_error": "selection error"}
+        if last.get("status") in reasons:
+            return reasons[last["status"]]
+    return "verifica mancante (missing verification for this exact main and candidate)"
+
+
+def authorize(root, old, new):
+    # A report is evidence for an operator, never a reusable merge permit.
+    state = state_dir(root)
+    key = os.environ.get(TICKET, "")
+    if not re.fullmatch(r"[a-f0-9]{64}", key):
+        raise GateError(rejection(state, old, new))
+    path = state / "tickets" / key
+    try:
+        entry = json.loads(path.read_bytes())
+        path.unlink()
+    except (OSError, ValueError) as exc:
+        raise GateError("Missing or consumed merge verification") from exc
+    if (entry["base"] != old or entry["candidate"] != new or entry["expires"] < time.time()
+            or entry["status"] not in ("passed", "no_test_changes") or resolve(root, MAIN) != old):
+        raise GateError("Stale verification. Main or the exact candidate changed.")
+    # Only records whose candidate is reachable from main count towards later spending.
+    write_json(state / "history" / (new + ".json"), entry)
+
+
+def ready(root):
+    if git(root, "symbolic-ref", "-q", "HEAD") != MAIN:
+        raise GateError("Run the checked merge from a checkout of local main.")
+    if git(root, "status", "--porcelain", "--untracked-files=no"):
+        raise GateError("Tracked changes on main. Preserve them before merging.")
+    for marker in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge"):
+        if Path(git(root, "rev-parse", "--path-format=absolute", "--git-path", marker)).exists():
+            raise GateError(f"Operation in progress: {marker}")
+
+
+def merge(root, branch, spec=None, approval=None):
+    state = state_dir(root)
+    if not (state / "installed.json").exists():
+        raise GateError("Install the local hook with python scripts/merge_checked.py --install first.")
+    installed = verify_installation(root)
+    ready(root)
+    if branch.startswith("-") or git(root, "check-ref-format", "refs/heads/" + branch, check=False).returncode:
+        raise GateError("Expected a local branch name")
+    target = "refs/heads/" + branch
+    result = plan(root, MAIN, target, spec)
+    if result["candidate"] == result["base"]:
+        print("Already up to date.")
+        return
+    evaluate_plan(root, result, approval=approval)
+    if (resolve(root, MAIN) != result["base"] or resolve(root, target) != result["tip"]
+            or verify_installation(root) != installed):
+        result.update(status="stale", issues=["Main, the source branch or the checker changed during tests"])
+    display(result, state / "last.json")
+    if result["status"] not in ("passed", "no_test_changes"):
+        raise GateError(f"Verification {result['status']}. Main was not updated.")
+    ready(root)
+    token = secrets.token_hex(32)
+    path = state / "tickets" / token
+    entry = {key: result[key] for key in ("base", "tip", "candidate", "tree", "spec", "status")}
+    entry.update(added_ms=result["group"]["added_ms"], cumulative_ms=result["group"]["cumulative_ms"],
+                 tests=len(result.get("tests", {})), grants=result["grants"], expires=time.time() + 120)
+    write_json(path, entry)
+    try:
+        # Even a divergent feature is now a fast-forward to the exact two-parent commit tested.
+        # The prepared hook validates the actual locked old and new object IDs.
+        proc = subprocess.run(["git", "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore",
+                               "--no-edit", result["candidate"]], cwd=root,
+                              env={**environment(), TICKET: token})
+        if proc.returncode or path.exists() or resolve(root, MAIN) != result["candidate"]:
+            raise GateError("Git could not complete the checked update.")
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--install", action="store_true")
+    parser.add_argument("--spec")
+    parser.add_argument("--approval", type=Path)
+    parser.add_argument("--reference-transaction", nargs=2, help=argparse.SUPPRESS)
+    parser.add_argument("branch", nargs="?")
+    args = parser.parse_args()
+    try:
+        root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel"))
+        if args.reference_transaction:
+            authorize(root, *args.reference_transaction)
+        elif args.install:
+            install(root)
+        elif args.branch:
+            merge(root, args.branch, args.spec, args.approval)
+        else:
+            parser.error("Provide a local branch or --install")
+    except (GateError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        print(f"Merge su main: {exc}", file=sys.stderr)
+        if not args.reference_transaction:
+            print(HELP, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

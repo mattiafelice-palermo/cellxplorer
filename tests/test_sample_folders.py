@@ -188,7 +188,9 @@ class McpFolderTests(unittest.TestCase):
                 check(inner, access.structured(access.call(inner.db, "get_analysis", analysis_id=inner.in_f.id)))
 
         result = unittest.TestResult()
-        Case().run(result)
+        # A bare TestCase.run skips the library and parser class fixtures.
+        unittest.TestSuite([Case()]).run(result)
+        self.assertEqual(result.testsRun, 1)
         self.assertEqual(result.errors + result.failures, [], result.errors + result.failures)
 
     def test_folder_names_per_sample(self):

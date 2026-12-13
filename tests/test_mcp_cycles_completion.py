@@ -69,6 +69,11 @@ class CompletionBase(ReadToolsBase):
 
     def setUp(self):
         super().setUp()
+        self.cell4 = self.db.query(Cell).filter_by(name="cell-c4").one()
+        self.group2 = self.db.query(ReplicateGroup).filter_by(name="Group-H").one()
+
+    def _seed_library(self, db):
+        super()._seed_library(db)
         cell = Cell(name="cell-c4")
         self.db.add(cell)
         self.db.flush()

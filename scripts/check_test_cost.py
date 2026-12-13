@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+"""Measure a proposed merge in private local clones. This command never authorizes a ref update."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from preflight_lock import preflight_lock
+from test_cost_policy import (GateError, REPETITIONS, decode, evaluate, module_name, policy,
+                              policy_changes, positive, select)
+
+STATE = "cellxplorer-merge"
+MAIN = "refs/heads/main"
+
+
+def environment():
+    # Shell aliases and Git hooks export repository-local settings. A child Git in
+    # a disposable clone must not operate on the caller's index or refs.
+    return {k: v for k, v in os.environ.items()
+            if not k.startswith(("GIT_", "CELLXPLORER_", "PYTHONPATH", "NODE_OPTIONS"))}
+
+
+def git(root, *args, check=True):
+    proc = subprocess.run(["git", *args], cwd=root, env=environment(), capture_output=True,
+                          timeout=120, encoding="utf-8", errors="replace")
+    if check and proc.returncode:
+        raise GateError(proc.stderr.strip() or f"git {args[0]} failed")
+    return proc.stdout.rstrip("\n") if check else proc
+
+
+def state_dir(root):
+    return Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")) / STATE
+
+
+def resolve(root, ref):
+    return git(root, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}")
+
+
+def ancestor(root, old, new):
+    result = git(root, "merge-base", "--is-ancestor", old, new, check=False)
+    if result.returncode not in (0, 1):
+        raise GateError("Cannot establish commit ancestry")
+    return result.returncode == 0
+
+
+def plan(root, base_ref, branch, spec=None):
+    base, tip = resolve(root, base_ref), resolve(root, branch)
+    if ancestor(root, base, tip):
+        candidate = tip
+    elif ancestor(root, tip, base):
+        candidate = base
+    else:
+        merged = git(root, "merge-tree", "--write-tree", base, tip, check=False)
+        if merged.returncode:
+            raise GateError("Conflicting or unrelated branches. Resolve on the feature branch first.\n"
+                            + (merged.stdout or merged.stderr)[-500:])
+        tree = merged.stdout.splitlines()[0]
+        candidate = git(root, "commit-tree", tree, "-p", base, "-p", tip, "-m",
+                        f"Merge {branch} into main")
+    changed = set(git(root, "diff", "--no-renames", "--name-only", "-z", base, candidate).split("\0")) - {""}
+    label = branch.removeprefix("refs/heads/")
+    if label == "HEAD":
+        label = git(root, "branch", "--show-current") or tip
+    match = re.search(r"(?:^|/)(?:spec[-_])?(\d{3,})(?:\.\d+)?(?:[-_/]|$)", label)
+    families = {m[1] for p in changed if (m := re.match(r"docs/specs/(\d{3,})[.-]", p))}
+    inferred = match[1] if match else next(iter(families)) if len(families) == 1 else None
+    if spec and not re.fullmatch(r"\d{3,}(?:\.\d+)?", spec):
+        raise GateError("Use a numbered spec, e.g. --spec 134.5")
+    if spec and inferred and spec.split(".")[0] != inferred:
+        raise GateError("Spec number conflicts with branch or spec document")
+    family = (spec or inferred or "").split(".")[0] or f"branch:{label}"
+    return dict(base=base, tip=tip, candidate=candidate, tree=git(root, "rev-parse", candidate + "^{tree}"),
+                spec=family, changed=sorted(changed))
+
+
+def spent_ms(root, base, spec):
+    total = 0.0
+    for path in (state_dir(root) / "history").glob("*.json"):
+        entry = json.loads(path.read_bytes())
+        if entry["spec"] == spec and ancestor(root, entry["candidate"], base):
+            total += entry["added_ms"]
+    return round(total, 3)
+
+
+def approvals(root, plan, path):
+    if not path:
+        return {}
+    # Only the owner holds the signing key. Neither the allowed signers file
+    # nor a successful local check can be supplied by a candidate checkout.
+    allowed = state_dir(root) / "allowed_signers"
+    payload = Path(path).read_bytes()
+    if not allowed.is_file() or not shutil.which("ssh-keygen"):
+        raise GateError("Owner verification requires local allowed_signers and ssh-keygen")
+    sig = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", str(allowed), "-I", "owner",
+                          "-n", "cellxplorer-test-cost", "-s", str(path) + ".sig"],
+                         input=payload, capture_output=True, timeout=15)
+    if sig.returncode:
+        raise GateError("Invalid owner signature")
+    doc = json.loads(payload)
+    if any(doc.get(k) != plan[k] for k in ("base", "tip", "tree", "spec")):
+        raise GateError("Owner approval belongs to a different merge")
+    result = {}
+    for entry in doc["exceptions"]:
+        key = entry["kind"], entry["id"]
+        if (key in result or key[0] not in {"test", "module", "group", "policy"} or
+                not all(isinstance(entry.get(k), str) and entry[k].strip()
+                        for k in ("id", "reason", "attempts", "coverage"))):
+            raise GateError("Incomplete or duplicate owner exception")
+        if len(entry["samples_ms"]) != REPETITIONS:
+            raise GateError("Owner exception requires five measurements")
+        for value in entry["samples_ms"]:
+            positive(value)
+        result[key] = positive(entry["limit"])
+    return result
+
+
+def checkout(root, revision, dest):
+    # Local object sharing leaves no registered worktree or branch in the source repo.
+    git(root, "clone", "--quiet", "--shared", "--no-checkout", "--no-tags",
+        "--no-recurse-submodules", "--", str(root), str(dest))
+    git(dest, "checkout", "--quiet", "--detach", revision)
+    if resolve(dest, "HEAD") != revision:
+        raise GateError("Unexpected revision in temporary checkout")
+    return {p: (dest / p).read_text(encoding="utf-8-sig")
+            for p in git(dest, "ls-files", "-z", "--", "tests", "frontend/tests").split("\0")
+            if module_name(p)}
+
+
+def run_bounded(command, root, log, *, timeout_s, group_timeout_s):
+    """Enforce inactivity and absolute deadlines. Kill descendants including Node/worker children."""
+    env = environment()
+    env.update(CELLXPLORER_DATA=str(root / ".test-cellxplorer"), PYTHONUNBUFFERED="1", PYTHONHASHSEED="0",
+               CELLXPLORER_PREFLIGHT_LOCK_HELD="1", CARGO_NET_OFFLINE="true", npm_config_offline="true")
+    win = os.name == "nt"
+    t0 = last = time.monotonic()
+    size = 0
+    with log.open("wb") as stream:
+        process = subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                   stdout=stream, stderr=subprocess.STDOUT, start_new_session=not win)
+        try:
+            while process.poll() is None:
+                now = time.monotonic()
+                current = log.stat().st_size
+                if current != size:
+                    size, last = current, now
+                if now - last >= timeout_s or now - t0 >= group_timeout_s:
+                    raise GateError(f"No progress for {timeout_s:g}s or group exceeded {group_timeout_s:g}s",
+                                    "timeout")
+                try:
+                    process.wait(timeout=min(0.1, timeout_s, group_timeout_s))
+                except subprocess.TimeoutExpired:
+                    pass
+        finally:
+            if process.poll() is None:
+                try:
+                    if win:
+                        subprocess.run(["taskkill.exe", "/T", "/F", "/PID", str(process.pid)],
+                                       capture_output=True, timeout=10)
+                    else:
+                        os.killpg(process.pid, signal.SIGKILL)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                    process.wait(timeout=10)
+    if process.returncode:
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+        failures = [line for line in lines if line.startswith(("FAIL", "ERROR", "AssertionError"))]
+        raise GateError("\n".join((failures or lines[-6:])[:8])[:1000] or "Runner failed",
+                        "failed" if failures else "error")
+
+
+def dependencies(root, limits):
+    if (root / "frontend/package-lock.json").is_file():
+        npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
+        if not npm:
+            raise GateError("npm is required for the local frontend dependencies")
+        run_bounded([npm, "--prefix", "frontend", "ci", "--offline", "--no-audit", "--no-fund"],
+                    root, root.parent / "install.log", **limits)
+
+
+def sample(root, files, index, limits):
+    if not files:
+        return dict(tests={}, modules={}, shared={}, wall_ms=0)
+    report = root.parent / f"{root.name}-{index}.json"
+    command = [sys.executable, "-u", str(Path(__file__).resolve()), "--run-sample", "--jobs", "1",
+               "--report", str(report), "--data-root", str(root.parent / ("cxt-" + root.name))]
+    if not (root / "backend/app").is_dir():
+        command.extend(["--isolation", "process"])
+    try:
+        run_bounded([*command, *files], root, report.with_suffix(".log"), **limits)
+    except GateError as exc:
+        # A Node reporter, Python traceback and worker crash have different
+        # console formats. Prefer the actual runner evidence when available.
+        if exc.status != "timeout" and report.is_file():
+            saved = json.loads(report.read_bytes())
+            failed = [row[0] for m in saved["modules"] for row in m.get("report", {}).get("tests", [])
+                      if row[2] not in ("ok", "skip")]
+            if failed:
+                raise GateError("Failed: " + ", ".join(failed) + "\n" + str(exc), "failed") from exc
+        raise
+    if not report.is_file():
+        raise GateError("Runner exited without producing a report")
+    return decode(json.loads(report.read_bytes()), files)
+
+
+def measure(root, result, *, focus=(), approval=None):
+    grants = approvals(root, result, approval)
+    with tempfile.TemporaryDirectory(prefix="cxg-") as directory:
+        left, right = (Path(directory) / n for n in ("base", "candidate"))
+        before = checkout(root, result["base"], left)
+        after = checkout(root, result["candidate"], right)
+        selected, reasons = select(before, after, set(result["changed"]), focus)
+        result.update(selection=sorted(selected), reasons=reasons, mode="focus" if focus else "diff",
+                      scope=selected, warmups=1, repetitions=REPETITIONS, workers=1)
+        trusted = policy(left)
+        issues = policy_changes(trusted, policy(right), grants)
+        budget, settings = trusted
+        limit = grants.get(("group", result["spec"]), settings["group_ms"])
+        spent = spent_ms(root, result["base"], result["spec"])
+        result.update(policy=settings, grants=[dict(kind=k[0], id=k[1], limit=v) for k, v in grants.items()])
+        if not selected:
+            result.update(status="blocked" if issues else "no_test_changes", issues=issues,
+                          group=dict(added_ms=0, spent_ms=spent, cumulative_ms=spent, limit_ms=limit))
+            return
+        limits = {k: settings[k] for k in ("timeout_s", "group_timeout_s")}
+        base_files = sorted(before.keys() & selected.keys())
+        new_files = sorted(after.keys() & selected.keys())
+        if not new_files:
+            raise GateError("Selected tests were deleted and no candidate tests remain", "selection_error")
+        runs = {left: [], right: []}
+        started = time.monotonic()
+
+        def wait(seconds):
+            if time.monotonic() - started > settings["group_timeout_s"]:
+                raise GateError("Timed out waiting for preflight lock", "timeout")
+            time.sleep(seconds)
+
+        with preflight_lock(root, announce=lambda msg: print(msg, file=sys.stderr), sleep=wait):
+            for folder, files in ((right, new_files), (left, base_files)):
+                if files:
+                    result["stage"] = f"{folder.name} dependencies"
+                    dependencies(folder, limits)
+            for i in range(REPETITIONS + 1):
+                for folder, files in ((right, new_files), (left, base_files)):
+                    result["stage"] = f"{folder.name} run {i} (0 is warm-up)"
+                    runs[folder].append(sample(folder, files, i, limits))
+        for folder in (left, right):
+            if git(folder, "status", "--porcelain", "--untracked-files=no"):
+                raise GateError("Tracked inputs changed during measurement")
+        result.pop("stage", None)
+        scores = evaluate(runs[left], runs[right], selected, budget, limit, spent, grants, focus=bool(focus))
+        reasons.extend("Whole module, dynamic test IDs: " + m for m in scores.pop("expanded"))
+        scores["issues"].extend(issues)
+        result.update(scores, status="blocked" if scores["issues"] else "passed")
+
+
+def evaluate_plan(root, result, **kwargs):
+    started = time.monotonic()
+    try:
+        measure(root, result, **kwargs)
+    except (GateError, OSError, KeyError, TypeError, ValueError, AttributeError,
+            subprocess.SubprocessError) as exc:
+        result.update(status=getattr(exc, "status", "error"), issues=[str(exc)])
+    result["elapsed_s"] = round(time.monotonic() - started, 3)
+    return result
+
+
+def write_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as temp:
+        json.dump(data, temp, indent=2, allow_nan=False, sort_keys=True)
+        temp.write("\n")
+    os.replace(temp.name, path)
+
+
+def display(result, output=None):
+    if output == "-":
+        print(json.dumps(result, sort_keys=True, allow_nan=False))
+        return
+    if output:
+        write_json(Path(output), result)
+    print(f"Test cost check  {result['status'].upper()}  {result.get('spec', '')}")
+    for reason in result.get("reasons", ()):
+        print("  " + reason)
+    for name, row in result.get("tests", {}).items():
+        print(f"{row['median_ms']:9.3f} ms / {row['limit_ms']:g} ms  {row['score']:7.2f}"
+              f"  {row['rating']:10} {name} [{row['change']}, {row['outcome']}]"
+              + (" [variable]" if row["variable"] else ""))
+    for name in result.get("removed", ()):
+        print(f"  Removed: {name}")
+    group = result.get("group")
+    if group:
+        print(f"Group median {group.get('median_ms', 0):.3f} ms. Added {group['added_ms']:.3f} ms. "
+              f"Spec total {group['cumulative_ms']:.3f} / {group['limit_ms']:g} ms")
+    for warning in result.get("warnings", ()):
+        print("  Warning: " + warning)
+    for issue in result.get("issues", ()):
+        print("  " + issue, file=sys.stderr)
+    if output:
+        print(f"Report: {output}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base", default="main")
+    parser.add_argument("--candidate", default="HEAD")
+    parser.add_argument("--spec")
+    parser.add_argument("--test", action="append", default=[], metavar="MODULE_OR_ID")
+    parser.add_argument("--approval", type=Path)
+    parser.add_argument("--json", metavar="PATH", nargs="?", const="-", dest="output")
+    args = parser.parse_args()
+    try:
+        root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel"))
+        if args.candidate == "HEAD" and git(root, "status", "--porcelain", "--untracked-files=normal"):
+            print("Advisory check uses committed HEAD. Uncommitted files are excluded.", file=sys.stderr)
+        result = plan(root, args.base, args.candidate, args.spec)
+        evaluate_plan(root, result, focus=args.test, approval=args.approval)
+    except (GateError, OSError, subprocess.SubprocessError) as exc:
+        result = {"status": "error", "issues": [str(exc)]}
+    display(result, args.output)
+    return 0 if result["status"] in ("passed", "no_test_changes") else 1
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--run-sample"]:
+        from run_backend_tests import main as run_tests
+        raise SystemExit(run_tests(sys.argv[2:], root=Path.cwd()))
+    raise SystemExit(main())

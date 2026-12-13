@@ -18,9 +18,8 @@ from unittest.mock import patch
 
 import pandas as pd
 from fastapi import HTTPException
-from sqlalchemy import create_engine, event
+from sqlalchemy import event
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault("CELLXPLORER_DATA", str(ROOT / ".test-cellxplorer"))
@@ -48,7 +47,7 @@ from tests.biologic_mpr_fixture import (  # noqa: E402
     encode_gcpl_settings,
     write_gcpl_mpr,
 )
-from tests.db_template import copy_schema  # noqa: E402
+from tests.db_template import ParsedLibrary  # noqa: E402
 
 
 def _rows() -> list[dict[str, object]]:
@@ -297,8 +296,7 @@ def _observed_mixed_loop_settings() -> bytes:
 class BiologicClosureIntegrationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.tempdir = TemporaryDirectory()
-        cls.root = Path(cls.tempdir.name)
+        cls.root = Path(cls.enterClassContext(TemporaryDirectory()))
         cls.mpr_path = write_gcpl_mpr(
             cls.root / "synthetic-gcpl.mpr",
             _rows(),
@@ -307,28 +305,17 @@ class BiologicClosureIntegrationTests(unittest.TestCase):
             include_log=True,
         )
 
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls.tempdir.cleanup()
+        def populate(db):
+            scanner.ingest_path(db, cls.mpr_path, parse_now=True)
+
+        cls.library = ParsedLibrary(Base.metadata, populate, cache, cls.root)
+        cls.addClassCleanup(cls.library.close)
 
     def setUp(self) -> None:
-        engine = create_engine(
-            "sqlite://",
-            connect_args={"check_same_thread": False},
-            poolclass=StaticPool,
-        )
-        copy_schema(engine, Base.metadata)
-        self.factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
-        self.db = self.factory()
-        self.cache_root = self.root / f"cache-{id(self)}"
-        self.old_cache_dir = cache.CACHE_DIR
-        cache.CACHE_DIR = self.cache_root
-        self.source = scanner.ingest_path(self.db, self.mpr_path, parse_now=True)
-
-    def tearDown(self) -> None:
-        cache.CACHE_DIR = self.old_cache_dir
-        background_jobs.clear_jobs()
-        self.db.close()
+        self.db = self.library.session(self)
+        self.addCleanup(background_jobs.clear_jobs)
+        self.factory = sessionmaker(bind=self.db.get_bind(), autoflush=False, expire_on_commit=False)
+        self.source = self.db.query(SourceFile).one()
 
     def test_reparse_repairs_persisted_units_and_preserves_user_override(self) -> None:
         sf = self.source

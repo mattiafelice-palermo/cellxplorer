@@ -8,10 +8,6 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
-
 ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault("CELLXPLORER_DATA", str(ROOT / ".test-cellxplorer"))
 sys.path.insert(0, str(ROOT / "backend"))
@@ -37,7 +33,7 @@ from app.services import cache, mcp_cycles, mcp_tools, parsing
 from app.services.filesystem_cleanup import remove_tree
 from tests.test_analysis_engine import analysis_protocol_header, synth_raw
 from tests import cache_assets  # noqa: E402
-from tests.db_template import copy_schema  # noqa: E402
+from tests.db_template import PopulatedDatabase  # noqa: E402
 
 SECRET_PATH = "C:\\PrivateLab\\secret-folder\\"
 NOTE = "PRIVATE-NOTE-TEXT"
@@ -61,6 +57,8 @@ class ReadToolsBase(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        cls.library = PopulatedDatabase(Base.metadata, cls()._seed_library)
+        cls.addClassCleanup(cls.library.close)
         cls._orig_parse = parsing.parse_timeseries
         cls.FRAMES = {
             cls.HASHES["c1"]: synth_raw(50, 2.0, 0.005),
@@ -81,12 +79,13 @@ class ReadToolsBase(unittest.TestCase):
             remove_tree(cache.raw_path(source_hash).parent, ignore_errors=True)
 
     def setUp(self):
-        eng = create_engine(
-            "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-        )
-        copy_schema(eng, Base.metadata)
-        self.db = sessionmaker(bind=eng, autoflush=False, expire_on_commit=False)()
-        self.addCleanup(self.db.close)
+        self.db = self.library.session(self)
+        cells = {c.name: c for c in self.db.query(Cell)}
+        self.cells = {name: cells[f"cell-{name}"] for name in self.HASHES}
+        self.group = self.db.query(ReplicateGroup).filter_by(name="Group-G").one()
+
+    def _seed_library(self, db):
+        self.db = db
         self.cells = {}
         for name, source_hash in self.HASHES.items():
             cell = Cell(name=f"cell-{name}", description=f"{NOTE} for {name}")
@@ -142,6 +141,16 @@ class ReadToolsBase(unittest.TestCase):
 
 
 class FindAndInspectTests(ReadToolsBase):
+    def test_committed_changes_stay_in_one_library_copy(self):
+        original = self.cells["c1"]
+        original.name = "renamed"
+        self.db.commit()
+        other = self.library.session(self)
+        untouched = other.get(Cell, original.id)
+        self.assertIsNot(untouched, original)
+        self.assertEqual(untouched.name, "cell-c1")
+        self.assertEqual(original.name, "renamed")
+
     def test_find_pages_and_filters(self):
         data = structured(call(self.db, "find_samples", query="CELL-"))
         self.assertEqual(data["total"], 2)  # archived c3 hidden
@@ -185,7 +194,8 @@ class FindAndInspectTests(ReadToolsBase):
 
 
 class AnalysisToolTests(ReadToolsBase):
-    def make_analysis(self):
+    def _seed_library(self, db):
+        super()._seed_library(db)
         folder = Folder(name="Folder-F")
         self.db.add(folder)
         self.db.flush()
@@ -209,7 +219,9 @@ class AnalysisToolTests(ReadToolsBase):
         analysis = Analysis(title="Analysis-A", spec=spec, folder_id=folder.id)
         self.db.add(analysis)
         self.db.commit()
-        return analysis
+
+    def make_analysis(self):
+        return self.db.query(Analysis).one()
 
     def test_list_analyses(self):
         analysis = self.make_analysis()

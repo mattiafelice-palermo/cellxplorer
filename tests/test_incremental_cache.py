@@ -128,6 +128,8 @@ def _cycle_starts(path: Path) -> np.ndarray:
 
 
 class IncrementalCacheTests(unittest.TestCase):
+    _small_prefix = None
+
     def setUp(self) -> None:
         self.temp = TemporaryDirectory()
         self.root = Path(self.temp.name)
@@ -268,6 +270,32 @@ class IncrementalCacheTests(unittest.TestCase):
         self._grow(corpus.version(corpus.count // 3), live)
         self._grow(corpus.version(corpus.count // 2), live)  # A, records digest kept
 
+    def _after_two_growths(self) -> tuple[_Corpus, Path]:
+        """Give each fault injection its own copy of the same two real builds."""
+        if self._small_prefix is None:
+            corpus, live = self._small()
+            self._two_growths(corpus, live)
+            self.assertEqual(self._counts().get("incremental:A:no_record_digest"), 1)
+            pointer = incremental_build.pointer_path(live)
+            self.assertTrue(json.loads(pointer.read_bytes())["record_digest"])
+            files = tuple((path.relative_to(self.root), path.read_bytes())
+                          for path in self.root.rglob("*") if path.is_file())
+            self.addClassCleanup(setattr, type(self), "_small_prefix", None)
+            type(self)._small_prefix = (files, pointer.relative_to(self.root), corpus.serial)
+            return corpus, live
+
+        files, pointer, serial = self._small_prefix
+        folder = self.sources / "small"
+        live = folder / "running-test.ndax"
+        for name, data in files:
+            # Only the pointer's filename depends on the temporary path.
+            target = incremental_build.pointer_path(live) if name == pointer else self.root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        corpus = _Corpus(self.root / "made" / "small.ndax", folder)
+        corpus.serial = serial
+        return corpus, live
+
     def _last_then_compare(self, version: Path, live: Path, **build) -> dict[str, int]:
         incremental_build.reset_statistics()
         file_hash = self._grow(version, live, **build)
@@ -276,8 +304,7 @@ class IncrementalCacheTests(unittest.TestCase):
         return self._counts()
 
     def test_changed_earlier_record_falls_back_to_full_build(self) -> None:
-        corpus, live = self._small()
-        self._two_growths(corpus, live)
+        corpus, live = self._after_two_growths()
         counts = self._last_then_compare(corpus.version(corpus.count, edit=10), live)
         self.assertEqual(counts, {"full:earlier_rows_differ": 1})
 
@@ -300,8 +327,7 @@ class IncrementalCacheTests(unittest.TestCase):
     def test_record_reads_check_the_overlap_with_the_previous_cache(self) -> None:
         # Rows from the joint to the old end are decoded again and must equal the
         # previous cache; a difference there falls back to A.
-        corpus, live = self._small()
-        self._two_growths(corpus, live)
+        corpus, live = self._after_two_growths()
         decode = incremental_build._decode_from
 
         def perturbed(member, joint, previous_raw):
@@ -367,8 +393,7 @@ class IncrementalCacheTests(unittest.TestCase):
                          "earlier_rows_differ")
 
     def test_an_error_in_the_joint_check_is_counted_as_such(self) -> None:
-        corpus, live = self._small()
-        self._two_growths(corpus, live)
+        corpus, live = self._after_two_growths()
         with patch.object(incremental_build, "RECORD_READS_ENABLED", False), \
                 patch.object(incremental_build, "_level_a", side_effect=RuntimeError("broken")):
             counts = self._last_then_compare(corpus.version(corpus.count), live)
@@ -384,8 +409,7 @@ class IncrementalCacheTests(unittest.TestCase):
         self.assertEqual(counts.get("incremental:A:earlier_records_changed"), 1, counts)
 
     def test_unrelated_file_at_the_same_path_does_not_read_the_previous_cache(self) -> None:
-        corpus, live = self._small()
-        self._two_growths(corpus, live)
+        corpus, live = self._after_two_growths()
         other = _Corpus(_synthetic(self.root / "made", OTHER, "other"), self.sources / "other")
         other.folder.mkdir()
         with patch.object(incremental_build.Previous, "load", autospec=True,
@@ -395,14 +419,12 @@ class IncrementalCacheTests(unittest.TestCase):
         load.assert_not_called()
 
     def test_shrunk_file_never_uses_record_reads(self) -> None:
-        corpus, live = self._small()
-        self._two_growths(corpus, live)
+        corpus, live = self._after_two_growths()
         counts = self._last_then_compare(corpus.version(corpus.count // 2 - 30), live)
         self.assertNotIn("incremental:B", counts)
 
     def test_other_parser_identity_or_versions_fall_back(self) -> None:
-        corpus, live = self._small()
-        self._two_growths(corpus, live)
+        corpus, live = self._after_two_growths()
         pointer = incremental_build.pointer_path(live)
         value = json.loads(pointer.read_text(encoding="utf-8"))
         pointer.write_text(json.dumps({**value, "parser_identity": "nb:older:r1"}), encoding="utf-8")
@@ -447,8 +469,7 @@ class IncrementalCacheTests(unittest.TestCase):
     def test_source_changed_during_the_record_read_is_still_rejected(self) -> None:
         # The file grows again while B reads it: the guard after the read rejects
         # the build, nothing is published and the pointer keeps the previous cache.
-        corpus, live = self._small()
-        self._two_growths(corpus, live)
+        corpus, live = self._after_two_growths()
         before = json.loads(incremental_build.pointer_path(live).read_text(encoding="utf-8"))
         shutil.copyfile(corpus.version(corpus.count * 2 // 3), live)
         expected = parsing.capture_source_fingerprint(live)

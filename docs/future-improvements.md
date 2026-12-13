@@ -18,7 +18,8 @@ Newest first. "by" means the idea already existed on that date; its exact propos
 
 | Proposed (ISO week) | Idea | Section |
 |---|---|---|
-| 2026-12-08 (W50) | Make the regex-worker 3-second test reliable under load | Performance and reliability |
+| 2026-12-12 (W50) | Investigate missing readiness signals in pattern search | Performance and reliability |
+| 2026-12-08 (W50) | Keep process start-up out of the other worker deadlines | Performance and reliability |
 | 2026-12-08 (W50) | Fix the Cycles worker crash on Cells without mass or capacity rows | Analysis and scientific capabilities |
 | 2026-12-08 (W50) | Stop portable-report import downloading online-only sources | Import, parsing, and data management |
 | 2026-12-08 (W50) | Take the file check's size and date from the open file instead of a separate network lookup | Performance and reliability |
@@ -106,11 +107,12 @@ entries and a quick look at the code; rescore an idea when you learn more.
 | 29 | Configurable folder-browser columns and sorting | 2 | 3 | 1 | 1.00 |
 | 30 | Highlight curve points on hover | 2 | 2 | 2 | 1.00 |
 | 31 | Profile the folder walk during the daily index check on network locations | 2 | 2 | 2 | 1.00 |
-| 32 | Take the file check's size and date from the open file instead of a separate network lookup | 2 | 1 | 3 | 1.00 |
-| 33 | Isolate updater process shutdown by release channel | 3 | 3 | 4 | 0.86 |
-| 34 | Click a plot element to edit its settings | 3 | 5 | 3 | 0.75 |
-| 35 | Recognize an original source that supersedes a portable-report copy: steps 2–3, detect and relink | 3 | 5 | 4 | 0.67 |
-| 36 | Make automatic updates non-interactive | 3 | 4 | 5 | 0.67 |
+| 32 | Investigate missing readiness signals in pattern search | 2 | 2 | 2 | 1.00 |
+| 33 | Take the file check's size and date from the open file instead of a separate network lookup | 2 | 1 | 3 | 1.00 |
+| 34 | Isolate updater process shutdown by release channel | 3 | 3 | 4 | 0.86 |
+| 35 | Click a plot element to edit its settings | 3 | 5 | 3 | 0.75 |
+| 36 | Recognize an original source that supersedes a portable-report copy: steps 2–3, detect and relink | 3 | 5 | 4 | 0.67 |
+| 37 | Make automatic updates non-interactive | 3 | 4 | 5 | 0.67 |
 
 Notes on the ranking:
 
@@ -832,6 +834,27 @@ Acceptance details to clarify later:
 
 ## Performance and reliability
 
+### Investigate missing readiness signals in pattern search — 2026-12-12 (W50)
+
+**Fixed on the feature branch in a separate follow-up to 134.4.** A pattern search could report that its
+worker failed to start instead of reporting that matching took too long. The real Windows
+child test reproduced the startup message on
+[`52b9fc3a`](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/48967854800),
+in three runs of `e728687f`
+([first](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/48969360666),
+[second](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/48969383050),
+[third](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/48969833315))
+and in two runs of `690ad664`
+([first](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/48971828201),
+[second](https://github.com/mattiafelice-palermo/cellxplorer/actions/runs/48972447554)).
+Other runs passed unchanged. The parent did not receive the ready signal within 30 seconds.
+The logs do not establish where the delay occurred.
+
+The child now writes readiness directly to a one-way pipe before matching. Previously a
+background queue thread could still be waiting to send the signal while the pattern ran.
+The regression checks verify the message is readable on entry to the query, handle an early
+exit and close both endpoints on spawn failure. The separate 30-second startup allowance,
+three-second pattern limit and both real-process tests remain in place.
 
 ### Keep process start-up out of the other worker deadlines — 2026-12-08 (W50)
 

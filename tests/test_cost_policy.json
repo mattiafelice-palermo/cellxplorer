@@ -1,0 +1,5 @@
+{
+  "group_ms": 500,
+  "timeout_s": 120,
+  "group_timeout_s": 1200
+}

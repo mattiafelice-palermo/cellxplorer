@@ -788,6 +788,22 @@ class RenderCancelTests(unittest.TestCase):
 # ------------------------------------------------------------- long calculations
 
 
+def finish_calculations(release):
+    """Keep the test jobs alive until their last status update and DB close.
+
+    Cancellation releases the caller before the calculation thread exits.
+    clear_jobs() restarts numbering at one, so a late update could otherwise
+    complete the next test's job. The worker needs the condition to finish.
+    """
+    release.set()
+    with mcp_calc_jobs._cond:
+        threads = [run.thread for run in mcp_calc_jobs._runs.values() if run.thread is not None]
+    for thread in threads:
+        thread.join(10)
+        if thread.is_alive():
+            raise AssertionError("MCP calculation thread did not finish during cleanup")
+
+
 class CalcJobTests(unittest.TestCase):
     def setUp(self):
         mcp_calls.reset_for_tests()
@@ -798,7 +814,6 @@ class CalcJobTests(unittest.TestCase):
         self.release = threading.Event()
         self.started = threading.Event()
         self.compute_calls = []
-        self.addCleanup(self.release.set)
 
         def fake_compute(db, family, spec, progress=None):
             self.compute_calls.append(family)
@@ -815,6 +830,7 @@ class CalcJobTests(unittest.TestCase):
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
+        self.addCleanup(finish_calculations, self.release)
         mcp_calc_jobs._estimator = lambda db, samples: 1000.0
         self.db = mock.MagicMock()
 
@@ -1044,7 +1060,6 @@ class LongTaskValuesTests(tasks_base.TasksBase):
         self.addCleanup(mcp_calc_jobs.reset_for_tests)
         self.addCleanup(background_jobs.clear_jobs)
         self.release = threading.Event()
-        self.addCleanup(self.release.set)
 
         def warm(db, family, spec, progress=None):
             if progress is not None:
@@ -1058,6 +1073,7 @@ class LongTaskValuesTests(tasks_base.TasksBase):
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
+        self.addCleanup(finish_calculations, self.release)
         mcp_calc_jobs._estimator = lambda db, samples: 1000.0
 
     def test_get_task_values_answers_still_calculating_then_returns_the_values(self):

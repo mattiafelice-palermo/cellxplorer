@@ -239,6 +239,16 @@ class InspectionRoomTests(unittest.TestCase):
 
 
 class PreviewOpenTests(unittest.TestCase):
+    def test_ready_preview_does_not_wait_for_the_warmup_lock(self):
+        from backend.app.routers import files
+
+        with mock.patch.object(files, "_quick_preview_ready") as ready, \
+                mock.patch.object(files, "_quick_preview_warm_lock") as lock:
+            ready.is_set.return_value = True
+            files.warm_quick_preview_dependencies()
+            ready.is_set.assert_called_once_with()
+            lock.__enter__.assert_not_called()
+
     def test_the_quick_preview_opens_each_source_once(self):
         for source in sorted(GOLDEN.glob("*.ndax")):
             with self.subTest(source=source.name), TemporaryDirectory() as directory:

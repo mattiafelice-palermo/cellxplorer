@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import contextvars
+import gc
 import io
 import json
 import os
@@ -42,9 +43,13 @@ READY_MARK = "@@cellxplorer-test-worker-ready"
 class TimedResult(unittest.TextTestResult):
     """A text result that also records every test's duration and outcome."""
 
+    PHASES = {"_callSetUp": "setup_s", "_callTestMethod": "body_s",
+              "_callTearDown": "teardown_s", "_callCleanup": "cleanup_s"}
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.timings: list[list] = []
+        self.phases: list[dict[str, float]] = []
         self.class_fixtures: dict[str, float] = {}
         self._test_started: float | None = None
         self._last_stop = time.perf_counter()
@@ -54,6 +59,17 @@ class TimedResult(unittest.TextTestResult):
     def _class_name(self, test) -> str:
         cls = type(test)
         return f"{cls.__module__}.{cls.__qualname__}"
+
+    @staticmethod
+    def _timed(call, phases, key):
+        def measured(*args, **kwargs):
+            start = time.perf_counter()
+            try:
+                return call(*args, **kwargs)
+            finally:
+                phases[key] += time.perf_counter() - start
+
+        return measured
 
     def startTest(self, test):
         now = time.perf_counter()
@@ -68,8 +84,18 @@ class TimedResult(unittest.TextTestResult):
             self.class_fixtures[name] = self.class_fixtures.get(name, 0.0) + gap
         self._test_started = time.perf_counter()
         super().startTest(test)
+        # Wrap instance dispatch hooks only. unittest still controls whether each
+        # phase runs (including skips, setup failures and async fixtures).
+        self._restore = {k: vars(test)[k] for k in self.PHASES if k in vars(test)}
+        self._phases = dict.fromkeys(self.PHASES.values(), 0.0)
+        for attr, key in self.PHASES.items():
+            setattr(test, attr, self._timed(getattr(test, attr), self._phases, key))
 
     def stopTest(self, test):
+        for attr in self.PHASES:
+            vars(test).pop(attr, None)
+        vars(test).update(self._restore)
+        self.phases.append({k: round(v, 6) for k, v in self._phases.items()})
         super().stopTest(test)
         now = time.perf_counter()
         started = self._test_started if self._test_started is not None else now
@@ -143,6 +169,7 @@ def run_module_in_process(module: str, stream) -> dict:
         "run_s": round(finished - imported, 6),
         "fixture_s": round(max(0.0, finished - imported - tests_s), 6),
         "tests": result.timings,
+        "test_phases": result.phases,
         "class_fixtures": {
             name: round(value, 6) for name, value in result.class_fixtures.items()
         },
@@ -261,8 +288,19 @@ def serve(report_dir: Path) -> int:
     sys.path.insert(0, str(ROOT / "backend"))
     measured = start_coverage()
     state = test_worker_state.WorkerState(root=ROOT)
-    with _captured_descriptors(report_dir / f"worker-{os.getpid()}-start.log"):
+    stderr = sys.stderr
+    with _captured_descriptors(report_dir / f"worker-{os.getpid()}-start.log") as startup:
         state.preload(Path(os.environ["CELLXPLORER_DATA"]))
+        # The preload may install a root handler on this temporary stream.
+        # Descriptor 2 follows each subsequent module's capture for its lifetime.
+        for handler in state.log_handlers:
+            if getattr(handler, "stream", None) is startup:
+                handler.setStream(stderr)
+    # This interpreter owns the preloaded app until exit. Keep the collector
+    # from rescanning that graph after every module. Test objects are allocated
+    # after this point and the worker still collects cycles after each module.
+    gc.collect()
+    gc.freeze()
     # Each module runs in a fresh copy of this context, so a context variable an
     # earlier module set (an MCP call's known paths, say) never reaches the next.
     clean_context = contextvars.copy_context()
@@ -281,8 +319,8 @@ def serve(report_dir: Path) -> int:
         report: dict
         with _captured_descriptors(capture_path) as stream:
             try:
-                state.before_module(data_dir, payload.get("env", {}))
                 switch_coverage_context(measured, module)
+                state.before_module(data_dir, payload.get("env", {}))
                 context = clean_context.run(contextvars.copy_context)
                 report = context.run(run_module_in_process, module, stream)
             except BaseException:  # noqa: BLE001 - keep serving other modules

@@ -11,6 +11,7 @@ from __future__ import annotations
 import builtins
 import io
 import os
+import re
 import shutil
 import unittest
 import zipfile
@@ -385,19 +386,27 @@ class WorkbookIndexIOCountTests(unittest.TestCase):
 
     def big_workbook(self) -> Path:
         """A Neware export with a multi-megabyte record sheet, like real ones."""
-        from openpyxl import load_workbook
-
         from tests.test_neware_excel import _write_metadata_workbook
 
         path = Path(self._directory.name) / "large_neware.xlsx"
         if not path.exists():
             _write_metadata_workbook(path)
-            book = load_workbook(path)
-            sheet = book["record"]
-            row = [cell.value for cell in sheet[2]]
-            for _ in range(60_000):
-                sheet.append(row)
-            book.save(path)
+            # Repeat the already encoded row instead of constructing a million
+            # openpyxl Cell objects. Keep every absolute row and cell address.
+            with zipfile.ZipFile(path) as book:
+                parts = {name: book.read(name) for name in book.namelist()}
+            sheet = parts["xl/worksheets/sheet1.xml"]
+            row = re.search(rb'<row r="2".*?</row>', sheet).group()
+            template = re.sub(rb' r="([A-Z]*)2"', rb' r="\1#"', row)
+            n = sheet.count(b"<row ")
+            extra = b"".join(template.replace(b"#", str(i).encode()) for i in range(n + 1, n + 60_001))
+            sheet = re.sub(rb'(<dimension ref="A1:[A-Z]+)\d+"', lambda m: m[1]+str(n+60_000).encode()+b'"', sheet)
+            parts["xl/worksheets/sheet1.xml"] = sheet.replace(b"</sheetData>", extra + b"</sheetData>")
+            self.assertEqual(parts["xl/worksheets/sheet1.xml"].count(b"<row "), n + 60_000)
+            with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as book:
+                for name, data in parts.items():
+                    book.writestr(name, data)
+            self.assertGreater(path.stat().st_size, 2_500_000)
         return path
 
     def measure(self, path: Path, metadata: bool, *, before: bool):

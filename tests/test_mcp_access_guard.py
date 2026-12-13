@@ -37,7 +37,7 @@ from app.services import (
     mcp_sessions,
     mcp_tools,
 )
-from tests import test_mcp_approvals as approvals_base
+from tests import mcp_test_server, test_mcp_approvals as approvals_base
 from tests.mcp_client_answer import call_id as new_call_id
 
 SESSION = approvals_base.SESSION
@@ -126,12 +126,19 @@ class GuardedAppBase(approvals_base.ApprovalBase):
             finally:
                 db.close()
 
+        announced = threading.Event()
+        emit = mcp_approvals.mcp_calls.emit
+
+        def observe(call, event):
+            emit(call, event)
+            if event["type"] == "approval_wait":
+                announced.set()
+
         thread = threading.Thread(target=run)
-        thread.start()
-        self.addCleanup(thread.join, 10)
-        deadline = time.monotonic() + 5
-        while not self.waiting() and time.monotonic() < deadline:
-            time.sleep(0.02)
+        with mock.patch.object(mcp_approvals.mcp_calls, "emit", observe):
+            thread.start()
+            self.addCleanup(thread.join, 10)
+            self.assertTrue(announced.wait(5))
         self.assertEqual(len(self.waiting()), 1)
 
         def finish():
@@ -534,15 +541,7 @@ class RealServerTests(unittest.TestCase):
             "USERPROFILE": str(home),
             "HOME": str(home),
         }
-        self.server = subprocess.Popen(
-            [
-                sys.executable, "-c",
-                "import sys; sys.path.insert(0, sys.argv[1]); import uvicorn; from app.main import app; "
-                "uvicorn.run(app, host='127.0.0.1', port=int(sys.argv[2]), log_level='warning', ws='none')",
-                str(ROOT / "backend"), str(self.port),
-            ],
-            env=self.env, cwd=ROOT / "backend", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
+        self.server = mcp_test_server.launch(self.port, self.env)
         self.addCleanup(self.stop_server)
         deadline = time.monotonic() + 90
         while True:

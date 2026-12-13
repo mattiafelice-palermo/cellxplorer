@@ -1,7 +1,7 @@
 # Feature specs
 
 - [135 — Startup recovery, analysis navigation, import and Cycles accuracy](135-startup-import-and-discharge-energy.md).
-  **In progress** on `codex/135-startup-and-analysis`, separately from open 134 by owner request.
+  **Implemented through Alpha.94.** Includes the three follow-up children below.
   [Classic borderless splash](assets/135-classic.png) with Crosscurrent at 1.3× and one fading status line.
   - [135.1 — Presentation PNGs, larger text and legend layout](135.1-presentation-pngs-and-legends.md).
     **Implemented and reviewed through Alpha.85.** Transparent PNGs, aligned layers and full series names in live and exported legends.
@@ -14,14 +14,13 @@
     Review document: [135.3 verification and screenshots](reviews/135.3-tide-whats-new-review.md).
 
 - [134 — Fast tests and one preflight](134-fast-tests-and-one-preflight.md).
-  **Draft, not started.** Cut test and preflight time by about 90%:
-  - one Python process per worker instead of per module;
-  - built-once fixtures, tiny synthetic sources with injected caches, and a fake clock instead of
-    real waits;
-  - measurement tests moved to benchmarks, and review-round duplicates folded in;
-  - a per-test time budget, one preflight at a time on the machine, and one GitHub run per
-    release.
-  Coverage must not drop. Branch `feature/fast-tests`.
+  **Alpha.82 on main, parent open.** Children share `codex/134-preflight`.
+  [134.3 routine local preflight](reviews/134-fast-tests-and-one-preflight-review.md#verified-routine-preflight) met the revised 30 s target at 18.23 s median. The 134.3 fresh full baseline took 114.24 s.
+  - [134.1 — Reliable preflight timings and scheduling](134.1-preflight-timings-and-scheduling.md) — implemented, awaiting review.
+  - [134.2 — Thirty-cycle scientific references and reusable test assets](134.2-thirty-cycle-references.md) — implemented, review at parent completion.
+  - [134.3 — Reduce repeated work and qualify the full preflight](134.3-qualify-full-preflight.md) — implemented, [qualification and findings](reviews/134-fast-tests-and-one-preflight-review.md#cumulative-implementation-review-of-13411343) recorded. Independent review and owner approval pending.
+  - [134.4 — Run the complete preflight in 30 seconds](134.4-fresh-preflight.md) — implemented. [Five fresh runs](reviews/134-fast-tests-and-one-preflight-review.md#1344-implementation-evidence) passed at 128.71 s median. One routine run took 41.03 s. The 75 s milestone and reliable Windows CI remain open.
+  - [134.5 — Local merge checks and test costs](134.5-local-merge-checks.md) — implemented. [Local guard](../local-merge-checks.md) verified in disposable repositories. Activation deferred until review.
 - [133 — Plot navigation, double-click editing, Cell adder columns and sample folders](133-plot-navigation-and-cell-adder-columns.md).
   **Implemented (0.29.0-alpha.80), merged to main 2026-12-11.** Columns menu and an Added column in the Cell adder, a
   simpler plot toolbar, live Shift + drag panning with data drawn as the plot moves (except
@@ -753,9 +752,11 @@ Implement features **one at a time** on dedicated branches:
 4. **Stay sequential.** Finish branch A → merge to `main` → start branch B. Parallel feature
    branches are discouraged because they often touch the same files (for example
    `LibraryPage.tsx` or `AnalysisPage.tsx`) and create merge conflicts.
-5. **Verify on the branch.** Run `python scripts\preflight.py` before merge. Do not rely on
+5. **Verify on the branch.** Run `python scripts\preflight.py --full` before merge. Do not rely on
    feature-branch pushes for CI; preflight on GitHub runs for `main`, release tags, and manual
    workflow dispatch only.
+6. **Merge locally.** Follow [Merge su main](../../AGENTS.md#merge-su-main) and use
+   `git merge-checked <branch>` from the local main checkout once the guard is active.
 
 For a parent/subspec feature, create one feature branch for the parent and keep all child
 implementation on it. Implement children sequentially, with one focused implementation commit and

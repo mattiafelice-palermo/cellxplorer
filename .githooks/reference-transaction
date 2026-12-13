@@ -1,0 +1,22 @@
+#!/bin/sh
+# Git invokes this for every ref transaction, including a fast-forward.
+# Stay out of ordinary commits on feature branches and remote-tracking updates.
+[ "$1" = prepared ] || exit 0
+while read -r old new ref
+do
+    case "$ref" in
+        refs/heads/main)
+            git merge-checked --reference-transaction "$old" "$new" </dev/null || {
+                echo "Main update refused. Run git status, then git merge-checked <branch>. See AGENTS.md, section Merge su main." >&2
+                exit 1
+            }
+            ;;
+        refs/heads/*)
+            if [ -n "$CELLXPLORER_MERGE_TICKET" ]; then
+                echo "Checked merge stopped because the active branch changed. Run git status." >&2
+                exit 1
+            fi
+            ;;
+    esac
+done
+exit 0

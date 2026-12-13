@@ -39,9 +39,6 @@ from backend.app.services.filesystem_cleanup import TemporaryDirectory
 
 import pandas as pd
 from openpyxl import Workbook
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault("CELLXPLORER_DATA", str(ROOT / ".test-cellxplorer"))
@@ -51,7 +48,7 @@ from app.config import CALC_VERSION  # noqa: E402
 from app.db import Base  # noqa: E402
 from app.models import Cell, SourceFile, Test, TestFile  # noqa: E402
 from app.services import analysis_cache, analysis_engine, cache, scanner  # noqa: E402
-from tests.db_template import copy_schema  # noqa: E402
+from tests.db_template import ParsedLibrary  # noqa: E402
 
 GOLDEN_BINARY = ROOT / "tests" / "fixtures" / "golden_analysis" / "sources" / "cycles_time_steps.ndax"
 
@@ -145,50 +142,48 @@ class MixedParserIntegrationTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         if not GOLDEN_BINARY.exists():
             raise unittest.SkipTest("golden binary fixture not available")
-        cls._tempdir = TemporaryDirectory()
-        cls.excel_path = Path(cls._tempdir.name) / "continuation.xlsx"
+        root = Path(cls.enterClassContext(TemporaryDirectory()))
+        cls.excel_path = root / "continuation.xlsx"
         _write_excel_continuation(cls.excel_path)
+        cls.library = ParsedLibrary(Base.metadata, cls._populate, cache, root)
+        cls.addClassCleanup(cls.library.close)
 
     @classmethod
-    def tearDownClass(cls) -> None:
-        cls._tempdir.cleanup()
+    def _populate(cls, db) -> None:
+        binary = scanner.ingest_path(db, GOLDEN_BINARY, parse_now=True)
+        excel = scanner.ingest_path(db, cls.excel_path, parse_now=True)
+        cell = Cell(name="Mixed-parser integration cell")
+        db.add(cell)
+        db.flush()
+        test = Test(cell_id=cell.id, name="internal source chain")
+        db.add(test)
+        db.flush()
+        db.add(TestFile(test_id=test.id, file_id=binary.id, position=0))
+        db.add(TestFile(test_id=test.id, file_id=excel.id, position=1))
+        cls.source_ids = (binary.id, excel.id)
 
     def setUp(self) -> None:
-        engine = create_engine(
-            "sqlite://",
-            connect_args={"check_same_thread": False},
-            poolclass=StaticPool,
-        )
-        copy_schema(engine, Base.metadata)
-        self.db = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
-
-        self.source_a = scanner.ingest_path(self.db, GOLDEN_BINARY, parse_now=True)
-        self.source_b = scanner.ingest_path(self.db, self.excel_path, parse_now=True)
+        self.db = self.library.session(self)
+        self.source_a, self.source_b = (self.db.get(SourceFile, key) for key in self.source_ids)
+        self.cell = self.db.query(Cell).one()
         self.assertEqual(self.source_a.parse_status, "parsed", self.source_a.parse_error)
         self.assertEqual(self.source_b.parse_status, "parsed", self.source_b.parse_error)
-
-        self.cell = Cell(name="Mixed-parser integration cell")
-        self.db.add(self.cell)
-        self.db.flush()
-        test = Test(cell_id=self.cell.id, name="internal source chain")
-        self.db.add(test)
-        self.db.flush()
-        self.db.add(TestFile(test_id=test.id, file_id=self.source_a.id, position=0))
-        self.db.add(TestFile(test_id=test.id, file_id=self.source_b.id, position=1))
-        self.db.commit()
 
         self.spec = analysis_engine.default_spec("Mixed-parser integration")
         self.spec["selection"]["entries"] = [{"kind": "cell", "ref_id": self.cell.id}]
 
-    def tearDown(self) -> None:
-        for source in (self.source_a, self.source_b):
-            try:
-                cache.remove_hash_cache(source.hash)
-            except (OSError, ValueError):
-                pass
-        self.db.close()
-
     # ---- 1. distinct, source-specific parser identity -------------------
+
+    def test_committed_edits_and_removed_cache_files_stay_in_one_copy(self) -> None:
+        original = self.cell.name
+        self.cell.name = "changed"
+        self.db.commit()
+        raw = cache.raw_path(self.source_b.hash, self.source_b.parser_version)
+        raw.unlink()
+        other = self.library.session(self)
+        self.assertEqual(other.get(Cell, self.cell.id).name, original)
+        self.assertTrue(cache.raw_path(self.source_b.hash, self.source_b.parser_version).is_file())
+        self.assertFalse(raw.exists())
 
     def test_each_source_gets_its_own_parser_identity(self) -> None:
         self.assertTrue(self.source_a.parser_version.startswith("nb:"), self.source_a.parser_version)

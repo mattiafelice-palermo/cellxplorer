@@ -21,7 +21,7 @@ from app import config
 from app.models import Analysis
 from app.routers import mcp as mcp_router
 from app.routers import settings as settings_router
-from app.services import mcp_connector, mcp_render_queue, mcp_style, mcp_task_tools, mcp_tasks, mcp_tools
+from app.services import mcp_render_queue, mcp_style, mcp_task_tools, mcp_tasks, mcp_tools
 from tests import test_mcp_tasks as tasks_base
 from tests.test_mcp_connector import asgi_request
 
@@ -46,10 +46,7 @@ def node_json(*args, payload):
 
 
 class StyleBase(tasks_base.TasksBase):
-    def setUp(self):
-        super().setUp()
-        self.addCleanup(mcp_connector.set_connector, self.db, policies={"work": "allow", "create": "ask"})
-        mcp_connector.set_connector(self.db, policies={"work": "allow", "create": "allow"})
+    initial_policies = {"work": "allow", "create": "allow"}
 
     def set_style(self, task, style, revision=None, **extra):
         return call(

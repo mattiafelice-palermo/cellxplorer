@@ -1,11 +1,11 @@
 # 135 — Startup recovery, analysis navigation, import and Cycles accuracy
 
-**12 December 2026 · Alpha.83 implementation checkpoint · Crosscurrent at 1.3×**
+**13 December 2026 · Implemented through Alpha.94 · Crosscurrent at 1.3×**
 
 Follow-up child [135.1 — Presentation PNGs, larger text and legend layout](135.1-presentation-pngs-and-legends.md) is implemented through Alpha.85 on the same branch.
 Review document: [135.1 verification and screenshots](reviews/135.1-presentation-pngs-and-legends-review.md).
 
-Follow-up child [135.2 — Desktop frame and adaptive time plots](135.2-desktop-and-adaptive-rendering.md) is implemented through Alpha.86.
+Follow-up child [135.2 — Desktop frame and adaptive time plots](135.2-desktop-and-adaptive-rendering.md) is implemented through Alpha.94.
 Review document: [135.2 verification and screenshots](reviews/135.2-desktop-and-adaptive-rendering-review.md).
 
 Follow-up child [135.3 — Tide What’s new tour](135.3-tide-whats-new.md) uses the approved window and softer wave.

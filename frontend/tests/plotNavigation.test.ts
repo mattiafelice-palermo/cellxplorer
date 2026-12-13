@@ -275,18 +275,20 @@ function stubGraph() {
   }) };
 }
 
+function browserGlobals() {
+  return ["window", "Element"].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+}
+
 async function settledWheel(clientX: number, clientY: number) {
   const { attachPlotNavigation } = await import("../src/features/analyses/editor/plotting/plotNavigationRuntime.ts");
   const { settledRelayoutEvent, WHEEL_SETTLE_MS } = await import("../src/features/analyses/editor/plotting/plotNavigation.ts");
-  // Shards share their Node globals. A leaked window makes later toolbar
-  // tests attach pointer listeners to the Node process.
-  const addedWindow = !("window" in globalThis);
-  const addedElement = !("Element" in globalThis);
-  if (addedWindow) (globalThis as any).window = globalThis;
-  if (addedElement) (globalThis as any).Element = class {};
+  // Other test files in this Node process detect the browser via globalThis.window.
+  const saved = browserGlobals();
+  const { graph, wheel } = stubGraph();
+  let settled: Record<string, unknown> | null = null;
   try {
-    const { graph, wheel } = stubGraph();
-    let settled: Record<string, unknown> | null = null;
+    (globalThis as any).window ??= globalThis;
+    (globalThis as any).Element ??= class {};
     const detach = attachPlotNavigation(graph as any, { wheel: "plain" }, {
       onGestureStart() {}, onAbandon() {},
       onSettle: (ranges) => { settled = settledRelayoutEvent(ranges); },
@@ -297,15 +299,19 @@ async function settledWheel(clientX: number, clientY: number) {
     } finally {
       detach();
     }
-    return Object.keys(settled ?? {}).map((key) => key.replace(/\.range\[\d\]$/, "")).filter((name, index, all) => all.indexOf(name) === index);
   } finally {
-    if (addedWindow) Reflect.deleteProperty(globalThis, "window");
-    if (addedElement) Reflect.deleteProperty(globalThis, "Element");
+    for (const [key, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
   }
+  return Object.keys(settled ?? {}).map((key) => key.replace(/\.range\[\d\]$/, "")).filter((name, index, all) => all.indexOf(name) === index);
 }
 
 test("a wheel over the x tick labels settles x alone, so y stays automatic", async () => {
+  const before = browserGlobals();
   assert.deepEqual(await settledWheel(250, 340), ["xaxis"]);
+  assert.deepEqual(browserGlobals(), before);
 });
 
 test("a wheel over the right axis settles that axis alone", async () => {

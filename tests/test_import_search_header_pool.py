@@ -13,7 +13,7 @@ from unittest.mock import patch
 os.environ.setdefault("CELLXPLORER_DATA", str(Path(__file__).resolve().parents[1] / ".test-cellxplorer"))
 from backend.app.services import import_search_headers as headers
 from backend.app.services.import_search_headers import read_headers
-from backend.app.services.import_search_transport import BatchSpool  # noqa: F401
+from backend.app.services.import_search_transport import BatchSpool
 from tests.header_reader_doubles import pool_reader  # noqa: E402
 
 
@@ -78,12 +78,21 @@ class HeaderPoolTests(unittest.TestCase):
 
     def test_admission_holds_new_dispatch_and_idle_grace_closes_readers(self):
         blocked = threading.Event()
-        released_at = []
+        closed = threading.Event()
         dispatched_while_blocked = []
+        trace = headers.trace
+        now = [time.monotonic()]
+
+        def observe(event, **details):
+            if event == "header_idle_reader_closed":
+                closed.set()
+                blocked.clear()
+            trace(event, **details)
 
         def admitted():
-            if blocked.is_set() and released_at and time.monotonic() >= released_at[0]:
-                blocked.clear()
+            if blocked.is_set():
+                now[0] += 0.1
+                self.assertLess(now[0] - start, 10, "idle reader never retired")
             return not blocked.is_set()
 
         facts = (dict(canonical=f"f{n:02d}", metadata_state="pending", metadata={}) for n in range(16))
@@ -92,11 +101,15 @@ class HeaderPoolTests(unittest.TestCase):
         results = [next(stream)]
         blocked.set()
         count = len(self.dispatches)
-        released_at.append(time.monotonic() + 1.5)
-        for result in stream:
-            if blocked.is_set():
-                dispatched_while_blocked.append(len(self.dispatches) - count)
-            results.append(result)
+        start = now[0]
+        with patch.object(headers, "trace", observe), patch.object(headers, "time", wraps=time) as clock:
+            clock.monotonic.side_effect = lambda: now[0]
+            for result in stream:
+                if blocked.is_set():
+                    dispatched_while_blocked.append(len(self.dispatches) - count)
+                results.append(result)
+        self.assertTrue(closed.is_set())
+        self.assertGreaterEqual(now[0] - start, 0.5)
         self.assertEqual(len(results), 16)
         self.assertEqual(set(dispatched_while_blocked) - {0}, set())
         # The paused reader was closed after the grace period and a new one started.
@@ -111,8 +124,23 @@ class HeaderPoolTests(unittest.TestCase):
         self.assertLessEqual(len({pid for _, pid, _ in self.dispatches}), 4)
         stream.close()
         cancel = threading.Event()
-        threading.Timer(0.8, cancel.set).start()
-        outcomes(["stall", *(f"f{n}" for n in range(60))], readers=4, threads=6, timeout=30, cancelled=cancel.is_set)
+        # Wait for a real result with the stalled file still outstanding.
+        names = ["stall", *(f"f{n}" for n in range(60))]
+        facts = (dict(canonical=n, metadata_state="pending", metadata={}) for n in names)
+        stream = read_headers(facts, readers=4, metadata_enabled=True, timeout=30,
+                              cancelled=cancel.is_set, reader=pool_reader, threads=6)
+        first = next(stream)
+        cancel.set()
+        remaining = list(stream)
+        self.assertEqual(first["metadata_state"], "ready")
+        self.assertLess(1 + len(remaining), len(names))
+        self.assertNotIn("stall", [row["canonical"] for row in [first, *remaining]])
+
+    def test_cancel_after_reader_launch_stops_before_sending_the_request(self):
+        with patch.object(BatchSpool, "put", side_effect=AssertionError("sent after cancellation")):
+            results = outcomes(["one"], readers=1, cancelled=lambda: bool(self.dispatches))
+        self.assertEqual([name for name, _, _ in self.dispatches], ["one"])
+        self.assertEqual(results, [])
 
     def test_thread_count_is_bounded(self):
         with self.assertRaises(ValueError):

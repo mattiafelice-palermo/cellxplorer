@@ -113,9 +113,21 @@ After meaningful code changes, run the canonical local preflight from the reposi
 python scripts\preflight.py
 ```
 
-The command runs version consistency, backend tests, frontend policy tests, and the frontend
-production build in order. It uses an isolated temporary `CELLXPLORER_DATA` directory and stops
-at the first failure.
+The first run executes the full suite. Routine runs always check versions and run
+the golden scientific comparisons, approval checks, available private MB and
+continuation checks, and all frontend tests. The command reports how many
+backend modules ran and how many results it reused. It rechecks the original
+recordings by content and verifies frontend inputs and build output. A change to
+backend code, shared helpers, tools or scientific inputs requires a new full run.
+Some edits can therefore take longer than the 30-second routine target.
+
+For review, a completed spec or a merge, run every test and force the TypeScript
+and Vite stages with the following command. The existing `--no-cache` option is
+an alias. Both modes use a disposable `CELLXPLORER_DATA` directory.
+
+```powershell
+python scripts\preflight.py --full
+```
 
 Install frontend dependencies first if needed:
 
@@ -138,7 +150,7 @@ The preflight workflow installs backend and frontend dependencies on a clean `wi
 runner and then runs:
 
 ```powershell
-python scripts\preflight.py
+python scripts\preflight.py --full
 ```
 
 A red workflow means the committed code failed outside your local development environment.

@@ -1,6 +1,6 @@
 // Spec 134: a Node test reporter that writes one JSON line per finished test with its file, so the
 // runner keeps per-file results and timings when several files share one Node process
-// (`--test-isolation=none`). Failures carry the error text the spec reporter would show.
+// (`--experimental-test-isolation=none`). Failures carry the error text the spec reporter would show.
 import { inspect } from "node:util";
 
 export default async function* jsonLines(source) {

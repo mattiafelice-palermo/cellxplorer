@@ -116,6 +116,8 @@ def dump(value):
 class SourcesBase(tasks_base.TasksBase):
     """The standard three cells plus A (10 cycles) and B (6 cycles, a day later) built for continuation tests."""
 
+    initial_policies = {"work": "allow", "create": "allow", "change": "allow"}
+
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
@@ -137,10 +139,6 @@ class SourcesBase(tasks_base.TasksBase):
 
     def setUp(self):
         super().setUp()
-        mcp_connector.set_connector(self.db, policies={"work": "allow", "create": "allow", "change": "allow"})
-        self.addCleanup(
-            lambda: mcp_connector.set_connector(self.db, policies={"work": "allow", "create": "ask", "change": "ask"})
-        )
         mcp_file_inspect.reset_for_tests()
         self.addCleanup(mcp_file_inspect.reset_for_tests)
 
@@ -865,10 +863,15 @@ class ImportCellsTests(FileCheckBase):
 
 
 class ContinuationBase(SourcesBase):
+    def _seed_library(self, db):
+        super()._seed_library(db)
+        self.make_cell("A-cell", HASH_A, cycles=10)
+        self.make_cell("B-cell-Continue", HASH_B, cycles=6)
+
     def setUp(self):
         super().setUp()
-        self.a = self.make_cell("A-cell", HASH_A, cycles=10)
-        self.b = self.make_cell("B-cell-Continue", HASH_B, cycles=6)
+        self.a = self.db.query(Cell).filter_by(name="A-cell").one()
+        self.b = self.db.query(Cell).filter_by(name="B-cell-Continue").one()
 
     def merge(self, **args):
         return call(self.db, "merge_continuation_cell", cell_id=self.a.id, from_cell_id=self.b.id, **args)

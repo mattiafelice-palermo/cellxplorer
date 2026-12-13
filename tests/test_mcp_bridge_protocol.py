@@ -5,6 +5,7 @@ real routes driven in process. ``SourceRunTests`` starts a real backend on a fre
 data folder and runs the bridge from source with a scripted client.
 """
 
+import http.client
 import json
 import os
 import queue
@@ -45,6 +46,7 @@ from app.services import (
     mcp_sessions,
     mcp_tools,
 )
+from tests import mcp_test_server
 from tests.test_mcp_protocol import asgi_query_request, wait_for
 
 TIMEOUT = 10.0
@@ -329,10 +331,9 @@ class ConcurrencyTests(BridgeCase):
         for index in range(6):
             self.call(f"c{index}", "block")
         wait_for(lambda: len(backend.active) == 4)
-        time.sleep(0.2)
-        self.assertEqual(len(backend.started), 4)
         self.wire.request("list", "tools/list")  # other requests do not wait behind queued calls
         self.assertIn("tools", self.wire.reply_to("list")["result"])
+        self.assertEqual(len(backend.started), 4)
         first = backend.call_ids()[0]
         backend.release(first)
         wait_for(lambda: len(backend.started) == 5)
@@ -676,6 +677,19 @@ class ElicitationTests(BridgeCase):
         self.assertEqual(requests, {})
 
 
+class EventPollingTests(unittest.TestCase):
+    def test_call_finishing_before_registration_retry_stops_polling(self):
+        bridge = mcp_bridge.Bridge(ROOT / "unused.json")
+        call = mcp_bridge._Inflight("p", {"_meta": {"progressToken": "token"}})
+        # The events request can reach the backend before the tool call.
+        # Deliver completion during the retry wait, independent of OS timing.
+        with mock.patch.object(bridge, "_request", side_effect=[{"state": "unknown"}]) as request, \
+                mock.patch.object(call.finished, "wait", return_value=True) as wait:
+            bridge._watch_events(call)
+        request.assert_called_once()
+        wait.assert_called_once_with(0.1)
+
+
 class ProgressTests(BridgeCase):
     def test_progress_events_become_notifications_for_the_clients_token(self):
         backend = ScriptedBackend()
@@ -758,7 +772,9 @@ class CancellationTests(BridgeCase):
         wait_for(lambda: len(backend.active) == 4)
         self.call("queued", "block")
         self.wire.notify("notifications/cancelled", {"requestId": "queued"})
-        time.sleep(0.2)
+        # A reply on the input loop proves it processed the preceding cancellation.
+        self.wire.request("barrier", "tools/list")
+        self.assertIn("tools", self.wire.reply_to("barrier")["result"])
         for call_id in backend.call_ids():
             backend.release(call_id)
         got = {self.wire.until(lambda m: str(m.get("id", "")).startswith("busy"))["id"] for _ in range(4)}
@@ -1229,7 +1245,11 @@ class ElicitationEndToEndTests(RealBackendCase):
         self.wire.notify("notifications/cancelled", {"requestId": "c"})
         wait_for(lambda: self.waiting() == [])
         self.assertEqual(self.client_decision(approval_id, "once"), 404)
-        time.sleep(0.4)
+        self.wire.close()
+        self.serve_thread.join(TIMEOUT)
+        self.assertFalse(self.serve_thread.is_alive())
+        while not self.wire.outbound.empty():
+            self.wire.next()
         self.assertFalse([m for m in self.wire.seen if m.get("id") == "c"])
         self.assertEqual(self.ran, [])
         self.assertEqual(mcp_sent_record.session_record(self.bridge.session_id), None)
@@ -1358,20 +1378,7 @@ class SourceRunTests(unittest.TestCase):
             "HOME": str(home),
         }
         self.env = env
-        self.server = subprocess.Popen(
-            [
-                sys.executable,
-                "-c",
-                "import sys; sys.path.insert(0, sys.argv[1]); import uvicorn; from app.main import app; "
-                "uvicorn.run(app, host='127.0.0.1', port=int(sys.argv[2]), log_level='warning', ws='none')",
-                str(ROOT / "backend"),
-                str(self.port),
-            ],
-            env=env,
-            cwd=ROOT / "backend",
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        self.server = mcp_test_server.launch(self.port, self.env)
         self.addCleanup(self.stop_server)
         self.base = f"http://127.0.0.1:{self.port}"
 
@@ -1494,16 +1501,28 @@ class SourceRunTests(unittest.TestCase):
         self.assertTrue(result["isError"])
         self.assertIn("987654", result["content"][0]["text"])
         # Spec 126.20: the window has no list of approvals or route to answer them; sessions are listed on their own.
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        # A missing route can reject the POST before reading its body. With
+        # urllib's Connection: close, Windows can abort the socket before the
+        # client gets that response. Keep it open until both replies are read.
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
         try:
-            with opener.open(f"{self.base}/api/mcp/approvals", timeout=60) as response:
+            connection.request("GET", "/api/mcp/approvals")
+            with connection.getresponse() as response:
                 # Only the built frontend's page fallback can answer this path, never a JSON list.
-                self.assertNotIn("json", response.headers.get("Content-Type", ""))
-        except urllib.error.HTTPError as missing:
-            self.assertIn(missing.code, (404, 405))
-        with self.assertRaises(urllib.error.HTTPError) as missing:
-            http_json("POST", f"{self.base}/api/mcp/approvals/a_x/decision", {"decision": "once"})
-        self.assertIn(missing.exception.code, (404, 405))
+                response.read()
+                if response.status == 200:
+                    self.assertNotIn("json", response.headers.get("Content-Type", ""))
+                else:
+                    self.assertIn(response.status, (404, 405))
+            connection.request(
+                "POST", "/api/mcp/approvals/a_x/decision", json.dumps({"decision": "once"}),
+                headers={"Content-Type": "application/json"},
+            )
+            with connection.getresponse() as response:
+                response.read()
+                self.assertIn(response.status, (404, 405))
+        finally:
+            connection.close()
         self.assertEqual(len(http_json("GET", f"{self.base}/api/mcp/sessions")["sessions"]), 1)
         # Resources and prompts answer through the real backend.
         send({"jsonrpc": "2.0", "id": 5, "method": "prompts/get", "params": {"name": "summarize_cell", "arguments": {"cell": "C1"}}})

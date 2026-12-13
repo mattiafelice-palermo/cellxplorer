@@ -884,48 +884,53 @@ def checkpoint_rate_capability(
     }
 
 
-def build_checkpoint_report(inputs: dict[str, Any]) -> dict[str, Any]:
+def _checkpoint_cases(inputs: dict[str, Any]):
+    """Bind the raw inputs once and identify the projection read by each check."""
     raw = inputs["raw"]
-    expected = inputs["expected"]
     specs = inputs["specs"]
     return {
-        "checkpoint_1_cc_cv_capacity": checkpoint_cc_cv_capacity(
-            raw["cycles_time_steps"],
-            expected["cycles_baseline"],
+        "checkpoint_1_cc_cv_capacity": (
+            "cycles_baseline", lambda expected: checkpoint_cc_cv_capacity(raw["cycles_time_steps"], expected),
         ),
-        "checkpoint_2_efficiency": checkpoint_efficiency(
-            raw["cycles_time_steps"],
-            expected["cycles_baseline"],
+        "checkpoint_2_efficiency": (
+            "cycles_baseline", lambda expected: checkpoint_efficiency(raw["cycles_time_steps"], expected),
         ),
-        "checkpoint_3_time_capacity_reset": checkpoint_time_capacity_reset(
-            raw["cycles_time_steps"],
-            expected["time_capacity_baseline"],
-            specs["time_capacity_baseline"],
+        "checkpoint_3_time_capacity_reset": (
+            "time_capacity_baseline",
+            lambda expected: checkpoint_time_capacity_reset(
+                raw["cycles_time_steps"], expected, specs["time_capacity_baseline"],
+            ),
         ),
-        "checkpoint_4_steps_duration": checkpoint_steps_duration(
-            raw["cycles_time_steps"],
-            expected["steps_baseline"],
-            specs["steps_baseline"],
+        "checkpoint_4_steps_duration": (
+            "steps_baseline",
+            lambda expected: checkpoint_steps_duration(
+                raw["cycles_time_steps"], expected, specs["steps_baseline"],
+            ),
         ),
-        "checkpoint_5_dcir": checkpoint_dcir(
-            raw["dcir"],
-            expected["dcir_baseline"],
-            specs["dcir_baseline"],
+        "checkpoint_5_dcir": (
+            "dcir_baseline", lambda expected: checkpoint_dcir(raw["dcir"], expected, specs["dcir_baseline"]),
         ),
-        "checkpoint_6_chargeability": checkpoint_chargeability(
-            raw["chargeability"],
-            expected["chargeability_baseline"],
-            specs["chargeability_baseline"],
-            inputs["headers"]["chargeability"],
-            inputs["nominal_capacity_mah"]["chargeability"],
+        "checkpoint_6_chargeability": (
+            "chargeability_baseline",
+            lambda expected: checkpoint_chargeability(
+                raw["chargeability"], expected, specs["chargeability_baseline"],
+                inputs["headers"]["chargeability"], inputs["nominal_capacity_mah"]["chargeability"],
+            ),
         ),
-        "checkpoint_7_rate_capability": checkpoint_rate_capability(
-            raw["rate_capability"],
-            expected["rate_capability_baseline"],
-            specs["rate_capability_baseline"],
-            inputs["detected"]["rate_capability"],
-            inputs["nominal_capacity_mah"]["rate_capability"],
+        "checkpoint_7_rate_capability": (
+            "rate_capability_baseline",
+            lambda expected: checkpoint_rate_capability(
+                raw["rate_capability"], expected, specs["rate_capability_baseline"],
+                inputs["detected"]["rate_capability"], inputs["nominal_capacity_mah"]["rate_capability"],
+            ),
         ),
+    }
+
+
+def build_checkpoint_report(inputs: dict[str, Any]) -> dict[str, Any]:
+    return {
+        name: evaluate(inputs["expected"][case])
+        for name, (case, evaluate) in _checkpoint_cases(inputs).items()
     }
 
 
@@ -942,12 +947,17 @@ def checkpoint_failures(report: dict[str, Any]) -> list[str]:
 def report_with_expected_mutation(
     inputs: dict[str, Any],
     mutation,
+    *,
+    baseline: dict[str, Any],
 ) -> dict[str, Any]:
-    """Test helper: mutate expected inputs without copying large raw frames."""
-    changed = dict(inputs)
-    changed["expected"] = deepcopy(inputs["expected"])
-    mutation(changed["expected"])
-    return build_checkpoint_report(changed)
+    """Test only. Re-evaluate every consumer of each mutated projection."""
+    expected = inputs["expected"]
+    changed = deepcopy(expected)
+    mutation(changed)
+    return {
+        name: evaluate(changed[case]) if changed[case] != expected[case] else deepcopy(baseline[name])
+        for name, (case, evaluate) in _checkpoint_cases(inputs).items()
+    }
 
 
 def main() -> None:

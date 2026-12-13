@@ -185,7 +185,7 @@ class CheckCopyUpdateTests(_UpdateCase):
         self.assertEqual(updated.parse_status, "parsed", updated.parse_error)
         self.assertEqual(updated.hash, held.fingerprint.hash)
         self.assertEqual(io_count.opens, 0)
-        self.assertEqual(io_count.stats, 1, "only the post-write guard")
+        self.assertEqual(io_count.stats, 1, f"only the post-write guard: {io_count.stat_callers}")
         self.assertEqual(self.staging_entries(), [])
 
     def test_a_change_after_a_confirmed_copy_is_still_caught_after_the_writes(self):
@@ -512,7 +512,7 @@ class CheckAndUpdateJobTests(_JobCase):
         self.assertEqual(job["status"], "completed", job.get("error"))
         self.assertEqual(job["updated"], 2)
         self.assertEqual(grown_io.opens, 1)
-        self.assertEqual(grown_io.stats, 4)
+        self.assertEqual(grown_io.stats, 4, grown_io.stat_callers)
         self.assertEqual(grown_io.exists, 0)
 
     def test_a_scheduled_check_asked_to_stop_updates_nothing_and_says_so(self):

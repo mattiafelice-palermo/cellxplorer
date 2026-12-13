@@ -169,7 +169,34 @@ registers the six ordered originals (filename and SHA-256) and the frozen endpoi
 cycles 22 and 51. A normal preflight includes the individual files and the continued Cell
 when that fixture is installed. A one-off chain can be supplied with `--chain` or the
 `CELLXPLORER_REFERENCE_CHAIN` JSON array of ordered paths. Set `CELLXPLORER_REFERENCE_REPORT`
-to keep the HTML produced during preflight.
+to request the full-original HTML path during preflight. Without it the tests use
+`--routine` and disposable JSON. Both outputs contain private source information.
+Only `--timings` produces an anonymous summary, indexed by one-based manifest order.
+
+### Routine reference selection (134.2)
+
+- Check the original file against the manifest and register its actual header. On an
+  input cache miss validate the full canonical frame, then keep the prefix through
+  the last row of the 30th completed cycle. Keep intervening incomplete and neutral
+  readings. Shorter or uncounted recordings retain all rows. Never infer completion
+  from the maximum label. Keep unsupported and stop-only sources on the original path.
+- In the JSON, `hashes[i]` identifies `sources[i]` in Cell order. `end` is the exclusive
+  original row offset. Original source cycle labels and record indices survive.
+  For dense native Maccor inputs (at least 200,000 rows and 30 completed cycles),
+  retain both sides of step, status, polarity, gap, counter reset and validity changes
+  and voltage/current extrema in 2,048 acquisition buckets. Check signed balance,
+  throughput and half-cycle inventory against the original at every retained row.
+  This guards overlap and shading. Use full originals to verify all individual readings.
+- A view's `window` contains actual paired Cell labels and `selected` the inspected
+  first, middle and last labels. Extra inferred pairs are sampled in order including
+  those three anchors. The six-file continuation needs the complete prefix to compute
+  history and pairing across sources. Its routine window is 22–51 after stitching.
+  Preserve the independent frozen endpoints at both boundaries.
+- Compare routine golden projections to approved full arrays at the same labels,
+  including normalization, phase, derivative, pulse and rate results. Keep full
+  comparisons for end-of-life metrics, late DCIR pulses, rate blocks beyond 30,
+  source dimensions and parser counts. Profilers, corpus generation, incremental
+  builds and approval scripts still default to original files.
 
 For each pairing, independently walk the raw time and capacity columns in a full export
 to find charge endpoints. Check the plotted coordinates, including sparse windows, actual

@@ -68,11 +68,17 @@ class ProcessPriorityTests(unittest.TestCase):
     def test_every_process_the_backend_starts_is_known_and_watched(self):
         """Review 1, F1/F2: a new pool or process fails here until it never outlives a killed backend."""
         import ast
+        import unicodedata
 
         backend = Path(__file__).resolve().parent.parent / "backend" / "app"
         pools, processes = [], []
         for path in sorted(backend.rglob("*.py")):
-            tree = ast.parse(path.read_text(encoding="utf8"))
+            source = path.read_text(encoding="utf8")
+            tree = ast.parse(source)
+            # Both constructor names contain Process. Python normalizes
+            # identifiers before exposing them as Name.id or Attribute.attr.
+            if "Process" not in unicodedata.normalize("NFKC", source):
+                continue
             for node in ast.walk(tree):
                 if not isinstance(node, ast.Call):
                     continue
@@ -106,16 +112,21 @@ class ProcessPriorityTests(unittest.TestCase):
         start_pool = "print(ex.submit(os.getpid).result(), flush=True); "
         for name, setup in (
             ("shared executor", "ex = process_priority.process_pool_executor(1); " + start_pool),
-            ("Time/Capacity pool", "ex = time_capacity_workers._new_pool(1); " + start_pool),
+            ("Time/Capacity pool", "from backend.app.services import time_capacity_workers; "
+                                  "ex = time_capacity_workers._new_pool(1); " + start_pool),
             ("preparation pool", "from concurrent.futures import ProcessPoolExecutor; "
                                  "ex = ProcessPoolExecutor(1, initializer=process_priority.install_parent_death_watchdog); "
                                  + start_pool),
-            # A real dedicated process: the folder watcher, given a second to reach its watchdog.
+            # Wait for the real subscription to be armed before killing its parent.
             ("folder watcher", "import multiprocessing, tempfile; "
                                "from backend.app.services.import_search_watch import watch_root; "
                                "ctx = multiprocessing.get_context('spawn'); "
-                               "p = ctx.Process(target=watch_root, args=(tempfile.gettempdir(), ctx.Queue(), ctx.Event(), "
-                               "ctx.Event()), daemon=True); p.start(); time.sleep(2); print(p.pid, flush=True); "),
+                               "messages, stop, overflow = ctx.Queue(), ctx.Event(), ctx.Event(); "
+                               "p = ctx.Process(target=watch_root, args=(tempfile.gettempdir(), messages, stop, "
+                               "overflow), daemon=True); p.start(); "
+                               "message = messages.get(timeout=10); "
+                               "assert message['kind'] == 'connected' and p.is_alive(), message; "
+                               "print(p.pid, flush=True); "),
         ):
             with self.subTest(name):
                 self._assert_worker_exits_with_killed_parent(setup)
@@ -132,7 +143,7 @@ class ProcessPriorityTests(unittest.TestCase):
         repo_root = str(Path(__file__).resolve().parent.parent)
         script = (
             "import os, time; "
-            "from backend.app.services import process_priority, time_capacity_workers; "
+            "from backend.app.services import process_priority; "
             f"{setup}"
             "time.sleep(30)"
         )
@@ -144,6 +155,7 @@ class ProcessPriorityTests(unittest.TestCase):
             cwd=repo_root,
         )
         worker_pid = None
+        exited = False
         try:
             assert proc.stdout is not None
             line = proc.stdout.readline().strip()
@@ -167,7 +179,6 @@ class ProcessPriorityTests(unittest.TestCase):
             close_handle.restype = ctypes.c_int
 
             deadline = time.monotonic() + 5.0
-            exited = False
             while time.monotonic() < deadline:
                 handle = open_process(0x00100000, False, worker_pid)
                 if not handle:
@@ -193,7 +204,7 @@ class ProcessPriorityTests(unittest.TestCase):
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=5)
-            if worker_pid is not None:
+            if worker_pid is not None and not exited:
                 subprocess.run(
                     ["taskkill", "/PID", str(worker_pid), "/F"],
                     stdout=subprocess.DEVNULL,

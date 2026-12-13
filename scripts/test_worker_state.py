@@ -36,7 +36,10 @@ CONFIG_DIR_NAMES = ("CACHE_DIR", "IMPORT_DIR", "LOG_DIR", "BACKUP_DIR")
 
 
 def _is_app_module(name: str) -> bool:
-    return any(name == package or name.startswith(package + ".") for package in APP_PACKAGES)
+    for package in APP_PACKAGES:
+        if name == package or name.startswith(package + "."):
+            return True
+    return False
 
 
 def _is_test_module(name: str) -> bool:
@@ -90,6 +93,64 @@ def _is_pool_worker(thread: threading.Thread) -> bool:
     return getattr(target, "__module__", None) == "concurrent.futures.thread"
 
 
+# Collections that only memoize what is the same in every module (pure lookups,
+# compiled patterns) or hold long-lived pools; a module filling them cannot change
+# what the next one sees.
+APP_COLLECTIONS_THAT_GROW: frozenset[str] = frozenset(
+    {
+        "services.mcp_access._REGEX_CACHE",
+        "services.source_location._stat_pools",
+    }
+)
+
+# Process-wide registries and memos a fresh process starts empty. They are keyed
+# by path and file identity, so an earlier module's entries change what the next
+# one reads: a remembered rejection made every parse stat the source once more,
+# which failed file-access counts on GitHub only (Spec 134 merge follow-up).
+FRESH_PROCESS_STATE: tuple[tuple[str, str], ...] = (
+    ("services.background_jobs", "_jobs"),
+    ("services.cache", "_background_build_failures"),
+    ("services.cache", "_raw_layout_index_cache"),
+    ("services.cache", "_staging_counts"),
+    ("services.cycle_energy", "_MEMO"),
+    ("services.import_file_hints", "_remembered_hints"),
+    ("services.import_inspection", "_header_cache"),
+    ("services.incremental_build", "_statistics"),
+    ("services.mcp_time_capacity", "_shaped_cache"),
+    ("services.time_capacity_path", "_source_plan_memo"),
+    ("routers.files", "_remembered_folder_probes"),
+)
+
+
+def _clear_fresh_process_state() -> None:
+    for package in APP_PACKAGES:
+        for module_name, attribute in FRESH_PROCESS_STATE:
+            module = sys.modules.get(f"{package}.{module_name}")
+            value = getattr(module, attribute, None) if module is not None else None
+            clear = getattr(value, "clear", None)
+            if callable(clear):
+                clear()
+
+
+def _app_collection_sizes() -> dict[str, int]:
+    """Size of every module-level dict, list, set and deque in loaded app modules."""
+    import collections  # noqa: PLC0415
+
+    sizes: dict[str, int] = {}
+    kinds = (dict, list, set, collections.deque)
+    for name, module in list(sys.modules.items()):
+        if module is None or not _is_app_module(name):
+            continue
+        for attribute, value in list(getattr(module, "__dict__", {}).items()):
+            if attribute.startswith("__") or not isinstance(value, kinds):
+                continue
+            try:
+                sizes[f"{name}.{attribute}"] = len(value)
+            except Exception:  # noqa: BLE001
+                pass
+    return sizes
+
+
 class WorkerState:
     """Snapshot taken when the worker starts; restored around every module."""
 
@@ -115,6 +176,7 @@ class WorkerState:
         self.current_data: Path | None = None
         self.template_db: Path | None = None
         self.threads_before: set[int] = set()
+        self.app_collections: dict[str, int] = {}
 
     def preload(self, template_dir: Path) -> None:
         """Import the app once and keep its freshly migrated database as a template.
@@ -123,6 +185,13 @@ class WorkerState:
         leaves a new data folder in, without running the migration chain again.
         """
         import sqlite3  # noqa: PLC0415
+
+        import pyarrow as pa
+
+        # Test modules already run in parallel. Do not start a machine-sized
+        # Arrow pool in every worker for small fixture reads.
+        pa.set_cpu_count(1)
+        pa.set_io_thread_count(2)
 
         import app.main  # noqa: F401, PLC0415
         from app import config  # noqa: PLC0415
@@ -140,6 +209,7 @@ class WorkerState:
         # The preload ran with the worker's own CELLXPLORER_DATA; keep that out
         # of the snapshot every module starts from.
         self.modules = set(sys.modules)
+        self.app_collections = _app_collection_sizes()
         root_logger = logging.getLogger()
         self.log_handlers = list(root_logger.handlers)
         self.log_level = root_logger.level
@@ -159,6 +229,15 @@ class WorkerState:
         os.environ.update(env)
         os.environ["CELLXPLORER_DATA"] = str(data_dir)
         os.chdir(self.cwd)
+        # A golden fixture can reload config and cache against a nested
+        # temporary root. Other services still hold imports from the previous
+        # module's original root. Move those too, before rebinding the engine.
+        previous = self.current_data
+        if previous is not None and any(
+            config is not None and Path(config.APP_DATA_DIR) != previous
+            for config in (sys.modules.get(f"{pkg}.config") for pkg in APP_PACKAGES)
+        ):
+            self._rebase_modules(str(previous), str(data_dir))
         self.current_data = data_dir
         for package in APP_PACKAGES:
             config = sys.modules.get(f"{package}.config")
@@ -277,9 +356,32 @@ class WorkerState:
         sys.excepthook = self.excepthook
         threading.excepthook = self.threading_excepthook
         sys.unraisablehook = self.unraisablehook
+        _clear_fresh_process_state()
         gc.collect()
         leaks.extend(self._running_leftovers())
+        leaks.extend(self._changed_app_collections())
         return leaks
+
+    def _changed_app_collections(self) -> list[str]:
+        """Module-level app collections left a different size than after the preload.
+
+        A fresh process would start each module with them as the preload left them;
+        give the owning module a ``reset_for_tests`` (or list it in
+        ``APP_COLLECTIONS_THAT_GROW``) when one shows here.
+        """
+        if not self.app_collections:
+            return []
+        now = _app_collection_sizes()
+        changed = []
+        for name, size in sorted(now.items()):
+            if name not in self.app_collections:
+                # First seen after a module imported it: its tables start here.
+                self.app_collections[name] = size
+                continue
+            local = name.split(".app.", 1)[-1] if name.startswith("backend.") else name.split(".", 1)[-1]
+            if size != self.app_collections[name] and local not in APP_COLLECTIONS_THAT_GROW:
+                changed.append(f"app state left changed: {name} ({self.app_collections[name]} -> {size} entries)")
+        return changed
 
     def _running_leftovers(self) -> list[str]:
         """Threads and child processes the module started and left running."""
