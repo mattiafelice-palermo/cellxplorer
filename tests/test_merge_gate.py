@@ -58,6 +58,32 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(selected, dict.fromkeys(files))
             self.assertTrue(why)
 
+    def test_method_change_does_not_spread_via_shared_helpers_or_similar_names(self):
+        helper = "def shared(): return 42\n"
+        files = {FILE: helper + SOURCE,
+                 "tests/test_helper_user.py": "from tests.test_values import shared as value",
+                 "tests/test_other.py": "def test_values_are_correct(): pass",
+                 "tests/test_inherited.py": "from tests.test_values import Values as Base",
+                 "tests/test_module.py": "from tests import test_values as mod",
+                 "tests/test_dynamic.py": "load('tests.test_values')",
+                 "tests/test_star.py": "from tests.test_values import *",
+                 "tests/test_transitive.py": "import tests.test_inherited"}
+        after = {**files, FILE: files[FILE].replace("return 2", "return 3")}
+        selected, why = cost.select(files, after, {FILE})
+        self.assertEqual(selected[FILE], [SECOND])
+        self.assertEqual(files.keys() - selected.keys(), {"tests/test_helper_user.py", "tests/test_other.py"})
+        self.assertEqual(len(why), 5)
+        after[FILE] = after[FILE].replace("42", "41")
+        selected, _ = cost.select(files, after, {FILE})
+        self.assertIn("tests/test_helper_user.py", selected)
+
+    def test_node_production_import_is_distinct_from_test_import(self):
+        files = {NODE: "test('a', cb)",
+                 "frontend/tests/app.test.ts": "import values from '../src/values.ts'",
+                 "frontend/tests/other.test.ts": "import './values.test.ts'"}
+        selected, _ = cost.select(files, files, {NODE})
+        self.assertEqual(set(selected), {NODE, "frontend/tests/other.test.ts"})
+
     def test_shared_fixture_is_never_an_empty_diff(self):
         files = {FILE: SOURCE, NODE: ""}
         for shared in ("tests/setup.py", "frontend/tests/support/shared.ts", "data/fixtures/data.json",
@@ -177,6 +203,28 @@ class CostTests(unittest.TestCase):
 
 
 class VerificationTests(unittest.TestCase):
+    def test_stale_owner_record_does_not_block_measurement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "preflight.lock"
+            path.touch()
+            path.with_name(path.name + ".owner.json").write_text("{}")
+            with patch.object(checker, "lock_path", return_value=path):
+                self.assertFalse(checker.preflight_active())
+                with patch.object(checker, "_try_lock", return_value=False):
+                    with self.assertRaises(cost.GateError) as error:
+                        checker.wait_for_preflight(0)
+                    self.assertEqual(error.exception.status, "timeout")
+
+    def test_interrupted_failure_is_never_retried(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(checker, "preflight_active", return_value=False):
+            log = Path(tmp) / "failed.log"
+            log.write_text("FAIL tests.test_values\n")
+            with patch.object(checker, "_run_once", side_effect=checker._YieldToPreflight) as run:
+                with self.assertRaises(cost.GateError) as error:
+                    checker.run_bounded([], ROOT, log, timeout_s=10, group_timeout_s=100)
+                self.assertEqual(error.exception.status, "failed")
+                run.assert_called_once()
+
     def test_single_use_ticket_rejects_mismatched_base_or_candidate(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(guard, "state_dir", return_value=Path(tmp)):
             token = "1" * 64

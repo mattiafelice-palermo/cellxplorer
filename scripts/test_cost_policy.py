@@ -87,6 +87,38 @@ def _methods(source):
     return ast.dump(tree), methods
 
 
+def _references(source, target, text, methods):
+    """Follow a test module, not a production module or a longer method name."""
+    token = Path(source).stem  # retain .test in Node imports such as ./plot.test.ts
+    pattern = rf"(?<!\w){re.escape(token)}(?!\w)"
+    if token not in text or not re.search(pattern, text):
+        return False
+    if not (source.endswith(".py") and target.endswith(".py")):
+        return True
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return True
+    # If only test bodies changed, a direct import of an unchanged helper
+    # does not depend on them. Keep class imports, aliases of the module,
+    # wildcard imports and dynamic references conservative.
+    classes = {name.split(".")[-2] for name in methods or ()}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            if (node.module or "").split(".")[-1] == token:
+                if methods is None or any(a.name == "*" or a.name in classes for a in node.names):
+                    return True
+            elif any(a.name == token for a in node.names):
+                return True
+        elif isinstance(node, ast.Import):
+            if any(token in a.name.split(".") for a in node.names):
+                return True
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if re.search(pattern, node.value):
+                return True
+    return False
+
+
 def select(before, after, changed, focus=()):
     """Keys are test paths. None as scope means every test in that file."""
     available = before.keys() | after.keys()
@@ -140,9 +172,11 @@ def select(before, after, changed, focus=()):
     pending = list(selected)
     while pending:
         source = pending.pop()
-        token = Path(source).name.split(".")[0]
-        for path in sorted(available - selected.keys()):
-            if any(token in files.get(path, "") for files in (before, after)):
+        for path in sorted(available):
+            if path == source or selected.get(path, ()) is None:
+                continue
+            if any(_references(source, path, files.get(path, ""), selected[source])
+                   for files in (before, after)):
                 selected[path] = None
                 pending.append(path)
                 reasons.append(f"{path} references {source}")

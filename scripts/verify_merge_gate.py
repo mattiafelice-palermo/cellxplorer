@@ -2,11 +2,12 @@
 """Exercise the installed merge guard against real Git in disposable repositories.
 
 Run separately from preflight because the scenarios intentionally launch full
-Git transactions, repeated runners and a hung worker under the preflight lock.
+Git transactions, interrupted measurements and a hung worker.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -18,6 +19,7 @@ import unittest
 from pathlib import Path
 
 from check_test_cost import STATE, environment
+from preflight_lock import PATH_ENV, preflight_lock
 
 HERE = Path(__file__).resolve().parent
 MODULE = "tests/test_example.py"
@@ -216,6 +218,58 @@ class MergeGuard(unittest.TestCase):
         self.assertGreaterEqual(report["group"]["spent_ms"], 39)
         self.assertGreater(report["group"]["cumulative_ms"], 70)
         self.assertIn("Spec cost", str(report["issues"]))
+
+    def test_preflight_has_priority_over_an_active_installed_checker(self):
+        self.install()
+        attempts = self.repo.parent / "attempts"
+        lock = self.repo.parent / "normal-preflight.lock"
+        body = (f"attempts = Path({str(attempts)!r})\n"
+                "        run = attempts.read_text() if attempts.exists() else ''\n"
+                "        attempts.write_text(run + 'x')\n"
+                "        if not run: time.sleep(20)")
+        tip = self.branch("yield-to-preflight", MODULE, case(body))
+        env = {**environment(), PATH_ENV: str(lock)}
+        with subprocess.Popen(["git", "merge-checked", "yield-to-preflight"], cwd=self.repo, env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+            deadline = time.monotonic() + 40
+            while not attempts.exists() and proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(.025)
+            self.assertTrue(attempts.exists())
+            # A waiting announcement would prove the cost check blocked the suite.
+            with preflight_lock(self.repo, path=lock, announce=self.fail) as acquired:
+                self.assertTrue(acquired)
+                time.sleep(1)
+                self.assertEqual(attempts.read_text(), "x")
+            out, err = proc.communicate(timeout=50)
+        self.assertEqual(proc.returncode, 0, out + err)
+        self.assertIn("Discarding the interrupted cost sample", err)
+        self.assertEqual(attempts.read_text(), "x" * 7)  # interrupted + warm-up + five valid samples
+        self.assertEqual(self.git("rev-parse", "main"), tip)
+
+    def test_upgrade_preserves_hook_and_ledger_and_refuses_unrecognized_edits(self):
+        self.install()
+        self.branch("notes", "notes.md", "notes")
+        self.git("merge-checked", "notes")
+        hook = self.repo / ".git/hooks/reference-transaction"
+        history = next((self.state / "history").glob("*.json"))
+        saved = hook.read_bytes(), history.read_bytes(), self.git("config", "alias.merge-checked")
+        installed = self.state / "bin/test_cost_policy.py"
+        expected = installed.read_bytes()
+        installed.write_bytes(expected + b"\n# earlier version\n")
+        cmd = (sys.executable, HERE / "merge_checked.py", "--upgrade")
+        self.invoke(*cmd, success=False)
+        self.assertNotEqual(installed.read_bytes(), expected)
+        manifest = self.state / "installed.json"
+        data = json.loads(manifest.read_bytes())
+        data[installed.name] = hashlib.sha256(installed.read_bytes()).hexdigest()
+        manifest.write_text(json.dumps(data))
+        self.install(success=False)
+        self.invoke(*cmd)
+        self.assertEqual(installed.read_bytes(), expected)
+        self.assertEqual(saved, (hook.read_bytes(), history.read_bytes(), self.git("config", "alias.merge-checked")))
+        self.install()
+        self.branch("after", "next.txt", "after")
+        self.direct("after", "verifica mancante")
 
     def test_hung_worker(self):
         self.put("tests/test_cost_policy.json", '{"timeout_s": 2}')

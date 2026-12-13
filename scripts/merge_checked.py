@@ -14,6 +14,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -60,7 +61,39 @@ def verify_installation(root):
     return manifest
 
 
-def install(root):
+def upgrade_checker(root, src, previous, hashes):
+    """Replace only verified checker files. Keep the existing hook, alias and local ledger."""
+    state = state_dir(root)
+    if any(previous[key] != hashes[key] for key in (HOOK, "alias")):
+        raise GateError("Hook or alias differs. Review the installation with the owner.")
+    if any((state / "tickets").glob("*")):
+        raise GateError("A checked merge is authorizing an update. Retry the upgrade later.")
+    with tempfile.TemporaryDirectory(dir=state, prefix="upgrade-") as name:
+        staging = Path(name)
+        changed = [key for key in FILES if previous[key] != hashes[key]]
+        for key in changed:
+            shutil.copyfile(src / key, staging / key)
+            shutil.copyfile(state / "bin" / key, staging / (key + ".old"))
+            if digest(staging / key) != hashes[key] or digest(staging / (key + ".old")) != previous[key]:
+                raise GateError("Checker changed during upgrade")
+        if verify_installation(root) != previous:
+            raise GateError("Installation changed during upgrade")
+        replaced = []
+        try:
+            for key in changed:
+                os.replace(staging / key, state / "bin" / key)
+                replaced.append(key)
+            write_json(state / "installed.json", hashes)
+            verify_installation(root)
+        except BaseException:
+            for key in replaced:
+                os.replace(staging / (key + ".old"), state / "bin" / key)
+            write_json(state / "installed.json", previous)
+            raise
+    print("Updated the installed checker. Preserved the hook, alias and merge history.")
+
+
+def install(root, *, upgrade=False):
     state = state_dir(root)
     hook = hook_path(root)
     src = Path(__file__).resolve().parent
@@ -68,10 +101,15 @@ def install(root):
     hashes = {n: digest(src / n) for n in FILES}
     hashes.update({HOOK: digest(template), "alias": launcher()})
     if (state / "installed.json").exists():
-        if verify_installation(root) == hashes:
+        previous = verify_installation(root)
+        if previous == hashes:
             print("Local main protection is already installed.")
             return
+        if upgrade:
+            return upgrade_checker(root, src, previous, hashes)
         raise GateError("A different version is installed. Preserve the existing hook and review the upgrade.")
+    if upgrade:
+        raise GateError("No previous installation to upgrade")
     if (os.path.lexists(hook) or (state / "bin").exists()
             or git(root, "config", "--get", ALIAS, check=False).returncode != 1):
         raise GateError("Existing reference-transaction hook, checker or alias. Nothing overwritten.")
@@ -171,7 +209,9 @@ def merge(root, branch, spec=None, approval=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--install", action="store_true")
+    setup = parser.add_mutually_exclusive_group()
+    setup.add_argument("--install", action="store_true")
+    setup.add_argument("--upgrade", action="store_true", help="Update a verified checker from this checkout")
     parser.add_argument("--spec")
     parser.add_argument("--approval", type=Path)
     parser.add_argument("--reference-transaction", nargs=2, help=argparse.SUPPRESS)
@@ -181,8 +221,8 @@ def main():
         root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel"))
         if args.reference_transaction:
             authorize(root, *args.reference_transaction)
-        elif args.install:
-            install(root)
+        elif args.install or args.upgrade:
+            install(root, upgrade=args.upgrade)
         elif args.branch:
             merge(root, args.branch, args.spec, args.approval)
         else:

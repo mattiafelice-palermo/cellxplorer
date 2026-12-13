@@ -1185,3 +1185,33 @@ shared clone remain pending. The owner explicitly deferred activation to avoid a
   took 98.56 s on 12 workers across 378 files. There were 3,744 backend and 1,485 frontend
   passes. The five private-data and two Windows link skips remained, with 536 local timing
   warnings. No application changes, CI policy changes or remote CI runs were part of 134.5.
+
+## 134.5 preflight priority
+
+The owner merged 134 at `6ef418dd` and enabled the shared hook. On 2026-12-13 the Spec 135
+advisory comparison held the normal preflight lock for its whole benchmark. A separate
+`preflight.py --full` process had to wait. After the owner authorized stopping that comparison,
+the waiting six-worker preflight ran in 154.11 s and passed. The owner paused the separate
+checked merge to allow a verified upgrade. No approval was issued by either interrupted run.
+
+The completed warm-up pair compared `77eb31b4` (199.933 s, 80 files, 1,599 tests) with
+`6ef418dd` (185.991 s, 73 files, 1,560 tests). Six such pairs would take about 38.6 minutes
+before preparation. The selector propagated a two-assertion change through tests that
+imported unchanged data builders. It also matched method name prefixes and production
+TypeScript imports. Replaying selection on those same trees now selects 29 candidate files
+(430 tests) and 22 base files (391 tests). This is an inventory comparison, not a new
+end-to-end timing. All 27 edited test files remain included.
+
+The checker now serializes only with other cost checks. During the priority acceptance test
+the normal preflight lock was acquired without waiting. The checker interrupted its private
+worker, resumed after lock release, and completed a new warm-up and all five measured samples.
+The installed-copy upgrade test retained the hook, alias and history, refused an unrecognized
+edit and continued to block a direct fast-forward. All 19 policy tests and 18 real Git
+scenarios passed. The existing preflight, bare suite, scientific assertions, timing limits
+and signing requirements are unchanged.
+
+The fresh `python scripts/preflight.py --full` on the 134 follow-up passed all four stages
+in 117.79 s. The test stage took 96.21 s on 12 workers across 378 files. There were 3,748
+backend passes, 1,485 frontend passes, seven existing skips and 504 local budget warnings.
+This run used the separate 134 checkout. It is not a timing for the 135 branch or the
+complete repeated merge benchmark.

@@ -13,6 +13,14 @@ Use `python scripts/check_test_cost.py --base main --test tests.test_example` af
 the change to the feature branch. The JSON report separates case time, shared setup, module
 time and group wall time. Adding the whole module cost to the test costs would double count.
 
+Never hold the normal preflight lock during a merge benchmark. The checker uses its own
+lock and yields the current private worker to a normal full run. A stale owner record can
+survive process termination, so check the OS lock before waiting. A bare production module
+name in TypeScript or a Python method name starting with another test module's name cannot
+establish a dependency. Follow actual test references and keep the conservative fallback for
+uncertain shared fixtures. After a checker change use the verified `--upgrade` command to update
+the installed copy. Calling an older branch's advisory script still runs that branch's code.
+
 The installed Git hook, alias and measurement code live in the common Git directory so they
 survive branch switches. A passing report grants no permission to update a branch. Only a
 single-use verification bound to the exact old and new main commits can do that. On refusal,

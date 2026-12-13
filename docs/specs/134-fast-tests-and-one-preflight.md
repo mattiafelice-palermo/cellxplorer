@@ -1,6 +1,6 @@
 # 134 — Fast tests and one preflight
 
-**Status:** Alpha.82 on main. Children 134.1–134.5 implemented. Local hook activation awaits review.
+**Status:** Children 134.1–134.5 landed at `6ef418dd`. The local guard is active in the owner's clone.
 Parent open for timing targets, reliable Windows CI, independent review and owner approval.
 **Review document:** [134-fast-tests-and-one-preflight-review.md](reviews/134-fast-tests-and-one-preflight-review.md).
 **Branch:** `codex/134-preflight`, continuing `feature/fast-tests` at f043d1ee including its CI fix.

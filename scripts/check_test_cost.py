@@ -15,7 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from preflight_lock import preflight_lock
+from preflight_lock import _owner_path, _try_lock, _unlock, lock_path, preflight_lock
 from test_cost_policy import (GateError, REPETITIONS, decode, evaluate, module_name, policy,
                               policy_changes, positive, select)
 
@@ -136,11 +136,58 @@ def checkout(root, revision, dest):
             if module_name(p)}
 
 
+def preflight_active():
+    """Observe the normal runner. Never queue ahead of it or write its owner record."""
+    path = lock_path()
+    if not _owner_path(path).exists():
+        return False
+    # A terminated process can leave its owner record behind. Check the OS
+    # lock only when a record exists, without taking ownership of the file.
+    try:
+        with path.open("r+b") as handle:
+            if not _try_lock(handle):
+                return True
+            _unlock(handle)
+    except FileNotFoundError:
+        pass
+    return False
+
+
+def wait_for_preflight(deadline):
+    if preflight_active():
+        print("Giving preflight priority. Waiting to measure test costs.", file=sys.stderr, flush=True)
+        while preflight_active():
+            if time.monotonic() >= deadline:
+                raise GateError("Timed out waiting for preflight", "timeout")
+            time.sleep(0.5)
+
+
+class _YieldToPreflight(Exception):
+    """Only an unfinished private subprocess may be interrupted."""
+
+
 def run_bounded(command, root, log, *, timeout_s, group_timeout_s):
+    deadline = time.monotonic() + group_timeout_s
+    while True:
+        wait_for_preflight(deadline)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise GateError("Test cost measurement timed out", "timeout")
+        try:
+            return _run_once(command, root, log, timeout_s, remaining)
+        except _YieldToPreflight:
+            # Never score an interrupted sample or retry a reported failure.
+            if any(line.startswith(("FAIL", "ERROR", "AssertionError"))
+                   for line in log.read_text(encoding="utf-8", errors="replace").splitlines()):
+                raise GateError("Test failure before preflight started", "failed")
+            print("Preflight started. Discarding the interrupted cost sample.", file=sys.stderr, flush=True)
+
+
+def _run_once(command, root, log, timeout_s, group_timeout_s):
     """Enforce inactivity and absolute deadlines. Kill descendants including Node/worker children."""
     env = environment()
     env.update(CELLXPLORER_DATA=str(root / ".test-cellxplorer"), PYTHONUNBUFFERED="1", PYTHONHASHSEED="0",
-               CELLXPLORER_PREFLIGHT_LOCK_HELD="1", CARGO_NET_OFFLINE="true", npm_config_offline="true")
+               CARGO_NET_OFFLINE="true", npm_config_offline="true")
     win = os.name == "nt"
     t0 = last = time.monotonic()
     size = 0
@@ -156,6 +203,8 @@ def run_bounded(command, root, log, *, timeout_s, group_timeout_s):
                 if now - last >= timeout_s or now - t0 >= group_timeout_s:
                     raise GateError(f"No progress for {timeout_s:g}s or group exceeded {group_timeout_s:g}s",
                                     "timeout")
+                if preflight_active() and process.poll() is None:
+                    raise _YieldToPreflight
                 try:
                     process.wait(timeout=min(0.1, timeout_s, group_timeout_s))
                 except subprocess.TimeoutExpired:
@@ -242,10 +291,14 @@ def measure(root, result, *, focus=(), approval=None):
 
         def wait(seconds):
             if time.monotonic() - started > settings["group_timeout_s"]:
-                raise GateError("Timed out waiting for preflight lock", "timeout")
+                raise GateError("Timed out waiting for another test cost check", "timeout")
             time.sleep(seconds)
 
-        with preflight_lock(root, announce=lambda msg: print(msg, file=sys.stderr), sleep=wait):
+        # Serialize only cost measurements. A full preflight or a bare suite
+        # can start immediately, including while a measurement is in progress.
+        cost_lock = lock_path().with_name("cellxplorer-test-cost.lock")
+        with preflight_lock(root, path=cost_lock, sleep=wait,
+                            announce=lambda msg: print(msg.replace("preflight", "cost check"), file=sys.stderr)):
             for folder, files in ((right, new_files), (left, base_files)):
                 if files:
                     result["stage"] = f"{folder.name} dependencies"

@@ -25,7 +25,19 @@ hooks path setting, a different `reference-transaction` hook, an occupied alias,
 incompatible installation. Inspect `git config --show-origin --get core.hooksPath`,
 `git config --show-origin --get alias.merge-checked` and `git rev-parse --git-path hooks` with
 the owner before integrating an existing setup. Do not remove a hook to get past a refusal.
-Repeating an identical installation verifies its files. Review any upgrade explicitly.
+Repeating an identical installation verifies its files. To update the private copy after review,
+finish or pause any checked merges and run `python scripts/merge_checked.py --upgrade` from
+the verified checkout. This requires the existing hook, alias and installed files to match
+their recorded values. It refreshes only the checker files, preserving the hook, alias,
+owner configuration and ledger. Upgrading during a merge invalidates that verification.
+
+Older feature branches can still contain an older advisory script. To use the installed
+version from any checkout of this clone, run
+
+```powershell
+$common = git rev-parse --path-format=absolute --git-common-dir
+python (Join-Path $common 'cellxplorer-merge/bin/check_test_cost.py') --base main --json
+```
 
 Use the project's Python environment, Git with `merge-tree --write-tree` and
 `reference-transaction`, and the usual Node toolchain. The comparison creates disposable local
@@ -77,8 +89,18 @@ run stops immediately and reports its stage and issues. It cannot supply five va
   modules referring to it. Check an edited Node file in full. Changed shared helpers, fixture
   paths or test workers trigger a reported full fallback. Check test inventories and outcomes
   across every run. Report removed IDs separately. A newly skipped test blocks the merge.
-* Use the same one-worker measurement code for both revisions under the machine's preflight
-  lock. Keep one cold pass separate, then alternate candidate and baseline for five measured
+* Follow test imports transitively. A change confined to Python test methods does not require
+  retesting consumers that only import unchanged helper functions. Imports of the changed
+  class, whole module, wildcard and dynamic references remain conservative. Preserve the
+  `.test` suffix when checking Node imports so an application file with the same stem does
+  not count as a test dependency.
+* Cost checks serialize with one another using a dedicated lock. The ordinary preflight
+  and full test suite have priority. If either starts, the checker stops its private worker
+  tree, waits for the suite and restarts the interrupted invocation within its original
+  deadline. It discards incomplete timings and blocks on reported failures. The full suite
+  can start without waiting for the checker.
+* Use the same one-worker measurement code for both revisions.
+  Keep one cold pass separate, then alternate candidate and baseline for five measured
   passes each. For new files there is no corresponding baseline work. A failure at any point,
   including warm-up, stops the check. The median resists an isolated timing spike. A range
   wider than both 5 ms and half the median marks a case as variable.
@@ -191,5 +213,5 @@ a different parent or a different main requires fresh approval. The check still 
 Run `python -m unittest tests.test_merge_gate` for deterministic policy checks. Run
 `python scripts/verify_merge_gate.py` separately for real transactions in temporary repositories,
 including a temporary signing identity confined to its test. That suite intentionally exercises
-the machine-wide preflight lock, operating-system processes, and timeouts. Running it inside
-the normal parallel test suite would nest the lock and distort its time measurements.
+an isolated preflight lock, operating-system processes and timeouts. Run it outside
+the normal parallel test suite to avoid distorting the measurements.
