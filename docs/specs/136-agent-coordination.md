@@ -17,3 +17,19 @@ This file is the append-only handoff log between implementer and reviewer.
 The formal review record starts here, after the initial independent review of e7d1b5b3, the fixes in 10e9a769 and the verification notes and test changes in de0a7b23. Those earlier steps are documented in the review file. This entry uses the current time. Please hand off the existing work and its verification for formal review.
 
 ---
+### 2026-12-13T14:10:53+01:00 — IMPLEMENTER → REVIEWER — 136
+
+**Result:** Implementation ready
+
+**Verification**
+
+- PASS on de0a7b23 implementation and test tree. python scripts/preflight.py --full completed 4/4 stages in 187.73 s with eight workers, 201 backend modules, 185 frontend files and 627 timing warnings.
+- PASS. Isolated Windows Edge reproductions with incremental reads on, off and full parse. Synthetic append output matched. Checked separate viewport, mixed publication, retry and navigation cases. Evidence and limits are in the review document.
+- PASS. Unsigned isolated Windows Alpha.96 shell and frozen backend from 10e9a769 exercised the Alpha.95 synthetic upgrade, delayed folder recovery, cache reuse, notice, mixed-revision protections, navigation and introduction. Installer and signed updater not exercised.
+- PASS. Version declarations at 0.29.0-alpha.96 and git diff --check. Checked merge is a separate gate.
+
+**Message**
+
+Review the complete Spec 136 changes since 923e8e44, including the earlier five corrections. The private incident was not replayed. Only documentation changed after the final full feature preflight.
+
+---

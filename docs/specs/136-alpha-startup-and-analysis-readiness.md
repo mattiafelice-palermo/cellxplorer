@@ -1,6 +1,6 @@
 # 136 — Alpha startup, analysis readiness and cycle navigation
 
-**Plan · Bugfix · 13 December 2026 · Windows Alpha 0.29.0-alpha.95 · baseline `923e8e44`**
+**Bugfix · 13 December 2026 · Windows Alpha 0.29.0-alpha.95 · baseline `923e8e44`**
 
 The owner reported six problems during the first minutes after an upgrade. Investigate them
 together under the same startup workload, then verify each fix independently. The highest
@@ -8,7 +8,8 @@ priority is scientific correctness. **Never display an incomplete calculation as
 result.** A legitimately short experiment and an intentional three-cycle viewport must still work.
 
 Review document: [Investigation and verification for all six reports](reviews/136-alpha-startup-and-analysis-readiness-review.md).
-Local changes are under verification. The incident evidence below remains the original baseline.
+Implemented on `codex/136-analysis-readiness` for Alpha.96. The [handoff log](136-agent-coordination.md)
+records the formal review cycle. The incident evidence below remains the original baseline.
 
 ## Incident evidence
 

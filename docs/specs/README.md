@@ -1,7 +1,7 @@
 # Feature specs
 
 - [136 — Alpha startup, analysis readiness and cycle navigation](136-alpha-startup-and-analysis-readiness.md).
-  **Local fixes under verification.** [Review and measurements for all six reports](reviews/136-alpha-startup-and-analysis-readiness-review.md).
+  **Implemented for Alpha.96.** [Review and measurements for all six reports](reviews/136-alpha-startup-and-analysis-readiness-review.md) · [Review cycle](136-agent-coordination.md).
   The original startup timings and the source of the additional cache writes remain unconfirmed.
 
 - [135 — Startup recovery, analysis navigation, import and Cycles accuracy](135-startup-import-and-discharge-energy.md).
