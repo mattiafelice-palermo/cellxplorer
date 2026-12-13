@@ -86,7 +86,8 @@ See [local merge checks](docs/local-merge-checks.md) for setup, reports and indi
    verifies the exact proposed commit in temporary clones. It accepts fast-forwards and
    conflict-free two-parent merges. Use `--spec NNN` for a numbered feature with no number in
    the branch or spec changes. Never split the same parent's cost across different IDs.
-3. Keep new tests near 10 ms. The default limits are 100 ms per test and 2,000 ms per module.
+3. Keep new tests near 10 ms. The default individual limit is 100 ms. Module totals above
+   2,000 ms or a configured threshold are warnings only. Never split a module to pass a limit.
    The initial parent allowance is 500 ms of cumulative additional work, including shared setup.
    Use reference milliseconds. Three fixed cases calibrate the new, changed and shared-setup
    cases. The checker can repeat uncertain measurements once. The single full run supplies

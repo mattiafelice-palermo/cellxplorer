@@ -404,6 +404,14 @@ def _score(row, limit):
     row.update(limit_ms=limit, score=round(cost, 3), rating=level)
 
 
+def cost_warnings(tests, modules):
+    warnings = [f"Expensive {name}: {row['score']:g}% of budget" for name, row in tests.items()
+                if row["rating"] == "expensive"]
+    warnings.extend(f"Selected module work over budget: {name} ({row['median_ms']:g} / {row['limit_ms']:g} ms)"
+                    for name, row in modules.items() if row["rating"] == "over")
+    return warnings
+
+
 def evaluate(base, candidate, selection, budget: Budget, group_limit, spent=0, grants=None, *, focus=False):
     """Pure scoring. Evidence includes a cold run followed by five observations per side."""
     grants = grants or {}
@@ -446,8 +454,6 @@ def evaluate(base, candidate, selection, budget: Budget, group_limit, spent=0, g
             dest[name] = row
             if field == "modules":
                 _score(row, grants.get(("module", name), budget.for_module(name)))
-                if row["rating"] == "over":
-                    issues.append(f"Module over budget: {name}")
     method_ms = round(sum(t["increase_ms"] for t in tests.values()), 3)
     fixture_ms = round(sum(t["increase_ms"] for t in shared.values()), 3)
     added_ms = round(method_ms + fixture_ms, 3)
@@ -457,7 +463,5 @@ def evaluate(base, candidate, selection, budget: Budget, group_limit, spent=0, g
     group = _series([s["wall_ms"] for s in candidate], [s["wall_ms"] for s in base])
     group.update(test_increase_ms=method_ms, fixture_increase_ms=fixture_ms,
                  added_ms=added_ms, spent_ms=spent, cumulative_ms=total, limit_ms=group_limit)
-    warnings = [f"Expensive {name}: {row['score']:g}% of budget" for name, row in tests.items()
-                if row["rating"] == "expensive"]
     return dict(tests=tests, modules=modules, shared=shared, removed=removed, group=group,
-                warnings=warnings, functional_issues=functional, issues=functional + issues)
+                warnings=cost_warnings(tests, modules), functional_issues=functional, issues=functional + issues)

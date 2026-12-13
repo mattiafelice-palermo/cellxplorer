@@ -98,9 +98,10 @@ inspect `git status` first because Git may have changed the index and working fi
 - `frontend/tests/support/testBundle.ts` bundles app modules with Rolldown once and caches the
   bundle by input hash under `node_modules/.cache/cellxplorer-tests/`. Mantine, Tabler icons and
   dnd-kit are bundled (importing `@mantine/core` in Node costs seconds); React stays external.
-- `tests/test_time_budget.json` holds the per-test (100 ms) and per-module (2 s) limits and every
-  justified exception with its reason. The runner warns locally and fails GitHub runs at ten
-  times a limit.
+- `tests/test_time_budget.json` holds the individual limit (100 ms), module warning threshold
+  (2 s) and named exceptions. Only individual tests over ten times their limits fail GitHub
+  timing enforcement. Module totals remain useful for scheduling and diagnosis. They cannot
+  block a merge or trigger a confidence retry. Preserve the separate shared setup charge.
 - `preflight.py --quick` runs the type check and the modules `.test-cellxplorer/test-map.json`
   maps to the changed files. Only a passing whole-suite `--coverage` run writes that map (marked
   `"complete": true`); quick mode ignores any other map and runs everything. The map comes from

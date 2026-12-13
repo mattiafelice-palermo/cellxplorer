@@ -112,9 +112,11 @@ run stops immediately and reports its stage and issues. It cannot supply five va
   A 60 ms test at the ordinary 100 ms limit scores 60, warns and passes. A 120 ms test scores
   120 and blocks. The bands end at 10 (excellent), 25 (good), 50 (acceptable) and 100
   (expensive). Anything above 100 is over budget.
-* Reuse [the existing test and module limits](../tests/test_time_budget.json) on the starting
-  main. Defaults are 100 ms and 2,000 ms. A new case starts at the default even inside a
-  class with a larger allowance. The hosted 10× failure rule is unchanged.
+* Use [the existing timing configuration](../tests/test_time_budget.json) on starting main.
+  A new case starts at 100 ms even inside a class with a larger allowance. The hosted 10×
+  failure rule applies only to individual tests. Module totals above 2,000 ms or their named
+  thresholds produce warnings only, including in CI. They cannot trigger a retry, an owner
+  review or a rejection. Shared setup still counts toward cumulative added work.
 * The group charge adds each new test's median and each positive increase over the old
   median for affected tests and shared costs. Shared costs include Python imports and
   fixtures and the remaining Node process time. Never add module totals a second time.
@@ -153,8 +155,8 @@ the merge stops. This is a sensitivity check, not a statistical guarantee.
 Run `python scripts/preflight.py --full` on the clean committed branch before landing.
 The successful run records the starting main and candidate IDs in the common Git directory.
 The guarded merge checks that pair, the record checksum, the complete module inventory and
-outcomes, and the presence of all timed cases. It enforces each affected module's limit on
-the full measurement. A focused sample measures a subset and cannot establish the module total.
+outcomes, and the presence of all timed cases. It reports affected module totals as warnings
+when they exceed their thresholds. The report distinguishes selected work from whole modules.
 
 When there is no matching record, including for a new two-parent candidate or a branch
 predating this support, the guard runs full preflight once in its disposable candidate after

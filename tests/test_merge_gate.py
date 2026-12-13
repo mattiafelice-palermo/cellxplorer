@@ -198,12 +198,15 @@ class CostTests(unittest.TestCase):
             digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
             path = Path(tmp) / "full/base-tip.json"
             checker.write_json(path, dict(payload=payload, sha256=digest))
-            result = dict(base="base", candidate="tip", selection=[FILE], issues=[], modules={MOD: {}})
+            result = dict(base="base", candidate="tip", status="passed", selection=[FILE], issues=[], modules={MOD: {}})
             with patch.object(checker, "_run_once") as run:
                 checker.verify_full(ROOT, Path(tmp), result, [FILE], DEFAULT, {}, {}, prepared=True)
                 run.assert_not_called()
-            self.assertEqual(result["status"], "blocked")
-            self.assertIn("Full module over budget", result["issues"][0])
+            self.assertEqual(result["status"], "passed")
+            self.assertEqual(result["issues"], [])
+            self.assertIn("Full module over budget", result["warnings"][0])
+            self.assertEqual(result["modules"][MOD]["full_ms"], 2120)
+            self.assertNotIn("waived", result)
             checker.write_json(path, dict(payload=payload, sha256="stale"))
             with self.assertRaises(cost.GateError):
                 checker.verify_full(ROOT, Path(tmp), result, [FILE], DEFAULT, {}, {}, prepared=True)
@@ -235,11 +238,15 @@ class CostTests(unittest.TestCase):
         self.assertEqual(group["cumulative_ms"], 500)
         self.assertIn("Spec cost", compare(before, after, spent=466)["issues"][0])
 
-    def test_unrelated_method_noise_is_excluded_but_module_limit_applies(self):
+    def test_unrelated_method_noise_is_excluded_and_module_time_only_warns(self):
         result = compare(runs({FIRST: 10, SECOND: 25}), runs({FIRST: 2100, SECOND: 40}), names=[SECOND])
         self.assertEqual(list(result["tests"]), [SECOND])
         self.assertEqual(result["group"]["added_ms"], 15)
-        self.assertIn("Module over budget", result["issues"][0])
+        self.assertFalse(result["issues"])
+        self.assertIn("Selected module work over budget", result["warnings"][0])
+        checker.calibration.rescore(result, None)
+        self.assertFalse(result["timing_issues"] or result["uncertain"])
+        self.assertIn(MOD, result["warnings"][0])
 
     def test_new_case_needs_its_own_exception(self):
         existing = Budget(100, 2000, {MOD + ".Values": 300}, {})
@@ -294,6 +301,14 @@ class CostTests(unittest.TestCase):
 
 
 class CalibrationTests(unittest.TestCase):
+    def test_crossing_module_threshold_never_triggers_a_retry(self):
+        samples = [50, 25, 30, 55, 60, 65]
+        result = compare(runs({}), runs({FIRST: samples}), budget=Budget(100, 50, {}, {}))
+        checker.calibration.rescore(result, self.profile())
+        self.assertEqual(result["modules"][MOD]["central_ms"], [30, 60])
+        self.assertIn(MOD, result["warnings"][0])
+        self.assertFalse(result["timing_issues"] or result["uncertain"])
+
     def test_selective_repeat_cannot_loop_or_repeat_the_stable_neighbour(self):
         source = SOURCE.replace("return 1", "return 3").replace("return 2", "return 4")
         observed = []

@@ -301,20 +301,17 @@ def verify_full(root, right, result, after, budget, grants, limits, *, prepared)
     if profile is None and (right / "backend/app").is_dir():
         raise GateError("No reference cases found in full preflight")
     result["full_preflight"] = dict(source=source, tests=count, modules=len(full), calibration=profile)
+    if profile and profile["unstable"]:
+        result.setdefault("warnings", []).append("Full module calibration is unstable. Treat timings as estimates.")
     for path in result["selection"]:
         name = module_name(path)
         limit = grants.get(("module", name), budget.for_module(name))
         row = result["modules"][name]
         normalized = round(full[name] / calibration.scale(profile, name), 3)
         row.update(full_ms=normalized, full_raw_ms=full[name], full_limit_ms=limit)
-        if normalized > limit or (profile and profile["unstable"]):
-            message = (f"Full module over budget: {name} ({normalized:g} / {limit:g} ms)"
-                       if not profile or not profile["unstable"] else "Full run calibration inconclusive")
-            bucket = "waived" if result.get("owner_decision") == "override" else "issues"
-            if message not in result.setdefault(bucket, []):
-                result[bucket].append(message)
-            if bucket == "issues":
-                result["status"] = "inconclusive" if profile and profile["unstable"] else "blocked"
+        if normalized > limit:
+            result.setdefault("warnings", []).append(
+                f"Full module over budget: {name} ({normalized:g} / {limit:g} ms)")
     result.pop("stage", None)
 
 

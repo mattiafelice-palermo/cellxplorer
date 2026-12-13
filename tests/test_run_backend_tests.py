@@ -594,6 +594,18 @@ class TimeBudgetTests(unittest.TestCase):
             self.assertEqual(runner.report_budget(findings, enforce=True), 1)
             self.assertEqual(runner.report_budget(findings[1:], enforce=True), 0)
 
+    def test_ci_reports_severe_module_overruns_without_failing(self):
+        budget = runner.Budget(test_ms=100, module_ms=2000, tests={}, modules={})
+        report = module_report("tests.test_a", [("tests.test_a.T.fast", .02, "ok")],
+                               import_s=2, run_s=28)
+        result = runner.TaskResult("tests.test_a", "backend", 0, "", 30, report=report)
+        findings = runner.check_budget([result], budget)
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].factor, 15)
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(runner.report_budget(findings, enforce=True), 0)
+        self.assertIn("tests.test_a [module warning]", output.getvalue())
+
     def test_the_repository_budget_file_is_valid(self):
         budget = runner.load_budget(ROOT)
         self.assertEqual(budget.test_ms, 100)

@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 from statistics import median
 
-from test_cost_policy import GateError, REPETITIONS, _ms, _score, module_name, positive
+from test_cost_policy import GateError, REPETITIONS, _ms, _score, cost_warnings, module_name, positive
 
 # Reference medians in ms. Serial on the 100% plan, parallel from the five
 # original fullP runs. Changing these requires a reviewed checker upgrade.
@@ -162,10 +162,12 @@ def rescore(scores, calibration, *, extra=None, second=None):
             if field == "shared" or row.get("outcome") == "skip":
                 continue
             _score(row, row["limit_ms"])
+            if field == "modules":
+                continue  # Report the score, but never retry or block for module duration.
             if lo <= row["limit_ms"] < hi:
                 uncertain.add(key)
             elif lo > row["limit_ms"]:
-                issues.append(("Test" if field == "tests" else "Module") + " over budget: " + key)
+                issues.append("Test over budget: " + key)
 
     group = scores["group"]
     method, setup = [round(sum(r["increase_ms"] for r in scores[k].values()), 3)
@@ -183,8 +185,7 @@ def rescore(scores, calibration, *, extra=None, second=None):
         issues.clear()
     scores["timing_issues"] = issues
     scores["uncertain"] = sorted(uncertain)
-    scores["warnings"] = [f"Expensive {k}: {r['score']:g}% of budget" for k, r in scores["tests"].items()
-                          if r["rating"] == "expensive"]
+    scores["warnings"] = cost_warnings(scores["tests"], scores["modules"])
 
 
 def retry_scope(scopes, tests, uncertain):

@@ -484,6 +484,7 @@ class BudgetFinding:
     name: str
     measured_ms: float
     limit_ms: float
+    is_module: bool = False
 
     @property
     def factor(self) -> float:
@@ -510,26 +511,26 @@ def check_budget(results: list[TaskResult], budget: Budget) -> list[BudgetFindin
         measured = module_measured_ms(report)
         limit = budget.for_module(result.name)
         if measured > limit:
-            findings.append(BudgetFinding(result.name, measured, limit))
+            findings.append(BudgetFinding(result.name, measured, limit, is_module=True))
     return sorted(findings, key=lambda item: item.factor, reverse=True)
 
 
 def report_budget(findings: list[BudgetFinding], *, enforce: bool) -> int:
-    """Print every finding; when enforcing, anything over 10x its limit fails."""
+    """Module totals are advisory. CI enforces the multiplier on individual tests only."""
     if not findings:
         return 0
     print(f"\n{len(findings)} tests/modules over their time budget (tests/test_time_budget.json):")
     for finding in findings[:40]:
         print(
             f"{finding.measured_ms:8.0f} ms  (limit {finding.limit_ms:.0f} ms, "
-            f"{finding.factor:4.1f}x)  {finding.name}"
+            f"{finding.factor:4.1f}x)  {finding.name}" + (" [module warning]" if finding.is_module else "")
         )
     if len(findings) > 40:
         print(f"... and {len(findings) - 40} more (see {REPORT_FILE.as_posix()}).")
-    severe = [item for item in findings if item.factor > GITHUB_FAIL_FACTOR]
+    severe = [item for item in findings if not item.is_module and item.factor > GITHUB_FAIL_FACTOR]
     if enforce and severe:
         print(
-            f"\n{len(severe)} over {GITHUB_FAIL_FACTOR}x their budget: failing (CI enforces this).",
+            f"\n{len(severe)} individual tests over {GITHUB_FAIL_FACTOR}x their budget: failing (CI enforces this).",
             file=sys.stderr,
         )
         for finding in severe:

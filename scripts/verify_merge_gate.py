@@ -153,6 +153,22 @@ raise SystemExit(main(["--isolation", "process", "--jobs", "2", *flags]))
         self.assertIn(MODULE, report["selection"])
         self.assertIn("fallback", report["reasons"][0])
 
+    def test_module_overruns_warn_without_retry_or_override(self):
+        self.put("tests/test_time_budget.json", '{"default_module_ms": 1}')
+        self.commit("Low module warning threshold")
+        self.install()
+        tip = self.branch("codex/778-module", MODULE, case("time.sleep(.02)"))
+        self.git("merge-checked", "codex/778-module")
+        report = self.report()
+        self.assertEqual(self.git("rev-parse", "main"), tip)
+        self.assertEqual(report["status"], "passed")
+        self.assertFalse(report["issues"] or report["uncertain"])
+        self.assertNotIn("retry_scope", report)
+        self.assertNotIn("waived", report)
+        self.assertIn("Selected module work over budget", str(report["warnings"]))
+        self.assertIn("Full module over budget", str(report["warnings"]))
+        self.assertTrue(report["full_preflight"])
+
     def test_individual_limit(self):
         self.install()
         self.branch("slow", MODULE, case("time.sleep(.15)"))

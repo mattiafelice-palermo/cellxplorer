@@ -1258,3 +1258,15 @@ the stop after two attempts, signed retry, one-use override, mandatory correctne
 upgrade, concurrent main update, timeout, cumulative charge and direct fast-forward
 rejection. The interactive desktop confirmation was not exercised on the owner's desktop.
 The guard still requires one successful full preflight before moving main.
+
+### 134.6 module warnings
+
+The owner removed module duration as a blocking criterion. Both selected and full module
+measurements stay visible. A module threshold crossing cannot trigger a timing retry,
+and a module at fifteen times its threshold returned a successful CI timing status.
+The individual test multiplier and cumulative cost rules are unchanged.
+
+The 84 focused tests and five disposable Git scenarios passed. Replaying the four module
+totals from the earlier Spec 136 rejection produced four warnings with no timing rejection.
+The disposable merge with a 1 ms module threshold completed without a retry or override.
+No additional full application suite was run for this policy change.
