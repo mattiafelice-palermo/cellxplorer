@@ -4,33 +4,40 @@ import type { AnalysisSpec, AnalysisTabKey, PlotStyle } from "../../../../api";
 import { writeScopedStyle } from "./plotStyle";
 import { dashes, symbols } from "./legendSvg";
 import { applySeriesOverridePatch, isSecondarySeries, resolveAllSeriesStyles,
-  type BaseSeriesStyle, type SeriesDescriptor } from "./seriesStyling";
+  sampleSwatchRows, type SampleAppearance, type BaseSeriesStyle, type SeriesDescriptor } from "./seriesStyling";
 
-export type Swatch = Pick<BaseSeriesStyle, "color" | "lineDash" | "lineWidth" | "markerMode" | "markerSymbol" | "markerOpen"> & {
+export type Swatch = SampleAppearance & {
   key: string;
   label: string;
-  bar?: boolean;
   secondary?: boolean;
   colors?: string[];
 };
 
-function SampleMark({ item }: { item: Swatch }) {
+// Short patterns keep solid, dotted and dashed lines distinct in a 15 px swatch.
+const compactDashes = { solid: undefined, dot: "1.5 2", dash: "4 2", longdash: "6 3" };
+
+function SampleMark({ item, compact = false }: { item: Swatch; compact?: boolean }) {
   const { color, markerMode, markerOpen, markerSymbol, lineWidth, lineDash } = item;
   const path = symbols[markerSymbol] ?? "M-1,0A1,1 0 1,0 1,0A1,1 0 1,0 -1,0";
-  return <svg width="30" height="18" viewBox="0 0 30 18" aria-hidden>
+  const width = compact ? 15 : 30;
+  const height = compact ? 14 : 18;
+  const radius = compact ? Math.min(4.5, Math.max(2.5, item.markerSize / 2 + 0.8)) : 5;
+  return <svg width={width} height={height} viewBox={"0 0 " + width + " " + height} aria-hidden>
     {item.colors && item.colors.length > 1 ? item.colors.map((fill, index, list) =>
       <rect key={index} x={index * 30 / list.length} y={7} width={30 / list.length} height={4} fill={fill} />
-    ) : item.bar ? <rect x={6} y={4} width={18} height={10} fill={color} /> : <>
-      {markerMode !== "points" && <path d="M1 9H29" stroke={color} strokeWidth={Math.min(4, Math.max(1, lineWidth))}
-        strokeDasharray={dashes[lineDash]} />}
-      {markerMode !== "none" && <path d={path} transform="translate(15 9) scale(5)" strokeWidth={0.28}
+    ) : item.bar ? <rect x={width * 0.2} y={height / 2 - 5} width={width * 0.6} height={10} fill={color} /> : <>
+      {markerMode !== "points" && <path d={compact ? "M0 7H15" : "M1 9H29"} stroke={color} strokeWidth={Math.min(4, Math.max(1, lineWidth))}
+        strokeDasharray={compact ? compactDashes[lineDash] : dashes[lineDash]} />}
+      {markerMode !== "none" && <path d={path} transform={"translate(" + width / 2 + " " + height / 2 + ") scale(" + radius + ")"}
+        strokeWidth={1.4 / radius}
         stroke={color} fill={markerOpen ? "var(--mantine-color-body)" : color} />}
     </>}
   </svg>;
 }
 
 /** Mount a single picker on demand, even in a list of hundreds of samples. */
-export function SeriesColour({ items, change }: {
+export function SeriesColour({ items, change, compact = false }: {
+  compact?: boolean;
   items: Swatch[];
   change: (item: Swatch, color: string) => void;
 }) {
@@ -40,14 +47,22 @@ export function SeriesColour({ items, change }: {
     if (!item && draft) setDraft(null);
   }, [item, draft]);
   if (!item) return null;
-  const target = <UnstyledButton type="button" aria-label={"Change colour for " + item.label}
-    title={items.map(row => row.label + " · " + row.color).join("\n")}
-    style={{ flex: "none", display: "flex", alignItems: "center", height: 22 }}
-    onPointerDown={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}
-    onClick={e => { e.stopPropagation(); setDraft(draft ? null : { key: item.key, color: item.color }); }}>
-    <SampleMark item={items[0]} />
-    {items.length > 1 && <Text component="span" size="xs" c="dimmed">+{items.length - 1}</Text>}
-  </UnstyledButton>;
+  const rows = compact ? sampleSwatchRows(items) : [items[0]];
+  const target = <div style={{ flex: "none", display: "flex", flexDirection: "column", justifyContent: "center" }}
+    onPointerDown={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}>
+    {rows.map(row => (
+      <UnstyledButton key={row.key} type="button" aria-label={"Change colour for " + row.label}
+        title={(rows.length === 1 ? items : [row]).map(entry => entry.label + " · " + entry.color).join("\n")}
+        style={{ display: "flex", alignItems: "center", justifyContent: "center",
+          width: compact ? 19 : undefined, height: rows.length === 2 ? 15 : 22 }}
+        onClick={e => {
+          e.stopPropagation();
+          setDraft(draft?.key === row.key ? null : { key: row.key, color: row.color });
+        }}>
+        <SampleMark item={row} compact={compact} />
+      </UnstyledButton>
+    ))}
+  </div>;
   if (!draft) return target;
   const setColor = (color: string) => setDraft({ key: item.key, color });
   return <Popover opened onChange={open => { if (!open) setDraft(null); }} withArrow shadow="md" trapFocus
@@ -100,7 +115,7 @@ export function SampleStyleProvider({ active, scope, update, children }: {
 export function SampleSwatch({ id, group }: { id: string; group?: string }) {
   const data = useContext(SampleData);
   const items = data?.samples.get(id) ?? (group && data?.samples.get(group));
-  return data && items ? <SeriesColour key={data.key} items={items} change={data.change} /> : null;
+  return data && items ? <SeriesColour compact key={data.key} items={items} change={data.change} /> : null;
 }
 
 // Reuse the active plot's Series appearance descriptors. Never guess a colour
@@ -118,9 +133,9 @@ export function useSampleSwatches(plotKey: string | undefined, descriptors: Seri
       if (!row || row.hidden) continue;
       const owner = descriptor.sampleKey ?? descriptor.sourceKey ?? descriptor.key;
       const list = samples.get(owner) ?? [];
-      const { color, lineDash, lineWidth, markerMode, markerSymbol, markerOpen } = row;
+      const { color, lineDash, lineWidth, markerMode, markerSymbol, markerSize, markerOpen } = row;
       list.push({ key: descriptor.key, label: descriptor.listLabel ?? row.name ?? descriptor.label, color,
-        lineDash, lineWidth, markerMode, markerSymbol, markerOpen, bar, secondary: isSecondarySeries(descriptor) });
+        lineDash, lineWidth, markerMode, markerSymbol, markerSize, markerOpen, bar, secondary: isSecondarySeries(descriptor) });
       samples.set(owner, list);
     }
     target.publish({ plotKey, samples, signature: JSON.stringify([...samples]) });

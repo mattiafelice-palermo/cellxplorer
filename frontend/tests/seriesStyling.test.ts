@@ -24,6 +24,7 @@ import {
   resolveSeriesStyle,
   seriesSelectionModifiers,
   seriesMatchesRule,
+  sampleSwatchRows,
   seriesPlotlyMode,
   seriesPlotlySymbol,
   seriesRuleError,
@@ -1012,4 +1013,22 @@ test("group naming cannot invert the measurement labels of every replicate membe
   const descriptor = timeCapacityVoltageSeriesDescriptor({ cell_id: 1, group_id: 5, label: "Cell", cell_name: "Cell", group_name: "Group" }, "working_potential");
   const style = resolveSeriesStyle(base, descriptor, [], { g5: { channel_naming: { enabled: true, base_name: "Replicates", labels: {voltage: "Cell", working_potential: "Cathode", counter_potential: "Anode"}, invert_electrode_labels: true } } });
   assert.equal(style.name, "Replicates \u2014 Cathode");
+});
+
+test("sample swatches stack only distinct visible styles, primary first, without changing picker entries", () => {
+  const same = { ...base, markerSymbol: "diamond", markerOpen: true };
+  const current = { ...base, lineDash: "dot" as const };
+  const lines = [base, same, current, { ...base, color: "#cc2255" }];
+  assert.deepEqual(sampleSwatchRows(lines), [base, current]);
+  assert.equal(lines.length, 4);
+  assert.deepEqual(sampleSwatchRows([base, same]), [base]);
+  const points = { ...base, markerMode: "points" as const };
+  assert.deepEqual(sampleSwatchRows([points, { ...points, lineWidth: 3, lineDash: "dash" }]), [points]);
+  for (const style of [points, { ...base, markerMode: "lines_points" as const }]) {
+    for (const change of [{ markerOpen: true }, { markerSymbol: "square" }, { color: "#dd6677" }, { markerSize: 8 }]) {
+      const other = { ...style, ...change };
+      assert.deepEqual(sampleSwatchRows([style, other]), [style, other]);
+    }
+    assert.deepEqual(sampleSwatchRows([base, style]), [base, style]);
+  }
 });

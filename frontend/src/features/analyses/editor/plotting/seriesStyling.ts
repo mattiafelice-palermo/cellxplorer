@@ -972,6 +972,26 @@ export function resolveAllSeriesStyles(input: {
   return resolved;
 }
 
+export type SampleAppearance = Pick<BaseSeriesStyle,
+  "color" | "lineDash" | "lineWidth" | "markerMode" | "markerSymbol" | "markerSize" | "markerOpen"
+> & { bar?: boolean };
+
+/** Keep draw order. A line has no visible marker attributes and points have no line. */
+export function sampleSwatchRows<T extends SampleAppearance>(items: readonly T[]): T[] {
+  const first = items[0];
+  if (!first) return [];
+  const second = items.find(row => {
+    if (row.color.toLowerCase() !== first.color.toLowerCase() || !!row.bar !== !!first.bar) return true;
+    if (row.bar) return false;
+    if (row.markerMode !== first.markerMode) return true;
+    if (row.markerMode !== "points" && (row.lineDash !== first.lineDash || row.lineWidth !== first.lineWidth)) return true;
+    return row.markerMode !== "none" && (row.markerOpen !== first.markerOpen ||
+      row.markerSymbol !== first.markerSymbol || row.markerSize !== first.markerSize);
+  });
+  // Bound the row height even for a multi-channel plot. The picker lists every series.
+  return second ? [first, second] : [first];
+}
+
 /** Plotly `mode` for a resolved series. */
 export function seriesPlotlyMode(style: ResolvedSeriesStyle): "lines" | "markers" | "lines+markers" {
   if (style.markerMode === "points") return "markers";
