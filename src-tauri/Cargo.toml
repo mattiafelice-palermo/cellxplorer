@@ -1,6 +1,6 @@
 [package]
 name = "cellxplorer"
-version = "0.29.0-alpha.94"
+version = "0.29.0-alpha.95"
 description = "CellXplorer desktop app"
 authors = ["CellXplorer"]
 edition = "2021"

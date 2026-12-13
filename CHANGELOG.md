@@ -4,6 +4,9 @@ This changelog is based on the git history after the initial CellXplorer baselin
 (`81b79a1`). Technical-only changes and test updates are summarized in terms of their
 user-facing impact.
 
+For 0.29.0, Alpha.82–94 are unpublished development checkpoints.
+Alpha.95 summarizes their accumulated changes since published Alpha.81.
+
 For 0.29.0, Alpha.70–79 are unpublished development checkpoints. Alpha.80
 summarizes their accumulated changes since published Alpha.69.
 
@@ -27,6 +30,23 @@ summarizes their accumulated changes since published Alpha.16.
 
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
+
+## 0.29.0-alpha.95 - 2026-12-13
+
+### New features
+
+- Go straight from the final import review to an analysis of the selected Cells. New untitled analyses are numbered within their folder.
+- Export a transparent PNG or a ZIP of aligned slide layers. Place the base on a slide, then reveal one series at a time. New plots use larger labels.
+- Choose Auto, Performance, Quality or Custom rendering for consecutive time plots. Dense voltage and charge-balance overviews retain more peaks and dips, and zooming into voltage starts loading finer detail during the transition.
+- Switch between Iris and Inset in the power menu. Analysis tabs stay in reach while you scroll, and Back to top returns you to the plot.
+- Open the Tide tour in What's new to try cycle shading, AI connections, import and slide figures. The new startup animation respects your reduced-motion setting.
+
+### Bug fixes
+
+- Returning to a launch that paused in the background resumes the database check. If the local service is still unavailable, you can retry from the startup screen.
+- Cycles can show elapsed duration for eligible BioLogic GCPL cycles recorded without calendar timestamps. Nearly constant charge and discharge times have readable axes. Calculated discharge-energy details explain how a brief voltage dip contributes to the total.
+- Plots and exported PNGs keep full legend names and honor the chosen alignment, spacing and wrapping. Voltage traces keep a steady brightness as zoom detail arrives.
+- On Windows, setup stays visible during interactive upgrades. Scrolling past either end of the Cells table keeps the window frame in place.
 
 ## 0.29.0-alpha.94 - 2026-12-13
 
