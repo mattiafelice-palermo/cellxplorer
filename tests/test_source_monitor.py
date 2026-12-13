@@ -255,6 +255,30 @@ class SourceMonitorTests(unittest.TestCase):
             self.assertEqual(source.hash, "registered-hash")
             self.assertEqual(source.location_status, "changed")
 
+    def test_check_only_releases_failed_update_only_for_a_matching_checksum(self):
+        db, factory = self.make_session()
+        self.addCleanup(db.get_bind().dispose)
+        self.addCleanup(db.close)
+        self.reset_jobs()
+        self.addCleanup(self.reset_jobs)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "returned.xlsx"
+            path.write_bytes(b"identical source")
+            cell, source = self.add_xlsx_cell_source(db, path)
+            spec = {"selection": {"entries": [{"kind": "cell", "ref_id": cell.id}]}}
+            batch = library.analysis_refresh.RefreshBatch()
+            batch.begin(db, [{"id": source.id, "cell_id": cell.id, "hash": source.hash}])
+            batch.finish(db, set())
+            with (patch.object(library, "_JobThread", ImmediateThread),
+                  patch.object(library, "SessionLocal", factory)):
+                for mode, expected in (("metadata", "needs_attention"), ("checksum", None)):
+                    job = library.start_source_check_job(
+                        db, cell_ids=[cell.id], scan_mode=mode, stability_seconds=0,
+                    )
+                    self.assertEqual(job["status"], "completed")
+                    self.assertEqual(job["hashed"], int(mode == "checksum"))
+                    self.assertEqual(library.analysis_refresh.snapshot(db, spec)["status"], expected)
+
     def test_metadata_monitor_keeps_unchanged_xlsx_online_without_hashing(self):
         db, factory = self.make_session()
         with TemporaryDirectory() as tmp:

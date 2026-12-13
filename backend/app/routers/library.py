@@ -3722,8 +3722,12 @@ def _launch_source_check_job(db: Session, params: dict, *, job_id: int | None = 
         for sf in source_files
     ]
     if scan_mode == "checksum":
+        # A previously failed update needs an actual checksum even if the
+        # restored file has the original size and timestamp. Other sources
+        # still benefit from the ordinary unchanged-file shortcut.
+        failed = analysis_refresh.failed_inputs(db)
         for job in jobs:
-            job["skip_unchanged"] = True
+            job["skip_unchanged"] = (job["cell_id"], job["id"], job["hash"]) not in failed
     if update_after_check and scan_mode == "checksum":
         # Spec 132.2 U1: a network source is hashed into a local copy, which
         # the update parses if the source changed; one read of the share.

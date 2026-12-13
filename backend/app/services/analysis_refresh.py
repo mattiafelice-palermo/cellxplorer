@@ -185,7 +185,7 @@ def _previous_sources(db: Session, cells: set[int], sources: list[tuple]) -> tup
     return projected, previous
 
 
-def blocked_cells(db: Session) -> dict[int, str]:
+def _refresh_inputs(db: Session) -> tuple[set[int], set[tuple[int, int, str]]]:
     pending: set[int] = set()
     failed: set[tuple[int, int, str]] = set()
     for key, value in _markers(db):
@@ -196,6 +196,16 @@ def blocked_cells(db: Session) -> dict[int, str]:
                 pending.add(cell)
             else:
                 failed.add((cell, file, digest))
+    return pending, failed
+
+
+def failed_inputs(db: Session) -> set[tuple[int, int, str]]:
+    """Only these registered revisions need proof beyond an unchanged stat."""
+    return _refresh_inputs(db)[1]
+
+
+def blocked_cells(db: Session) -> dict[int, str]:
+    pending, failed = _refresh_inputs(db)
     result = {}
     if failed:
         # Detached or successfully replaced inputs no longer block a Cell.

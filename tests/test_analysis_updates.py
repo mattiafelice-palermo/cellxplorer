@@ -218,26 +218,6 @@ class AnalysisUpdatesTests(unittest.TestCase):
             with self.assertRaises(HTTPException):
                 analyses.get_dcir_protocols(1, request.model_copy(update={"expected_source_revision": None}), self.db)
 
-    def test_check_only_releases_failed_update_only_for_a_matching_checksum(self):
-        from app.routers import library
-
-        spec = {"selection": {"entries": [{"kind": "cell", "ref_id": 1}]}}
-        self._begin(1).finish(self.db, set())
-        with (patch.object(library, "_source_check_jobs", {}),
-              patch.object(library, "_latest_source_check_job_id", None),
-              patch.object(library, "_next_source_check_job_id", 1),
-              patch.object(library, "SessionLocal", self.factory),
-              patch.object(library, "_JobThread") as thread,
-              patch.object(library, "_source_check_worker") as check):
-            for hashed, expected in ((False, "needs_attention"), (True, None)):
-                check.return_value = {"id": 1, "location_status": "online", "hashed": hashed, "hash": "1" * 64}
-                job = library.start_source_check_job(self.db, cell_ids=[1], include_complete=True)
-                self.addCleanup(background_jobs.clear_jobs)
-                opts = thread.call_args.kwargs
-                opts["target"](*opts.get("args", ()), **opts.get("kwargs", {}))
-                self.assertEqual(library._source_check_job_snapshot(job["id"])["status"], "completed")
-                self.assertEqual(analysis_refresh.snapshot(self.db, spec)["status"], expected)
-
     def test_refinement_requires_complete_inputs_even_with_an_unchanged_overview(self):
         import json
 
