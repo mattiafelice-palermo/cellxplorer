@@ -27,6 +27,16 @@ continue using the last complete inputs and identify the affected Cells. When no
 complete inputs can be proven, keep the controls available and leave only the data
 area unavailable. Never substitute an image for the editor.
 
+### New data outside the X range
+
+In Cycles and Time/Capacity, compare successive complete overviews of the same view.
+Refit automatic X when new data arrives. Preserve an explicit upper limit or mouse zoom
+and point to the right end of the X axis when a visible series grows beyond that limit.
+Offer **Extend range** and **Keep current**. Extend only the upper bound in the current
+view. Preserve the lower bound, Y settings and cycle selection. Leave saving the plot
+to the user. Dismissal leaves a small control to reopen the notice. Ordinary tab
+switches, an already cropped plot and viewport refinements must not trigger notices.
+
 ### Verification of the correction
 
 The production web bundle ran in headless Edge against a temporary backend, synthetic
@@ -42,6 +52,12 @@ Reloading during the hold restored an interactive 1–12 plot. Releasing the upd
 made 9–20 available without another reload. In a separate failure case, reopening
 and advancing to 2–13 still worked. These checks compared plotted cycle IDs and
 control positions. They did not exercise an installed desktop package.
+
+In isolated Edge runs with the production web bundle, an update from 19 to 45 cycles
+left manual X at 1–10 until Extend was clicked. The notice could be dismissed and
+reopened. Time/Capacity Auto X expanded from 969 to 2,295 minutes without a notice.
+Mouse zoom retained both axes through adoption on both plots. Extending a zoom
+preserved the lower X bound and Y range.
 
 ## Incident evidence
 

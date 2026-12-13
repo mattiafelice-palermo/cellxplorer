@@ -72,6 +72,7 @@ import {
   usePlotSizeSync,
   useZoomMemory,
 } from "../../plotting/plotRuntime";
+import { useUpdatedRangeNotice } from "../../plotting/UpdatedRangeNotice";
 import {
   currentPlotStyle,
   hexToRgba,
@@ -1635,7 +1636,7 @@ export function CyclePlotCard({
     (spec.computation.protocol_filter?.only_segment_ids?.length ?? 0) > 0 ||
     (spec.computation.protocol_filter?.excluded_segment_ids?.length ?? 0) > 0 ||
     (spec.presentation.hidden_protocol_segment_ids?.length ?? 0) > 0;
-  const zoomSignature = `${plotKey ?? analysisId}|${result?.computed_at ?? "no-data"}|${spec.presentation.quantity}|${
+  const zoomSignature = `${plotKey ?? analysisId}|${spec.presentation.quantity}|${
     spec.presentation.normalize_by_mass ? "g" : "abs"
   }|${spec.presentation.reindex_diagnostic_cycles ? "reidx" : "noreidx"}|${spec.presentation.cycles_x_axis ?? "cycle"}`;
   const zoom = useZoomMemory(zoomSignature);
@@ -1700,8 +1701,20 @@ export function CyclePlotCard({
   const updatePlotStyle = (fn: (style: PlotStyle) => void) => {
     update((s) => writeScopedStyle(s, "cycles", fn));
   };
+  const updatedRange = useUpdatedRangeNotice({
+    scope: JSON.stringify([zoomSignature, spec.computation.fec?.convention, spec.selection.exclusions,
+      spec.presentation.hidden_series_ids, spec.presentation.hide_diagnostic_cycles]),
+    revision: familyActivity.sourceRevision, pending: familyActivity.publishable === false,
+    settled: familyActivity.enabled && !familyActivity.cacheOnly &&
+      Boolean(result) && !updating && !error,
+    traces: exportTraces, axis: style.x_axis, layout, div: plotDivRef,
+    zoomed: zoom.held().x, armZoom: zoom.armOnPointerDown,
+    unit: spec.presentation.cycles_x_axis === "fec" ? "FEC" : "cycle",
+    setMaximum: (max) => updatePlotStyle((next) => { next.x_axis.max = max; }),
+  });
   const handlePlotRelayout = (event: Readonly<Plotly.PlotRelayoutEvent>) => {
     zoom.onRelayout(event);
+    updatedRange.onRelayout(event);
     window.requestAnimationFrame(pointSelection.invalidateGeometry);
     if (style.legend_mode === "outside") return;
     const point = draggedLegendPoint(event);
@@ -1791,12 +1804,12 @@ export function CyclePlotCard({
           style={style}
           viewSize={plotSize}
           layout={layout}
-          canExport={exportTraces.length > 0}
+          canExport={!updating && !error && exportTraces.length > 0}
           edited={edited}
           onNewPlot={onNewPlot}
-          newPlotEnabled={newPlotEnabled}
+          newPlotEnabled={!updating && !error && newPlotEnabled}
           onUpdatePlot={onUpdatePlot}
-          updatePlotEnabled={updatePlotEnabled}
+          updatePlotEnabled={!updating && !error && updatePlotEnabled}
           updatePlotLabel={updatePlotLabel}
         />
         {error && <Alert color="red">{error.message || "Compute failed"}</Alert>}
@@ -1870,6 +1883,7 @@ export function CyclePlotCard({
             className="cycle-selection-surface"
             data-cycle-selecting={pointSelection.suppressHover || undefined}
             onPointerDownCapture={(event) => {
+              if ((event.target as Element).closest("[data-updated-range]")) return;
               pointSelection.onPointerDownCapture(event);
               if (!event.defaultPrevented) zoom.armOnPointerDown();
             }}
@@ -1915,6 +1929,7 @@ export function CyclePlotCard({
                 window.requestAnimationFrame(pointSelection.refresh);
               }}
             />
+            {updatedRange.notice}
             <Box
               data-cycle-point-inspector
               style={{ position: "absolute", left: 6, top: 6, zIndex: 4 }}

@@ -6182,9 +6182,9 @@ function AnalysisEditorView({
         </Paper>
       );
     }
-    // Time/Capacity owns its previous-frame and zoom lifecycle. Preserve it
-    // across a complete revision swap, but never across a sample-list change.
-    return <Fragment key={tab === "time_capacity" ? readiness.scope : readiness.revision}>{card}</Fragment>;
+    // Cycles and Time/Capacity retain the viewport and per-series ends across
+    // complete revisions. A different selection must start with neither.
+    return <Fragment key={tab === "time_capacity" || tab === "cycles" ? readiness.scope : readiness.revision}>{card}</Fragment>;
   };
 
   // Spec 125 D3: a batch delete is one spec save and follows the single-delete rule.

@@ -486,6 +486,14 @@ last outstanding member settles. The outstanding list alone loses successful pee
 after a partial failure. Historical sources have no readable path because the instrument
 file can already contain newer bytes.
 
+Cycles and Time/Capacity keep the plot card keyed by selection across completed
+updates. Their scientific queries remain keyed by source revision. Keep zoom memory
+independent of computation timestamps. To detect newly clipped X data, compare
+per-series finite endpoints of complete overviews in the same display units and
+cycle selection. A refined viewport can omit the tail entirely, and a global maximum
+can hide growth in a shorter Cell. The baseline is local to the mounted plot. Neither
+a cold open without a prior overview nor changing the view establishes growth.
+
 Only explicit revision-bound editor reads can use this prior dataset. Resolve the header,
 mass, nominal capacity, parser, cycle extent and raw cache together. Keep the override
 request-local. A missing or ambiguous historical input cannot be replaced with a current
