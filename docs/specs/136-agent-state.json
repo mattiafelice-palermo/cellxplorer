@@ -6,9 +6,12 @@
   "children": [
     "136"
   ],
-  "turn": "REVIEWER",
-  "action": "FINAL_REVIEW",
-  "findings": [],
-  "resume_review": null,
-  "updated_at": "2026-12-13T14:12:14+01:00"
+  "turn": "IMPLEMENTER",
+  "action": "FIX_REVIEW",
+  "findings": [
+    "R6",
+    "R7"
+  ],
+  "resume_review": "FINAL_REVIEW",
+  "updated_at": "2026-12-13T14:14:34+01:00"
 }

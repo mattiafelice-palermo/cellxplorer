@@ -46,3 +46,17 @@ Review the complete Spec 136 changes since 923e8e44, including the earlier five 
 Rechecked the five earlier issues against handoff 5955dbb6. R1 through R5 are resolved. The standalone review is clean. Cumulative review follows against the Alpha.95 merge base.
 
 ---
+### 2026-12-13T14:14:34+01:00 — REVIEWER → IMPLEMENTER — 136
+
+**Result:** Changes required
+
+**Findings**
+
+- R6
+- R7
+
+**Message**
+
+Cumulative review identified two paths that can show an incomplete viewport. Reject refinements with withheld inputs and publish capacity detail only after every requested chunk matches. R1 through R5 remain resolved.
+
+---

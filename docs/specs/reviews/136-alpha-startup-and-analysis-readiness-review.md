@@ -379,3 +379,54 @@ delivers the old reply during a new check and verifies that only the new reply q
 The packaged tab switch also preserved the selected range.
 
 All five findings are closed. The standalone review can advance to cumulative review.
+
+## Cumulative review of `56b1f8d2`
+
+GitHub and the local checkout agree on merge base `923e8e44`. I checked the branch
+against all six reports, the regression changes and the recorded Windows evidence.
+Two display paths still need fixes under section 3. I identified these by tracing
+the code. The packaged checks above did not exercise these particular zoom cases.
+
+### R6 · P1 · Missing input during viewport refinement
+
+**Affected files** — `backend/app/routers/analyses.py` in
+`refine_time_capacity_analysis` and `backend/app/services/analysis_engine.py`.
+
+**Current** — A complete overview can remain cached after an offline Cell loses its
+raw cache. The registered revision does not change. Shaded consecutive voltage plots
+can use the serial path during zoom. It reports the missing input in badges and
+returns an empty trace for that Cell. The refinement route assigns the overview's
+signature and returns the result without checking those badges. The editor accepts
+that signature and replaces the complete plot.
+
+**Target** — Apply the same completeness check to refinement as to the overview
+and figure export before publishing the response. Keep the valid overview usable.
+
+**Acceptance criteria** — With the revision unchanged, a refinement carrying a
+withheld-input badge returns HTTP 409 with `source_data_incomplete`. A complete
+refinement keeps its overview signature and request generation. Add a focused route
+regression covering both outcomes.
+
+### R7 · P1 · Partial capacity zoom displayed as the full selection
+
+**Affected files** — `TimeCapacityPlotCard.tsx` in `requestRefinement` and
+`timeCapacityRefinementPolicy.ts` under the editor's `families/time-capacity/`.
+
+**Current** — When a capacity zoom spans more than four cycles, the first response
+can contain just four. The loop merges the replies received so far, assigns the
+full target range and displays it immediately. The parent still considers the
+overview ready. A slow follow-up leaves a truncated graph on screen. The merge
+also uses the first response's identity when accepting subsequent chunks.
+
+**Target** — Keep the full overview or a labelled previous complete plot visible
+until all requested chunks are available and verified against the same current
+overview and request generation. Only then publish the refined range and coverage.
+
+**Acceptance criteria** — Delay the second chunk of a longer capacity zoom. The
+first chunk alone must never replace the complete view or become the basis of an
+export. A failed, superseded or mismatched later reply cannot publish the partial
+sequence. A successful sequence shows the full requested selection in order.
+Cover these cases with a focused regression.
+
+R1 through R5 remain resolved. Return R6 and R7 to the implementer and repeat
+cumulative review after the fixes.
