@@ -1,20 +1,22 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { setImmediate } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 import test from "node:test";
-import ts from "typescript";
+import { build } from "rolldown";
 import * as referenceLines from "../src/features/analyses/editor/plotting/plotReferenceLines.ts";
 import * as liveCycleShades from "../src/features/analyses/editor/families/time-capacity/liveCycleShades.ts";
 import { normalizePlotStyle } from "../src/features/analyses/editor/plotting/plotStyle.ts";
 
 type Props = Record<string, any>;
 
-// Compile once, then give each mount a fresh VM and independent hook state.
-const compiled = ts.transpileModule(
-  readFileSync(new URL("../src/components/Plot.tsx", import.meta.url), "utf8"),
-  { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } },
-).outputText;
+// Keep imports external for the per-mount VM spies. Only compile the wrapper once.
+const { output: [compiled] } = await build({
+  input: fileURLToPath(new URL("../src/components/Plot.tsx", import.meta.url)),
+  external: (_, importer) => Boolean(importer),
+  write: false, output: { format: "cjs", exports: "named" },
+});
 
 /** Run the production wrapper with hooks and Plotly's actual update-event contract. */
 function makePlotHarness() {
@@ -119,8 +121,8 @@ function makePlotHarness() {
         return plot;
       },
     },
-    "plotly.js-dist-min": { default: plotly },
-    "react-plotly.js/factory": { default: () => () => null },
+    "plotly.js-dist-min": plotly,
+    "react-plotly.js/factory": () => () => null,
     "./plotFactory": { resolvePlotlyFactory: (module: any) => typeof module === "function" ? module : module.default },
     "../features/analyses/editor/plotting/plotRuntime": {
       installPlotlyCssZoomHoverCompensation() {},
@@ -159,7 +161,7 @@ function makePlotHarness() {
     },
   };
   const module = { exports: {} as { default?: (props: Props) => Props } };
-  runInNewContext(compiled, {
+  runInNewContext(compiled.code, {
     exports: module.exports,
     requestAnimationFrame: (callback: () => void) => frames.push(callback),
     cancelAnimationFrame: () => { frames = []; },

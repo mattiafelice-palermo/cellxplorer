@@ -1,17 +1,20 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import test from "node:test";
-import ts from "typescript";
+import { build } from "rolldown";
 
 type Node = { type: any; props: Record<string, any> };
 
+// Compile each entry once with Vite's bundler. Each VM still has independent mocks and state.
 const compiled = new Map<string, string>();
-for (const file of ["releaseContent.ts", "ReleaseExample.tsx", "ReleaseIntroduction.tsx"]) {
-  compiled.set(file, ts.transpileModule(
-    readFileSync(new URL("../src/components/" + file, import.meta.url), "utf8"),
-    { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } },
-  ).outputText);
+for (const path of ["../src/components/releaseContent.ts", "../src/components/ReleaseExample.tsx", "../src/components/ReleaseIntroduction.tsx"]) {
+  const { output: [chunk] } = await build({
+    input: fileURLToPath(new URL(path, import.meta.url)),
+    external: (_, importer) => Boolean(importer),
+    write: false, output: { format: "cjs", exports: "named" },
+  });
+  compiled.set(path, chunk.code);
 }
 
 function harness() {
@@ -32,16 +35,16 @@ function harness() {
       useComputedColorScheme: () => "light", useMantineTheme: () => ({ colors: { gray: [] } }),
     }, { get: (obj: any, key) => obj[key] ?? key }),
     "@tabler/icons-react": new Proxy({}, { get: (_, key) => key }),
-    "./Plot": { default: "Plot" },
+    "./Plot": "Plot",
     "./SearchIntroduction": { SearchIntroduction: "SearchIntroduction" },
     "./ReleaseTide": { ReleaseTide: "ReleaseTide" },
     "../features/analyses/editor/plotting/plotStyle": { DEFAULT_PLOT_STYLE: {}, PALETTE: ["a","b","c","d","e"] },
     "../features/analyses/editor/plotting/plotLayout": { plotAxisStyle: () => ({}) },
-    "./ReleaseIntroduction.module.css": { default: new Proxy({}, { get: (_, key) => key }) },
+    "./ReleaseIntroduction.module.css": new Proxy({}, { get: (_, key) => key }),
   };
   function load(file: string) {
     const exports: any = {};
-    runInNewContext(compiled.get(file)!, {
+    runInNewContext(compiled.get("../src/components/" + file)!, {
       exports, require: (name: string) => {
         assert.ok(name in modules, "No API or native dependency: " + name);
         return modules[name];
