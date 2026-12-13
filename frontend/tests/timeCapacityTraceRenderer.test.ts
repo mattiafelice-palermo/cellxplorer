@@ -7,12 +7,79 @@ import { defaultShadeScale, editShadePoint, seriesShadeScale, shadeDrivers, shad
 import { shadeRamp, timeCapacityShadeRenderer, withSeriesShadeKeys } from "../src/features/analyses/editor/families/time-capacity/timeCapacityShadeTraces.ts";
 import { liveCycleShadeTraces } from "../src/features/analyses/editor/families/time-capacity/liveCycleShades.ts";
 import { loadBundled } from "./support/testBundle.ts";
+import { currentPlotStyle, writeScopedStyle, changeTimeAxes } from "../src/features/analyses/editor/plotting/plotStyle.ts";
 
 type RenderedTrace = Plotly.Data & {
   cellxplorer_shade_drawing?: boolean;
   cellxplorer_export_columns?: { header: string; values: unknown[] }[];
   cellxplorer_analysis_sample?: { cell_id: number; group_id: number | null; excluded: boolean };
 };
+
+type Renderer = (
+  result: TimeCapacityResult,
+  spec: AnalysisSpec,
+  interactiveWebGl?: boolean,
+  preserveAnalysisSampleVisibility?: boolean,
+  includeExportColumns?: boolean,
+) => RenderedTrace[];
+
+type AxesLayout = (result: TimeCapacityResult, spec: AnalysisSpec, traces: Plotly.Data[]) => Partial<Plotly.Layout>;
+
+// The trace, export and layout cases share one real renderer bundle.
+const { render, axesLayout } = await loadRenderer();
+
+async function loadRenderer() {
+  // Stub component dependencies only; trace, style, provenance and export
+  // helpers are the actual production modules, as in cycleTraceRenderer.
+  const stubs: Record<string, string> = {
+    react:
+      "export const memo=(fn)=>fn; export const useCallback=(fn)=>fn; export const useMemo=(fn)=>fn(); " +
+      "export const useRef=(value)=>({current:value}); export const useState=(value)=>[value,()=>{}]; " +
+      "export const useEffect=()=>{}; export const useLayoutEffect=()=>{}; " +
+      "export const createContext=(value)=>({_currentValue:value}); " +
+      "export const useContext=(context)=>context._currentValue; export default {createElement:()=>null};",
+    "react/jsx-runtime": "export const jsx=()=>null; export const jsxs=()=>null; export const Fragment={};",
+    "react/jsx-dev-runtime": "export const jsxDEV=()=>null; export const Fragment={};",
+    "@mantine/core": [
+      "ActionIcon", "Accordion", "Alert", "Badge", "Box", "Button", "Center", "Checkbox",
+      "Combobox", "Group", "InputBase", "LoadingOverlay", "NumberInput", "Paper", "Select",
+      "SegmentedControl", "Stack", "Switch", "Text", "Tooltip", "useCombobox",
+    ].map((name) => `export const ${name}=()=>null;`).join(" "),
+    "@mantine/notifications": "export const notifications={show(){},hide(){}};",
+    "@tanstack/react-query": "export const useQuery=()=>({data:undefined}); export const useQueryClient=()=>({});",
+    "@tabler/icons-react": "export const IconInfoCircle=()=>null;",
+    "plotly.js-dist-min": "export default {};",
+    "__debounced": "export const DebouncedNumberInput=()=>null;",
+    "__plot": "export default ()=>null;",
+    "__header": "export const PlotHeader=()=>null; export const ComputeProgress=()=>null;",
+    "__stylepanel": "export const PlotStylePanel=()=>null;",
+    "__navigation": "export const TimeCapacityCycleNavigation=()=>null;",
+    "__warmup": "export const useTimeCapacityProgressiveWarmup=()=>{};",
+    "__runtime":
+      "export const interactivePlotTraces=()=>[]; export const newComputeToken=()=>42; " +
+      "export const useDelayedFlag=()=>false; export const usePlotSizeSync=()=>{}; " +
+      "export const useZoomMemory=()=>({apply:(value)=>value,reset:()=>{}});",
+  };
+  const suffixStubs: Record<string, string> = {
+    "/components/DebouncedInputs": "__debounced",
+    "/components/Plot": "__plot",
+    "/plotting/PlotHeader": "__header",
+    "/plotting/PlotStylePanel": "__stylepanel",
+    "/plotting/plotRuntime": "__runtime",
+    "/TimeCapacityCycleNavigation": "__navigation",
+    "/useTimeCapacityProgressiveWarmup": "__warmup",
+  };
+  const { card } = await loadBundled({
+    name: "time-capacity-trace-renderer",
+    entries: { card: "src/features/analyses/editor/families/time-capacity/TimeCapacityPlotCard.tsx" },
+    stubs: Object.fromEntries(Object.entries(stubs).filter(([key]) => !key.startsWith("__"))),
+    suffixStubs: Object.fromEntries(Object.entries(suffixStubs).map(([suffix, key]) => [suffix, stubs[key]])),
+  });
+  return {
+    render: card.timeCapacityTracesForResult as Renderer,
+    axesLayout: card.timeCapacityLayout as AxesLayout,
+  };
+}
 
 test("cycle scales address all 216 values, clamp bounds and preserve saved two-colour endpoints", () => {
   const style = makeSpec().presentation.plot_style!;
@@ -180,8 +247,7 @@ test("fixed intervals have physical boundaries and both opacity endpoints includ
   assert.equal(shadeRamp(config, [5, 5], false).band(5), 0);
 });
 
-test("SOC can shade voltage across gaps with exact export rows, a shared key and a current override", async () => {
-  const render = await loadRenderer();
+test("SOC can shade voltage across gaps with exact export rows, a shared key and a current override", () => {
   const result = makeResult();
   const sample = result.cell_traces[0];
   const values = [0, 100, null, 25, 75, 0, 100, 20];
@@ -214,8 +280,7 @@ test("SOC can shade voltage across gaps with exact export rows, a shared key and
   assert.deepEqual(render(result, spec)[0].y, measured[0].y);
 });
 
-test("Cycle number shades legacy SOC and overlap traces using counted rows and full source bounds", async () => {
-  const render = await loadRenderer();
+test("Cycle number shades legacy SOC and overlap traces using counted rows and full source bounds", () => {
   const result = makeResult();
   const sample = result.cell_traces[0];
   sample.segments = [
@@ -247,74 +312,6 @@ test("Cycle number shades legacy SOC and overlap traces using counted rows and f
   assert.deepEqual(sharedShadeDomains([{ ...sample, shade_values: { cycle: Array(8).fill(null) } }]), {});
   assert.deepEqual(sharedShadeDomains([{ ...sample, segments: [] }]), {});
 });
-type Renderer = (
-  result: TimeCapacityResult,
-  spec: AnalysisSpec,
-  interactiveWebGl?: boolean,
-  preserveAnalysisSampleVisibility?: boolean,
-  includeExportColumns?: boolean,
-) => RenderedTrace[];
-
-import { currentPlotStyle, writeScopedStyle, changeTimeAxes } from "../src/features/analyses/editor/plotting/plotStyle.ts";
-let axesLayout: (result: TimeCapacityResult, spec: AnalysisSpec, traces: Plotly.Data[]) => Partial<Plotly.Layout>;
-let rendererPromise: Promise<Renderer> | undefined;
-
-async function loadRenderer(): Promise<Renderer> {
-  if (!rendererPromise) {
-    rendererPromise = (async () => {
-      // Stub component dependencies only; trace, style, provenance and export
-      // helpers are the actual production modules, as in cycleTraceRenderer.
-      const stubs: Record<string, string> = {
-        react:
-          "export const memo=(fn)=>fn; export const useCallback=(fn)=>fn; export const useMemo=(fn)=>fn(); " +
-          "export const useRef=(value)=>({current:value}); export const useState=(value)=>[value,()=>{}]; " +
-          "export const useEffect=()=>{}; export const useLayoutEffect=()=>{}; " +
-          "export const createContext=(value)=>({_currentValue:value}); " +
-          "export const useContext=(context)=>context._currentValue; export default {createElement:()=>null};",
-        "react/jsx-runtime": "export const jsx=()=>null; export const jsxs=()=>null; export const Fragment={};",
-        "react/jsx-dev-runtime": "export const jsxDEV=()=>null; export const Fragment={};",
-        "@mantine/core": [
-          "ActionIcon", "Accordion", "Alert", "Badge", "Box", "Button", "Center", "Checkbox",
-          "Combobox", "Group", "InputBase", "LoadingOverlay", "NumberInput", "Paper", "Select",
-          "SegmentedControl", "Stack", "Switch", "Text", "Tooltip", "useCombobox",
-        ].map((name) => `export const ${name}=()=>null;`).join(" "),
-        "@mantine/notifications": "export const notifications={show(){},hide(){}};",
-        "@tanstack/react-query": "export const useQuery=()=>({data:undefined}); export const useQueryClient=()=>({});",
-        "@tabler/icons-react": "export const IconInfoCircle=()=>null;",
-        "plotly.js-dist-min": "export default {};",
-        "__debounced": "export const DebouncedNumberInput=()=>null;",
-        "__plot": "export default ()=>null;",
-        "__header": "export const PlotHeader=()=>null; export const ComputeProgress=()=>null;",
-        "__stylepanel": "export const PlotStylePanel=()=>null;",
-        "__navigation": "export const TimeCapacityCycleNavigation=()=>null;",
-        "__warmup": "export const useTimeCapacityProgressiveWarmup=()=>{};",
-        "__runtime":
-          "export const interactivePlotTraces=()=>[]; export const newComputeToken=()=>42; " +
-          "export const useDelayedFlag=()=>false; export const usePlotSizeSync=()=>{}; " +
-          "export const useZoomMemory=()=>({apply:(value)=>value,reset:()=>{}});",
-      };
-      const suffixStubs: Record<string, string> = {
-        "/components/DebouncedInputs": "__debounced",
-        "/components/Plot": "__plot",
-        "/plotting/PlotHeader": "__header",
-        "/plotting/PlotStylePanel": "__stylepanel",
-        "/plotting/plotRuntime": "__runtime",
-        "/TimeCapacityCycleNavigation": "__navigation",
-        "/useTimeCapacityProgressiveWarmup": "__warmup",
-      };
-      const { card } = await loadBundled({
-        name: "time-capacity-trace-renderer",
-        entries: { card: "src/features/analyses/editor/families/time-capacity/TimeCapacityPlotCard.tsx" },
-        stubs: Object.fromEntries(Object.entries(stubs).filter(([key]) => !key.startsWith("__"))),
-        suffixStubs: Object.fromEntries(Object.entries(suffixStubs).map(([suffix, key]) => [suffix, stubs[key]])),
-      });
-      axesLayout = card.timeCapacityLayout;
-      return card.timeCapacityTracesForResult as Renderer;
-    })();
-  }
-  return rendererPromise;
-}
-
 type Settings = NonNullable<AnalysisSpec["computation"]["time_capacity"]>;
 
 function makeSpec(settings: Partial<Settings> = {}): AnalysisSpec {
@@ -365,14 +362,13 @@ function withoutExportColumns(traces: RenderedTrace[]) {
   return traces.map(({ cellxplorer_export_columns: _columns, ...trace }) => trace);
 }
 
-test("a late SOC window and its current share absolute coordinates and source gaps", async () => {
+test("a late SOC window and its current share absolute coordinates and source gaps", () => {
   const result = makeResult();
   const sample = result.cell_traces[0];
   sample.display_x = [200, 210, 220, 230, 800, 810, 820, 830];
   sample.charge_balance_mah = [-15, -14, -13, -14, -41, -40, -41, -42];
   sample.estimated_soc_pct = sample.charge_balance_mah.map(v => 80 + v! / 10);
   sample.source_boundary_indices = [4];
-  const render = await loadRenderer();
   for (const unit of ["mah", "soc"] as const) {
     const spec = makeSpec({ view: "charge_balance", stacked: true,
       balance: { unit, show_voltage: true, references: { 1: { start_soc_pct: 80, capacity_mah: 1000 } } } });
@@ -393,7 +389,7 @@ test("a late SOC window and its current share absolute coordinates and source ga
   }
 });
 
-test("SOC calibration gates every trace per Cell and each enabled quantity owns its style and visibility", async () => {
+test("SOC calibration gates every trace per Cell and each enabled quantity owns its style and visibility", () => {
   const result = makeResult();
   const cell = result.cell_traces[0];
   cell.display_x = cell.time_s;
@@ -403,7 +399,6 @@ test("SOC calibration gates every trace per Cell and each enabled quantity owns 
   const spec = makeSpec({ view: "charge_balance", stacked: true, balance: { unit: "soc", show_voltage: true } });
   spec.selection.entries.push({ kind: "cell", ref_id: 2 });
   const balance = spec.computation.time_capacity!.balance!;
-  const render = await loadRenderer();
   for (const entry of [{}, { start_soc_pct: 0 }, { capacity_mah: 100 },
     { start_soc_pct: 80, basis: "mass" as const, mass_mg: 100, specific_capacity_mah_g: null }]) {
     balance.references = { 1: entry };
@@ -437,7 +432,7 @@ test("SOC calibration gates every trace per Cell and each enabled quantity owns 
   assert.deepEqual(plots(), []);
 });
 
-test("stacked current has an independent style and visibility alongside three electrodes", async () => {
+test("stacked current has an independent style and visibility alongside three electrodes", () => {
   const result = makeResult();
   result.cell_traces[0].voltage_v_by_channel!.counter_potential = Array(8).fill(0.5);
   const spec = makeSpec({
@@ -448,7 +443,6 @@ test("stacked current has an independent style and visibility alongside three el
     "c1|current_left|current_ma": { name: "Measured current", marker_mode: "lines_points", line_dash: "solid", line_width: 4 },
     "c1|current_right|c_rate": { marker_mode: "points" },
   };
-  const render = await loadRenderer();
   const traces = render(result, spec) as (RenderedTrace & { yaxis?: string; mode: string; line: { width: number; dash: string } })[];
   const current = traces.find((trace) => trace.yaxis === "y2")!;
   assert.equal(current.name, "Measured current");
@@ -462,7 +456,6 @@ test("stacked current has an independent style and visibility alongside three el
 });
 
 async function assertParity(result: TimeCapacityResult, spec: AnalysisSpec, webGl = false, preserve = false) {
-  const render = await loadRenderer();
   const before = structuredClone({ result, spec });
   const defaults = render(result, spec, webGl, preserve);
   const exported = render(result, spec, webGl, preserve, true);
@@ -708,8 +701,7 @@ test("cycle shading reuses capacity traces, shares phase colors and preserves sc
   assert.equal(colors[0], cycleShadedColor("#2e86ab", 1, frozen));
 });
 
-test("navigation does not recolor a canonical cycle and palette/channel overrides regenerate shades", async () => {
-  const render = await loadRenderer();
+test("navigation does not recolor a canonical cycle and palette/channel overrides regenerate shades", () => {
   const result = makeResult();
   const spec = shadedSpec();
   const full = render(result, spec);
@@ -735,8 +727,7 @@ test("navigation does not recolor a canonical cycle and palette/channel override
   assert.notEqual(render(result, paletteSpec)[0].line!.color, red);
 });
 
-test("time/current/derivative traces keep base colors; unknown and display-only cycles remain unshaded", async () => {
-  const render = await loadRenderer();
+test("time/current/derivative traces keep base colors; unknown and display-only cycles remain unshaded", () => {
   for (const settings of [{ x_axis: "time" }, { view: "dqdv" }, { view: "dvdq" }] as Partial<Settings>[]) {
     const spec = shadedSpec(settings);
     const base = structuredClone(spec);
@@ -856,8 +847,7 @@ test("declared CP loop breaks reach all three interactive and exported voltage c
   }
 });
 
-test("current scales follow each plot and quantity through save, reset and unstacking", async () => {
-  const render = await loadRenderer();
+test("current scales follow each plot and quantity through save, reset and unstacking", () => {
   let spec = makeSpec({ current_left: "current_ma", current_right: "c_rate" });
   for (const tab of ["cycles", "time_capacity"] as const) writeScopedStyle(spec, tab, style => {
     Object.assign(style.y2_axis, { mode: "manual", min: 86, max: 101 });
