@@ -23,8 +23,9 @@ from check_test_cost import (MAIN, STATE, GateError, display, environment, evalu
 
 TICKET = "CELLXPLORER_MERGE_TICKET"
 HOOK = "reference-transaction"
-FILES = ("merge_checked.py", "check_test_cost.py", "test_cost_policy.py",
-         "run_backend_tests.py", "preflight_lock.py")
+ORIGINAL_FILES = ("merge_checked.py", "check_test_cost.py", "test_cost_policy.py",
+                  "run_backend_tests.py", "preflight_lock.py")
+FILES = (*ORIGINAL_FILES, "test_case_index.cjs", "test_worker.py")
 ALIAS = "alias.merge-checked"
 HELP = "Run git status before retrying git merge-checked <branch>. See AGENTS.md, section Merge su main."
 
@@ -48,14 +49,15 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def verify_installation(root):
+def verify_installation(root, *, upgrading=False):
     state = state_dir(root)
     manifest = json.loads((state / "installed.json").read_bytes())
     hook = hook_path(root)
     if (git(root, "config", "--get", ALIAS, check=False).stdout.strip() != manifest["alias"]
             or not os.access(hook, os.X_OK) or digest(hook) != manifest[HOOK]):
         raise GateError("Local hook or alias changed. Inspect the installation before merging.")
-    for name in FILES:
+    files = ORIGINAL_FILES if upgrading and set(manifest) == {*ORIGINAL_FILES, HOOK, "alias"} else FILES
+    for name in files:
         if digest(state / "bin" / name) != manifest[name]:
             raise GateError(f"Installed checker changed: {name}")
     return manifest
@@ -70,13 +72,17 @@ def upgrade_checker(root, src, previous, hashes):
         raise GateError("A checked merge is authorizing an update. Retry the upgrade later.")
     with tempfile.TemporaryDirectory(dir=state, prefix="upgrade-") as name:
         staging = Path(name)
-        changed = [key for key in FILES if previous[key] != hashes[key]]
+        changed = [key for key in FILES if previous.get(key) != hashes[key]]
         for key in changed:
             shutil.copyfile(src / key, staging / key)
-            shutil.copyfile(state / "bin" / key, staging / (key + ".old"))
-            if digest(staging / key) != hashes[key] or digest(staging / (key + ".old")) != previous[key]:
+            if key in previous:
+                shutil.copyfile(state / "bin" / key, staging / (key + ".old"))
+            elif os.path.lexists(state / "bin" / key):
+                raise GateError(f"Refusing to overwrite an existing file: {key}")
+            if digest(staging / key) != hashes[key] or (
+                    key in previous and digest(staging / (key + ".old")) != previous[key]):
                 raise GateError("Checker changed during upgrade")
-        if verify_installation(root) != previous:
+        if verify_installation(root, upgrading=True) != previous:
             raise GateError("Installation changed during upgrade")
         replaced = []
         try:
@@ -87,7 +93,10 @@ def upgrade_checker(root, src, previous, hashes):
             verify_installation(root)
         except BaseException:
             for key in replaced:
-                os.replace(staging / (key + ".old"), state / "bin" / key)
+                if key in previous:
+                    os.replace(staging / (key + ".old"), state / "bin" / key)
+                else:
+                    (state / "bin" / key).unlink()
             write_json(state / "installed.json", previous)
             raise
     print("Updated the installed checker. Preserved the hook, alias and merge history.")
@@ -101,7 +110,7 @@ def install(root, *, upgrade=False):
     hashes = {n: digest(src / n) for n in FILES}
     hashes.update({HOOK: digest(template), "alias": launcher()})
     if (state / "installed.json").exists():
-        previous = verify_installation(root)
+        previous = verify_installation(root, upgrading=True)
         if previous == hashes:
             print("Local main protection is already installed.")
             return
@@ -181,7 +190,7 @@ def merge(root, branch, spec=None, approval=None):
     if result["candidate"] == result["base"]:
         print("Already up to date.")
         return
-    evaluate_plan(root, result, approval=approval)
+    evaluate_plan(root, result, approval=approval, guarded=True)
     if (resolve(root, MAIN) != result["base"] or resolve(root, target) != result["tip"]
             or verify_installation(root) != installed):
         result.update(status="stale", issues=["Main, the source branch or the checker changed during tests"])

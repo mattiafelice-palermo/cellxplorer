@@ -33,6 +33,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+CASE_SCOPES = {}
 COVERAGE_ENV = "CELLXPLORER_TEST_COVERAGE"
 RESET_FAILED = "worker reset failed"
 RETIRE_WORD = "retire"
@@ -136,6 +137,9 @@ def run_module_in_process(module: str, stream) -> dict:
     """Import and run one module; return its timing report."""
     started = time.perf_counter()
     loader = unittest.TestLoader()
+    names = CASE_SCOPES.get(module)
+    if names is not None:
+        loader.testNamePatterns = names
     import_error = None
     try:
         suite = loader.loadTestsFromName(module)
@@ -154,7 +158,7 @@ def run_module_in_process(module: str, stream) -> dict:
     ok = import_error is None and result.wasSuccessful()
     if import_error:
         stream.write(import_error)
-    elif result.testsRun == 0 and not result.skipped:
+    elif result.testsRun == 0 and not result.skipped and names != []:
         # As ``python -m unittest`` (exit 5): a module that runs nothing has not passed.
         ok = False
         stream.write(f"NO TESTS RAN in {module}\n")
@@ -362,13 +366,19 @@ def serve(report_dir: Path) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    global ROOT, CASE_SCOPES
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--module", help="Run one module in this process.")
     mode.add_argument("--serve", action="store_true", help="Run modules read from stdin.")
     parser.add_argument("--report", type=Path, help="Report path for --module.")
     parser.add_argument("--report-dir", type=Path, help="Report folder for --serve.")
+    parser.add_argument("--case-file", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.case_file:
+        ROOT = Path.cwd()
+        sys.path.insert(0, str(ROOT / "scripts"))
+        CASE_SCOPES = json.loads(args.case_file.read_bytes())
     if args.module:
         report = args.report or Path(tempfile.gettempdir()) / f"{args.module}.json"
         return run_single(args.module, report)

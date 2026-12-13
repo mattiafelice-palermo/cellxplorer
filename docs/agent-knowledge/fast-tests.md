@@ -6,12 +6,17 @@ or changing a test.
 ## Test cost before merge
 
 [Local merge checks](../local-merge-checks.md) use the same runner on both revisions. Pass an
-explicit checkout root to the runner so older revisions supply their own tests, workers and
-application while both reports have the same schema. The checker alternates the candidate and
+explicit checkout root to the installed timing worker so both revisions supply their own
+tests, state reset and application. The checker alternates the candidate and
 base in one-worker runs. It scores the median of five measurements after a separate warm-up.
 Use `python scripts/check_test_cost.py --base main --test tests.test_example` after committing
 the change to the feature branch. The JSON report separates case time, shared setup, module
 time and group wall time. Adding the whole module cost to the test costs would double count.
+The timing manifest is private to the cost subprocess. Filter at unittest discovery and Node
+test execution, then compare actual IDs to that manifest. A baseline with only additions
+imports the existing file without running unrelated tests. Only the complete preflight
+provides a whole-module measurement. Use the clean committed branch tip for that run so the
+guard can match its record to the exact pair of commits. Routine reuse cannot certify a merge.
 
 Never hold the normal preflight lock during a merge benchmark. The checker uses its own
 lock and yields the current private worker to a normal full run. A stale owner record can

@@ -8,6 +8,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import statistics
 import subprocess
@@ -169,6 +170,12 @@ def fresh_data_dir(data_dir: Path) -> None:
     data_dir.mkdir(parents=True, exist_ok=True)
 
 
+def worker_args(root, case_file):
+    if case_file is None:
+        return [str(root / "scripts" / "test_worker.py")]
+    return [str(Path(__file__).with_name("test_worker.py")), "--case-file", str(case_file)]
+
+
 def run_module(
     *,
     python_executable: str,
@@ -176,6 +183,7 @@ def run_module(
     module: str,
     data_dir: Path,
     backend_jobs: int,
+    case_file: Path | None = None,
 ) -> tuple[str, int, str, str]:
     env = os.environ.copy()
     env["CELLXPLORER_DATA"] = str(data_dir)
@@ -187,7 +195,7 @@ def run_module(
         completed = subprocess.run(
             [
                 python_executable,
-                str(root / "scripts" / "test_worker.py"),
+                *worker_args(root, case_file),
                 "--module",
                 module,
                 "--report",
@@ -260,13 +268,26 @@ def run_frontend_shard(
     root: Path,
     files: list[Path],
     results_path: Path,
+    case_file: Path | None = None,
 ) -> tuple[int, str, float]:
     """Run ``files`` in one Node process; per-test results go to ``results_path`` as JSON lines."""
     results_path.parent.mkdir(parents=True, exist_ok=True)
     results_path.unlink(missing_ok=True)
+    filters = []
+    if case_file:
+        scopes = json.loads(case_file.read_bytes())
+        # A Node name pattern applies to the whole process. Keep each filtered
+        # file in its own shard so identical titles in other files cannot run.
+        names = scopes[files[0].relative_to(root).as_posix()]
+        if names is not None:
+            if len(files) != 1:
+                raise ValueError("Ambiguous Node case selection")
+            pattern = "|".join(re.escape(n.split("::", 1)[1]) for n in names) or "(?!)"
+            filters.append(f"--test-name-pattern=^(?:{pattern})$")
     command = [
         node_executable,
         "--test",
+        *filters,
         # The experimental spelling: Node 22 (GitHub's runner) rejects ``--test-isolation``,
         # which only Node 23.6+ knows; Node 24 accepts both.
         NODE_SHARED_PROCESS_FLAG,
@@ -288,7 +309,8 @@ def run_frontend_shard(
 
 
 def frontend_shard_results(
-    root: Path, files: list[Path], results_path: Path, exit_code: int, output: str, duration: float
+    root: Path, files: list[Path], results_path: Path, exit_code: int, output: str, duration: float,
+    *, import_only=False,
 ) -> list[TaskResult]:
     """One result per file from a shard's JSON lines; a crash fails every file without results."""
     per_file: dict[str, list] = {path.resolve().as_posix().lower(): [] for path in files}
@@ -319,7 +341,7 @@ def frontend_shard_results(
         failed = any(item.get("outcome") == "fail" for item in items)
         # A file with no results never ran (an earlier file ended the process) or
         # holds no tests; either way it has not passed.
-        missing = not items
+        missing = not items and not import_only
         file_exit = 1 if failed or missing or unattributed else 0
         text = "\n\n".join(errors[key])
         if missing:
@@ -657,6 +679,7 @@ class RunOptions:
     isolated: set[str]
     serve: bool = True
     fixture_root: Path | None = None
+    case_file: Path | None = None
 
     def data_dir(self, module: str) -> Path:
         return self.data_root / module_data_name(module, short=self.short_names)
@@ -696,7 +719,7 @@ class ModuleWorker:
         self.process = subprocess.Popen(
             [
                 options.python_executable,
-                str(options.root / "scripts" / "test_worker.py"),
+                *worker_args(options.root, options.case_file),
                 "--serve",
                 "--report-dir",
                 str(self.reports),
@@ -947,9 +970,12 @@ def run_one(kind, name, test_path, options: RunOptions, process_times: dict) -> 
         results_path = options.data_root / "_reports" / f"{name.replace('/', '_').replace(' ', '_')}.jsonl"
         exit_code, output, duration = run_frontend_shard(
             node_executable=options.node_executable, root=options.root, files=files, results_path=results_path,
+            **({"case_file": options.case_file} if options.case_file else {}),
         )
         process_times["process_s"] = round(duration, 6)
-        return frontend_shard_results(options.root, files, results_path, exit_code, output, duration)
+        import_only = options.case_file and json.loads(options.case_file.read_bytes())[name] == []
+        return frontend_shard_results(options.root, files, results_path, exit_code, output, duration,
+                                      import_only=import_only)
     if name in options.isolated or not options.serve:
         module, exit_code, output, data_dir, duration = run_module_timed(
             python_executable=options.python_executable,
@@ -957,6 +983,7 @@ def run_one(kind, name, test_path, options: RunOptions, process_times: dict) -> 
             module=name,
             data_dir=options.data_dir(name),
             backend_jobs=options.jobs,
+            case_file=options.case_file,
         )
         process_times["process_s"] = round(duration, 6)
         report = read_module_report(module_report_path(Path(data_dir)))
@@ -1002,7 +1029,7 @@ def module_data_name(module: str, *, short: bool) -> str:
     return "m" + hashlib.sha256(module.encode("utf-8")).hexdigest()[:8]
 
 
-def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
+def main(argv: list[str] | None = None, *, root: Path | None = None, case_file: Path | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--jobs",
@@ -1066,6 +1093,9 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
         help="Backend modules to run (tests.test_x or a file path); default: all.",
     )
     args = parser.parse_args(argv)
+    args.case_file = case_file
+    if case_file and not args.modules:
+        parser.error("Case filters require explicit modules")
     # The local merge checker runs this same measurement code against two
     # separate checkouts, each with its own workers, tests and application.
     root = root or repo_root()
@@ -1142,7 +1172,8 @@ def _run(args: argparse.Namespace, root: Path) -> int:
     # Even on a new checkout the reference matrix must not be queued near the end.
     if REFERENCE_MODULE in modules:
         last.setdefault(REFERENCE_MODULE, math.inf)
-    shards = frontend_shards(frontend_files, last, jobs, root)
+    shards = ([[path] for path in frontend_files] if args.case_file else
+              frontend_shards(frontend_files, last, jobs, root))
     shard_cost: dict[str, float] = {}
     for number, files in enumerate(shards, start=1):
         label = files[0].relative_to(root).as_posix() if len(files) == 1 else f"frontend shard {number}"
@@ -1176,6 +1207,7 @@ def _run(args: argparse.Namespace, root: Path) -> int:
                 isolated=isolated_modules(root, modules),
                 serve=args.isolation == "worker",
                 fixture_root=Path(fixtures),
+                case_file=args.case_file,
             )
             results, timeline = run_tasks(task_specs, options, on_result=print_result, run_started=run_started)
     except RuntimeError as exc:

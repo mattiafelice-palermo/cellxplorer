@@ -230,12 +230,29 @@ def select(root: Path, previous: Inputs | None, current: Inputs) -> tuple[list[s
     return sorted("tests." + name for name in selected), "verified against the last full run"
 
 
+def merge_receipt(root):
+    """Only an explicit full preflight of a clean commit can satisfy a local merge."""
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=root, timeout=15, stderr=subprocess.DEVNULL,
+                                       encoding="utf-8").strip()
+    try:
+        common, base, head = git("rev-parse", "--path-format=absolute", "--git-common-dir",
+                                 "refs/heads/main", "HEAD").splitlines()
+        state = Path(common) / "cellxplorer-merge"
+        if not (state / "installed.json").is_file() or git("status", "--porcelain"):
+            return None
+        return state / "full" / f"{base}-{head}.json"
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
 @dataclass(frozen=True)
 class Check:
     before: Inputs
     previous: Inputs | None
     modules: list[str] | None
     run_id: str
+    receipt: Path | None = None
 
     def finish(self, root: Path, frontend: list[str]) -> None:
         """Only a successful full run can certify new inputs."""
@@ -263,6 +280,14 @@ class Check:
             raise ValueError("Preflight inputs changed during verification")
         if self.modules is None:
             publish(root, Inputs(self.before.shared, self.before.ui, hashes))
+            if self.receipt and self.receipt == merge_receipt(root):
+                # The shared checker needs only module evidence. A routine run
+                # never writes this file and cannot stand in for review.
+                self.receipt.parent.mkdir(parents=True, exist_ok=True)
+                payload = dict(pair=self.receipt.stem, run=self.run_id, modules=data["modules"])
+                with tempfile.NamedTemporaryFile(dir=self.receipt.parent, delete=False) as handle:
+                    handle.write(json.dumps(dict(payload=payload, sha256=_digest(payload))).encode())
+                os.replace(handle.name, self.receipt)
         else:
             assert self.previous is not None
             publish(root, self.previous)
@@ -272,6 +297,9 @@ def begin(root: Path, *, full: bool) -> Check | None:
     """Called under the machine lock. An interrupted or failed run leaves no green proof."""
     if os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"):
         return None
+    receipt = merge_receipt(root) if full else None
+    if receipt:
+        receipt.unlink(missing_ok=True)
     previous = None if full else read_baseline(root)
     (root / STORE).unlink(missing_ok=True)
     if any(os.environ.get(key) for key in (
@@ -295,4 +323,4 @@ def begin(root: Path, *, full: bool) -> Check | None:
         matrix = "fresh" if "tests." + MATRIX in modules else "reused"
         print(f"Golden calculations and approval checks: fresh. Time/Capacity reference matrix: {matrix}.")
     print(f"Input verification: {time.monotonic() - started:.2f} s")
-    return Check(current, previous, modules, uuid.uuid4().hex)
+    return Check(current, previous, modules, uuid.uuid4().hex, receipt)

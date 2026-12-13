@@ -77,16 +77,19 @@ After review, enable the local guard once per clone from the reviewed checkout w
 hooks and aliases. If installation reports a conflict, resolve the integration with the owner.
 See [local merge checks](docs/local-merge-checks.md) for setup, reports and individual exceptions.
 
-1. Keep the full branch preflight and approval steps above. On the feature branch use
-   `python scripts/check_test_cost.py --base main --json .test-cellxplorer/cost.json` to check
-   committed changes. Add `--test <module-or-test-id>` for focused feedback.
+1. Keep the approval steps above. Run full preflight once on a clean committed feature tip.
+   The checker accepts its successful record for that exact main and candidate. When the record
+   is absent, including on older branches, the checked merge runs full preflight itself.
+   A separate cost preview is optional. For focused feedback use
+   `python scripts/check_test_cost.py --base main --test <test-id> --json .test-cellxplorer/cost.json`.
 2. From a clean checkout of local `main`, run **`git merge-checked <branch>`**. This command
    verifies the exact proposed commit in temporary clones. It accepts fast-forwards and
    conflict-free two-parent merges. Use `--spec NNN` for a numbered feature with no number in
    the branch or spec changes. Never split the same parent's cost across different IDs.
 3. Keep new tests near 10 ms. The default limits are 100 ms per test and 2,000 ms per module.
    The initial parent allowance is 500 ms of cumulative additional work, including shared setup.
-   The checker uses five measured runs after warm-up. Failures, timeouts, missing evidence,
+   Only new, changed and shared-setup-dependent cases repeat five times after warm-up.
+   The single full run supplies whole-module times. Failures, timeouts, missing evidence,
    excessive costs and stale verification block the update. Only the owner can approve a
    measured exception. Do not waive a failure or change the policy to pass a check.
 4. **After any rejection, run `git status` before retrying.** A direct merge may already have

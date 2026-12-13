@@ -84,11 +84,13 @@ run stops immediately and reports its stage and issues. It cannot supply five va
 
 ### Selection and scoring
 
-* Compare the two trees with rename detection off. Compare Python test methods structurally.
-  Recheck a whole module for shared edits or uncertain identities, and include other test
-  modules referring to it. Check an edited Node file in full. Changed shared helpers, fixture
-  paths or test workers trigger a reported full fallback. Check test inventories and outcomes
-  across every run. Report removed IDs separately. A newly skipped test blocks the merge.
+* Compare Python methods and literal Node test titles on the two trees. Filter at Python
+  discovery and by anchored, escaped Node title in a separate process per selected file.
+  Repeat new cases on the candidate and edited cases on both sides. If a file only gains
+  cases, the base imports it without running its existing cases to measure startup. New
+  files have no baseline. The report lists each side's scope, dependencies and removals.
+  Changed helpers and fixtures include their consumers. Unresolvable shared inputs,
+  ambiguous names and missing or unexpected results block selection. New skips block the merge.
 * Follow test imports transitively. A change confined to Python test methods does not require
   retesting consumers that only import unchanged helper functions. Imports of the changed
   class, whole module, wildcard and dynamic references remain conservative. Preserve the
@@ -124,6 +126,20 @@ run stops immediately and reports its stage and issues. It cannot supply five va
   25 ordinary 20 ms additions before additional setup, with calibration recorded in
   [Spec 134.5](specs/134.5-local-merge-checks.md). The checker reads policy from the
   starting main and flags proposed relaxations.
+
+### One full correctness run
+
+Run `python scripts/preflight.py --full` on the clean committed branch before landing.
+The successful run records the starting main and candidate IDs in the common Git directory.
+The guarded merge checks that pair, the record checksum, the complete module inventory and
+outcomes, and the presence of all timed cases. It enforces each affected module's limit on
+the full measurement. A focused sample measures a subset and cannot establish the module total.
+
+When there is no matching record, including for a new two-parent candidate or a branch
+predating this support, the guard runs full preflight once in its disposable candidate after
+the cost check passes. This applies even when no tests changed. On an older branch use
+the guarded command for this final run. Routine runs, quick checks and advisory timing
+cannot certify correctness. No additional cost preview is required before the guarded command.
 
 Numbers in branch names such as `codex/777.2-next` and changed spec filenames identify the
 parent. Use `--spec 777` when needed. A conflicting explicit number is rejected. Unnumbered

@@ -50,13 +50,27 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(selected, {FILE: [SECOND, MOD + ".Values.test_third"]})
         self.assertFalse(why)
 
-    def test_setup_or_dynamic_cases_expand_to_module_and_dependents(self):
+    def test_shared_class_setup_and_dynamic_selection(self):
         files = {FILE: SOURCE, "tests/test_more.py": "from tests.test_values import Values",
                  "tests/test_other.py": "import tests.test_more"}
-        for update in ("import shared\n" + SOURCE, "def load_tests(): pass\n" + SOURCE, "invalid!"):
-            selected, why = cost.select(files, {**files, FILE: update}, {FILE})
-            self.assertEqual(selected, dict.fromkeys(files))
-            self.assertTrue(why)
+        update = SOURCE.replace("class Values:", "class Values:\n    def setUp(self): pass")
+        selected, why = cost.select(files, {**files, FILE: update}, {FILE})
+        self.assertEqual(selected[FILE], [FIRST, SECOND])
+        self.assertEqual(set(selected), set(files))
+        self.assertTrue(why)
+        for update in ("def load_tests(): pass\n" + SOURCE, "invalid!"):
+            with self.assertRaises(cost.GateError):
+                cost.select(files, {**files, FILE: update}, {FILE})
+
+    def test_new_and_edited_cases_use_distinct_baselines(self):
+        base = {}
+        changed = SOURCE.replace("return 2", "return 3") + "    def test_third(self): pass\n"
+        selected, _ = cost.select({FILE: SOURCE}, {FILE: changed}, {FILE}, baseline=base)
+        self.assertEqual(base, {FILE: [SECOND]})
+        self.assertEqual(selected[FILE], [SECOND, MOD + ".Values.test_third"])
+        source = SOURCE.replace("return 2", "return self._value()") + "    def _value(self): return 2\n"
+        selected, _ = cost.select({FILE: source}, {FILE: source.replace("return 2", "return 4")}, {FILE})
+        self.assertEqual(selected, {FILE: [SECOND]})
 
     def test_method_change_does_not_spread_via_shared_helpers_or_similar_names(self):
         helper = "def shared(): return 42\n"
@@ -85,12 +99,19 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(set(selected), {NODE, "frontend/tests/other.test.ts"})
 
     def test_shared_fixture_is_never_an_empty_diff(self):
+        user = "from tests.helper import value\n" + SOURCE.replace("return 2", "return value()")
+        base = {}
+        selected, why = cost.select({FILE: user}, {FILE: user}, {"tests/helper.py"}, baseline=base)
+        self.assertEqual(selected, {FILE: [SECOND]})
+        self.assertEqual(base, selected)
+        self.assertIn("tests/helper.py", why[0])
         files = {FILE: SOURCE, NODE: ""}
         for shared in ("tests/setup.py", "frontend/tests/support/shared.ts", "data/fixtures/data.json",
                        "scripts/test_worker_state.py"):
-            selected, why = cost.select(files, files, {shared})
-            self.assertEqual(selected, dict.fromkeys(files))
-            self.assertIn(shared, why[0])
+            with self.assertRaises(cost.GateError) as error:
+                cost.select(files, files, {shared})
+            self.assertEqual(error.exception.status, "selection_error")
+            self.assertIn(shared, str(error.exception))
         with self.assertRaises(cost.GateError) as raised:
             cost.select({}, {}, {"tests/setup.py"})
         self.assertEqual(raised.exception.status, "selection_error")
@@ -111,12 +132,54 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(list(result["tests"]), [FIRST])
         with self.assertRaises(cost.GateError):
             compare(runs({}), samples, names=["absent"], focus=True)
-        broad = compare(runs({}), samples, names=["generated"])
-        self.assertEqual(broad["expanded"], [MOD])
-        self.assertEqual(list(broad["tests"]), [FIRST, SECOND])
+        with self.assertRaises(cost.GateError):
+            compare(runs({}), samples, names=["generated"])
 
 
 class CostTests(unittest.TestCase):
+    def test_import_only_requires_a_deliberate_empty_base_scope(self):
+        data = dict(module=MOD, tests=[], import_s=.02, fixture_s=0, run_s=0)
+        report = dict(jobs=1, modules=[dict(name=MOD, report=data, exit_code=0)], wall_s=.03)
+        measured = cost.decode(report, {FILE: []}, baseline=True)
+        self.assertEqual(measured["shared"][MOD], 20)
+        for scopes in ({FILE: []}, {FILE: [FIRST]}, {FILE: None}):
+            with self.assertRaises(cost.GateError):
+                cost.decode(report, scopes)
+        data["tests"] = [[FIRST, .01, "ok"], [SECOND, .02, "ok"]]
+        with self.assertRaises(cost.GateError):
+            cost.decode(report, {FILE: [FIRST]})
+
+    def test_full_report_covers_timed_and_untimed_cases_and_checks_module_total(self):
+        data = dict(module=MOD, tests=[[FIRST, .01, "ok"], [SECOND, 2.1, "ok"]], import_s=.01, run_s=2.11)
+        modules = [dict(name=MOD, report=data, exit_code=0)]
+        measured = {FIRST: {"outcome": "ok"}}
+        self.assertEqual(cost.full_costs(modules, [FILE], measured), ({MOD: 2120}, 2))
+        with self.assertRaises(cost.GateError):
+            cost.full_costs(modules, [FILE, NODE], measured)
+        with self.assertRaises(cost.GateError):
+            cost.full_costs(modules, [FILE], {"missing": {"outcome": "ok"}})
+        data["tests"][1][2] = "fail"
+        with self.assertRaises(cost.GateError):
+            cost.full_costs(modules, [FILE], measured)
+
+    def test_matching_full_receipt_avoids_a_second_run_and_checks_entire_module(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp, patch.object(checker, "state_dir", return_value=Path(tmp)):
+            data = dict(module=MOD, tests=[[FIRST, .01, "ok"], [SECOND, 2.1, "ok"]], import_s=.01, run_s=2.11)
+            payload = dict(pair="base-tip", run="unique", modules=[dict(name=MOD, report=data, exit_code=0)])
+            digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            path = Path(tmp) / "full/base-tip.json"
+            checker.write_json(path, dict(payload=payload, sha256=digest))
+            result = dict(base="base", candidate="tip", selection=[FILE], issues=[], modules={MOD: {}})
+            with patch.object(checker, "_run_once") as run:
+                checker.verify_full(ROOT, ROOT, result, [FILE], DEFAULT, {}, {}, prepared=True)
+                run.assert_not_called()
+            self.assertEqual(result["status"], "blocked")
+            self.assertIn("Full module over budget", result["issues"][0])
+            checker.write_json(path, dict(payload=payload, sha256="stale"))
+            with self.assertRaises(cost.GateError):
+                checker.verify_full(ROOT, ROOT, result, [FILE], DEFAULT, {}, {}, prepared=True)
+
     def test_equal_evidence_gives_equal_scores_at_every_boundary(self):
         for value, label in ((10, "excellent"), (25, "good"), (50, "acceptable"),
                              (50.001, "expensive"), (100, "expensive"), (100.001, "over")):

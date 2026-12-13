@@ -17,6 +17,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from check_test_cost import STATE, environment
 from preflight_lock import PATH_ENV, preflight_lock
@@ -75,6 +76,15 @@ class MergeGuard(unittest.TestCase):
         self.put(".gitignore", ".test-cellxplorer/\n__pycache__/\n")
         self.put("tests/__init__.py", "")
         self.put("scripts/__init__.py", "")
+        self.put("tests/test_control.py", case("self.assertTrue(True)"))
+        # A tiny repository still exercises the actual complete test runner.
+        self.put("scripts/preflight.py", """import os, sys
+from run_backend_tests import main
+assert sys.argv[1:] == ["--full"]
+os.environ["CELLXPLORER_PREFLIGHT_RUN_ID"] = "disposable"
+flags = [] if os.path.isdir("frontend/tests") else ["--skip-frontend-tests"]
+raise SystemExit(main(["--isolation", "process", "--jobs", "2", *flags]))
+""")
         for name in SCRIPTS:
             shutil.copyfile(HERE / name, self.repo / "scripts" / name)
         self.base = self.commit("Local runner")
@@ -243,7 +253,7 @@ class MergeGuard(unittest.TestCase):
             out, err = proc.communicate(timeout=50)
         self.assertEqual(proc.returncode, 0, out + err)
         self.assertIn("Discarding the interrupted cost sample", err)
-        self.assertEqual(attempts.read_text(), "x" * 7)  # interrupted + warm-up + five valid samples
+        self.assertEqual(attempts.read_text(), "x" * 8)  # interrupted + warm-up + five samples + full
         self.assertEqual(self.git("rev-parse", "main"), tip)
 
     def test_upgrade_preserves_hook_and_ledger_and_refuses_unrecognized_edits(self):
@@ -261,6 +271,9 @@ class MergeGuard(unittest.TestCase):
         self.assertNotEqual(installed.read_bytes(), expected)
         manifest = self.state / "installed.json"
         data = json.loads(manifest.read_bytes())
+        for name in ("test_case_index.cjs", "test_worker.py"):
+            del data[name]
+            (self.state / "bin" / name).unlink()
         data[installed.name] = hashlib.sha256(installed.read_bytes()).hexdigest()
         manifest.write_text(json.dumps(data))
         self.install(success=False)
@@ -303,6 +316,42 @@ class MergeGuard(unittest.TestCase):
         self.git("merge-checked", "node-test")
         self.assertEqual(self.report()["selection"], [file])
         self.assertIn("Node startup and fixtures", self.report()["shared"])
+
+    def test_only_changed_python_bodies_repeat(self):
+        counts = self.repo.parent / "counts"
+        marker = f"with Path({str(counts)!r}).open('a') as f: f.write"
+        source = (case(marker + "('X')") + "    def test_control(self):\n        " + marker + "('C')\n")
+        self.put(MODULE, source)
+        self.commit("Existing methods")
+        self.install()
+        self.branch("filtered", MODULE, source.replace("('X')", "('Y')") +
+                    "    def test_added(self):\n        " + marker + "('A')\n")
+        self.git("merge-checked", "filtered")
+        self.assertCountEqual(counts.read_text(), "X" * 6 + "Y" * 7 + "A" * 7 + "C")
+        self.assertEqual(self.report()["full_preflight"]["tests"], 4)
+
+    def test_unchanged_failure_blocks_even_without_test_edits(self):
+        self.put(MODULE, case("self.fail('regression')"))
+        self.commit("Unchanged regression check")
+        self.install()
+        self.branch("no-tests", "app.py", "value = 1")
+        report = self.blocked("no-tests", "failed")
+        self.assertEqual(report["stage"], "full preflight")
+
+    def test_only_edited_node_cases_repeat_with_literal_titles(self):
+        counts = self.repo.parent / "counts"
+        file = "frontend/tests/number.test.ts"
+        source = ('import test from "node:test"\nimport { appendFileSync } from "node:fs"\n'
+                  f'const log = (v: string) => appendFileSync({json.dumps(str(counts))}, v)\n'
+                  'test("a (b) + [c]?", () => log("X"))\ntest("a b", () => log("C"))\n')
+        self.put(file, source)
+        self.commit("Node cases")
+        self.install()
+        self.branch("filtered-node", file, source.replace('log("X")', 'log("Y")'))
+        with patch.dict(os.environ, NODE_PATH=str(HERE.parent / "frontend/node_modules")):
+            self.git("merge-checked", "filtered-node")
+        self.assertCountEqual(counts.read_text(), "X" * 6 + "Y" * 7 + "C")
+        self.assertEqual(self.report()["full_preflight"]["tests"], 3)
 
     def test_preserve_existing_hooks_and_alias(self):
         self.git("config", "core.hooksPath", ".custom")

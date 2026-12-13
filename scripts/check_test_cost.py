@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -16,7 +17,7 @@ import time
 from pathlib import Path
 
 from preflight_lock import _owner_path, _try_lock, _unlock, lock_path, preflight_lock
-from test_cost_policy import (GateError, REPETITIONS, decode, evaluate, module_name, policy,
+from test_cost_policy import (GateError, REPETITIONS, decode, evaluate, full_costs, module_name, policy,
                               policy_changes, positive, select)
 
 STATE = "cellxplorer-merge"
@@ -183,7 +184,7 @@ def run_bounded(command, root, log, *, timeout_s, group_timeout_s):
             print("Preflight started. Discarding the interrupted cost sample.", file=sys.stderr, flush=True)
 
 
-def _run_once(command, root, log, timeout_s, group_timeout_s):
+def _run_once(command, root, log, timeout_s, group_timeout_s, *, preflight=False):
     """Enforce inactivity and absolute deadlines. Kill descendants including Node/worker children."""
     env = environment()
     env.update(CELLXPLORER_DATA=str(root / ".test-cellxplorer"), PYTHONUNBUFFERED="1", PYTHONHASHSEED="0",
@@ -203,7 +204,7 @@ def _run_once(command, root, log, timeout_s, group_timeout_s):
                 if now - last >= timeout_s or now - t0 >= group_timeout_s:
                     raise GateError(f"No progress for {timeout_s:g}s or group exceeded {group_timeout_s:g}s",
                                     "timeout")
-                if preflight_active() and process.poll() is None:
+                if not preflight and preflight_active() and process.poll() is None:
                     raise _YieldToPreflight
                 try:
                     process.wait(timeout=min(0.1, timeout_s, group_timeout_s))
@@ -237,11 +238,13 @@ def dependencies(root, limits):
                     root, root.parent / "install.log", **limits)
 
 
-def sample(root, files, index, limits):
+def sample(root, files, index, limits, *, baseline=False):
     if not files:
         return dict(tests={}, modules={}, shared={}, wall_ms=0)
     report = root.parent / f"{root.name}-{index}.json"
-    command = [sys.executable, "-u", str(Path(__file__).resolve()), "--run-sample", "--jobs", "1",
+    manifest = report.with_suffix(".cases.json")
+    write_json(manifest, {module_name(p): names for p, names in files.items()})
+    command = [sys.executable, "-u", str(Path(__file__).resolve()), "--run-sample", str(manifest), "--jobs", "1",
                "--report", str(report), "--data-root", str(root.parent / ("cxt-" + root.name))]
     if not (root / "backend/app").is_dir():
         command.extend(["--isolation", "process"])
@@ -259,19 +262,64 @@ def sample(root, files, index, limits):
         raise
     if not report.is_file():
         raise GateError("Runner exited without producing a report")
-    return decode(json.loads(report.read_bytes()), files)
+    return decode(json.loads(report.read_bytes()), files, baseline=baseline)
 
 
-def measure(root, result, *, focus=(), approval=None):
+def verify_full(root, right, result, after, budget, grants, limits, *, prepared):
+    """Require a full run for this exact pair, separately from the serial benchmark."""
+    result["stage"] = "full preflight"
+    pair = result["base"] + "-" + result["candidate"]
+    receipt = state_dir(root) / "full" / (pair + ".json")
+    if receipt.is_file():
+        envelope = json.loads(receipt.read_bytes())
+        data = envelope["payload"]
+        checksum = hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        if data["pair"] != pair or not data["run"] or checksum != envelope["sha256"]:
+            raise GateError("Invalid full preflight receipt")
+        source = "branch"
+    else:
+        print("Running one full preflight on the exact merge candidate.", file=sys.stderr, flush=True)
+        if not prepared:
+            dependencies(right, limits)
+        log = right.parent / "full.log"
+        report = right / ".test-cellxplorer/test-report.json"
+        report.unlink(missing_ok=True)
+        _run_once([sys.executable, "-u", "scripts/preflight.py", "--full"], right, log,
+                  preflight=True, **limits)
+        data = json.loads(report.read_bytes())
+        if not data.get("preflight_run") or git(right, "status", "--porcelain", "--untracked-files=no"):
+            raise GateError("Missing full preflight ID or candidate inputs changed")
+        source = "temporary candidate"
+    full, count = full_costs(data["modules"], after, result.get("tests", {}))
+    result["full_preflight"] = dict(source=source, tests=count, modules=len(full))
+    for path in result["selection"]:
+        name = module_name(path)
+        limit = grants.get(("module", name), budget.for_module(name))
+        row = result["modules"][name]
+        row.update(full_ms=full[name], full_limit_ms=limit)
+        if full[name] > limit:
+            result["issues"].append(f"Full module over budget: {name} ({full[name]:g} / {limit:g} ms)")
+            result["status"] = "blocked"
+    result.pop("stage", None)
+
+
+def measure(root, result, *, focus=(), approval=None, guarded=False):
     grants = approvals(root, result, approval)
     with tempfile.TemporaryDirectory(prefix="cxg-") as directory:
         left, right = (Path(directory) / n for n in ("base", "candidate"))
         before = checkout(root, result["base"], left)
         after = checkout(root, result["candidate"], right)
-        selected, reasons = select(before, after, set(result["changed"]), focus)
+        changed = set(result["changed"])
+        trusted = policy(left)
+        limits = {k: v for k, v in trusted[1].items() if k.endswith("timeout_s")}
+        parse_node = any(p.endswith(".test.ts") for p in changed & before.keys() & after.keys())
+        if parse_node:
+            dependencies(right, limits)
+        base_files, removed = {}, []
+        selected, reasons = select(before, after, changed, focus, baseline=base_files, removed=removed, root=right)
+        result.update(base_scope=base_files, removed=removed)
         result.update(selection=sorted(selected), reasons=reasons, mode="focus" if focus else "diff",
                       scope=selected, warmups=1, repetitions=REPETITIONS, workers=1)
-        trusted = policy(left)
         issues = policy_changes(trusted, policy(right), grants)
         budget, settings = trusted
         limit = grants.get(("group", result["spec"]), settings["group_ms"])
@@ -280,12 +328,10 @@ def measure(root, result, *, focus=(), approval=None):
         if not selected:
             result.update(status="blocked" if issues else "no_test_changes", issues=issues,
                           group=dict(added_ms=0, spent_ms=spent, cumulative_ms=spent, limit_ms=limit))
+            if guarded and not issues:
+                verify_full(root, right, result, after, budget, grants, limits, prepared=parse_node)
             return
-        limits = {k: settings[k] for k in ("timeout_s", "group_timeout_s")}
-        base_files = sorted(before.keys() & selected.keys())
-        new_files = sorted(after.keys() & selected.keys())
-        if not new_files:
-            raise GateError("Selected tests were deleted and no candidate tests remain", "selection_error")
+        new_files = selected
         runs = {left: [], right: []}
         started = time.monotonic()
 
@@ -300,21 +346,23 @@ def measure(root, result, *, focus=(), approval=None):
         with preflight_lock(root, path=cost_lock, sleep=wait,
                             announce=lambda msg: print(msg.replace("preflight", "cost check"), file=sys.stderr)):
             for folder, files in ((right, new_files), (left, base_files)):
-                if files:
+                if files and not (folder == right and parse_node):
                     result["stage"] = f"{folder.name} dependencies"
                     dependencies(folder, limits)
             for i in range(REPETITIONS + 1):
                 for folder, files in ((right, new_files), (left, base_files)):
                     result["stage"] = f"{folder.name} run {i} (0 is warm-up)"
-                    runs[folder].append(sample(folder, files, i, limits))
+                    runs[folder].append(sample(folder, files, i, limits, baseline=folder == left))
         for folder in (left, right):
             if git(folder, "status", "--porcelain", "--untracked-files=no"):
                 raise GateError("Tracked inputs changed during measurement")
         result.pop("stage", None)
         scores = evaluate(runs[left], runs[right], selected, budget, limit, spent, grants, focus=bool(focus))
-        reasons.extend("Whole module, dynamic test IDs: " + m for m in scores.pop("expanded"))
+        scores["removed"] = sorted(set(scores["removed"] + removed))
         scores["issues"].extend(issues)
         result.update(scores, status="blocked" if scores["issues"] else "passed")
+        if guarded and not scores["issues"]:
+            verify_full(root, right, result, after, budget, grants, limits, prepared=True)
 
 
 def evaluate_plan(root, result, **kwargs):
@@ -343,6 +391,8 @@ def display(result, output=None):
     if output:
         write_json(Path(output), result)
     print(f"Test cost check  {result['status'].upper()}  {result.get('spec', '')}")
+    if full := result.get("full_preflight"):
+        print(f"Full preflight passed ({full['source']}, {full['tests']} tests in {full['modules']} modules).")
     for reason in result.get("reasons", ()):
         print("  " + reason)
     for name, row in result.get("tests", {}).items():
@@ -387,5 +437,5 @@ def main():
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--run-sample"]:
         from run_backend_tests import main as run_tests
-        raise SystemExit(run_tests(sys.argv[2:], root=Path.cwd()))
+        raise SystemExit(run_tests(sys.argv[3:], root=Path.cwd(), case_file=Path(sys.argv[2])))
     raise SystemExit(main())

@@ -6,6 +6,7 @@ import ast
 import json
 import math
 import re
+import subprocess
 from pathlib import Path
 from statistics import median
 
@@ -68,23 +69,104 @@ def module_name(path):
     return None
 
 
-def _methods(source):
-    """Separate test bodies from imports, shared code and class fixtures."""
+def _python_index(source):
     tree = ast.parse(source)
-    methods = {}
-    for cls in tree.body:
-        if isinstance(cls, ast.ClassDef):
+    tests, helpers, setup = {}, {}, []
+
+    def record(node, owner=None):
+        uses = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+        if owner:
+            uses.update(f"{owner}.{n.attr}" for n in ast.walk(node) if isinstance(n, ast.Attribute)
+                        and isinstance(n.value, ast.Name) and n.value.id in ("self", "cls", owner))
+        return ast.dump(node), uses
+
+    functions = (ast.FunctionDef, ast.AsyncFunctionDef)
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
             shared = []
-            for item in cls.body:
-                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith("test"):
-                    key = f"{cls.name}.{item.name}"
-                    if key in methods:
-                        raise GateError(f"Duplicate test method: {key}")
-                    methods[key] = ast.dump(item)
+            for item in node.body:
+                if isinstance(item, functions) and item.name.startswith("test"):
+                    key = f"{node.name}.{item.name}"
+                    if key in tests:
+                        raise GateError(f"Duplicate test method: {key}", "selection_error")
+                    body, uses = record(item, node.name)
+                    tests[key] = (body, uses | {node.name})
+                elif (isinstance(item, functions) and item.name.startswith("_")
+                      and not item.name.startswith("__")):
+                    helpers[f"{node.name}.{item.name}"] = record(item, node.name)
                 else:
                     shared.append(item)
-            cls.body = shared
-    return ast.dump(tree), methods
+            node.body = shared
+            helpers[node.name] = record(node, node.name)
+        elif isinstance(node, functions) and node.name not in ("setUpModule", "tearDownModule", "load_tests"):
+            helpers[node.name] = record(node)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)) and all(a.name != "*" for a in node.names):
+            for alias in node.names:
+                key = alias.asname or alias.name.split(".")[0]
+                origin = getattr(node, "module", None), getattr(node, "level", 0), alias.name
+                helpers[key] = (origin, set())
+        else:
+            setup.append(record(node))
+    return dict(tests=tests, helpers=helpers, setup=setup,
+                dynamic=any(isinstance(n, functions) and n.name == "load_tests" for n in tree.body))
+
+
+def _node_indices(root, entries):
+    if not entries:
+        return {}
+    parser = Path(__file__).with_name("test_case_index.cjs")
+    proc = subprocess.run(["node", str(parser)], input=json.dumps(entries), cwd=root / "frontend",
+                          capture_output=True, timeout=30, encoding="utf-8", errors="replace")
+    if proc.returncode:
+        raise GateError("Cannot identify Node tests. " + proc.stderr[:500], "selection_error")
+    return json.loads(proc.stdout)
+
+
+def _delta(a, b, dependencies=()):
+    """Propagate changed definitions through helper calls and class fixtures."""
+    left, right = a["helpers"], b["helpers"]
+    changed = {k for k in left.keys() | right.keys() if left.get(k) != right.get(k)}
+    changed.update(dependencies)
+    while True:
+        consumers = {k for side in (left, right) for k, (_, uses) in side.items()
+                     if changed.intersection(uses)}
+        if consumers <= changed:
+            break
+        changed.update(consumers)
+    global_setup = a["setup"] != b["setup"] or any(
+        changed.intersection(uses) for side in (a, b) for _, uses in side["setup"])
+    old, new = a["tests"], b["tests"]
+    names = {k for k in new if new[k] != old.get(k) or changed.intersection(new[k][1])}
+    return names, changed, global_setup
+
+
+def _consumer_cases(source, path, text):
+    """Resolve named Python imports down to the actual fixture users if possible."""
+    if not (source.endswith(".py") and path.endswith(".py")):
+        return None
+    token = Path(source).stem
+    bindings = set()
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            direct = (node.module or "").split(".")[-1] == token
+            for alias in node.names:
+                if direct or alias.name == token:
+                    bindings.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if token in alias.name.split("."):
+                    bindings.add(alias.asname or alias.name.split(".")[0])
+    if not bindings or "*" in bindings:
+        return None
+    index = _python_index(text)
+    names, _, shared = _delta(index, index, bindings)
+    if shared or not names:
+        return None
+    return {f"{module_name(path)}.{key}" for key in names}
 
 
 def _references(source, target, text, methods):
@@ -103,27 +185,35 @@ def _references(source, target, text, methods):
     # does not depend on them. Keep class imports, aliases of the module,
     # wildcard imports and dynamic references conservative.
     classes = {name.split(".")[-2] for name in methods or ()}
+    doc = ast.get_docstring(tree, clean=False)
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             if (node.module or "").split(".")[-1] == token:
                 if methods is None or any(a.name == "*" or a.name in classes for a in node.names):
                     return True
             elif any(a.name == token for a in node.names):
-                return True
+                alias = next(a.asname or a.name for a in node.names if a.name == token)
+                uses = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == alias]
+                attrs = [n for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.value in uses]
+                if (methods is None or not uses or len(attrs) != len(uses)
+                        or any(n.attr in classes for n in attrs)):
+                    return True
         elif isinstance(node, ast.Import):
             if any(token in a.name.split(".") for a in node.names):
                 return True
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if re.search(pattern, node.value):
+            if node.value != doc and re.search(pattern, node.value):
                 return True
     return False
 
 
-def select(before, after, changed, focus=()):
-    """Keys are test paths. None as scope means every test in that file."""
+def select(before, after, changed, focus=(), *, baseline=None, removed=None, root=None):
+    """Return candidate cases and populate their counterparts on the base revision."""
+    baseline = {} if baseline is None else baseline
+    removed = [] if removed is None else removed
     available = before.keys() | after.keys()
+    selected, reasons = {}, []
     if focus:
-        selected = {}
         for label in focus:
             q = label.replace("\\", "/")
             matching = [p for p in after if q in (p, module_name(p), Path(p).stem)
@@ -135,51 +225,93 @@ def select(before, after, changed, focus=()):
                 selected[path] = None
             elif selected.setdefault(path, []) is not None:
                 selected[path].append(q)
-        return selected, ["Advisory selection. Run the containing files and score the requested cases."]
+        changed = set(selected)
+        reasons.append("Advisory selection of requested tests.")
 
     shared = [p for p in sorted(changed - POLICY_PATHS - available)
-              if p.startswith(("tests/", "frontend/tests/", "scripts/test_worker",
-                               "scripts/run_backend_tests", "scripts/node_test_reporter",
-                               "scripts/preflight_lock"))
+              if p.startswith(("tests/", "frontend/tests/", "scripts/test_worker_state"))
               or "fixture" in p.lower() or Path(p).name == "conftest.py"]
-    if shared:
-        if not after:
-            raise GateError("Shared inputs changed but no tests found", "selection_error")
-        return dict.fromkeys(sorted(available)), ["Full fallback for shared inputs: " + ", ".join(shared)]
-    selected, reasons = {}, []
-    for path in sorted(changed & available):
-        selected[path] = None
+    edited = sorted(changed & available)
+    node = [p for p in edited if p.endswith(".ts") and p in before and p in after
+            and before[p] != after[p]]
+    indices = iter(_node_indices(root or Path(__file__).resolve().parents[1],
+                                 [(p, files[p]) for p in node for files in (before, after)]))
+    exports = {}
+    for path in edited:
         if path not in after:
+            removed.append(module_name(path))
             reasons.append(f"Removed test module: {path}")
+            continue
+        if path not in before or (focus and selected[path] is None):
+            selected.setdefault(path, None)
             continue
         if path.endswith(".py"):
             try:
-                old_shared, a = _methods(before.get(path, ""))
-                new_shared, b = _methods(after[path])
-            except (SyntaxError, ValueError):
-                reasons.append(f"Whole module, unable to parse {path}")
-                continue
-            if path not in before:
-                continue
-            if old_shared == new_shared and a and b and "load_tests" not in after[path]:
-                selected[path] = sorted(f"{module_name(path)}.{key}" for key in a.keys() | b.keys()
-                                        if a.get(key) != b.get(key))
-            else:
-                reasons.append(f"Whole module, shared setup or dynamic cases: {path}")
+                a, b = _python_index(before[path]), _python_index(after[path])
+            except (SyntaxError, ValueError) as exc:
+                raise GateError(f"Cannot parse {path}: {exc}", "selection_error") from exc
+            prefix = module_name(path) + "."
+        elif path in node:
+            a, b = next(indices), next(indices)
+            prefix = path + "::"
         else:
-            reasons.append(f"Whole Node file: {path}")
-    # Re-exported tests and subclasses in another module also depend on a changed file.
-    pending = list(selected)
+            selected.setdefault(path, None)
+            continue
+        old, new = a["tests"], b["tests"]
+        names, helpers, global_setup = _delta(a, b)
+        removed.extend(prefix + k for k in old.keys() - new.keys())
+        if not focus:
+            if a.get("dynamic") or b.get("dynamic") or not new:
+                raise GateError(f"Cannot identify runtime cases in {path}", "selection_error")
+            if global_setup:
+                names = set(new)
+                reasons.append(f"Shared module setup changed in {path}")
+            elif helpers:
+                reasons.append(f"Included users of changed helpers or fixtures in {path}")
+            if names and path not in selected:
+                selected[path] = sorted(prefix + k for k in names)
+            exports[path] = None if global_setup else [
+                *(prefix + k for k in names), *(prefix + key + ".*" for key in helpers)]
+        if selected.get(path):
+            prior = [n for n in selected[path] if n.removeprefix(prefix) in old]
+            # Empty means import only on the base, never a successful empty
+            # candidate. This subtracts the file's existing startup overhead.
+            baseline[path] = prior
+
+    # Re-exported tests and subclasses in another module depend on the source.
+    pending = [] if focus else sorted(set(selected) | set(edited) | set(shared))
+    visited = set()
+    resolved = set()
     while pending:
         source = pending.pop()
+        if source in visited:
+            continue
+        visited.add(source)
         for path in sorted(available):
-            if path == source or selected.get(path, ()) is None:
+            if path == source or path not in after:
                 continue
-            if any(_references(source, path, files.get(path, ""), selected[source])
+            if any(_references(source, path, files.get(path, ""), exports.get(source))
                    for files in (before, after)):
-                selected[path] = None
+                resolved.add(source)
+                if selected.get(path, ()) is None:
+                    continue
+                names = _consumer_cases(source, path, after[path])
+                if names and path in before:
+                    selected[path] = sorted(names.union(selected.get(path, ())))
+                    old = _python_index(before[path])["tests"]
+                    baseline[path] = [n for n in selected[path] if n.removeprefix(module_name(path) + ".") in old]
+                else:
+                    selected[path] = None
+                exports[path] = None
                 pending.append(path)
-                reasons.append(f"{path} references {source}")
+                reasons.append(f"Shared setup fallback: {path} references {source}")
+    unknown = sorted(set(shared) - resolved)
+    if unknown:
+        raise GateError("Cannot isolate affected tests for shared inputs: " + ", ".join(unknown),
+                        "selection_error")
+    for path, names in selected.items():
+        if path in before and (names is None or before[path] == after[path]):
+            baseline[path] = names
     return selected, reasons
 
 
@@ -189,11 +321,11 @@ def _ms(seconds):
     return round(seconds * 1000, 3)
 
 
-def decode(report, paths):
+def decode(report, paths, *, baseline=False):
     """Validate a fresh runner report. A missing file, outcome or duration is never a pass."""
     if report["jobs"] != 1:
         raise GateError("The measurement runner must use one worker")
-    expected = {module_name(p) for p in paths}
+    expected = {module_name(p): paths[p] if isinstance(paths, dict) else None for p in paths}
     modules, tests, shared = {}, {}, {}
     for item in report["modules"]:
         name, data = item["name"], item["report"]
@@ -202,7 +334,10 @@ def decode(report, paths):
         if item["exit_code"] or data.get("ok") is False:
             raise GateError(f"Tests failed in {name}", "failed")
         rows = data["tests"]
-        if not rows or data.get("tests_run", len(rows)) != len(rows):
+        names = expected[name]
+        if names is not None and {row[0] for row in rows} != set(names):
+            raise GateError(f"Runtime test IDs differ from selection in {name}", "selection_error")
+        if (not rows and not (baseline and names == [])) or data.get("tests_run", len(rows)) != len(rows):
             raise GateError(f"No complete test results for {name}")
         for test, seconds, outcome in rows:
             if not isinstance(test, str) or not test or test in tests:
@@ -215,8 +350,8 @@ def decode(report, paths):
         else:
             modules[name] = _ms(data["import_s"]) + _ms(data["run_s"])
             shared[name] = _ms(data["import_s"]) + _ms(data["fixture_s"])
-    if modules.keys() != expected:
-        raise GateError("Missing module results: " + ", ".join(sorted(expected - modules.keys())))
+    if modules.keys() != expected.keys():
+        raise GateError("Missing module results: " + ", ".join(sorted(expected.keys() - modules.keys())))
     frontend = {n for n in modules if n.startswith("frontend/")}
     if frontend:
         # Count process start, file imports and shared setup once per Node process.
@@ -226,6 +361,28 @@ def decode(report, paths):
         shared["Node startup and fixtures"] = max(0, sum(_ms(e["process_s"]) for e in events)
                                                     - sum(modules[p] for p in frontend))
     return {"tests": tests, "modules": modules, "shared": shared, "wall_ms": _ms(report["wall_s"])}
+
+
+def full_costs(modules, after, timed):
+    """Use complete module totals from the parallel correctness run, never a partial proxy."""
+    expected = {module_name(p) for p in after}
+    costs, seen, count = {}, set(), 0
+    for item in modules:
+        name, data = item["name"], item["report"]
+        if (name not in expected or name in costs or item["exit_code"] or data["module"] != name
+                or not data.get("ok", True) or data.get("leaks") or not data["tests"]):
+            raise GateError(f"Invalid full results for {name}")
+        total = 0
+        for key, seconds, outcome in data["tests"]:
+            if outcome not in ("ok", "skip") or (key in timed and outcome != timed[key]["outcome"]):
+                raise GateError(f"Unexpected full result for {key}", "failed")
+            total += _ms(seconds)
+            seen.add(key)
+            count += 1
+        costs[name] = round(total if data.get("frontend") else _ms(data["import_s"]) + _ms(data["run_s"]), 3)
+    if not expected or costs.keys() != expected or timed.keys() - seen:
+        raise GateError("Full preflight inventory does not match the candidate")
+    return costs, count
 
 
 def _series(values, old=()):
@@ -259,18 +416,9 @@ def evaluate(base, candidate, selection, budget: Budget, group_limit, spent=0, g
                any(t[::2] != first[k][::2] for k, t in s["tests"].items()) for s in series[1:]):
             raise GateError("Test inventory or outcomes varied between runs")
     old, new = base[0]["tests"], candidate[0]["tests"]
-    expanded = []
-    if focus:
-        missing = {t for names in scope.values() if names for t in names} - new.keys()
-        if missing:
-            raise GateError("No results for " + ", ".join(sorted(missing)), "selection_error")
-    else:
-        # A generated or inherited ID may not match the source spelling.
-        # In that case include every runtime case in the affected file.
-        for module, names in scope.items():
-            if names and set(names) - (old.keys() | new.keys()):
-                scope[module] = None
-                expanded.append(module)
+    missing = {t for names in scope.values() if names for t in names} - new.keys()
+    if missing:
+        raise GateError("No results for " + ", ".join(sorted(missing)), "selection_error")
     removed = sorted(old.keys() - new.keys())
     tests, modules, shared, issues = {}, {}, {}, []
     for test, (name, _, outcome) in sorted(new.items()):
@@ -312,4 +460,4 @@ def evaluate(base, candidate, selection, budget: Budget, group_limit, spent=0, g
     warnings = [f"Expensive {name}: {row['score']:g}% of budget" for name, row in tests.items()
                 if row["rating"] == "expensive"]
     return dict(tests=tests, modules=modules, shared=shared, removed=removed, group=group,
-                expanded=expanded, warnings=warnings, issues=issues)
+                warnings=warnings, issues=issues)

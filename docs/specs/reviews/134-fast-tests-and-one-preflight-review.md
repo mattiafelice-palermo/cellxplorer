@@ -1215,3 +1215,20 @@ in 117.79 s. The test stage took 96.21 s on 12 workers across 378 files. There w
 backend passes, 1,485 frontend passes, seven existing skips and 504 local budget warnings.
 This run used the separate 134 checkout. It is not a timing for the 135 branch or the
 complete repeated merge benchmark.
+
+### 134.5 individual test timing
+
+The December 13 follow-up filters before executing test bodies. Each selected Python
+method or Node case runs once for warm-up and five times for measurement. Only cases
+that existed on the starting revision have baseline samples. The exact candidate still
+needs a complete correctness preflight with the scientific checks. A successful explicit
+full run at the clean feature tip can supply it. The complete report also supplies the
+affected module totals. The local ledger, limits and owner signature requirements remain.
+
+The 92 focused checks covered the two inventories, setup-only imports, full-run evidence
+and module limits. All 21 disposable Git scenarios passed. Execution counters in the
+Python and Node scenarios proved that an unchanged neighbor ran only once, an edited
+case ran six times on the base and seven times on the candidate including full preflight,
+and a new Python case ran seven times on the candidate alone. An unchanged failure
+blocked a merge with no test edits. Upgrading the original manifest preserved the hook,
+alias and ledger. No application or scientific calculation code changed.
