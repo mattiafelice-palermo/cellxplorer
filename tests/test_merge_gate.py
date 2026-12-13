@@ -137,6 +137,33 @@ class SelectionTests(unittest.TestCase):
 
 
 class CostTests(unittest.TestCase):
+    def test_only_explicit_full_run_can_supply_the_merge_record(self):
+        from scripts import preflight_evidence as evidence
+
+        inputs = evidence.Inputs("shared", "ui", {"test_values": "hash"})
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "shared/base-tip.json"
+            self.enterContext(patch.object(evidence, "merge_receipt", return_value=path))
+            self.enterContext(patch.object(evidence, "snapshot", return_value=inputs))
+            self.enterContext(patch.dict(checker.os.environ, {}, clear=True))
+            report = root / evidence.STORE.with_name("test-report.json")
+            for full in (False, True):
+                check = evidence.begin(root, full=full)
+                data = dict(module=MOD, tests=[[FIRST, .01, "ok"]])
+                checker.write_json(report, dict(preflight_run=check.run_id,
+                                               modules=[dict(name=MOD, exit_code=0, report=data)]))
+                check.finish(root, [])
+                self.assertEqual(path.exists(), full)
+            payload = json.loads(path.read_bytes())["payload"]
+            self.assertEqual((payload["pair"], payload["run"]), ("base-tip", check.run_id))
+            self.assertEqual(len(payload["modules"]), 1)
+            # A new attempt invalidates the proof even if it fails before reporting.
+            failed = evidence.begin(root, full=True)
+            with self.assertRaises(ValueError):
+                failed.finish(root, [])
+            self.assertFalse(path.exists())
+
     def test_import_only_requires_a_deliberate_empty_base_scope(self):
         data = dict(module=MOD, tests=[], import_s=.02, fixture_s=0, run_s=0)
         report = dict(jobs=1, modules=[dict(name=MOD, report=data, exit_code=0)], wall_s=.03)

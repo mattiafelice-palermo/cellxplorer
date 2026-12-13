@@ -174,19 +174,6 @@ class RoutineTests(unittest.TestCase):
         self.assertNotIn("--report", self.runner())
         self.assertNotEqual(original, (self.root / evidence.STORE).read_bytes())
 
-    def test_only_explicit_full_run_can_supply_the_merge_record(self):
-        receipt = self.root / "shared/base-tip.json"
-        with patch.object(evidence, "merge_receipt", return_value=receipt):
-            self.assertEqual(self.run_gate(), 0)
-            self.assertFalse(receipt.exists())
-            self.assertEqual(self.run_gate(no_cache=True), 0)
-            payload = json.loads(receipt.read_bytes())["payload"]
-            self.assertEqual(payload["pair"], "base-tip")
-            self.assertTrue(payload["run"])
-            self.assertEqual(len(payload["modules"]), len(self.baseline.tests) + len(self.frontend))
-            self.assertNotEqual(self.run_gate(no_cache=True, run_command=lambda *a, **k: 1), 0)
-            self.assertFalse(receipt.exists())
-
     def test_ci_and_no_cache_always_run_full_and_force_compilation(self):
         evidence.publish(self.root, self.baseline)
         for key in ("CI", "GITHUB_ACTIONS", "CELLXPLORER_PREFLIGHT_NO_CACHE"):

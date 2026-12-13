@@ -1232,3 +1232,9 @@ case ran six times on the base and seven times on the candidate including full p
 and a new Python case ran seven times on the candidate alone. An unchanged failure
 blocked a merge with no test edits. Upgrading the original manifest preserved the hook,
 alias and ledger. No application or scientific calculation code changed.
+
+The first full run passed in 169.85 s, but the cost check independently blocked a
+198.642 ms median for the new receipt test. Its general preflight fixture constructed
+an entire mock checkout for each case. The focused test now uses a single module
+and controlled input hashes with real report publication and invalidation on disk.
+The existing tests for the full input inventory and scientific evidence remain intact.
