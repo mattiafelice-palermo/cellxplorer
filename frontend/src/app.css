@@ -8,31 +8,75 @@ body {
   margin: 0;
 }
 
+.cx-shell {
+  --cx-frame: color-mix(in srgb, var(--mantine-primary-color-7) 4%, light-dark(#fafafc, #29292e));
+  --cx-paper: light-dark(white, #1d1d21);
+  --cx-gap: 0px;
+  --cx-radius: 16px 0 0;
+  min-height: 100dvh;
+  background: var(--cx-frame);
+}
+.cx-shell[data-workspace-style="inset"] {
+  --cx-frame: color-mix(in srgb, var(--mantine-primary-color-7) 6%, light-dark(#f4f5f9, #303039));
+  --cx-gap: 10px;
+  --cx-radius: 15px;
+}
+
+/* Paint behind the scrollport so its coordinate origin stays at x=0 for
+   pinned columns and plot inspectors, including during sidebar transitions. */
+.cx-shell::before {
+  content: "";
+  position: fixed;
+  inset: var(--app-shell-header-offset, 0px) var(--cx-gap) var(--cx-gap) var(--app-shell-navbar-offset, 0px);
+  background: var(--cx-paper);
+  border: 1px solid var(--app-shell-border-color);
+  border-width: 1px 0 0 1px;
+  border-radius: var(--cx-radius);
+  pointer-events: none;
+  transition: left var(--app-shell-transition-duration) var(--app-shell-transition-timing-function);
+}
+.cx-shell[data-workspace-style="inset"]::before {
+  border-width: 1px;
+  box-shadow: 0 2px 4px #15133a08;
+}
+.cx-shell .cx-app-header,
+.cx-shell .cx-navigation { background: var(--cx-frame); }
+.cx-navigation .mantine-NavLink-root { border-radius: 8px; min-height: 42px; }
+.cx-navigation .mantine-NavLink-label { font-size: 15px; font-weight: 500; }
+.cx-navigation .mantine-NavLink-section > svg { width: 18px; height: 18px; }
+.cx-navigation .mantine-NavLink-root[data-active] {
+  background: color-mix(in srgb, var(--mantine-primary-color-7) 12%, var(--cx-frame));
+  color: light-dark(var(--mantine-primary-color-8), var(--mantine-primary-color-2));
+}
+.cx-navigation [data-active] .mantine-NavLink-label { font-weight: 600; }
+[data-workspace-style="inset"] .cx-navigation .mantine-NavLink-root[data-active] {
+  background: var(--cx-paper);
+  box-shadow: 0 1px 4px #15133a12;
+}
+[data-workspace-style="inset"] .cx-navigation [data-active] .mantine-NavLink-label {
+  color: var(--mantine-color-text);
+}
+
 /* Modal scroll lock positions body, whose children are out of flow. Anchor
    the workspace to the viewport so it keeps its height behind dialogs. */
 .cx-page-scroll {
   position: fixed;
-  inset: var(--app-shell-header-offset, 0px) 0 0;
+  inset: var(--app-shell-header-offset, 0px) var(--cx-gap) var(--cx-gap) 0;
+  --mantine-color-body: var(--cx-paper);
+  /* The sticky toolbar must follow the same corners when it reaches the top. */
+  clip-path: inset(0 0 0 var(--app-shell-navbar-offset, 0px) round var(--cx-radius));
+  transition: clip-path var(--app-shell-transition-duration) var(--app-shell-transition-timing-function),
+              padding-inline-start var(--app-shell-transition-duration) var(--app-shell-transition-timing-function);
   min-height: 0;
   padding-top: 0;
   overflow: auto;
-}
-
-.cx-app-header::after {
-  content: "";
-  position: absolute;
-  inset-inline: var(--app-shell-navbar-offset, 0px) 0;
-  bottom: 0;
-  border-bottom: 1px solid var(--app-shell-border-color);
-  pointer-events: none;
-  transition: inset-inline-start var(--app-shell-transition-duration) var(--app-shell-transition-timing-function);
 }
 
 .cx-caption {
   display: flex;
   align-items: center;
   padding-left: 12px;
-  background: var(--mantine-color-body);
+  background: var(--cx-frame);
   background-image: linear-gradient(to left,
     var(--mantine-color-default-border) 18%, transparent 86%);
   background-size: 100% 1px;

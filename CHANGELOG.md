@@ -28,6 +28,10 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.90 - 2026-12-13
+
+- Choose Iris or Inset from the power menu. Cell previews clear when scrolling, and interactive setup restores its window after removing an older installation.
+
 ## 0.29.0-alpha.89 - 2026-12-13
 
 - Keep the Cell Database visible behind a lighter What’s new panel. Soften scrollbars, remove stray sidebar arrows and request rounded, borderless windows on Windows 11.

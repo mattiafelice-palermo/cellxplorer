@@ -7,7 +7,7 @@
     **Implemented and reviewed through Alpha.85.** Transparent PNGs, aligned layers and full series names in live and exported legends.
     Review document: [135.1 verification and screenshots](reviews/135.1-presentation-pngs-and-legends-review.md).
   - [135.2 — Desktop frame and adaptive time plots](135.2-desktop-and-adaptive-rendering.md).
-    **Implemented and reviewed through Alpha.86.** Two-row desktop header, channel scrollbars and adaptive time plots.
+    **Implemented and reviewed through Alpha.90.** Two-row desktop header, Iris and Inset, scrolling, adaptive time plots and setup window restoration.
     Review document: [135.2 verification and screenshots](reviews/135.2-desktop-and-adaptive-rendering-review.md).
   - [135.3 — Tide What’s new tour](135.3-tide-whats-new.md).
     **Alpha.88.** Five interactive features, performance measurements and grouped bug fixes.

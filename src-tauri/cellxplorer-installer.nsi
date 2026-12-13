@@ -291,6 +291,25 @@ Var ReinstallPageCheck
 ; Never rely on an older NSIS uninstaller to repair itself. The Install
 ; section can generate the current setup's uninstaller under $PLUGINSDIR.
 Var RunCurrentUninstaller
+
+; Hide only for the lifetime of the child. Bringing a minimized window to
+; the front alone leaves the user looking at a taskbar button.
+!macro CxRunPreviousUninstaller
+  ${IfNot} ${Silent}
+  ${AndIf} $PassiveMode <> 1
+  ${AndIf} $UpdateMode <> 1
+    HideWindow
+  ${EndIf}
+  ClearErrors
+  ExecWait '$R1' $0
+  ${IfThen} ${Errors} ${|} StrCpy $0 2 ${|}
+  ${IfNot} ${Silent}
+  ${AndIf} $PassiveMode <> 1
+  ${AndIf} $UpdateMode <> 1
+    ShowWindow $HWNDPARENT ${SW_RESTORE}
+    BringToFront
+  ${EndIf}
+!macroend
 Page custom PageReinstall PageLeaveReinstall
 Function PageReinstall
   ; Uninstall previous WiX installation if exists.
@@ -479,23 +498,15 @@ Function PageLeaveReinstall
   ${EndIf}
 
   reinst_uninstall:
-    HideWindow
-    ClearErrors
-
     ${If} $WixMode = 1
       ReadRegStr $R1 HKLM "$R6" "UninstallString"
-      ExecWait '$R1' $0
+      !insertmacro CxRunPreviousUninstaller
     ${Else}
       ; Defer NSIS removal to the Install section, where WriteUninstaller can
       ; produce a fresh uninstaller compiled from this setup.
       StrCpy $RunCurrentUninstaller 1
-      BringToFront
       Goto reinst_done
     ${EndIf}
-
-    BringToFront
-
-    ${IfThen} ${Errors} ${|} StrCpy $0 2 ${|} ; ExecWait failed, set fake exit code
 
     ${If} $0 <> 0
     ${OrIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
@@ -1498,11 +1509,7 @@ Section Install
       Call CxScopeError
     ${EndIf}
 
-    HideWindow
-    ClearErrors
-    ExecWait '$R1' $0
-    BringToFront
-    ${IfThen} ${Errors} ${|} StrCpy $0 2 ${|}
+    !insertmacro CxRunPreviousUninstaller
 
     ${If} $0 <> 0
     ${OrIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"

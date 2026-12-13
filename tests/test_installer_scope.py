@@ -48,6 +48,19 @@ class InstallerScopeTests(unittest.TestCase):
         self.assertIn('${If} $3 ==', self.scope)
         self.assertIn('Choose a local folder writable', self.nsis)
 
+    def test_only_interactive_uninstall_hides_and_restores_the_parent(self):
+        body = self.nsis.split('!macro CxRunPreviousUninstaller\n', 1)[1].split('!macroend', 1)[0]
+        self.assertEqual(self.nsis.count('!insertmacro CxRunPreviousUninstaller'), 2)
+        self.assertEqual(self.nsis.count('HideWindow'), 1)
+        before, after = body.split("ExecWait '$R1' $0")
+        for part, action in [(before, 'HideWindow'), (after, 'ShowWindow $HWNDPARENT ${SW_RESTORE}')]:
+            guarded = part.split('${IfNot} ${Silent}', 1)[1].split('${EndIf}', 1)[0]
+            self.assertIn('${AndIf} $PassiveMode <> 1', guarded)
+            self.assertIn('${AndIf} $UpdateMode <> 1', guarded)
+            self.assertIn(action, guarded)
+        self.assertLess(after.index('${Errors}'), after.index('ShowWindow'))
+        self.assertLess(after.index('ShowWindow'), after.index('BringToFront'))
+
     def test_update_child_scope_directory_and_update_flag_precede_final_directory(self):
         child = self.nsis.split('${If} $RunCurrentUninstaller = 1', 1)[1].split('!ifmacrodef NSIS_HOOK_PREINSTALL', 1)[0]
         self.assertIn('${If} $4 != $INSTDIR', child)

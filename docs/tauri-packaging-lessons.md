@@ -162,6 +162,11 @@ same command with elevated sandbox permission, then continue the documented buil
   the icon from the target executable and cached it inconsistently across Start/taskbar.
   `src-tauri/nsis-hooks.nsh` rewrites Start/Desktop shortcuts after install with an explicit
   icon location: `$INSTDIR\cellxplorer.exe,0`.
+- Use `CxRunPreviousUninstaller` for both the WiX removal and deferred NSIS
+  removal. Hide interactive setup only around the actual child process and
+  capture the launch error before restoring the parent. `BringToFront` alone
+  can leave the window minimized. Run `SW_RESTORE` first and leave silent,
+  passive and updater sessions out of window activation.
 - Pre-install and pre-uninstall hooks embed and execute the reusable
   `installation_process_scope.ps1` boundary together with
   `kill_installation_processes.ps1` from NSIS's private plugin directory. Keep the PowerShell

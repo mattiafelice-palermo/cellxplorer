@@ -45,6 +45,7 @@ import {
 } from "../appUpdater";
 import { isTauriApp } from "../downloads";
 import { useOptionalAppUpdate } from "./AppUpdateCoordinator";
+import type { WorkspaceStyle } from "../workspaceStyle";
 
 const PAUSE_QUERY_KEY = ["automation-pause"] as const;
 
@@ -84,11 +85,15 @@ function confirmDestructiveReload(
 }
 
 export function QuickSettingsMenu({
+  workspaceStyle,
+  onWorkspaceStyleChange,
   onOpenDebug,
   onOpenWhatsNew,
   onOpenUpdateSettings,
   suppressUpdateBubble = false,
 }: {
+  workspaceStyle: WorkspaceStyle;
+  onWorkspaceStyleChange: (style: WorkspaceStyle) => void;
   onOpenDebug?: () => void;
   onOpenWhatsNew?: () => void;
   onOpenUpdateSettings?: () => void;
@@ -286,7 +291,7 @@ export function QuickSettingsMenu({
           </Indicator>
         </Indicator>
       </Menu.Target>
-      <Menu.Dropdown>
+      <Menu.Dropdown mah="calc(100dvh - var(--app-shell-header-height, 100px) - 24px)" style={{ overflowY: "auto" }}>
         <Menu.Item leftSection={<IconInfoCircle size={14} />} onClick={() => { setMenuOpen(false); setAboutOpen(true); }}>About CellXplorer</Menu.Item>
         <Menu.Item leftSection={<IconSparkles size={14} />} onClick={onOpenWhatsNew}>What’s new</Menu.Item>
         <Menu.Item leftSection={<IconRefresh size={14} />} onClick={reloadInterface}>
@@ -313,6 +318,20 @@ export function QuickSettingsMenu({
               { label: "Auto", value: "auto" },
               { label: "Light", value: "light" },
               { label: "Dark", value: "dark" },
+            ]}
+          />
+          <Text size="xs" c="dimmed" mt="xs" mb={6} id="cx-workspace-style">
+            Workspace style
+          </Text>
+          <SegmentedControl
+            aria-labelledby="cx-workspace-style"
+            size="xs"
+            fullWidth
+            value={workspaceStyle}
+            onChange={(value) => onWorkspaceStyleChange(value === "inset" ? "inset" : "iris")}
+            data={[
+              { label: "Iris", value: "iris" },
+              { label: "Inset", value: "inset" },
             ]}
           />
         </Box>

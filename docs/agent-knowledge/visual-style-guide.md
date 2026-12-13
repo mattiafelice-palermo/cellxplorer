@@ -290,6 +290,15 @@ The application shell is an invariant:
   Portals that need extra vertical scroll space must extend this viewport. Use
   fixed positioning here. Modal scroll lock positions the body, which can
   otherwise become a zero-height containing block and hide the workspace.
+- The power menu stores Iris or Inset independently of light/dark appearance.
+  Keep the main viewport anchored at x=0. The shell paints the paper behind it,
+  and the clip follows the sidebar offset so sticky controls respect the corners.
+  Use the inherited body color on sticky elements to match the paper in both modes.
+- Cell summaries share one pending or visible preview. Arm hover on pointer
+  movement only. Scrolling moves rows under a stationary cursor and can trigger
+  pointer entry. A portaled preview must let wheel input through to the page.
+  Inset uses an explicit info button in the Cell Database. Link the open summary
+  to its button and keep Escape and focus dismissal available.
 - Use the shared muted `--cx-scroll-thumb` for native scrollbars, Mantine thumbs
   and the sticky table scroll control. Preserve forced colors. Keep Mantine's
   native viewport at `scrollbar-width: none` so its managed thumbs never compete

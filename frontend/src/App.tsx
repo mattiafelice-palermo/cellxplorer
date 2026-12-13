@@ -51,6 +51,7 @@ import { CacheWarmupCoordinator } from "./features/analyses/editor/artifacts/Cac
 import { BetaBootstrapCoordinator } from "./components/BetaBootstrapCoordinator";
 import { QuickSettingsMenu, PAUSE_QUERY_KEY } from "./components/QuickSettingsMenu";
 import { WhatsNewCoordinator } from "./components/WhatsNewCoordinator";
+import { readWorkspaceStyle, saveWorkspaceStyle, WorkspaceStyleContext } from "./workspaceStyle";
 import { AnalysisWorkspaceTabs } from "./features/analyses/workspace/AnalysisWorkspaceTabs";
 import { addDebugEvent, getDebugEvents } from "./debug";
 import { CAPTION_HEIGHT, DesktopTitleBar, useDesktopCaption } from "./components/DesktopTitleBar";
@@ -137,6 +138,7 @@ export default function App({
   const openWhatsNew = useCallback(() => setWhatsNewOpen(true), []);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [navbarCollapsed, setNavbarCollapsed] = useState(false);
+  const [workspaceStyle, setWorkspaceStyle] = useState(readWorkspaceStyle);
   const [uiZoom, setUiZoom] = useState(() => {
     const stored = Number(window.localStorage.getItem("cellxplorer-ui-zoom"));
     return Number.isFinite(stored) && stored >= 0.7 && stored <= 1.6 ? stored : 1;
@@ -461,6 +463,8 @@ export default function App({
   );
   return (
     <AppShell
+      className="cx-shell"
+      data-workspace-style={workspaceStyle}
       header={{ height: 52 * uiZoom + (customCaption ? CAPTION_HEIGHT : 0) }}
       navbar={{
         width: 290 * uiZoom,
@@ -522,6 +526,11 @@ export default function App({
             <NavigationWarmupDebugButton />
             <DownloadsButton />
             <QuickSettingsMenu
+              workspaceStyle={workspaceStyle}
+              onWorkspaceStyleChange={(style) => {
+                setWorkspaceStyle(style);
+                saveWorkspaceStyle(style);
+              }}
               onOpenDebug={() => setDebugOpen(true)}
               onOpenWhatsNew={openWhatsNew}
               onOpenUpdateSettings={() => guardedNavigate("/settings/updates")}
@@ -531,7 +540,7 @@ export default function App({
         </Group>
       </AppShell.Header>
 
-      <AppShell.Navbar p={0}>
+      <AppShell.Navbar p={0} withBorder={false} className="cx-navigation">
         <div
           className="cellxplorer-scaled-surface"
           style={{
@@ -619,7 +628,11 @@ export default function App({
           <RouteErrorBoundary routeKey={location.pathname}>
             <Suspense fallback={<RouteLoadingFallback />}>
               <Routes>
-                <Route path="/" element={<LibraryPage />} />
+                <Route path="/" element={
+                  <WorkspaceStyleContext.Provider value={workspaceStyle}>
+                    <LibraryPage />
+                  </WorkspaceStyleContext.Provider>
+                } />
                 <Route path="/inbox" element={<InboxPage />} />
                 <Route path="/projects" element={<ProjectsPage />} />
                 <Route path="/analyses/*" element={<AnalysisWorkspaceContent />} />
