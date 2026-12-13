@@ -5,7 +5,6 @@ deleted at any time and is keyed by the complete scientific input signature.
 """
 from __future__ import annotations
 
-from collections import OrderedDict
 from copy import deepcopy
 import gzip
 import re
@@ -1262,85 +1261,12 @@ def store_artifact(
         _prune_locked()
 
 
-# This index is deliberately separate from live results and thumbnails. Only
-# remember pointers to published overviews, never a copy per navigation step.
-_overviews: OrderedDict[str, tuple[str, str, int]] = OrderedDict()
-
-
-def reset_for_tests() -> None:
-    """The test worker switches libraries in one process."""
-    with _lock:
-        _overviews.clear()
-
-
-def _overview_id(analysis: Any, spec: dict) -> str:
-    return _digest([analysis.id, str(analysis.created_at), _scientific_spec(spec, "time_capacity")])
-
-
-def remember_overview(analysis: Any, spec: dict, key: str, revision: str) -> None:
-    identity = _overview_id(analysis, spec)
-    with _lock:
-        _overviews[identity] = key, revision, time.time_ns()
-        _overviews.move_to_end(identity)
-        if len(_overviews) > 256:
-            _overviews.popitem(last=False)
-
-
-def _previous_path(analysis: Any, plot: dict) -> Path:
-    return _ARTIFACTS / "previous" / str(analysis.id) / (_digest(plot["id"]) + ".json.gz")
-
-
-def _previous_recipe(analysis: Any, plot: dict) -> str:
-    return _digest([PLOT_ARTIFACT_CACHE_VERSION, RESULT_SCHEMA_VERSIONS, CALC_VERSION,
-                    str(analysis.created_at), analysis.spec.get("selection", {}).get("entries"),
-                    analysis.spec.get("protocol_segments"), plot])
-
-
-def remember_saved_image(analysis: Any, plot: dict, svg: str, revision: str) -> None:
-    # Keep one budgeted, display-only image across source invalidation and
-    # restart. A failed preview write must never fail the live artifact.
-    value = {"recipe": _previous_recipe(analysis, plot), "revision": revision,
-             "published": time.time_ns(), "svg": svg}
-    try:
-        with _lock:
-            _store_budgeted(_previous_path(analysis, plot), _json_bytes(value))
-            _prune_locked()
-    except OSError:
-        pass
-
-
-def previous_plot(analysis: Any, plot: dict) -> dict | None:
-    """A single completed generation. No recomputation, stitching or live keys."""
-    image = None
-    try:
-        with gzip.open(_previous_path(analysis, plot), "rb") as stream:
-            value = json.load(stream)
-        if (value.get("recipe") == _previous_recipe(analysis, plot)
-                and isinstance(value.get("svg"), str) and value.get("revision")
-                and isinstance(value.get("published"), int)):
-            image = value
-    except (OSError, EOFError, ValueError, AttributeError):
-        pass
-    if plot.get("tab") == "time_capacity":
-        identity = _overview_id(analysis, _saved_plot_spec(analysis, plot))
-        with _lock:
-            pointer = _overviews.get(identity)
-        if pointer and (not image or pointer[2] > image["published"]):
-            key, revision, _ = pointer
-            result = load_result("time_capacity", key)
-            if result and result.get("data_signature") == key and result.get("cell_traces"):
-                return {"revision": revision, "overview": result}
-    if image:
-        return {"revision": image["revision"], "svg": image["svg"]}
-    return None
-
-
-def delete_analysis_artifacts(analysis_id: int, *, keep_previous: bool = False) -> None:
+def delete_analysis_artifacts(analysis_id: int) -> None:
     import shutil
 
     shutil.rmtree(_ARTIFACTS / str(analysis_id), ignore_errors=True)
-    if not keep_previous:
-        shutil.rmtree(_ARTIFACTS / "previous" / str(analysis_id), ignore_errors=True)
+    # Clean up obsolete Alpha.96 fallback images on normal invalidation.
+    shutil.rmtree(_ARTIFACTS / "previous" / str(analysis_id), ignore_errors=True)
     shutil.rmtree(_THUMBNAILS / str(analysis_id), ignore_errors=True)
     shutil.rmtree(_THUMBNAIL_INDEXES / str(analysis_id), ignore_errors=True)
     shutil.rmtree(_PREPARED / str(analysis_id), ignore_errors=True)

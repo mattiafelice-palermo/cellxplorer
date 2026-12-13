@@ -79,7 +79,7 @@ the collapse independently.
 This list compares Alpha.95 (`923e8e44`) with Spec 136 through `8ee90656` after
 the editor corrections and the layout fix above. It excludes Spec 137's later
 startup scan, mouse navigation, axis editing and failure acknowledgement changes.
-The recommendations are for review. These behaviours are unchanged by the layout fix.
+The owner retained items 1–10 and 12–17, revised item 11 and removed item 18.
 
 | ID | What changes for the user | Recommendation |
 |---|---|---|
@@ -93,14 +93,14 @@ The recommendations are for review. These behaviours are unchanged by the layout
 | 8 | Update notices consider the entire analysis selection, including replicate members. While relevant changes are unresolved they show preparation or attention and withhold the added-cycle count. | Keep. The first file to finish cannot speak for the whole analysis. |
 | 9 | During replacement the editor can use the previous complete rows and matching metadata, including on reopen. Cleanup protects the old cache while needed. The selection advances together. | Keep. This costs temporary disk space and allows continued navigation. |
 | 10 | A compact Updating chip appears after 350 ms. A failed update identifies affected Cells. With no complete input set, the controls stay available and the plot area waits. | Keep a clear distinction between previous and current results. The wording and delay are optional. |
-| 11 | While the analysis is waiting, saving edits, updating saved plots, duplication, preview generation and exports can pause. Unsaved edits need the tab to stay open. | Review whether to allow separate draft-only saves. Keep publication of historical or incomplete data blocked. |
+| 11 | The editor can save configuration and plot recipes during an update, including on close. Edit conflict checks still apply. Duplication, recomputing provenance, generating previews and exporting results wait for complete, current inputs. | Revised as requested. Saving a recipe never certifies a result. |
 | 12 | Results, saved figures, portable reports and affected MCP operations check the selected inputs and reject incomplete or superseded work. Missing required raw data cannot count as a genuine empty protocol match. An unrelated offline Cell does not invalidate the selection. | Keep. This protects scientific correctness even when an update finishes during a request. |
 | 13 | Old Steps, DCIR, Chargeability and C-rate result entries require fresh computation. Old rendered assets can regenerate. Cycles and Time/Capacity results can be reused with valid evidence. | Keep. This is a one-time compatibility cost for affected entries. It does not require rebuilding every raw file. |
 | 14 | A new Cycle-aligned plot waits for the confirmed range and opens on up to the latest 30 cycles. A deliberate saved subset or a genuine three-cycle experiment stays short. | Keep. The last-30 intent predates Spec 136. Discovery rows stay hidden. |
 | 15 | Rapid cycle navigation allows the newest queued range to proceed after 150 ms even if an older request is still running. A retained plot is labelled during replacement. Save and export wait for the requested view. | Keep. An older reply cannot overwrite the user's last choice. |
 | 16 | Time/Capacity zoom keeps the complete overview while detail loads. Only matching, complete batches replace it. A failed refinement leaves the overview available. | Keep. Partial detail must never look like the full selection. |
 | 17 | In Cycles and Time/Capacity, automatic X refits on update. A manual upper limit or zoom stays put. If a visible series grows beyond it in a comparable view, Extend range or Keep current is offered. Extension changes the draft and preserves the cycle selection. | Keep automatic fitting. The prompt is optional. Dismissing it leaves a way to reopen it. |
-| 18 | The backend still remembers recent overview references and can store one previous image per saved plot. The previous-plot endpoint remains. The editor no longer requests either fallback. | Candidate for removal after checking other callers. This storage is separate from the complete Cell inputs in item 9. |
+| 18 | The previous-image cache, overview pointers and previous-plot endpoint were removed. Normal invalidation also cleans up legacy fallback images for that analysis. | Removed. The complete Cell inputs in item 9 remain available. |
 
 Alpha.96's activation check, editor polling and replacement screen with a read-only
 image are gone. Incremental reading remains enabled. Spec 136 did not change

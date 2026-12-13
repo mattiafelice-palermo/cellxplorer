@@ -491,6 +491,12 @@ last outstanding member settles. The outstanding list alone loses successful pee
 after a partial failure. Historical sources have no readable path because the instrument
 file can already contain newer bytes.
 
+An editor PUT with `configuration_only: true` saves the recipe under the ordinary
+edit conflict check. It leaves provenance and results untouched. A request specifying
+an expected source revision still has to match. Keep scientific writes, derived
+previews and exports under the publication checks even if the recipe save succeeded.
+Historical navigation uses the retained Cell inputs. It needs no fallback image cache.
+
 Cycles and Time/Capacity keep the plot card keyed by selection across completed
 updates. Their scientific queries remain keyed by source revision. Keep zoom memory
 independent of computation timestamps. To detect newly clipped X data, compare

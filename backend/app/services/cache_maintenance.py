@@ -1121,7 +1121,7 @@ def invalidate_cell_dependents(
     }
     affected = set(affected_titles)
     for analysis_id in affected:
-        analysis_cache.delete_analysis_artifacts(analysis_id, keep_previous=True)
+        analysis_cache.delete_analysis_artifacts(analysis_id)
 
     queued = {"analyses": len(affected), "plots": 0}
     if affected and queue_warmup and not defer_warmup and load_policy(db).warmup_enabled:

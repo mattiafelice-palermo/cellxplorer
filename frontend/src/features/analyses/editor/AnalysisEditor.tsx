@@ -4830,7 +4830,6 @@ function AnalysisEditorView({
     persistTitle = title,
     options?: { invalidateScientific?: boolean },
   ) => {
-    if (readiness.waiting) return Promise.reject(new Error("Wait for the source update before saving."));
     setSaveStatus("saving");
     return persistGuard
       .run({
@@ -4838,7 +4837,7 @@ function AnalysisEditorView({
           put<AnalysisFull>(`/api/analyses/${aid}`, {
             title: persistTitle,
             spec: persistableSpec(persistSpec),
-            expected_source_revision: readiness.revision,
+            configuration_only: true,
             ...(expectedModifiedAt ? { expected_modified_at: expectedModifiedAt } : {}),
           }),
         fetchCurrent: () => get<AnalysisFull>(`/api/analyses/${aid}`),
@@ -5078,7 +5077,7 @@ function AnalysisEditorView({
       // Keep-mounted navigate: keep the in-memory draft/edits; only flush stable
       // analysis state (membership, etc.) in the background.
       if (reason === "navigate") {
-        if (dirty && !readiness.waiting) {
+        if (dirty) {
           event.preventDefault();
           persistWorkspaceAndProceed(request.detail.proceed, { wait: false });
         }
@@ -5110,16 +5109,6 @@ function AnalysisEditorView({
       }
       if (dirty) {
         event.preventDefault();
-        if (readiness.waiting) {
-          modals.openConfirmModal({
-            title: "Discard unsaved changes?",
-            children: <Text size="sm">Saving is paused during the update. Keep this tab open to retain your edits.</Text>,
-            labels: { confirm: "Discard and close", cancel: "Keep open" },
-            confirmProps: { color: "red" },
-            onConfirm: request.detail.proceed,
-          });
-          return;
-        }
         persistWorkspaceAndProceed(request.detail.proceed);
       }
     };
@@ -5135,8 +5124,6 @@ function AnalysisEditorView({
     hasUnsavedPlot,
     leaveSaving,
     qc,
-    readiness.waiting,
-    readiness.revision,
     spec,
     timeCapacityVisited,
     title,
@@ -5811,7 +5798,7 @@ function AnalysisEditorView({
   };
 
   const discardLeaveChanges = () => {
-    if (!leavePrompt || !spec || readiness.waiting) {
+    if (!leavePrompt || !spec) {
       const proceed = leavePrompt?.proceed;
       setLeavePrompt(null);
       proceed?.();
@@ -6088,7 +6075,7 @@ function AnalysisEditorView({
             source: "live",
           })
       : updateActivePlot,
-    updatePlotEnabled: !readiness.waiting && (activeTab !== "time_capacity" || timeCapacityReady) && saveStatus !== "saving" && !hasMetadataOnlySources && activeProtocolPolicy.supported && (draftPlotSession
+    updatePlotEnabled: (activeTab !== "time_capacity" || timeCapacityReady) && saveStatus !== "saving" && !hasMetadataOnlySources && activeProtocolPolicy.supported && (draftPlotSession
       ? true
       : Boolean(activeSavedPlotId && activePlotDirty && activePlot?.tab === activeTab)),
     updatePlotLabel: draftPlotSession ? "Save as" : "Update",
@@ -6328,7 +6315,7 @@ function AnalysisEditorView({
         activeSavedPlotId={activeSavedPlotId}
         activePlotDirty={activePlotDirty}
         hasSamples={hasSamples}
-        canSaveNew={!readiness.waiting && !hasMetadataOnlySources && activeTabPlotSession && tab === activeTab && (tab !== "time_capacity" || timeCapacityReady)}
+        canSaveNew={!hasMetadataOnlySources && activeTabPlotSession && tab === activeTab && (tab !== "time_capacity" || timeCapacityReady)}
         draft={null}
         liveUnsaved={liveUnsavedDraft && tab === activeTab}
         onOpenDraft={() => {
@@ -6428,7 +6415,7 @@ function AnalysisEditorView({
                   <Stack gap="xs">
                     <Text size="sm">{sourceHelp}</Text>
                     {!readiness.unavailable && <Text size="sm">Use Check and update in the Cell Database to retry the affected sources.</Text>}
-                    <Text size="sm" c="dimmed">You can edit this analysis. Saving and export resume when the data is ready.</Text>
+                    <Text size="sm" c="dimmed">You can save settings. Export resumes when the data is ready.</Text>
                     <Button size="compact-sm" variant="light" onClick={readiness.retry}>Reload library details</Button>
                   </Stack>
                 </Popover.Dropdown>
@@ -6795,7 +6782,7 @@ function AnalysisEditorView({
             <Button variant="default" onClick={() => setSaveDraft(null)}>
               Cancel
             </Button>
-            <Button disabled={readiness.waiting} onClick={commitSavedPlot}>Save</Button>
+            <Button onClick={commitSavedPlot}>Save</Button>
           </Group>
         </Stack>
       </Modal>
@@ -6850,7 +6837,7 @@ function AnalysisEditorView({
               Cancel
             </Button>
             <Button
-              disabled={readiness.waiting || !quantityRenamePrompt?.name.trim()}
+              disabled={!quantityRenamePrompt?.name.trim()}
               onClick={confirmQuantityRenameUpdate}
             >
               Update plot
@@ -6876,9 +6863,7 @@ function AnalysisEditorView({
         closeOnEscape={!leaveSaving}
       >
         <Stack>
-          {readiness.waiting ? (
-            <Text size="sm">Saving is paused during the update. Keep this tab open to retain your edits.</Text>
-          ) : leavePrompt?.stage === "confirm" ? (
+          {leavePrompt?.stage === "confirm" ? (
             <>
               <Text size="sm" c="dimmed">
                 {leavePrompt.mode === "update"
@@ -6936,7 +6921,7 @@ function AnalysisEditorView({
               {leavePrompt?.mode === "update" ? "Discard changes" : "Discard"}
             </Button>
             <Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>
-              {!readiness.waiting && leavePrompt?.stage === "confirm" && leavePrompt.mode === "new" ? (
+              {leavePrompt?.stage === "confirm" && leavePrompt.mode === "new" ? (
                 <Button
                   loading={leaveSaving}
                   onClick={() =>
@@ -6948,7 +6933,7 @@ function AnalysisEditorView({
                   Save as new plot
                 </Button>
               ) : null}
-              {!readiness.waiting && leavePrompt?.stage === "confirm" && leavePrompt.mode === "update" ? (
+              {leavePrompt?.stage === "confirm" && leavePrompt.mode === "update" ? (
                 <>
                   <Button
                     variant="light"
@@ -6974,7 +6959,7 @@ function AnalysisEditorView({
                   </Button>
                 </>
               ) : null}
-              {!readiness.waiting && leavePrompt?.stage === "details" ? (
+              {leavePrompt?.stage === "details" ? (
                 <Button
                   loading={leaveSaving}
                   disabled={!leavePrompt.name.trim()}

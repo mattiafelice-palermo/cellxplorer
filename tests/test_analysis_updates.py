@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections import OrderedDict
 import os
 import sys
 import tempfile
@@ -132,62 +131,54 @@ class AnalysisUpdatesTests(unittest.TestCase):
         peer.finish(self.db, {2})
         self.assertIsNone(analysis_refresh.snapshot(self.db, group)["status"])
 
-    def test_notice_can_only_show_a_completed_matching_previous_plot(self):
+    def test_configuration_save_during_adoption_preserves_provenance_and_blocks_exports(self):
+        analysis = self.db.get(Analysis, 1)
+        selection = {"entries": [{"kind": "cell", "ref_id": i} for i in (1, 2)]}
+        analysis.spec = {"selection": selection}
+        analysis.provenance = {"calc_version": "prior"}
+        self.db.commit()
+        previous = analyses._require_ready(self.db, analysis.spec)
+        batch = self._begin(1, 2)
+        self.db.get(SourceFile, 1).hash = "a" * 64
+        self.db.commit()
+        modified = analysis.modified_at.isoformat()
+        plot = {"id": "p", "tab": "cycles", "name": "Edited", "presentation": {"cycles_x_axis": "fec"}}
+        edit = analyses.AnalysisUpdate(configuration_only=True, expected_modified_at=modified,
+                                       title="Renamed", spec={"selection": selection, "saved_plots": [plot]})
+        saved = analyses.update_analysis(1, edit, self.db)
+        self.assertEqual(saved["source_snapshot"]["status"], "preparing_data")
+        self.db.refresh(analysis)
+        self.assertEqual(analysis.title, "Renamed")
+        self.assertEqual(analysis.spec["saved_plots"], [plot])
+        self.assertEqual(analysis.provenance, {"calc_version": "prior"})
+        with self.assertRaises(HTTPException) as conflict:
+            analyses.update_analysis(1, edit, self.db)
+        self.assertEqual(conflict.exception.detail["code"], "analysis_changed")
+        for endpoint, args in (
+            (analyses.export_time_capacity_data, (1, SimpleNamespace(spec=analysis.spec))),
+            (analyses.export_portable_analysis, (1, SimpleNamespace())),
+            (analyses.store_plot_artifact, (1, "p", SimpleNamespace())),
+        ):
+            with self.subTest(endpoint=endpoint.__name__), self.assertRaises(HTTPException) as blocked:
+                endpoint(*args, db=self.db)
+            self.assertEqual(blocked.exception.detail["code"], "source_update_pending")
+        batch.finish(self.db, {1, 2})
+        with self.assertRaises(HTTPException) as stale:
+            analyses.export_time_capacity_data(
+                1, SimpleNamespace(spec=analysis.spec, expected_source_revision=previous), db=self.db)
+        self.assertEqual(stale.exception.status_code, 409)
+        self.assertNotEqual(analyses._require_ready(self.db, analysis.spec), previous)
+
+    def test_obsolete_previous_plot_route_is_absent_and_legacy_image_is_discarded(self):
         from app.services import analysis_cache
 
-        plot = {"id": "p", "tab": "time_capacity", "computation": {"time_capacity": {"cycle_end": 12}}}
-        analysis = self.db.get(Analysis, 1)
-        analysis.spec = {"saved_plots": [plot], "selection": {
-            "entries": [{"kind": "cell", "ref_id": i} for i in (1, 2)]}}
-        self.db.commit()
-        revision = analyses._require_ready(self.db, analysis.spec)
-        spec = analysis_cache._saved_plot_spec(analysis, plot)
-        key = "a" * 64
-        result = {"data_signature": key, "cell_traces": [{"cycle": [1, 2, 3]}]}
-
-        def previous():
-            return analyses.previous_analysis_plot(1, "p", self.db)["previous"]
-
-        with (patch.object(analysis_cache, "load_result", return_value=result) as read,
-              patch.object(analysis_cache, "_overviews", OrderedDict())):
-            analysis_cache.remember_overview(analysis, spec, key, revision)
-            self.assertIsNone(previous())
-            batch = self._begin(1, 2)
-            self.db.get(SourceFile, 1).hash = "f" * 64
-            self.db.commit()
-            self.assertEqual(previous(), {"revision": revision, "overview": result})
-            read.assert_called_once_with("time_capacity", key)
-            read.return_value = {"data_signature": "wrong", "cell_traces": [1]}
-            self.assertIsNone(previous())
-            read.return_value = result
-            plot["computation"]["time_capacity"]["cycle_end"] = 3
-            self.assertIsNone(previous())
-            plot["computation"]["time_capacity"]["cycle_end"] = 12
-            batch.finish(self.db, {1})
-            self.assertEqual(previous()["revision"], revision)
-            analysis_refresh.settle(self.db, {2})
-            self.assertIsNone(previous())
-
-    def test_previous_image_survives_source_invalidation_but_never_becomes_a_live_artifact(self):
-        from app.services import analysis_cache
-
-        plot = {"id": "p", "tab": "cycles"}
-        analysis = self.db.get(Analysis, 1)
-        analysis.spec = {"selection": {"entries": [{"kind": "cell", "ref_id": 1}]}, "saved_plots": [plot]}
-        self.db.commit()
-        revision = analyses._require_ready(self.db, analysis.spec)
-        with (tempfile.TemporaryDirectory() as temp,
-              patch.object(analysis_cache, "_ARTIFACTS", Path(temp)),
-              patch.object(analysis_cache, "_budget_total", 0)):
-            analysis_cache.remember_saved_image(analysis, plot, "<svg></svg>", revision)
-            analysis_cache.delete_analysis_artifacts(1, keep_previous=True)
-            self._begin(1)
-            previous = analyses.previous_analysis_plot(1, "p", self.db)["previous"]
-            self.assertEqual(previous, {"revision": revision, "svg": "<svg></svg>"})
-            self.assertIsNone(analysis_cache.load_artifact(1, "p", revision))
-            self.assertIsNone(analyses.previous_analysis_plot(1, "missing", self.db)["previous"])
+        self.assertFalse(any("/previous-plot/" in route.path for route in analyses.router.routes))
+        with tempfile.TemporaryDirectory() as temp, patch.object(analysis_cache, "_ARTIFACTS", Path(temp)):
+            image = Path(temp) / "previous" / "1" / "old.json.gz"
+            image.parent.mkdir(parents=True)
+            image.touch()
             analysis_cache.delete_analysis_artifacts(1)
-            self.assertIsNone(analyses.previous_analysis_plot(1, "p", self.db)["previous"])
+            self.assertFalse(image.exists())
 
     def test_older_request_finishing_after_a_second_update_cannot_publish(self):
         spec = {"selection": {"entries": [{"kind": "cell", "ref_id": 1}]}}

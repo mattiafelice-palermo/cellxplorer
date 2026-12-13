@@ -337,6 +337,21 @@ test("the full analysis editor owns update feedback without an activation check 
   assert.match(view, /publishable: !readiness.waiting/);
 });
 
+test("the editor can save a recipe while publication and previews are paused", () => {
+  const editor = new URL("../src/features/analyses/editor/", import.meta.url);
+  const view = readFileSync(new URL("AnalysisEditor.tsx", editor), "utf8");
+  const save = view.slice(view.indexOf("const persistAnalysisSpec ="), view.indexOf("const displayResult ="));
+  assert.match(save, /spec: persistableSpec\(persistSpec\),\s*configuration_only: true,/);
+  assert.match(save, /expected_modified_at: expectedModifiedAt/);
+  assert.doesNotMatch(save, /readiness.waiting|expected_source_revision/);
+  assert.doesNotMatch(view, /Saving is paused|!readiness.waiting && leavePrompt/);
+  assert.match(view, /allowPreviewGeneration=\{!readiness.waiting/);
+  assert.match(view, /recompute: true,\s*expected_source_revision: readiness.revision/);
+  const header = readFileSync(new URL("plotting/PlotHeader.tsx", editor), "utf8");
+  assert.match(header, /const canExport = publishable && dataReady/);
+  assert.match(header, /const plotExportEnabled = publishable &&/);
+});
+
 function snapshot(revision: string, right: number, scope = "cycles"): RangeSnapshot {
   return { scope, revision, ends: new Map([["short", right], ["long", 600]]) };
 }

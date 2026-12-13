@@ -1,7 +1,7 @@
 // Only bound read-only operations. A lost acknowledgement for an edit or a
 // file write is ambiguous and must never prompt an automatic repeat.
 export function analysisDeadline(url: string, method: string): number | undefined {
-  if (method === "GET" && /^\/api\/(health|analyses\/\d+(\/previous-plot\/[^/]+)?)$/.test(url)) return 30_000;
+  if (method === "GET" && /^\/api\/(health|analyses\/\d+)$/.test(url)) return 30_000;
   if (method !== "POST") return;
   if (url === "/api/analysis-readiness" ||
       /^\/api\/analyses\/\d+\/plot-artifacts\/[^/]+\/(thumbnail\/)?lookup$/.test(url)) return 30_000;

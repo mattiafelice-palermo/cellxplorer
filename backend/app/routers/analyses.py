@@ -128,14 +128,10 @@ def _stable_output(endpoint=None, *, editor=False):
                 if isinstance(result, FileResponse) and result.background is not None:
                     Path(result.path).unlink(missing_ok=True)
                 raise
-            remember = db.info.get("remember_previous_plot")
-            if remember and "previous_sources" not in db.info:
-                remember(revision)
             return result
         except engine.CanonicalCyclingUnavailable as exc:
             raise HTTPException(409, detail=exc.detail) from exc
         finally:
-            db.info.pop("remember_previous_plot", None)
             db.info.pop("analysis_output", None)
             db.info.pop("editor_read", None)
             db.info.pop("previous_sources", None)
@@ -383,18 +379,6 @@ def analysis_readiness(entries: list[AnalysisSelectionEntryCreate], db: Session 
     return analysis_refresh.snapshot(db, spec, explain=True)
 
 
-@router.get("/analyses/{analysis_id}/previous-plot/{plot_id}")
-def previous_analysis_plot(analysis_id: int, plot_id: str, db: Session = Depends(get_db)):
-    """Read-only fallback for an updating saved plot. Never a compute response."""
-    analysis = db.get(Analysis, analysis_id)
-    if analysis is None:
-        raise HTTPException(404, "No such analysis")
-    plot = next((p for p in analysis.spec.get("saved_plots", []) if p.get("id") == plot_id), None)
-    if not plot or not analysis_refresh.snapshot(db, analysis.spec)["status"]:
-        return {"previous": None}
-    return {"previous": analysis_cache.previous_plot(analysis, plot)}
-
-
 @router.post("/analyses")
 def create_analysis(req: AnalysisCreate, db: Session = Depends(get_db)):
     title = req.title.strip() or "Untitled analysis"
@@ -472,6 +456,9 @@ def get_analysis(analysis_id: int, db: Session = Depends(get_db)):
 
 
 class AnalysisUpdate(BaseModel):
+    # Explicit recipe edits never publish a result, artifact or provenance.
+    # Older callers and writes tied to a particular revision stay guarded.
+    configuration_only: bool = False
     expected_source_revision: str | None = None
     title: str | None = None
     spec: dict | None = None
@@ -567,7 +554,7 @@ def _update_analysis(analysis_id: int, req: AnalysisUpdate, db: Session):
     elif req.folder_id is not None:
         a.folder_id = req.folder_id
     a.modified_at = datetime.now(timezone.utc)
-    if req.spec is not None:
+    if req.spec is not None and (not req.configuration_only or req.expected_source_revision is not None):
         # Take SQLite's write lock before the final compare and commit.
         db.flush()
         try:
@@ -1783,11 +1770,6 @@ def compute_time_capacity_analysis(analysis_id: int, req: ComputeRequest, db: Se
                 request_options=options,
                 request_context=request_context,
             )
-        if (req.persist and req.compact and req.precision == "standard" and not req.cache_only
-                and not req.default_window and req.absolute_time_origin_cycle is None):
-            db.info["remember_previous_plot"] = lambda revision: analysis_cache.remember_overview(
-                a, spec, key, revision
-            )
         # ``time_capacity_keys`` intentionally derives both values from one
         # owner-side fingerprint pass. Retain the historic profiling stage
         # name so existing profile consumers remain compatible; its work is
@@ -2550,9 +2532,6 @@ def store_plot_artifact(
         artifact,
         client_signature=req.signature,
         data_signature=validated_data_signature,
-    )
-    db.info["remember_previous_plot"] = lambda revision: analysis_cache.remember_saved_image(
-        analysis, saved_plot, req.svg, revision
     )
     # This plot is now prepared for its current data signature and revision;
     # idle warmup can leave it out of future queues.
