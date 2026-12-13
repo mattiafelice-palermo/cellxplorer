@@ -34,9 +34,11 @@ class ReusableTimeCapacityTests(unittest.TestCase):
         cls.raw_patch = patch.object(cache, "CACHE_DIR", Path(cls.raw_root.name))
         cls.raw_patch.start()
         fixture_support.AnalysisEngineTests.setUpClass()
+        cls.full_plan = None
 
     @classmethod
     def tearDownClass(cls):
+        cls.full_plan = None
         fixture_support.AnalysisEngineTests.tearDownClass()
         cls.raw_patch.stop()
         cls.raw_root.cleanup()
@@ -66,7 +68,15 @@ class ReusableTimeCapacityTests(unittest.TestCase):
         }
 
     def jobs(self, spec=None):
-        built = workers._build_jobs(self.db, spec or self.spec, None, use_current_versions=False,
+        # Each test has its own DB and artifact directory, but the same two
+        # immutable indexed sources. Only share the full preparation plan.
+        if spec is None:
+            if self.full_plan is None:
+                full = deepcopy(self.spec)
+                full["computation"]["time_capacity"].update(cycle_end=None, cycles=[])
+                type(self).full_plan = self.jobs(full)
+            return deepcopy(self.full_plan)
+        built = workers._build_jobs(self.db, spec, None, use_current_versions=False,
                                    viewport_width=1200, precision="standard", compact=True)
         self.assertIsNotNone(built)
         return built[:2]
@@ -161,13 +171,14 @@ class ReusableTimeCapacityTests(unittest.TestCase):
 
     def test_memory_and_disk_limits_and_oversized_sources(self):
         # Reuse the production full-range plans for both admission limits.
+        jobs, request = self.jobs()
         with (
-            patch.object(reusable, "artifact_key", wraps=reusable.artifact_key) as lookup,
+            patch.object(workers, "_build_jobs", return_value=(jobs, request, [])),
             patch.object(reusable, "MAX_ARRAY_BYTES", 1),
             patch.object(workers, "_materialize_read", side_effect=AssertionError("oversized read")),
         ):
             self.assertEqual(reusable.prepare(self.db, self.spec, None)["skipped"], 2)
-        keys = [reusable.artifact_key(*call.args) for call in lookup.call_args_list]
+        keys = [reusable.artifact_key(job, request) for job in jobs]
         # Exercise eviction on real files with minimal valid arrays. Full
         # source preparation and range parity have their own integration test.
         self.assertNotIn(None, keys)
