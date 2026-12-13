@@ -2024,7 +2024,16 @@ export interface AnalysisUsageResponse {
   empty_after: number[];
 }
 
+export interface AnalysisSourceSnapshot {
+  previous?: boolean;
+  revision: string;
+  maximum: number;
+  status: "preparing_data" | "needs_attention" | null;
+  issues?: { cell_id: number; name: string; reason: "read_error" | "unfinished_update" }[];
+}
+
 export interface AnalysisFull extends AnalysisSummary {
+  source_snapshot?: AnalysisSourceSnapshot;
   spec: AnalysisSpec;
   provenance: Provenance | null;
   selection_cells: (Pick<CellSummary, "id" | "name" | "description" | "archived"> & {

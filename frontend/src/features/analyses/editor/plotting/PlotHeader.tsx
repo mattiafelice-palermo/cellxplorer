@@ -1,3 +1,4 @@
+import { usePlotFamilyActivity } from "./plotFamilyActivity";
 import { usePresentationExport, type ImageSource } from "./usePresentationExport";
 import {
   ActionIcon,
@@ -191,7 +192,7 @@ export function PlotHeader({
   style,
   viewSize,
   layout,
-  canExport = false,
+  canExport: dataReady = false,
   dataExporting = false,
   dataExportStatus,
   canPlotExport,
@@ -253,7 +254,10 @@ export function PlotHeader({
     // choices from being reset on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [persistedStyleSignature]);
-  const plotExportEnabled = canPlotExport ?? canExport;
+  const activity = usePlotFamilyActivity();
+  const publishable = activity.enabled && activity.publishable !== false;
+  const canExport = publishable && dataReady;
+  const plotExportEnabled = publishable && (canPlotExport ?? dataReady);
   const selectedFormat = exportStyle.export_format ?? "png";
   const [exportPopoverOpen, setExportPopoverOpen] = useState(false);
   const [dataExportPopoverOpen, setDataExportPopoverOpen] = useState(false);
@@ -290,6 +294,7 @@ export function PlotHeader({
     void image.save(renderedFilename, false, () => setExportPopoverOpen(false));
   };
   const exportData = () => {
+    if (!canExport) return;
     onDataExport?.(renderedFilename, exportStyle, dataExportScope);
     setDataExportPopoverOpen(false);
   };
@@ -528,6 +533,7 @@ export function PlotHeader({
                   <Button
                     fullWidth
                     leftSection={<IconTable size={14} />}
+                    disabled={!canExport}
                     onClick={exportData}
                   >
                     Download {dataExportFormatLabel(exportStyle.data_export_format)}
@@ -638,7 +644,7 @@ export function PlotHeader({
                           checked={image.reveal} onChange={e => image.setReveal(e.currentTarget.checked)} />}
                         <Group justify="space-between">
                           <Text size="xs" c="dimmed">{image.seriesCount} series · {plan.pixelWidth} × {plan.pixelHeight} px · {exportStyle.export_transparent ? "Transparent" : "Plot background"}</Text>
-                          <Button variant="light" size="xs" disabled={busy || !image.seriesCount || !!image.issue || !!exportSizeProblem}
+                          <Button variant="light" size="xs" disabled={!plotExportEnabled || busy || !image.seriesCount || !!image.issue || !!exportSizeProblem}
                             onClick={() => void image.save(renderedFilename, true, () => setExportPopoverOpen(false))}>Download PNG layers (.zip)</Button>
                         </Group>
                       </>}

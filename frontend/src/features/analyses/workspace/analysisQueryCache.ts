@@ -31,14 +31,26 @@ function belongsToAnalysis(queryKey: readonly unknown[], analysisId: number): bo
   return ANALYSIS_QUERY_ROOTS.has(String(queryKey[0])) && Number(queryKey[1]) === analysisId;
 }
 
-/** Hidden editors stay mounted. Every return needs an independent check,
- * even when a previous request is still in flight and its data is fresh. */
-export function readinessOptions(analysisId: number, entries: readonly unknown[], activation: number) {
+/** A draft with a different sample list needs its own registered extent.
+ * Visibility is deliberately absent. Only library changes invalidate it. */
+export function readinessOptions(analysisId: number, entries: readonly unknown[]) {
   return {
-    queryKey: ["analysis-readiness", analysisId, entries, activation],
-    staleTime: 0,
+    queryKey: ["analysis-readiness", analysisId, entries],
+    staleTime: Infinity,
     gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   };
+}
+
+/** Supersede even a first request without cached data. A late reply from
+ * before the adoption must never unlock the editor after the event. */
+export async function refreshRegisteredSources(qc: QueryClient, analysisId?: number) {
+  const predicate = ({ queryKey }: { queryKey: readonly unknown[] }) =>
+    (queryKey[0] === "analysis" || queryKey[0] === "analysis-readiness") &&
+    (analysisId === undefined || queryKey[1] === analysisId);
+  await qc.cancelQueries({ predicate });
+  await qc.invalidateQueries({ predicate });
 }
 
 export function discardScientificResults(qc: QueryClient, analysisId: number): void {
@@ -79,11 +91,10 @@ export async function invalidateAnalysisQueries(
   activeAnalysisId?: number | null,
 ): Promise<void> {
   const scoped = typeof activeAnalysisId === "number";
-  if (!scoped) void qc.invalidateQueries({ queryKey: ["analysis-readiness"] });
   const predicate = (query: { queryKey: readonly unknown[] }) =>
     scoped
       ? belongsToAnalysis(query.queryKey, activeAnalysisId)
-      : ANALYSIS_QUERY_ROOTS.has(String(query.queryKey[0]));
+      : query.queryKey[0] === "analysis-readiness" || ANALYSIS_QUERY_ROOTS.has(String(query.queryKey[0]));
   // A late result from an older source generation must not repopulate a
   // scientific query after it has been invalidated.
   await qc.cancelQueries({ predicate });

@@ -86,6 +86,7 @@ import {
   IconX,
 } from "@tabler/icons-react";
 import {
+  Fragment,
   memo,
   useCallback,
   useEffect,
@@ -258,7 +259,6 @@ import {
   timeCapacityTracesForResult,
 } from "./families/time-capacity/TimeCapacityPlotCard";
 import { useSourceReadiness } from "./useSourceReadiness";
-import { PreviousAnalysisPlot } from "./PreviousAnalysisPlot";
 import { selectTimeCapacityCellCycleSummaries } from "./families/time-capacity/timeCapacityOutOfWindowNoticePolicy";
 import { voltageChannelSelectionLabel } from "./policies/voltageChannelPolicy";
 import { parserSourceBreakdown } from "./policies/parserProvenancePolicy";
@@ -267,7 +267,7 @@ import {
   RelatedAnalysesPopover,
   relatedAnalysesForCell,
 } from "../../../components/CellSamplePopovers";
-import Plot, { PreviousFigureContext, type PreviousFigure } from "../../../components/Plot";
+import Plot from "../../../components/Plot";
 import {
   StepsPlotCard,
   StepsSettings,
@@ -4377,8 +4377,8 @@ function AnalysisSettingsPanel({
   );
 }
 
-function RetainedCyclesPlotCard(props: Omit<ComponentProps<typeof CyclePlotCard>, "result" | "updating" | "error" | "computeJob">) {
-  const { result, job } = useCyclesResult({ analysisId: props.analysisId, spec: props.spec, enabled: true });
+function RetainedCyclesPlotCard({ sourceRevision, ...props }: Omit<ComponentProps<typeof CyclePlotCard>, "result" | "updating" | "error" | "computeJob"> & { sourceRevision?: string }) {
+  const { result, job } = useCyclesResult({ analysisId: props.analysisId, spec: props.spec, sourceRevision, enabled: true });
   const previous = useRef<ComputeResult>();
   if (result.data) previous.current = result.data;
   return <CyclePlotCard {...props} result={result.data ?? (result.isFetching ? previous.current : undefined)} updating={result.isFetching}
@@ -4407,8 +4407,7 @@ function AnalysisEditorView({
     queryKey: ["analysis", aid],
     queryFn: ({ signal }) => get<AnalysisFull>(`/api/analyses/${aid}`, { signal }),
     retry: false,
-    staleTime: 5 * 60_000,
-    refetchOnMount: false,
+    staleTime: Infinity,
   });
   const persistGuard = persistGuardFor(aid);
   const groupsQuery = useQuery({
@@ -4507,26 +4506,16 @@ function AnalysisEditorView({
   const [saveStatus, setSaveStatus] = useState<"saved" | "saving" | "error">("saved");
   const [initialComputeReady, setInitialComputeReady] = useState(false);
   const [timeCapacityReady, setTimeCapacityReady] = useState(false);
-  const [replacingOverview, setReplacingOverview] = useState(false);
-  const handleTimeCapacityReady = useCallback((ready: boolean, failed?: boolean) => {
+  const handleTimeCapacityReady = useCallback((ready: boolean) => {
     setTimeCapacityReady(ready);
-    if (ready || failed) setReplacingOverview(false);
     if (ready) setTimeCapacityVirginNavigation(false);
   }, []);
   const clearRendered = useCallback(() => {
     setRendered(null);
     setTimeCapacityReady(false);
   }, []);
-  const readiness = useSourceReadiness(aid, spec, workspaceVisible, clearRendered);
-  useLayoutEffect(() => {
-    if (activeTab !== "time_capacity" || !plotSessionActive) setReplacingOverview(false);
-    else if (readiness.updating) setReplacingOverview(true);
-  }, [activeTab, plotSessionActive, readiness.updating]);
-  // Only the active view can supply a previous figure. A changed recipe,
-  // selection or draft must never inherit another plot's last result.
-  const retainedFigure = useMemo<{ current: PreviousFigure | null }>(
-    () => ({ current: null }), [aid, activeTab, activeSavedPlotId, draftPlotSessionId, spec],
-  );
+  const readiness = useSourceReadiness(aid, spec, analysis, clearRendered);
+  const showSourceProgress = useDelayedFlag(readiness.updating, 350, 0);
   const [timeDisplayLimit, setTimeDisplayLimit] = useState<number>();
   const [timeCapacityVoltageChannels, setTimeCapacityVoltageChannels] =
     useState<TimeCapacityResult["voltage_channels"]>(undefined);
@@ -4694,7 +4683,7 @@ function AnalysisEditorView({
     // the visible plot.
     enabled:
       workspaceVisible &&
-      !readiness.waiting &&
+      readiness.readable &&
       spec !== null &&
       initialComputeReady &&
       !hasMetadataOnlySources &&
@@ -4714,11 +4703,11 @@ function AnalysisEditorView({
     (spec?.selection.entries.length === 0 || compute.isSuccess || compute.isError);
   // Declared with the other hooks: the page has early returns below, and this
   // gates the one that renders while the analysis itself is being fetched.
-  const showPageLoader = useDelayedFlag(analysis.isLoading || spec === null || readiness.waiting);
+  const showPageLoader = useDelayedFlag(analysis.isLoading || spec === null);
 
   useEffect(() => {
-    if (!readiness.waiting && compute.data && spec) setRendered({ result: compute.data, spec: clone(spec) });
-  }, [compute.data, spec, readiness.waiting]);
+    if (readiness.readable && compute.data && spec) setRendered({ result: compute.data, spec: clone(spec) });
+  }, [compute.data, spec, readiness.readable]);
 
   const setFiling = useMutation({
     mutationFn: (payload: { folder_id?: number; unfile?: boolean }) =>
@@ -5091,7 +5080,7 @@ function AnalysisEditorView({
     setDirty(false);
     if (wait) setLeaveSaving(true);
     else proceed();
-    void persistAnalysisSpec(persistSpec, title, { invalidateScientific: true })
+    void persistAnalysisSpec(persistSpec, title, { invalidateScientific: wait })
       .then(() => {
         if (wait) {
           setLeaveSaving(false);
@@ -5114,7 +5103,7 @@ function AnalysisEditorView({
       // Keep-mounted navigate: keep the in-memory draft/edits; only flush stable
       // analysis state (membership, etc.) in the background.
       if (reason === "navigate") {
-        if (dirty) {
+        if (dirty && !readiness.waiting) {
           event.preventDefault();
           persistWorkspaceAndProceed(request.detail.proceed, { wait: false });
         }
@@ -5146,6 +5135,16 @@ function AnalysisEditorView({
       }
       if (dirty) {
         event.preventDefault();
+        if (readiness.waiting) {
+          modals.openConfirmModal({
+            title: "Discard unsaved changes?",
+            children: <Text size="sm">Saving is paused during the update. Keep this tab open to retain your edits.</Text>,
+            labels: { confirm: "Discard and close", cancel: "Keep open" },
+            confirmProps: { color: "red" },
+            onConfirm: request.detail.proceed,
+          });
+          return;
+        }
         persistWorkspaceAndProceed(request.detail.proceed);
       }
     };
@@ -5170,7 +5169,7 @@ function AnalysisEditorView({
 
   const liveUnsavedDraft = isLiveDraft;
 
-  if (analysis.isError) {
+  if (analysis.isError && !analysis.data) {
     return (
       <Paper p="lg" withBorder>
         <Stack gap="sm">
@@ -5193,22 +5192,13 @@ function AnalysisEditorView({
   }
 
   const currentAnalysis = analysis.data!;
-  const previousPlot = () => {
-    // Cold-open alignment can set dirty even when the saved plot is unchanged.
-    const saved = activePlot?.tab === activeTab && !activePlotDirty &&
-      JSON.stringify(spec.selection.entries) === JSON.stringify(currentAnalysis.spec.selection.entries)
-      ? activePlot : null;
-    return (
-      <PreviousAnalysisPlot key="previous" analysisId={aid} plotId={saved?.id} title={title}
-        name={activePlot?.name} spec={spec} retained={retainedFigure.current}
-        failed={readiness.failed} retry={() => void readiness.retry()} />
-    );
-  };
-  if (readiness.waiting) {
-    return readiness.updating || readiness.failed || replacingOverview
-      ? <>{previousPlot()}</>
-      : <Center h={300}>{showPageLoader ? <Group role="status" gap="xs"><Loader size="sm" />Checking source revisions…</Group> : null}</Center>;
-  }
+  const sourceProblem = readiness.unavailable || readiness.failed;
+  const sourceLabel = readiness.unavailable ? "Library unavailable" : "Update paused";
+  const sourceHelp = readiness.unavailable
+    ? "The local service did not respond. Retry to reload the library details."
+    : readiness.issues?.map(issue =>
+        issue.name + (issue.reason === "read_error" ? " could not be read." : " has an unfinished update.")
+      ).join(" ") || "A source update did not finish.";
   const sampleGroups = groupsQuery.data ?? currentAnalysis.selection_groups;
   const displaySubtitle = plotSubtitle(activeTab, displayResult, spec);
   const displayPlotName =
@@ -5846,7 +5836,7 @@ function AnalysisEditorView({
   };
 
   const discardLeaveChanges = () => {
-    if (!leavePrompt || !spec) {
+    if (!leavePrompt || !spec || readiness.waiting) {
       const proceed = leavePrompt?.proceed;
       setLeavePrompt(null);
       proceed?.();
@@ -5965,7 +5955,7 @@ function AnalysisEditorView({
     plotWorkspaceTouched,
   });
   const rateCapabilityRecognitionEnabled = shouldRunLivePlotCompute({
-    workspaceVisible,
+    workspaceVisible: workspaceVisible && readiness.readable,
     plotSessionActive: activeTab === "crate" && activeTabPlotSession,
     hasSamples: hasSamples && !hasMetadataOnlySources,
   });
@@ -6123,7 +6113,7 @@ function AnalysisEditorView({
             source: "live",
           })
       : updateActivePlot,
-    updatePlotEnabled: (activeTab !== "time_capacity" || timeCapacityReady) && saveStatus !== "saving" && !hasMetadataOnlySources && activeProtocolPolicy.supported && (draftPlotSession
+    updatePlotEnabled: !readiness.waiting && (activeTab !== "time_capacity" || timeCapacityReady) && saveStatus !== "saving" && !hasMetadataOnlySources && activeProtocolPolicy.supported && (draftPlotSession
       ? true
       : Boolean(activeSavedPlotId && activePlotDirty && activePlot?.tab === activeTab)),
     updatePlotLabel: draftPlotSession ? "Save as" : "Update",
@@ -6144,7 +6134,9 @@ function AnalysisEditorView({
     value: tab,
     label: TAB_DEFS.find((item) => item.value === tab)?.label ?? tab,
     active: activeTab === tab,
-    visible: workspaceVisible,
+    visible: workspaceVisible && (readiness.readable || !hasSamples),
+    publishable: !readiness.waiting,
+    sourceRevision: readiness.revision,
     preparing: preparingFamily(tab),
     retain: !hasMetadataOnlySources && familyRetention.retain && (workspaceVisible || familyRetention.visited.has(tab)),
     retainable: tab === "recap" || tab === "settings" || familyPlotId(tab) !== null,
@@ -6176,17 +6168,23 @@ function AnalysisEditorView({
       activePlotTab: activePlot?.tab ?? null,
       plotWorkspaceTouched,
     });
-    return (
-      <>
-        {sessionOnTab ? (
-          <PreviousFigureContext.Provider value={tab === activeTab && readiness.revision ? retainedFigure : null}>
-            {card}
-          </PreviousFigureContext.Provider>
-        ) : (
-          <PlotWorkspaceEmpty hasSamples={hasSamples} onNewPlot={startNewPlot} />
-        )}
-      </>
-    );
+    if (!sessionOnTab) return <PlotWorkspaceEmpty hasSamples={hasSamples} onNewPlot={startNewPlot} />;
+    if (readiness.waiting && !readiness.revision) {
+      // Only the data area needs a placeholder on a cold open. Never substitute
+      // a saved image or an overview from a different view.
+      return (
+        <Paper p="sm" withBorder>
+          <PlotHeader plotName={familyPlotName(tab)} subtitle={tabLabel(tab)} {...newPlotHeaderProps} />
+          <Center h={500}>
+            {sourceProblem ? <Text size="sm" c="dimmed">Plot unavailable until the selected Cells are ready.</Text>
+              : showSourceProgress ? <Loader size="sm" /> : null}
+          </Center>
+        </Paper>
+      );
+    }
+    // Cycles and Time/Capacity retain the viewport and per-series ends across
+    // complete revisions. A different selection must start with neither.
+    return <Fragment key={tab === "time_capacity" || tab === "cycles" ? readiness.scope : readiness.revision}>{card}</Fragment>;
   };
 
   // Spec 125 D3: a batch delete is one spec save and follows the single-delete rule.
@@ -6355,7 +6353,7 @@ function AnalysisEditorView({
         activeSavedPlotId={activeSavedPlotId}
         activePlotDirty={activePlotDirty}
         hasSamples={hasSamples}
-        canSaveNew={!hasMetadataOnlySources && activeTabPlotSession && tab === activeTab && (tab !== "time_capacity" || timeCapacityReady)}
+        canSaveNew={!readiness.waiting && !hasMetadataOnlySources && activeTabPlotSession && tab === activeTab && (tab !== "time_capacity" || timeCapacityReady)}
         draft={null}
         liveUnsaved={liveUnsavedDraft && tab === activeTab}
         onOpenDraft={() => {
@@ -6380,11 +6378,11 @@ function AnalysisEditorView({
         onDelete={deleteSavedPlots}
         onApplyStyle={(plots) => setApplyStyleTargets(plots)}
         onExportImages={
-          tab === "recap"
+          readiness.waiting || tab === "recap"
             ? undefined
             : (plots) => setExportImageTargets({ plots, viewSize: tabPlotViewSize(aid, tab) })
         }
-        allowPreviewGeneration={!hasMetadataOnlySources && (
+        allowPreviewGeneration={!readiness.waiting && !hasMetadataOnlySources && (
           tab === "time_capacity"
             ? timeCapacityReady
             : tab === "chargeability"
@@ -6399,15 +6397,8 @@ function AnalysisEditorView({
     );
   };
 
-  // Source adoption can finish well before the replacement query returns.
-  // Keep the labelled preview mounted while the new card measures its width.
-  const holdPrevious = replacingOverview && activeTab === "time_capacity" && activeTabPlotSession &&
-    hasSamples && !hasMetadataOnlySources && activeProtocolPolicy.supported;
   return (
-    <>
-    {holdPrevious ? previousPlot() : null}
-    <Stack key="live" gap="sm" data-analysis-editor={aid}
-      {...(holdPrevious ? { inert: "", "aria-hidden": true, style: { visibility: "hidden" as const, height: 0, overflow: "hidden" } } : {})}>
+    <Stack gap="sm" data-analysis-editor={aid}>
       <ApplyStyleToPlotsModal
         opened={applyStyleTargets !== null}
         tab={applyStyleTargets?.[0]?.tab ?? activeTab}
@@ -6422,7 +6413,7 @@ function AnalysisEditorView({
       />
       {aid !== undefined && aid !== null ? (
         <BatchImageExportModal
-          opened={exportImageTargets !== null}
+          opened={!readiness.waiting && exportImageTargets !== null}
           analysisId={aid}
           analysisTitle={title.trim() || "Analysis"}
           tab={exportImageTargets?.plots[0]?.tab ?? activeTab}
@@ -6450,6 +6441,29 @@ function AnalysisEditorView({
           styles={{ input: { fontSize: 22, fontWeight: 700 } }}
         />
         <Group gap="xs">
+          {readiness.waiting && (sourceProblem || showSourceProgress) && (
+            sourceProblem ? (
+              <Popover position="bottom-end" width={310} withArrow shadow="md" returnFocus>
+                <Popover.Target>
+                  <Button size="compact-sm" variant="light" color="orange">
+                    {sourceLabel}{readiness.revision ? " \u00b7 Previous results" : ""}
+                  </Button>
+                </Popover.Target>
+                <Popover.Dropdown>
+                  <Stack gap="xs">
+                    <Text size="sm">{sourceHelp}</Text>
+                    {!readiness.unavailable && <Text size="sm">Use Check and update in the Cell Database to retry the affected sources.</Text>}
+                    <Text size="sm" c="dimmed">You can edit this analysis. Saving and export resume when the data is ready.</Text>
+                    <Button size="compact-sm" variant="light" onClick={readiness.retry}>Reload library details</Button>
+                  </Stack>
+                </Popover.Dropdown>
+              </Popover>
+            ) : (
+              <Badge role="status" variant="light" leftSection={<Loader size={11} />}>
+                {readiness.revision ? "Updating \u00b7 Previous results" : "Updating"}
+              </Badge>
+            )
+          )}
           <Badge
             variant="light"
             color={saveStatus === "error" ? "red" : saveStatus === "saving" || dirty ? "yellow" : "teal"}
@@ -6457,7 +6471,7 @@ function AnalysisEditorView({
             {saveStatus === "error" ? "Not saved" : saveStatus === "saving" ? "Saving" : dirty ? "Unsaved" : "Saved"}
           </Badge>
           <Tooltip label="Duplicate and keep this record intact">
-            <Button variant="default" leftSection={<IconCopy size={16} />} onClick={() => duplicate.mutate()}>
+            <Button variant="default" leftSection={<IconCopy size={16} />} disabled={readiness.waiting} onClick={() => duplicate.mutate()}>
               Duplicate
             </Button>
           </Tooltip>
@@ -6468,7 +6482,7 @@ function AnalysisEditorView({
             analysis={analysis.data}
             availableCells={cellsQuery.data}
             availableGroups={groupsQuery.data}
-            sourceCompatibilityPending={activeProtocolPolicy.pending}
+            sourceCompatibilityPending={readiness.waiting || activeProtocolPolicy.pending}
             normalizeSpec={normalizeSpec}
             persistSpec={buildPersistPayload}
             persistAnalysis={(stableSpec, specTitle) => persistAnalysisSpec(stableSpec, specTitle)}
@@ -6508,6 +6522,7 @@ function AnalysisEditorView({
               {plotSurfaceFor(
                 "cycles",
                 <RetainedCyclesPlotCard
+                  sourceRevision={readiness.revision}
                   analysisId={aid}
                   analysisTitle={title}
                   plotName={familyPlotName("cycles")}
@@ -6740,7 +6755,7 @@ function AnalysisEditorView({
                       variant="default"
                       leftSection={<IconRefresh size={14} />}
                       loading={recompute.isPending}
-                      disabled={hasMetadataOnlySources}
+                      disabled={readiness.waiting || hasMetadataOnlySources}
                       onClick={() => recompute.mutate()}
                     >
                       Recompute
@@ -6805,7 +6820,7 @@ function AnalysisEditorView({
             <Button variant="default" onClick={() => setSaveDraft(null)}>
               Cancel
             </Button>
-            <Button onClick={commitSavedPlot}>Save</Button>
+            <Button disabled={readiness.waiting} onClick={commitSavedPlot}>Save</Button>
           </Group>
         </Stack>
       </Modal>
@@ -6860,7 +6875,7 @@ function AnalysisEditorView({
               Cancel
             </Button>
             <Button
-              disabled={!quantityRenamePrompt?.name.trim()}
+              disabled={readiness.waiting || !quantityRenamePrompt?.name.trim()}
               onClick={confirmQuantityRenameUpdate}
             >
               Update plot
@@ -6886,7 +6901,9 @@ function AnalysisEditorView({
         closeOnEscape={!leaveSaving}
       >
         <Stack>
-          {leavePrompt?.stage === "confirm" ? (
+          {readiness.waiting ? (
+            <Text size="sm">Saving is paused during the update. Keep this tab open to retain your edits.</Text>
+          ) : leavePrompt?.stage === "confirm" ? (
             <>
               <Text size="sm" c="dimmed">
                 {leavePrompt.mode === "update"
@@ -6944,7 +6961,7 @@ function AnalysisEditorView({
               {leavePrompt?.mode === "update" ? "Discard changes" : "Discard"}
             </Button>
             <Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>
-              {leavePrompt?.stage === "confirm" && leavePrompt.mode === "new" ? (
+              {!readiness.waiting && leavePrompt?.stage === "confirm" && leavePrompt.mode === "new" ? (
                 <Button
                   loading={leaveSaving}
                   onClick={() =>
@@ -6956,7 +6973,7 @@ function AnalysisEditorView({
                   Save as new plot
                 </Button>
               ) : null}
-              {leavePrompt?.stage === "confirm" && leavePrompt.mode === "update" ? (
+              {!readiness.waiting && leavePrompt?.stage === "confirm" && leavePrompt.mode === "update" ? (
                 <>
                   <Button
                     variant="light"
@@ -6982,7 +6999,7 @@ function AnalysisEditorView({
                   </Button>
                 </>
               ) : null}
-              {leavePrompt?.stage === "details" ? (
+              {!readiness.waiting && leavePrompt?.stage === "details" ? (
                 <Button
                   loading={leaveSaving}
                   disabled={!leavePrompt.name.trim()}
@@ -6996,7 +7013,6 @@ function AnalysisEditorView({
         </Stack>
       </Modal>
     </Stack>
-    </>
   );
 }
 

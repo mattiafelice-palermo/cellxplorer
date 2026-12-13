@@ -91,13 +91,15 @@ def _check_publication(db: Session) -> None:
         _require_ready(db, *pending)
 
 
-def _stable_output(endpoint):
+def _stable_output(endpoint=None, *, editor=False):
     """Cover both cache hits and misses, including files built during an update.
 
     Check the actual selection requested (which may be an unsaved draft).
     Revalidate before durable writes and after long work, before handing
     the response to FastAPI. A newer batch may already have *finished*.
     """
+    if endpoint is None:
+        return lambda function: _stable_output(function, editor=editor)
     params = signature(endpoint, eval_str=True)
 
     @wraps(endpoint)
@@ -111,9 +113,14 @@ def _stable_output(endpoint):
             if analysis is None:
                 raise HTTPException(404, "No such analysis")
             spec = analysis.spec
-        revision = _require_ready(db, spec, getattr(req, "expected_source_revision", None))
-        db.info["analysis_output"] = (spec, revision)
+        expected = getattr(req, "expected_source_revision", None)
+        # Only revision-bound interactive reads may navigate a previous dataset.
+        # Writes, exports, recompute and unversioned callers still require current data.
+        if editor and expected and not getattr(req, "recompute", False) and not getattr(req, "save_provenance", False):
+            db.info["editor_read"] = True
         try:
+            revision = _require_ready(db, spec, expected)
+            db.info["analysis_output"] = (spec, revision)
             result = endpoint(*args, **kwargs)
             try:
                 _check_publication(db)
@@ -122,7 +129,7 @@ def _stable_output(endpoint):
                     Path(result.path).unlink(missing_ok=True)
                 raise
             remember = db.info.get("remember_previous_plot")
-            if remember:
+            if remember and "previous_sources" not in db.info:
                 remember(revision)
             return result
         except engine.CanonicalCyclingUnavailable as exc:
@@ -130,6 +137,9 @@ def _stable_output(endpoint):
         finally:
             db.info.pop("remember_previous_plot", None)
             db.info.pop("analysis_output", None)
+            db.info.pop("editor_read", None)
+            db.info.pop("previous_sources", None)
+            db.info.pop("editor_hashes", None)
     checked.__signature__ = params
     return checked
 
@@ -248,6 +258,9 @@ def analysis_dict(
         "modified_at": a.modified_at.isoformat(),
     }
     if full:
+        # Ship the already registered revision and extent with the recipe.
+        # This is database metadata only. Opening a tab never starts source maintenance.
+        d["source_snapshot"] = analysis_refresh.snapshot(db, a.spec, explain=True)
         d["spec"] = a.spec
         d["provenance"] = a.provenance
         cell_ids = direct_cell_ids
@@ -367,7 +380,7 @@ class AnalysisCreate(BaseModel):
 def analysis_readiness(entries: list[AnalysisSelectionEntryCreate], db: Session = Depends(get_db)):
     """Refresh state for the editor's actual selection, including unsaved edits."""
     spec = {"selection": {"entries": [entry.model_dump() for entry in entries]}}
-    return analysis_refresh.snapshot(db, spec)
+    return analysis_refresh.snapshot(db, spec, explain=True)
 
 
 @router.get("/analyses/{analysis_id}/previous-plot/{plot_id}")
@@ -1168,7 +1181,7 @@ def _reject_uncached_preload(req: ComputeRequest) -> None:
 
 
 @router.post("/analyses/{analysis_id}/compute")
-@_stable_output
+@_stable_output(editor=True)
 def compute_analysis(analysis_id: int, req: ComputeRequest, db: Session = Depends(get_db)):
     a = db.get(Analysis, analysis_id)
     if a is None:
@@ -1256,7 +1269,7 @@ def compute_analysis(analysis_id: int, req: ComputeRequest, db: Session = Depend
 
 
 @router.post("/analyses/{analysis_id}/steps")
-@_stable_output
+@_stable_output(editor=True)
 def compute_steps_analysis(analysis_id: int, req: ComputeRequest, db: Session = Depends(get_db)):
     a = db.get(Analysis, analysis_id)
     if a is None:
@@ -1379,7 +1392,7 @@ def get_dcir_protocols(
 
 
 @router.post("/analyses/{analysis_id}/dcir")
-@_stable_output
+@_stable_output(editor=True)
 def compute_dcir_analysis(
     analysis_id: int,
     req: ComputeRequest,
@@ -1479,7 +1492,7 @@ def compute_dcir_analysis(
 
 
 @router.post("/analyses/{analysis_id}/chargeability")
-@_stable_output
+@_stable_output(editor=True)
 def compute_chargeability_analysis(
     analysis_id: int,
     req: ComputeRequest,
@@ -1582,7 +1595,7 @@ def compute_chargeability_analysis(
 
 
 @router.post("/analyses/{analysis_id}/rate-capability")
-@_stable_output
+@_stable_output(editor=True)
 def compute_rate_capability_analysis(
     analysis_id: int,
     req: ComputeRequest,
@@ -1685,7 +1698,7 @@ def compute_rate_capability_analysis(
 
 
 @router.post("/analyses/{analysis_id}/time-capacity/prepare")
-@_stable_output
+@_stable_output(editor=True)
 def prepare_time_capacity_analysis(analysis_id: int, req: ComputeRequest, db: Session = Depends(get_db)):
     """Prepare reusable arrays only; never save recipes or generate window results."""
     from ..services import time_capacity_reusable
@@ -1701,7 +1714,7 @@ def prepare_time_capacity_analysis(analysis_id: int, req: ComputeRequest, db: Se
 
 
 @router.post("/analyses/{analysis_id}/time-capacity")
-@_stable_output
+@_stable_output(editor=True)
 def compute_time_capacity_analysis(analysis_id: int, req: ComputeRequest, db: Session = Depends(get_db)):
     request_started = perf_counter()
     request_profile = time_capacity_profiling.new_request_profile() if req.profile else None
@@ -2046,7 +2059,7 @@ def export_time_capacity_data(
 
 
 @router.post("/analyses/{analysis_id}/time-capacity/refine")
-@_stable_output
+@_stable_output(editor=True)
 def refine_time_capacity_analysis(
     analysis_id: int,
     req: TimeCapacityRefinementRequest,

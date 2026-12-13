@@ -122,6 +122,9 @@ class AnalysisUpdatesTests(unittest.TestCase):
         batch.finish(self.db, set())
         with self.factory() as reopened:
             self.assertEqual(analysis_refresh.snapshot(reopened, group)["status"], "needs_attention")
+            self.assertEqual(analysis_refresh.snapshot(reopened, group, explain=True)["issues"], [
+                {"cell_id": 2, "name": "Cell B", "reason": "unfinished_update"},
+            ])
         retry = self._begin(2)
         peer = self._begin(2)
         retry.finish(self.db, {2})

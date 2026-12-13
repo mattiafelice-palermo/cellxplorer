@@ -371,7 +371,7 @@ export function useDcirResult(
   );
   const tokenKey = `dcir:${analysisId}:${signature}`;
   const result = useQuery({
-    queryKey: ["dcir", analysisId, signature],
+    queryKey: ["dcir", analysisId, signature, familyActivity.sourceRevision],
     meta: { cacheOnly: familyActivity.cacheOnly },
     queryFn: async () => {
       const token = newRecognitionToken();
@@ -379,7 +379,7 @@ export function useDcirResult(
       try {
         return await post<DcirResult>(`/api/analyses/${analysisId}/dcir`, {
           spec,
-          cache_only: familyActivity.cacheOnly,
+          expected_source_revision: familyActivity.sourceRevision, cache_only: familyActivity.cacheOnly,
           job_token: familyActivity.cacheOnly ? undefined : token,
         });
       } finally {
@@ -405,7 +405,7 @@ function useDcirProtocols(analysisId: number, spec: AnalysisSpec) {
   const filter = dcirViewFor(spec).candidate_filter;
   const signature = JSON.stringify({ selection: spec.selection, filter });
   return useQuery({
-    queryKey: ["dcir-protocols", analysisId, signature],
+    queryKey: ["dcir-protocols", analysisId, signature, familyActivity.sourceRevision],
     enabled: familyActivity.enabled && !familyActivity.cacheOnly,
     queryFn: () =>
       post<DcirProtocolResult>(`/api/analyses/${analysisId}/dcir-protocols`, {

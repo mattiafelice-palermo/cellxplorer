@@ -227,7 +227,7 @@ export function useChargeabilityResult(
   );
   const tokenKey = `chargeability:${analysisId}:${signature}`;
   const result = useQuery({
-    queryKey: ["chargeability", analysisId, signature],
+    queryKey: ["chargeability", analysisId, signature, familyActivity.sourceRevision],
     meta: { cacheOnly: familyActivity.cacheOnly },
     queryFn: async () => {
       const token = newRecognitionToken();
@@ -235,7 +235,7 @@ export function useChargeabilityResult(
       try {
         return await post<ChargeabilityResult>(
           `/api/analyses/${analysisId}/chargeability`,
-          { spec, cache_only: familyActivity.cacheOnly, job_token: familyActivity.cacheOnly ? undefined : token },
+          { spec, expected_source_revision: familyActivity.sourceRevision, cache_only: familyActivity.cacheOnly, job_token: familyActivity.cacheOnly ? undefined : token },
         );
       } finally {
         window.setTimeout(() => {

@@ -129,6 +129,7 @@ import {
   usePlotSizeSync,
   useZoomMemory,
 } from "../../plotting/plotRuntime";
+import { useUpdatedRangeNotice } from "../../plotting/UpdatedRangeNotice";
 import {
   currentPlotStyle,
   changeTimeAxes,
@@ -1907,6 +1908,7 @@ function TimeCapacityPlotCardView({
   const committedNavigationContextSignature = useMemo(
     () => JSON.stringify({
       navigationResetKey: navigationResetKey ?? "",
+      sourceRevision,
       compatibility: timeCapacityCompatibilitySignature(
         spec,
         cfg,
@@ -1915,7 +1917,7 @@ function TimeCapacityPlotCardView({
       cycles: cfg.cycles,
       max_points_per_cell: cfg.max_points_per_cell,
     }),
-    [cfg, navigationResetKey, spec],
+    [cfg, navigationResetKey, sourceRevision, spec],
   );
   const cancelCommittedNavigation = useCallback(() => {
     committedNavigationSchedulerRef.current = timeCapacityCommittedNavigationCancel(
@@ -2740,10 +2742,10 @@ function TimeCapacityPlotCardView({
   }, [cancelPendingRefinement, clearDisplayedRefinement]);
   useEffect(() => {
     invalidateRefinement();
-  }, [invalidateRefinement, currentResult?.data_signature, dataSignature]);
+  }, [invalidateRefinement, currentResult?.data_signature, dataSignature, sourceRevision]);
   useEffect(() => {
     detailCacheRef.current.clear();
-  }, [currentResult?.data_signature, compatibilitySignature]);
+  }, [currentResult?.data_signature, compatibilitySignature, sourceRevision]);
   useLayoutEffect(() => {
     if (stackedModeChanged) invalidateRefinement();
   }, [cfg.stacked, invalidateRefinement, stackedModeChanged]);
@@ -3155,6 +3157,11 @@ function TimeCapacityPlotCardView({
     // drops a mouse range kept from the previous samples. Hiding is not: it
     // keeps the user's zoom and refits only Auto axes (see the visibility fit).
     if (base.uirevision != null && plotKey) next.uirevision = `${plotKey}|${base.uirevision}|${textSignature(sampleMembershipSignature)}`;
+    // A completed revision refits Auto X. An explicit range from zoom.apply
+    // remains authoritative, and matched stacked axes must omit uirevision.
+    if (!cfg.stacked && sourceRevision && base.xaxis) {
+      next.xaxis = { ...base.xaxis, uirevision: `${next.uirevision}|${sourceRevision}` };
+    }
     const rememberedViewport = stackedViewportRef.current;
     if (cfg.stacked && rememberedViewport?.signature === zoomSignature) {
       for (const key of ["y2", "y3"] as const) {
@@ -3215,6 +3222,7 @@ function TimeCapacityPlotCardView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       plotResult,
+      sourceRevision,
       scientificRenderSpec,
       plotTraces,
       plotAxisStyle,
@@ -3381,6 +3389,20 @@ function TimeCapacityPlotCardView({
     },
     [update],
   );
+  const xUnit = cfg.view === "dqdv" ? "V" : cfg.view === "dvdq"
+    ? (cfg.derivative_specific ? "mAh/g" : "mAh")
+    : cfg.x_axis === "capacity_mah" ? "mAh" : cfg.x_axis === "capacity_mah_g" ? "mAh/g"
+    : cfg.x_axis === "capacity_mah_cm2" ? "mAh/cm²" : cfg.time_unit;
+  const updatedRange = useUpdatedRangeNotice({
+    scope: JSON.stringify([zoomSignature, sampleVisibilitySignature, xUnit, cfg.cycle_start, cfg.cycle_end, cfg.cycles]),
+    revision: sourceRevision, pending: familyActivity.publishable === false,
+    settled: active && canPublish && !timeResult.isFetching,
+    overview: !activeRefinedResult,
+    traces: visiblePlotTraces, axis: plotAxisStyle.x_axis, layout, div: plotDivRef,
+    zoomed: zoom.held().x || Boolean(cfg.stacked && stackedViewportRef.current?.x),
+    stacked: cfg.stacked, armZoom: zoom.armOnPointerDown, unit: xUnit,
+    setMaximum: (max) => updatePlotStyle((next) => { next.x_axis.max = max; }),
+  });
   // Spec 052.8: with y frozen, the position the user settles on may hold data
   // above or below the retained window. Rather than silently clipping it, the
   // modebar is pinned open and a highlighted control offers to refit.
@@ -3757,6 +3779,7 @@ function TimeCapacityPlotCardView({
 
   const handlePlotRelayout = (event: Readonly<Plotly.PlotRelayoutEvent>) => {
     const pointerDriven = zoom.onRelayout(event);
+    updatedRange.onRelayout(event);
     if (pointerDriven) zoomMotion.current?.play();
     if (pointerDriven) setPlotViewportChangeKey((current) => current + 1);
     const relayout = event as Record<string, unknown>;
@@ -4327,6 +4350,7 @@ function TimeCapacityPlotCardView({
             ref={containerRef}
             onWheelCapture={() => zoomMotion.current?.cancel()}
             onPointerDownCapture={(event) => {
+              if ((event.target as Element).closest("[data-updated-range]")) return;
               zoomMotion.current?.cancel();
               cancelRefinementReveal();
               zoomMotion.current = !heldFigure && !cfg.stacked && cfg.x_axis === "time" && cfg.view === "voltage_current"
@@ -4364,8 +4388,6 @@ function TimeCapacityPlotCardView({
               <Plot
                 entrance
                 {...(heldFigure ?? figure)}
-                allowPrevious={canPublish && !heldFigure && !panActive && !transientPreviewRequest &&
-                  !committedNavigationRequest && !timeResult.isFetching && currentResult === queryResult}
                 navigation={{ ...ANALYSIS_PLOT_NAVIGATION, armUserZoom: zoom.armOnPointerDown, onFrame: handleNavigationFrame,
                   onBoxCancel: () => { zoom.disarm(); zoomMotion.current?.cancel(); } }}
                 editing={plotEditing.plotEditing}
@@ -4396,6 +4418,7 @@ function TimeCapacityPlotCardView({
                 onError={cancelRefinementReveal}
               />
             </Box>
+            {updatedRange.notice}
             {yOutOfView && (
               <Alert color="yellow" variant="light" mt="xs" p="xs" role="status">
                 <Group gap="xs" justify="space-between" wrap="nowrap">
