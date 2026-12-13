@@ -1244,26 +1244,38 @@ class CacheMaintenanceTests(unittest.TestCase):
                 self.assertEqual(result_key.call_args.args[1], kind)
 
     def test_refused_plot_waits_for_a_new_identity_or_explicit_retry(self):
-        db = self.make_session()
-        plot = {"id": "p", "tab": "cycles", "name": "Unavailable"}
-        analysis = Analysis(title="Study", spec={"selection": {"entries": []}, "saved_plots": [plot]})
-        db.add(analysis)
-        db.commit()
+        # Feed the coordinator the same refused task on each scan, including
+        # rescans triggered by unrelated edits. Its queue and jobs are real.
+        db = MagicMock()
         queue = cache_maintenance.WarmupCoordinator()
-        queue.start(db)
-        task = queue.next_task(db)
-        queue.complete(task["id"], status="failed", detail="Unavailable", error="missing", db=db)
-        for _ in range(3):
-            queue.start(db)
-            self.assertIsNone(queue.next_task(db))
-        analysis.spec = {**analysis.spec, "saved_plots": [{**plot, "modified_at": "2026-12-13T12:00:00Z"}]}
-        db.commit()
-        queue.start(db)
-        changed = queue.next_task(db)
-        self.assertIsNotNone(changed)
-        queue.complete(changed["id"], status="failed", detail="Unavailable", error="missing", db=db)
-        queue.start(db, force=True)
-        self.assertIsNotNone(queue.next_task(db))
+        task = dict(id="1:p", analysis_id=1, analysis_title="Study", plot_id="p",
+                    plot_title="Plot", plot_modified_at="v1", expected_data_signature="first")
+        with (patch.object(queue, "_analysis_probe", return_value="initial") as probe,
+              patch.object(queue, "_is_current", return_value=True),
+              patch.object(queue, "_tasks_for_analyses", side_effect=lambda *_: [task.copy()]),
+              patch.object(cache_maintenance, "record_activity")):
+            def refuse():
+                job = queue.start(db)
+                current = queue.next_task()
+                self.assertIsNotNone(current)
+                queue.complete(current["id"], status="failed", detail="Unavailable", error="missing", db=db)
+                return job["id"]
+
+            original = refuse()
+            for stamp in ("initial", "unrelated edit", "another edit"):
+                probe.return_value = stamp
+                self.assertEqual(queue.start(db)["id"], original)
+                self.assertIsNone(queue.next_task())
+            probe.return_value = "plot edited"
+            task["plot_modified_at"] = "v2"
+            edited = refuse()
+            self.assertNotEqual(edited, original)
+            probe.return_value = "data updated"
+            task["expected_data_signature"] = "second"
+            updated = refuse()
+            self.assertNotEqual(updated, edited)
+            self.assertNotEqual(queue.start(db, force=True)["id"], updated)
+            self.assertIsNotNone(queue.next_task())
 
     def test_skipped_unavailable_warmup_is_durable_for_current_identity(self):
         db = self.make_session()
