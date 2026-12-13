@@ -22,6 +22,16 @@ test("the shell scrolls below the header and analysis navigation uses that same 
   assert.doesNotMatch(editor, /window\.scroll(To|Y)/);
 });
 
+test("the frame stays pinned and the workspace outline paints above full-width sticky bars", () => {
+  const css = source("../src/app.css");
+  assert.match(css, /\.cx-shell\s*\{[^}]*position: fixed;\s*inset: 0;/);
+  assert.match(css, /html:has\(\.cx-shell\)\s*\{[^}]*overscroll-behavior-y: none/);
+  assert.match(css, /\.cx-page-scroll\s*\{[^}]*overscroll-behavior-y: none/);
+  assert.match(css, /\.cx-shell::after\s*\{[^}]*pointer-events: none/);
+  assert.match(css, /\.cx-shell::after\s*\{[^}]*z-index: 1;[^}]*border:/);
+  assert.match(css, /\[data-workspace-style="inset"\]::after\s*\{[^}]*border-width: 1px;/);
+});
+
 test("analysis editor delegates route destinations to its adapters", () => {
   const editor = source("../src/features/analyses/editor/AnalysisEditor.tsx");
   const page = source("../src/pages/AnalysisPage.tsx");

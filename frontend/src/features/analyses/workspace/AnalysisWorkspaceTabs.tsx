@@ -458,7 +458,7 @@ export function AnalysisWorkspaceTabs() {
         style={{
           display: "flex",
           alignItems: "stretch",
-          minWidth: 150,
+          minWidth: 88,
           maxWidth: 230,
           background:
             dragTargetId === tab.id && draggedId !== tab.id
@@ -538,6 +538,7 @@ export function AnalysisWorkspaceTabs() {
       }}
     >
       <Box
+        className="cx-workspace-tab-list"
         style={{
           display: "flex",
           minWidth: 0,

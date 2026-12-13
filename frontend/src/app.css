@@ -8,16 +8,21 @@ body {
   margin: 0;
 }
 
+/* Wheel and touch gestures over the stationary chrome can reach the root. */
+html:has(.cx-shell) { overscroll-behavior-y: none; }
+
 .cx-shell {
-  --cx-frame: color-mix(in srgb, var(--mantine-primary-color-7) 1.5%, light-dark(#fafafb, #222224));
+  --cx-frame: color-mix(in srgb, var(--mantine-primary-color-7) 1.5%, light-dark(#f6f7fa, #202023));
   --cx-paper: light-dark(white, #1d1d21);
   --cx-gap: 0px;
   --cx-radius: 16px 0 0;
-  min-height: 100dvh;
+  /* Match the fixed caption and navigation, even during overscroll. */
+  position: fixed;
+  inset: 0;
   background-color: var(--cx-frame);
 }
 .cx-shell[data-workspace-style="inset"] {
-  --cx-frame: color-mix(in srgb, var(--mantine-primary-color-7) 2%, light-dark(#f8f8fa, #242426));
+  --cx-frame: color-mix(in srgb, var(--mantine-primary-color-7) 2%, light-dark(#f4f5f9, #212124));
   --cx-gap: 10px;
   --cx-radius: 15px;
 }
@@ -26,34 +31,40 @@ body {
    The tile is static. No live backdrop filter over the scrolling workspace. */
 @media (forced-colors: none) and (prefers-reduced-transparency: no-preference) {
   .cx-shell {
-    --cx-glass-tint: color-mix(in srgb, var(--mantine-primary-color-5) 7%, transparent);
+    --cx-glass-tint: color-mix(in srgb, var(--mantine-primary-color-5) 6%, transparent);
     background-image:
       url("./frame-grain.svg"),
-      linear-gradient(112deg, transparent 21%, light-dark(#fffffff2, #ffffff0f) 34%, transparent 49%),
-      radial-gradient(ellipse 42% 46% at 0% 60%, light-dark(#ffffffed, #ffffff0b), transparent),
+      linear-gradient(112deg, transparent 15%, light-dark(#fffffffa, #ffffff0d) 34%, transparent 53%),
+      radial-gradient(ellipse 42% 46% at 0% 60%, light-dark(#fffffffa, #ffffff09), transparent),
       radial-gradient(ellipse 36% 68% at 0% 0%, var(--cx-glass-tint), transparent),
       radial-gradient(ellipse 45% 36% at 86% 0%, var(--cx-glass-tint), transparent),
-      linear-gradient(to bottom, light-dark(#ffffff52, #ffffff04), transparent 36%, light-dark(#3734510b, #0000001f));
+      linear-gradient(to bottom, light-dark(#ffffff38, #ffffff03), transparent 36%, light-dark(#3734510e, #00000018));
   }
 }
 
 /* Paint behind the scrollport so its coordinate origin stays at x=0 for
    pinned columns and plot inspectors, including during sidebar transitions. */
-.cx-shell::before {
+.cx-shell::before,
+.cx-shell::after {
   content: "";
   position: fixed;
   inset: var(--app-shell-header-offset, 0px) var(--cx-gap) var(--cx-gap) var(--app-shell-navbar-offset, 0px);
-  background: var(--cx-paper);
-  border: 1px solid var(--app-shell-border-color);
-  border-width: 1px 0 0 1px;
   border-radius: var(--cx-radius);
   pointer-events: none;
   transition: left var(--app-shell-transition-duration) var(--app-shell-transition-timing-function);
 }
+.cx-shell::before { background: var(--cx-paper); }
+/* The full-bleed sticky bars cover the paper up to its edge. Paint the
+   hairline above the scrollport, below the mobile navigation and dialogs. */
+.cx-shell::after {
+  z-index: 1;
+  border: solid var(--app-shell-border-color);
+  border-width: 1px 0 0 1px;
+}
 .cx-shell[data-workspace-style="inset"]::before {
-  border-width: 1px;
   box-shadow: 0 2px 4px #15133a08;
 }
+.cx-shell[data-workspace-style="inset"]::after { border-width: 1px; }
 .cx-shell .cx-app-header,
 .cx-shell .cx-navigation { background: transparent; }
 /* Below AppShell's xs breakpoint the navigation covers the workspace. */
@@ -89,6 +100,7 @@ body {
   min-height: 0;
   padding-top: 0;
   overflow: auto;
+  overscroll-behavior-y: none;
 }
 
 .cx-caption {
@@ -303,30 +315,58 @@ body {
 /* Keep the recess inside the sticky row's height. The family toolbar
    below it uses that same height as its scroll offset. */
 .cx-workspace-tabs {
-  background: light-dark(#e9ebf0, #34343b);
-  border-top: 1px solid light-dark(#d5d9e2, #494950);
-  padding: 4px 0 0 5px;
-  box-shadow: inset 0 -1px var(--mantine-color-default-border);
+  /* Frost has an opaque base so scrolling labels never show through. */
+  background-color: color-mix(in srgb, light-dark(#d7d9e5, #404048) 26%, var(--cx-paper));
+  box-shadow: inset 0 -1px color-mix(in srgb, var(--mantine-color-default-border) 72%, transparent);
+  align-items: center;
+}
+@media (forced-colors: none) and (prefers-reduced-transparency: no-preference) {
+  .cx-workspace-tabs {
+    background-image:
+      linear-gradient(112deg, transparent 4%, light-dark(#ffffffde, #ffffff08) 38%, transparent 62%),
+      radial-gradient(ellipse 46% 200% at 91% 0%, var(--cx-glass-tint), transparent);
+  }
+}
+.cx-workspace-tab-list {
+  align-self: stretch;
+  padding: 5px 8px 0;
+  gap: 3px;
 }
 .cx-workspace-tab {
   position: relative;
-  border-radius: 8px 8px 0 0;
-  border-bottom: 2px solid transparent;
+  border-radius: 10px 10px 0 0;
+  color: light-dark(#555663, #b9b9c3);
   outline-offset: -2px;
 }
 .cx-workspace-tab:hover {
-  background: light-dark(#ffffff80, #ffffff0d);
+  background: light-dark(#3e31530d, #ffffff0d);
 }
 .cx-workspace-tab:is([aria-selected="true"], [data-active]) {
   background: var(--cx-paper);
-  border-bottom-color: var(--mantine-primary-color-6);
+  color: light-dark(var(--mantine-primary-color-8), var(--mantine-primary-color-2));
+  box-shadow: 0 -1px 2px light-dark(#211b4519, #00000032);
 }
-.cx-workspace-tab:not([data-active], [aria-selected="true"]):has(+ [aria-selected="false"])::after {
+[data-mantine-color-scheme="light"] .cx-workspace-tab:is([aria-selected="true"], [data-active]) {
+  /* Keep the channel accent clear of the two curved joins without resizing the tab. */
+  background-image: linear-gradient(var(--mantine-primary-color-6) 0 0);
+  background-position: center bottom;
+  background-size: calc(100% - 16px) 2px;
+  background-repeat: no-repeat;
+}
+.cx-workspace-tab:is([aria-selected="true"], [data-active])::before,
+.cx-workspace-tab:is([aria-selected="true"], [data-active])::after {
   content: "";
   position: absolute;
-  inset: 7px 0 7px auto;
-  border-right: 1px solid light-dark(#cbd0da, #55555d);
+  bottom: 0;
+  width: 8px;
+  height: 8px;
+  background: radial-gradient(circle at 0 0, transparent 7.5px, var(--cx-paper) 8px);
   pointer-events: none;
+}
+.cx-workspace-tab::before { left: -8px; }
+.cx-workspace-tab::after { right: -8px; transform: scaleX(-1); }
+@media (forced-colors: active) {
+  .cx-workspace-tab:is([aria-selected="true"], [data-active]) { border-bottom: 2px solid Highlight; }
 }
 
 .cx-analysis-family-bar {

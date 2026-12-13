@@ -28,6 +28,11 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.93 - 2026-12-13
+
+- Frost analysis tabs blend into the active page, with a colored underline in light mode. The outer frame is darker in dark mode and has a more visible frosted finish in light mode.
+- Keep the frame still when scrolling past the first or last cell and the workspace border visible alongside sticky controls.
+
 ## 0.29.0-alpha.92 - 2026-12-13
 
 - Add soft, borderless window button highlights, separate the open analysis tabs from the frame and make the matte finish more visible in both themes.

@@ -286,7 +286,9 @@ The application shell is an invariant:
   when collapsed. In browser mode keep the sidebar toggle in the action row.
 - Preserve 46 × 46 px caption hit areas. Only the 36 × 32 px inset highlight
   should change on hover. Keep the 41 px open-analysis strip inclusive of its
-  upper inset and border. The analysis family toolbar uses that exact offset.
+  upper inset. The analysis family toolbar uses that exact offset. The active
+  Frost tab joins the page with curved corners. In light mode, inset its 2 px
+  accent from the corners. Forced colors use a system highlight.
   When testing after changing tabs, measure the visible editor. Retained
   hidden editors still have their own family toolbars in the DOM.
 - The unzoomed `.cx-page-scroll` main area owns page scrolling below the full header.
@@ -299,7 +301,11 @@ The application shell is an invariant:
   Keep the main viewport anchored at x=0. The shell paints the paper behind it,
   and the clip follows the sidebar offset so sticky controls respect the corners.
   Use the inherited body color on sticky elements to match the paper in both modes.
-  The frame uses one static texture and soft highlights across the shell. Below
+  Full-width sticky bars can cover a border painted behind the scrollport.
+  Paint the outline over it with a pointer-transparent layer and keep the
+  paper behind it. Pin the textured shell to the viewport and suppress vertical
+  overscroll on the main scrollport and root. Verify with extra wheel input at
+  both limits of a long Cells table, including at 150% display scaling. Below
   the xs breakpoint, navigation overlays the page and needs an opaque background.
 - Verify theme changes with the production bundle. The default CSS target
   lowered `light-dark()` to Lightning CSS variables that Mantine's runtime
