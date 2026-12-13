@@ -22,16 +22,16 @@ class TimeSamplingTests(unittest.TestCase):
         y = np.tile(np.r_[np.linspace(2.8, 3.65, 75), np.linspace(3.55, 2.85, 25)], 650)
         current = np.tile(np.r_[np.ones(75), -np.ones(25)], 650)
         cfg = dict(view="voltage_current", x_axis="time", display_mode="consecutive", cycles=[])
+        turns = np.arange(650)[:, None] * 100 + [0, 74, 75]
+        valid = np.ones_like(t, bool)
         self.assertEqual(engine.time_capacity_display_budget(4000, 1200, 6), 2400)
         for limit, width in [(4000, 2400), (8000, 4800), (16000, 9600)]:
             self.assertEqual(engine.time_capacity_display_budget(limit, width, 6), limit)
-            take = engine.time_overview_indices(cfg, cycles, t, limit, np.ones_like(t, bool), [y, current])
+            take = engine.time_overview_indices(cfg, cycles, t, limit, valid, [y, current])
             self.assertTrue(np.all(np.diff(take) > 0))
             self.assertLessEqual(len(take), limit)
             self.assertEqual((take[0], take[-1]), (0, len(t) - 1))
-            self.assertTrue(np.isin(t[t % 100 == 74], take).all())
-            self.assertTrue(np.isin(t[t % 100 == 0], take).all())
-            self.assertTrue(np.isin(t[t % 100 == 75], take).all())
+            self.assertTrue(np.isin(turns, take).all())
 
     def test_balance_repeated_clocks_pulses_and_unequal_cycles(self):
         c = np.repeat([1, 4, 8], [31, 78, 201])

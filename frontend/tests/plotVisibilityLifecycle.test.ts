@@ -10,6 +10,12 @@ import { normalizePlotStyle } from "../src/features/analyses/editor/plotting/plo
 
 type Props = Record<string, any>;
 
+// Compile once, then give each mount a fresh VM and independent hook state.
+const compiled = ts.transpileModule(
+  readFileSync(new URL("../src/components/Plot.tsx", import.meta.url), "utf8"),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } },
+).outputText;
+
 /** Run the production wrapper with hooks and Plotly's actual update-event contract. */
 function makePlotHarness() {
   // Spec 122: the entrance runtime has its own tests; here it is a spy, so the wrapper's wiring
@@ -152,10 +158,6 @@ function makePlotHarness() {
       blockPlotlyLegendVisibility: () => false,
     },
   };
-  const source = readFileSync(new URL("../src/components/Plot.tsx", import.meta.url), "utf8");
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
-  }).outputText;
   const module = { exports: {} as { default?: (props: Props) => Props } };
   runInNewContext(compiled, {
     exports: module.exports,

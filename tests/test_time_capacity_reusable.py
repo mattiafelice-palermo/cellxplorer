@@ -160,9 +160,19 @@ class ReusableTimeCapacityTests(unittest.TestCase):
         self.assertEqual(self.compute(self.spec)["cell_traces"], expected["cell_traces"])
 
     def test_memory_and_disk_limits_and_oversized_sources(self):
-        reusable.prepare(self.db, self.spec, None)
-        jobs, request = self.jobs()
+        # Resolve the full plan once and reuse it for the oversized-source check.
+        full = deepcopy(self.spec)
+        full["computation"]["time_capacity"].update(cycle_end=None, cycles=[])
+        jobs, request = self.jobs(full)
         keys = [reusable.artifact_key(job, request) for job in jobs]
+        # Exercise eviction on real files with minimal valid arrays. Full
+        # source preparation and range parity have their own integration test.
+        self.assertEqual(len(set(keys)), 2)
+        for key in keys:
+            stream = BytesIO()
+            np.savez(stream, identity=np.array(key), cycle=[1], source_cycle=[1],
+                     time_s=[0.0], voltage_v=[3.5], current_ma=[1.0])
+            self.assertTrue(reusable.store_arrays(key, stream.getvalue()))
         reusable.clear_memory()
         with patch.object(reusable, "MEMORY_LIMIT_ENTRIES", 1):
             for key in keys:
@@ -171,7 +181,8 @@ class ReusableTimeCapacityTests(unittest.TestCase):
         reusable.clear_memory()
         with patch.object(reusable, "MEMORY_LIMIT_BYTES", 1):
             self.assertIsNone(reusable.load_arrays(keys[0]))
-        with patch.object(reusable, "MAX_ARRAY_BYTES", 1), \
+        with patch.object(workers, "_build_jobs", return_value=(jobs, request, None)), \
+             patch.object(reusable, "MAX_ARRAY_BYTES", 1), \
              patch.object(workers, "_materialize_read", side_effect=AssertionError("oversized read")):
             self.assertEqual(reusable.prepare(self.db, self.spec, None)["skipped"], 2)
         with analysis_cache._lock:

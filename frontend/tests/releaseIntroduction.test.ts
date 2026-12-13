@@ -6,6 +6,14 @@ import ts from "typescript";
 
 type Node = { type: any; props: Record<string, any> };
 
+const compiled = new Map<string, string>();
+for (const file of ["releaseContent.ts", "ReleaseExample.tsx", "ReleaseIntroduction.tsx"]) {
+  compiled.set(file, ts.transpileModule(
+    readFileSync(new URL("../src/components/" + file, import.meta.url), "utf8"),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } },
+  ).outputText);
+}
+
 function harness() {
   const slots: any[] = [];
   let cursor = 0, closes = 0, choices = 0;
@@ -32,12 +40,8 @@ function harness() {
     "./ReleaseIntroduction.module.css": { default: new Proxy({}, { get: (_, key) => key }) },
   };
   function load(file: string) {
-    const source = ts.transpileModule(
-      readFileSync(new URL("../src/components/" + file, import.meta.url), "utf8"),
-      { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } },
-    ).outputText;
     const exports: any = {};
-    runInNewContext(source, {
+    runInNewContext(compiled.get(file)!, {
       exports, require: (name: string) => {
         assert.ok(name in modules, "No API or native dependency: " + name);
         return modules[name];

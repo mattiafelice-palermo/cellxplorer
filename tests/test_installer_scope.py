@@ -13,11 +13,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class InstallerScopeTests(unittest.TestCase):
-    def setUp(self):
-        self.nsis = (ROOT / "src-tauri/cellxplorer-installer.nsi").read_text()
-        self.scope = (ROOT / "src-tauri/installation_scope.nsh").read_text()
-        self.rust = (ROOT / "src-tauri/src/installation_scope.rs").read_text()
-        self.updates = (ROOT / "src-tauri/src/app_updates.rs").read_text()
+    @classmethod
+    def setUpClass(cls):
+        cls.nsis = (ROOT / "src-tauri/cellxplorer-installer.nsi").read_text()
+        cls.scope = (ROOT / "src-tauri/installation_scope.nsh").read_text()
+        cls.rust = (ROOT / "src-tauri/src/installation_scope.rs").read_text()
+        cls.updates = (ROOT / "src-tauri/src/app_updates.rs").read_text()
 
     def test_fresh_manifest_is_user_and_explicit_machine_action_elevates(self):
         conf = json.loads((ROOT / "src-tauri/tauri.conf.json").read_text())
@@ -162,15 +163,17 @@ class InstallerScopeTests(unittest.TestCase):
         script = (ROOT / 'src-tauri/restart_application.ps1').read_text()
         function = script.split('function Quote-Argument', 1)[1].split('$quoted =', 1)[0]
         values = ['simple', '', 'space & ` $(literal)', 'quote"backslash\\', 'end\\', 'Unicode €日本', '/CXALLUSERS']
-        data = json.dumps(values, ensure_ascii=False).replace("'", "''")
+        # Windows arguments cannot contain NUL. Use it to frame the strings
+        # without loading PowerShell's JSON cmdlets for this tiny round trip.
+        data = base64.b64encode('\0'.join(values).encode()).decode('ascii')
         command = (
             "function Quote-Argument" + function
             + "\n$phaseWatch = [Diagnostics.Stopwatch]::StartNew()"
             + "\n[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)"
-            + "\n$phase = 'convert-from-json'"
+            + "\n$phase = 'decode-arguments'"
             + "\n[Console]::Error.WriteLine(('phase={0}; elapsed_ms={1:N0}' -f $phase, $phaseWatch.Elapsed.TotalMilliseconds))"
             + "\n[Console]::Error.Flush()"
-            + f"\n$values = ConvertFrom-Json -InputObject '{data}'"
+            + f"\n$values = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{data}')).Split([char]0)"
             + "\n$phase = 'quote-arguments'"
             + "\n[Console]::Error.WriteLine(('phase={0}; elapsed_ms={1:N0}' -f $phase, $phaseWatch.Elapsed.TotalMilliseconds))"
             + "\n[Console]::Error.Flush()"
@@ -179,11 +182,11 @@ class InstallerScopeTests(unittest.TestCase):
             + "\n$workWatch.Stop()"
             + "\n$quoteWorkMs = $workWatch.Elapsed.TotalMilliseconds"
             + "\nif ($quoteWorkMs -gt 10000) { [Console]::Error.WriteLine(('phase=quote-arguments-exceeded; elapsed_ms={0:N0}' -f $quoteWorkMs)); exit 124 }"
-            + "\n$phase = 'emit-json'"
+            + "\n$phase = 'emit-arguments'"
             + "\n[Console]::Error.WriteLine(('phase={0}; elapsed_ms={1:N0}' -f $phase, $phaseWatch.Elapsed.TotalMilliseconds))"
             + "\n[Console]::Error.Flush()"
-            + "\n$payload = @{ quoted = $quoted; quote_work_ms = $quoteWorkMs }"
-            + "\n[Console]::WriteLine((ConvertTo-Json -InputObject $payload -Compress))"
+            + "\n[Console]::WriteLine($workWatch.Elapsed.Ticks)"
+            + "\n[Console]::Write([string]::Join([char]0, [string[]]$quoted))"
         )
         encoded_command = base64.b64encode(command.encode('utf-16le')).decode('ascii')
         process_startup_timeout_seconds = 30
@@ -218,9 +221,9 @@ class InstallerScopeTests(unittest.TestCase):
             0,
             f'stdout={result.stdout[-2000:]!r}; stderr={result.stderr[-2000:]!r}',
         )
-        payload = json.loads(result.stdout)
-        quoted = payload['quoted']
-        quote_work_ms = float(payload['quote_work_ms'])
+        ticks, arguments = result.stdout.split('\n', 1)
+        quoted = arguments.split('\0')
+        quote_work_ms = int(ticks) / 10_000
         self.assertLessEqual(quote_work_ms, 10_000, f'PowerShell quoting exceeded 10s: {result.stderr}')
         count = ctypes.c_int()
         parser = ctypes.windll.shell32.CommandLineToArgvW
