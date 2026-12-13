@@ -161,6 +161,78 @@ class ProtocolAnalysisSafetyTests(unittest.TestCase):
             with self.assertRaises(HTTPException):
                 read_view(request, reopened)
 
+    def test_interactive_view_recomputes_complete_entries_and_withholds_publication(self):
+        import json
+        from app.models import ReplicateGroup, ReplicateGroupCell
+        from app.services import cycles_compute
+
+        self._registered_sources()
+        self.db.add(ReplicateGroup(id=7, name="Pair"))
+        self.db.add_all([ReplicateGroupCell(group_id=7, cell_id=i) for i in (self.single.id, self.multi.id)])
+        self.db.commit()
+        spec = analysis_engine.default_spec("Study")
+        entries = [{"kind": "cell", "ref_id": self.single.id}, {"kind": "replicate_group", "ref_id": 7},
+                   {"kind": "cell", "ref_id": 999, "label_override": "Deleted"}]
+        spec["selection"]["entries"] = entries
+        revision = analyses._require_ready(self.db, spec)
+        request = analyses.ComputeRequest(spec=spec, expected_source_revision=revision, display_available=True)
+        seen = []
+
+        def compute(db, selected, *args, **kwargs):
+            active = selected["selection"]["entries"]
+            seen.append(active)
+            if len(active) > 1:
+                return {"badges": [{"kind": "cache_missing", "cell_id": self.multi.id}, {"kind": "missing_reference"}],
+                        "series": ["unfinished"]}
+            return {"badges": [{"kind": "source_offline", "cell_id": self.single.id}], "series": ["complete"]}
+
+        # Exercise the actual revision guard, selection and publication paths.
+        # The worker is synthetic, so use deterministic keys and avoid fetching
+        # parser metadata for each of the five forced cache misses.
+        def key(db, family, selected, *args, **kwargs):
+            return "full" if len(selected["selection"]["entries"]) > 1 else "available"
+
+        with (patch.object(analysis_engine, "canonical_cycling_capability", return_value=None),
+              patch.object(analyses.analysis_cache, "result_key", key),
+              patch.object(analyses.analysis_cache, "load_result_body", return_value=None),
+              patch.object(analyses.analysis_cache, "load_result", return_value=None),
+              patch.object(analyses.analysis_cache, "store_result") as store,
+              patch.object(cycles_compute, "compute_cycles_miss", side_effect=compute)):
+            result = json.loads(analyses.compute_analysis(self.analysis.id, request, self.db).body)
+            self.assertEqual(seen, [entries, entries[:1]])
+            self.assertEqual(result["series"], ["complete"])
+            self.assertNotIn("data_signature", result)
+            self.assertEqual([b["kind"] for b in result["badges"]],
+                             ["source_offline", "sample_unavailable", "sample_unavailable"])
+            self.assertEqual(result["badges"][1]["cell_id"], self.multi.id)
+            self.assertEqual(result["badges"][2]["cell_name"], "Deleted")
+            self.assertEqual(store.call_count, 1)
+            self.assertEqual(store.call_args.args[:2], ("cycles", "available"))
+            for option in ({"display_available": False}, {"save_provenance": True}, {"background": True}):
+                with self.assertRaises(HTTPException) as exc:
+                    analyses.compute_analysis(self.analysis.id, request.model_copy(update=option), self.db)
+                self.assertEqual(exc.exception.status_code, 409)
+            self.assertEqual(store.call_count, 1)
+
+    def test_dcir_protocols_can_read_previous_revision_after_a_failed_update(self):
+        from app.services import family_compute
+
+        _, _, source = self._registered_sources()
+        self.db.commit()
+        spec = analysis_engine.default_spec("DCIR")
+        spec["selection"]["entries"] = [{"kind": "cell", "ref_id": self.single.id}]
+        revision = analyses._require_ready(self.db, spec)
+        batch = analysis_refresh.RefreshBatch()
+        batch.begin(self.db, [{"id": source.id, "cell_id": self.single.id, "hash": source.hash}])
+        batch.finish(self.db, set())
+        request = analyses.DcirProtocolRequest(spec=spec, expected_source_revision=revision)
+        with patch.object(family_compute, "dcir_protocol_candidates", return_value={"protocols": []}):
+            self.assertEqual(analyses.get_dcir_protocols(self.analysis.id, request, self.db).status_code, 200)
+            with self.assertRaises(HTTPException) as refused:
+                analyses.get_dcir_protocols(self.analysis.id, request.model_copy(update={"expected_source_revision": None}), self.db)
+            self.assertEqual(refused.exception.status_code, 409)
+            self.assertEqual(refused.exception.detail["code"], "source_update_failed")
+
     def test_support_predicate_reports_only_multi_source_cells(self):
         detail = analysis_engine.protocol_analysis_guard(
             self.db,

@@ -163,61 +163,6 @@ class AnalysisUpdatesTests(unittest.TestCase):
                 analysis_refresh.require_complete(result)
             self.assertEqual(caught.exception.detail["code"], "source_data_incomplete")
 
-    def test_interactive_view_recomputes_complete_entries_and_withholds_publication(self):
-        import json
-        from app.services import cycles_compute
-
-        self.db.add(ReplicateGroup(id=7, name="Pair"))
-        self.db.add_all([ReplicateGroupCell(group_id=7, cell_id=i) for i in (1, 2)])
-        self.db.commit()
-        spec = analyses.engine.default_spec("Study")
-        entries = [{"kind": "cell", "ref_id": 1}, {"kind": "replicate_group", "ref_id": 7},
-                   {"kind": "cell", "ref_id": 999, "label_override": "Deleted"}]
-        spec["selection"]["entries"] = entries
-        revision = analyses._require_ready(self.db, spec)
-        request = analyses.ComputeRequest(spec=spec, expected_source_revision=revision, display_available=True)
-        seen = []
-
-        def compute(db, selected, *args, **kwargs):
-            active = selected["selection"]["entries"]
-            seen.append(active)
-            if len(active) > 1:
-                return {"badges": [{"kind": "cache_missing", "cell_id": 2}, {"kind": "missing_reference"}],
-                        "series": ["unfinished"]}
-            return {"badges": [{"kind": "source_offline", "cell_id": 1}], "series": ["complete"]}
-
-        with (patch.object(analyses.analysis_cache, "load_result_body", return_value=None),
-              patch.object(analyses.analysis_cache, "load_result", return_value=None),
-              patch.object(analyses.analysis_cache, "store_result") as store,
-              patch.object(cycles_compute, "compute_cycles_miss", side_effect=compute)):
-            result = json.loads(analyses.compute_analysis(1, request, self.db).body)
-            self.assertEqual(seen, [entries, entries[:1]])
-            self.assertEqual(result["series"], ["complete"])
-            self.assertNotIn("data_signature", result)
-            self.assertEqual([b["kind"] for b in result["badges"]],
-                             ["source_offline", "sample_unavailable", "sample_unavailable"])
-            self.assertEqual(result["badges"][1]["cell_id"], 2)
-            self.assertEqual(result["badges"][2]["cell_name"], "Deleted")
-            self.assertEqual(store.call_count, 1)
-            for option in ({"display_available": False}, {"save_provenance": True}, {"background": True}):
-                with self.assertRaises(HTTPException) as exc:
-                    analyses.compute_analysis(1, request.model_copy(update=option), self.db)
-                self.assertEqual(exc.exception.status_code, 409)
-            self.assertEqual(store.call_count, 1)
-
-    def test_dcir_protocols_can_read_previous_revision_after_a_failed_update(self):
-        from app.services import family_compute
-
-        spec = analyses.engine.default_spec("DCIR")
-        spec["selection"]["entries"] = [{"kind": "cell", "ref_id": 1}]
-        revision = analyses._require_ready(self.db, spec)
-        self._begin(1).finish(self.db, set())
-        request = analyses.DcirProtocolRequest(spec=spec, expected_source_revision=revision)
-        with patch.object(family_compute, "dcir_protocol_candidates", return_value={"protocols": []}):
-            self.assertEqual(analyses.get_dcir_protocols(1, request, self.db).status_code, 200)
-            with self.assertRaises(HTTPException):
-                analyses.get_dcir_protocols(1, request.model_copy(update={"expected_source_revision": None}), self.db)
-
     def test_refinement_requires_complete_inputs_even_with_an_unchanged_overview(self):
         import json
 
