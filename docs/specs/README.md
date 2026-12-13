@@ -1,5 +1,9 @@
 # Feature specs
 
+- [137 — Plot navigation, axis ranges, search refresh and Processing failures](137-plot-navigation-and-search-refresh.md).
+  **Plan.** Cancel and size zoom boxes precisely, isolate current ranges, allow signed bounds,
+  control startup folder walks and acknowledge failures without losing job details.
+
 - [136 — Alpha startup, analysis readiness and cycle navigation](136-alpha-startup-and-analysis-readiness.md).
   **Implemented for Alpha.96.** [Review and measurements for all six reports](reviews/136-alpha-startup-and-analysis-readiness-review.md) · [Review cycle](136-agent-coordination.md).
   The original startup timings and the source of the additional cache writes remain unconfirmed.
