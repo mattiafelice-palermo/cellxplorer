@@ -185,7 +185,11 @@ class AnalysisCacheTests(_CacheRootCase):
         self.assertEqual(merged["thumbnail"], artifact["thumbnail"])
         self.assertEqual(merged["svg"], refreshed["svg"])
 
+        legacy = analysis_cache._ARTIFACTS / "previous" / "7" / "old.json.gz"
+        legacy.parent.mkdir(parents=True)
+        legacy.touch()
         analysis_cache.delete_analysis_artifacts(7)
+        self.assertFalse(legacy.exists())
         self.assertIsNone(analysis_cache.load_artifact(7, "plot-one", "signature-a"))
         self.assertIsNone(analysis_cache.load_thumbnail(7, "plot-one", "signature-a"))
         self.assertIsNone(

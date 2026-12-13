@@ -131,55 +131,6 @@ class AnalysisUpdatesTests(unittest.TestCase):
         peer.finish(self.db, {2})
         self.assertIsNone(analysis_refresh.snapshot(self.db, group)["status"])
 
-    def test_configuration_save_during_adoption_preserves_provenance_and_blocks_exports(self):
-        analysis = self.db.get(Analysis, 1)
-        selection = {"entries": [{"kind": "cell", "ref_id": i} for i in (1, 2)]}
-        analysis.spec = {"selection": selection}
-        analysis.provenance = {"calc_version": "prior"}
-        self.db.commit()
-        previous = analyses._require_ready(self.db, analysis.spec)
-        batch = self._begin(1, 2)
-        self.db.get(SourceFile, 1).hash = "a" * 64
-        self.db.commit()
-        modified = analysis.modified_at.isoformat()
-        plot = {"id": "p", "tab": "cycles", "name": "Edited", "presentation": {"cycles_x_axis": "fec"}}
-        edit = analyses.AnalysisUpdate(configuration_only=True, expected_modified_at=modified,
-                                       title="Renamed", spec={"selection": selection, "saved_plots": [plot]})
-        saved = analyses.update_analysis(1, edit, self.db)
-        self.assertEqual(saved["source_snapshot"]["status"], "preparing_data")
-        self.db.refresh(analysis)
-        self.assertEqual(analysis.title, "Renamed")
-        self.assertEqual(analysis.spec["saved_plots"], [plot])
-        self.assertEqual(analysis.provenance, {"calc_version": "prior"})
-        with self.assertRaises(HTTPException) as conflict:
-            analyses.update_analysis(1, edit, self.db)
-        self.assertEqual(conflict.exception.detail["code"], "analysis_changed")
-        for endpoint, args in (
-            (analyses.export_time_capacity_data, (1, SimpleNamespace(spec=analysis.spec))),
-            (analyses.export_portable_analysis, (1, SimpleNamespace())),
-            (analyses.store_plot_artifact, (1, "p", SimpleNamespace())),
-        ):
-            with self.subTest(endpoint=endpoint.__name__), self.assertRaises(HTTPException) as blocked:
-                endpoint(*args, db=self.db)
-            self.assertEqual(blocked.exception.detail["code"], "source_update_pending")
-        batch.finish(self.db, {1, 2})
-        with self.assertRaises(HTTPException) as stale:
-            analyses.export_time_capacity_data(
-                1, SimpleNamespace(spec=analysis.spec, expected_source_revision=previous), db=self.db)
-        self.assertEqual(stale.exception.status_code, 409)
-        self.assertNotEqual(analyses._require_ready(self.db, analysis.spec), previous)
-
-    def test_obsolete_previous_plot_route_is_absent_and_legacy_image_is_discarded(self):
-        from app.services import analysis_cache
-
-        self.assertFalse(any("/previous-plot/" in route.path for route in analyses.router.routes))
-        with tempfile.TemporaryDirectory() as temp, patch.object(analysis_cache, "_ARTIFACTS", Path(temp)):
-            image = Path(temp) / "previous" / "1" / "old.json.gz"
-            image.parent.mkdir(parents=True)
-            image.touch()
-            analysis_cache.delete_analysis_artifacts(1)
-            self.assertFalse(image.exists())
-
     def test_older_request_finishing_after_a_second_update_cannot_publish(self):
         spec = {"selection": {"entries": [{"kind": "cell", "ref_id": 1}]}}
         start = analysis_refresh.snapshot(self.db, spec)["revision"]
@@ -494,6 +445,50 @@ class AnalysisUpdatesTests(unittest.TestCase):
             self.assertEqual(coordinator.analysis_activity_states({1})[1], "ready")
         finally:
             background_jobs.clear_jobs()
+
+
+class RecipeSaveTests(unittest.TestCase):
+    def test_configuration_only_save_preserves_provenance_and_export_guard(self):
+        # Exercise the route boundary without loading the scientific engine.
+        # The two-Cell notice test above exercises the real pending batch.
+        from datetime import datetime
+        from unittest.mock import Mock
+
+        row = SimpleNamespace(id=1, title="Original", folder_id=None, modified_at=datetime(2026, 1, 1),
+                              provenance={"calc_version": "prior"}, spec={})
+        db = Mock(info={})
+        db.get.return_value = row
+        plot = {"id": "p", "tab": "cycles", "name": "Edited", "presentation": {"cycles_x_axis": "fec"}}
+        edit = analyses.AnalysisUpdate(configuration_only=True, expected_modified_at=row.modified_at.isoformat(),
+                                       title="Renamed", spec={"saved_plots": [plot]})
+        pending = HTTPException(409, detail={"code": "source_update_pending"})
+        with (patch.object(analyses, "analysis_name_exists", return_value=False),
+              patch.object(analyses, "engine", SimpleNamespace(now_iso=lambda: "2026-01-02", CanonicalCyclingUnavailable=RuntimeError)),
+              patch.object(analyses, "analysis_dict", return_value={}),
+              patch.object(analyses, "_require_ready", side_effect=pending) as require):
+            analyses.update_analysis(1, edit, db)
+            db.commit.assert_called_once()
+            require.assert_not_called()
+            self.assertEqual(row.title, "Renamed")
+            self.assertEqual(row.spec["saved_plots"], [plot])
+            self.assertEqual(row.provenance, {"calc_version": "prior"})
+            with self.assertRaises(HTTPException) as conflict:
+                analyses.update_analysis(1, edit, db)
+            self.assertEqual(conflict.exception.detail["code"], "analysis_changed")
+            for endpoint, args in (
+                (analyses.export_time_capacity_data, (1, SimpleNamespace(spec=row.spec))),
+                (analyses.export_portable_analysis, (1, SimpleNamespace())),
+                (analyses.store_plot_artifact, (1, "p", SimpleNamespace())),
+                (analyses.update_analysis, (1, analyses.AnalysisUpdate(
+                    spec=row.spec, configuration_only=True, expected_source_revision="older"))),
+            ):
+                with self.subTest(endpoint=endpoint.__name__), self.assertRaises(HTTPException) as blocked:
+                    endpoint(*args, db=db)
+                self.assertIs(blocked.exception, pending)
+            db.commit.assert_called_once()
+
+    def test_obsolete_previous_plot_route_is_absent(self):
+        self.assertFalse(any("/previous-plot/" in route.path for route in analyses.router.routes))
 
 
 if __name__ == "__main__":
