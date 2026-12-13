@@ -587,6 +587,19 @@ class CheckAndUpdateJobTests(_JobCase):
         observed = []
         from app.services import analysis_refresh
 
+        # Both recordings carry identical measurements in different ZIPs.
+        # Keep both real source reads, registrations and publications, but
+        # calculate the same summary only once for this ordering test.
+        calculate = cache.calc.per_cycle
+        summaries = []
+
+        def summarize(raw):
+            if not summaries:
+                summaries.append((raw.copy(), calculate(raw)))
+            frame, summary = summaries[0]
+            pd.testing.assert_frame_equal(raw, frame)
+            return summary.copy()
+
         def allow_overlap():
             # The scheduler has a changed file and a check still in flight.
             # On battery the decision itself releases that check.
@@ -611,6 +624,7 @@ class CheckAndUpdateJobTests(_JobCase):
         job, _enqueue, _unchanged = self.run_job([
             patch.object(library, "_source_check_worker", worker),
             patch.object(scanner, "update_source_from_path", update),
+            patch.object(cache.calc, "per_cycle", summarize),
             patch.object(library.power_state, "boost_allowed", allow_overlap),
             patch.object(library, "cell_source_check_worker_count", lambda *a, **k: 3),
         ])

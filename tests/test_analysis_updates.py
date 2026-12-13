@@ -35,18 +35,17 @@ class AnalysisUpdatesTests(unittest.TestCase):
         cls.addClassCleanup(cls.engine.dispose)
         cls.factory = sessionmaker(bind=cls.engine, expire_on_commit=False)
         copy_schema(cls.engine, Base.metadata)
-        db = cls.factory()
-        db.add_all([Cell(id=1, name="Cell A"), Cell(id=2, name="Cell B"),
-                    Analysis(id=1, title="Cycling", spec={}), Analysis(id=2, title="Bump", spec={})])
-        for i in (1, 2):
-            db.add_all([Test(id=i, cell_id=i, name=f"internal {i}"),
-                        SourceFile(id=i, hash=str(i) * 64, path=f"missing-{i}.ndax",
-                                   filename=f"{i}.ndax", size=10, ext="ndax", parse_status="parsed")])
-        db.flush()
-        db.add_all([TestFile(test_id=i, file_id=i, position=0) for i in (1, 2)])
-        db.commit()
-
-        db.close()
+        with cls.engine.begin() as conn:
+            conn.execute(Cell.__table__.insert(), [{"id": 1, "name": "Cell A"}, {"id": 2, "name": "Cell B"}])
+            conn.execute(Analysis.__table__.insert(), [
+                {"id": 1, "title": "Cycling", "spec": {}}, {"id": 2, "title": "Bump", "spec": {}}])
+            conn.execute(Test.__table__.insert(), [
+                dict(id=i, cell_id=i, name=f"internal {i}") for i in (1, 2)])
+            conn.execute(SourceFile.__table__.insert(), [
+                dict(id=i, hash=str(i) * 64, path=f"missing-{i}.ndax", filename=f"{i}.ndax",
+                     size=10, ext="ndax", parse_status="parsed") for i in (1, 2)])
+            conn.execute(TestFile.__table__.insert(), [
+                dict(test_id=i, file_id=i, position=0) for i in (1, 2)])
         cls.seed = sqlite3.connect(":memory:")
         cls.addClassCleanup(cls.seed.close)
         with cls.engine.connect() as conn:
@@ -75,13 +74,15 @@ class AnalysisUpdatesTests(unittest.TestCase):
 
     def test_first_notice_cannot_publish_half_of_a_two_cell_update(self):
         spec = {"selection": {"entries": [{"kind": "cell", "ref_id": i} for i in (1, 2)]}}
-        self.db.get(Analysis, 1).spec = spec
+        analysis = self.db.get(Analysis, 1)
+        analysis.spec = spec
         self.db.commit()
         first = self._begin(1, 2)
         self.db.get(SourceFile, 1).hash = "a" * 64
         self.record()
-        self.assertEqual(self.read()[0]["analyses"][0]["status"], "preparing_data")
-        self.assertIsNone(self.read()[0]["analyses"][0]["added_cycles"])
+        notice = self.read()[0]["analyses"][0]
+        self.assertEqual(notice["status"], "preparing_data")
+        self.assertIsNone(notice["added_cycles"])
         req = SimpleNamespace(spec=spec)
         for endpoint, args in (
             (analyses.compute_time_capacity_analysis, (1, req)),
@@ -99,9 +100,11 @@ class AnalysisUpdatesTests(unittest.TestCase):
         for service in (cycles_compute.compute_cycles_result, time_capacity_compute.compute_overview_result):
             with self.assertRaises(analysis_engine.CanonicalCyclingUnavailable):
                 service(self.db, spec)
-        self.assertEqual(self.db.get(Analysis, 1).title, "Cycling")
-        self.db.get(SourceFile, 2).hash = "b" * 64
-        self.db.get(SourceFile, 2).cycle_count = 45
+        self.db.refresh(analysis)
+        self.assertEqual(analysis.title, "Cycling")
+        second = self.db.get(SourceFile, 2)
+        second.hash = "b" * 64
+        second.cycle_count = 45
         self.db.commit()
         first.finish(self.db, {1, 2})
         self.assertEqual(self.read()[0]["analyses"][0]["status"], "ready")
@@ -226,14 +229,19 @@ class AnalysisUpdatesTests(unittest.TestCase):
             request_generation="zoom", expected_source_revision=analyses._require_ready(self.db, spec))
         missing = {"badges": [{"kind": "continuation_source_missing"}], "cell_traces": []}
         complete = {"badges": [], "cell_traces": [{"cycle": [1, 2, 3]}]}
-        with patch.object(analyses.engine, "compute_time_capacity", side_effect=[missing, complete]):
+        # Both requests target one known overview. Check its exact identity
+        # survives the retry and is never attached to the incomplete result.
+        with (patch.object(analyses.analysis_cache, "time_capacity_keys", return_value=("source", "overview")),
+              patch.object(analyses.engine, "compute_time_capacity", side_effect=[missing, complete])):
             with self.assertRaises(HTTPException) as caught:
                 analyses.refine_time_capacity_analysis(1, request, self.db)
             self.assertEqual(caught.exception.status_code, 409)
             self.assertEqual(caught.exception.detail["code"], "source_data_incomplete")
             self.assertNotIn("overview_data_signature", missing)
             result = json.loads(analyses.refine_time_capacity_analysis(1, request, self.db).body)
-        self.assertEqual(result["overview_data_signature"], result["data_signature"])
+        self.assertEqual(result["overview_data_signature"], "overview")
+        self.assertEqual(result["data_signature"], "overview")
+        self.assertEqual(result["source_data_signature"], "source")
         self.assertEqual(result["request_generation"], "zoom")
         self.assertEqual(result["cell_traces"], complete["cell_traces"])
 

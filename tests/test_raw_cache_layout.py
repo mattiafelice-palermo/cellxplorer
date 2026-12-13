@@ -201,22 +201,24 @@ class RawCacheLayoutTests(unittest.TestCase):
         summary = cache.cycles_path(self.FILE_HASH, identity)
         summary.parent.mkdir(parents=True, exist_ok=True)
         summary.touch()
-        for matching in (True, False):
-            with (patch.object(cache.incremental_build, "parse", return_value=(frame, None)),
-                  patch.object(cache.incremental_build, "remember"),
-                  patch.object(calc, "per_cycle", return_value=cycles),
-                  patch.object(pd, "read_parquet", return_value=cycles.copy() if matching else cycles.iloc[:0]),
-                  patch.object(cache, "_publish_optimized_raw") as raw_write,
-                  patch.object(cache, "_write_atomic") as cycle_write,
-                  self.assertLogs(cache.logger, "INFO") as records):
-                cache._build_verified(self.FILE_HASH, path, "safe", None, identity, False,
-                                      cache._CacheBuild(False, None))
-            self.assertIn(f"reason=restore_raw raw=1 cycles={int(not matching)}", " ".join(records.output))
-            raw_write.assert_called_once()
-            if matching:
-                cycle_write.assert_not_called()
-            else:
-                cycle_write.assert_called_once_with(cycles, summary)
+        with (patch.object(cache.incremental_build, "parse", lambda *a, **kw: (frame, None)),
+              patch.object(cache.incremental_build, "remember", lambda *a, **kw: None),
+              patch.object(calc, "per_cycle", lambda raw: cycles),
+              patch.object(pd, "read_parquet", side_effect=[cycles.copy(), cycles.iloc[:0]]) as read,
+              patch.object(cache, "_publish_optimized_raw") as raw_write,
+              patch.object(cache, "_write_atomic") as cycle_write):
+            for matching in (True, False):
+                raw_write.reset_mock()
+                with self.assertLogs(cache.logger, "INFO") as records:
+                    cache._build_verified(self.FILE_HASH, path, "safe", None, identity, False,
+                                          cache._CacheBuild(False, None))
+                self.assertIn(f"reason=restore_raw raw=1 cycles={int(not matching)}", " ".join(records.output))
+                raw_write.assert_called_once()
+                read.assert_called_with(summary)
+                if matching:
+                    cycle_write.assert_not_called()
+                else:
+                    cycle_write.assert_called_once_with(cycles, summary)
 
     def test_preview_cache_build_defers_optional_time_capacity_artifact(self) -> None:
         frame = canonical_frame()
