@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import datetime, timezone
+from functools import wraps
+from inspect import signature
 import math
 from pathlib import Path
 import re
@@ -29,7 +31,7 @@ from starlette.background import BackgroundTask
 from ..db import get_db
 from ..models import Analysis, Cell, Folder, ReplicateGroup, ReplicateGroupCell
 from ..responses import fast_json
-from ..services import background_jobs
+from ..services import analysis_refresh, background_jobs
 from ..services.entity_ids import next_analysis_id
 from ..services.lazy_module import LazyModule
 from ..services import time_capacity_profiling
@@ -74,6 +76,62 @@ time_capacity_workers = LazyModule(_load_time_capacity_workers)
 portable_analysis = LazyModule(_load_portable_analysis)
 
 router = APIRouter(prefix="/api", tags=["analyses"])
+
+
+def _require_ready(db: Session, spec: dict, expected: str | None = None) -> str:
+    try:
+        return analysis_refresh.require_current(db, spec, expected)
+    except engine.CanonicalCyclingUnavailable as exc:
+        raise HTTPException(409, detail=exc.detail) from exc
+
+
+def _check_publication(db: Session) -> None:
+    pending = db.info.get("analysis_output")
+    if pending:
+        _require_ready(db, *pending)
+
+
+def _stable_output(endpoint):
+    """Cover both cache hits and misses, including files built during an update.
+
+    Check the actual selection requested (which may be an unsaved draft).
+    Revalidate before durable writes and after long work, before handing
+    the response to FastAPI. A newer batch may already have *finished*.
+    """
+    params = signature(endpoint, eval_str=True)
+
+    @wraps(endpoint)
+    def checked(*args, **kwargs):
+        bound = params.bind(*args, **kwargs).arguments
+        db = bound["db"]
+        req = bound.get("req")
+        spec = getattr(req, "spec", None)
+        if not spec:
+            analysis = db.get(Analysis, bound["analysis_id"])
+            if analysis is None:
+                raise HTTPException(404, "No such analysis")
+            spec = analysis.spec
+        revision = _require_ready(db, spec, getattr(req, "expected_source_revision", None))
+        db.info["analysis_output"] = (spec, revision)
+        try:
+            result = endpoint(*args, **kwargs)
+            try:
+                _check_publication(db)
+            except HTTPException:
+                if isinstance(result, FileResponse) and result.background is not None:
+                    Path(result.path).unlink(missing_ok=True)
+                raise
+            remember = db.info.get("remember_previous_plot")
+            if remember:
+                remember(revision)
+            return result
+        except engine.CanonicalCyclingUnavailable as exc:
+            raise HTTPException(409, detail=exc.detail) from exc
+        finally:
+            db.info.pop("remember_previous_plot", None)
+            db.info.pop("analysis_output", None)
+    checked.__signature__ = params
+    return checked
 
 
 def duplicate_title(db: Session, original: str) -> str:
@@ -305,6 +363,25 @@ class AnalysisCreate(BaseModel):
     entries: list[AnalysisSelectionEntryCreate] | None = None
 
 
+@router.post("/analysis-readiness")
+def analysis_readiness(entries: list[AnalysisSelectionEntryCreate], db: Session = Depends(get_db)):
+    """Refresh state for the editor's actual selection, including unsaved edits."""
+    spec = {"selection": {"entries": [entry.model_dump() for entry in entries]}}
+    return analysis_refresh.snapshot(db, spec)
+
+
+@router.get("/analyses/{analysis_id}/previous-plot/{plot_id}")
+def previous_analysis_plot(analysis_id: int, plot_id: str, db: Session = Depends(get_db)):
+    """Read-only fallback for an updating saved plot. Never a compute response."""
+    analysis = db.get(Analysis, analysis_id)
+    if analysis is None:
+        raise HTTPException(404, "No such analysis")
+    plot = next((p for p in analysis.spec.get("saved_plots", []) if p.get("id") == plot_id), None)
+    if not plot or not analysis_refresh.snapshot(db, analysis.spec)["status"]:
+        return {"previous": None}
+    return {"previous": analysis_cache.previous_plot(analysis, plot)}
+
+
 @router.post("/analyses")
 def create_analysis(req: AnalysisCreate, db: Session = Depends(get_db)):
     title = req.title.strip() or "Untitled analysis"
@@ -338,6 +415,9 @@ def create_analysis(req: AnalysisCreate, db: Session = Depends(get_db)):
         raise HTTPException(409, f'An analysis named "{title}" already exists in this folder')
     a = Analysis(id=next_analysis_id(db), title=title, spec=spec, folder_id=req.folder_id)
     db.add(a)
+    if req.spec is not None:
+        db.flush()
+        _require_ready(db, spec)
     db.commit()
     return analysis_dict(db, a, full=True)
 
@@ -379,6 +459,7 @@ def get_analysis(analysis_id: int, db: Session = Depends(get_db)):
 
 
 class AnalysisUpdate(BaseModel):
+    expected_source_revision: str | None = None
     title: str | None = None
     spec: dict | None = None
     folder_id: int | None = None
@@ -473,6 +554,14 @@ def _update_analysis(analysis_id: int, req: AnalysisUpdate, db: Session):
     elif req.folder_id is not None:
         a.folder_id = req.folder_id
     a.modified_at = datetime.now(timezone.utc)
+    if req.spec is not None:
+        # Take SQLite's write lock before the final compare and commit.
+        db.flush()
+        try:
+            _require_ready(db, req.spec, req.expected_source_revision)
+        except HTTPException:
+            db.rollback()
+            raise
     db.commit()
     return analysis_dict(db, a, full=True)
 
@@ -496,6 +585,7 @@ class TimeCapacityDefaultWindow(BaseModel):
 
 
 class ComputeRequest(BaseModel):
+    expected_source_revision: str | None = None
     spec: dict | None = None  # compute unsaved edits without persisting
     recompute: bool = False  # explicit: use current parser/calc versions
     cache_only: bool = False  # bounded speculative UI preparation; never compute on a miss
@@ -557,6 +647,7 @@ class TimeCapacityExportPlan(BaseModel):
 
 
 class TimeCapacityDataExportRequest(BaseModel):
+    expected_source_revision: str | None = None
     spec: dict
     viewport_width: int | None = Field(default=None, ge=240, le=10000)
     format: Literal["csv", "parquet"]
@@ -571,6 +662,8 @@ class TimeCapacityDataExportRequest(BaseModel):
 class TimeCapacityFigureExportRequest(BaseModel):
     """Spec 123 D8: rows for an image export, never cached or persisted."""
 
+    expected_source_revision: str | None = None
+    expected_source_data_signature: str | None = None
     spec: dict
     x_range: tuple[float, float] | None = None
     max_points_per_cell: int = Field(ge=1_000, le=250_000)
@@ -579,6 +672,7 @@ class TimeCapacityFigureExportRequest(BaseModel):
 class TimeCapacityRefinementRequest(BaseModel):
     """Ephemeral viewport refinement; never enters the result cache."""
 
+    expected_source_revision: str | None = None
     spec: dict
     viewport_x_min: float
     viewport_x_max: float
@@ -1039,6 +1133,7 @@ def _open_compute_job(
 
 
 @router.post("/analyses/{analysis_id}/compute-jobs")
+@_stable_output
 def create_analysis_compute_job(
     analysis_id: int,
     req: AnalysisComputeJobCreate,
@@ -1073,6 +1168,7 @@ def _reject_uncached_preload(req: ComputeRequest) -> None:
 
 
 @router.post("/analyses/{analysis_id}/compute")
+@_stable_output
 def compute_analysis(analysis_id: int, req: ComputeRequest, db: Session = Depends(get_db)):
     a = db.get(Analysis, analysis_id)
     if a is None:
@@ -1127,6 +1223,8 @@ def compute_analysis(analysis_id: int, req: ComputeRequest, db: Session = Depend
             )
             result["cache_status"] = "miss"
             result["data_signature"] = key
+            analysis_refresh.require_complete(result)
+            _check_publication(db)
             analysis_cache.store_result("cycles", key, result)
         result["data_signature"] = key
         _finish_job(job_id, cached=cached)
@@ -1137,11 +1235,14 @@ def compute_analysis(analysis_id: int, req: ComputeRequest, db: Session = Depend
         with _GUARDED_UPDATE_LOCK:
             # The computation can be long; check again before writing.
             _refuse_if_changed(db, a, req.expected_modified_at)
+            _check_publication(db)
             a.provenance = engine.build_provenance(result)
             if req.spec is not None:
                 req.spec["title"] = a.title
                 a.spec = req.spec
             a.modified_at = datetime.now(timezone.utc)
+            db.flush()
+            _check_publication(db)
             db.commit()
             if req.expected_modified_at is not None:
                 # Review 3: the editor's guarded Recompute takes its new write baseline from this
@@ -1155,6 +1256,7 @@ def compute_analysis(analysis_id: int, req: ComputeRequest, db: Session = Depend
 
 
 @router.post("/analyses/{analysis_id}/steps")
+@_stable_output
 def compute_steps_analysis(analysis_id: int, req: ComputeRequest, db: Session = Depends(get_db)):
     a = db.get(Analysis, analysis_id)
     if a is None:
@@ -1238,6 +1340,8 @@ def compute_steps_analysis(analysis_id: int, req: ComputeRequest, db: Session = 
             )
             result["cache_status"] = "miss"
             result["data_signature"] = key
+            analysis_refresh.require_complete(result)
+            _check_publication(db)
             analysis_cache.store_result("steps", key, result)
         result["data_signature"] = key
         _finish_job(job_id, cached=cached)
@@ -1248,6 +1352,7 @@ def compute_steps_analysis(analysis_id: int, req: ComputeRequest, db: Session = 
 
 
 @router.post("/analyses/{analysis_id}/dcir-protocols")
+@_stable_output
 def get_dcir_protocols(
     analysis_id: int,
     req: DcirProtocolRequest,
@@ -1274,6 +1379,7 @@ def get_dcir_protocols(
 
 
 @router.post("/analyses/{analysis_id}/dcir")
+@_stable_output
 def compute_dcir_analysis(
     analysis_id: int,
     req: ComputeRequest,
@@ -1361,6 +1467,8 @@ def compute_dcir_analysis(
             )
             result["cache_status"] = "miss"
             result["data_signature"] = key
+            analysis_refresh.require_complete(result)
+            _check_publication(db)
             analysis_cache.store_result("dcir", key, result)
         result["data_signature"] = key
         _finish_job(job_id, cached=cached)
@@ -1371,6 +1479,7 @@ def compute_dcir_analysis(
 
 
 @router.post("/analyses/{analysis_id}/chargeability")
+@_stable_output
 def compute_chargeability_analysis(
     analysis_id: int,
     req: ComputeRequest,
@@ -1461,6 +1570,8 @@ def compute_chargeability_analysis(
             )
             result["cache_status"] = "miss"
             result["data_signature"] = key
+            analysis_refresh.require_complete(result)
+            _check_publication(db)
             analysis_cache.store_result("chargeability", key, result)
         result["data_signature"] = key
         _finish_job(job_id, cached=cached)
@@ -1471,6 +1582,7 @@ def compute_chargeability_analysis(
 
 
 @router.post("/analyses/{analysis_id}/rate-capability")
+@_stable_output
 def compute_rate_capability_analysis(
     analysis_id: int,
     req: ComputeRequest,
@@ -1561,6 +1673,8 @@ def compute_rate_capability_analysis(
             )
             result["cache_status"] = "miss"
             result["data_signature"] = key
+            analysis_refresh.require_complete(result)
+            _check_publication(db)
             analysis_cache.store_result("rate_capability", key, result)
         result["data_signature"] = key
         _finish_job(job_id, cached=cached)
@@ -1571,6 +1685,7 @@ def compute_rate_capability_analysis(
 
 
 @router.post("/analyses/{analysis_id}/time-capacity/prepare")
+@_stable_output
 def prepare_time_capacity_analysis(analysis_id: int, req: ComputeRequest, db: Session = Depends(get_db)):
     """Prepare reusable arrays only; never save recipes or generate window results."""
     from ..services import time_capacity_reusable
@@ -1586,6 +1701,7 @@ def prepare_time_capacity_analysis(analysis_id: int, req: ComputeRequest, db: Se
 
 
 @router.post("/analyses/{analysis_id}/time-capacity")
+@_stable_output
 def compute_time_capacity_analysis(analysis_id: int, req: ComputeRequest, db: Session = Depends(get_db)):
     request_started = perf_counter()
     request_profile = time_capacity_profiling.new_request_profile() if req.profile else None
@@ -1639,6 +1755,7 @@ def compute_time_capacity_analysis(analysis_id: int, req: ComputeRequest, db: Se
                     request_context,
                     latest=req.default_window.latest,
                     maximum=req.default_window.maximum,
+                    use_source_extent=req.expected_source_revision is not None,
                 )
             if window is not None:
                 # The selection is unchanged, so the request context stays valid for the new spec.
@@ -1652,6 +1769,11 @@ def compute_time_capacity_analysis(analysis_id: int, req: ComputeRequest, db: Se
                 use_current_versions=req.recompute,
                 request_options=options,
                 request_context=request_context,
+            )
+        if (req.persist and req.compact and req.precision == "standard" and not req.cache_only
+                and not req.default_window and req.absolute_time_origin_cycle is None):
+            db.info["remember_previous_plot"] = lambda revision: analysis_cache.remember_overview(
+                a, spec, key, revision
             )
         # ``time_capacity_keys`` intentionally derives both values from one
         # owner-side fingerprint pass. Retain the historic profiling stage
@@ -1759,8 +1881,10 @@ def compute_time_capacity_analysis(analysis_id: int, req: ComputeRequest, db: Se
             result["cache_status"] = "miss"
             result["data_signature"] = key
             result["source_data_signature"] = source_data_signature
+            analysis_refresh.require_complete(result)
             with time_capacity_profiling.profiled_stage(request_profile, "result_cache_persistence"):
                 if req.persist:
+                    _check_publication(db)
                     store_result = analysis_cache.store_result
                     if request_profile is not None and getattr(store_result, "__name__", None) == "store_result":
                         store_result("time_capacity", key, result, profile=request_profile)
@@ -1796,6 +1920,7 @@ def compute_time_capacity_analysis(analysis_id: int, req: ComputeRequest, db: Se
 
 
 @router.post("/analyses/{analysis_id}/time-capacity/figure")
+@_stable_output
 def time_capacity_figure_export_data(
     analysis_id: int,
     req: TimeCapacityFigureExportRequest,
@@ -1824,6 +1949,14 @@ def time_capacity_figure_export_data(
     _guard_canonical_cycling(db, spec, request_context=request_context)
     from ..services import time_capacity_compute
 
+    # Saved-image export is two requests. Both can individually be current
+    # even when a whole source update completed between layout and detail.
+    if req.expected_source_data_signature is not None:
+        actual, _ = analysis_cache.time_capacity_keys(
+            db, spec, analysis.provenance, use_current_versions=False, request_context=request_context,
+        )
+        if actual != req.expected_source_data_signature:
+            raise HTTPException(409, "The data changed while preparing this image. Retry the export.")
     result = time_capacity_compute.compute_figure_rows(
         db,
         spec,
@@ -1833,10 +1966,12 @@ def time_capacity_figure_export_data(
         request_context=request_context,
         engine_module=engine,
     )
+    analysis_refresh.require_complete(result)
     return fast_json(result)
 
 
 @router.post("/analyses/{analysis_id}/time-capacity/export")
+@_stable_output
 def export_time_capacity_data(
     analysis_id: int,
     req: TimeCapacityDataExportRequest,
@@ -1873,6 +2008,7 @@ def export_time_capacity_data(
         compact=True,
         request_context=request_context,
     )
+    analysis_refresh.require_complete(result)
     suffix = f".{req.format}"
     with tempfile.NamedTemporaryFile(
         prefix="cellxplorer-time-capacity-",
@@ -1910,6 +2046,7 @@ def export_time_capacity_data(
 
 
 @router.post("/analyses/{analysis_id}/time-capacity/refine")
+@_stable_output
 def refine_time_capacity_analysis(
     analysis_id: int,
     req: TimeCapacityRefinementRequest,
@@ -2065,6 +2202,7 @@ def _guard_saved_plot_protocol_analysis(
 
 
 @router.get("/analyses/{analysis_id}/plot-artifacts/{plot_id}")
+@_stable_output
 def get_plot_artifact(
     analysis_id: int,
     plot_id: str,
@@ -2093,6 +2231,7 @@ def get_plot_artifact(
 
 
 @router.post("/analyses/{analysis_id}/plot-artifacts/{plot_id}/lookup")
+@_stable_output
 def lookup_plot_artifact(
     analysis_id: int,
     plot_id: str,
@@ -2120,6 +2259,7 @@ def lookup_plot_artifact(
 
 
 @router.post("/analyses/{analysis_id}/plot-artifacts/{plot_id}/thumbnail/lookup")
+@_stable_output
 def lookup_plot_thumbnail(
     analysis_id: int,
     plot_id: str,
@@ -2217,6 +2357,7 @@ def lookup_plot_thumbnail(
 
 
 @router.get("/analyses/{analysis_id}/plot-artifacts/{plot_id}/thumbnail/latest")
+@_stable_output
 def latest_plot_thumbnail(
     analysis_id: int,
     plot_id: str,
@@ -2265,6 +2406,7 @@ def latest_plot_thumbnail(
 
 
 @router.get("/analyses/{analysis_id}/plot-artifacts/{plot_id}/figure/latest")
+@_stable_output
 def latest_plot_figure(
     analysis_id: int,
     plot_id: str,
@@ -2296,6 +2438,7 @@ class PreviewThumbnailRequest(BaseModel):
 
 
 @router.post("/analyses/{analysis_id}/plot-artifacts/{plot_id}/preview-thumbnail")
+@_stable_output
 def store_preview_thumbnail(
     analysis_id: int,
     plot_id: str,
@@ -2316,6 +2459,7 @@ def store_preview_thumbnail(
     )
     if req.data_signature != current_data_signature:
         raise HTTPException(409, "This preview was drawn for older source data")
+    _check_publication(db)
     if not analysis_cache.add_preview_thumbnail(
         analysis_id,
         plot_id,
@@ -2328,6 +2472,7 @@ def store_preview_thumbnail(
 
 
 @router.post("/analyses/{analysis_id}/plot-artifacts/{plot_id}")
+@_stable_output
 def store_plot_artifact(
     analysis_id: int,
     plot_id: str,
@@ -2382,6 +2527,7 @@ def store_plot_artifact(
         "figure": req.figure,
         "summary": req.summary,
     }
+    _check_publication(db)
     analysis_cache.store_artifact(
         analysis_id,
         plot_id,
@@ -2389,6 +2535,9 @@ def store_plot_artifact(
         artifact,
         client_signature=req.signature,
         data_signature=validated_data_signature,
+    )
+    db.info["remember_previous_plot"] = lambda revision: analysis_cache.remember_saved_image(
+        analysis, saved_plot, req.svg, revision
     )
     # This plot is now prepared for its current data signature and revision;
     # idle warmup can leave it out of future queues.
@@ -2418,6 +2567,7 @@ class AnalysisDuplicateRequest(BaseModel):
 
 
 @router.post("/analyses/{analysis_id}/duplicate")
+@_stable_output
 def duplicate_analysis(
     analysis_id: int,
     req: AnalysisDuplicateRequest | None = None,
@@ -2448,6 +2598,8 @@ def duplicate_analysis(
         folder_id=target_folder_id,
     )
     db.add(copy)
+    db.flush()
+    _check_publication(db)
     db.commit()
     return analysis_dict(db, copy, full=True)
 
@@ -2557,6 +2709,7 @@ def portable_source_update(
 
 
 @router.post("/analyses/{analysis_id}/portable-export")
+@_stable_output
 def export_portable_analysis(
     analysis_id: int,
     req: PortableExportRequest,

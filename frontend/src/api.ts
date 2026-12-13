@@ -1,4 +1,5 @@
 import { withTokenOptions } from "./apiAuth";
+import { analysisDeadline, boundedAnalysisRead } from "./analysisRequest";
 import { secondsResultInDays } from "./plotTimeUnits";
 // Typed API client for the CellXplorer backend.
 import { addDebugEvent, describeRequestBody } from "./debug";
@@ -84,6 +85,12 @@ async function apiFetch(url: string, options: RequestInit | undefined, baseHeade
 }
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
+  const ms = analysisDeadline(url, options?.method ?? "GET");
+  return ms === undefined ? requestJson<T>(url, options) :
+    boundedAnalysisRead(ms, options?.signal, (signal) => requestJson<T>(url, { ...options, signal }));
+}
+
+async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
   const targetUrl = await apiUrl(url);
   const isFormData = options?.body instanceof FormData;
   const method = options?.method ?? "GET";

@@ -105,10 +105,11 @@ class SourcePlanMemoTests(unittest.TestCase):
 
     def test_busy_boundary_invalidates_memo_without_waiting(self):
         first = self.plan()
+        other = self.publish("c" * 64)
         locked, release = threading.Event(), threading.Event()
 
         def hold_boundary():
-            with cache._raw_layout_io_lock:
+            with cache._raw_layout_lock(self.ref.file_hash):
                 locked.set()
                 release.wait(5)
 
@@ -116,8 +117,10 @@ class SourcePlanMemoTests(unittest.TestCase):
         thread.start()
         try:
             self.assertTrue(locked.wait(2))
+            self.assertEqual(self.plan(other).path, first.path)
+            self.assertIsNotNone(cache.try_load_raw_layout_index(other.file_hash, other.parser_version))
             self.assertEqual(self.plan().path, "legacy")
-            self.assertEqual(planning.source_plan_memo_stats()["entries"], 0)
+            self.assertEqual(planning.source_plan_memo_stats()["entries"], 1)
         finally:
             release.set()
             thread.join(2)

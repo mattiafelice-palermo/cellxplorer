@@ -1,0 +1,220 @@
+# Spec 136 · Startup, analysis readiness and cycle navigation
+
+13 December 2026 · Windows · Alpha.95 source baseline `923e8e44`
+
+[Plan and acceptance criteria](../136-alpha-startup-and-analysis-readiness.md)
+
+## What the two reproductions establish
+
+The same three-cycle screen had two different causes in controlled runs. Neither needed a
+fault in the incremental reader. The original session did not capture the requested range,
+the displayed source revisions and the update state together, so its specific cause is unknown.
+
+| Experiment | Baseline | Section 3 change |
+|---|---|---|
+| Completed 12-cycle run, delay the library picker and start a draft from an update | First plot showed 1–3 with navigation pending, then 1–12 | First plotted frame showed 1–12 while the picker was still delayed |
+| Explicit saved subset of that run | 1–3 | 1–3 with navigation available |
+| Three recorded cycles | 1–3 | 1–3 with the full-range explanation |
+| Two changed Cells, pause the second adoption, open the notice | Ready appeared after the first commit. A saved 1–12 view showed only 1–3. Full-series CSV returned HTTP 200 with one new and one previous source | The last complete plot remained available with “Updating” and “Previous results · Read-only”. Direct live plot, save and CSV requests returned HTTP 409 |
+| Release the second adoption with 45 cycles | Plot eventually caught up | The same open editor displayed 1–12 and Next displayed 13–24 |
+| Fail the second adoption | Risk of permanently mixing revisions | The previous plot stayed visible with recovery instructions. A successful check and retry restored the live plot |
+
+## What stays available during an update
+
+The editor uses the most recent complete plot for the same view. A retained figure has no
+live actions. When opening a notice, a separate read-only lookup can reuse a matching
+Time/Capacity overview or a previously validated saved-plot image. If neither exists,
+the editor shows preparation. A failed refresh offers recovery. Saving, navigation and
+exports resume with the current result. The API still rejects requests that race an
+update, including requests from older clients.
+
+Saved Time/Capacity images use the overview for layout and a second request for detailed
+rows. A complete adoption between these requests could pass both individual readiness
+checks. The detail request now carries the overview's scientific signature. The API
+rejects mismatches before computing rows. Both the live and saved image paths propagate
+a revision conflict instead of substituting an overview. The figure route regression
+exercises a superseded signature and an accepted matching signature.
+
+In the desktop-width in-app browser, opening the notice showed the read-only label and
+the previous curves. The new range appeared automatically and the next window worked.
+Separate browser runs covered an already-open analysis, a cold open from the notice,
+a failed adoption and a three-second delay in the replacement query after both sources
+were ready. The last case retained the previous plot throughout the delay.
+
+## Reproduction method
+
+Use synthetic Neware inputs, a disposable data root and an isolated browser profile. Start
+both Cells at three cycles, save a shared Cycle-aligned plot with a 1–12 window, append four
+rest rows to A and extend B to 45 cycles. Run the scheduled tracked-tail metadata check.
+Pause B at the parser boundary after A has committed. Open Activity Center and click the
+analysis. Observe each animation frame, request the complete CSV, then release B. Repeat
+with incremental record reads enabled, with record reads disabled and with a forced full
+parse and derivation. A separate experiment delays only the picker response after a completed
+update. Test saved 1–12, saved 1–3 and a new Time/Capacity draft independently.
+
+The Windows production frontend bundle and FastAPI backend were exercised in headless Edge.
+These runs did not install a desktop package or inspect the owner's data. Each final CSV
+contained the adopted hashes and every expected row for A (184 rows, three cycles) and
+B (2,430 rows, 45 cycles). Excluding generated ZIP hashes, the exported values and cycle
+identities matched in all three modes and after failure recovery. The baseline interim CSV
+had only 162 rows for B. Single-source and continuation reader comparisons at 12 and 19
+cycles matched independent full parsing. Incremental reading remains enabled.
+
+## Regression coverage
+
+- `test_check_and_update.py` observes readiness inside real sequential and overlapping checks.
+- `test_analysis_updates.py` covers notice state, publication, failure recovery, group
+  membership, overlapping batches, a delayed response across two revisions, continuations
+  and matching or missing historical plots.
+- `test_portable_analysis.py` rejects a report with a withheld series before repeating
+  the Excel round trip with the matching reader cache.
+- `test_analysis_engine.py` distinguishes a stale default-window hint from a requested subset.
+- `timeCapacityDefaultWindow.test.ts` checks which provisional rows can populate a settled
+  query. `analysisQueryCache.test.ts` resolves a discarded request after a newer result.
+  `plotVisibilityLifecycle.test.ts` verifies that transient figures cannot replace the last
+  settled figure and that read-only figures carry no live callbacks.
+
+The initial Section 3 Windows preflight passed all four stages in 129.47 seconds with eight workers.
+All 201 backend modules and 185 frontend files passed. The runner reported 280
+test or module timing warnings across the suite. This was a correctness run, not
+the separate measured merge-cost check.
+
+## Startup timeline and limits of the evidence
+
+Alpha.95 started at 10:10:52 Paris time on 13 December. In the first minutes the owner
+reported repeated scans, a missing introduction, an update opening on three cycles,
+a second analysis remaining busy and delayed cycle navigation. Navigation improved later.
+The scheduled monitor recorded 13 changed sources among 457 Cells. The independent index
+retained 8,822 entries, one incomplete location returned to scanning, and a wider file
+timestamp interval contained 54 raw and 54 summary files. No shared event ID or finer
+ordering ties these observations together. The similarly named cache-invalidation entry
+does not identify the slow analysis. No private analysis or installed profile was opened.
+
+## 1. Incomplete folder listings
+
+An incomplete traversal used to tear down a working notification subscription. Reconnection
+requested a full reconciliation again. The retry history lived in memory, and successful
+delta handling could clear the recovery count. A failed traversal now keeps the subscription,
+last searchable entries and incomplete status. Automatic retry follows 30 seconds, 2 minutes,
+10 minutes, then at most daily. Manual refresh bypasses the delay. A successful listing
+resets it even if individual headers are unreadable. A new search location or a genuine gap
+in monitoring can still require a scan.
+
+The fake clock in `test_import_search_live.py` exercises pause, restart, duplicate refresh,
+other locations and usable deltas. A separate worker-message test checks that incomplete
+listings cannot prune old memberships and distinguishes header warnings from recovery.
+The existing Windows watcher tests exercise real file notifications in temporary folders.
+
+## 2. Source cache accounting
+
+The source monitor checks registered metadata before adopting changed bytes. The reader
+identity and compatible calculation versions govern admission. Preparation, layout
+conversion and maintenance can run independently of adoption. A usage touch changes a
+timestamp. A Time/Capacity result miss changes a different cache. Calculation 1.6.5,
+raw layout 3 and prepared generation 1 remained unchanged.
+
+An isolated Windows run used 14 generated Neware inputs, with one unchanged control.
+Times below are seconds from the start of the fixture run. Counts use publication events,
+independent of file creation timestamps.
+
+| Elapsed | Operation | Distinct inputs | Raw writes | Cycle writes |
+|---|---|---:|---:|---:|
+| 3.65 | First import | 14 | 14 | 14 |
+| 4.39 | Open with result schema 20 | 14 | 0 | 0 |
+| 4.78 | Switch to 21, clear in-memory layout memo | 14 | 0 | 0 |
+| 5.14 | Repeat with 21 | 14 | 0 | 0 |
+| 10.45 | Grow 12 to 19 cycles | 13 | 13 | 13 |
+| 10.77 | Recheck unchanged inputs | 14 | 0 | 0 |
+| 10.85 | Missing summary | 1 | 0 | 1 |
+| 11.06 | Missing raw, matching summary | 1 | 1 | 0 |
+| 11.12 | Damaged layout index | 1 | 1 | 0 |
+
+All 13 incremental results matched independent full parses and per-cycle calculations
+exactly. Restoring missing raw data previously rewrote an existing summary. The fix
+preserves it only after exact comparison and replaces a mismatch. A request for an absent
+optional column produced `ArrowInvalid` on a valid Parquet file. The diagnostic now checks
+the schema before naming absent columns. The original exception was not recorded. Neither
+this probe nor the controlled run explains all 54 pairs.
+
+## 5 and 6. Opening and scrolling
+
+The production Alpha web bundle ran in headless Windows Edge at 1520 × 980 with an isolated
+FastAPI backend. A generated 45-cycle Cell contained 270,000 rows. Each condition opened a
+fresh result directory after browser warmup, then made three slider drags with a reversal
+and release. The final windows started at 27, 8 and 31. The scan repeatedly enumerated
+384 synthetic filenames and applied catalog batches. The cache workload held another
+source's publication at index construction for 1.7 seconds. These are controlled stresses,
+not a replay of a private network share. The comparison starts after the Section 3 changes.
+
+All values are milliseconds, before → after. Open measures the first frame with the expected
+12 cycles. Each movement column gives median / worst from input to visible change.
+
+| Workload | Open | Range control | Correct plot |
+|---|---:|---:|---:|
+| Idle | 1166 → 1791 | 43 / 60 → 62 / 63 | 340 / 622 → 319 / 357 |
+| Scan | 1340 → 1278 | 134 / 135 → 66 / 77 | 318 / 616 → 328 / 469 |
+| Cache | 1340 → 1177 | 35 / 121 → 63 / 64 | 621 / 746 → 246 / 548 |
+| Both | 1354 → 1680 | 41 / 78 → 68 / 154 | 629 / 716 → 420 / 455 |
+
+Before the lock change, cache alone and both each missed 14 of 14 index probes.
+Afterwards all 8 and 7 respective probes succeeded. A busy unrelated writer previously
+forced full reads. The effect on first open varied. For 67,500 rows both workloads
+together gave median plot times of 217 → 236 ms and worst times of 343 → 316 ms.
+Scanning alone did not reproduce a minute-long stall. These small samples cannot establish
+a general startup speedup or the cause of the original delayed opening.
+
+In a separate cold open the first overview request started at 1953 ms, replied at 2293 ms
+and drew at 2759 ms. A warm reload drew at 1279 ms. The active editor uses a compute
+token and opens activity only on a cache miss. Previously saved-plot preparation could
+create a job before dispatching the computation, leaving activity running on interruption.
+It now uses the same token path. Analysis metadata and readiness reads have a 30-second
+deadline and scientific reads have 120 seconds. Retry remains available. Backend work
+already running can finish after a client disconnects.
+
+The final bundle also ran against a deliberately unanswered analysis GET. “Opening
+analysis…” yielded to Retry at 30.10 seconds. Retry drew all 12 requested cycles in
+0.76 seconds. With 67,500 foreground rows, a separate run blocked a real update to an
+unrelated generated Cell inside index construction until **after** the foreground plot
+was drawn. Each cold run used a new result directory. Each warm run reused that directory.
+
+| Concurrent work | First usable plot, cold / warm (ms) |
+|---|---:|
+| Idle | 1356 / 828 |
+| Folder scan | 893 / 805 |
+| Source adoption | 1120 / 813 |
+| Both | 930 / 1097 |
+
+With both tasks active on the cold open, the analysis GET ran at 321–406 ms, readiness
+at 425–439 ms and the overview at 561–735 ms. The frame followed at 930 ms. These
+request intervals include scheduling, backend work and transfer. They do not measure
+disk and compute time independently. Each condition is a single observation.
+
+For the delayed-response check, hold cycles 13–24 after the server replies. Request
+25–36 and release the old response last. The control changed, the pending badge appeared
+and the final plot drew within 644 ms of the first action. No recorded frame reverted
+to 13–24. All 7,117 plotted cycle and voltage pairs matched a direct request in order.
+The in-app browser also showed a previous read-only result during adoption, the live
+1–12 view and disabled export with “Updating plot…” during a four-second delay. Export
+returned on the settled 13–24 view.
+
+## 4. What’s New
+
+Alpha.95 is above the Alpha.87 baseline. The unseen `tide-v1` introduction used to lose
+the entire launch when another dialog stayed open for three seconds. The coordinator now
+waits for setup and modal ownership, checks dismissal again and records it only on close.
+With a temporary Edge profile, the production bundle and simulated Tauri and bootstrap
+responses, a 4.5-second dialog left the key unset. The introduction opened after the
+dialog closed. Dismissal persisted across reload. Coordinator tests also interrupt the
+wait with an update modal. Manual opening remains independent of the startup gate.
+
+The owner's dismissal and setup state remain unknown. The real shell registers a
+single-instance handler. Launching another installed Alpha could activate the live
+session, so native installer and private-session confirmation remain outstanding.
+
+## Combined verification
+
+The final Windows `python scripts/preflight.py --full` passed all four stages in 175.04
+seconds with eight workers. Version consistency, all 201 backend modules, all 185 frontend
+test files, TypeScript and the production bundle passed. The test runner reported 533
+suite-wide test or module timing warnings. No budget or exception changed. These are
+correctness checks, separate from the five-run cost check for a proposed merge.

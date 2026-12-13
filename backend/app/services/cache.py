@@ -20,6 +20,7 @@ import shutil
 import threading
 import time
 import uuid
+import weakref
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Iterable
 from concurrent.futures import Future, wait
@@ -39,6 +40,14 @@ from .scientific_cache_compatibility import compatible_calculation_versions
 from .source_paths import rename_paths_in_exception, source_io_path
 
 logger = logging.getLogger(__name__)
+
+def _cache_event(file_hash: str, reason: str, *, raw=False, cycles=False) -> None:
+    # Separate actual writes from probes/touches. A process-local identifier
+    # correlates repeat requests without logging filenames or content hashes.
+    logger.log(logging.INFO if raw or cycles else logging.DEBUG,
+               "scientific_cache input=%016x reason=%s raw=%d cycles=%d",
+               hash(file_hash) & ((1 << 64) - 1), reason, raw, cycles)
+
 
 _wait_for_background_layout = ContextVar("wait_for_background_layout", default=False)
 
@@ -139,7 +148,19 @@ class TimeCapacityDerivedReadDiagnostics:
 # Conversion publishes the raw file and its index as one in-process critical
 # section.  Readers take the same lock between validating the sidecar and
 # reading row groups so an index cannot be paired with a replacement raw file.
-_raw_layout_io_lock = threading.RLock()
+_layout_registry_lock = threading.Lock()
+_layout_locks = weakref.WeakValueDictionary()
+_raw_layout_memo_lock = threading.Lock()
+
+
+def _raw_layout_lock(file_hash: str):
+    # Independent sources can publish and read concurrently. The holder and
+    # waiters keep the lock alive, so idle sources leave no registry entries.
+    with _layout_registry_lock:
+        lock = _layout_locks.get(file_hash)
+        if lock is None:
+            lock = _layout_locks[file_hash] = threading.RLock()
+        return lock
 
 
 # Spec 052.3 Stage 1: validated raw-layout indexes are re-read and re-validated
@@ -194,12 +215,12 @@ def _raw_layout_stat_token(index_path: Path, parquet_path: Path) -> tuple | None
 
 def clear_raw_layout_index_cache() -> None:
     """Drop every memoized raw-layout index (tests and explicit reclamation)."""
-    with _raw_layout_io_lock:
+    with _raw_layout_memo_lock:
         _raw_layout_index_cache.clear()
 
 
 def raw_layout_index_cache_stats() -> dict[str, int]:
-    with _raw_layout_io_lock:
+    with _raw_layout_memo_lock:
         return {
             "entries": len(_raw_layout_index_cache),
             "limit": _RAW_LAYOUT_INDEX_CACHE_LIMIT,
@@ -207,16 +228,17 @@ def raw_layout_index_cache_stats() -> dict[str, int]:
 
 
 @contextmanager
-def _raw_layout_access(*, wait: bool):
+def _raw_layout_access(file_hash: str, *, wait: bool):
     """Acquire the raw/index consistency boundary, optionally without waiting."""
-    acquired = _raw_layout_io_lock.acquire(blocking=wait)
+    lock = _raw_layout_lock(file_hash)
+    acquired = lock.acquire(blocking=wait)
     if not acquired:
         yield False
         return
     try:
         yield True
     finally:
-        _raw_layout_io_lock.release()
+        lock.release()
 
 
 class SourceChangedDuringBuild(parsing.SourceIdentityError):
@@ -1707,14 +1729,15 @@ def _load_raw_layout_index_unlocked(
     if not index_path.is_file():
         raise RawLayoutError("raw cache has no current access index")
 
-    # Callers hold `_raw_layout_io_lock`, which is what makes this memo safe.
+    # Only the LRU itself is shared across sources. Keep file I/O outside its lock.
     cache_key = (file_hash, parser_version)
     token = _raw_layout_stat_token(index_path, parquet_path)
     if token is not None:
-        cached = _raw_layout_index_cache.get(cache_key)
-        if cached is not None and cached[0] == token:
-            _raw_layout_index_cache.move_to_end(cache_key)
-            return cached[1]
+        with _raw_layout_memo_lock:
+            cached = _raw_layout_index_cache.get(cache_key)
+            if cached is not None and cached[0] == token:
+                _raw_layout_index_cache.move_to_end(cache_key)
+                return cached[1]
 
     try:
         with index_path.open("r", encoding="utf-8") as handle:
@@ -1727,17 +1750,18 @@ def _load_raw_layout_index_unlocked(
     # the read would otherwise be memoized under the pre-publish token. Only
     # cache when the pair was stable across the whole load.
     if token is not None and _raw_layout_stat_token(index_path, parquet_path) == token:
-        _raw_layout_index_cache[cache_key] = (token, index)
-        _raw_layout_index_cache.move_to_end(cache_key)
-        while len(_raw_layout_index_cache) > _RAW_LAYOUT_INDEX_CACHE_LIMIT:
-            _raw_layout_index_cache.popitem(last=False)
+        with _raw_layout_memo_lock:
+            _raw_layout_index_cache[cache_key] = (token, index)
+            _raw_layout_index_cache.move_to_end(cache_key)
+            while len(_raw_layout_index_cache) > _RAW_LAYOUT_INDEX_CACHE_LIMIT:
+                _raw_layout_index_cache.popitem(last=False)
     return index
 
 
 def raw_layout_status(file_hash: str, parser_version: str) -> str:
     """Return ``ready``, ``missing``, ``layout_unavailable`` or ``invalid``."""
     _wait_for_pending(file_hash)
-    with _raw_layout_io_lock:
+    with _raw_layout_lock(file_hash):
         if not raw_path(file_hash, parser_version).is_file():
             return "missing"
         if not raw_index_path(file_hash, parser_version).is_file():
@@ -1759,7 +1783,7 @@ def load_raw_layout_index(
 ) -> dict[str, Any] | None:
     """Load and validate the current sidecar without reading raw records."""
     _wait_for_pending(file_hash)
-    with _raw_layout_io_lock:
+    with _raw_layout_lock(file_hash):
         try:
             return _load_raw_layout_index_unlocked(file_hash, parser_version)
         except RawLayoutError:
@@ -1780,7 +1804,7 @@ def try_load_raw_layout_index(
     speculative readers do not force one another onto the compatibility path.
     """
     _wait_for_pending(file_hash)
-    with _raw_layout_access(wait=_wait_for_background_layout.get()) as acquired:
+    with _raw_layout_access(file_hash, wait=_wait_for_background_layout.get()) as acquired:
         if not acquired:
             return None
         try:
@@ -1935,7 +1959,7 @@ def time_capacity_derived_status(
     """Return the bounded lifecycle state of the current prepared artifact."""
 
     _wait_for_pending(file_hash)
-    with _raw_layout_io_lock:
+    with _raw_layout_lock(file_hash):
         if not raw_path(file_hash, parser_version).is_file():
             return "missing"
         try:
@@ -1958,7 +1982,7 @@ def try_load_time_capacity_derived_index(
     """Read prepared metadata without waiting on raw/derived publication."""
 
     _wait_for_pending(file_hash)
-    with _raw_layout_access(wait=False) as acquired:
+    with _raw_layout_access(file_hash, wait=False) as acquired:
         if not acquired:
             return None
         try:
@@ -1985,7 +2009,7 @@ def prepare_time_capacity_derived(
 
     _wait_for_pending(file_hash)
     with protect_hash_from_cleanup(file_hash):
-        with _raw_layout_io_lock:
+        with _raw_layout_lock(file_hash):
             try:
                 raw_index = _load_raw_layout_index_unlocked(file_hash, parser_version)
             except RawLayoutError as exc:
@@ -2179,7 +2203,7 @@ def load_time_capacity_derived(
         diagnostics.requested_cycles = requested_cycles
 
     _wait_for_pending(file_hash)
-    with _raw_layout_access(wait=wait_for_layout) as acquired:
+    with _raw_layout_access(file_hash, wait=wait_for_layout) as acquired:
         if not acquired:
             if diagnostics is not None:
                 diagnostics.status = "layout_preparing"
@@ -2315,7 +2339,7 @@ def load_raw_cycles(
         ) * 1000.0
     parquet_path = raw_path(file_hash, parser_version)
     index_path = raw_index_path(file_hash, parser_version)
-    with _raw_layout_access(wait=wait_for_layout) as acquired:
+    with _raw_layout_access(file_hash, wait=wait_for_layout) as acquired:
         if not acquired:
             if diagnostics is not None:
                 diagnostics.status = "layout_preparing"
@@ -2445,7 +2469,7 @@ def load_raw_step_rows(
     started = time.perf_counter()
     parquet_path = raw_path(file_hash, parser_version)
     index_path = raw_index_path(file_hash, parser_version)
-    with _raw_layout_access(wait=False) as acquired:
+    with _raw_layout_access(file_hash, wait=False) as acquired:
         if not acquired:
             if diagnostics is not None:
                 diagnostics.status = "layout_busy"
@@ -2638,7 +2662,7 @@ def _publish_optimized_raw(
     index_tmp: Path | None = None
     raw_replaced = False
     index_published = False
-    with _raw_layout_io_lock:
+    with _raw_layout_lock(raw_target.parent.name):
         try:
             _write_atomic(frame, candidate)
             if compare_to is not None:
@@ -2683,10 +2707,13 @@ def prepare_raw_layout(file_hash: str, parser_version: str) -> dict[str, Any]:
     """
     _wait_for_pending(file_hash)
     with protect_hash_from_cleanup(file_hash):
-        with _raw_layout_io_lock:
-            current = raw_layout_status(file_hash, parser_version)
-            if current == "ready":
+        with _raw_layout_lock(file_hash):
+            # Never wait for a new writer while already holding its lock.
+            try:
                 index = _load_raw_layout_index_unlocked(file_hash, parser_version)
+            except RawLayoutError:
+                pass
+            else:
                 return {
                     "status": "ready",
                     "prepared": False,
@@ -2704,6 +2731,7 @@ def prepare_raw_layout(file_hash: str, parser_version: str) -> dict[str, Any]:
                 parser_version,
                 compare_to=legacy,
             )
+            _cache_event(file_hash, "layout_conversion", raw=True)
             return {
                 "status": "ready",
                 "prepared": True,
@@ -3418,6 +3446,7 @@ def _build_verified(
                 reparse_for_biologic_provenance = True
         if not reparse_for_biologic_provenance:
             work.prepare_derived(file_hash, parser_identity)
+            _cache_event(file_hash, "reuse")
             return {
                 "rows": pq.read_metadata(rp).num_rows,
                 "cycles": pq.read_metadata(cached_cycles).num_rows,
@@ -3484,11 +3513,20 @@ def _build_verified(
     d.mkdir(parents=True, exist_ok=True)
     raw_was_present = rp.exists()
     cycles_was_present = cp.exists()
+    # Restoring a missing raw file need not replace a compatible summary.
+    # Require exact parity with the newly validated calculation before reuse.
+    reuse_cycles = False
+    if not raw_was_present and cached_cycles is not None:
+        try:
+            reuse_cycles = pd.read_parquet(cached_cycles).equals(cycles.reset_index(drop=True))
+        except (OSError, ValueError):
+            pass
     try:
         work.cycles.set_result(cycles)
         if parsed_from_source:
             _publish_optimized_raw(raw, rp, parser_identity)
-        _write_atomic(cycles, cp)
+        if not reuse_cycles:
+            _write_atomic(cycles, cp)
         work.prepare_derived(file_hash, parser_identity, raw, extension)
         _require_source_fingerprint(source_path, expected_source_fingerprint)
     except Exception:
@@ -3498,6 +3536,12 @@ def _build_verified(
         if not cycles_was_present:
             cp.unlink(missing_ok=True)
         raise
+    reason = (
+        "forced" if force else "provenance" if reparse_for_biologic_provenance
+        else "incremental_append" if extension is not None else "missing_cycles" if not parsed_from_source
+        else "restore_raw" if cached_cycles is not None else "new_cache_identity"
+    )
+    _cache_event(file_hash, reason, raw=parsed_from_source, cycles=not reuse_cycles)
     if parsed_from_source:
         incremental_build.remember(
             source_path, file_hash, parser_identity, raw, extension, read_path,
@@ -3599,8 +3643,19 @@ def load_raw_columns(
         value = pd.read_parquet(p, columns=columns)
         _touch(p)
         return value
-    except (KeyError, ValueError):
-        logger.warning("raw cache %s lacks requested columns %s", p, columns)
+    except (KeyError, ValueError) as exc:
+        # Some projections probe optional columns on older layouts. A failed
+        # conversion or damaged footer is a different diagnostic.
+        import pyarrow.parquet as pq
+
+        try:
+            missing = sorted(set(columns) - set(pq.read_schema(p).names))
+        except (OSError, ValueError):
+            missing = []
+        if missing:
+            logger.debug("Raw projection unavailable (%s), missing columns %s", type(exc).__name__, missing)
+        else:
+            logger.warning("Raw projection failed (%s), requested columns %s", type(exc).__name__, columns)
         return None
 
 

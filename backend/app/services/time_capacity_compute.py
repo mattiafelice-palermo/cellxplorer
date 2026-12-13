@@ -140,8 +140,9 @@ def compute_overview_result(
     carries ``data_signature``. Raises ``CanonicalCyclingUnavailable`` when a selected source
     has no canonical cycling rows.
     """
-    from . import analysis_cache
+    from . import analysis_cache, analysis_refresh
 
+    revision = analysis_refresh.require_current(db, spec)
     engine = _engine()
     spec = scientific_spec(spec)
     request_context = engine.build_analysis_request_context(
@@ -161,6 +162,8 @@ def compute_overview_result(
     result = None if recompute else analysis_cache.load_result("time_capacity", key)
     if result is not None:
         engine.refresh_availability_badges(db, spec, result, request_context=request_context)
+        analysis_refresh.require_complete(result)
+        analysis_refresh.require_current(db, spec, revision)
         analysis_cache.upgrade_result_format("time_capacity", key, result)
     else:
         result = compute_time_capacity_miss(
@@ -178,6 +181,8 @@ def compute_overview_result(
         result["cache_status"] = "miss"
         result["data_signature"] = key
         result["source_data_signature"] = source_signature
+        analysis_refresh.require_complete(result)
+        analysis_refresh.require_current(db, spec, revision)
         analysis_cache.store_result("time_capacity", key, result)
     result["data_signature"] = key
     result["source_data_signature"] = source_signature
@@ -197,13 +202,16 @@ def compute_figure_result(
     The AI figure request's equivalent of ``POST /analyses/{id}/time-capacity/figure`` (the
     host needs no analysis ID). Raises ``CanonicalCyclingUnavailable`` like the overview.
     """
+    from . import analysis_refresh
+
+    revision = analysis_refresh.require_current(db, spec)
     engine = _engine()
     spec = scientific_spec(spec)
     request_context = engine.build_analysis_request_context(db, spec, provenance, use_current_versions=False)
     detail = engine.canonical_cycling_capability(db, spec, request_context=request_context)
     if detail is not None:
         raise engine.CanonicalCyclingUnavailable(detail)
-    return compute_figure_rows(
+    result = compute_figure_rows(
         db,
         spec,
         provenance,
@@ -211,3 +219,6 @@ def compute_figure_result(
         max_points_per_cell=max_points_per_cell,
         request_context=request_context,
     )
+    analysis_refresh.require_complete(result)
+    analysis_refresh.require_current(db, spec, revision)
+    return result

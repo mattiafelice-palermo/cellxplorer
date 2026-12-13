@@ -289,12 +289,14 @@ export function computeSignature(spec: AnalysisSpec | null): string {
 
 export type UseCyclesResultArgs = {
   analysisId: number;
+  sourceRevision?: string;
   spec: AnalysisSpec | null;
   enabled: boolean;
 };
 
 export function useCyclesResult({
   analysisId,
+  sourceRevision,
   spec,
   enabled,
 }: UseCyclesResultArgs): {
@@ -304,7 +306,7 @@ export function useCyclesResult({
   const familyActivity = usePlotFamilyActivity();
   const [computeToken, setComputeToken] = useState<string | null>(null);
   const result = useQuery<ComputeResult, Error>({
-    queryKey: ["compute", analysisId, computeSignature(spec)],
+    queryKey: ["compute", analysisId, computeSignature(spec), sourceRevision],
     meta: { cacheOnly: familyActivity.cacheOnly },
     queryFn: async () => {
       if (!spec) throw new Error("Cycles compute requires an analysis spec");
@@ -313,6 +315,7 @@ export function useCyclesResult({
       try {
         return await post<ComputeResult>(`/api/analyses/${analysisId}/compute`, {
           spec,
+          expected_source_revision: sourceRevision,
           cache_only: familyActivity.cacheOnly,
           job_token: familyActivity.cacheOnly ? undefined : token,
         });

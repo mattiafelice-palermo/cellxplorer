@@ -51,7 +51,7 @@ class RawCacheLayoutTests(unittest.TestCase):
         observed = []
 
         @contextmanager
-        def access(*, wait):
+        def access(file_hash, *, wait):
             observed.append(wait)
             yield False
 
@@ -191,6 +191,31 @@ class RawCacheLayoutTests(unittest.TestCase):
             calc.per_cycle(frame),
             check_dtype=False,
         )
+
+    def test_restore_raw_only_preserves_matching_summary_and_repairs_mismatch(self):
+        path = "prepared.ndax"
+        identity = parsing.parser_identity(path)
+        frame = canonical_frame()
+        cycles = calc.per_cycle(frame)
+        summary = cache.cycles_path(self.FILE_HASH, identity)
+        summary.parent.mkdir(parents=True, exist_ok=True)
+        summary.touch()
+        for matching in (True, False):
+            with (patch.object(cache.incremental_build, "parse", return_value=(frame, None)),
+                  patch.object(cache.incremental_build, "remember"),
+                  patch.object(calc, "per_cycle", return_value=cycles),
+                  patch.object(pd, "read_parquet", return_value=cycles.copy() if matching else cycles.iloc[:0]),
+                  patch.object(cache, "_publish_optimized_raw") as raw_write,
+                  patch.object(cache, "_write_atomic") as cycle_write,
+                  self.assertLogs(cache.logger, "INFO") as records):
+                cache._build_verified(self.FILE_HASH, path, "safe", None, identity, False,
+                                      cache._CacheBuild(False, None))
+            self.assertIn(f"reason=restore_raw raw=1 cycles={int(not matching)}", " ".join(records.output))
+            raw_write.assert_called_once()
+            if matching:
+                cycle_write.assert_not_called()
+            else:
+                cycle_write.assert_called_once_with(cycles, summary)
 
     def test_preview_cache_build_defers_optional_time_capacity_artifact(self) -> None:
         frame = canonical_frame()
@@ -378,7 +403,7 @@ class RawCacheLayoutTests(unittest.TestCase):
         release = threading.Event()
 
         def hold_layout_boundary() -> None:
-            with cache._raw_layout_access(wait=True) as acquired:
+            with cache._raw_layout_access(self.FILE_HASH, wait=True) as acquired:
                 self.assertTrue(acquired)
                 locked.set()
                 release.wait(5)

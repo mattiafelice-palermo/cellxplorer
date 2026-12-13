@@ -1850,6 +1850,19 @@ class AnalysisEngineTests(unittest.TestCase):
         self.assertEqual(again["cache_status"], "hit")
         self.assertEqual(again["resolved_window"], {"start": 21, "end": 50})
 
+    def test_revision_bound_default_uses_stitched_extent_despite_stale_three_cycle_hint(self):
+        from app.services import analysis_refresh
+        virgin = self._with_window(self.spec_with([{"kind": "cell", "ref_id": self.cells["c1"].id}]), 1, 3)
+        rev = analysis_refresh.snapshot(self.db, virgin)["revision"]
+        (first, subset), _, _ = self._time_capacity_route_calls("Stale extent", virgin, [
+            {"spec": virgin, "default_window": {"latest": 30, "maximum": 3}, "expected_source_revision": rev},
+            {"spec": virgin, "expected_source_revision": rev},
+        ])
+        self.assertEqual(first["window"], [21, 50])
+        self.assertEqual(first["resolved_window"], {"start": 21, "end": 50})
+        self.assertEqual(subset["window"], [1, 3])
+        self.assertNotIn("resolved_window", subset)
+
     def test_default_window_is_the_whole_history_when_it_is_shorter(self):
         virgin = self._with_window(self.spec_with([{"kind": "cell", "ref_id": self.cells["c1"].id}]), 1, 3)
         (first,), _, _ = self._time_capacity_route_calls(
@@ -4816,6 +4829,13 @@ class MultiVoltageTimeCapacityTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as bad_range:
             analyses_router.time_capacity_figure_export_data(analysis.id, infinite, self.db)
         self.assertEqual(bad_range.exception.status_code, 422)
+        request.expected_source_data_signature = "superseded-overview"
+        with self.assertRaises(HTTPException) as changed:
+            analyses_router.time_capacity_figure_export_data(analysis.id, request, self.db)
+        self.assertEqual(changed.exception.status_code, 409)
+        request.expected_source_data_signature = analyses_router.analysis_cache.time_capacity_data_signature(
+            self.db, spec, analysis.provenance, use_current_versions=False,
+        )
         response = analyses_router.time_capacity_figure_export_data(analysis.id, request, self.db)
         body = json.loads(bytes(response.body))
         self.assertEqual(len(body["cell_traces"]), 1)

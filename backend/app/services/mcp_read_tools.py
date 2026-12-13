@@ -559,9 +559,10 @@ def _get_saved_plot(db: Session, args: GetSavedPlotInput) -> dict:
 
 def _cached_figure(db: Session, analysis: Analysis, plot: dict) -> dict | None:
     """The already-rendered thumbnail/SVG for the plot's current data, if any."""
-    from . import analysis_cache
+    from . import analysis_cache, analysis_refresh
 
     try:
+        revision = analysis_refresh.require_current(db, analysis.spec)
         data_signature = analysis_cache.saved_plot_data_signature(db, analysis, plot)
     except Exception:
         return None
@@ -576,6 +577,9 @@ def _cached_figure(db: Session, analysis: Analysis, plot: dict) -> dict | None:
     if thumbnail is not None and thumbnail.startswith("data:") and ";base64," in thumbnail:
         header, data = thumbnail.split(";base64,", 1)
         image = (header[len("data:"):], data)
+    current = analysis_refresh.snapshot(db, analysis.spec)
+    if current["status"] or current["revision"] != revision:
+        return None
     return {"image": image, "svg": svg}
 
 

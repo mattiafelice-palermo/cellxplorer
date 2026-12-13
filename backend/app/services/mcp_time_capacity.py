@@ -324,15 +324,16 @@ def compute_exact(db: Any, spec: dict, progress: Any = None) -> dict:
     Same calculation as ``time_capacity_compute.compute_figure_result`` (scientific spec, canonical
     guard, figure rows) but ``progress`` may report and stop it. Never cached by the engine.
     """
-    from . import time_capacity_compute
+    from . import analysis_refresh, time_capacity_compute
 
+    revision = analysis_refresh.require_current(db, spec)
     engine = time_capacity_compute._engine()
     scientific = time_capacity_compute.scientific_spec(spec)
     context = engine.build_analysis_request_context(db, scientific, None, use_current_versions=False)
     detail = engine.canonical_cycling_capability(db, scientific, request_context=context)
     if detail is not None:
         raise engine.CanonicalCyclingUnavailable(detail)
-    return engine.compute_time_capacity(
+    result = engine.compute_time_capacity(
         db,
         scientific,
         None,
@@ -343,6 +344,9 @@ def compute_exact(db: Any, spec: dict, progress: Any = None) -> dict:
         display_max_points=EXACT_ROWS_PER_CELL,
         progress=progress,
     )
+    analysis_refresh.require_complete(result)
+    analysis_refresh.require_current(db, spec, revision)
+    return result
 
 
 def _full_detail_traces(db: Any, spec: dict) -> list[dict] | None:

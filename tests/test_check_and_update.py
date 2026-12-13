@@ -584,6 +584,8 @@ class CheckAndUpdateJobTests(_JobCase):
         import threading
 
         first_update = threading.Event()
+        observed = []
+        from app.services import analysis_refresh
 
         def worker(source_job):
             if source_job["path"] == slow:
@@ -597,7 +599,9 @@ class CheckAndUpdateJobTests(_JobCase):
         def update(db, sf, **kwargs):
             events.append(f"update {sf.filename}")
             first_update.set()
-            return real_update(db, sf, **kwargs)
+            result = real_update(db, sf, **kwargs)
+            observed.append(analysis_refresh.snapshot(db, self.analysis.spec)["status"])
+            return result
 
         job, _enqueue, _unchanged = self.run_job([
             patch.object(library, "_source_check_worker", worker),
@@ -605,6 +609,8 @@ class CheckAndUpdateJobTests(_JobCase):
             patch.object(library.power_state, "boost_allowed", lambda: boost),
             patch.object(library, "cell_source_check_worker_count", lambda *a, **k: 3),
         ])
+        self.assertEqual(observed, ["preparing_data", "preparing_data"])
+        self.assertIsNone(analysis_refresh.snapshot(self.db, self.analysis.spec)["status"])
         return job, events
 
     def test_changed_files_are_updated_while_others_are_still_checked(self):

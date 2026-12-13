@@ -55,7 +55,10 @@ function makePlotHarness() {
     if (changed(slots[index], dependencies)) queue.push(callback);
     slots[index] = dependencies;
   };
+  const previous = { current: null as Props | null };
   const react = {
+    createContext: () => previous,
+    useContext: (context: typeof previous) => context,
     useId: () => ":r1:",
     useRef(value: unknown) {
       const index = cursor++;
@@ -197,6 +200,7 @@ function makePlotHarness() {
   return {
     calls,
     graph,
+    previous,
     entrance,
     surface,
     purge() { figureProps.onPurge({ data: graph.data, layout: graph.layout }, graph); },
@@ -254,6 +258,20 @@ function makePlotHarness() {
     settle,
   };
 }
+
+test("only a settled live plot can supply a read-only previous figure", async () => {
+  const harness = makePlotHarness();
+  await harness.mount([true, true], undefined, { entrance: true, allowPrevious: false });
+  assert.equal(harness.previous.current, null);
+  await harness.mount([true, false], undefined, { entrance: true, allowPrevious: true });
+  const retained = harness.previous.current as Props | null;
+  assert.ok(retained);
+  assert.equal(retained.data, harness.graph.data);
+  assert.deepEqual(retained.traceVisibility, [true, false]);
+  assert.equal("onUpdate" in retained || "config" in retained, false);
+  await harness.mount([true, true], undefined, { entrance: true, allowPrevious: false });
+  assert.equal(harness.previous.current, retained);
+});
 
 test("cycle strokes stay scoped to the mounted plot across figure replacement and ordinary traces", async () => {
   const harness = makePlotHarness();

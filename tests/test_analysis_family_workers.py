@@ -350,7 +350,9 @@ class CyclesRouteContextTests(unittest.TestCase):
                     modified_at=None,
                 )
                 db = SimpleNamespace(
+                    info={},
                     get=lambda *_args, **_kwargs: analysis,
+                    flush=lambda: None,
                     commit=lambda: None,
                 )
 
@@ -362,6 +364,8 @@ class CyclesRouteContextTests(unittest.TestCase):
                 with (
                     patch.object(analyses_router, "engine", FakeEngine()),
                     patch.object(analyses_router, "analysis_cache", fake_cache),
+                    patch.object(analyses_router.analysis_refresh, "snapshot",
+                                 return_value={"revision": "unchanged", "status": None}) as snapshots,
                     patch.object(analyses_router, "_guard_canonical_cycling"),
                     patch.object(analyses_router, "_finish_job"),
                     patch.object(analyses_router, "fast_json", side_effect=lambda value: value),
@@ -372,6 +376,7 @@ class CyclesRouteContextTests(unittest.TestCase):
                 ):
                     analyses_router.compute_analysis(1, request, db)
 
+                self.assertGreaterEqual(snapshots.call_count, 2)
                 self.assertEqual(len(build_calls), 1)
                 self.assertEqual(len(helper_calls), 1)
                 self.assertEqual(len(compute_calls), 1)

@@ -14,9 +14,6 @@ const ReleaseIntroduction = lazy(() =>
   import("./ReleaseIntroduction").then((module) => ({ default: module.ReleaseIntroduction })),
 );
 
-/** Spec 129.1 D: how long What's new waits at startup for an open dialog to close. */
-const WHATS_NEW_DIALOG_WAIT_MS = 3000;
-
 export function WhatsNewCoordinator({ opened, onOpen, onClose, onTrySearch, ready, version, bootstrapBlocking }: {
   opened: boolean; onOpen: () => void; onClose: () => void; onTrySearch: () => void;
   ready: boolean; version: string | null;
@@ -39,29 +36,20 @@ export function WhatsNewCoordinator({ opened, onOpen, onClose, onTrySearch, read
   useEffect(() => {
     if (!packaged || !ready || bootstrapBlocking || !setupComplete || !version || !isAfterReleaseIntroBaseline(version) ||
       opened || updates?.modalOpen || shown.current || releaseIntroWasSeen(window.localStorage)) return;
-    // Wait for any existing dialog to close; never interrupt an import or setup
-    // decision. Spec 129.1 D: What's new belongs to startup. A dialog still open
-    // after a short wait is the user's work, so this launch skips it without
-    // marking it seen; it shows at the next launch instead of popping up later.
-    const eligibleAt = Date.now();
+    // A long-running startup dialog defers the announcement. Only an
+    // explicit dismissal records it as seen, including in another window.
+    let disposed = false;
     const announce = () => {
-      if (shown.current) return;
-      if (document.querySelector('[role="dialog"]')) {
-        if (Date.now() - eligibleAt >= WHATS_NEW_DIALOG_WAIT_MS) {
-          shown.current = true;
-          observer.disconnect();
-        }
-        return;
-      }
-      shown.current = true;
+      if (disposed || shown.current || document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
       observer.disconnect();
+      if (releaseIntroWasSeen(window.localStorage)) return;
+      shown.current = true;
       onOpen();
     };
     const observer = new MutationObserver(announce);
     observer.observe(document.body, { childList: true, subtree: true });
     const timer = window.setTimeout(announce, 350);
-    const deadline = window.setTimeout(announce, WHATS_NEW_DIALOG_WAIT_MS);
-    return () => { observer.disconnect(); window.clearTimeout(timer); window.clearTimeout(deadline); };
+    return () => { disposed = true; observer.disconnect(); window.clearTimeout(timer); };
   }, [packaged, ready, bootstrapBlocking, setupComplete, version, opened, updates?.modalOpen, onOpen]);
   const close = () => {
     shown.current = true;

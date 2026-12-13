@@ -234,7 +234,18 @@ def calculate(
     if call is not None:
         call.check()
     long_run = estimate_seconds(db, samples) > LONG_ESTIMATE_SECONDS
-    key = _key(family, spec)
+    # A completed background run can outlive a source adoption. The recipe
+    # alone is therefore insufficient to identify a reusable calculation.
+    from . import analysis_refresh, analysis_engine
+
+    def current(expected=None):
+        try:
+            return analysis_refresh.require_current(db, spec, expected)
+        except analysis_engine.CanonicalCyclingUnavailable as exc:
+            raise ToolInputError(str(exc)) from exc
+
+    revision = current() if (spec.get("selection") or {}).get("entries") else None
+    key = _key(family, spec) if revision is None else _key(family, spec) + revision
     with _cond:
         _purge_locked()
         existing = _runs.get(key)
@@ -284,6 +295,8 @@ def calculate(
     if call is not None and call.cancelled:
         raise mcp_calls.CallCancelled()
     if run.state == "done" and run.result is not None:
+        if revision is not None:
+            current(revision)
         return run.result
     if run.state == "cancelled":
         raise ToolInputError("The calculation was cancelled in CellXplorer (Activity Center → Processing).")

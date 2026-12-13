@@ -10,8 +10,9 @@ from uuid import uuid4
 
 from sqlalchemy.orm import Session
 
-from ..models import ActivityEvent, Analysis, Cell, SourceFile, Test, TestFile
+from ..models import ActivityEvent, Analysis, Cell, ReplicateGroupCell, SourceFile, Test, TestFile
 from .activity_log import record_activity
+from . import analysis_refresh
 
 ACTION = "analyses_received_data"
 
@@ -90,6 +91,26 @@ def list_analysis_updates(db: Session, *, limit: int = 30) -> list[dict]:
             source_states.setdefault(cell_id, []).append(state)
             source_membership.setdefault(cell_id, set()).add(source_id)
     refresh_states = warmup.analysis_activity_states(analysis_ids)
+    # A notice can so far contain only the first changed Cell. Read the
+    # analysis selection, including group members, before calling it ready.
+    blocked = analysis_refresh.blocked_cells(db)
+    batch_states = {}
+    if blocked and analysis_ids:
+        links = ReplicateGroupCell
+        group_cells: dict[int, set[int]] = {}
+        for group_id, cell_id in db.query(links.group_id, links.cell_id).filter(links.cell_id.in_(blocked)):
+            group_cells.setdefault(group_id, set()).add(cell_id)
+        # Fetch just the shared sample sets. Never hydrate the saved plots
+        # or walk each group's relationships during notification polling.
+        selections = db.query(Analysis.id, Analysis.spec["selection"]["entries"])
+        for aid, entries in selections.filter(Analysis.id.in_(analysis_ids)):
+            selected = set()
+            for entry in entries or []:
+                if entry["kind"] == "cell":
+                    selected.add(entry["ref_id"])
+                elif entry["kind"] == "replicate_group":
+                    selected.update(group_cells.get(entry["ref_id"], ()))
+            batch_states[aid] = analysis_refresh.status(blocked, selected)
     result = []
     for event in events:
         details = event.details or {}
@@ -109,7 +130,10 @@ def list_analysis_updates(db: Session, *, limit: int = 30) -> list[dict]:
                 status = "needs_attention"
             elif any(state != "parsed" for state in states):
                 status = "preparing_data"
-            analyses.append({**item, "title": titles.get(item["id"], item["title"]), "status": status,
+            elif batch_states.get(item["id"]):
+                status = batch_states[item["id"]]
+            added = None if batch_states.get(item["id"]) else item.get("added_cycles")
+            analyses.append({**item, "title": titles.get(item["id"], item["title"]), "status": status, "added_cycles": added,
                              "cells": [{"id": cell_id, "name": cells.get(cell_id, "Removed cell")} for cell_id in item["cell_ids"]]})
         result.append({"id": event.id, "message": event.message,
                        "created_at": _utc_iso(event.created_at),

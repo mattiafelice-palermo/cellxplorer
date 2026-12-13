@@ -16,6 +16,7 @@ MAX_EVENTS = 4096
 # unpublished change at most. Module constants so tests can shorten them (Spec 134 Part E).
 QUIET_SECONDS = 0.4
 BATCH_SECONDS = 2
+SCAN_RETRY_DELAYS = (30, 120, 600)
 
 
 def refresh_deadline(root: dict, config: dict, state: dict) -> float | None:
@@ -24,10 +25,11 @@ def refresh_deadline(root: dict, config: dict, state: dict) -> float | None:
         return None
     stamp = state.get("last_attempt") or state.get("last_success")
     if not stamp:
-        return 0
+        return state.get("retry_after") or 0
     # Stable per-location jitter spreads multiple clients without shortening cadence.
     jitter = int(hashlib.sha256(root["id"].encode()).hexdigest()[:8], 16) % 1800
-    return datetime.fromisoformat(stamp).timestamp() + hours * 3600 + jitter
+    return max(datetime.fromisoformat(stamp).timestamp() + hours * 3600 + jitter,
+               state.get("retry_after") or 0)
 
 
 class LiveRoots:
@@ -61,10 +63,19 @@ class LiveRoots:
             if key not in roots or roots[key]["path"] != item["path"]:
                 self._close(item)
                 del self.items[key]
+        saved = {}
+        if roots.keys() - self.items.keys():
+            saved = {(r["id"], r["path"]): r for r in self.owner.catalog.roots(counts=False)}
         for index, root in enumerate(roots.values()):
             key = root["id"]
-            item = self.items.setdefault(key, dict(path=root["path"], state="connecting", events={},
-                changed=0, retry=0, failures=0, recovery=True, message=None))
+            if key not in self.items:
+                state = saved.get((key, root["path"]), {})
+                delay = min(86400, max(0, (state.get("retry_after") or 0) - time.time()))
+                self.items[key] = dict(path=root["path"], state="connecting", events={},
+                    changed=0, retry=0, failures=0, recovery=True, message=None,
+                    scan_failures=state.get("scan_failures", 0),
+                    rescan_at=time.monotonic() + delay if delay else 0)
+            item = self.items[key]
             if paused:
                 self._close(item)
                 item.update(state="paused", recovery=True, force_scan=True)
@@ -90,13 +101,36 @@ class LiveRoots:
                 item.update(process=process, queue=messages, stop=stop, overflow=overflow,
                             heartbeat=time.monotonic(), state="connecting", recovery=True)
 
-    def _recover(self, key, item):
-        trace("monitor_recovery", root_id=key, state=item.get("state"), active_root=self.owner.active_root, pending=list(self.owner.pending))
+    def _recover(self, key, item, trigger="watcher_recovery"):
+        if self.cooling_down(key):
+            return
+        trace("monitor_recovery", root_id=key, trigger=trigger, state=item.get("state"),
+              active_root=self.owner.active_root, pending=list(self.owner.pending))
         item["events"].clear()
         item["recovery"] = True
         if key not in self.owner.pending:
             self.owner.pending.append(key)
         self.owner.wake.set()
+
+    def cooling_down(self, key):
+        return self.items.get(key, {}).get("rescan_at", 0) > time.monotonic()
+
+    def reset_scan_retry(self, key):
+        self.items.get(key, {}).update(scan_failures=0, rescan_at=0, recovery_failures=0)
+
+    def incomplete_scan(self, key, generation):
+        # A failed directory listing does not mean the change subscription
+        # disconnected. Keep receiving deltas for accessible subfolders.
+        item = self.items[key]
+        attempt = item.get("scan_failures", 0) + 1
+        delay = SCAN_RETRY_DELAYS[attempt - 1] if attempt <= len(SCAN_RETRY_DELAYS) else 86400
+        item.update(scan_failures=attempt, rescan_at=time.monotonic() + delay)
+        if key in self.owner.pending:
+            self.owner.pending.remove(key)
+        retry_after = time.time() + delay
+        trace("scan_retry", root_id=key, generation=generation, attempt=attempt,
+              retry_after=retry_after, reason="incomplete_traversal")
+        return dict(scan_failures=attempt, retry_after=retry_after)
 
     def require_recovery(self, key, message):
         item = self.items.get(key)
@@ -149,7 +183,8 @@ class LiveRoots:
                     item["changed"] = time.monotonic()
             if item["overflow"].is_set() or len(item["events"]) > MAX_EVENTS:
                 item["overflow"].clear()
-                self._recover(key, item)
+                item["events"].clear()
+                self._recover(key, item, "overflow")
                 item["message"] = "Some change notifications were lost. Reconciling this location."
             if failed or not process.is_alive() or time.monotonic() - item["heartbeat"] > self.owner.timeout:
                 self._close(item)
@@ -162,6 +197,13 @@ class LiveRoots:
         states = {s["id"]: s for s in self.owner.catalog.roots(counts=False)}
         for root in self.owner.config["roots"]:
             item = self.items.get(root["id"])
+            if item and item.get("rescan_at"):
+                if self.cooling_down(root["id"]) or not self.can_scan(root["id"]):
+                    continue
+                item["rescan_at"] = 0
+                self._recover(root["id"], item, "incomplete_retry")
+                item["recovery"] = False
+                continue
             if item and item["state"] == "refresh_only":
                 deadline = refresh_deadline(root, self.owner.config, states.get(root["id"], {}))
                 if deadline is not None and time.time() >= deadline:
@@ -169,7 +211,7 @@ class LiveRoots:
 
     def can_scan(self, key):
         item = self.items.get(key)
-        return item and item["state"] in ("connected", "refresh_only")
+        return item and item["state"] in ("connected", "refresh_only") and not self.cooling_down(key)
 
     def take_changes(self, key):
         item = self.items.get(key)
@@ -191,5 +233,7 @@ class LiveRoots:
             deadline = refresh_deadline(root, self.owner.config, state) if state["monitor_state"] == "refresh_only" else None
             if state["monitor_state"] == "reconnecting":
                 deadline = time.time() + max(0, item.get("retry", 0) - time.monotonic())
+            elif item.get("rescan_at") and state["monitor_state"] != "paused":
+                deadline = time.time() + max(0, item["rescan_at"] - time.monotonic())
             state["next_refresh"] = datetime.fromtimestamp(deadline, timezone.utc).isoformat() if deadline else None
         return states

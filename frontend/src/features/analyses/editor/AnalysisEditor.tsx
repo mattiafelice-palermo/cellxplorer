@@ -257,7 +257,8 @@ import {
   timeCapacityLayout,
   timeCapacityTracesForResult,
 } from "./families/time-capacity/TimeCapacityPlotCard";
-import { selectedTimeCapacityCycleMax } from "./families/time-capacity/timeCapacityCycleNavigationPolicy";
+import { useSourceReadiness } from "./useSourceReadiness";
+import { PreviousAnalysisPlot } from "./PreviousAnalysisPlot";
 import { selectTimeCapacityCellCycleSummaries } from "./families/time-capacity/timeCapacityOutOfWindowNoticePolicy";
 import { voltageChannelSelectionLabel } from "./policies/voltageChannelPolicy";
 import { parserSourceBreakdown } from "./policies/parserProvenancePolicy";
@@ -266,7 +267,7 @@ import {
   RelatedAnalysesPopover,
   relatedAnalysesForCell,
 } from "../../../components/CellSamplePopovers";
-import Plot from "../../../components/Plot";
+import Plot, { PreviousFigureContext, type PreviousFigure } from "../../../components/Plot";
 import {
   StepsPlotCard,
   StepsSettings,
@@ -4404,7 +4405,8 @@ function AnalysisEditorView({
 
   const analysis = useQuery({
     queryKey: ["analysis", aid],
-    queryFn: () => get<AnalysisFull>(`/api/analyses/${aid}`),
+    queryFn: ({ signal }) => get<AnalysisFull>(`/api/analyses/${aid}`, { signal }),
+    retry: false,
     staleTime: 5 * 60_000,
     refetchOnMount: false,
   });
@@ -4505,6 +4507,26 @@ function AnalysisEditorView({
   const [saveStatus, setSaveStatus] = useState<"saved" | "saving" | "error">("saved");
   const [initialComputeReady, setInitialComputeReady] = useState(false);
   const [timeCapacityReady, setTimeCapacityReady] = useState(false);
+  const [replacingOverview, setReplacingOverview] = useState(false);
+  const handleTimeCapacityReady = useCallback((ready: boolean, failed?: boolean) => {
+    setTimeCapacityReady(ready);
+    if (ready || failed) setReplacingOverview(false);
+    if (ready) setTimeCapacityVirginNavigation(false);
+  }, []);
+  const clearRendered = useCallback(() => {
+    setRendered(null);
+    setTimeCapacityReady(false);
+  }, []);
+  const readiness = useSourceReadiness(aid, spec, workspaceVisible, clearRendered);
+  useLayoutEffect(() => {
+    if (activeTab !== "time_capacity" || !plotSessionActive) setReplacingOverview(false);
+    else if (readiness.updating) setReplacingOverview(true);
+  }, [activeTab, plotSessionActive, readiness.updating]);
+  // Only the active view can supply a previous figure. A changed recipe,
+  // selection or draft must never inherit another plot's last result.
+  const retainedFigure = useMemo<{ current: PreviousFigure | null }>(
+    () => ({ current: null }), [aid, activeTab, activeSavedPlotId, draftPlotSessionId, spec],
+  );
   const [timeDisplayLimit, setTimeDisplayLimit] = useState<number>();
   const [timeCapacityVoltageChannels, setTimeCapacityVoltageChannels] =
     useState<TimeCapacityResult["voltage_channels"]>(undefined);
@@ -4537,7 +4559,7 @@ function AnalysisEditorView({
     workspaceVisible,
     plots: preloadPlots,
     preferred: lastPlotIdByTabRef.current,
-    enabled: initialComputeReady && !hasMetadataOnlySources && spec !== null && spec.selection.entries.length > 0,
+    enabled: !readiness.waiting && initialComputeReady && !hasMetadataOnlySources && spec !== null && spec.selection.entries.length > 0,
   });
   const preloadedSpec = useMemo(() => spec && familyRetention.preload
     ? specForSavedPlot(spec, familyRetention.preload) : null, [familyRetention.preload, spec]);
@@ -4553,15 +4575,7 @@ function AnalysisEditorView({
     }
     return [...ids].sort((a, b) => a - b);
   }, [analysis.data?.selection_groups, groupsQuery.data, spec]);
-  const maxAvailableTimeCapacityCycle = useMemo(
-    () =>
-      selectedTimeCapacityCycleMax(
-        spec?.selection.entries,
-        cellsQuery.data,
-        groupsQuery.data,
-      ),
-    [cellsQuery.data, groupsQuery.data, spec?.selection.entries],
-  );
+  const maxAvailableTimeCapacityCycle = readiness.maximum;
   const selectedTimeCapacityCells = useMemo(
     () =>
       selectTimeCapacityCellCycleSummaries(
@@ -4673,12 +4687,14 @@ function AnalysisEditorView({
 
   const { result: compute, job: computeJob } = useCyclesResult({
     analysisId: aid,
+    sourceRevision: readiness.revision,
     spec,
     // These tabs each own a dedicated scientific query. Running the cycle
     // engine beside those queries would duplicate computation without feeding
     // the visible plot.
     enabled:
       workspaceVisible &&
+      !readiness.waiting &&
       spec !== null &&
       initialComputeReady &&
       !hasMetadataOnlySources &&
@@ -4698,11 +4714,11 @@ function AnalysisEditorView({
     (spec?.selection.entries.length === 0 || compute.isSuccess || compute.isError);
   // Declared with the other hooks: the page has early returns below, and this
   // gates the one that renders while the analysis itself is being fetched.
-  const showPageLoader = useDelayedFlag(analysis.isLoading || spec === null);
+  const showPageLoader = useDelayedFlag(analysis.isLoading || spec === null || readiness.waiting);
 
   useEffect(() => {
-    if (compute.data && spec) setRendered({ result: compute.data, spec: clone(spec) });
-  }, [compute.data, spec]);
+    if (!readiness.waiting && compute.data && spec) setRendered({ result: compute.data, spec: clone(spec) });
+  }, [compute.data, spec, readiness.waiting]);
 
   const setFiling = useMutation({
     mutationFn: (payload: { folder_id?: number; unfile?: boolean }) =>
@@ -4729,6 +4745,7 @@ function AnalysisEditorView({
           >(`/api/analyses/${aid}/compute`, {
             spec,
             recompute: true,
+            expected_source_revision: readiness.revision,
             ...(expectedModifiedAt ? { expected_modified_at: expectedModifiedAt } : {}),
           });
           result = computed;
@@ -4849,6 +4866,7 @@ function AnalysisEditorView({
     persistTitle = title,
     options?: { invalidateScientific?: boolean },
   ) => {
+    if (readiness.waiting) return Promise.reject(new Error("Wait for the source update before saving."));
     setSaveStatus("saving");
     return persistGuard
       .run({
@@ -4856,6 +4874,7 @@ function AnalysisEditorView({
           put<AnalysisFull>(`/api/analyses/${aid}`, {
             title: persistTitle,
             spec: persistableSpec(persistSpec),
+            expected_source_revision: readiness.revision,
             ...(expectedModifiedAt ? { expected_modified_at: expectedModifiedAt } : {}),
           }),
         fetchCurrent: () => get<AnalysisFull>(`/api/analyses/${aid}`),
@@ -5142,6 +5161,8 @@ function AnalysisEditorView({
     hasUnsavedPlot,
     leaveSaving,
     qc,
+    readiness.waiting,
+    readiness.revision,
     spec,
     timeCapacityVisited,
     title,
@@ -5153,7 +5174,10 @@ function AnalysisEditorView({
     return (
       <Paper p="lg" withBorder>
         <Stack gap="sm">
-          <Alert color="red">Analysis not found.</Alert>
+          <Alert color="red" title="Could not open analysis">
+            {analysis.error.message || "The local analysis service did not respond."}
+          </Alert>
+          <Button w="fit-content" onClick={() => void analysis.refetch()} loading={analysis.isFetching}>Retry</Button>
           <Button w="fit-content" variant="light" onClick={onOpenAnalysisDatabase}>
             Back to analysis database
           </Button>
@@ -5165,10 +5189,26 @@ function AnalysisEditorView({
   if (analysis.isLoading || spec === null) {
     // Opening an analysis is usually instant; hold the height silently rather
     // than flashing a spinner on the way in.
-    return <Center h={300}>{showPageLoader ? <Loader /> : null}</Center>;
+    return <Center h={300}>{showPageLoader ? <Group role="status" gap="xs"><Loader size="sm" />Opening analysis…</Group> : null}</Center>;
   }
 
   const currentAnalysis = analysis.data!;
+  const previousPlot = () => {
+    // Cold-open alignment can set dirty even when the saved plot is unchanged.
+    const saved = activePlot?.tab === activeTab && !activePlotDirty &&
+      JSON.stringify(spec.selection.entries) === JSON.stringify(currentAnalysis.spec.selection.entries)
+      ? activePlot : null;
+    return (
+      <PreviousAnalysisPlot key="previous" analysisId={aid} plotId={saved?.id} title={title}
+        name={activePlot?.name} spec={spec} retained={retainedFigure.current}
+        failed={readiness.failed} retry={() => void readiness.retry()} />
+    );
+  };
+  if (readiness.waiting) {
+    return readiness.updating || readiness.failed || replacingOverview
+      ? <>{previousPlot()}</>
+      : <Center h={300}>{showPageLoader ? <Group role="status" gap="xs"><Loader size="sm" />Checking source revisions…</Group> : null}</Center>;
+  }
   const sampleGroups = groupsQuery.data ?? currentAnalysis.selection_groups;
   const displaySubtitle = plotSubtitle(activeTab, displayResult, spec);
   const displayPlotName =
@@ -5723,6 +5763,7 @@ function AnalysisEditorView({
     setDraftPlotSessionId(newComputeToken());
     if (activeTab === "time_capacity") {
       setTimeCapacityNavigationSession((value) => value + 1);
+      setTimeCapacityReady(false);
       setTimeCapacityVirginNavigation(true);
     }
     update((s) => {
@@ -5859,6 +5900,10 @@ function AnalysisEditorView({
   };
 
   const savePlotAndLeave = () => {
+    if (activeTab === "time_capacity" && !timeCapacityReady) {
+      notifications.show({ message: "Wait for the plot to finish loading before saving.", color: "yellow" });
+      return;
+    }
     if (!leavePrompt) return;
     const subtitle = plotSubtitle(activeTab, displayResult, spec);
     const next = stripDraftPlots(clone(spec));
@@ -6078,7 +6123,7 @@ function AnalysisEditorView({
             source: "live",
           })
       : updateActivePlot,
-    updatePlotEnabled: saveStatus !== "saving" && !hasMetadataOnlySources && activeProtocolPolicy.supported && (draftPlotSession
+    updatePlotEnabled: (activeTab !== "time_capacity" || timeCapacityReady) && saveStatus !== "saving" && !hasMetadataOnlySources && activeProtocolPolicy.supported && (draftPlotSession
       ? true
       : Boolean(activeSavedPlotId && activePlotDirty && activePlot?.tab === activeTab)),
     updatePlotLabel: draftPlotSession ? "Save as" : "Update",
@@ -6134,7 +6179,9 @@ function AnalysisEditorView({
     return (
       <>
         {sessionOnTab ? (
-          card
+          <PreviousFigureContext.Provider value={tab === activeTab && readiness.revision ? retainedFigure : null}>
+            {card}
+          </PreviousFigureContext.Provider>
         ) : (
           <PlotWorkspaceEmpty hasSamples={hasSamples} onNewPlot={startNewPlot} />
         )}
@@ -6308,7 +6355,7 @@ function AnalysisEditorView({
         activeSavedPlotId={activeSavedPlotId}
         activePlotDirty={activePlotDirty}
         hasSamples={hasSamples}
-        canSaveNew={!hasMetadataOnlySources && activeTabPlotSession && tab === activeTab}
+        canSaveNew={!hasMetadataOnlySources && activeTabPlotSession && tab === activeTab && (tab !== "time_capacity" || timeCapacityReady)}
         draft={null}
         liveUnsaved={liveUnsavedDraft && tab === activeTab}
         onOpenDraft={() => {
@@ -6352,8 +6399,15 @@ function AnalysisEditorView({
     );
   };
 
+  // Source adoption can finish well before the replacement query returns.
+  // Keep the labelled preview mounted while the new card measures its width.
+  const holdPrevious = replacingOverview && activeTab === "time_capacity" && activeTabPlotSession &&
+    hasSamples && !hasMetadataOnlySources && activeProtocolPolicy.supported;
   return (
-    <Stack gap="sm" data-analysis-editor={aid}>
+    <>
+    {holdPrevious ? previousPlot() : null}
+    <Stack key="live" gap="sm" data-analysis-editor={aid}
+      {...(holdPrevious ? { inert: "", "aria-hidden": true, style: { visibility: "hidden" as const, height: 0, overflow: "hidden" } } : {})}>
       <ApplyStyleToPlotsModal
         opened={applyStyleTargets !== null}
         tab={applyStyleTargets?.[0]?.tab ?? activeTab}
@@ -6575,13 +6629,14 @@ function AnalysisEditorView({
                   spec={familySpec("time_capacity")}
                   update={familyUpdate("time_capacity")}
                   maxAvailableCycle={maxAvailableTimeCapacityCycle}
+                  sourceRevision={readiness.revision}
                   selectedCellCycles={selectedTimeCapacityCells}
                   isVirginNavigation={
                     !preparingFamily("time_capacity") && timeCapacityVirginNavigation && activeSavedPlotId === null
                   }
                   navigationResetKey={`${aid}:${timeCapacityNavigationSession}:${familyPlotKey("time_capacity")}`}
                   active={activeTab === "time_capacity"}
-                  onReadyChange={setTimeCapacityReady}
+                  onReadyChange={handleTimeCapacityReady}
                   onVoltageChannelsChange={setTimeCapacityVoltageChannels}
                   onLimitChange={setTimeDisplayLimit}
                   edited={activePlotDirty && activePlot?.tab === "time_capacity"}
@@ -6941,6 +6996,7 @@ function AnalysisEditorView({
         </Stack>
       </Modal>
     </Stack>
+    </>
   );
 }
 

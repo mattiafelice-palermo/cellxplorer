@@ -87,8 +87,9 @@ def compute_cycles_result(
     ``data_signature``. Raises ``CanonicalCyclingUnavailable`` when a selected
     source has no canonical cycling rows.
     """
-    from . import analysis_cache
+    from . import analysis_cache, analysis_refresh
 
+    revision = analysis_refresh.require_current(db, spec)
     engine = _engine()
     detail = engine.canonical_cycling_capability(db, spec)
     if detail is not None:
@@ -99,6 +100,8 @@ def compute_cycles_result(
     result = None if recompute else analysis_cache.load_result(FAMILY, key)
     if result is not None:
         engine.refresh_availability_badges(db, spec, result)
+        analysis_refresh.require_complete(result)
+        analysis_refresh.require_current(db, spec, revision)
         analysis_cache.upgrade_result_format(FAMILY, key, result)
     else:
         result = compute_cycles_miss(
@@ -111,6 +114,8 @@ def compute_cycles_result(
         )
         result["cache_status"] = "miss"
         result["data_signature"] = key
+        analysis_refresh.require_complete(result)
+        analysis_refresh.require_current(db, spec, revision)
         analysis_cache.store_result(FAMILY, key, result)
     result["data_signature"] = key
     return result

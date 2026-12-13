@@ -2,7 +2,6 @@ import {
   post,
   postTimeCapacity,
   type AnalysisSpec,
-  type BackgroundJob,
   type ComputeResult,
   type SavedAnalysisPlot,
   type TimeCapacityResult,
@@ -32,7 +31,7 @@ import { specForSavedPlotView } from "../policies/analysisPlotPolicy";
 import { timeCapacityScientificRequestSpec } from "../policies/timeCapacityQueryPolicy";
 import { timeCapacityExportPointBudget } from "../plotting/plotExport";
 import { logAxisProblem } from "../plotting/plotAxisLayout";
-import { interactivePlotTraces } from "../plotting/plotRuntime";
+import { interactivePlotTraces, newComputeToken } from "../plotting/plotRuntime";
 
 /**
  * Spec 125 D7: the figure a plot card exports, built for a saved plot that is
@@ -74,10 +73,9 @@ export function savedPlotEmptyReason(spec: AnalysisSpec, tab: string, source?: S
   return "this plot has nothing to draw.";
 }
 
-async function compute<T>(analysisId: number, kind: string, path: string, spec: AnalysisSpec, signal?: AbortSignal) {
-  const job = await post<BackgroundJob>(`/api/analyses/${analysisId}/compute-jobs`, { kind, spec });
+async function compute<T>(analysisId: number, path: string, spec: AnalysisSpec, signal?: AbortSignal) {
   if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
-  return post<T>(`/api/analyses/${analysisId}/${path}`, { spec, job_id: job.id });
+  return post<T>(`/api/analyses/${analysisId}/${path}`, { spec, job_token: newComputeToken() }, { signal });
 }
 
 function same(traces: Plotly.Data[], layout: Partial<Plotly.Layout>): SavedPlotExportSource {
@@ -171,18 +169,14 @@ async function timeCapacitySource(
   signal?: AbortSignal,
 ): Promise<SavedPlotExportSource> {
   const scientific = timeCapacityScientificRequestSpec(spec);
-  const job = await post<BackgroundJob>(`/api/analyses/${analysisId}/compute-jobs`, {
-    kind: "time_capacity",
-    spec: scientific,
-  });
   if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
   const result = await postTimeCapacity<TimeCapacityResult>(`/api/analyses/${analysisId}/time-capacity`, {
     spec: scientific,
-    job_id: job.id,
+    job_token: newComputeToken(),
     viewport_width: 1200,
     precision: "standard",
     compact: true,
-  });
+  }, { signal });
   const base = timeCapacityFigureBase(result, spec);
   // A preview, like the card's, draws the overview data.
   if (pixelWidth === null) {
@@ -190,15 +184,17 @@ async function timeCapacitySource(
     return withLogAxisGuard({ traces, pngTraces: interactivePlotTraces(traces), layout: base.layout });
   }
   // Spec 123 D8: redraw from the recorded rows at the image's resolution.
+  if (!result.source_data_signature) throw new Error("Cannot verify the data for this image. Retry the export.");
   let detail: TimeCapacityResult | null = null;
   try {
     detail = await postTimeCapacity<TimeCapacityResult>(`/api/analyses/${analysisId}/time-capacity/figure`, {
       spec: scientific,
+      expected_source_data_signature: result.source_data_signature,
       x_range: base.xRange,
       max_points_per_cell: timeCapacityFigureRowBudget(pixelWidth, result),
-    });
+    }, { signal });
   } catch (error) {
-    if (signal?.aborted) throw error;
+    if (signal?.aborted || (error as { status?: number } | null)?.status === 409) throw error;
     detail = null;
   }
   return timeCapacityFigureSource(result, spec, base, detail);
@@ -252,27 +248,26 @@ export async function buildSavedPlotExportSource(
   const spec = specForSavedPlotView(baseSpec, plot);
   switch (plot.tab) {
     case "cycles": {
-      const result = await compute<ComputeResult>(analysisId, "cycles", "compute", spec, signal);
+      const result = await compute<ComputeResult>(analysisId, "compute", spec, signal);
       return cyclesExportSource(result, spec);
     }
     case "time_capacity":
       return timeCapacitySource(analysisId, spec, pixelWidth, signal);
     case "steps": {
-      const result = await compute<StepsResult>(analysisId, "steps", "steps", spec, signal);
+      const result = await compute<StepsResult>(analysisId, "steps", spec, signal);
       return stepsExportSource(result, spec);
     }
     case "dcir": {
-      const result = await compute<DcirResult>(analysisId, "dcir", "dcir", spec, signal);
+      const result = await compute<DcirResult>(analysisId, "dcir", spec, signal);
       return dcirExportSource(result, spec);
     }
     case "chargeability": {
-      const result = await compute<ChargeabilityResult>(analysisId, "chargeability", "chargeability", spec, signal);
+      const result = await compute<ChargeabilityResult>(analysisId, "chargeability", spec, signal);
       return chargeabilityExportSource(result, spec);
     }
     case "crate": {
       const result = await compute<RateCapabilityResult>(
         analysisId,
-        "rate_capability",
         "rate-capability",
         spec,
         signal,

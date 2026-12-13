@@ -45,6 +45,7 @@ from ..models import (
 from . import (
     analysis_cache,
     analysis_engine,
+    analysis_refresh,
     cache,
     cache_maintenance,
     chargeability,
@@ -778,49 +779,58 @@ def update_original_sources(
     updated_cell_ids: set[int] = set()
     errors: list[dict] = []
     seen: set[int] = set()
-    for update in updates:
-        source_id = int(update["source_id"])
-        if source_id in seen:
-            continue
-        seen.add(source_id)
-        selected_item = selected.get(source_id)
-        if selected_item is None:
-            errors.append(
-                {
-                    "source_id": source_id,
-                    "filename": f"Source #{source_id}",
-                    "error": "This source does not belong to the analysis.",
-                }
-            )
-            continue
-        source, cell = selected_item
-        try:
-            scanner.update_source_from_path_if_stable(
-                db,
-                source,
-                expected_size=int(update["expected_size"]),
-                expected_mtime_ns=int(update["expected_mtime_ns"]),
-                update_batch_key=update_batch_key,
-            )
-        except scanner.SourceChangedDuringRead as exc:
-            errors.append(
-                {
-                    "source_id": source_id,
-                    "filename": source.filename,
-                    "error": str(exc),
-                }
-            )
-        except Exception as exc:
-            errors.append(
-                {
-                    "source_id": source_id,
-                    "filename": source.filename,
-                    "error": str(exc),
-                }
-            )
-        else:
-            updated_source_ids.append(source_id)
-            updated_cell_ids.add(cell.id)
+    from .analysis_refresh import RefreshBatch
+
+    refresh = RefreshBatch()
+    requested = {int(item["source_id"]) for item in updates}
+    refresh.begin(db, [{"id": sid, "cell_id": cell.id, "hash": source.hash}
+                       for sid, (source, cell) in selected.items() if sid in requested])
+    try:
+        for update in updates:
+            source_id = int(update["source_id"])
+            if source_id in seen:
+                continue
+            seen.add(source_id)
+            selected_item = selected.get(source_id)
+            if selected_item is None:
+                errors.append(
+                    {
+                        "source_id": source_id,
+                        "filename": f"Source #{source_id}",
+                        "error": "This source does not belong to the analysis.",
+                    }
+                )
+                continue
+            source, cell = selected_item
+            try:
+                scanner.update_source_from_path_if_stable(
+                    db,
+                    source,
+                    expected_size=int(update["expected_size"]),
+                    expected_mtime_ns=int(update["expected_mtime_ns"]),
+                    update_batch_key=update_batch_key,
+                )
+            except scanner.SourceChangedDuringRead as exc:
+                errors.append(
+                    {
+                        "source_id": source_id,
+                        "filename": source.filename,
+                        "error": str(exc),
+                    }
+                )
+            except Exception as exc:
+                errors.append(
+                    {
+                        "source_id": source_id,
+                        "filename": source.filename,
+                        "error": str(exc),
+                    }
+                )
+            else:
+                updated_source_ids.append(source_id)
+                updated_cell_ids.add(cell.id)
+    finally:
+        refresh.finish(db, set(updated_source_ids))
 
     result = {
         "updated": len(updated_source_ids),
@@ -949,6 +959,10 @@ def export_analysis_html(
     for view in effective_views:
         _guard_portable_protocol_family(db, analysis, str(view.get("tab") or "cycles"))
         _validate_portable_view_identity(db, analysis, view)
+        try:
+            analysis_refresh.require_complete(view.get("result") or {})
+        except analysis_engine.CanonicalCyclingUnavailable as exc:
+            raise HTTPException(409, detail=exc.detail) from exc
     initial_analysis_modified_at = (
         _database_datetime_identity(analysis.modified_at)
     )

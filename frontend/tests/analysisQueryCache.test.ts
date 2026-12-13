@@ -1,8 +1,31 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { analysisDeadline, boundedAnalysisRead } from "../src/analysisRequest.ts";
+import { isTransientApiError } from "../src/apiRetryPolicy.ts";
+
+test("lost analysis responses settle, abort transport and permit retry without timing out writes", async () => {
+  const path = "/api/analyses/27";
+  assert.equal(analysisDeadline(path, "GET"), 30_000);
+  assert.equal(analysisDeadline(path, "PUT"), undefined);
+  assert.equal(analysisDeadline(path + "/time-capacity", "POST"), 120_000);
+  assert.equal(analysisDeadline(path + "/time-capacity/export", "POST"), undefined);
+  assert.equal(analysisDeadline(path + "/plot-artifacts/abc/lookup", "POST"), 30_000);
+  let transport: AbortSignal | undefined;
+  await assert.rejects(boundedAnalysisRead(1, undefined, (signal) => {
+    transport = signal;
+    return new Promise(() => {});
+  }), (error: Error) => error.message.includes("too long") && !isTransientApiError(error));
+  assert.equal(transport?.aborted, true);
+  const parent = new AbortController();
+  const pending = boundedAnalysisRead(60_000, parent.signal, () => new Promise(() => {}));
+  parent.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.equal(await boundedAnalysisRead(1000, undefined, async () => "ready"), "ready");
+});
 
 import {
+  discardScientificResults,
   invalidateAnalysisQueries,
   invalidateSourceScientificQueries,
   refreshPersistedAnalysisQueries,
@@ -217,4 +240,26 @@ test("analysis invalidation scopes editor saves but globally refreshes mounted a
 
   unsubscribers.forEach((unsubscribe) => unsubscribe());
   queryClient.clear();
+});
+
+test("an older reply cannot restore plots or thumbnails discarded during a source refresh", async () => {
+  const client = new QueryClient();
+  const old = ["time-capacity", 7, "same-range", "revision-a"];
+  const latest = ["time-capacity", 7, "same-range", "revision-b"];
+  let finish!: (value: string) => void;
+  const late = client.fetchQuery({ queryKey: old, queryFn: () =>
+    new Promise<string>(resolve => { finish = resolve; }) }).catch(() => undefined);
+  client.setQueryData(["plot-thumbnail", 7, "p"], "previous");
+  client.setQueryData(["analysis", 7], "recipe");
+  client.setQueryData(["compute", 8], "unrelated");
+  discardScientificResults(client, 7);
+  client.setQueryData(latest, "complete");
+  finish("late");
+  await late;
+  assert.equal(client.getQueryData(old), undefined);
+  assert.equal(client.getQueryData(latest), "complete");
+  assert.equal(client.getQueryData(["plot-thumbnail", 7, "p"]), undefined);
+  assert.equal(client.getQueryData(["analysis", 7]), "recipe");
+  assert.equal(client.getQueryData(["compute", 8]), "unrelated");
+  client.clear();
 });

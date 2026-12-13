@@ -1071,7 +1071,13 @@ def _save_as_new_analysis(db: Session, args: SaveAnalysisInput) -> dict:
                 "already_saved": True,
                 **_save_payload(existing),
             }
+        from . import analysis_refresh
+
         spec, plots, data, plot_specs = task_specs_and_plots(db, args.task_id)
+        try:
+            revision = analysis_refresh.require_current(db, spec)
+        except engine.CanonicalCyclingUnavailable as exc:
+            raise ToolInputError(str(exc)) from exc
         results = []
         for entry, plot_spec in zip(data["plots"], plot_specs):
             _effective, problems, _resolved = mcp_families.validate(
@@ -1118,6 +1124,12 @@ def _save_as_new_analysis(db: Session, args: SaveAnalysisInput) -> dict:
                 "session": mcp_tasks.CURRENT_SESSION.get(),
             },
         )
+        db.flush()
+        try:
+            analysis_refresh.require_current(db, spec, revision)
+        except engine.CanonicalCyclingUnavailable as exc:
+            db.rollback()
+            raise ToolInputError(str(exc)) from exc
         db.commit()
         payload = _save_payload(analysis)
     mcp_tasks.set_saved(args.task_id, analysis.id)

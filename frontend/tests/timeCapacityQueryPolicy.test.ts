@@ -351,7 +351,7 @@ test("live and saved-preview Time/Capacity queries forward React Query cancellat
   const queryStart = liveSource.indexOf("const timeResult = useQuery");
   assert.ok(queryStart >= 0);
   assert.match(liveSource.slice(queryStart), /spec: scientificRequestSpec,/);
-  assert.match(liveSource, /canPlotExport=\{plotExportReady && !dataExporting\}/);
+  assert.match(liveSource, /canPlotExport=\{canPublish && plotExportReady && !dataExporting\}/);
   assert.match(liveSource, /panActive \|\| resultIsRetainedPanFallback/);
   assert.match(
     liveSource,
@@ -363,7 +363,8 @@ test("live and saved-preview Time/Capacity queries forward React Query cancellat
   assert.match(liveSource, /buildTimeCapacityCycleXIndex\(panningEnabled \? plotResult\?\.cell_traces : undefined\)/);
   assert.match(liveSource, /timeCapacityTracesForResult\(plotResult, scientificRenderSpec, false, true, false\)/);
   assert.match(liveSource, /const fullTraces = timeCapacityTracesForResult\(fullResult, exportSpec, false, false, true, true\)/);
-  assert.match(liveSource, /onReadyChange\?\.\(readyForParent\)/);
+  assert.match(liveSource, /onReadyChange\?\.\(readyForParent, timeResult\.isError\)/);
+  assert.match(liveSource, /allowPrevious=\{canPublish && !heldFigure && !panActive && !transientPreviewRequest/);
   assert.match(liveSource, /panSettlingWindowRef\.current = \{ \.\.\.range \}/);
   assert.match(liveSource, /interpolatedXRangeForCycleIndex\(/);
   assert.match(liveSource, /queryClient\.prefetchQuery\(/);
@@ -371,6 +372,9 @@ test("live and saved-preview Time/Capacity queries forward React Query cancellat
   assert.match(liveSource, /const panRelayoutInFlightRef = useRef\(false\)/);
   assert.match(liveSource, /if \(panPendingRef\.current\) queuePanFrameRef\.current\(\)/);
   assert.match(liveSource, /timeCapacityCommittedNavigationOnRange/);
+  assert.match(liveSource, /state.pendingRange !== queuedRange/);
+  assert.match(liveSource, /const queryResult = !queuedRange && !preparingWindow/);
+  assert.match(liveSource, /const canPublish = !queuedRange && !previousRange && !transientPreviewRequest/);
   assert.match(liveSource, /timeCapacityCommittedNavigationOnRequestSettled/);
   assert.match(liveSource, /scheduleCommittedNavigationRange\(range\)/);
   assert.match(liveSource, /timeCapacitySpecWithCycleRange/);

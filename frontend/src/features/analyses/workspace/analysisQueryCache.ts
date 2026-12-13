@@ -31,6 +31,12 @@ function belongsToAnalysis(queryKey: readonly unknown[], analysisId: number): bo
   return ANALYSIS_QUERY_ROOTS.has(String(queryKey[0])) && Number(queryKey[1]) === analysisId;
 }
 
+export function discardScientificResults(qc: QueryClient, analysisId: number): void {
+  qc.removeQueries({
+    predicate: ({ queryKey }) => queryKey[0] !== "analysis" && belongsToAnalysis(queryKey, analysisId),
+  });
+}
+
 /** The server response is authoritative even if the library selection moved. */
 export function sourceUpdateCellId(response: { cell_id?: number | null }): number | null {
   return response.cell_id ?? null;
@@ -63,6 +69,7 @@ export async function invalidateAnalysisQueries(
   activeAnalysisId?: number | null,
 ): Promise<void> {
   const scoped = typeof activeAnalysisId === "number";
+  if (!scoped) void qc.invalidateQueries({ queryKey: ["analysis-readiness"] });
   const predicate = (query: { queryKey: readonly unknown[] }) =>
     scoped
       ? belongsToAnalysis(query.queryKey, activeAnalysisId)

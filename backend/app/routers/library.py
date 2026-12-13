@@ -41,7 +41,7 @@ from ..models import (
     Test,
     TestFile,
 )
-from ..services import background_jobs
+from ..services import analysis_refresh, background_jobs
 from ..services import database_maintenance, network_paths
 from ..services.activity_log import record_activity
 from ..services import maccor_metadata
@@ -3037,9 +3037,19 @@ def _run_source_check_job(
     # stale, queued for preparation once after the loop.
     deferred_warmup: set[int] = set()
     update_done: set[int] = set()
+    refresh = analysis_refresh.RefreshBatch()
     update_state = {
         "background_job_id": (_source_check_job_snapshot(job_id) or {}).get("background_job_id"),
     }
+
+    def finish_refresh() -> None:
+        snapshot = _source_check_job_snapshot(job_id) or {}
+        resolved = {row["file_id"] for row in snapshot.get("files", []) if row["status"] == "online"}
+        if refresh.inputs:
+            refresh.finish(db, resolved.union(updated_file_ids))
+        elif resolved and snapshot.get("update_after_check"):
+            # A retry can prove a previously deferred source is unchanged.
+            analysis_refresh.settle(db, resolved)
 
     def queue_deferred_warmup() -> None:
         if not deferred_warmup:
@@ -3063,6 +3073,14 @@ def _run_source_check_job(
 
         def update_changed_source(file_id: int) -> None:
             """Adopt one changed source (Spec 132.3 P1: also while other files are still copied)."""
+            if not refresh.inputs:
+                # Checksum mode can overlap adoption with outstanding checks.
+                # An unchecked sibling is still a potential part of this batch.
+                snapshot = _source_check_job_snapshot(job_id) or {}
+                targets = {row["file_id"] for row in snapshot.get("files", [])
+                           if row["status"] in {"changed", "queued", "checking", "deferred", "waiting_retry"}}
+                targets.add(file_id)
+                refresh.begin(db, [job for job in jobs if job["id"] in targets])
             update_done.add(file_id)
             sf = db.get(SourceFile, file_id)
             source_job = next((item for item in jobs if item["id"] == file_id), None)
@@ -3119,7 +3137,9 @@ def _run_source_check_job(
                             else None
                         ),
                     )
-                if updated_sf.parse_status == "error":
+                if updated_sf.location_status != "online":
+                    error = "Source no longer available. Check access and retry."
+                elif updated_sf.parse_status == "error":
                     error = updated_sf.parse_error or "Cache rebuild failed"
                 else:
                     updated_file_ids.append(updated_sf.id)
@@ -3332,6 +3352,7 @@ def _run_source_check_job(
             finally:
                 # Spec 132.2 review M2: queued even when the loop stops early,
                 # so the analyses it already invalidated are prepared.
+                finish_refresh()
                 queue_deferred_warmup()
             record_update_results()
             snapshot = _source_check_job_snapshot(job_id)
@@ -3428,6 +3449,7 @@ def _run_source_check_job(
             db.rollback()
         except Exception:
             pass
+        finish_refresh()
         queue_deferred_warmup()
         if updated_file_ids or update_errors:
             record_update_results()
@@ -3445,6 +3467,8 @@ def _run_source_check_job(
                 error=str(exc),
             )
     finally:
+        if refresh.inputs:
+            finish_refresh()
         _discard_check_copies(job_id)
         source_location.forget_recent_stats()
         db.close()
@@ -4012,14 +4036,22 @@ def update_changed_cell_sources(req: CellSourceUpdateRequest, db: Session = Depe
     ready_cell_ids: set[int] = set()
     errors = []
     update_batch_key = uuid4().hex
-    for sf in source_files:
-        try:
-            updated_sf = scanner.update_source_from_path(db, sf, update_batch_key=update_batch_key)
-            updated.append(updated_sf.id)
-            if updated_sf.test_link and updated_sf.test_link.test:
-                ready_cell_ids.add(updated_sf.test_link.test.cell_id)
-        except ValueError as exc:
-            errors.append({"file_id": sf.id, "filename": sf.filename, "error": str(exc)})
+    refresh = analysis_refresh.RefreshBatch()
+    refresh.begin(db, [{"id": sf.id, "cell_id": sf.test_link.test.cell_id, "hash": sf.hash}
+                       for sf in source_files if sf.test_link and sf.test_link.test])
+    try:
+        for sf in source_files:
+            try:
+                updated_sf = scanner.update_source_from_path(db, sf, update_batch_key=update_batch_key)
+                if updated_sf.location_status != "online" or updated_sf.parse_status == "error":
+                    raise ValueError("The source could not be updated. Check access and retry.")
+                updated.append(updated_sf.id)
+                if updated_sf.test_link and updated_sf.test_link.test:
+                    ready_cell_ids.add(updated_sf.test_link.test.cell_id)
+            except ValueError as exc:
+                errors.append({"file_id": sf.id, "filename": sf.filename, "error": str(exc)})
+    finally:
+        refresh.finish(db, set(updated))
     record_activity(
         db,
         category="source",

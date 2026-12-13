@@ -75,6 +75,83 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(deadline, refresh_deadline(config["roots"][0], config, dict(last_attempt=stamp)))
         self.assertIsNone(refresh_deadline(dict(id="root", refresh_hours=0), config, {}))
 
+    def test_incomplete_listing_preserves_deltas_and_retry_across_restart(self):
+        config = settings("first")
+        config["roots"].append(dict(id="other", path="second", enabled=True))
+        saved = {r["id"]: dict(r) for r in config["roots"]}
+
+        class MemoryCatalog:
+            def roots(self, **kwargs):
+                return list(saved.values())
+
+            def root_state(self, key, **values):
+                saved[key].update(values)
+
+        catalog = MemoryCatalog()
+
+        def restart():
+            indexer = SearchIndexer(catalog)
+            indexer.config = config
+            indexer.live.reconcile(False, start_watchers=False)
+            return indexer
+
+        with patch.object(live_module, "time") as clock:
+            clock.monotonic.return_value = 100
+            clock.time.return_value = 1000
+            owner = restart()
+            retry = owner.live.incomplete_scan("root", "before")
+            catalog.root_state("root", status="needs_attention", **retry)
+            self.assertEqual(retry["retry_after"], 1030)
+            owner = restart()
+            live = owner.live
+            live.reconcile(True, start_watchers=False)
+            live.reconcile(False, start_watchers=False)
+            item = live.items["root"]
+            item.update(state="connected", events={"one": "one.ndax"})
+            live._recover("root", item)
+            live._recover("other", live.items["other"])
+            self.assertEqual(owner.pending, ["other"])
+            self.assertFalse(live.can_scan("root"))
+            self.assertEqual(live.take_changes("root"), ["one.ndax"])
+            for delay in (120, 600, 86400, 86400):
+                clock.monotonic.return_value = item["rescan_at"]
+                live.tick(start_watchers=False)
+                live.tick(start_watchers=False)
+                self.assertEqual(owner.pending, ["other", "root"])
+                self.assertEqual(live.incomplete_scan("root", "before")["retry_after"], 1000 + delay)
+            owner.refresh("root")
+            owner.refresh("root")
+            self.assertEqual(owner.pending, ["other", "root"])
+            self.assertTrue(live.can_scan("root"))
+            self.assertEqual(item["scan_failures"], 0)
+            self.assertFalse(restart().live.cooling_down("root"))
+
+    def test_only_complete_traversal_prunes_and_clears_backoff_even_with_bad_headers(self):
+        from unittest.mock import Mock
+        from backend.app.services import import_search_index as index
+
+        config = settings("first")
+        catalog = Mock()
+        catalog.roots.return_value = []
+        indexer = SearchIndexer(catalog, header_readers=0)
+        indexer.config = config
+        indexer.live.reconcile(False, start_watchers=False)
+        item = indexer.live.items["root"]
+        item.update(state="connected")
+        with (patch.object(index, "multiprocessing"), patch.object(index, "background_jobs"),
+              patch.object(index, "scan_spool"), patch.object(index, "BatchSpool"),
+              patch.object(index, "Path"), patch.object(index, "receive") as read):
+            for complete, warnings in ((False, 0), (True, 1), (True, 0)):
+                read.side_effect = [dict(kind="traversed", complete=complete), dict(kind="done", warnings=warnings)]
+                indexer._scan(config["roots"][0], config, indexer.epoch)
+                state = catalog.root_state.call_args.kwargs
+                self.assertEqual(state["status"], "ready" if complete and not warnings else "needs_attention")
+                self.assertEqual(bool(state["retry_after"]), not complete)
+                self.assertEqual(indexer.live.cooling_down("root"), not complete)
+                self.assertEqual(catalog.reconcile.called, complete)
+                self.assertEqual(item["state"], "connected")
+                catalog.reconcile.reset_mock()
+
     def test_native_packet_validation(self):
         name = "deep\\source.ndax".encode("utf-16-le")
         self.assertEqual(decode_notifications(struct.pack("<III", 0, 1, len(name)) + name), ["deep\\source.ndax"])

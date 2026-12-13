@@ -2022,6 +2022,7 @@ def time_capacity_default_window(
     *,
     latest: int,
     maximum: int,
+    use_source_extent: bool = False,
 ) -> dict[str, int] | None:
     """The last ``latest`` cycles of ``maximum``, or ``None`` when that may not be the final window.
 
@@ -2054,6 +2055,10 @@ def time_capacity_default_window(
             return None
         # The same per-Cell extent the indexed compute path reports as its navigation maximum.
         data_maximum = max(data_maximum, max((segment.get("cycle_end") or 0 for segment in plan.segments), default=0))
+    # Revision-aware editors use the exact stitched extent, even if a stale
+    # recorded cycle total would have exposed just the first three cycles.
+    if use_source_extent and data_maximum > 0:
+        maximum = data_maximum
     if maximum > data_maximum:
         return None
     width = min(latest, maximum)

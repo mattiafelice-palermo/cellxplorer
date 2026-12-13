@@ -432,6 +432,60 @@ later drains their cancelled entries. Skipped completion denotes unavailable cap
 on-demand preparation. Notification source identities must still belong to their original Cell;
 checking only that the Cell retains some parsed source misreports a detached continuation.
 
+**Startup contention (Spec 136).** An incomplete search traversal and a failed watch
+subscription are independent. Keep the working subscription and accessible deltas. Persist
+the traversal failure count and wall-clock deadline in the disposable catalog. Use a
+monotonic timer during a session. Only a complete listing can prune old memberships.
+Warnings from individual headers can coexist with a successful listing. A genuine
+monitoring gap still needs reconciliation.
+
+Raw, index and prepared-row publication share a reentrant lock per source hash. A global
+I/O lock forces unrelated foreground `try_load_raw_layout_index` probes to fail, sending
+the entire Cell to the full-frame compatibility reader. Keep only the LRU operations
+under its short shared lock. Never wait for pending publication while holding a lock that
+the writer needs. Count `scientific_cache` raw and cycle write flags separately within
+each process. File creation dates, usage touches and analysis-result schema changes
+cannot identify a source rebuild.
+
+The editor and saved-plot readers send `job_token` with the compute request. Opening
+an activity first can leave a running job if the next request never arrives. A
+superseded cycle range can still finish while a newer one is queued. Retain the last
+settled plot, withhold publishing and give the newest selection a bounded wait. Verify
+the plotted cycle IDs and rows as well as the control positions.
+
+**Source update publication (Spec 136 §3).** The monitor commits one file at a time.
+The first activity event may name just one Cell while another selected Cell still has its
+previous, fully parsed source. A valid per-file cache and an idle plot queue therefore cannot
+prove that an analysis is ready. Register `analysis_refresh.RefreshBatch` before the first
+adoption, including outstanding checks when checksum transfer overlaps adoption. Finish it
+before queueing plot preparation. Durable `analysis-refresh/` records hold the affected Cell,
+source and preceding digest. A failed or interrupted input stays blocked until verified,
+replaced or detached. A retry must leave other live batches intact.
+
+Use the editor's actual selection for `/api/analysis-readiness`. The snapshot reads group
+membership, ordered source revisions, parse state and programmed extent in a short SQLite
+savepoint. Release it before computing and compare again before publishing, including cached
+outputs and exports. A second batch may have finished during the request. The plot query
+must discard a superseded response before it seeds any other query or changes the live range.
+When an image uses an overview layout and a second request for detail, bind the two with
+the source revision or the overview's `source_data_signature`. The rendering keys can
+differ between screen and export resolutions. An HTTP 409 must stop image generation.
+
+For an update in progress, preserve a whole published plot. Taking the latest cache for
+each Cell separately can reproduce the mixed result. The active editor retains display
+props only. `previous-plot` can recover a matching published overview by its cache key or
+an independently budgeted saved SVG. Its response is historical and never enters a live
+query, a thumbnail index, a report or an export. Preserve the image on source invalidation
+and remove it on analysis deletion. Cache eviction is a normal preparation-only case.
+Only a settled, current Time/Capacity overview can supply a previous figure. A default
+window probe, drag preview or retained placeholder cannot. Keep the read-only label until
+the replacement is available, even after source adoption finishes.
+
+Check for withheld inputs after computation too. An offline source with usable cached
+rows is valid. A missing chain member, skipped online-only source, missing reference or
+unavailable cache prevents publication. A pre-existing result carrying that warning is
+a cache miss even on the fast path that reads only the badge sidecar.
+
 Opening the Cell Database or Analysis Database should only read compact relational summaries. It
 must not inspect source files, read Parquet caches, import the scientific stack, or recompute
 capacity totals. `/api/cells` uses one bulk source query and bulk metadata loading; avoid restoring
@@ -1388,13 +1442,17 @@ previous complete figure until the matching window arrives. Each newly selected 
 at its own zero; no old figure is relabelled while the replacement request is pending.
 
 **Default window in one request (spec 122).** A new, untouched Time/Capacity plot sends
-`default_window: {latest: 30, maximum}` with its stored `1-3` spec, where `maximum` is the library's
-recorded total the client would otherwise use. The server answers with `resolved_window` only when
+`default_window: {latest: 30, maximum}` with its stored `1-3` spec. Spec 136 takes the recorded
+maximum from the selection readiness response, independently of the library picker. A
+revision-bound request uses the actual stitched extent when the source plan proves it.
+The server answers with `resolved_window` only when
 that window is final: no cycle pairing, no specific cycles, no continuous time, and every Cell's
 memoized source plan is complete and needs no paired-cycle check (`needs_cycle_check`). It then
 computes the resolved window, whose spec alone owns the result-cache key, and adds
 `resolved_window` to the response after persistence, never to the stored body. Otherwise it computes
-the request unchanged and the client falls back to 052.2's two-step default. The client keys the
+the request unchanged. The client keeps discovery rows hidden until it knows the paired
+extent and has the rows for the final range. An explicitly saved subset keeps its own range.
+The client keys the
 request with an extra `default-window:<latest>:<maximum>` part so the answer never lands in the
 ordinary `1-3` entry, seeds the ordinary query for the settled range before adopting it, and only
 adopts over the range it asked about. Navigation's own last-30 default is disabled once the server's

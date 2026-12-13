@@ -184,7 +184,7 @@ class TimeCapacityDerivedCacheTests(unittest.TestCase):
         release = threading.Event()
 
         def hold_boundary() -> None:
-            with cache._raw_layout_io_lock:
+            with cache._raw_layout_lock(self.FILE_HASH):
                 started.set()
                 release.wait(5)
 

@@ -224,9 +224,10 @@ export function BackgroundActivityController({
     const job = sourceCheckJob.data;
     if (!job) return;
     if (job.status === "running") {
-      const state = `${job.id}:${job.deferred ?? 0}`;
+      const state = [job.id, job.deferred ?? 0, job.phase].join(":");
       if (handledSourceChangingState.current !== state) {
         handledSourceChangingState.current = state;
+        void queryClient.invalidateQueries({ queryKey: ["analysis-readiness"] });
         queryClient.invalidateQueries({ queryKey: ["cells"] });
         queryClient.invalidateQueries({ queryKey: ["cell"] });
       }
@@ -365,6 +366,9 @@ export function BackgroundActivityController({
           failed={backgroundJobs.isError}
           onOpenAnalysis={(id, view) => {
             setActivityOpen(false);
+            // The editor can already be mounted behind the activity center.
+            // Retire its old readiness answer before exposing the workspace.
+            void queryClient.resetQueries({ queryKey: ["analysis-readiness", id] });
             const query = new URLSearchParams();
             if (view?.tab) query.set("tab", view.tab);
             if (view?.plot) query.set("plot", view.plot);

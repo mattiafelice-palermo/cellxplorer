@@ -6,7 +6,7 @@ import ts from "typescript";
 
 /** Run the production coordinator with native IO isolated, not a second policy. */
 function harness() {
-  let blocking = true, seen = false, dialog = false, opens = 0, clock = 0;
+  let blocking = true, updating = false, seen = false, dialog = false, opens = 0, clock = 0;
   let status: any = { setupState: "complete", needsChoice: false, blockingReason: null };
   let callback: (() => void) | undefined;
   let cleanup: (() => void) | undefined;
@@ -29,7 +29,7 @@ function harness() {
     "../whatsNew": { isAfterReleaseIntroBaseline: () => true, releaseIntroWasSeen: () => seen, markReleaseIntroSeen: () => { seen = true; } },
     "./ReleaseIntroduction": { ReleaseIntroduction: "ReleaseIntroduction" },
     "./ReleaseIntroduction.module.css": { default: {} },
-    "./AppUpdateCoordinator": { useOptionalAppUpdate: () => null },
+    "./AppUpdateCoordinator": { useOptionalAppUpdate: () => ({ modalOpen: updating }) },
   };
   const source = ts.transpileModule(readFileSync(new URL("../src/components/WhatsNewCoordinator.tsx", import.meta.url), "utf8").replaceAll("import.meta.env.DEV", "false"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
@@ -44,9 +44,10 @@ function harness() {
   });
   const render = () => {
     cleanup?.(); cleanup = undefined;
-    return exports.WhatsNewCoordinator({ opened: false, onOpen: () => opens++, onClose() {}, onTrySearch() {}, ready: true, version: "0.29.0-alpha.2", bootstrapBlocking: blocking });
+    return exports.WhatsNewCoordinator({ opened: false, onOpen: () => opens++, onClose() {}, onTrySearch() {}, ready: true, version: "0.29.0-alpha.95", bootstrapBlocking: blocking });
   };
   return { render, tick: () => callback?.(), opens: () => opens, seen: () => seen,
+    updating: (value: boolean) => { updating = value; },
     advance: (ms: number) => { clock += ms; },
     blocking: (value: boolean) => { blocking = value; }, dialog: (value: boolean) => { dialog = value; },
     status: (value: any) => { status = value; } };
@@ -73,11 +74,17 @@ test("closing persists dismissal across coordinator remounts", () => {
   app.render().props.onClose(); app.render(); app.tick(); assert.equal(app.opens(), 0);
 });
 
-test("Spec 129.1 D: a dialog still open after the startup wait skips this launch, unseen", () => {
-  const app = harness(); app.blocking(false); app.dialog(true);
-  app.render(); app.tick(); assert.equal(app.opens(), 0);
-  app.advance(3000); app.tick();
-  app.dialog(false); app.tick(); app.render(); app.tick();
-  assert.equal(app.opens(), 0, "not shown when the user's dialog closes later");
-  assert.equal(app.seen(), false, "still shows at the next launch");
+test("a long dialog and interrupted update defer the introduction until startup settles", () => {
+  const app = harness();
+  app.blocking(false); app.dialog(true);
+  app.render(); app.tick(); app.advance(60_000); app.tick();
+  assert.equal(app.opens(), 0);
+  app.updating(true); app.render(); app.dialog(false); app.tick();
+  assert.equal(app.seen(), false);
+  assert.equal(app.opens(), 0);
+  app.updating(false); app.render(); app.tick(); app.tick();
+  assert.equal(app.opens(), 1);
+  assert.equal(app.seen(), false);
+  app.render().props.onClose();
+  assert.equal(app.seen(), true);
 });

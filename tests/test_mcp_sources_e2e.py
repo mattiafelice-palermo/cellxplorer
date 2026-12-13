@@ -170,6 +170,11 @@ class Env:
         for source in self.db.query(SourceFile).all():
             # Prepare the same source cache once for the workers in this run.
             cache_assets.build_source(cache, source.hash, source.path)
+            # The mocked import worker also owns the ready transition.
+            if source.parse_status == "parsing":
+                source.parser_version = cache.parsing.parser_identity(source.path)
+                source.parse_status = "parsed"
+        self.db.commit()
         return job
 
     def cell_id(self, name: str) -> int:

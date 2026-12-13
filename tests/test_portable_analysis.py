@@ -968,9 +968,23 @@ class PortableAnalysisTests(unittest.TestCase):
         source.filename = xlsx_path.name
         source.ext = "xlsx"
         source.size = xlsx_path.stat().st_size
+        # Renaming the synthetic input leaves only a binary Neware cache.
+        # Verify the report refuses a withheld series, then supply the same
+        # fixture rows under the Excel reader identity for the round trip.
         db.commit()
 
         destination = self.root / "xlsx-portable.html"
+        with self.assertRaises(HTTPException) as incomplete:
+            portable_analysis.export_analysis_html(
+                db, analysis, destination, include_original_files=True, strict_original_files=True,
+            )
+        self.assertEqual(incomplete.exception.detail["code"], "source_data_incomplete")
+        self.assertFalse(destination.exists())
+        source.parser_version = parsing.current_parser_identity_for_source(source)
+        raw = raw_frame()
+        cache._write_atomic(raw, cache.raw_path(source_hash, source.parser_version))
+        cache._write_atomic(calc.per_cycle(raw), cache.cycles_path(source_hash, source.parser_version))
+        db.commit()
         portable_analysis.export_analysis_html(
             db,
             analysis,

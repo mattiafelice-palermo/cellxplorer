@@ -1,5 +1,9 @@
 # Feature specs
 
+- [136 — Alpha startup, analysis readiness and cycle navigation](136-alpha-startup-and-analysis-readiness.md).
+  **Local fixes under verification.** [Review and measurements for all six reports](reviews/136-alpha-startup-and-analysis-readiness-review.md).
+  The original startup timings and the source of the additional cache writes remain unconfirmed.
+
 - [135 — Startup recovery, analysis navigation, import and Cycles accuracy](135-startup-import-and-discharge-energy.md).
   **Implemented through Alpha.94.** Includes the three follow-up children below.
   [Classic borderless splash](assets/135-classic.png) with Crosscurrent at 1.3× and one fading status line.

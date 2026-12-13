@@ -1,14 +1,12 @@
 /**
  * Spec 122: a new Time/Capacity plot asks the server for its default window in one request.
  *
- * Today's two-step opening (draw the stored 1-3, then the last 30) stays the fallback whenever the
- * server cannot prove the window is final, for example with paired cycles. The server returns
- * `resolved_window` only when that proof holds, and the client then adopts it without a second
- * request by seeding the query that the adopted range will ask for.
+ * A declined default can return rows for the stored range. Use that response to learn the
+ * paired extent, but never render or seed those rows as the final window of a longer run.
  */
 import type { TimeCapacityResult } from "../../../../../api";
 import { DEFAULT_ANALYSIS_VOLTAGE_CYCLES } from "../../../../../analysisCellPreviewPolicy.ts";
-import type { TimeCapacityCycleRange } from "./timeCapacityCycleNavigationPolicy";
+import { timeCapacityVirginCycleRange, type TimeCapacityCycleRange } from "./timeCapacityCycleNavigationPolicy.ts";
 
 export interface TimeCapacityDefaultWindowRequest {
   latest: number;
@@ -71,4 +69,18 @@ export function timeCapacityDefaultWindowStillApplies(
   asked: { start: number | null; end: number | null },
 ): boolean {
   return (config.cycles?.length ?? 0) === 0 && config.cycle_start === asked.start && config.cycle_end === asked.end;
+}
+
+/** Only seed a result that actually describes the adopted range. */
+export function timeCapacityOpeningWindow(
+  result: Pick<TimeCapacityResult, "resolved_window" | "paired_cycle_max">,
+  recorded: number | null,
+  asked: { start: number | null; end: number | null },
+  programmed: boolean,
+) {
+  const resolved = timeCapacityResolvedWindow(result);
+  const maximum = result.paired_cycle_max ?? (programmed ? recorded : null);
+  const window = resolved ?? timeCapacityVirginCycleRange(maximum);
+  const seed = resolved !== null || !window || (window.start === asked.start && window.end === asked.end);
+  return { window, seed };
 }

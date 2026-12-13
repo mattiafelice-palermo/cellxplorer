@@ -4,7 +4,7 @@ import type { PlotStyle } from "../api";
 import Plotly from "plotly.js-dist-min";
 import type { Figure, PlotParams } from "react-plotly.js";
 import factoryModule from "react-plotly.js/factory";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { resolvePlotlyFactory } from "./plotFactory";
 import { referenceDragConfig, referenceLabelMoves, type ReferenceLabelMove } from "../features/analyses/editor/plotting/plotReferenceLines";
 import { liveCycleShadeCss } from "../features/analyses/editor/families/time-capacity/liveCycleShades";
@@ -140,6 +140,8 @@ type PlotProps = PlotParams & {
    * surface mounts; only the live plot of an analysis family card passes it.
    */
   entrance?: boolean;
+  /** Exclude transient navigation, placeholders and unconfirmed windows. */
+  allowPrevious?: boolean;
   /**
    * Spec 133 C: the app's own pan (Shift + drag, the Pan tool, Alt + drag along one axis) and
    * wheel zoom. Plotly's relayouts during a gesture are withheld; `onRelayout` hears one event,
@@ -179,7 +181,21 @@ export function isOwnRelayout(event: Record<string, unknown>, applying: Record<s
     key in applying && JSON.stringify(event[key]) === JSON.stringify(applying[key]));
 }
 
-function Plot({ legendStyle, onLegendMove, traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLayoutKey, onReferenceLabelMove, entrance, navigation, editing, ...props }: PlotProps) {
+// Hold only the figure. Callbacks, editing tools and export actions belong
+// exclusively to the current editor. Keep the arrays by reference.
+export type PreviousFigure = Pick<PlotProps, "data" | "layout" | "legendStyle" |
+  "traceVisibility" | "traceVisibilityLayoutUpdate" | "traceVisibilityLayoutKey">;
+export const PreviousFigureContext = createContext<{ current: PreviousFigure | null } | null>(null);
+
+function Plot({ legendStyle, onLegendMove, traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLayoutKey, onReferenceLabelMove, entrance, allowPrevious = true, navigation, editing, ...props }: PlotProps) {
+  const previous = useContext(PreviousFigureContext);
+  useLayoutEffect(() => {
+    if (previous && entrance && allowPrevious && props.data.length) {
+      previous.current = { data: props.data, layout: props.layout, legendStyle,
+        traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLayoutKey };
+    }
+  }, [previous, entrance, allowPrevious, props.data, props.layout, legendStyle,
+    traceVisibility, traceVisibilityLayoutUpdate, traceVisibilityLayoutKey]);
   const graphDivRef = useRef<HTMLElement | null>(null);
   const shadeScope = "cxplot" + useId().replace(/[^a-zA-Z0-9_-]/g, "");
   // Spec 122: decided once per mounted surface. The surface is hidden before the browser can paint

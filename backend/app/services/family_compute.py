@@ -126,8 +126,9 @@ def compute_family_result(
     source has no canonical cycling rows and ``ProtocolGuardRefused`` for
     restarted (multi-source) or permissive-MPR Cells.
     """
-    from . import analysis_cache
+    from . import analysis_cache, analysis_refresh
 
+    revision = analysis_refresh.require_current(db, spec)
     engine = _engine()
     request_context = engine.build_analysis_request_context(
         db, spec, provenance, use_current_versions=recompute, family=family,
@@ -144,6 +145,8 @@ def compute_family_result(
     result = None if recompute else analysis_cache.load_result(family, key)
     if result is not None:
         engine.refresh_availability_badges(db, spec, result, request_context=request_context)
+        analysis_refresh.require_complete(result)
+        analysis_refresh.require_current(db, spec, revision)
         analysis_cache.upgrade_result_format(family, key, result)
     else:
         result = compute_family_miss(
@@ -158,6 +161,8 @@ def compute_family_result(
         )
         result["cache_status"] = "miss"
         result["data_signature"] = key
+        analysis_refresh.require_complete(result)
+        analysis_refresh.require_current(db, spec, revision)
         analysis_cache.store_result(family, key, result)
     result["data_signature"] = key
     return result

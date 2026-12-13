@@ -7,6 +7,7 @@ import {
   timeCapacityDefaultWindowRequest,
   timeCapacityDefaultWindowStillApplies,
   timeCapacityResolvedWindow,
+  timeCapacityOpeningWindow,
   type TimeCapacityDefaultWindowInput,
 } from "../src/features/analyses/editor/families/time-capacity/timeCapacityDefaultWindow.ts";
 
@@ -53,16 +54,37 @@ test("a range the user moved while the request was in flight is kept", () => {
   assert.equal(timeCapacityDefaultWindowStillApplies({ cycle_start: 1, cycle_end: 3, cycles: [2] }, asked), false);
 });
 
+test("a provisional three-cycle reply only supplies the extent when the real window is longer", () => {
+  const asked = { start: 1, end: 3 };
+  assert.deepEqual(timeCapacityOpeningWindow({}, 12, asked, true), {
+    window: { start: 1, end: 12 }, seed: false,
+  });
+  assert.deepEqual(timeCapacityOpeningWindow({ paired_cycle_max: 45 }, 3, asked, false), {
+    window: { start: 16, end: 45 }, seed: false,
+  });
+  assert.deepEqual(timeCapacityOpeningWindow({ resolved_window: { start: 16, end: 45 } }, 3, asked, true), {
+    window: { start: 16, end: 45 }, seed: true,
+  });
+  assert.deepEqual(timeCapacityOpeningWindow({}, 3, asked, true), { window: asked, seed: true });
+  assert.deepEqual(timeCapacityOpeningWindow({ paired_cycle_max: 3 }, 12, asked, false), {
+    window: asked, seed: true,
+  });
+});
+
 test("the card sends the request, seeds the settled query and stops navigation's own default", () => {
   const card = readFileSync(new URL(
     "../src/features/analyses/editor/families/time-capacity/TimeCapacityPlotCard.tsx", import.meta.url), "utf8");
-  assert.match(card, /queryKey: \["time-capacity", analysisId, compatibilitySignature, dataSignature,\s*\.\.\.timeCapacityDefaultWindowKey\(defaultWindow\)\]/);
-  assert.match(card, /\.\.\.\(defaultWindow \? \{ default_window: defaultWindow \} : \{\}\),\s*\}, \{ signal \}\);\s*if \(defaultWindow\) settleDefaultWindow\(result\);/);
+  assert.match(card, /queryKey: \["time-capacity", analysisId, compatibilitySignature, dataSignature, sourceRevision,\s*\.\.\.timeCapacityDefaultWindowKey\(defaultWindow\)\]/);
+  assert.match(card, /\.\.\.\(defaultWindow \? \{ default_window: defaultWindow \} : \{\}\),\s*\}, \{ signal \}\);/);
+  assert.match(card, /if \(!openingWindow \|\| !result \|\| timeResult.isPlaceholderData \|\| timeResult.isError\) return;/);
+  assert.match(card, /if \(seed && defaultWindow\)/);
+  assert.match(card, /if \(preparingWindow && !timeResult.isError\) \{\s*return <Paper/);
+  assert.doesNotMatch(card, /settleDefaultWindow\(result\)/);
   // The seeded key must be exactly the ordinary key the settled range asks for.
-  assert.match(card, /queryClient\.setQueryData\(\[\s*"time-capacity",\s*analysisId,\s*timeCapacityCompatibilitySignature\(settledSpec, settledCfg, viewportWidth\),\s*timeCapacityDataSignature\(settledSpec, settledCfg, viewportWidth, null\),\s*\], result\);/);
+  assert.match(card, /queryClient\.setQueryData\(\[\s*"time-capacity",\s*analysisId,\s*timeCapacityCompatibilitySignature\(settledSpec, settledCfg, viewportWidth\),\s*timeCapacityDataSignature\(settledSpec, settledCfg, viewportWidth, null\),\s*sourceRevision,\s*\], result\);/);
   assert.match(card, /isVirgin=\{isVirginNavigation && !defaultWindowAdopted\}/);
   // Review 1, F4: once this navigation session has its answer, no later request asks again.
-  assert.match(card, /const defaultWindowSettled = defaultWindowAnswer\?\.session === navigationResetKey;/);
+  assert.match(card, /const defaultWindowSettled = defaultWindowAnswer !== null && defaultWindowAnswer\.session === navigationResetKey;/);
   assert.match(card, /virgin: isVirginNavigation,\s*settled: defaultWindowSettled,/);
   assert.match(card, /setDefaultWindowAnswer\(\{ session: navigationResetKey, adopted: window !== null \}\);/);
   assert.match(card, /if \(!timeCapacityDefaultWindowStillApplies\(next, asked\)\) return;/);

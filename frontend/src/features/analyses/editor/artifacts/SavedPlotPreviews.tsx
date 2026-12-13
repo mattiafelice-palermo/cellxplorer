@@ -10,7 +10,6 @@ import {
   post,
   type AnalysisSpec,
   type AnalysisTabKey,
-  type BackgroundJob,
   type CacheWarmupTask,
   type ComputeResult,
   type SavedAnalysisPlot,
@@ -64,6 +63,7 @@ import {
 import { isDraftPreviewPlotId } from "../policies/analysisDraftPolicy";
 import {
   afterPaint,
+  newComputeToken,
   useDelayedFlag,
 } from "../plotting/plotRuntime";
 import { fastPlotImages } from "./fastPlotImages";
@@ -1184,15 +1184,11 @@ export async function buildPortablePlotSnapshots(
         continue;
       }
       if (view.tab === "time_capacity") {
-        const job = await post<BackgroundJob>(`/api/analyses/${analysisId}/compute-jobs`, {
-          kind: "time_capacity",
-          spec: viewSpec,
-        });
         const result = await postTimeCapacity<TimeCapacityResult>(
           `/api/analyses/${analysisId}/time-capacity`,
           {
             spec: viewSpec,
-            job_id: job.id,
+            job_token: newComputeToken(),
             viewport_width: 1200,
             precision: "standard",
             compact: true,
@@ -1244,13 +1240,9 @@ export async function buildPortablePlotSnapshots(
         continue;
       }
       if (view.tab === "cycles") {
-        const job = await post<BackgroundJob>(`/api/analyses/${analysisId}/compute-jobs`, {
-          kind: "cycles",
-          spec: viewSpec,
-        });
         const result = await post<ComputeResult>(
           `/api/analyses/${analysisId}/compute`,
-          { spec: viewSpec, job_id: job.id }
+          { spec: viewSpec, job_token: newComputeToken() }
         );
         const traces = cycleTracesForResult(result, viewSpec);
         const layout = cyclePlotLayout(result, viewSpec, traces);
@@ -1295,13 +1287,9 @@ export async function buildPortablePlotSnapshots(
         continue;
       }
       if (view.tab === "steps") {
-        const job = await post<BackgroundJob>(`/api/analyses/${analysisId}/compute-jobs`, {
-          kind: "steps",
-          spec: viewSpec,
-        });
         const result = await post<StepsResult>(
           `/api/analyses/${analysisId}/steps`,
-          { spec: viewSpec, job_id: job.id }
+          { spec: viewSpec, job_token: newComputeToken() }
         );
         const traces = stepsTracesForResult(result, viewSpec);
         const layout = stepsLayoutForSpec(viewSpec, traces);
@@ -1346,13 +1334,9 @@ export async function buildPortablePlotSnapshots(
         continue;
       }
       if (view.tab === "dcir") {
-        const job = await post<BackgroundJob>(`/api/analyses/${analysisId}/compute-jobs`, {
-          kind: "dcir",
-          spec: viewSpec,
-        });
         const result = await post<DcirResult>(
           `/api/analyses/${analysisId}/dcir`,
-          { spec: viewSpec, job_id: job.id }
+          { spec: viewSpec, job_token: newComputeToken() }
         );
         const traces = dcirTracesForResult(result, viewSpec);
         const layout = dcirLayoutForSpec(viewSpec, traces);
@@ -1397,16 +1381,9 @@ export async function buildPortablePlotSnapshots(
         continue;
       }
       if (view.tab === "chargeability") {
-        const job = await post<BackgroundJob>(
-          `/api/analyses/${analysisId}/compute-jobs`,
-          {
-            kind: "chargeability",
-            spec: viewSpec,
-          }
-        );
         const result = await post<ChargeabilityResult>(
           `/api/analyses/${analysisId}/chargeability`,
-          { spec: viewSpec, job_id: job.id }
+          { spec: viewSpec, job_token: newComputeToken() }
         );
         const traces = chargeabilityTracesForResult(result, viewSpec);
         const layout = chargeabilityLayoutForSpec(viewSpec, result, traces);
@@ -1456,16 +1433,9 @@ export async function buildPortablePlotSnapshots(
         continue;
       }
       if (view.tab === "crate") {
-        const job = await post<BackgroundJob>(
-          `/api/analyses/${analysisId}/compute-jobs`,
-          {
-            kind: "rate_capability",
-            spec: viewSpec,
-          }
-        );
         const result = await post<RateCapabilityResult>(
           `/api/analyses/${analysisId}/rate-capability`,
-          { spec: viewSpec, job_id: job.id }
+          { spec: viewSpec, job_token: newComputeToken() }
         );
         const traces = rateCapabilityTracesForResult(result, viewSpec);
         const layout = rateCapabilityLayoutForSpec(viewSpec, result, traces);

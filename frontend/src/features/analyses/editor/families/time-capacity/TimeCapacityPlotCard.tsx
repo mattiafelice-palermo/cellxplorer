@@ -29,6 +29,7 @@ import {
   Checkbox,
   Combobox,
   Group,
+  Badge,
   InputBase,
   LoadingOverlay,
   Paper,
@@ -220,7 +221,7 @@ import {
   timeCapacityDefaultWindowKey,
   timeCapacityDefaultWindowRequest,
   timeCapacityDefaultWindowStillApplies,
-  timeCapacityResolvedWindow,
+  timeCapacityOpeningWindow,
 } from "./timeCapacityDefaultWindow";
 import {
   buildTimeCapacityCycleXIndex,
@@ -1784,6 +1785,7 @@ function TimeCapacityPlotCardView({
   updatePlotLabel = "Update",
   active: activeProp = true,
   maxAvailableCycle: programmedMaximum,
+  sourceRevision,
   selectedCellCycles,
   isVirginNavigation = false,
   navigationResetKey,
@@ -1796,7 +1798,7 @@ function TimeCapacityPlotCardView({
   subtitle: string;
   spec: AnalysisSpec;
   update: (fn: (s: AnalysisSpec) => void) => void;
-  onReadyChange?: (ready: boolean) => void;
+  onReadyChange?: (ready: boolean, failed?: boolean) => void;
   /** Bubbles the live result's per-selection voltage-channel availability up
    * so the sample-panel settings (rendered as a sibling, not a child) can
    * show the same options the plot itself just computed. */
@@ -1811,6 +1813,7 @@ function TimeCapacityPlotCardView({
   /** The parent keeps this expensive card mounted after first visit. */
   active?: boolean;
   maxAvailableCycle: number | null;
+  sourceRevision?: string;
   selectedCellCycles?: readonly SelectedCellCycleSummary[];
   isVirginNavigation?: boolean;
   navigationResetKey?: string | number;
@@ -1862,7 +1865,7 @@ function TimeCapacityPlotCardView({
   const [defaultWindowAnswer, setDefaultWindowAnswer] = useState<
     { session: string | number | undefined; adopted: boolean } | null
   >(null);
-  const defaultWindowSettled = defaultWindowAnswer?.session === navigationResetKey;
+  const defaultWindowSettled = defaultWindowAnswer !== null && defaultWindowAnswer.session === navigationResetKey;
   const defaultWindowAdopted = Boolean(defaultWindowSettled && defaultWindowAnswer?.adopted);
   const extentConfirmed = pairedMaximum?.selection === pairingSelection;
   const maxAvailableCycle = (extentConfirmed ? pairedMaximum.maximum : null)
@@ -2039,11 +2042,12 @@ function TimeCapacityPlotCardView({
           TIME_CAPACITY_BUFFER_VIEWPORT_WIDTH,
           panWarmPlan.window.start,
         ),
+        sourceRevision,
       ] as const,
       spec: scientificSpec,
       origin: panWarmPlan.window.start,
     };
-  }, [analysisId, panWarmPlan, panWarmSpec]);
+  }, [analysisId, panWarmPlan, panWarmSpec, sourceRevision]);
   useEffect(() => {
     if (
       !panWarmQuery ||
@@ -2061,6 +2065,7 @@ function TimeCapacityPlotCardView({
       queryFn: ({ signal }) =>
         postTimeCapacity<TimeCapacityResult>(`/api/analyses/${analysisId}/time-capacity`, {
           spec: panWarmQuery.spec,
+          expected_source_revision: sourceRevision,
           viewport_width: TIME_CAPACITY_BUFFER_VIEWPORT_WIDTH,
           precision: "standard",
           compact: true,
@@ -2249,6 +2254,21 @@ function TimeCapacityPlotCardView({
     committedNavigationRequest?.contextSignature === committedNavigationContextSignature
       ? committedNavigationRequest.range
       : null;
+  const queuedRange = committedNavigationRange ? committedNavigationSchedulerRef.current.pendingRange : null;
+  useEffect(() => {
+    if (!queuedRange || !committedNavigationRequest) return;
+    // Coalesce a burst of button presses, but never make a settled selection
+    // wait for a superseded request. Changing query key aborts its observer.
+    const timer = window.setTimeout(() => {
+      const state = committedNavigationSchedulerRef.current;
+      if (state.pendingRange !== queuedRange ||
+          !timeCapacityCommittedNavigationRequestIsCurrent(state, committedNavigationRequest)) return;
+      const decision = timeCapacityCommittedNavigationOnRequestSettled(state, committedNavigationRequest);
+      committedNavigationSchedulerRef.current = decision.state;
+      setCommittedNavigationRequest(decision.request);
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [committedNavigationRequest, queuedRange]);
 
   useEffect(() => () => zoomMotion.current?.cancel(), [active, spec, displayGraph]);
   const displayPlan = useTimeDisplayPlan(displayGraph, active, cfg.max_points_per_cell,
@@ -2379,31 +2399,8 @@ function TimeCapacityPlotCardView({
         : null,
     [dataSignature, profileEnabled],
   );
-  // Spec 122: seed the query the settled range will ask for, so adopting the server's window or
-  // keeping the stored one never sends a second request, then record the answer for this session.
-  const settleDefaultWindow = (result: TimeCapacityResult) => {
-    const window = timeCapacityResolvedWindow(result);
-    const asked = { start: requestCfg.cycle_start, end: requestCfg.cycle_end };
-    const settledSpec = window ? timeCapacitySpecWithCycleRange(scientificRequestSpec, window) : scientificRequestSpec;
-    const settledCfg = timeCapacityConfig(settledSpec);
-    queryClient.setQueryData([
-      "time-capacity",
-      analysisId,
-      timeCapacityCompatibilitySignature(settledSpec, settledCfg, viewportWidth),
-      timeCapacityDataSignature(settledSpec, settledCfg, viewportWidth, null),
-    ], result);
-    setDefaultWindowAnswer({ session: navigationResetKey, adopted: window !== null });
-    if (!window) return;
-    update((s) => {
-      const next = timeCapacityConfig(s);
-      if (!timeCapacityDefaultWindowStillApplies(next, asked)) return;
-      next.cycle_start = window.start;
-      next.cycle_end = window.end;
-      s.computation.time_capacity = next;
-    });
-  };
   const timeResult = useQuery({
-    queryKey: ["time-capacity", analysisId, compatibilitySignature, dataSignature,
+    queryKey: ["time-capacity", analysisId, compatibilitySignature, dataSignature, sourceRevision,
       ...timeCapacityDefaultWindowKey(defaultWindow)],
     meta: { cacheOnly: familyActivity.cacheOnly },
     queryFn: async ({ signal }) => {
@@ -2425,6 +2422,7 @@ function TimeCapacityPlotCardView({
       try {
         const result = await postTimeCapacity<TimeCapacityResult>(`/api/analyses/${analysisId}/time-capacity`, {
           spec: scientificRequestSpec,
+          expected_source_revision: sourceRevision,
           ...(token ? { job_token: token } : {}),
           cache_only: familyActivity.cacheOnly,
           viewport_width: viewportWidth,
@@ -2447,7 +2445,6 @@ function TimeCapacityPlotCardView({
           compact: true,
           ...(defaultWindow ? { default_window: defaultWindow } : {}),
         }, { signal });
-        if (defaultWindow) settleDefaultWindow(result);
         if (profileRequest) {
           timeCapacityPerformanceProfiler.response(
             profileRequest.requestId,
@@ -2487,7 +2484,38 @@ function TimeCapacityPlotCardView({
     staleTime: 30 * 60_000,
     gcTime: 30 * 60_000,
   });
-  useEffect(() => {
+  // Adopt only a result observed by the current query. An aborted or superseded
+  // request must never change a later session's range or populate its cache.
+  const openingWindow = isVirginNavigation && requestSpec.selection.entries.length > 0 && !defaultWindowSettled &&
+    !requestCfg.cycles.length && !timeCapacityUsesContinuousTime(requestCfg) &&
+    !transientPreviewRequest && committedNavigationRange === null;
+  useLayoutEffect(() => {
+    const result = timeResult.data;
+    if (!openingWindow || !result || timeResult.isPlaceholderData || timeResult.isError) return;
+    const asked = { start: requestCfg.cycle_start, end: requestCfg.cycle_end };
+    const { window, seed } = timeCapacityOpeningWindow(result, programmedMaximum, asked, pairingMode === "programmed");
+    if (seed && defaultWindow) {
+      const settledSpec = window ? timeCapacitySpecWithCycleRange(scientificRequestSpec, window) : scientificRequestSpec;
+      const settledCfg = timeCapacityConfig(settledSpec);
+      queryClient.setQueryData([
+        "time-capacity",
+        analysisId,
+        timeCapacityCompatibilitySignature(settledSpec, settledCfg, viewportWidth),
+        timeCapacityDataSignature(settledSpec, settledCfg, viewportWidth, null),
+        sourceRevision,
+      ], result);
+    }
+    setDefaultWindowAnswer({ session: navigationResetKey, adopted: window !== null });
+    if (!window || (asked.start === window.start && asked.end === window.end)) return;
+    update((s) => {
+      const next = timeCapacityConfig(s);
+      if (!timeCapacityDefaultWindowStillApplies(next, asked)) return;
+      next.cycle_start = window.start;
+      next.cycle_end = window.end;
+      s.computation.time_capacity = next;
+    });
+  });
+  useLayoutEffect(() => {
     const maximum = timeResult.data?.paired_cycle_max ?? null;
     if (timeResult.data && !timeResult.isPlaceholderData) {
       setPairedMaximum(previous => previous?.selection === pairingSelection && previous.maximum === maximum
@@ -2592,7 +2620,11 @@ function TimeCapacityPlotCardView({
     timeResult.isFetching,
     timeResult.isPlaceholderData,
   ]);
-  const queryResult = timeCapacityResultMatchesVoltageChannels(
+  // A declined default may need a second fetch for the actual window.
+  // Never admit the discovery rows into either retained-result path.
+  const preparingWindow = openingWindow || (isVirginNavigation && defaultWindowAdopted &&
+    (!timeResult.data || timeResult.isPlaceholderData));
+  const queryResult = !queuedRange && !preparingWindow && timeCapacityResultMatchesVoltageChannels(
     timeResult.data,
     requestCfg.voltage_channels,
   )
@@ -2612,7 +2644,7 @@ function TimeCapacityPlotCardView({
     // A cache hit has no queryFn boundary, so the settled query state is the
     // completion signal for both cached and HTTP responses. Do not promote a
     // placeholder-only frame; it still belongs to the previous range.
-    if (!timeResult.isError && (timeResult.isPlaceholderData || !queryResult)) return;
+    if (!queuedRange && !timeResult.isError && (timeResult.isPlaceholderData || !queryResult)) return;
     const decision = timeCapacityCommittedNavigationOnRequestSettled(
       committedNavigationSchedulerRef.current,
       request,
@@ -2623,6 +2655,7 @@ function TimeCapacityPlotCardView({
     committedNavigationContextSignature,
     committedNavigationRequest,
     queryResult,
+    queuedRange,
     timeResult.isError,
     timeResult.isFetching,
     timeResult.isPlaceholderData,
@@ -2631,6 +2664,7 @@ function TimeCapacityPlotCardView({
     compatibilitySignature: string;
     result: TimeCapacityResult;
   } | null>(null);
+  if (preparingWindow) lastValidResultRef.current = null;
   if (queryResult) {
     lastValidResultRef.current = { compatibilitySignature, result: queryResult };
   }
@@ -2788,13 +2822,15 @@ function TimeCapacityPlotCardView({
     refetchInterval: (query) =>
       query.state.data === null || query.state.data?.status === "running" ? 300 : false,
   });
-  const readyForParent = !loadingWithoutResult;
+  const previousRange = timeResult.isPlaceholderData || resultIsCompatibleFallback || resultIsRetainedPanFallback;
+  const canPublish = !queuedRange && !previousRange && !transientPreviewRequest && !panActive &&
+    !preparingWindow && !loadingWithoutResult && !timeResult.isError && Boolean(currentResult);
+  const readyForParent = canPublish;
   useEffect(() => {
-    // Background replacement of an already visible buffer is still ready.
-    // Flipping this false for every refill rerenders the entire analysis
-    // editor, including the live Plotly surface, while the pointer is moving.
-    onReadyChange?.(readyForParent);
-  }, [onReadyChange, readyForParent]);
+    // Keep Save and Export on the same readiness boundary, including during
+    // the quiet interval before a queued selection supersedes its predecessor.
+    onReadyChange?.(readyForParent, timeResult.isError);
+  }, [onReadyChange, readyForParent, timeResult.isError]);
   // Rebuild traces/layout only for fields they actually read (see cycles card).
   const viewSignature = useMemo(
     () =>
@@ -3591,6 +3627,7 @@ function TimeCapacityPlotCardView({
                 // cycles arrive together. Capacity views stream in batches.
                 // Analysis-sample visibility remains live render state.
                 spec: scientificRenderSpec,
+                expected_source_revision: sourceRevision,
                 viewport_x_min: requestViewport.min,
                 viewport_x_max: requestViewport.max,
                 // The overview's own width identifies it; the margin widens only the point budget.
@@ -3641,7 +3678,7 @@ function TimeCapacityPlotCardView({
             try {
               const response = await postTimeCapacity<TimeCapacityRefinementResult>(
                 `/api/analyses/${analysisId}/time-capacity/refine`,
-                { spec: scientificRenderSpec, viewport_x_min: buffered.min, viewport_x_max: buffered.max,
+                { spec: scientificRenderSpec, expected_source_revision: sourceRevision, viewport_x_min: buffered.min, viewport_x_max: buffered.max,
                   viewport_width: viewportWidth, cycle_start: bufferedCycles.start, cycle_end: bufferedCycles.end,
                   origin_cycle_start: cycleRange.start, origin_cycle_end: cycleRange.end,
                   request_generation: generation },
@@ -3890,6 +3927,7 @@ function TimeCapacityPlotCardView({
           `/api/analyses/${analysisId}/time-capacity/export`,
           {
             spec: exportSpec,
+            expected_source_revision: sourceRevision,
             viewport_width: viewportWidth,
             format: exportStyle.data_export_format,
             data_precision: exportStyle.data_precision,
@@ -3934,6 +3972,7 @@ function TimeCapacityPlotCardView({
         `/api/analyses/${analysisId}/time-capacity`,
         {
           spec: exportSpec,
+          expected_source_revision: sourceRevision,
           ...timeCapacityExportOptions(viewportWidth),
         }
       );
@@ -4050,6 +4089,7 @@ function TimeCapacityPlotCardView({
         `/api/analyses/${analysisId}/time-capacity/figure`,
         {
           spec: scientificRenderSpec,
+          expected_source_revision: sourceRevision,
           x_range: range,
           max_points_per_cell: timeCapacityExportPointBudget(pixelWidth, currentResult?.cell_traces?.length ?? 1),
         },
@@ -4058,7 +4098,8 @@ function TimeCapacityPlotCardView({
         ? includeOffscreenLegendRows(detail, plotResult, range) : detail;
       const traces = timeCapacityTracesForResult(imageResult, renderSpec);
       return traces.length ? traces : null;
-    } catch {
+    } catch (error) {
+      if ((error as { status?: number } | null)?.status === 409) throw error;
       return null;
     }
   };
@@ -4134,6 +4175,9 @@ function TimeCapacityPlotCardView({
       </Group>
     );
 
+  if (preparingWindow && !timeResult.isError) {
+    return <Paper p="sm" withBorder><Text role="status" size="sm">Preparing cycle range...</Text></Paper>;
+  }
   return (
     <Group align="stretch" wrap="nowrap">
       <Paper
@@ -4183,15 +4227,15 @@ function TimeCapacityPlotCardView({
           style={style}
           viewSize={plotSize}
           layout={layout}
-          canExport={!panActive && Boolean(currentResult) && !selectedVoltageUnavailable && !dataExporting && exportTraces.length > 0}
+          canExport={canPublish && !panActive && !selectedVoltageUnavailable && !dataExporting && exportTraces.length > 0}
           dataExporting={dataExporting}
           dataExportStatus={dataExportStatus}
-          canPlotExport={plotExportReady && !dataExporting}
+          canPlotExport={canPublish && plotExportReady && !dataExporting}
           edited={edited}
           onNewPlot={onNewPlot}
           newPlotEnabled={newPlotEnabled}
           onUpdatePlot={onUpdatePlot}
-          updatePlotEnabled={updatePlotEnabled}
+          updatePlotEnabled={canPublish && updatePlotEnabled}
           updatePlotLabel={updatePlotLabel}
         />
         {timeCapacityUsesContinuousTime(cfg) ? (
@@ -4199,7 +4243,7 @@ function TimeCapacityPlotCardView({
             Cycle navigation is disabled in Continuous mode. Use the x-axis range to select test time.
           </Text>
         ) : <TimeCapacityCycleNavigation
-          config={cfg.view === "charge_balance" && cfg.cycle_end == null
+          config={cfg.cycle_end == null && !cfg.cycles.length
             ? { ...cfg, cycle_end: maxAvailableCycle } : cfg}
           maxAvailableCycle={maxAvailableCycle}
           viewportCycleRange={plotViewportCycleRange}
@@ -4274,7 +4318,7 @@ function TimeCapacityPlotCardView({
               zoom.armOnPointerDown();
             }}
             data-tc-fit-y-hint={yOutOfView ? "on" : undefined}
-            aria-busy={Boolean(heldFigure)}
+            aria-busy={Boolean(heldFigure || (previousRange && timeResult.isFetching))}
             style={{
               width: "100%",
               minWidth: 0,
@@ -4294,13 +4338,18 @@ function TimeCapacityPlotCardView({
                 }
               `}</style>
             )}
-            {heldFigure && <Text role="status" size="xs" c="dimmed" pos="absolute" top={0} right="sm" style={{ zIndex: 1 }}>
-              Updating plot…
-            </Text>}
+            {(heldFigure || previousRange) && (
+              <Badge role="status" variant="light" color={timeResult.isError ? "yellow" : "blue"}
+                pos="absolute" top={0} right="sm" style={{ zIndex: 1, pointerEvents: "none" }}>
+                {timeResult.isError ? "Showing previous plot" : "Updating plot…"}
+              </Badge>
+            )}
             <Box {...(heldFigure ? { inert: "" } : {})} style={{ opacity: heldFigure ? 0.55 : 1 }}>
               <Plot
                 entrance
                 {...(heldFigure ?? figure)}
+                allowPrevious={canPublish && !heldFigure && !panActive && !transientPreviewRequest &&
+                  !committedNavigationRequest && !timeResult.isFetching && currentResult === queryResult}
                 navigation={{ ...ANALYSIS_PLOT_NAVIGATION, armUserZoom: zoom.armOnPointerDown, onFrame: handleNavigationFrame }}
                 editing={plotEditing.plotEditing}
                 legendStyle={style}

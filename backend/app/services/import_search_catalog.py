@@ -105,6 +105,13 @@ class Catalog:
                 CREATE INDEX IF NOT EXISTS entry_technique ON entries(technique);
             """)
             columns = {row[1] for row in db.execute("PRAGMA table_info(entries)")}
+            # Additive scheduler state in the disposable catalog. Keep all
+            # previously indexed rows on upgrade, including incomplete roots.
+            root_columns = {row[1] for row in db.execute("PRAGMA table_info(roots)")}
+            if "retry_after" not in root_columns:
+                db.execute("ALTER TABLE roots ADD COLUMN retry_after REAL")
+            if "scan_failures" not in root_columns:
+                db.execute("ALTER TABLE roots ADD COLUMN scan_failures INTEGER NOT NULL DEFAULT 0")
             # Spec 131 D: failure_kind says why an unavailable header failed
             # (see import_search_worker.FAILURE_*); NULL is unknown and retryable.
             for column in ("file_created_at", "first_indexed_at", "folder_key", "failure_kind"):
@@ -269,7 +276,8 @@ class Catalog:
                 "total": totals.get(reason, 0) if reason else 0, "files": files}
 
     def root_state(self, root_id: str, **values):
-        allowed = {"status", "last_attempt", "last_success", "message", "generation", "canonical_root", "discovered"}
+        allowed = {"status", "last_attempt", "last_success", "message", "generation", "canonical_root",
+                   "discovered", "retry_after", "scan_failures"}
         if not values or not set(values).issubset(allowed):
             raise ValueError("Invalid catalog root state")
         with self.connect() as db:

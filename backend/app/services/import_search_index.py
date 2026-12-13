@@ -174,6 +174,10 @@ class SearchIndexer:
             self.catalog.sync_roots(config["roots"])
             enabled = {r["id"] for r in config["roots"] if r["enabled"]}
             self.pending = [r for r in self.pending if r in enabled]
+            for key in affected:
+                if self.live:
+                    self.live.reset_scan_retry(key)
+                self.catalog.root_state(key, retry_after=None, scan_failures=0)
             if cancel_active and self.active_root in enabled:
                 affected.add(self.active_root)
             if previous["paused"] and not config["paused"]:
@@ -208,21 +212,29 @@ class SearchIndexer:
 
     def refresh(self, root_id=None, *, due_only=False):
         with self.lock:
-            states = {r["id"]: r for r in self.catalog.roots()}
+            states = {r["id"]: r for r in self.catalog.roots(counts=False)}
             for root in self.config["roots"]:
                 if not root["enabled"] or root_id and root["id"] != root_id:
                     continue
                 state = states.get(root["id"], {})
-                if state.get("status") == "scanning" or root["id"] in self.pending:
+                if state.get("status") == "scanning":
                     continue
                 if due_only:
+                    if root["id"] in self.pending:
+                        continue
                     if self.live and self.live.items.get(root["id"], {}).get("state") != "refresh_only":
                         continue
                     deadline = refresh_deadline(root, self.config, state)
                     if deadline is None or time.time() < deadline:
                         continue
-                self.pending.append(root["id"])
-                self.catalog.root_state(root["id"], status="paused" if self.config["paused"] else "queued")
+                elif self.live:
+                    self.live.reset_scan_retry(root["id"])
+                    self.live.items.get(root["id"], {}).update(retry=0)
+                if root["id"] not in self.pending:
+                    self.pending.append(root["id"])
+                    trace("scan_queued", root_id=root["id"], trigger="scheduled" if due_only else "manual")
+                self.catalog.root_state(root["id"], status="paused" if self.config["paused"] else "queued",
+                                        retry_after=None, scan_failures=0)
             self.wake.set()
 
     def rebuild(self):
@@ -238,7 +250,10 @@ class SearchIndexer:
                 db.execute("DELETE FROM entries")
                 db.execute("UPDATE roots SET last_attempt=NULL,last_success=NULL,discovered=0")
             for root_id in self.pending:
-                self.catalog.root_state(root_id, generation=str(uuid.uuid4()), status="paused" if self.config["paused"] else "queued", message=None)
+                if self.live:
+                    self.live.reset_scan_retry(root_id)
+                self.catalog.root_state(root_id, generation=str(uuid.uuid4()), status="paused" if self.config["paused"] else "queued",
+                                        message=None, retry_after=None, scan_failures=0)
             self.wake.set()
 
     def stop(self):
@@ -496,7 +511,7 @@ class SearchIndexer:
     def _scan(self, root: dict, config: dict, epoch: int):
         context = multiprocessing.get_context("spawn")
         generation = str(uuid.uuid4())
-        trace("scan_start", root=root, generation=generation, epoch=epoch)
+        trace("scan_start", root_id=root["id"], generation=generation, epoch=epoch)
         root = {**root, "generation": generation}
         parallel = self.worker is scan_root and self.header_readers > 0
         worker_config = dict(config, _discovery_only=True) if parallel else config
@@ -653,16 +668,22 @@ class SearchIndexer:
                         "Some folders could not be scanned. Results may be incomplete; check access and refresh.")
                     values = dict(status=status, message=message)
                     if complete and finished:
-                        values["last_success"] = now()
-                    trace("scan_end", root_id=root["id"], generation=generation, complete=complete, finished=finished, warnings=warnings, **values)
+                        values.update(last_success=now(), retry_after=None, scan_failures=0)
+                        if self.live:
+                            self.live.reset_scan_retry(root["id"])
+                    elif self.live and root["id"] in self.live.items:
+                        values.update(self.live.incomplete_scan(root["id"], generation))
+                    trace("scan_end", root_id=root["id"], generation=generation, complete=complete,
+                          finished=finished, warnings=warnings, **values)
                     self.catalog.root_state(root["id"], **values)
-                    if self.live:
-                        if not complete or not finished:
-                            self.live.require_recovery(root["id"], "Reconciliation was incomplete. Last known results are retained; retrying.")
-                        else:
-                            self.live.items.get(root["id"], {}).update(recovery_failures=0)
+                description = (
+                    "Indexing superseded" if not current else
+                    "Search incomplete. Previous results retained. Check folder access and refresh." if not (finished and complete) else
+                    "Searchable files updated. Some headers could not be read." if warnings else
+                    "Search index refreshed"
+                )
                 background_jobs.update_job(job, status="completed" if finished or not current else "failed",
-                    description="Search index refreshed" if finished else "Indexing stopped; previous results retained")
+                                           description=description)
 
 
 _indexer: SearchIndexer | None = None

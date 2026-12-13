@@ -31,6 +31,16 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.96 - 2026-12-13
+
+### Bug fixes
+
+- Keep the last complete plot visible and read-only during source updates. Prevent mixed or incomplete results from being saved or exported.
+- Open updated analyses at the correct cycle range, show progress and let you retry stalled requests.
+- Keep cycle navigation responsive while other Cells update and let the latest selection win.
+- Space out retries for inaccessible search folders, retain searchable results and reuse matching cycle summaries during cache repair.
+- Show What's New after startup dialogs close, even when setup takes several seconds.
+
 ## 0.29.0-alpha.95 - 2026-12-13
 
 ### New features
