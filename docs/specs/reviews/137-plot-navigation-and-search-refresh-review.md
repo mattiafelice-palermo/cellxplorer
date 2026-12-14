@@ -185,3 +185,16 @@ The original review above records the findings before this follow-up.
   count includes an unrelated untracked test outside this branch.
 - No installed application, live library, shared search folder, release or installer
   was used for these checks.
+
+### Samples panel follow-up
+
+Compact mode shows the first ten entries in panel order after sorting. Closed and empty
+folders use no sample slots. A partial folder keeps its total, visibility control and full
+membership. Search and bulk selection temporarily lift the limit. The panel state is local
+to the editor and does not change the saved recipe.
+
+An isolated Edge check plotted 65 synthetic Cells. With four in a closed folder the
+preview showed ten entries, including eight of a fifteen-member folder, and **+51 more**.
+Expanding, folding, reopening, searching for a member of the closed folder, clearing the
+search and entering and leaving bulk selection kept all 65 traces. Opening and closing
+folders updated the count. The focused panel and editor suites passed 27 tests.

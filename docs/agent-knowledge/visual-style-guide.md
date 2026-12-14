@@ -452,6 +452,12 @@ through the shared modules rather than configure Plotly's mode bar itself.
   border, an X and a dimmed "N of M" count. Esc or the X clears and closes it and focus returns to
   the icon; an active query never closes (owner choice over an always-visible faded field). The order button shows a 6 px primary dot when the order is not
   Panel order. (`SamplePanelControls.tsx`)
+- Samples starts with the first ten visible entries in display order. A replicate stays together
+  as one entry. Closed folders and folder headers use no slots. A partial folder shows the visible
+  count and total. Its eye still acts on every member. **+N more** and **Show first 10** change
+  only the list length. The header chevron folds the panel and remembers the chosen length.
+  Search and bulk selection temporarily lift the limit. Keep the preview out of the analysis
+  selection, saved folder state, visibility, plot inputs and export.
 - The selection bar is one `nowrap` line: All, Show, Hide, Move to as text-only `compact-xs`
   default buttons that never shrink, then Delete pushed right in light red with its trash icon
   (owner decision, 2026-12-11, over the "no red for removal from a view" rule).

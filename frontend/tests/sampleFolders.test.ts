@@ -12,6 +12,8 @@ import {
   pruneSampleFolders,
   renameSampleFolder,
   sampleFolderLayout,
+  samplePanelPreview,
+  type SamplePanelRow,
   setSampleFolderCollapsed,
   type SampleFolders,
 } from "../src/features/analyses/editor/policies/sampleFolders.ts";
@@ -183,4 +185,34 @@ test("panel rows are drawn lazily and the drag context never remounts them", () 
   // Turning dragging off must not swap DndContext for a fragment (a 500-row remount).
   assert.doesNotMatch(rows, /if \(!enabled\) return <>/);
   assert.match(rows, /sensors=\{enabled \? sensors : undefined\}/);
+});
+
+test("compact Samples counts visible entries in panel order without changing folder contents", () => {
+  const members = Array.from({ length: 65 }, (_, i) => i + 1);
+  const loose = members.map((item): SamplePanelRow<number> => ({ type: "sample", key: `c${item}`, item }));
+  const folder = (key: string, items: number[], open: boolean): SamplePanelRow<number> => ({
+    type: "folder", key, open, members: items, allMembers: items,
+    folder: { id: key, name: key, members: items.map((n) => `c${n}`), collapsed: !open },
+  });
+  const compact = (rows: SamplePanelRow<number>[]) => samplePanelPreview(rows, false, false);
+  assert.deepEqual(compact(loose), { rows: loose.slice(0, 10), more: 55 });
+  assert.equal(compact(loose.slice(0, 10)).more, 0);
+  assert.deepEqual(compact([]), { rows: [], more: 0 });
+  const closed = folder("closed", [1, 2], false);
+  const empty = folder("empty", [], true);
+  const open = folder("open", members.slice(4, 20).reverse(), true);
+  const mixed = [closed, empty, ...loose.slice(2, 4), open, ...loose.slice(20)];
+  const preview = compact(mixed);
+  assert.equal(preview.more, 53);
+  assert.deepEqual(preview.rows.slice(0, 4), mixed.slice(0, 4));
+  const last = preview.rows.at(-1);
+  assert.ok(last?.type === "folder");
+  assert.deepEqual(last.members, [20, 19, 18, 17, 16, 15, 14, 13]);
+  assert.equal(last.allMembers.length, 16);
+  assert.equal(compact([...loose.slice(0, 10), folder("later", [11], true)]).rows.length, 10);
+  assert.equal(compact([closed, ...loose.slice(2, 12)]).more, 0);
+  assert.deepEqual(samplePanelPreview(mixed, true, false), { rows: mixed, more: 53 });
+  for (const expanded of [true, false]) {
+    assert.deepEqual(samplePanelPreview(mixed, expanded, true), { rows: mixed, more: 0 });
+  }
 });

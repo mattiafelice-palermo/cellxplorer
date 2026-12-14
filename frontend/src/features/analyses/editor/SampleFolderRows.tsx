@@ -220,6 +220,7 @@ export function SampleDragRow({
 export function SampleFolderHeader({
   folder,
   count,
+  shownCount,
   open,
   visibility,
   selectionMode,
@@ -234,6 +235,7 @@ export function SampleFolderHeader({
 }: {
   folder: SampleFolder;
   count: number;
+  shownCount?: number;
   open: boolean;
   visibility: FolderVisibility;
   selectionMode: boolean;
@@ -248,6 +250,7 @@ export function SampleFolderHeader({
 }) {
   const [draft, setDraft] = useState(folder.name);
   const name = folder.name || "Folder";
+  const countLabel = shownCount !== undefined && shownCount < count ? `${shownCount} of ${count}` : count;
   const eyeLabel =
     visibility === "visible" ? `Hide all in ${name}` : visibility === "mixed" ? `Some hidden: show all in ${name}` : `Show all in ${name}`;
   const commit = () => {
@@ -317,8 +320,8 @@ export function SampleFolderHeader({
           </Text>
         )}
         {!renaming && (
-          <Badge size="xs" variant="light" color="gray" style={{ flex: "0 0 auto" }} aria-label={`${count} samples`}>
-            {count}
+          <Badge size="xs" variant="light" color="gray" style={{ flex: "0 0 auto" }} aria-label={`${countLabel} samples`}>
+            {countLabel}
           </Badge>
         )}
       </Group>

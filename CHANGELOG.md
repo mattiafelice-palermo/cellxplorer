@@ -33,6 +33,12 @@ summarizes their accumulated changes since published Alpha.3.
 
 ## 0.29.0-alpha.98 - 2026-12-13
 
+### Analysis workspace
+
+- Fold Samples to its header, preview the first ten entries or expand the list. Search reaches every folder. Folding leaves the plot unchanged.
+- Apply zoomed ranges to axis settings and see line and marker styles beside each sample. New plots use larger labels and a visible frame.
+- Keep the analysis title and actions in view while scrolling. Adjust interface zoom beside Settings and glass saturation in Appearance.
+
 ### Bug fixes
 
 - Keep complete cached Cells visible when files go offline. Identify missing samples and keep incomplete plots out of exports.

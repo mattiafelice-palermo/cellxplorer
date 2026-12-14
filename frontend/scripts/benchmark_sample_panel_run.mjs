@@ -45,6 +45,7 @@ const PAGE_SCRIPT = String.raw`async () => {
   const badge = ((await (await fetch("/api/analyses/" + id)).json()).spec?.selection?.entries ?? []).length;
   let shownAt = null;
   for (let waited = 0; waited < 60000; waited += 20) {
+    q('[data-sample-preview][aria-expanded="false"]')?.click();
     if (rows() >= badge && badge > 0) { shownAt = Math.round(performance.now()); break; }
     await wait(20);
   }

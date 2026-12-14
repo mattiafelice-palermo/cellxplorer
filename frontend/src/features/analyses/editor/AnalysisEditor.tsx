@@ -57,6 +57,7 @@ import {
   IconStack2,
   IconCheckbox,
   IconChevronDown,
+  IconChevronUp,
   IconChevronRight,
   IconClock,
   IconCopy,
@@ -305,7 +306,9 @@ import {
   sampleFolderLayout,
   sampleKey,
   setSampleFolderCollapsed,
-  type SampleFolder,
+  COMPACT_SAMPLE_COUNT,
+  samplePanelPreview,
+  type SamplePanelRow,
   type SampleFolders,
 } from "./policies/sampleFolders";
 import {
@@ -3357,20 +3360,6 @@ function setCellVisibilityInDraft(
   }
 }
 
-/** One row of the Analysis samples panel (Spec 133 E). */
-type SamplePanelRow =
-  | { type: "sample"; key: string; item: DcirSampleListItem }
-  | {
-      type: "folder";
-      key: string;
-      folder: SampleFolder;
-      /** Every member, for the count and the eye. */
-      allMembers: DcirSampleListItem[];
-      /** The members shown: search matches, in the chosen order. */
-      members: DcirSampleListItem[];
-      open: boolean;
-    };
-
 function SamplePanelView({
   selection,
   groups,
@@ -3468,6 +3457,7 @@ function SamplePanelView({
     );
 
   const [collapsed, setCollapsed] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const headerRowRef = useRef<HTMLDivElement>(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [sortMode, setSortMode] = useState<DcirSampleSort>("panel");
@@ -3508,11 +3498,11 @@ function SamplePanelView({
   const itemBySlotKey = new Map(dcirSampleItems.map((item) => [sampleKey(item.entry), item]));
   const needle = searchTerm.trim().toLocaleLowerCase();
   const folderItems = folderLayout.items.flatMap((item) => (item.type === "folder" ? [item] : []));
-  const panelRows: SamplePanelRow[] = [];
+  const panelRows: SamplePanelRow<DcirSampleListItem>[] = [];
   {
     const topSamples = folderLayout.items.flatMap((item) =>
       item.type === "sample" ? [itemBySlotKey.get(item.key)!].filter(Boolean) : []);
-    const folderRows: SamplePanelRow[] = [];
+    const folderRows: SamplePanelRow<DcirSampleListItem>[] = [];
     for (const item of folderItems) {
       const allMembers = item.members.flatMap((entry) => [itemBySlotKey.get(sampleKey(entry))!].filter(Boolean));
       const nameMatches = Boolean(needle) && item.folder.name.toLocaleLowerCase().includes(needle);
@@ -3549,8 +3539,9 @@ function SamplePanelView({
       }
     }
   }
+  const preview = samplePanelPreview(panelRows, expanded, Boolean(needle) || selectionMode);
   // The samples on screen, in display order: the range and select-all scope.
-  const filteredDcirSampleItems = panelRows.flatMap((row) =>
+  const filteredDcirSampleItems = preview.rows.flatMap((row) =>
     row.type === "sample" ? [row.item] : row.open ? row.members : []);
   const shownDcirKeys = filteredDcirSampleItems.map((item) => item.key);
   const dragEnabled = Boolean(onSampleFoldersChange) && sortMode === "panel" && !needle && !selectionMode;
@@ -3558,6 +3549,8 @@ function SamplePanelView({
   const createFolder = (keys: string[] = []) => {
     const created = createSampleFolder(selection.entries, sampleFolders, nextFolderName(sampleFolders), keys);
     changeFolders(created.value);
+    setCollapsed(false);
+    setSearchTerm("");
     setRenamingFolderId(created.id);
   };
   const slotKeysOf = (entries: SelectionEntry[]) => entries.map(sampleKey);
@@ -3932,6 +3925,7 @@ function SamplePanelView({
           color="gray"
           size="sm"
           aria-label={collapsed ? "Expand samples" : "Collapse samples"}
+          aria-expanded={!collapsed}
           onClick={() => setCollapsed((value) => !value)}
         >
           {collapsed ? <IconChevronRight size={16} /> : <IconChevronDown size={16} />}
@@ -3966,7 +3960,7 @@ function SamplePanelView({
               color={selectionMode ? "var(--mantine-primary-color-6)" : "gray"}
               aria-pressed={selectionMode}
               aria-label={selectionMode ? "Exit sample selection mode" : "Select samples"}
-              onClick={toggleSelectionMode}
+              onClick={() => { setCollapsed(false); toggleSelectionMode(); }}
             >
               {selectionMode ? <IconSquareCheck size={16} /> : <IconCheckbox size={16} />}
             </ActionIcon>
@@ -4129,7 +4123,7 @@ function SamplePanelView({
               onMove={(activeKey, overKey, placement) =>
                 changeFolders(moveSampleItem(selection.entries, sampleFolders, activeKey, overKey, placement))}
             >
-              {panelRows.map((row) => {
+              {preview.rows.map((row) => {
                 if (row.type === "sample") {
                   return (
                     <SampleDragRow key={row.key} id={row.key} enabled={dragEnabled} target={dropTarget}>
@@ -4145,6 +4139,7 @@ function SamplePanelView({
                       <SampleFolderHeader
                         folder={row.folder}
                         count={row.allMembers.length}
+                        shownCount={row.open ? row.members.length : undefined}
                         open={row.open}
                         visibility={folderVisibility(row.allMembers.map((item) => item.visible))}
                         selectionMode={selectionMode}
@@ -4197,6 +4192,21 @@ function SamplePanelView({
                 );
               })}
             </SampleDragContext>
+          )}
+          {preview.more > 0 && (
+            <Button
+              size="compact-xs"
+              variant="subtle"
+              aria-expanded={expanded}
+              data-sample-preview
+              leftSection={expanded ? <IconChevronUp size={14} /> : <IconChevronDown size={14} />}
+              onClick={() => {
+                setExpanded(!expanded);
+                if (expanded) headerRowRef.current?.scrollIntoView({ block: "nearest" });
+              }}
+            >
+              {expanded ? `Show first ${COMPACT_SAMPLE_COUNT}` : `+${preview.more} more`}
+            </Button>
           )}
           {bulkActionsEnabled && searchTerm.trim() && (
             <Text size="xs" c="dimmed">

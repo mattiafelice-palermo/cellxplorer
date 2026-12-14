@@ -303,3 +303,40 @@ export function folderVisibility(memberVisible: readonly boolean[]): FolderVisib
 export function folderEyeShows(state: FolderVisibility): boolean {
   return state !== "visible";
 }
+
+export const COMPACT_SAMPLE_COUNT = 10;
+
+/** One analysis sample (including a whole replicate) or a folder in display order. */
+export type SamplePanelRow<T> =
+  | { type: "sample"; key: string; item: T }
+  | {
+      type: "folder";
+      key: string;
+      folder: SampleFolder;
+      allMembers: T[];
+      members: T[];
+      open: boolean;
+    };
+
+/** Apply the limit after sorting. Folder headers never consume a sample slot.
+ * Keep the full folder for its eye and count, even when only part of it fits. */
+export function samplePanelPreview<T>(
+  rows: SamplePanelRow<T>[],
+  expanded: boolean,
+  showMatchesOrSelection: boolean,
+) {
+  if (showMatchesOrSelection) return { rows, more: 0 };
+  let count = 0;
+  let preview: SamplePanelRow<T>[] | undefined;
+  for (const [index, row] of rows.entries()) {
+    const slots = COMPACT_SAMPLE_COUNT - count;
+    count += row.type === "sample" ? 1 : row.open ? row.members.length : 0;
+    if (!expanded && !preview && count > COMPACT_SAMPLE_COUNT) {
+      preview = rows.slice(0, index);
+      if (slots > 0 && row.type === "folder") {
+        preview.push({ ...row, members: row.members.slice(0, slots) });
+      }
+    }
+  }
+  return { rows: preview ?? rows, more: Math.max(0, count - COMPACT_SAMPLE_COUNT) };
+}
