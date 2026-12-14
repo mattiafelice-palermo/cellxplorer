@@ -1,6 +1,7 @@
 import { Button, Checkbox, Popover, Stack, Text } from "@mantine/core";
 import { useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import type { PlotStyle } from "../../../../api";
+import { usePlotFamilyActivity } from "./plotFamilyActivity";
 import { manualBounds, type AxisField, type ZoomBounds } from "./zoomMemory";
 
 export type ManualZoom = {
@@ -24,7 +25,10 @@ export function RangeActions({ zoom, save, label, enabled, edited, children }: {
   const [skip, setSkip] = useState<AxisField[]>([]);
   const selected = ranges.filter(r => !skip.includes(r.field));
   const pendingSave = useRef<typeof ranges | null>(null);
-  const visible = ranges.length > 0;
+  const activity = usePlotFamilyActivity();
+  // Retained editors keep their zoom. Their portalled menus must close when hidden.
+  const active = activity.enabled && !activity.cacheOnly;
+  const visible = active && ranges.length > 0;
   const canSave = enabled && (label !== "Update" || edited || ranges.length > 0);
 
   // The save callback closes over the editor's last committed spec. Only
@@ -36,7 +40,7 @@ export function RangeActions({ zoom, save, label, enabled, edited, children }: {
       const axis = zoom.style[field];
       return axis.mode === "manual" && axis.min === min && axis.max === max;
     })) save?.();
-    if (!ranges.length && dialog) close();
+    if (!visible && dialog) close();
   });
 
   function apply(withSave: boolean) {
@@ -56,7 +60,7 @@ export function RangeActions({ zoom, save, label, enabled, edited, children }: {
   function action(mode: "save" | "apply", button: ReactElement) {
     const saving = mode === "save";
     return <Popover opened={dialog === mode && visible} onChange={v => { if (!v) close(); }}
-      position={saving ? "bottom-end" : "bottom-start"} withArrow shadow="md" trapFocus returnFocus width={310}>
+      position={saving ? "bottom-end" : "bottom-start"} withArrow shadow="md" trapFocus returnFocus={active} width={310}>
       <Popover.Target>{button}</Popover.Target>
       <Popover.Dropdown>
         <Stack gap="xs">
@@ -80,8 +84,9 @@ export function RangeActions({ zoom, save, label, enabled, edited, children }: {
 
   // This is the leftmost slot. Keep the existing export, save and New
   // controls contiguous against the right edge, even on a wrapped row.
+  // An explicit CSS "visible" would override a hidden workspace ancestor.
   return <>
-    {zoom && save && <Button.Group style={{ visibility: visible ? "visible" : "hidden" }} aria-hidden={!visible}>
+    {zoom && save && <Button.Group style={{ visibility: visible ? undefined : "hidden" }} aria-hidden={!visible}>
       <Button size="xs" variant="light" onClick={() => apply(false)}>Apply manual ranges</Button>
       {action("apply", <Button size="xs" variant="light" px={8} aria-label="Choose axes to apply"
         onClick={() => open("apply")}>▾</Button>)}

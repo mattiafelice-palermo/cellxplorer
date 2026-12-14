@@ -293,7 +293,9 @@ The application shell is an invariant:
   `background` moves the new underline from the top left to the bottom.
   Check its position on the first selected frame as well as after the fade.
   When testing after changing tabs, measure the visible editor. Retained
-  hidden editors still have their own family toolbars in the DOM.
+  hidden editors still have their own family toolbars in the DOM. Let controls inherit
+  visibility when enabled. Setting `visibility: visible` overrides a retained editor's
+  hidden ancestor and paints controls over the database. Close portalled menus on deactivation.
 - The unzoomed `.cx-page-scroll` main area owns page scrolling below the full header.
   Listen and scroll there. The analysis title, actions and family tabs share one sticky
   header offset by the workspace tabs alone. Adding the app header height again leaves a gap.

@@ -506,7 +506,7 @@ function AnalysisTabHeader({
           </Tabs.List>
         </Tabs>
         <Tooltip label="Back to top" disabled={!away}>
-          <ActionIcon variant="subtle" aria-label="Back to top" style={{ visibility: away ? "visible" : "hidden", flexShrink: 0 }}
+          <ActionIcon variant="subtle" aria-label="Back to top" style={{ visibility: away ? undefined : "hidden", flexShrink: 0 }}
             onClick={() => {
               bar.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
               bar.current?.closest(".cx-page-scroll")?.scrollTo({

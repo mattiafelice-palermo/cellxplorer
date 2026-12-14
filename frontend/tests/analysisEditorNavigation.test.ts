@@ -29,6 +29,16 @@ test("the shell scrolls below the header and analysis navigation uses that same 
   assert.doesNotMatch(editor, /window\.scroll(To|Y)/);
 });
 
+test("retained editors inherit workspace visibility and dismiss the manual range menu", () => {
+  const ranges = source("../src/features/analyses/editor/plotting/RangeActions.tsx");
+  const editor = source("../src/features/analyses/editor/AnalysisEditor.tsx");
+  assert.match(ranges, /activity\.enabled && !activity\.cacheOnly/);
+  assert.match(ranges, /const visible = active && ranges\.length > 0/);
+  assert.match(ranges, /if \(!visible && dialog\) close\(\)/);
+  assert.match(ranges, /visibility: visible \? undefined : "hidden"/);
+  assert.match(editor, /visibility: away \? undefined : "hidden"/);
+});
+
 test("the frame stays pinned and the workspace outline paints above full-width sticky bars", () => {
   const css = source("../src/app.css");
   assert.match(css, /\.cx-shell\s*\{[^}]*position: fixed;\s*inset: 0;/);
