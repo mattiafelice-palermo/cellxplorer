@@ -4,6 +4,9 @@ This changelog is based on the git history after the initial CellXplorer baselin
 (`81b79a1`). Technical-only changes and test updates are summarized in terms of their
 user-facing impact.
 
+For 0.29.0, Alpha.97 and Alpha.98 are unpublished development checkpoints.
+Alpha.99 summarizes their accumulated changes since published Alpha.96.
+
 For 0.29.0, Alpha.82–94 are unpublished development checkpoints.
 Alpha.95 summarizes their accumulated changes since published Alpha.81.
 
@@ -30,6 +33,24 @@ summarizes their accumulated changes since published Alpha.16.
 
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
+
+## 0.29.0-alpha.99 - 2026-12-14
+
+### New features
+
+- Fold Samples to its header, preview the first ten entries or expand the full list. Compact mode respects folders, and search reaches every sample. Folding keeps all plotted curves in view.
+- Use Apply manual ranges to keep the current zoom as your axis limits. When a Cell gains more data, choose Extend range to include it.
+- See line and marker styles beside each sample and edit its colour there. New plots have larger labels and a visible frame.
+- Keep the analysis title, actions and plot tabs in reach while scrolling. Adjust interface zoom beside Settings and glass saturation in Appearance.
+- Choose when each search location scans at startup. A complete scan can be reused for one, three or seven days.
+
+### Bug fixes
+
+- Keep working with complete cached Cells when a file goes offline. The editor identifies missing samples, plots the available ones and blocks exports of incomplete results.
+- Save plot settings during source updates. Unavailable saved plots wait for a retry or a change to their inputs before trying again.
+- Cancel a zoom box with Escape and zoom both dimensions of a narrow selection. Stacked plots preserve the other panel's vertical range, and Cycles keeps the right-axis zoom after an update.
+- Keep current ranges separate by unit and preserve negative axis bounds and reference positions while typing. Switching tabs protects the opening cycle range.
+- Recover missed folder changes after reconnecting. Opening Processing clears the failure count and keeps the error details available.
 
 ## 0.29.0-alpha.98 - 2026-12-13
 
