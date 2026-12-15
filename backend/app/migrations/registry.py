@@ -1,70 +1,54 @@
+"""The packaged schema revisions, in order.
+
+Spec 138.3 B1: the revision modules import Alembic, which costs about half a
+second, and almost every launch finds the database current. So each revision's
+identifiers are written here and its module is imported only when a migration
+runs. ``tests/test_database_migrations.py`` checks that these identifiers equal
+the modules' own ``revision`` and ``down_revision``.
+"""
 from __future__ import annotations
 
+import importlib
 from dataclasses import dataclass
 from types import ModuleType
-
-from .versions import (
-    v0001_initial,
-    v0002_max_discharge_summary,
-    v0003_import_submissions,
-    v0004_cell_folder_watch,
-    v0005_folder_watch_multi_format,
-    v0006_cell_data_update,
-    v0007_maccor_scap_mass,
-    v0008_source_list_index,
-    v0009_source_picker_index,
-)
 
 
 @dataclass(frozen=True)
 class MigrationRevision:
     revision: str
     down_revision: str | None
-    module: ModuleType
+    module_name: str
+
+    @property
+    def module(self) -> ModuleType:
+        return importlib.import_module(f"{__package__}.versions.{self.module_name}")
+
+
+def _bundled_modules() -> None:  # pragma: no cover - never called
+    """Static imports, so the frozen sidecar's import graph still collects every revision."""
+    from .versions import (  # noqa: F401
+        v0001_initial,
+        v0002_max_discharge_summary,
+        v0003_import_submissions,
+        v0004_cell_folder_watch,
+        v0005_folder_watch_multi_format,
+        v0006_cell_data_update,
+        v0007_maccor_scap_mass,
+        v0008_source_list_index,
+        v0009_source_picker_index,
+    )
 
 
 REVISIONS = (
-    MigrationRevision(
-        revision=v0001_initial.revision,
-        down_revision=v0001_initial.down_revision,
-        module=v0001_initial,
-    ),
-    MigrationRevision(
-        revision=v0002_max_discharge_summary.revision,
-        down_revision=v0002_max_discharge_summary.down_revision,
-        module=v0002_max_discharge_summary,
-    ),
-    MigrationRevision(
-        revision=v0003_import_submissions.revision,
-        down_revision=v0003_import_submissions.down_revision,
-        module=v0003_import_submissions,
-    ),
-    MigrationRevision(
-        revision=v0004_cell_folder_watch.revision,
-        down_revision=v0004_cell_folder_watch.down_revision,
-        module=v0004_cell_folder_watch,
-    ),
-    MigrationRevision(
-        revision=v0005_folder_watch_multi_format.revision,
-        down_revision=v0005_folder_watch_multi_format.down_revision,
-        module=v0005_folder_watch_multi_format,
-    ),
-    MigrationRevision(revision=v0006_cell_data_update.revision, down_revision=v0006_cell_data_update.down_revision, module=v0006_cell_data_update),
-    MigrationRevision(
-        revision=v0007_maccor_scap_mass.revision,
-        down_revision=v0007_maccor_scap_mass.down_revision,
-        module=v0007_maccor_scap_mass,
-    ),
-    MigrationRevision(
-        revision=v0008_source_list_index.revision,
-        down_revision=v0008_source_list_index.down_revision,
-        module=v0008_source_list_index,
-    ),
-    MigrationRevision(
-        revision=v0009_source_picker_index.revision,
-        down_revision=v0009_source_picker_index.down_revision,
-        module=v0009_source_picker_index,
-    ),
+    MigrationRevision("0001", None, "v0001_initial"),
+    MigrationRevision("0002", "0001", "v0002_max_discharge_summary"),
+    MigrationRevision("0003", "0002", "v0003_import_submissions"),
+    MigrationRevision("0004", "0003", "v0004_cell_folder_watch"),
+    MigrationRevision("0005", "0004", "v0005_folder_watch_multi_format"),
+    MigrationRevision("0006", "0005", "v0006_cell_data_update"),
+    MigrationRevision("0007", "0006", "v0007_maccor_scap_mass"),
+    MigrationRevision("0008", "0007", "v0008_source_list_index"),
+    MigrationRevision("0009", "0008", "v0009_source_picker_index"),
 )
 
 CURRENT_SCHEMA_REVISION = REVISIONS[-1].revision

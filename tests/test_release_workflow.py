@@ -440,6 +440,24 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("reuse_preflight", self.release)
         self.assertIn("Run canonical release-local preflight fallback", self.release)
 
+    def test_distributed_executable_uses_the_distribution_profile(self):
+        """Spec 138.3 B3: both packaging steps, and only they, build the smaller executable."""
+        profile = ("CARGO_PROFILE_RELEASE_LTO: thin", "CARGO_PROFILE_RELEASE_STRIP: symbols",
+                   'CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"', 'CARGO_PROFILE_RELEASE_INCREMENTAL: "false"')
+        for step in ("- name: Stage signed draft release", "- name: Build release artifacts only"):
+            start = self.release.index(step)
+            body = self.release[start:self.release.index("- name:", start + len(step))]
+            for line in profile:
+                self.assertIn(line, body, step)
+        self.assertEqual(self.release.count("CARGO_PROFILE_RELEASE_LTO"), 2)
+        self.assertNotIn("CARGO_PROFILE_RELEASE", self.preflight)
+        cargo = (ROOT / "src-tauri" / "Cargo.toml").read_text(encoding="utf-8")
+        self.assertIn('lto = "off"', cargo)
+        build = (ROOT / "scripts" / "build-app.ps1").read_text(encoding="utf-8")
+        self.assertIn("[switch]$Distribution", build)
+        for name, value in (("LTO", "thin"), ("STRIP", "symbols"), ("CODEGEN_UNITS", "1"), ("INCREMENTAL", "false")):
+            self.assertIn(f'CARGO_PROFILE_RELEASE_{name} = "{value}"', build)
+
     def test_shared_rust_cache_is_seeded_on_main_and_restore_only_in_release(self):
         self.assertIn("name: Warm Windows release Rust cache", self.preflight)
         self.assertIn("continue-on-error: true", self.preflight)

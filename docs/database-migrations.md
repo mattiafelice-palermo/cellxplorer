@@ -51,7 +51,11 @@ silently stamped as successful.
 2. Give it a monotonically increasing revision such as `0002`.
 3. Set `down_revision` to the previous revision.
 4. Implement `upgrade(operations, connection)` using Alembic operations or carefully scoped SQL.
-5. Import and append it in `backend/app/migrations/registry.py`.
+5. In `backend/app/migrations/registry.py`, append its revision, down revision and module name to
+   `REVISIONS` and its import to `_bundled_modules()`. The registry does not import revision
+   modules (they import Alembic, about half a second at every launch); a migration loads them.
+   `tests/test_database_migrations.py` checks the identifiers against the module and that a
+   current database never imports Alembic (Spec 138.3 B1).
 6. Add migration tests that start from the previous schema and verify data preservation.
 
 Do not edit an already released migration. Do not use `Base.metadata.create_all()` as a substitute

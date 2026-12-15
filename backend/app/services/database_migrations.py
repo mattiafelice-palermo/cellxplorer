@@ -8,13 +8,16 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from typing import TYPE_CHECKING
+
 import sqlalchemy as sa
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
 from sqlalchemy import inspect
 from sqlalchemy.engine import Engine
 
 from ..config import APP_VERSION, BACKUP_DIR
+
+if TYPE_CHECKING:
+    from alembic.operations import Operations
 from ..migrations.registry import (
     CURRENT_SCHEMA_REVISION,
     REVISION_BY_ID,
@@ -205,6 +208,10 @@ def _validate_current_schema(engine: Engine) -> None:
 
 
 def _apply_migrations(engine: Engine, current_revision: str | None) -> None:
+    # Spec 138.3 B1: Alembic only when a revision is applied, not on every launch.
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
     with engine.begin() as connection:
         context = MigrationContext.configure(connection)
         operations = Operations(context)

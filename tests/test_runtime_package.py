@@ -35,6 +35,8 @@ class RuntimePackageTests(unittest.TestCase):
         excluded = {argv[i+1] for i,value in enumerate(argv) if value == "--exclude-module"}
         self.assertTrue({"setuptools","distutils","_distutils_hack","tkinter","_tkinter","watchfiles","fastexcel"}.issubset(excluded))
         self.assertTrue(excluded.isdisjoint({"app","numpy","pandas","pyarrow","NewareNDA","alembic","sqlalchemy","tzdata"}))
+        # Spec 138.3 B4: nothing imports these at runtime (checked by a frozen smoke run).
+        self.assertTrue({"unittest", "pydoc_data"}.issubset(excluded))
         self.assertIn("--onedir",argv)
         self.assertNotIn("--optimize",argv)
         self.assertEqual(argv[-1],"packaging/backend_entry.py")

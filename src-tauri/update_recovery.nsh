@@ -111,10 +111,11 @@ Function CxLockRecoveryPayload
   ${If} $0 != 0
     Call CxScopeError
   ${EndIf}
-  System::Alloc 65536
+  ; 1 MiB reads: about 50 plugin calls for a 52 MB setup instead of 840 (Spec 138.3 B5).
+  System::Alloc 1048576
   Pop $CxRecoveryHashBuffer
   ${Do}
-    System::Call 'kernel32::ReadFile(p $CxRecoverySelfLock, p $CxRecoveryHashBuffer, i 65536, *i.r1, p 0)i.r0'
+    System::Call 'kernel32::ReadFile(p $CxRecoverySelfLock, p $CxRecoveryHashBuffer, i 1048576, *i.r1, p 0)i.r0'
     ${If} $0 == 0
       Call CxScopeError
     ${EndIf}

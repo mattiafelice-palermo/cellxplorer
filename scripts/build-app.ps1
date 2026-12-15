@@ -7,7 +7,10 @@ param(
     [switch]$SkipBackend,
     [switch]$SkipInstaller,
     # Rebuild the sidecar even when the Python sources are unchanged.
-    [switch]$ForceBackend
+    [switch]$ForceBackend,
+    # Build the desktop executable as releases do (Spec 138.3 B3): thin LTO,
+    # stripped symbols, one codegen unit, no incremental build. Slower to build.
+    [switch]$Distribution
 )
 
 $ErrorActionPreference = "Stop"
@@ -186,7 +189,30 @@ if (-not $SkipInstaller) {
     if ($Channel -ne "stable") {
         $tauriArgs += @("--config", "src-tauri/tauri.$Channel.conf.json")
     }
-    Invoke-Checked "npx.cmd" $tauriArgs $repoRoot
+    $distributionProfile = [ordered]@{
+        CARGO_PROFILE_RELEASE_LTO = "thin"
+        CARGO_PROFILE_RELEASE_STRIP = "symbols"
+        CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "1"
+        CARGO_PROFILE_RELEASE_INCREMENTAL = "false"
+    }
+    $previousProfile = @{}
+    if ($Distribution) {
+        Write-Host "Distribution profile: thin LTO, stripped, one codegen unit." -ForegroundColor Yellow
+        foreach ($name in $distributionProfile.Keys) {
+            $previousProfile[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
+            [Environment]::SetEnvironmentVariable($name, $distributionProfile[$name], "Process")
+        }
+    }
+    try {
+        Invoke-Checked "npx.cmd" $tauriArgs $repoRoot
+    }
+    finally {
+        if ($Distribution) {
+            foreach ($name in $distributionProfile.Keys) {
+                [Environment]::SetEnvironmentVariable($name, $previousProfile[$name], "Process")
+            }
+        }
+    }
 
     $installerDir = Join-Path $repoRoot "src-tauri\target\release\bundle\nsis"
     $tauriInstaller = Get-ChildItem $installerDir -Filter $tauriInstallerName -File -ErrorAction SilentlyContinue | Select-Object -First 1

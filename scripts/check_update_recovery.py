@@ -31,7 +31,7 @@ RELAY_EXIT_TIMEOUT = 15
 def compile_fixture(output: Path, parent: Path, *, relay: bool = False,
                     relay_release_event: str | None = None,
                     quoted_relay: bool = False, machine: bool = False,
-                    version: str = "1.0.0", channel: str = "stable") -> Path:
+                    version: str = "1.0.0", channel: str = "stable", pad: Path | None = None) -> Path:
     if relay and not relay_release_event:
         raise ValueError("Relay fixture requires a controller-owned release event")
     if quoted_relay and not relay:
@@ -76,6 +76,7 @@ Var UpdateMode
   FileClose $6
 !macroend
 !include "{ROOT / 'src-tauri/update_recovery.nsh'}"
+{f'ReserveFile "{pad}"' if pad else ''}
 OutFile "{executable}"
 Function CxScopeError
   System::Call 'kernel32::GetLastError()i.r7'
@@ -519,6 +520,27 @@ def run_prelock_replacement_case(output: Path, parent: Path) -> dict:
     return {"case": "pre-lock-path-substitution", "passed": True, "substitution_detected_by_hash": True}
 
 
+def run_large_payload_digest_case(output: Path, parent: Path) -> dict:
+    """Spec 138.3 B5: the 1 MiB read loop hashes a payload of several reads with a short last one."""
+    output.mkdir()
+    pad = output / "pad.bin"
+    pad.write_bytes(os.urandom(2 * 1048576 + 4099))  # Random, so it stays this large in the image.
+    executable = compile_fixture(output, parent, pad=pad)
+    size = executable.stat().st_size
+    if size <= 2 * 1048576 or size % 1048576 == 0 or size % 65536 == 0:
+        raise RuntimeError(f"Large digest fixture has an unhelpful size: {size}")
+    digest = hashlib.sha256(executable.read_bytes()).hexdigest()
+    accepted = subprocess.run([str(executable), "/CXTESTDELAY", f"/CXHASH={digest}"], timeout=30)
+    if accepted.returncode != 0 or not (output / "delay-accepted.txt").exists():
+        raise RuntimeError(f"Large payload digest was rejected: {accepted.returncode}")
+    (output / "delay-accepted.txt").unlink()
+    wrong = "0" * 64 if digest != "0" * 64 else "1" * 64
+    rejected = subprocess.run([str(executable), "/CXTESTDELAY", f"/CXHASH={wrong}"], timeout=30)
+    if rejected.returncode != 2 or (output / "delay-accepted.txt").exists():
+        raise RuntimeError("Large payload accepted a wrong digest")
+    return {"case": "large-payload-digest", "passed": True, "bytes": size}
+
+
 def run_machine_transport_case(output: Path, probe: Path) -> dict:
     """Actual Rust client + both production NSIS passes, without UAC or writes to installations."""
     output.mkdir()
@@ -579,6 +601,7 @@ def main() -> None:
         rows.append(run_relay_case(Path(directory) / "relay-quoted-command", parent,
                                    quoted_relay=True))
         rows.append(run_prelock_replacement_case(Path(directory) / "pre-lock", parent))
+        rows.append(run_large_payload_digest_case(Path(directory) / "large-payload", parent))
         for case in ['commit', 'cancel-after-ack', 'wrong-origin', 'wrong-version',
                      'wrong-channel', 'wrong-hash', 'wrong-scope', 'wrong-expected-directory']:
             rows.append(run_case(Path(directory) / ('machine-' + case), parent, case,

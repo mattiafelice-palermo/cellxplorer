@@ -322,17 +322,56 @@ class DatabaseMigrationTests(unittest.TestCase):
                 path,
                 backup_dir=root / "backups",
             )
-            second = migrate_database(
-                engine,
-                path,
-                backup_dir=root / "backups",
-            )
+            # Spec 138.3 B1: a current database never reaches Alembic or a
+            # revision module. Recorded at the import statement, because
+            # another test in this worker may have loaded Alembic already.
+            import builtins
+            import importlib
+            from unittest.mock import patch
+
+            imported = []
+            real_import, real_import_module = builtins.__import__, importlib.import_module
+
+            def recording_import(name, *args, **kwargs):
+                imported.append(name)
+                return real_import(name, *args, **kwargs)
+
+            def recording_import_module(name, *args, **kwargs):
+                imported.append(name)
+                return real_import_module(name, *args, **kwargs)
+
+            with patch.object(builtins, "__import__", recording_import), \
+                    patch.object(importlib, "import_module", recording_import_module):
+                second = migrate_database(
+                    engine,
+                    path,
+                    backup_dir=root / "backups",
+                )
+            self.assertEqual([name for name in imported if "alembic" in name or "versions" in name], [])
+            from app.migrations import registry
+            from app.services import database_migrations
+
+            # Nor does importing either module bind Alembic or a revision.
+            self.assertFalse({"MigrationContext", "Operations"} & set(vars(database_migrations)))
+            self.assertFalse([name for name in vars(registry) if name.startswith("v000")])
 
             self.assertTrue(first.migration_performed)
             self.assertFalse(second.migration_performed)
             self.assertTrue(second.compatible)
             self.assertEqual(second.message, "The database schema is current.")
             engine.dispose()
+
+    def test_registry_identifiers_equal_the_revision_modules(self):
+        """The registry names each revision without importing it (Spec 138.3 B1)."""
+        from app.migrations.registry import REVISIONS
+
+        for migration in REVISIONS:
+            module = migration.module
+            self.assertEqual((migration.revision, migration.down_revision),
+                             (module.revision, module.down_revision), migration.module_name)
+        versions = Path(ROOT / "backend" / "app" / "migrations" / "versions")
+        self.assertEqual(sorted(item.stem for item in versions.glob("v[0-9]*.py")),
+                         [migration.module_name for migration in REVISIONS])
 
     def test_future_database_revision_is_refused_without_changes(self):
         with TemporaryDirectory() as directory:
