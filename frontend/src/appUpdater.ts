@@ -972,3 +972,65 @@ export async function restartAppTauri(): Promise<void> {
   const { invoke } = await import("@tauri-apps/api/core");
   await invoke("restart_app");
 }
+
+/** Spec 138.5 U3: the shortest gap between two download progress updates. */
+export const DOWNLOAD_PROGRESS_INTERVAL_MS = 150;
+
+/**
+ * Pass download events on, merging progress chunks so the app's update state
+ * changes at most every {@link DOWNLOAD_PROGRESS_INTERVAL_MS}. The updater
+ * reports every network chunk, and each update re-rendered the app shell.
+ * "started" and "finished" go out at once, after any held progress, so the
+ * byte total and the order of events are unchanged.
+ */
+export function createDownloadProgressBatcher(
+  emit: (event: AppUpdateDownloadEvent) => void,
+  {
+    intervalMs = DOWNLOAD_PROGRESS_INTERVAL_MS,
+    now = () => Date.now(),
+    setTimer = (callback: () => void, delay: number) => globalThis.setTimeout(callback, delay),
+    clearTimer = (handle: ReturnType<typeof globalThis.setTimeout>) => globalThis.clearTimeout(handle),
+  }: {
+    intervalMs?: number;
+    now?: () => number;
+    setTimer?: (callback: () => void, delay: number) => ReturnType<typeof globalThis.setTimeout>;
+    clearTimer?: (handle: ReturnType<typeof globalThis.setTimeout>) => void;
+  } = {},
+) {
+  let pendingBytes = 0;
+  let hasPending = false;
+  let lastEmit = Number.NEGATIVE_INFINITY;
+  let timer: ReturnType<typeof globalThis.setTimeout> | null = null;
+  const flush = () => {
+    if (timer !== null) clearTimer(timer);
+    timer = null;
+    if (!hasPending) return;
+    const chunkLength = pendingBytes;
+    pendingBytes = 0;
+    hasPending = false;
+    lastEmit = now();
+    emit({ event: "progress", data: { chunkLength } });
+  };
+  return {
+    push(event: AppUpdateDownloadEvent) {
+      if (event.event !== "progress") {
+        flush();
+        emit(event);
+        return;
+      }
+      pendingBytes += event.data.chunkLength;
+      hasPending = true;
+      const wait = lastEmit + intervalMs - now();
+      if (wait <= 0) flush();
+      else if (timer === null) timer = setTimer(flush, wait);
+    },
+    flush,
+    /** Drop held progress, for a download that failed. */
+    cancel() {
+      if (timer !== null) clearTimer(timer);
+      timer = null;
+      pendingBytes = 0;
+      hasPending = false;
+    },
+  };
+}

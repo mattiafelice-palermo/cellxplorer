@@ -337,9 +337,13 @@ class Catalog:
         db.execute("DELETE FROM entries WHERE NOT EXISTS (SELECT 1 FROM memberships m WHERE m.canonical=entries.canonical)")
 
     def roots(self, *, counts=True) -> list[dict]:
+        if not counts:
+            # Spec 138.5 U4: the live monitor reads the root states twice a second.
+            # Keep them until a write here or any change of the catalog files;
+            # callers change the rows they get, so each gets its own copies.
+            rows = self._cached(("roots",), self._root_rows)
+            return [dict(row) for row in rows]
         with self.connect() as db:
-            if not counts:
-                return [dict(row) for row in db.execute("SELECT * FROM roots ORDER BY path")]
             # A covering state index avoids reading every large header JSON twice
             # for each status poll (and for each search API response).
             return [dict(row) for row in db.execute("""SELECT r.*,
@@ -359,6 +363,10 @@ class Catalog:
                   FROM memberships m JOIN entries e INDEXED BY entry_search_state ON e.canonical=m.canonical
                   GROUP BY m.root_id
                 ) s ON s.root_id=r.id ORDER BY r.path""")]
+
+    def _root_rows(self) -> tuple[dict, ...]:
+        with self.connect() as db:
+            return tuple(dict(row) for row in db.execute("SELECT * FROM roots ORDER BY path"))
 
     # Spec 129 F: why a file in a search location is not fully indexed. Each
     # file falls under at most one reason; the order is the display order.
@@ -411,6 +419,7 @@ class Catalog:
             raise ValueError("Invalid catalog root state")
         with self.connect() as db:
             db.execute(f"UPDATE roots SET {','.join(f'{key}=?' for key in values)} WHERE id=?", (*values.values(), root_id))
+        self._changed()
 
     def remove_scope(self, root_id: str, generation: str, canonical: str, *, retain_current=False):
         """Remove this root's memberships only, after a worker confirmed accessible scope.

@@ -10,6 +10,15 @@ _jobs: dict[int, dict] = {}
 _next_id = 1
 _cancelled_tokens: set[str] = set()
 _cancelled_job_ids: set[int] = set()
+# Spec 138.5 U4: each job's items by id (the first item with that id, as the
+# linear scans found), so per-item progress does not walk every item.
+_item_index: dict[int, dict[str, dict]] = {}
+
+
+def _index_items(job_id: int, items: list[dict]) -> None:
+    index = _item_index.setdefault(job_id, {})
+    for item in items:
+        index.setdefault(item["id"], item)
 
 # Large imports start CPU-heavy cache workers only after the committed Cell rows
 # have had time to reach the detached frontend. The registration job is already
@@ -69,10 +78,13 @@ def _create_job_locked(
         "started_at": _now(),
         "completed_at": _now() if pre_cancelled else None,
     }
+    _item_index.pop(job_id, None)
+    _index_items(job_id, _jobs[job_id]["items"])
     if pre_cancelled:
         _cancelled_job_ids.add(job_id)
     for old_id in sorted(_jobs)[:-30]:
         _jobs.pop(old_id, None)
+        _item_index.pop(old_id, None)
         _cancelled_job_ids.discard(old_id)
     return job_id
 
@@ -200,6 +212,9 @@ def update_job(job_id: int, **values) -> None:
             job.update(allowed)
             return
         job.update(values)
+        if "items" in values:
+            _item_index.pop(job_id, None)
+            _index_items(job_id, job["items"])
         if values.get("status") == "cancelled":
             _cancelled_job_ids.add(int(job_id))
             if job.get("token"):
@@ -226,11 +241,9 @@ def update_item(job_id: int, item_id: str | int, **values) -> None:
                 phase_detail="Preparing cycling caches",
                 description=f"Building cycling caches for {job['total']} files",
             )
-        target = str(item_id)
-        for item in job["items"]:
-            if item["id"] == target:
-                item.update(values)
-                return
+        item = _item_index.get(job_id, {}).get(str(item_id))
+        if item is not None:
+            item.update(values)
 
 
 def append_items(
@@ -246,7 +259,7 @@ def append_items(
         job = _jobs.get(job_id)
         if job is None:
             return
-        job["items"].extend(
+        added = [
             {
                 "id": str(item["id"]),
                 "label": str(item["label"]),
@@ -255,7 +268,9 @@ def append_items(
                 "error": item.get("error"),
             }
             for item in items
-        )
+        ]
+        job["items"].extend(added)
+        _index_items(job_id, added)
         job["total"] += len(items) if total_increment is None else max(0, int(total_increment))
 
 
@@ -275,11 +290,9 @@ def record_result(
         job["completed"] = min(job["total"], job["completed"] + 1)
         if counter:
             job["counters"][counter] = job["counters"].get(counter, 0) + 1
-        target = str(item_id)
-        for item in job["items"]:
-            if item["id"] == target:
-                item.update(status=status, detail=detail, error=error)
-                break
+        item = _item_index.get(job_id, {}).get(str(item_id))
+        if item is not None:
+            item.update(status=status, detail=detail, error=error)
 
 
 def list_jobs(limit: int = 20) -> list[dict]:
@@ -287,6 +300,12 @@ def list_jobs(limit: int = 20) -> list[dict]:
         rows = [deepcopy(job) for job in _jobs.values()]
     rows.sort(key=lambda job: (job["status"] != "running", -job["id"]))
     return rows[: max(1, min(int(limit), 30))]
+
+
+def has_running_job() -> bool:
+    """Whether any job runs, without copying the jobs (Spec 138.5 U4)."""
+    with _lock:
+        return any(job.get("status") == "running" for job in _jobs.values())
 
 
 def get_job(job_id: int) -> dict | None:
@@ -300,6 +319,7 @@ def clear_jobs() -> None:
     global _next_id
     with _lock:
         _jobs.clear()
+        _item_index.clear()
         _cancelled_tokens.clear()
         _cancelled_job_ids.clear()
         _next_id = 1
@@ -309,3 +329,4 @@ def discard_job(job_id: int) -> None:
     """Remove an in-memory claim when durable submission claiming loses a race."""
     with _lock:
         _jobs.pop(int(job_id), None)
+        _item_index.pop(int(job_id), None)

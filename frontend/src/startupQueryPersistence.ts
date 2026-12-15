@@ -79,6 +79,10 @@ export class StartupQueryPersistence {
   private writeTimer: ReturnType<typeof setTimeout> | null = null;
   private idleHandle: number | null = null;
   private lastFlushedSignature: string | null = null;
+  // Spec 138.5 U6: the data each startup query had when it was last written.
+  // React Query keeps an unchanged answer's reference (structural sharing), so
+  // a poll that returns the same summaries neither schedules nor writes.
+  private lastFlushedData: unknown[] | null = null;
   private pageHideHandler: (() => void) | null = null;
 
   constructor(storage: StorageLike | null) {
@@ -96,6 +100,7 @@ export class StartupQueryPersistence {
     this.unsubscribe = queryClient.getQueryCache().subscribe((event) => {
       if (!event?.query || !isStartupQueryKey(event.query.queryKey)) return;
       if (event.query.state.status !== "success") return;
+      if (this.isFlushed(queryClient)) return;
       this.scheduleWrite(queryClient);
     });
     if (typeof window !== "undefined") {
@@ -132,6 +137,12 @@ export class StartupQueryPersistence {
     this.cancelPendingWrite();
     const signature = this.queryStateSignature(queryClient);
     if (signature === this.lastFlushedSignature) return;
+    const data = this.startupQueryData(queryClient);
+    if (this.isFlushed(queryClient, data)) {
+      // Refetched without a change: only the timestamps moved.
+      this.lastFlushedSignature = signature;
+      return;
+    }
     const snapshot: StartupSnapshot = {
       formatVersion: FORMAT_VERSION,
       databaseInstanceId: this.databaseInstanceId,
@@ -146,6 +157,7 @@ export class StartupQueryPersistence {
       this.storage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
       this.snapshot = snapshot;
       this.lastFlushedSignature = signature;
+      this.lastFlushedData = data;
     } catch {
       // Storage can be unavailable or full. The live query cache still works.
     }
@@ -159,6 +171,21 @@ export class StartupQueryPersistence {
       window.removeEventListener("pagehide", this.pageHideHandler);
     }
     this.pageHideHandler = null;
+  }
+
+  private startupQueryData(queryClient: QueryClient): unknown[] {
+    return STARTUP_QUERY_KEYS.map((key) => {
+      const state = queryClient.getQueryState(key);
+      return state?.status === "success" ? state.data : undefined;
+    });
+  }
+
+  /** Whether the stored snapshot already holds exactly this data, for this database. */
+  private isFlushed(queryClient: QueryClient, data = this.startupQueryData(queryClient)): boolean {
+    const flushed = this.lastFlushedData;
+    if (!flushed || !this.lastFlushedSignature) return false;
+    if (!this.lastFlushedSignature.startsWith(`${this.databaseInstanceId ?? ""}|${this.schemaRevision ?? ""}|`)) return false;
+    return data.every((value, index) => value === flushed[index]);
   }
 
   private queryStateSignature(queryClient: QueryClient): string {
@@ -211,6 +238,7 @@ export class StartupQueryPersistence {
     }
     this.snapshot = null;
     this.lastFlushedSignature = null;
+    this.lastFlushedData = null;
   }
 }
 

@@ -254,6 +254,61 @@ class DatabaseMigrationTests(unittest.TestCase):
                 self.assertTrue(all(s.location_status == "offline" and s.parse_status == "parsed" for s in sources))
             engine.dispose()
 
+    @staticmethod
+    def _database_at_0009():
+        """A 0009 library in memory: today's schema without the 0010 activity index."""
+        from tests.db_template import memory_engine
+
+        engine = memory_engine(Base.metadata)
+        with engine.begin() as connection:
+            connection.exec_driver_sql("DROP INDEX ix_activity_events_action_created_id")
+        return engine
+
+    def test_0010_adds_the_activity_index_and_keeps_every_event(self):
+        from app.migrations.registry import revisions_after
+
+        engine = self._database_at_0009()
+        rows = [("analyses_received_data" if i % 2 else "cell_renamed", f"Event {i}",
+                 json.dumps({"n": i}), f"2026-12-{1 + i % 9:02d} 10:00:00") for i in range(40)]
+        with engine.begin() as connection:
+            connection.exec_driver_sql(
+                "INSERT INTO activity_events (category, action, message, severity, details, created_at) "
+                "VALUES ('system', ?, ?, 'info', ?, ?)", rows)
+            before = connection.exec_driver_sql("SELECT * FROM activity_events ORDER BY id").fetchall()
+        # The registry applies exactly this revision to a 0009 library.
+        pending = revisions_after("0009")
+        self.assertEqual([item.revision for item in pending], ["0010"])
+        with engine.begin() as connection:
+            pending[0].module.upgrade(None, connection)
+            after = connection.exec_driver_sql("SELECT * FROM activity_events ORDER BY id").fetchall()
+            columns = [row[2] for row in connection.exec_driver_sql(
+                "PRAGMA index_info('ix_activity_events_action_created_id')")]
+        self.assertEqual(after, before)
+        self.assertEqual(len(after), 40)
+        self.assertEqual(columns, ["action", "created_at", "id"])
+        engine.dispose()
+
+    def test_analysis_update_notices_read_the_activity_index_without_sorting(self):
+        from sqlalchemy import event as sa_event
+
+        from app.migrations.versions import v0010_activity_action_index
+        from app.services import analysis_updates
+
+        engine = self._database_at_0009()
+        with engine.begin() as connection:
+            v0010_activity_action_index.upgrade(None, connection)
+        statements = []
+        sa_event.listen(engine, "before_cursor_execute",
+                        lambda _c, _cur, sql, params, *_a: statements.append((sql, params)))
+        with Session(engine) as db:
+            analysis_updates.list_analysis_updates(db, limit=30)
+        sql, params = next(item for item in statements if "FROM activity_events" in item[0])
+        with engine.connect() as connection:
+            plan = [row[3] for row in connection.exec_driver_sql("EXPLAIN QUERY PLAN " + sql, params)]
+        self.assertTrue(any("ix_activity_events_action_created_id" in step for step in plan), plan)
+        self.assertFalse(any("TEMP B-TREE" in step for step in plan), plan)
+        engine.dispose()
+
     def test_unversioned_cellxplorer_database_is_backed_up_and_stamped(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

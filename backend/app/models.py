@@ -20,6 +20,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -463,6 +464,9 @@ class ActivityEvent(Base):
     """
 
     __tablename__ = "activity_events"
+    # Spec 138.5 U5 (migration 0010): the Analysis-updates notices read the newest
+    # rows of one action without sorting them in a temporary B-tree.
+    __table_args__ = (Index("ix_activity_events_action_created_id", "action", "created_at", "id"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     category: Mapped[str] = mapped_column(String(50), index=True)

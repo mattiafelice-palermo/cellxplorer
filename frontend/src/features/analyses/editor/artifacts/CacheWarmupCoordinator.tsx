@@ -13,6 +13,12 @@ import {
   warmupAnalysisQueryKey,
   warmupAnalysisRevisionsMatch,
 } from "../policies/warmupIdentityPolicy";
+import {
+  createWarmupQueueWatcher,
+  nextWarmupDelay,
+  WARMUP_HIDDEN_RECHECK_MS,
+  WARMUP_MIN_POLL_GAP_MS,
+} from "./warmupSchedule";
 
 const AnalysisCacheWarmupRenderer = lazy(() =>
   import("./AnalysisCacheWarmupRenderer").then((module) => ({
@@ -56,6 +62,11 @@ export function CacheWarmupCoordinator({ enabled }: { enabled: boolean }) {
   // energy saver off, processor mostly idle), so the next plot starts at
   // once instead of after the usual pause.
   const continueNow = useRef(false);
+  // Spec 138.5 U3: the backend answered "nothing to prepare"; no timer runs
+  // until a queue event (see warmupSchedule.ts) clears this.
+  const queueEmpty = useRef(false);
+  // Re-plans the single timer with the latest gates; a no-op while disabled.
+  const schedule = useRef<() => void>(() => undefined);
   const [task, setTask] = useState<CacheWarmupTask | null>(null);
   const settings = useQuery({
     queryKey: ["cache-settings"],
@@ -78,6 +89,12 @@ export function CacheWarmupCoordinator({ enabled }: { enabled: boolean }) {
   useEffect(() => {
     const markActive = () => {
       lastInteraction.current = Date.now();
+      // A planned timer re-plans itself when it finds the user active; only a
+      // stopped one (empty queue) needs starting, so input events stay cheap.
+      if (queueEmpty.current) {
+        queueEmpty.current = false;
+        schedule.current();
+      }
       if (pauseRequested.current) return;
       pauseRequested.current = true;
       void post("/api/cache/warmup/pause")
@@ -95,6 +112,8 @@ export function CacheWarmupCoordinator({ enabled }: { enabled: boolean }) {
     events.forEach((event) => window.addEventListener(event, markActive, { capture: true, passive: true }));
     const visibilityChanged = () => {
       if (document.visibilityState === "visible") markActive();
+      // "Prepare only when hidden" can start now.
+      else schedule.current();
     };
     document.addEventListener("visibilitychange", visibilityChanged);
     return () => {
@@ -109,20 +128,63 @@ export function CacheWarmupCoordinator({ enabled }: { enabled: boolean }) {
     const runNow = () => {
       forceRun.current = true;
       lastPoll.current = 0;
+      schedule.current();
     };
     window.addEventListener(WARMUP_NOW_EVENT, runNow);
     return () => window.removeEventListener(WARMUP_NOW_EVENT, runNow);
   }, []);
 
+  // New saved plots or new data for them: ask again (after the usual idle wait).
+  useEffect(() => {
+    const changed = createWarmupQueueWatcher();
+    return queryClient.getQueryCache().subscribe((event) => {
+      if (event.type !== "updated" || event.action.type !== "success") return;
+      if (!changed(event.query.queryHash, event.query.queryKey[0], event.query.state.data)) return;
+      queueEmpty.current = false;
+      schedule.current();
+    });
+  }, [queryClient]);
+
   useEffect(() => {
     if (!enabled || !settings.data?.warmup_enabled) return;
+    const config = settings.data;
+    let disposed = false;
+    let timer: number | null = null;
+    const clear = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = null;
+    };
+    const wakeAfter = (delay: number) => {
+      clear();
+      if (!disposed) timer = window.setTimeout(() => { timer = null; void tick(); }, delay);
+    };
+    const plan = () => {
+      const delay = nextWarmupDelay({
+        now: Date.now(),
+        lastPoll: lastPoll.current,
+        lastInteraction: lastInteraction.current,
+        idleMs: config.idle_seconds * 1000,
+        forced: forceRun.current,
+        immediate: continueNow.current,
+        busy: busy.current || task !== null,
+        queueEmpty: queueEmpty.current,
+      });
+      if (delay === null) clear();
+      else wakeAfter(delay);
+    };
     const tick = async () => {
       const forced = forceRun.current;
       const immediate = continueNow.current;
       continueNow.current = false;
-      if (busy.current || task || (!immediate && Date.now() - lastPoll.current < 1500)) return;
-      if (!forced && Date.now() - lastInteraction.current < settings.data!.idle_seconds * 1000) return;
-      if (!forced && settings.data!.only_when_hidden && !(await mainWindowIsHidden())) return;
+      if (disposed || busy.current || task) return;
+      if (!immediate && !forced && Date.now() - lastPoll.current < WARMUP_MIN_POLL_GAP_MS) return plan();
+      if (!forced && Date.now() - lastInteraction.current < config.idle_seconds * 1000) return plan();
+      if (!forced && config.only_when_hidden && !(await mainWindowIsHidden())) {
+        // The desktop window's tray state has no event here; look again shortly.
+        wakeAfter(WARMUP_HIDDEN_RECHECK_MS);
+        return;
+      }
+      if (disposed) return;
       busy.current = true;
       lastPoll.current = Date.now();
       forceRun.current = false;
@@ -142,16 +204,22 @@ export function CacheWarmupCoordinator({ enabled }: { enabled: boolean }) {
         } else {
           busy.current = false;
           lastPoll.current = Date.now() + 30_000;
+          queueEmpty.current = true;
         }
         queryClient.invalidateQueries({ queryKey: ["background-jobs"] });
       } catch {
         busy.current = false;
         lastPoll.current = Date.now() + 30_000;
+        plan();
       }
     };
-    const timer = window.setInterval(() => void tick(), 1000);
-    if (continueNow.current && !task) void tick();
-    return () => window.clearInterval(timer);
+    schedule.current = plan;
+    plan();
+    return () => {
+      disposed = true;
+      clear();
+      schedule.current = () => undefined;
+    };
   }, [enabled, queryClient, settings.data, task]);
 
   const plot = useMemo(

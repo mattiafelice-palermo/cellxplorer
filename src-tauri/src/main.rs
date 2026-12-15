@@ -11,6 +11,7 @@ mod beta_bootstrap;
 mod beta_installer;
 mod relaunch;
 mod update_notifications;
+mod window_frame;
 
 use app_channel::{resolve_data_root, AppChannel};
 use app_updates::PendingAppUpdate;
@@ -706,6 +707,7 @@ fn main() {
             close_notice_shown: AtomicBool::new(false),
         })
         .manage(PendingDeepLink(Mutex::new(None)))
+        .manage(window_frame::FrameStates::default())
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
@@ -877,10 +879,23 @@ fn main() {
                     | WindowEvent::Resized(_)
                     | WindowEvent::ScaleFactorChanged { .. }
             ) {
-                if let Ok(channel) =
-                    AppChannel::from_identifier(window.app_handle().config().identifier.as_str())
-                {
-                    apply_native_window_frame_color(window, channel);
+                // Spec 138.5 U2: a resize re-applies the frame only when the
+                // decorated or maximised state changed (window_frame.rs).
+                let state = window_frame::FrameState {
+                    decorated: window.is_decorated().unwrap_or(false),
+                    maximized: window.is_maximized().unwrap_or(false),
+                };
+                let resize_only = matches!(event, WindowEvent::Resized(_));
+                let apply = window
+                    .app_handle()
+                    .try_state::<window_frame::FrameStates>()
+                    .map_or(true, |states| states.should_apply(window.label(), state, resize_only));
+                if apply {
+                    if let Ok(channel) =
+                        AppChannel::from_identifier(window.app_handle().config().identifier.as_str())
+                    {
+                        apply_native_window_frame_color(window, channel);
+                    }
                 }
             }
 

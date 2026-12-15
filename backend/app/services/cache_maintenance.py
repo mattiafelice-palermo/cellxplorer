@@ -1106,33 +1106,37 @@ class WarmupCoordinator:
             job_id = self._job_id
             completed_task = self._active
             self._active = None
-            if status == "ready" and not error and db is not None:
-                analysis = db.get(Analysis, completed_task["analysis_id"])
-                if analysis is None or analysis_engine.canonical_cycling_capability(
-                    db, analysis.spec or {}
-                ) is not None:
-                    # A source can be withdrawn after _is_current() admits a
-                    # task but before the browser reports its render. Do not
-                    # inspect old thumbnails or record a marker in that race.
-                    capability_unavailable = True
-                    status = "skipped"
-                    detail = "Canonical cycling data is unavailable for this saved plot"
-                    error = None
-                    analysis_cache.clear_prepared_marker(
-                        completed_task["analysis_id"], completed_task["plot_id"]
-                    )
-            if status == "ready" and not error:
-                has_saved = analysis_cache.load_latest_thumbnail(
-                    completed_task["analysis_id"],
-                    completed_task["plot_id"],
-                    "saved",
-                    expected_data_signature=completed_task["expected_data_signature"],
+        # Spec 138.5 U4: the capability check reads the database and the
+        # thumbnail check reads the disk, so they run without the lock. The task
+        # is no longer active, so a second report for it is refused above.
+        if status == "ready" and not error and db is not None:
+            analysis = db.get(Analysis, completed_task["analysis_id"])
+            if analysis is None or analysis_engine.canonical_cycling_capability(
+                db, analysis.spec or {}
+            ) is not None:
+                # A source can be withdrawn after _is_current() admits a
+                # task but before the browser reports its render. Do not
+                # inspect old thumbnails or record a marker in that race.
+                capability_unavailable = True
+                status = "skipped"
+                detail = "Canonical cycling data is unavailable for this saved plot"
+                error = None
+                analysis_cache.clear_prepared_marker(
+                    completed_task["analysis_id"], completed_task["plot_id"]
                 )
-                # Spec 132.6 D2: the hover thumbnail is made on first hover.
-                if has_saved is None:
-                    status = "failed"
-                    detail = "Thumbnail was not persisted"
-                    error = "The saved-row thumbnail is required"
+        if status == "ready" and not error:
+            has_saved = analysis_cache.load_latest_thumbnail(
+                completed_task["analysis_id"],
+                completed_task["plot_id"],
+                "saved",
+                expected_data_signature=completed_task["expected_data_signature"],
+            )
+            # Spec 132.6 D2: the hover thumbnail is made on first hover.
+            if has_saved is None:
+                status = "failed"
+                detail = "Thumbnail was not persisted"
+                error = "The saved-row thumbnail is required"
+        with self._lock:
             identity = self._identity(completed_task)
             if error:
                 # A missing write may be transient. Give it one retry. A refused
@@ -1154,14 +1158,19 @@ class WarmupCoordinator:
                     error=error,
                     counter="failed" if error else status,
                 )
-                if self._next_index >= len(self._tasks):
+                # The queue may have moved on while the lock was released: a
+                # rebuild can replace the job, and the next task can already be
+                # active. Only this job's own end is recorded here.
+                if self._job_id != job_id:
+                    pass
+                elif self._next_index >= len(self._tasks) and self._active is None:
                     finished = True
                     background_jobs.update_job(
                         job_id,
                         status="completed",
                         description="Analysis cache preparation finished",
                     )
-                elif self._pause_requested:
+                elif self._pause_requested and self._active is None:
                     self._paused = True
                     background_jobs.update_job(
                         job_id,
@@ -1207,7 +1216,11 @@ def _analysis_references_cell(
     cell_id: int,
     replicate_group_ids: set[int],
 ) -> bool:
-    spec = analysis.spec or {}
+    return _spec_references_cell(analysis.spec, cell_id, replicate_group_ids)
+
+
+def _spec_references_cell(spec: dict | None, cell_id: int, replicate_group_ids: set[int]) -> bool:
+    spec = spec or {}
     selections = [spec.get("selection") or {}]
     selections.extend(
         (plot.get("selection") or {})
@@ -1231,24 +1244,45 @@ def _analysis_title_summary(titles: list[str], limit: int = 3) -> str:
     return ", ".join(quoted)
 
 
+def _analysis_selections(db: Session) -> list[tuple[int, str, dict | None]]:
+    """``(id, title, spec)`` of every analysis (Spec 138.5 U4).
+
+    Only these columns are read, so no Analysis object is built. An analysis
+    changed in this session but not yet flushed is read from the session, as
+    the full-object query returned it.
+    """
+    unflushed = [obj for obj in (*db.new, *db.dirty) if isinstance(obj, Analysis)]
+    if unflushed:
+        return [(analysis.id, analysis.title, analysis.spec) for analysis in db.query(Analysis).all()]
+    return [tuple(row) for row in db.query(Analysis.id, Analysis.title, Analysis.spec).all()]
+
+
+def _replicate_groups_by_cell(db: Session, cell_ids: set[int]) -> dict[int, set[int]]:
+    """Each cell's replicate groups, from one ``IN (...)`` query."""
+    groups: dict[int, set[int]] = {cell_id: set() for cell_id in cell_ids}
+    if cell_ids:
+        for cell_id, group_id in (
+            db.query(ReplicateGroupCell.cell_id, ReplicateGroupCell.group_id)
+            .filter(ReplicateGroupCell.cell_id.in_(sorted(cell_ids)))
+            .all()
+        ):
+            groups[cell_id].add(group_id)
+    return groups
+
+
 def dependent_analysis_ids(db: Session, cell_ids: Iterable[int]) -> list[int]:
     """Return every analysis whose live or saved selection references the cells."""
     requested = {int(cell_id) for cell_id in cell_ids}
     if not requested:
         return []
-    analyses = db.query(Analysis).all()
+    analyses = _analysis_selections(db)
+    groups = _replicate_groups_by_cell(db, requested)
     affected: set[int] = set()
     for cell_id in requested:
-        replicate_group_ids = {
-            row[0]
-            for row in db.query(ReplicateGroupCell.group_id)
-            .filter(ReplicateGroupCell.cell_id == cell_id)
-            .all()
-        }
         affected.update(
-            analysis.id
-            for analysis in analyses
-            if _analysis_references_cell(analysis, cell_id, replicate_group_ids)
+            analysis_id
+            for analysis_id, _title, spec in analyses
+            if _spec_references_cell(spec, cell_id, groups[cell_id])
         )
     return sorted(affected)
 
@@ -1274,16 +1308,11 @@ def invalidate_cell_dependents(
     saved plots once, with ``queue_warmup_for_analyses``, after a batch of
     updates, instead of once per updated source.
     """
-    replicate_group_ids = {
-        row[0]
-        for row in db.query(ReplicateGroupCell.group_id)
-        .filter(ReplicateGroupCell.cell_id == cell_id)
-        .all()
-    }
+    replicate_group_ids = _replicate_groups_by_cell(db, {cell_id})[cell_id]
     affected_titles: dict[int, str] = {
-        analysis.id: analysis.title
-        for analysis in db.query(Analysis).all()
-        if _analysis_references_cell(analysis, cell_id, replicate_group_ids)
+        analysis_id: title
+        for analysis_id, title, spec in _analysis_selections(db)
+        if _spec_references_cell(spec, cell_id, replicate_group_ids)
     }
     affected = set(affected_titles)
     for analysis_id in affected:

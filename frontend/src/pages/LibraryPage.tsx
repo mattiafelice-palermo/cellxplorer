@@ -1236,10 +1236,11 @@ export function LibraryPage() {
     queryFn: () => get<CellSummary[]>(cellsUrl("")),
   });
 
+  // Spec 138.5 U3: BackgroundActivityController polls this job while it runs;
+  // this observer shares its data without a second timer.
   const sourceCheckJob = useQuery({
     queryKey: ["source-check-job"],
     queryFn: () => get<SourceCheckJob | null>("/api/source-check-jobs/latest"),
-    refetchInterval: (query) => (query.state.data?.status === "running" ? 600 : false),
   });
 
   const detail = useQuery({
@@ -1252,6 +1253,8 @@ export function LibraryPage() {
     queryKey: ["replicate-groups"],
     queryFn: () => get<ReplicateGroupSummary[]>("/api/replicate-groups"),
   });
+  // Spec 138.5 U1: without a search the section shows the list above; only a
+  // search needs its own request.
   const filteredReplicateGroups = useQuery({
     queryKey: ["replicate-groups", "search", replicateSearch],
     queryFn: () =>
@@ -1260,21 +1263,15 @@ export function LibraryPage() {
           replicateSearch ? `?search=${encodeURIComponent(replicateSearch)}` : ""
         }`
       ),
-    enabled:
-      replicateGroups.isSuccess &&
-      ((replicateGroups.data?.length ?? 0) > 0 || Boolean(replicateSearch.trim())),
+    enabled: replicateGroups.isSuccess && Boolean(replicateSearch),
   });
+  const shownReplicateGroups = replicateSearch ? filteredReplicateGroups.data : replicateGroups.data;
   const tree = useQuery({
     queryKey: ["tree"],
     queryFn: () => get<Tree>("/api/tree"),
     enabled: groupDialogOpen,
   });
 
-  const replicateEditCells = useQuery({
-    queryKey: ["cells", "replicate-edit"],
-    queryFn: () => get<CellSummary[]>("/api/cells"),
-    enabled: editingGroup !== null,
-  });
   const areaPresets = useQuery({
     queryKey: ["electrode-area-presets"],
     queryFn: () =>
@@ -1355,12 +1352,10 @@ export function LibraryPage() {
       qc.invalidateQueries({ queryKey: ["tree"] });
       qc.invalidateQueries({ queryKey: ["replicate-groups"] });
       qc.invalidateQueries({ queryKey: ["replicate-preview"] });
-      qc.invalidateQueries({ queryKey: ["tree"] });
       qc.invalidateQueries({ queryKey: ["analyses"] });
       void invalidateAnalysisQueries(qc);
       qc.invalidateQueries({ queryKey: ["activity"] });
       qc.invalidateQueries({ queryKey: ["background-jobs"] });
-      qc.invalidateQueries({ queryKey: ["analyses"] });
       qc.invalidateQueries({ queryKey: ["files"] });
     },
     onError: (error: Error) => notifications.show({ message: error.message, color: "red" }),
@@ -1514,14 +1509,13 @@ export function LibraryPage() {
       const updatedCellId = sourceUpdateCellId(updated);
       notifications.show({ message: `Updated ${file.filename} from source`, color: "teal" });
       qc.invalidateQueries({ queryKey: ["cells"] });
+      // cell-cycles and replicate-preview are refreshed by invalidateSourceScientificQueries below.
       if (updatedCellId !== null && updatedCellId !== undefined) {
         qc.invalidateQueries({ queryKey: ["cell", updatedCellId] });
-        qc.invalidateQueries({ queryKey: ["cell-cycles", updatedCellId] });
       } else {
         qc.invalidateQueries({ queryKey: ["cell"] });
       }
       qc.invalidateQueries({ queryKey: ["replicate-groups"] });
-      qc.invalidateQueries({ queryKey: ["replicate-preview"] });
       qc.invalidateQueries({ queryKey: ["tree"] });
       qc.invalidateQueries({ queryKey: ["analyses"] });
       void invalidateAnalysisQueries(qc);
@@ -1583,7 +1577,7 @@ export function LibraryPage() {
       qc.invalidateQueries({ queryKey: ["cell", updated.id] });
       qc.invalidateQueries({ queryKey: ["tree"] });
       qc.invalidateQueries({ queryKey: ["replicate-groups"] });
-      qc.invalidateQueries({ queryKey: ["analysis"] });
+      // ["analysis"] is one of the roots invalidateAnalysisQueries refreshes.
       void invalidateSourceScientificQueries(qc, { cellIds: [updated.id] });
       void invalidateAnalysisQueries(qc);
       qc.invalidateQueries({ queryKey: ["activity"] });
@@ -2506,7 +2500,7 @@ export function LibraryPage() {
 
       {((replicateGroups.data?.length ?? 0) > 0 || replicateSearch) ? (
         <ReplicateGroupsSection
-          groups={filteredReplicateGroups.data ?? EMPTY_REPLICATE_GROUPS}
+          groups={shownReplicateGroups ?? EMPTY_REPLICATE_GROUPS}
           selectedGroupIds={selectedGroupIds}
           replicateSearch={replicateSearch}
           groupWidths={groupWidths}
@@ -2719,7 +2713,7 @@ export function LibraryPage() {
             label="Cells"
             description="A one-cell replicate is allowed. Saving an empty group will offer to remove it."
             placeholder="Search and select cells"
-            data={(replicateEditCells.data ?? []).map((cell) => ({
+            data={(libraryCells.data ?? []).map((cell) => ({
               value: String(cell.id),
               label: cell.name,
             }))}

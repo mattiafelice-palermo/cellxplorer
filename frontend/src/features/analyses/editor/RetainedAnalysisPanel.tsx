@@ -123,6 +123,10 @@ export function useAnalysisFamilyRetention({
       const timeout = window.setTimeout(settled, 10_000);
       return () => window.clearTimeout(timeout);
     }
+    // Spec 138.5 U1: no interval once nothing is left to prepare. The candidates change
+    // only with the dependencies below (attempts only grow), which re-run this effect.
+    const nextCandidate = () => familyPreloadCandidates(plots, activeTab, visited, attempted.current, preferred)[0];
+    if (!nextCandidate()) return;
     let idle: number | null = null;
     const admissionAllowed = () => familyPreloadAdmissionAllowed({
       idleMs: Date.now() - lastActivity.current,
@@ -132,8 +136,11 @@ export function useAnalysisFamilyRetention({
     });
     const timer = window.setInterval(() => {
       if (idle !== null || !admissionAllowed()) return;
-      const next = familyPreloadCandidates(plots, activeTab, visited, attempted.current, preferred)[0];
-      if (!next) return;
+      const next = nextCandidate();
+      if (!next) {
+        window.clearInterval(timer);
+        return;
+      }
       const admit = () => {
         idle = null;
         if (!admissionAllowed()) return;

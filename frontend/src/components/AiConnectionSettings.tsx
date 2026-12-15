@@ -22,7 +22,7 @@ import {
 } from "../features/mcp/mcpConnectPolicy";
 import { SETTINGS_LABELS } from "../features/mcp/mcpHelpContent";
 import { POLICY_ROWS } from "../features/mcp/mcpPolicy";
-import { MCP_SETTINGS_QUERY_KEY } from "../features/mcp/mcpQueryKeys";
+import { MCP_SETTINGS_QUERY_KEY, mcpSettingsRefetchInterval } from "../features/mcp/mcpQueryKeys";
 
 export { MCP_SETTINGS_QUERY_KEY };
 
@@ -221,7 +221,8 @@ export function AiConnectionSettings() {
   const settings = useQuery({
     queryKey: MCP_SETTINGS_QUERY_KEY,
     queryFn: getMcpSettings,
-    refetchInterval: 10_000,
+    refetchInterval: mcpSettingsRefetchInterval,
+    refetchOnWindowFocus: true,
   });
   const [issued, setIssued] = useState<McpIssuedKey | null>(null);
   const [chosen, setChosen] = useState<ConnectChoiceId | null>(null);

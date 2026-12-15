@@ -1449,6 +1449,52 @@ exported older tree to compare.
 
 Measure with `python scripts/benchmark_spec138_4.py`, and `CX_BENCH_TREE` for an older tree.
 
+## UI responsiveness and idle work (Spec 138.5)
+
+- **Window listeners in a hook.** `useWindowPointerDrag` (`workspace/tabPointerDrag.ts`) adds its four window
+  listeners once and reads the latest handlers through a ref. An effect without a dependency list re-adds them on
+  every render. Measure each tab's rectangle once (`measureTabSlots`), never inside a sort comparator.
+- **Plot callback identity is not a cost.** react-plotly.js re-binds handlers only inside `updatePlotly`, which runs
+  for a figure change; `plotGeneration` moves only in `onInitialized`/`onUpdate`. Memoising `Plot.tsx` callbacks
+  saves nothing and risks the Spec 133 runtime.
+- **Polling roles.** React Query stops an interval while the document is hidden unless
+  `refetchIntervalInBackground` is set; the app turns `refetchOnWindowFocus` off globally, so a background poll
+  that should catch up when the window returns sets it back on per query. Notification polls (Analysis updates,
+  AI changes, app updates) keep their hidden-window behaviour. Each observer with `refetchInterval` keeps its own
+  timer, so one query polled from two components fetches twice: poll from one place
+  (`source-check-job` from `BackgroundActivityController`; `mcp-settings` through `mcpSettingsRefetchInterval`,
+  which stops while the AI connection is off).
+- **Cache preparation timer.** `CacheWarmupCoordinator` keeps one `setTimeout` planned by `nextWarmupDelay`. After
+  an empty `/api/cache/warmup/next` no timer runs until user activity, "Refresh cache now", a settings change or a
+  changed `analyses`/`analysis`/`analysis-updates` query (`WARMUP_QUEUE_EVENT_ROOTS`; a save writes `["analysis",
+  id]` with `setQueryData`, so a new saved-plot path must keep landing in one of these roots). "Only when hidden" rechecks the Tauri
+  window every 5 s, because tray hiding fires no page event.
+- **Update download progress** goes through `createDownloadProgressBatcher` (one state change per 150 ms, the byte
+  total unchanged; flush before "finished" and after the download resolves, cancel on failure).
+- **Window frame.** `main.rs` re-applies the DWM frame on `Resized` only when `(decorated, maximized)` changed for
+  that window (`window_frame.rs`); focus, theme and scale changes always apply. `DesktopTitleBar` asks
+  `isMaximized()` at the first resize event and then at most every 150 ms plus once after the last.
+- **Backend idle loops read nothing while nothing changed.** `automation.is_paused_cached` and the source monitor's
+  inputs are cached on `automation.library_key` (session factory's engine plus `library_generation.database_key`);
+  `set_pause` clears the cache and calls the pause listeners, which wake the search coordinator and the source
+  monitor at once. `Catalog.roots(counts=False)` is cached by `Catalog._cached` and returns copies; every root write
+  (`root_state`, `sync_roots`, `rebuild`) must call `_changed()`. The paused idle loop writes a root's paused state
+  only when it differs. The source monitor opens a short session per step, none across a wait, and commits its
+  status only when it changes.
+- **`WarmupCoordinator.complete`** clears `_active` under the lock, does the capability and thumbnail checks
+  without it, then takes it again; the job end is recorded only if `_job_id` is still that job and nothing is
+  active.
+- **`background_jobs`** keeps `_item_index[job_id][item_id]` → the first item with that id (as the linear scan
+  found). Replacing `items` through `update_job` or appending through `append_items` must keep it current;
+  `has_running_job()` answers without copies.
+- **Activity index.** `list_analysis_updates` reads `ix_activity_events_action_created_id` (migration 0010) with
+  no temporary B-tree; `tests/test_database_migrations.py` checks the plan.
+- **Startup snapshot writes** skip when every startup query still holds the data reference last written; a poll
+  with equal data keeps its reference through structural sharing, so it neither schedules nor writes.
+
+Measure the backend idle loops with a probe that counts `sqlite3.connect`, engine `checkout`/`commit` events and
+`Catalog.connect` for the indexer with one empty root plus the source monitor (see the Spec 138.5 results).
+
 ## Frontend startup summaries
 
 `frontend/src/startupQueryPersistence.ts` persists only compact navigation summaries:

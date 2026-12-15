@@ -238,7 +238,8 @@ Cellxplorer/
 │       │                           is generated from the frontend explainers (Spec 126.7)
 │       ├── migrations/             Forward-only database migration registry and revisions;
 │       │                           0008 adds the Cell-list covering index and its statistic (Spec 128);
-│       │                           0009 the sample picker's covering expression index (Spec 128.1)
+│       │                           0009 the sample picker's covering expression index (Spec 128.1);
+│       │                           0010 the activity index Analysis update notices read in order (Spec 138.5)
 │       ├── routers/                FastAPI `/api` endpoint modules
 │       │   ├── automation.py       Pause/resume for background automation
 │       │   ├── import_search.py    Indexed discovery and root-management API (Spec 060)
@@ -413,7 +414,8 @@ Cellxplorer/
 │   │   │       │   │               fastPlotImages.ts (frame-and-place fast path for points, lines and
 │   │   │       │   │               points, and per-point looks) (Specs 132.3/132.5), hoverThumbnail.ts
 │   │   │       │   │               (hover thumbnail made on first hover) and thumbnailMemory.ts (last
-│   │   │       │   │               image a card showed, for the waiting look) (Spec 132.6)
+│   │   │       │   │               image a card showed, for the waiting look) (Spec 132.6);
+│   │   │       │   │               warmupSchedule.ts (cache preparation timer that stops on an empty queue, Spec 138.5)
 │   │   │       │   ├── families/   Analysis-family adapters and diagnostic-cycle policy
 │   │   │       │   │   ├── time-capacity/ Time/Capacity navigation includes
 │   │   │       │   │   │                   timeCapacityWarmupPolicy.ts and
@@ -455,7 +457,8 @@ Cellxplorer/
 │   │   │       │   ├── portable/   Portable report estimate, preflight, export, and share flow
 │   │   │       │   ├── recognition/ Recognition job progress hooks and presentation
 │   │   │       │   └── performance/ Time/Capacity opt-in interaction profiling
-│   │   │       └── workspace/      Analysis tabs, mounted editors, and query-cache policy
+│   │   │       └── workspace/      Analysis tabs, mounted editors, and query-cache policy;
+│   │   │                           tabPointerDrag.ts (one set of window listeners, one measure per tab, Spec 138.5)
 │   │   ├── appChannel.ts           Stable/Beta/Alpha channel branding (Specs 021/053.1)
 │   │   ├── whatsNew.ts             Channel-scoped feature announcement and release eligibility policy
 │   │   ├── appUpdater.ts           App update state, Tauri commands, dev mock (Spec 018)
@@ -505,6 +508,7 @@ Cellxplorer/
 │                                   sampleRowDrawing tests (Spec 133)
 │                                   displayQuality.test.ts (device tiers, budget and box zoom, Spec 135.2)
 │                                   bootBundlePolicy.test.ts and preloadableLazy.test.ts (Spec 138)
+│                                   tabPointerDrag.test.ts, warmupSchedule.test.ts and downloadProgressBatcher.test.ts (Spec 138.5)
 ├── tests/                          Python backend and domain tests
 │   ├── test_time_budget.json       Per-test (100 ms) and per-module (2 s) time budget and its justified exceptions (Spec 134)
 │   ├── biologic_mpr_fixture.py     Synthetic BioLogic MPR/GCPL byte fixtures (Specs 041.1/041.2)
@@ -594,6 +598,7 @@ Cellxplorer/
 │   ├── test_import_search_speed.py Parallel network discovery, catalog writes and pooling, library snapshot reuse, page-only query paths (Spec 138.2)
 │   ├── test_workbook_archive_metadata.py Search-only Excel header read from the open archive equals calamine; every unsure case falls back (Spec 138.2 S3)
 │   ├── test_folder_watch_speed.py Folder watching: one listing per folder, joined paths equal resolve(), names filtered first (Spec 138.2 S6)
+│   ├── test_idle_work.py           Idle search and source monitors read and commit nothing; pause wakes them; job item index (Spec 138.5)
 │   ├── test_mcp_speed.py           AI connection: technique from the covering index, bulk loads, one serialisation, access policy cache (Spec 138.4)
 │   ├── test_library_database.py    Cell-list query parity, covering-index plans, migrations 0008/0009, picker tail mtimes, freelist maintenance (Specs 128/128.1)
 │   ├── test_data_path_length.py    Data-folder path-length check and the test runner's short data root (Spec 128)
@@ -755,7 +760,8 @@ Cellxplorer/
 │       ├── beta_installer.rs       Channel-scoped install identity lookup (Specs 023/053.3)
 │       ├── backend_token.rs        Per-launch API token for the window and the sidecar (Spec 126.14)
 │       ├── relaunch.rs             Parent-process-aware desktop relaunch helper
-│       └── update_notifications.rs Windows app/data update and AI change toasts and activation events (Specs 020/061/126.12)
+│       ├── update_notifications.rs Windows app/data update and AI change toasts and activation events (Specs 020/061/126.12)
+│       └── window_frame.rs         Re-apply the DWM frame on resize only when decorated/maximised changed (Spec 138.5)
 ├── run.py                          Runs FastAPI with the built frontend
 ├── README.md                       Project overview and quick-start commands
 ├── spec.md                         Original domain specification

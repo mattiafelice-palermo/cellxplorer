@@ -28,6 +28,7 @@ import {
   appUpdateIntervalMs,
   canDismissUpdateModal,
   canUseLocalInstaller,
+  createDownloadProgressBatcher,
   stageLocalAppUpdateTauri,
   discardLocalAppUpdateTauri,
   isProtectedUpdateFlow,
@@ -532,9 +533,11 @@ export function AppUpdateProvider({ children }: { children: ReactNode }) {
       checkEpochRef.current += 1;
       dispatch({ type: "download_started", release });
 
-      const pushProgress = (event: AppUpdateDownloadEvent) => {
+      // Spec 138.5 U3: progress reaches the app state at most every 150 ms.
+      const progress = createDownloadProgressBatcher((event) => {
         dispatch({ type: "download_event", release, event });
-      };
+      });
+      const pushProgress = (event: AppUpdateDownloadEvent) => progress.push(event);
 
       try {
         if (devMock) {
@@ -542,10 +545,12 @@ export function AppUpdateProvider({ children }: { children: ReactNode }) {
         } else {
           await downloadAppUpdateTauri(release.version, pushProgress);
         }
+        progress.flush();
 
         if (!mountedRef.current) return;
         await runVerifiedInstall(release);
       } catch (error) {
+        progress.cancel();
         if (!mountedRef.current) return;
         const message = normalizeUpdaterError(error, "Could not complete the update.");
         dispatch({ type: "download_error", release, message });

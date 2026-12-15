@@ -32,7 +32,7 @@ import { aiHeaderLabel, aiSavedNewAnalysis, savedAnalysisSignature } from "../fe
 import { listenForAiChangeNotification, showAiChangeNotification } from "../aiChangeNotifications";
 import { changeInvalidationKeys, changeNotificationText, changeTarget, changesToAnnounce, collapseAnnouncements } from "../features/mcp/mcpVisibilityPolicy";
 import { loadNotificationPreferences, NOTIFICATION_PREFERENCES_CHANGED } from "../notificationPreferences";
-import { MCP_SETTINGS_QUERY_KEY } from "../features/mcp/mcpQueryKeys";
+import { MCP_SETTINGS_QUERY_KEY, mcpSettingsRefetchInterval } from "../features/mcp/mcpQueryKeys";
 import { ActivityCenterDialog } from "../closedDialogs";
 import { AnalysisUpdateIndicator } from "./AnalysisUpdateIndicator";
 import { SearchIndexProgressBar } from "./SearchIndexProgress";
@@ -58,7 +58,8 @@ export function BackgroundActivityController({
     queryKey: MCP_SETTINGS_QUERY_KEY,
     queryFn: getMcpSettings,
     enabled,
-    refetchInterval: 10_000,
+    refetchInterval: mcpSettingsRefetchInterval,
+    refetchOnWindowFocus: true,
   });
   // The header shows "AI · N working" only while a task works; polling is
   // light (in-memory state) and only while the AI connection is on.
@@ -157,6 +158,10 @@ export function BackgroundActivityController({
     enabled,
     refetchInterval: (query) =>
       query.state.data?.some((job) => job.status === "running") ? 700 : 5000,
+    // Spec 138.5 U3: no notification depends on this list. Its interval pauses
+    // while the document is hidden (React Query's default) and it refetches
+    // once when the document is visible again.
+    refetchOnWindowFocus: true,
   });
 
   useEffect(() => {

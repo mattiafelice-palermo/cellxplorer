@@ -149,6 +149,11 @@ class SearchIndexer:
                 import logging
                 logging.getLogger(__name__).warning("Search monitoring retry scheduled")
 
+    def pause_changed(self):
+        """A pause or resume was written: take it into account at once (Spec 138.5 U4)."""
+        self.pause_checked = 0.0
+        self.wake.set()
+
     def _background_paused(self):
         # Poll the existing local automation gate, never the source filesystem.
         if self.pause_provider is None:
@@ -259,6 +264,9 @@ class SearchIndexer:
                 db.execute("DELETE FROM memberships")
                 db.execute("DELETE FROM entries")
                 db.execute("UPDATE roots SET last_attempt=NULL,last_success=NULL,scan_policy=NULL,discovered=0")
+            changed = getattr(self.catalog, "_changed", None)
+            if callable(changed):
+                changed()  # Spec 138.5 U4: the kept root states are stale.
             for root_id in self.pending:
                 if self.live:
                     self.live.reset_scan_retry(root_id)
@@ -291,9 +299,14 @@ class SearchIndexer:
                 self.stop_event.wait(0.1)
                 continue
             if self._background_paused():
+                message = "Background automation is paused. Resume it from the power menu."
                 with self.lock:
+                    # Spec 138.5 U4: write the paused state once, not twice a second.
+                    states = {row["id"]: row for row in self.catalog.roots(counts=False)} if self.pending else {}
                     for root_id in self.pending:
-                        self.catalog.root_state(root_id, status="paused", message="Background automation is paused. Resume it from the power menu.")
+                        state = states.get(root_id) or {}
+                        if state.get("status") != "paused" or state.get("message") != message:
+                            self.catalog.root_state(root_id, status="paused", message=message)
                 self.wake.wait(0.5)
                 self.wake.clear()
                 continue
@@ -706,8 +719,9 @@ _service_lock = threading.Lock()
 
 
 def _automation_pause():
-    with SessionLocal() as db:
-        return automation.is_paused(db)
+    # Spec 138.5 U4: no database read while the library is unchanged; a pause
+    # write also wakes the coordinator (see get_indexer).
+    return automation.is_paused_cached()
 
 
 def get_indexer() -> SearchIndexer:
@@ -716,6 +730,7 @@ def get_indexer() -> SearchIndexer:
         if _indexer is None:
             from .index_admission import allowed
             _indexer = SearchIndexer(recover_catalog(pooled=True), pause_provider=_automation_pause, admission=allowed)
+            automation.add_pause_listener(_indexer.pause_changed)
             with SessionLocal() as db:
                 _indexer.start(load_config(db))
         return _indexer
@@ -733,5 +748,6 @@ def start_search_index():
 def stop_search_index():
     global _indexer
     if _indexer:
+        automation.remove_pause_listener(_indexer.pause_changed)
         _indexer.stop()
         _indexer = None

@@ -9,7 +9,7 @@ import {
   type McpRenderRequest,
 } from "../../api";
 import { failureMessage } from "./mcpPolicy";
-import { MCP_SETTINGS_QUERY_KEY } from "./mcpQueryKeys";
+import { MCP_SETTINGS_QUERY_KEY, mcpSettingsRefetchInterval } from "./mcpQueryKeys";
 import { serveRenderQueue } from "./mcpRenderQueue";
 
 const POLL_SECONDS = 25;
@@ -59,7 +59,8 @@ export function McpRenderHost() {
   const settings = useQuery({
     queryKey: MCP_SETTINGS_QUERY_KEY,
     queryFn: getMcpSettings,
-    refetchInterval: 10_000,
+    refetchInterval: mcpSettingsRefetchInterval,
+    refetchOnWindowFocus: true,
   });
   const enabled = settings.data?.enabled === true;
   useEffect(() => {

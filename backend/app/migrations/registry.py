@@ -36,6 +36,7 @@ def _bundled_modules() -> None:  # pragma: no cover - never called
         v0007_maccor_scap_mass,
         v0008_source_list_index,
         v0009_source_picker_index,
+        v0010_activity_action_index,
     )
 
 
@@ -49,6 +50,7 @@ REVISIONS = (
     MigrationRevision("0007", "0006", "v0007_maccor_scap_mass"),
     MigrationRevision("0008", "0007", "v0008_source_list_index"),
     MigrationRevision("0009", "0008", "v0009_source_picker_index"),
+    MigrationRevision("0010", "0009", "v0010_activity_action_index"),
 )
 
 CURRENT_SCHEMA_REVISION = REVISIONS[-1].revision

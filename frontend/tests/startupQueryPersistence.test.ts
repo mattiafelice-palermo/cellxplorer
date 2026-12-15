@@ -114,3 +114,30 @@ test("startup snapshot skips redundant serialization when query timestamps are u
   assert.equal(writes, 2);
   persistence.stop();
 });
+
+test("a poll that returns the same summaries writes nothing (Spec 138.5 U6)", () => {
+  let writes = 0;
+  const storage = new MemoryStorage();
+  const setItem = storage.setItem.bind(storage);
+  storage.setItem = (key: string, value: string) => {
+    writes += 1;
+    setItem(key, value);
+  };
+  const client = new QueryClient();
+  const now = Date.now();
+  client.setQueryData(["cells", ""], [{ id: 1, name: "Cell A" }], { updatedAt: now });
+  const persistence = new StartupQueryPersistence(storage);
+  persistence.reconcile(client, status);
+  persistence.flush(client);
+  assert.equal(writes, 1);
+
+  // A refetch with equal data: new timestamp, same (structurally shared) reference.
+  client.setQueryData(["cells", ""], [{ id: 1, name: "Cell A" }], { updatedAt: now + 1000 });
+  persistence.flush(client);
+  assert.equal(writes, 1);
+
+  client.setQueryData(["cells", ""], [{ id: 1, name: "Cell B" }], { updatedAt: now + 2000 });
+  persistence.flush(client);
+  assert.equal(writes, 2);
+  persistence.stop();
+});

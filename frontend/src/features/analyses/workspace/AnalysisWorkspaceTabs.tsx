@@ -35,6 +35,7 @@ import {
 } from "./analysisWorkspace";
 import { ANALYSIS_LEAVE_EVENT, type AnalysisLeaveRequestDetail } from "../../../navigationEvents";
 import { refreshAnalysisQueries } from "./analysisQueryCache";
+import { measureTabSlots, tabInsertionIndex, useWindowPointerDrag } from "./tabPointerDrag";
 
 function analysisIdFromPath(pathname: string): number | null {
   const match = pathname.match(/^\/analyses\/(\d+)$/);
@@ -311,8 +312,9 @@ export function AnalysisWorkspaceTabs() {
     }
   };
 
-  useEffect(() => {
-    const onPointerMove = (event: PointerEvent) => {
+  // Spec 138.5 U1: added once; the handlers are read through a ref on each event.
+  useWindowPointerDrag({
+    move: (event) => {
       const drag = pointerDrag.current;
       if (!drag) return;
       if (!drag.moved && Math.abs(event.clientX - drag.startX) >= 5) {
@@ -322,9 +324,8 @@ export function AnalysisWorkspaceTabs() {
       if (!drag.moved) return;
       event.preventDefault();
 
-      const draggedElement = document.querySelector<HTMLElement>(
-        `[data-analysis-tab-id="${drag.id}"]`,
-      );
+      const tabElements = Array.from(document.querySelectorAll<HTMLElement>("[data-analysis-tab-id]"));
+      const draggedElement = tabElements.find((element) => Number(element.dataset.analysisTabId) === drag.id);
       if (draggedElement) {
         const rect = draggedElement.getBoundingClientRect();
         const baseLeft = rect.left - drag.offsetX;
@@ -333,31 +334,14 @@ export function AnalysisWorkspaceTabs() {
         setDragOffsetX(nextOffset);
       }
 
-      const candidates = Array.from(
-        document.querySelectorAll<HTMLElement>("[data-analysis-tab-id]"),
-      )
-        .filter((element) => Number(element.dataset.analysisTabId) !== drag.id)
-        .sort((left, right) => left.getBoundingClientRect().left - right.getBoundingClientRect().left);
-      const insertionIndex = candidates.findIndex((candidate) => {
-        const rect = candidate.getBoundingClientRect();
-        return event.clientX < rect.left + rect.width / 2;
-      });
-      const boundedIndex = insertionIndex < 0 ? candidates.length : insertionIndex;
-      const target = candidates[boundedIndex] ?? candidates[candidates.length - 1];
-      setDragTargetId(target ? Number(target.dataset.analysisTabId) : null);
+      // Each other tab is measured once, before sorting.
+      const slots = measureTabSlots(tabElements, drag.id);
+      const boundedIndex = tabInsertionIndex(slots, event.clientX);
+      const target = slots[boundedIndex] ?? slots[slots.length - 1];
+      setDragTargetId(target ? target.id : null);
       reorderTabToIndex(drag.id, boundedIndex);
-    };
-    const onPointerEnd = () => finishTabDrag();
-    window.addEventListener("pointermove", onPointerMove, { passive: false });
-    window.addEventListener("pointerup", onPointerEnd);
-    window.addEventListener("pointercancel", onPointerEnd);
-    window.addEventListener("blur", onPointerEnd);
-    return () => {
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", onPointerEnd);
-      window.removeEventListener("pointercancel", onPointerEnd);
-      window.removeEventListener("blur", onPointerEnd);
-    };
+    },
+    end: () => finishTabDrag(),
   });
 
   useEffect(() => {

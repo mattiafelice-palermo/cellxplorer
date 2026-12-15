@@ -644,7 +644,7 @@ class PickerIndexMigrationTests(unittest.TestCase):
             with engine.connect() as connection:
                 for table, rows in before.items():
                     self.assertEqual(connection.exec_driver_sql(f"SELECT * FROM {table} ORDER BY 1").all(), rows, table)
-                self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0009")
+                self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), CURRENT_SCHEMA_REVISION)
                 columns = [row[2] for row in connection.exec_driver_sql(f"PRAGMA index_info({PICKER_INDEX})")]
                 self.assertEqual(columns, [*v0009_source_picker_index.KEY_COLUMNS, None])
                 stat = connection.exec_driver_sql("SELECT stat FROM sqlite_stat1 WHERE idx = ?", (PICKER_INDEX,)).scalar_one()

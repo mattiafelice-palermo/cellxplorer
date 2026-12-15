@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauriApp } from "../downloads";
 
 export const CAPTION_HEIGHT = 46;
+const MAXIMIZED_CHECK_MS = 150;
 
 // Keep the native caption until the main UI can actually replace it. The splash,
 // compatibility screens and browser do not own desktop window controls.
@@ -29,8 +30,31 @@ export function DesktopTitleBar({ children }: { children: ReactNode }) {
       if (!disposed) setMaximized(value);
     }).catch(() => {});
     refresh();
-    window.addEventListener("resize", refresh);
-    return () => { disposed = true; window.removeEventListener("resize", refresh); };
+    // Spec 138.5 U2: a drag-resize fires resize every frame. Ask the window at the
+    // first event (maximise and restore fire one), then at most every 150 ms, and
+    // once more after the last event.
+    let last = 0;
+    let trailing: number | null = null;
+    const onResize = () => {
+      const wait = last + MAXIMIZED_CHECK_MS - Date.now();
+      if (wait <= 0) {
+        last = Date.now();
+        refresh();
+        return;
+      }
+      if (trailing !== null) window.clearTimeout(trailing);
+      trailing = window.setTimeout(() => {
+        trailing = null;
+        last = Date.now();
+        refresh();
+      }, wait);
+    };
+    window.addEventListener("resize", onResize);
+    return () => {
+      disposed = true;
+      if (trailing !== null) window.clearTimeout(trailing);
+      window.removeEventListener("resize", onResize);
+    };
   }, []);
   const win = getCurrentWindow();
   return <div className="cx-caption" style={{ height: CAPTION_HEIGHT }}>
