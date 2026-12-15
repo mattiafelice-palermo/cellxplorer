@@ -281,6 +281,45 @@ Save baseline numbers into this spec (or commit alongside the parity harness) be
 
 ---
 
+## P0 baseline (recorded 2026-12-15 on `main` code, 16 logical CPUs)
+
+Measured with `scripts/benchmark_spec138.py` in disposable folders; the parity snapshot with
+`scripts/capture_analysis_parity.py` (40 outcomes: 4 cohorts × 10 entry points). Two captures on
+`main` were identical after replacing the disposable data folder with `<DATA>`; no entry point
+raised, so the DCIR missing-data error of the open review finding is not reached by these
+cohorts (a missing-cache member and a chain with one missing source produce `cache_missing` /
+`continuation_source_missing` notices instead).
+
+| Item | Baseline |
+|---|---|
+| D1 backend process (`app.main` + NumPy/PyArrow) | 585.7 MB private, 125.2 MB working set, 22 threads, `pyarrow.cpu_count()` 16 |
+| D1 one `time_capacity_workers` child | 508.9 MB private, 41.5 MB working set, 20 threads, `pyarrow.cpu_count()` 16 |
+| D2 `enforce_scientific_limit`, 300 online sources / 120 cached, under budget | 229.2 ms, 2 SQL statements (selecting `header_meta`), 300 source stats |
+| D2 same, over budget | 221.2 ms, 2 SQL statements, 300 source stats |
+| D3 Beta status, acknowledged, 12.2 MB source library with WAL | 178.6 ms; per call 1 snapshot copy, 1 integrity check, 1 pristine check |
+| D3 Alpha status, same | 335.3 ms; per call 2 snapshot copies, 2 integrity checks, 1 pristine check |
+| D4 `dist/index.html` | 1 script + 67 modulepreloads, 6,212,115 B boot JS (Plotly preloaded: True) |
+
+D5, 10 Cells cloned from `dcir_source.ndax` (ms; warm = median of 7 after one cold call; SQL per call):
+
+| Family | Cold | Warm | SQL |
+|---|---|---|---|
+| `cycles` | 1422.1 | 1323.0 | 73 |
+| `cycle_energy` | 1304.2 | 1393.2 | 73 |
+| `cycle_throughput` | 1501.2 | 1577.2 | 73 |
+| `diagnostic_cycles` | 1981.3 | 1947.4 | 73 |
+| `time_capacity` | 1048.6 | 1218.1 | 37 |
+| `charge_balance` | 3362.2 | 3075.8 | 83 |
+| `dcir` | 1153.4 | 627.8 | 46 |
+| `rate_capability` | 2396.2 | 2655.6 | 37 |
+| `chargeability` | 110.4 | 123.6 | 37 |
+
+Under `cProfile`, one 10-Cell Cycles call spends 61% in `cycle_energy.resolve` (`iterrows`,
+`.at[]`), 8% in `stitch_cycles`. Absolute times on this machine are about 3× the spec's
+profiling machine; the before/after comparison uses the same machine and script.
+
+---
+
 ## Amendments (owner review, 2026-12-15)
 
 An independent check of this spec against the code approved it with the following corrections.
