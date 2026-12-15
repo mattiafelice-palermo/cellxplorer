@@ -114,8 +114,21 @@ def configure_from_database() -> None:
     db = SessionLocal()
     try:
         policy = load_policy(db)
-        analysis_cache.configure_limit(policy.analysis_limit_bytes)
-        enforce_scientific_limit(db, policy.scientific_limit_bytes)
+    finally:
+        db.close()
+    analysis_cache.configure_limit(policy.analysis_limit_bytes)
+    _enforce_in_own_session(policy.scientific_limit_bytes)
+
+
+def _enforce_in_own_session(limit_bytes: int | None) -> None:
+    """Spec 138 D2: the budget scan holds no database connection.
+
+    The policy read's session is closed first; this one opens a connection only
+    when the cache is over its budget and enforcement must ask about sources.
+    """
+    db = SessionLocal()
+    try:
+        enforce_scientific_limit(db, limit_bytes)
     finally:
         db.close()
 
@@ -152,6 +165,16 @@ def _scientific_directories() -> list[Path]:
     ]
 
 
+def _state_from_stat(source_stat) -> tuple[bool, bool]:
+    import stat as stat_module
+
+    from . import cloud_files
+
+    if source_stat is None or not stat_module.S_ISREG(source_stat.st_mode):
+        return False, False
+    return True, cloud_files.stat_cloud_only(source_stat)
+
+
 def _source_file_state(path: str | None) -> tuple[bool, bool]:
     """(file is here, file is an online-only placeholder) from one stat.
 
@@ -160,36 +183,97 @@ def _source_file_state(path: str | None) -> tuple[bool, bool]:
     so its cache is protected from cleanup and the size limit like an offline
     source's. The one stat is the one the availability check already made.
     """
-    import stat as stat_module
-
-    from . import cloud_files, source_location
+    from . import source_location
 
     if not path:
         return False, False
-    source_stat = source_location.stat_or_none(path)
-    if source_stat is None or not stat_module.S_ISREG(source_stat.st_mode):
-        return False, False
-    return True, cloud_files.stat_cloud_only(source_stat)
+    return _state_from_stat(source_location.stat_or_none(path))
 
 
-def _source_labels(db: Session) -> dict[str, dict[str, Any]]:
-    rows = (
-        db.query(SourceFile, Cell)
-        .outerjoin(TestFile, TestFile.file_id == SourceFile.id)
-        .outerjoin(Test, Test.id == TestFile.test_id)
-        .outerjoin(Cell, Cell.id == Test.cell_id)
-        .all()
+# Spec 138 D2: hashes per SourceFile.hash IN (...) query, under SQLite's
+# variable limit with room to spare.
+_HASH_BATCH = 400
+
+
+def _source_rows(db: Session, hashes: set[str] | None) -> list[tuple]:
+    """Scalar source rows (never ``header_meta``), optionally only ``hashes``.
+
+    One row per SourceFile, joined to its Cell when it has one, in the same
+    order as the former entity query.
+    """
+    columns = (
+        SourceFile.id,
+        SourceFile.hash,
+        SourceFile.path,
+        SourceFile.filename,
+        SourceFile.location_status,
+        Cell.id,
+        Cell.name,
     )
-    labels: dict[str, dict[str, Any]] = {}
-    for source, cell in rows:
-        present, online_only = (
-            _source_file_state(source.path) if source.location_status == "online" else (False, False)
+
+    def query():
+        return (
+            db.query(*columns)
+            .outerjoin(TestFile, TestFile.file_id == SourceFile.id)
+            .outerjoin(Test, Test.id == TestFile.test_id)
+            .outerjoin(Cell, Cell.id == Test.cell_id)
         )
-        labels[source.hash] = {
-            "source_id": source.id,
-            "cell_id": cell.id if cell else None,
-            "label": cell.name if cell else source.filename,
-            "source_path": source.path,
+
+    if hashes is None:
+        return query().all()
+    ordered = sorted(hashes)
+    rows: list[tuple] = []
+    for start in range(0, len(ordered), _HASH_BATCH):
+        rows.extend(query().filter(SourceFile.hash.in_(ordered[start:start + _HASH_BATCH])).all())
+    return sorted(rows, key=lambda row: row[0])
+
+
+def _source_states(paths: list[str | None]) -> list[tuple[bool, bool]]:
+    """Availability of each online source: network stats concurrently, local ones inline.
+
+    Network paths use ``source_location.recent_network_stat`` (a bounded pool per
+    share, shared with recent askers), so 300 network sources no longer cost
+    300 serial round trips; local paths keep the plain one-stat check.
+    """
+    from . import network_paths, source_location
+
+    futures = {
+        index: source_location.recent_network_stat(path)
+        for index, path in enumerate(paths)
+        if path and network_paths.is_network_path(path)
+    }
+    states: list[tuple[bool, bool]] = []
+    for index, path in enumerate(paths):
+        future = futures.get(index)
+        if future is None:
+            states.append(_source_file_state(path))
+            continue
+        try:
+            states.append(_state_from_stat(future.result()))
+        except Exception:
+            states.append((False, False))
+    return states
+
+
+def _source_labels(db: Session, *, hashes: set[str] | None = None) -> dict[str, dict[str, Any]]:
+    """What each cached hash belongs to and whether its source can rebuild it.
+
+    Spec 138 D2: scalar columns only, and with ``hashes`` only the sources of
+    those cache folders are read and checked (none when the set is empty).
+    """
+    rows = [] if hashes is not None and not hashes else _source_rows(db, hashes)
+    states = _source_states([
+        path if location_status == "online" else None
+        for _id, _hash, path, _filename, location_status, _cell_id, _cell_name in rows
+    ])
+    labels: dict[str, dict[str, Any]] = {}
+    for (source_id, digest, path, filename, location_status, cell_id, cell_name), state in zip(rows, states):
+        present, online_only = state if location_status == "online" else (False, False)
+        labels[digest] = {
+            "source_id": source_id,
+            "cell_id": cell_id,
+            "label": cell_name if cell_id is not None else filename,
+            "source_path": path,
             "source_available": present and not online_only,
             "source_online_only": online_only,
         }
@@ -201,6 +285,11 @@ def _source_labels(db: Session) -> dict[str, dict[str, Any]]:
         entry = labels.setdefault(digest, {"label": "Previous analysis data"})
         entry["source_available"] = False
     return labels
+
+
+def _scan_scientific() -> list[tuple[Path, int, int, float | None]]:
+    """(directory, files, bytes, last modified) for every scientific cache folder."""
+    return [(directory, *_directory_stats(directory)) for directory in _scientific_directories()]
 
 
 def inventory(db: Session, *, offender_limit: int = 20) -> dict[str, Any]:
@@ -220,11 +309,11 @@ def inventory(db: Session, *, offender_limit: int = 20) -> dict[str, Any]:
             "last_used_at": _iso_timestamp(modified),
         }
 
-    labels = _source_labels(db)
+    scanned = _scan_scientific()
+    labels = _source_labels(db, hashes={directory.name for directory, *_ in scanned})
     scientific: list[dict[str, Any]] = []
     scientific_files = scientific_bytes = 0
-    for directory in _scientific_directories():
-        count, size, modified = _directory_stats(directory)
+    for directory, count, size, modified in scanned:
         scientific_files += count
         scientific_bytes += size
         metadata = labels.get(directory.name, {})
@@ -248,7 +337,7 @@ def inventory(db: Session, *, offender_limit: int = 20) -> dict[str, Any]:
         "last_used_at": max((item["last_used_at"] for item in scientific if item["last_used_at"]), default=None),
     }
 
-    analysis_titles = {row.id: row.title for row in db.query(Analysis).all()}
+    analysis_titles = {row.id: row.title for row in db.query(Analysis.id, Analysis.title).all()}
     visual: list[dict[str, Any]] = []
     artifacts_root = category_paths["analysis_artifacts"]
     if artifacts_root.exists():
@@ -322,14 +411,14 @@ def cleanup_category(category: str) -> int:
 
 def cleanup_eligible_scientific(db: Session) -> dict[str, int]:
     """Remove caches that can be regenerated, preserving offline-only data."""
-    labels = _source_labels(db)
+    scanned = _scan_scientific()
+    labels = _source_labels(db, hashes={directory.name for directory, *_ in scanned})
     pending = cache.pending_hashes()
     removed = 0
     protected_bytes = 0
     protected = 0
     cleaned = 0
-    for directory in _scientific_directories():
-        _count, size, _modified = _directory_stats(directory)
+    for directory, _count, size, _modified in scanned:
         source = labels.get(directory.name)
         if directory.name in pending:
             protected += 1
@@ -371,35 +460,93 @@ def cleanup_offender(db: Session, kind: str, identifier: str, *, force: bool = F
 
 
 def enforce_scientific_limit(db: Session, limit_bytes: int | None) -> int:
+    """Evict the least recently used rebuildable caches down to 90 % of the budget.
+
+    Spec 138 D2: the cache folders are measured first; under the budget this
+    returns without a database query or a source stat. Over it, only the sources
+    of the cache folders the walk actually reaches are checked, oldest first, so
+    evictions match checking every source up front. A cache is kept while it is
+    being built (``pending``), for a retained previous revision, and when its
+    source is offline or an online-only placeholder (it could not be rebuilt
+    without downloading).
+    """
     if limit_bytes is None:
         return 0
-    pending = cache.pending_hashes()
-    labels = _source_labels(db)
-    candidates: list[tuple[float, int, Path]] = []
-    total = 0
-    for directory in _scientific_directories():
-        _, size, modified = _directory_stats(directory)
-        total += size
-        source = labels.get(directory.name)
-        if directory.name in pending:
-            continue
-        # Orphaned checksum directories are always disposable. A currently
-        # referenced cache is protected only when its original source is
-        # unavailable and therefore cannot be rebuilt.
-        if source and not source.get("source_available"):
-            continue
-        candidates.append((modified or 0, size, directory))
+    scanned = _scan_scientific()
+    total = sum(size for _directory, _count, size, _modified in scanned)
     if total <= limit_bytes:
         return 0
+    pending = cache.pending_hashes()
+    ordered = sorted(
+        (modified or 0, size, directory)
+        for directory, _count, size, modified in scanned
+        if directory.name not in pending
+    )
+    from .analysis_refresh import retained_hashes
+
+    retained = retained_hashes(db)
+    rows = {
+        row[1]: row
+        for row in _source_rows(db, {directory.name for *_rest, directory in ordered} - retained)
+    }
     target = int(limit_bytes * 0.9)
     removed = 0
-    for _, size, directory in sorted(candidates):
-        if total <= target:
+    walk = _availability_walk(ordered, rows, retained)
+    while total > target:
+        # Ask for the next evictable entry only while still over the target, so
+        # no source past the stopping point is checked.
+        entry = next(walk, None)
+        if entry is None:
             break
+        directory = entry[2]
         actual_removed = cache.remove_hash_cache(directory.name, cache_dir=CACHE_DIR)
         total -= actual_removed
         removed += actual_removed
     return removed
+
+
+_PREFETCH = 16
+
+
+def _availability_walk(ordered, rows: dict[str, tuple], retained: set[str]):
+    """Yield the evictable entries of ``ordered``, checking sources only as reached.
+
+    Orphaned checksum folders are always disposable. A referenced cache is
+    protected when its source is unavailable and therefore cannot be rebuilt.
+    Network stats for the next few online sources start together.
+    """
+    from . import network_paths, source_location
+
+    def online_path(entry) -> str | None:
+        row = rows.get(entry[2].name)
+        return row[2] if row is not None and row[4] == "online" else None
+
+    futures: dict[int, Any] = {}
+    for index, entry in enumerate(ordered):
+        name = entry[2].name
+        if name in retained:
+            continue
+        row = rows.get(name)
+        if row is None:
+            yield entry
+            continue
+        path = online_path(entry)
+        if path is None:
+            continue  # offline or missing: the only local copy
+        for ahead in range(index, min(len(ordered), index + _PREFETCH)):
+            candidate = online_path(ordered[ahead])
+            if ahead not in futures and candidate and network_paths.is_network_path(candidate):
+                futures[ahead] = source_location.recent_network_stat(candidate)
+        future = futures.pop(index, None)
+        if future is None:
+            present, online_only = _source_file_state(path)
+        else:
+            try:
+                present, online_only = _state_from_stat(future.result())
+            except Exception:
+                present, online_only = False, False
+        if present and not online_only:
+            yield entry
 
 
 class WarmupCoordinator:
@@ -1261,10 +1408,10 @@ def _maintenance_loop() -> None:
         db = SessionLocal()
         try:
             policy = load_policy(db)
-            analysis_cache.configure_limit(policy.analysis_limit_bytes)
-            enforce_scientific_limit(db, policy.scientific_limit_bytes)
         finally:
             db.close()
+        analysis_cache.configure_limit(policy.analysis_limit_bytes)
+        _enforce_in_own_session(policy.scientific_limit_bytes)
 
 
 def start_cache_maintenance() -> None:

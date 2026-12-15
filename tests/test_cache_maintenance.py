@@ -394,6 +394,158 @@ class CacheMaintenanceTests(unittest.TestCase):
             self.assertEqual(removed, len(b"orphaned"))
             self.assertFalse(scientific.exists())
 
+    def _budget_library(self, root: Path):
+        """Spec 138 D2: one cache folder per protection rule, oldest first.
+
+        Sizes are 100 bytes each; modification times order them by name.
+        """
+        from sqlalchemy import event
+
+        db = self.make_session()
+        statements: list[str] = []
+        event.listen(db.get_bind(), "before_cursor_execute",
+                     lambda _c, _cur, statement, *_a: statements.append(statement))
+        kinds = ("orphan", "offline", "cloud", "pending", "retained", "available_old", "available_new")
+        hashes = {kind: f"{index + 1:x}" * 64 for index, kind in enumerate(kinds)}
+        cell = Cell(name="Budget cell")
+        db.add(cell)
+        db.flush()
+        for kind in kinds[1:]:
+            source = root / f"{kind}.ndax"
+            if kind != "offline":
+                source.write_bytes(b"placeholder" if kind == "cloud" else b"source")
+            row = SourceFile(hash=hashes[kind], path=str(source), filename=source.name, size=6, ext="ndax",
+                             header_meta={"large": "x" * 100}, location_status="offline" if kind == "offline" else "online")
+            db.add(row)
+            db.flush()
+            test = Test(cell_id=cell.id, name=kind) if kind == "available_new" else None
+            if test is not None:
+                db.add(test)
+                db.flush()
+                db.add(TestFile(test_id=test.id, file_id=row.id, position=0))
+        db.commit()
+        cache_root = root / "cache"
+        for index, kind in enumerate(kinds):
+            directory = cache_root / hashes[kind][:2] / hashes[kind]
+            directory.mkdir(parents=True)
+            payload = directory / "raw.parquet"
+            payload.write_bytes(b"x" * 100)
+            os.utime(payload, (1_000_000 + index, 1_000_000 + index))
+        statements.clear()
+        return db, hashes, cache_root, statements
+
+    def _budget_patches(self, cache_root: Path, hashes: dict[str, str]):
+        from contextlib import ExitStack
+
+        from app.services import analysis_refresh, cloud_files
+
+        stack = ExitStack()
+        stack.enter_context(patch.object(cache_maintenance, "CACHE_DIR", cache_root))
+        stack.enter_context(patch.object(cache_maintenance.cache, "pending_hashes", return_value={hashes["pending"]}))
+        stack.enter_context(patch.object(analysis_refresh, "retained_hashes", return_value={hashes["retained"]}))
+        stack.enter_context(patch.object(cloud_files, "stat_cloud_only",
+                                         side_effect=lambda value: getattr(value, "st_size", None) == len(b"placeholder")))
+        return stack
+
+    def test_under_budget_enforcement_reads_no_database_and_stats_no_source(self):
+        from app.services import source_location
+
+        with TemporaryDirectory() as folder:
+            db, hashes, cache_root, statements = self._budget_library(Path(folder))
+            with (
+                self._budget_patches(cache_root, hashes),
+                patch.object(source_location, "stat_or_none", side_effect=AssertionError("stat")),
+                patch.object(source_location, "recent_network_stat", side_effect=AssertionError("network stat")),
+                patch.object(cache_maintenance.cache, "pending_hashes", side_effect=AssertionError("pending")),
+            ):
+                self.assertEqual(cache_maintenance.enforce_scientific_limit(db, 700), 0)
+                self.assertEqual(cache_maintenance.enforce_scientific_limit(db, None), 0)
+            self.assertEqual(statements, [])
+            self.assertEqual(len(list(cache_root.glob("*/*"))), 7)
+
+    def test_over_budget_enforcement_protects_every_rule_and_reads_scalars_only(self):
+        from app.services import source_location
+
+        with TemporaryDirectory() as folder:
+            db, hashes, cache_root, statements = self._budget_library(Path(folder))
+            stats: list[str] = []
+            real_stat = source_location.stat_or_none
+            with (
+                self._budget_patches(cache_root, hashes),
+                patch.object(source_location, "stat_or_none",
+                             side_effect=lambda path: stats.append(Path(path).stem) or real_stat(path)),
+            ):
+                # 700 bytes over a 250-byte budget: the walk must reach the newest
+                # available cache, so every rule is exercised once.
+                removed = cache_maintenance.enforce_scientific_limit(db, 250)
+            remaining = {kind for kind, digest in hashes.items() if (cache_root / digest[:2] / digest).exists()}
+            self.assertEqual(removed, 300)
+            self.assertEqual(remaining, {"offline", "cloud", "pending", "retained"})
+            self.assertEqual(stats, ["cloud", "available_old", "available_new"])
+            self.assertTrue(statements)
+            self.assertFalse(any("header_meta" in statement for statement in statements))
+
+    def test_over_budget_walk_stops_checking_sources_once_under_target(self):
+        from app.services import source_location
+
+        with TemporaryDirectory() as folder:
+            db, hashes, cache_root, _statements = self._budget_library(Path(folder))
+            stats: list[str] = []
+            real_stat = source_location.stat_or_none
+            with (
+                self._budget_patches(cache_root, hashes),
+                patch.object(source_location, "stat_or_none",
+                             side_effect=lambda path: stats.append(Path(path).stem) or real_stat(path)),
+            ):
+                # Removing the orphan alone reaches 90 % of 690 bytes.
+                self.assertEqual(cache_maintenance.enforce_scientific_limit(db, 690), 100)
+            self.assertEqual(stats, [])
+
+    def test_network_sources_are_checked_through_the_shared_stat_pool(self):
+        from app.services import network_paths, source_location
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            db, hashes, cache_root, _statements = self._budget_library(root)
+            asked: list[str] = []
+            real = source_location.recent_network_stat
+            with (
+                self._budget_patches(cache_root, hashes),
+                network_paths.treat_as_network(root),
+                patch.object(source_location, "recent_network_stat",
+                             side_effect=lambda path: asked.append(Path(path).stem) or real(path)),
+                patch.object(source_location, "stat_or_none", wraps=source_location.stat_or_none),
+            ):
+                labels = cache_maintenance._source_labels(db, hashes=set(hashes.values()))
+                self.assertEqual(sorted(set(asked)), ["available_new", "available_old", "cloud", "pending", "retained"])
+                asked.clear()
+                removed = cache_maintenance.enforce_scientific_limit(db, 250)
+            self.assertEqual(removed, 300)
+            self.assertEqual(sorted(set(asked)), ["available_new", "available_old", "cloud"])
+            self.assertEqual((labels[hashes["cloud"]]["source_available"], labels[hashes["cloud"]]["source_online_only"]),
+                             (False, True))
+            self.assertTrue(labels[hashes["available_new"]]["source_available"])
+            self.assertEqual(labels[hashes["available_new"]]["label"], "Budget cell")
+            self.assertEqual(labels[hashes["available_old"]]["label"], "available_old.ndax")
+            self.assertFalse(labels[hashes["retained"]]["source_available"])
+
+    def test_source_labels_read_only_the_given_hashes_and_inventory_reads_no_analysis_json(self):
+        with TemporaryDirectory() as folder:
+            db, hashes, cache_root, statements = self._budget_library(Path(folder))
+            with self._budget_patches(cache_root, hashes):
+                self.assertEqual(cache_maintenance._source_labels(db, hashes=set()), {
+                    hashes["retained"]: {"label": "Previous analysis data", "source_available": False},
+                })
+                self.assertFalse(any("source_files" in statement for statement in statements))
+                statements.clear()
+                inventory = cache_maintenance.inventory(db)
+            self.assertEqual(inventory["categories"]["scientific"]["files"], 7)
+            self.assertFalse(any("header_meta" in statement for statement in statements))
+            analysis_queries = [statement for statement in statements if "FROM analyses" in statement]
+            self.assertEqual(len(analysis_queries), 1)
+            self.assertNotIn("analyses.spec", analysis_queries[0])
+            self.assertNotIn("analyses.provenance", analysis_queries[0])
+
     def test_cell_update_invalidates_direct_and_replicate_analyses(self):
         db = self.make_session()
         cell = Cell(name="Updated cell")

@@ -581,7 +581,7 @@ class IncrementalCacheTests(unittest.TestCase):
         corpus, live = self._small()
         self._grow(corpus.version(corpus.count // 3), live)
         with patch.object(cache_maintenance, "CACHE_DIR", self.live_cache), \
-                patch.object(cache_maintenance, "_source_labels", lambda db: {}):
+                patch.object(cache_maintenance, "_source_labels", lambda db, **_: {}):
             result = cache_maintenance.cleanup_eligible_scientific(None)
         self.assertEqual(result["items_removed"], 1)
         self.assertFalse(incremental_build.pointer_path(live).exists())
