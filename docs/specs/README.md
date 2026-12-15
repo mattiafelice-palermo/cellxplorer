@@ -1,5 +1,10 @@
 # Feature specs
 
+- [138 — Startup memory, maintenance short-circuit, bootstrap status, frontend boot split and cycle-energy speedups](138-startup-memory-cache-frontend-and-analysis-speedups.md).
+  **In progress on `feature/perf-batch-138`.** Five parity-preserving performance items (D1–D5): single-threaded BLAS,
+  budget-first scientific cache enforcement, fast acknowledged Alpha/Beta status, a lighter boot bundle and faster
+  cycle-energy/stitch/selection compute. Approved with amendments A1–A4 (owner review, 2026-12-15).
+
 - [137 — Plot navigation, axis ranges, search refresh and Processing failures](137-plot-navigation-and-search-refresh.md).
   **Follow-up on `codex/137-cumulative-review`.** Cancel and size zoom boxes precisely, isolate current ranges, allow signed bounds,
   control startup folder walks and acknowledge failures without losing job details.
