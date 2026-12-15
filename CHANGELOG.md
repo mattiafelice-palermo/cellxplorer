@@ -34,13 +34,18 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
-## 0.29.0-alpha.100 - 2026-12-15
+## 0.29.0-alpha.100 - 2026-12-16
 
 - The app starts with much less memory: the backend and each Time/Capacity helper no longer reserve a large math thread pool, while Parquet reads keep using every core.
 - Alpha and Beta open faster once setup is complete: the launch check no longer re-examines the previous library, and full checks reuse their result until that library changes.
 - The first screen loads about 0.8 MB of script instead of 6.2 MB. Plots, the analysis editor and dialogs load in the background a few seconds after startup.
 - Cycles, Cycle energy, Cycle throughput and Diagnostic cycles analyses compute faster for many Cells, with identical results.
 - Cache size checks return immediately while the cache is within its limit and check only the sources they may remove.
+- Maccor text and record files, step capacities and search headers are read faster, with identical results.
+- File search discovers files in network folders faster, updates its index with fewer writes and opens result pages faster. Tracked Cell folders are listed once per check.
+- The app starts faster on an up-to-date library: database upgrade tools load only when an upgrade is needed. The desktop program is smaller.
+- The AI connection finds and inspects samples with far fewer database reads, waits without polling and writes its task file once per tool call. Hidden names stay hidden after every rename.
+- While idle, the app makes fewer requests and the backend stops opening and writing the database. Dragging analysis tabs and resizing the window do less work, and the Updates list stays fast with a long history.
 
 ## 0.29.0-alpha.99 - 2026-12-14
 

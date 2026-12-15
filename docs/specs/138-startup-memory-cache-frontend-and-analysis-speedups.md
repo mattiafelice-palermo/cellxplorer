@@ -1,7 +1,7 @@
 # Spec 138 — Startup Memory, Maintenance Short-Circuit, Bootstrap Status, Frontend Boot Split & Cycle-Energy Compute Speedups
 
 **Status:** Implemented on `feature/perf-batch-138` (approved with amendments A1–A4, owner review 2026-12-15); awaiting review, not merged
-**Review document:** [Review 1](reviews/138-startup-memory-cache-frontend-and-analysis-speedups-review.md)
+**Review document:** [Review 1](reviews/138-startup-memory-cache-frontend-and-analysis-speedups-review.md), [children 138.1–138.5](reviews/138.1-138.5-children-review.md)
 **Children** (on this branch, merged together with 138): [138.1 parsing and cache build](138.1-parsing-and-cache-build-compute.md), [138.2 search](138.2-search-discovery-indexing-and-query.md), [138.3 startup and installer](138.3-startup-and-installer-size.md), [138.4 MCP](138.4-mcp-latency.md), [138.5 UI and idle work](138.5-ui-responsiveness-and-idle-work.md)
 **Base commit:** `main` @ `91ee47c4` (`0.29.0-alpha.99`)
 **Target branch:** `feature/perf-batch-138` (branch from `main`; do **not** merge automatically — push branch for review after preflight passes)

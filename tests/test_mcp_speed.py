@@ -149,6 +149,11 @@ class BulkLoadingTests(unittest.TestCase):
             db.commit()
             cls.small, cls.large = small.id, large.id
             cls.cell_ids = [cell.id for cell in cells]
+        # The first tool call imports the tool modules lazily (about 2 s on a cold worker). Pay it once here so
+        # each test times only the statements it counts.
+        with Session(cls.engine) as db:
+            mcp_tools.call_tool(db, "find_samples", {"kind": "cell", "limit": 1})
+            mcp_tools.call_tool(db, "inspect_sample", {"kind": "group", "id": cls.small})
 
     @classmethod
     def tearDownClass(cls):
@@ -225,7 +230,23 @@ class OneSerialisationTests(unittest.TestCase):
 class AccessPolicyTests(unittest.TestCase):
     """M6: settings in one query; hidden names cached on the library generation, never stale."""
 
+    @classmethod
+    def setUpClass(cls):
+        import tempfile
+
+        # The schema is built once; each test works on its own copy of that file.
+        cls._template_dir = tempfile.TemporaryDirectory(dir=ROOT / ".test-cellxplorer")
+        cls._template = Path(cls._template_dir.name) / "template.db"
+        engine = create_engine(f"sqlite:///{cls._template.as_posix()}")
+        Base.metadata.create_all(engine)
+        engine.dispose()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._template_dir.cleanup()
+
     def setUp(self):
+        import shutil
         import sqlite3
         import tempfile
 
@@ -235,9 +256,9 @@ class AccessPolicyTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory(dir=ROOT / ".test-cellxplorer")
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "library.db"
+        shutil.copyfile(self._template, self.path)
         self.engine = create_engine(f"sqlite:///{self.path.as_posix()}", connect_args={"check_same_thread": False})
         self.addCleanup(self.engine.dispose)
-        Base.metadata.create_all(self.engine)
         library_generation.install(self.engine)
         with Session(self.engine) as db:
             mcp_access.update_settings(db, hide_names=True)
