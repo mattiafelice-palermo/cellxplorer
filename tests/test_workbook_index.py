@@ -130,8 +130,10 @@ def outcome(function, *args):
 
 @contextmanager
 def reference_inspect_fact():
-    """`inspect_fact` with the pre-130 workbook branch."""
-    with mock.patch.object(parsing, "index_workbook", reference_index):
+    """`inspect_fact` with the pre-130 workbook branch (and without Spec 138.2 S3's archive reading)."""
+    with mock.patch.object(parsing, "index_workbook", reference_index), \
+            mock.patch.object(neware_excel, "_read_archive_metadata_inputs",
+                              side_effect=neware_excel._ArchiveRowsUnsure("reference")):
         yield
 
 

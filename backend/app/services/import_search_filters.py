@@ -11,7 +11,10 @@ import threading
 import time
 from collections import defaultdict
 
+from sqlalchemy import String, literal_column
+
 from ..models import Analysis, Cell, CellMetadata, ReplicateGroup, ReplicateGroupCell, SourceFile
+from . import library_generation
 from .source_registration import cell_owned_sources
 from .import_search_catalog import Catalog, METADATA_FIELDS, path_key, relative_location, query_variants
 
@@ -94,23 +97,51 @@ def validate_filters(value):
     return output
 
 
+_snapshot_lock = threading.Lock()
+_snapshot_cache: dict = {}
+
+
+def _snapshot_key(db, roots):
+    """Spec 138.2 S5: the library's change key and the root aliases, or None when untracked."""
+    bind = db.get_bind()
+    engine = getattr(bind, "engine", bind)
+    if not library_generation.tracks(engine):
+        return None
+    aliases = tuple((root.get("path"), root.get("canonical_root")) for root in roots)
+    return library_generation.database_key(engine.url.database), aliases
+
+
 def library_snapshot(db, roots):
     """Acquire a real SQLite snapshot, not just SQLAlchemy's logical transaction.
 
     Python's legacy sqlite transaction mode does not BEGIN for SELECT. Release
     an owned read snapshot before the potentially slow isolated regex worker.
     Respect a caller's real transaction and never autoflush pending edits here.
+
+    Spec 138.2 S5: an owned snapshot is kept until the library changes; a
+    caller's own transaction may hold edits that are not committed, so it is
+    always read afresh.
     """
     connection = db.connection().connection.driver_connection
     owned = not connection.in_transaction
+    key = _snapshot_key(db, roots) if owned else None
+    if key is not None:
+        with _snapshot_lock:
+            hit = _snapshot_cache.get("snapshot")
+        if hit is not None and hit[0] == key:
+            return hit[1]  # Shared: callers read it and never change it.
     if owned:
         connection.execute("BEGIN")
     try:
         with db.no_autoflush:
-            return _read_library_snapshot(db, roots)
+            snapshot = _read_library_snapshot(db, roots)
     finally:
         if owned:
             connection.rollback()
+    if key is not None:
+        with _snapshot_lock:
+            _snapshot_cache["snapshot"] = (key, snapshot)
+    return snapshot
 
 
 def _read_library_snapshot(db, roots):
@@ -131,12 +162,14 @@ def _read_library_snapshot(db, roots):
             cell_groups[cell_id].append(groups[group_id])
     analyses = []
     cell_analyses = defaultdict(list)
-    for analysis_id, title, spec in db.query(Analysis.id, Analysis.title, Analysis.spec):
+    # Spec 138.2 S5: only the selection entries, not every saved plot in the spec.
+    # "->" returns JSON text for any value, and NULL where the path is absent.
+    selected = literal_column("CASE WHEN json_valid(analyses.spec) THEN analyses.spec -> '$.selection.entries' END", String)
+    for analysis_id, title, entries_json in db.query(Analysis.id, Analysis.title, selected):
         item = {"id": analysis_id, "name": title}
         analyses.append(item)
         members = set()
-        selection = spec.get("selection", {}) if isinstance(spec, dict) else {}
-        entries = selection.get("entries", []) if isinstance(selection, dict) else []
+        entries = json.loads(entries_json) if entries_json is not None else []
         for entry in entries if isinstance(entries, list) else []:
             if not isinstance(entry, dict):
                 continue
@@ -181,19 +214,52 @@ def _read_library_snapshot(db, roots):
     return facts, {"analyses": analyses, "replicates": list(groups.values())}
 
 
-def _install_library(connection, facts):
-    connection.execute("CREATE TEMP TABLE search_library(canonical TEXT PRIMARY KEY, data TEXT NOT NULL, search_text TEXT NOT NULL)")
-    connection.executemany("INSERT INTO search_library VALUES(?,?,?)", ((key, json.dumps(value), "\n".join(
+_library_rows_cache: list = [None, None]
+
+
+def _library_token(facts):
+    """The change key of the kept snapshot when ``facts`` is it, else None."""
+    with _snapshot_lock:
+        hit = _snapshot_cache.get("snapshot")
+    return hit[0] if hit is not None and hit[1][0] is facts else None
+
+
+def _library_rows(facts, *, reuse=True):
+    """The temporary table's rows. The kept snapshot is encoded once (Spec 138.2 S5);
+    any other mapping, which a caller may change between searches, every time."""
+    token = _library_token(facts) if reuse else None
+    if token is None:
+        return list(_encode_library(facts))
+    with _snapshot_lock:
+        if _library_rows_cache[0] == token:
+            return _library_rows_cache[1]
+    rows = list(_encode_library(facts))
+    with _snapshot_lock:
+        _library_rows_cache[:] = [token, rows]
+    return rows
+
+
+def _encode_library(facts):
+    return ((key, json.dumps(value), "\n".join(
         [value.get(field, "") for field in ("cell_name", "cell_notes", "cell_metadata")]
-        + [entry["name"] for field in ("analyses", "replicates") for entry in value.get(field, [])]).casefold()) for key, value in facts.items()))
+        + [entry["name"] for field in ("analyses", "replicates") for entry in value.get(field, [])]).casefold())
+        for key, value in facts.items())
 
 
-def _query(catalog_path, config, q, filters, offset, limit, library):
-    catalog = Catalog.__new__(Catalog)
-    from pathlib import Path
-    catalog.path = Path(catalog_path)
-    with catalog.connect() as connection:
-        has_fts = bool(connection.execute("SELECT 1 FROM sqlite_master WHERE name='search_fts'").fetchone())
+def _install_library(connection, facts, *, reuse=True):
+    connection.execute("CREATE TEMP TABLE search_library(canonical TEXT PRIMARY KEY, data TEXT NOT NULL, search_text TEXT NOT NULL)")
+    connection.executemany("INSERT INTO search_library VALUES(?,?,?)", _library_rows(facts, reuse=reuse))
+
+
+def _query(catalog_path, config, q, filters, offset, limit, library, catalog=None):
+    if catalog is None:  # The isolated pattern-search process opens the file itself.
+        catalog = Catalog.__new__(Catalog)
+        from pathlib import Path
+        catalog.path = Path(catalog_path)
+    has_fts = getattr(catalog, "fts", None)
+    if has_fts is None:
+        with catalog.connect() as connection:
+            has_fts = bool(connection.execute("SELECT 1 FROM sqlite_master WHERE name='search_fts'").fetchone())
     root_ids = [r["id"] for r in config["roots"] if r["enabled"] and (not filters.get("root_id") or r["id"] == filters["root_id"])]
     if not root_ids or not config["formats"]:
         return dict(items=[], total=0, offset=offset, limit=limit, has_more=False)
@@ -223,7 +289,9 @@ def _query(catalog_path, config, q, filters, offset, limit, library):
         numbers[field] = f"search_number({value})"
     numbers.update({"modified_at": "search_date(e.modified_at)", "file_created_at": "search_date(e.file_created_at)",
                     "first_indexed_at": "search_date(e.first_indexed_at)", "start_time": f"search_date({meta('start_time')})"})
-    clauses = ["e.recognition!='unsupported'", "e.extension IN (" + ",".join(parameter(v) for v in config["formats"]) + ")",
+    # "+e.extension": the enabled formats hold nearly every entry, so the
+    # format index only hides the name and folder indexes (Spec 138.2 S5).
+    clauses = ["e.recognition!='unsupported'", "+e.extension IN (" + ",".join(parameter(v) for v in config["formats"]) + ")",
                "EXISTS(SELECT 1 FROM memberships m WHERE m.canonical=e.canonical AND m.root_id IN ("
                + ",".join(parameter(v) for v in root_ids) + "))"]
     for field in ("extension", "supplier", "technique"):
@@ -298,6 +366,9 @@ def _query(catalog_path, config, q, filters, offset, limit, library):
     sort_expressions = {**{field: f"casefold(nullif({fields[field]},''))" for field in fields if field != "any"}, **numbers,
                         "extension": "casefold(nullif(e.extension,''))", "supplier": "casefold(nullif(e.supplier,''))"}
     sort_expression = sort_expressions.get(sort_field) if sort_field in SORT_FIELDS else None
+    # Spec 138.2 S5: count every folder only to filter or sort by the count;
+    # otherwise count just the folders of the returned page, afterwards.
+    all_folder_counts = "folder_count" in filters.get("ranges", {}) or sort_field == "folder_count"
     # With a neutral key (the AI bridge, while real names are hidden) ties are ordered by a keyed hash of the
     # path instead of the file name.
     neutral_key = filters.get("neutral_key")
@@ -325,8 +396,12 @@ def _query(catalog_path, config, q, filters, offset, limit, library):
         if key not in patterns:
             patterns[key] = re.compile(pattern, 0 if sensitive else re.IGNORECASE)
         return int(bool(patterns[key].search(text)))
+    # Spec 138.2 S5: the whole library goes into the temporary table only when
+    # a filter or the order reads it; otherwise only the returned page's rows do.
+    library_filtered = bool(re.search(r"\bl\.|search_library", " ".join(clauses) + " " + ordering))
     with catalog.connect() as connection:
-        _install_library(connection, library)
+        if library_filtered:
+            _install_library(connection, library)
         connection.create_function("search_number", 1, number, deterministic=True)
         connection.create_function("search_date", 1, date, deterministic=True)
         connection.create_function("search_regex", 3, regex, deterministic=True)
@@ -338,25 +413,76 @@ def _query(catalog_path, config, q, filters, offset, limit, library):
         connection.create_function("search_folder", 1, lambda path: ntpath.dirname(path) if "\\" in path else path.rsplit("/", 1)[0], deterministic=True)
         connection.commit()  # Temporary library writes precede the catalog read snapshot.
         connection.execute("BEGIN")
-        connection.execute("CREATE TEMP TABLE folder_counts AS SELECT e.folder_key,count(*) AS count FROM entries e "
-                           "WHERE e.recognition='recognized' AND e.extension IN (" + ",".join("?" for _ in config["formats"])
-                           + ") AND EXISTS(SELECT 1 FROM memberships m WHERE m.canonical=e.canonical AND m.root_id IN ("
-                           + ",".join("?" for _ in root_ids) + ")) GROUP BY e.folder_key", (*config["formats"], *root_ids))
-        connection.execute("CREATE INDEX folder_counts_key ON folder_counts(folder_key)")
-        base = " FROM entries e LEFT JOIN search_library l ON l.canonical=e.canonical LEFT JOIN folder_counts fc ON fc.folder_key=e.folder_key WHERE " + " AND ".join(clauses)
-        total = connection.execute("SELECT count(*)" + base, parameters).fetchone()[0]
+        counted = ("e.recognition='recognized' AND +e.extension IN (" + ",".join("?" for _ in config["formats"])
+                   + ") AND EXISTS(SELECT 1 FROM memberships m WHERE m.canonical=e.canonical AND m.root_id IN ("
+                   + ",".join("?" for _ in root_ids) + "))")
+        if all_folder_counts:
+            counts_sql = "SELECT e.folder_key,count(*) AS count FROM entries e WHERE " + counted + " GROUP BY e.folder_key"
+            counts_parameters = (*config["formats"], *root_ids)
+            counts = catalog._cached(("folder_counts", counts_sql, counts_parameters),
+                                     lambda: connection.execute(counts_sql, counts_parameters).fetchall())
+            connection.execute("CREATE TEMP TABLE folder_counts(folder_key, count)")
+            connection.executemany("INSERT INTO folder_counts VALUES(?,?)", counts)
+            connection.execute("CREATE INDEX folder_counts_key ON folder_counts(folder_key)")
+            folder_join, folder_select = " LEFT JOIN folder_counts fc ON fc.folder_key=e.folder_key", "fc.count"
+        else:
+            folder_join, folder_select = "", "NULL"
+        selected_numbers = {field: (folder_select if field == "folder_count" else expression)
+                            for field, expression in numbers.items()}
+        library_join = " LEFT JOIN search_library l ON l.canonical=e.canonical"
+        where = " WHERE " + " AND ".join(clauses)
+        base = " FROM entries e" + (library_join if library_filtered else "") + folder_join + where
+        count_sql = "SELECT count(*)" + base
+        # Pages of one search share their total until the catalog or, for a
+        # filter that reads it, the library changes.
+        token = _library_token(library) if library_filtered else ()
+        if token is None:
+            total = connection.execute(count_sql, parameters).fetchone()[0]
+        else:
+            total = catalog._cached(("count", count_sql, tuple(parameters), token),
+                                    lambda: connection.execute(count_sql, parameters).fetchone()[0])
         rank_params = [q.strip().casefold()] * 2 if sort == "relevance" and q.strip() else []
         match_select = "".join(f",coalesce(({expression}),0) AS match_{index},substr(coalesce({fields[filters['conditions'][index]['field']]},''),1,220) AS value_{index}" for index, expression in enumerate(text_clauses))
-        facts_select = "".join(f",{expression} AS effective_{field}" for field, expression in numbers.items())
-        rows = connection.execute("SELECT e.*,l.data AS library,fc.count AS folder_count" + facts_select + match_select + base + " ORDER BY " + ordering + " LIMIT ? OFFSET ?",
-                                  (*text_parameters, *parameters, *rank_params, limit, offset)).fetchall()
+        facts_select = "".join(f",{expression} AS effective_{field}" for field, expression in selected_numbers.items())
+        columns = f"SELECT e.*,l.data AS library,{folder_select} AS folder_count" + facts_select + match_select
+        if library_filtered:
+            rows = connection.execute(columns + base + " ORDER BY " + ordering + " LIMIT ? OFFSET ?",
+                                      (*text_parameters, *parameters, *rank_params, limit, offset)).fetchall()
+        else:
+            page = connection.execute("SELECT e.id,e.canonical" + base + " ORDER BY " + ordering + " LIMIT ? OFFSET ?",
+                                      (*parameters, *rank_params, limit, offset)).fetchall()
+            _install_library(connection, {row[1]: library[row[1]] for row in page if row[1] in library}, reuse=False)
+            by_id = {}
+            ids = [row[0] for row in page]
+            for start in range(0, len(ids), 400):
+                chunk = ids[start:start + 400]
+                for row in connection.execute(columns + " FROM entries e" + library_join + folder_join + " WHERE e.id IN ("
+                                              + ",".join("?" for _ in chunk) + ")", (*text_parameters, *chunk)):
+                    by_id[row["id"]] = row
+            rows = [by_id[row_id] for row_id in ids]
+        if not all_folder_counts:
+            page_counts = {}
+            folders = list(dict.fromkeys(row["folder_key"] for row in rows if row["folder_key"] is not None))
+            for start in range(0, len(folders), 400):
+                chunk = folders[start:start + 400]
+                page_counts.update(connection.execute(
+                    "SELECT e.folder_key,count(*) FROM entries e WHERE e.folder_key IN (" + ",".join("?" for _ in chunk)
+                    + ") AND " + counted + " GROUP BY e.folder_key", (*chunk, *config["formats"], *root_ids)).fetchall())
         states = {row["id"]: dict(row) for row in connection.execute("SELECT * FROM roots")}
+        owners_by_path = defaultdict(list)
+        canonicals = [row["canonical"] for row in rows]
+        for start in range(0, len(canonicals), 400):
+            chunk = canonicals[start:start + 400]
+            for canonical, root_id in connection.execute(
+                    "SELECT canonical,root_id FROM memberships WHERE canonical IN (" + ",".join("?" for _ in chunk)
+                    + ") AND root_id IN (" + ",".join("?" for _ in root_ids) + ") ORDER BY rowid", (*chunk, *root_ids)):
+                owners_by_path[canonical].append(root_id)
         items = []
         for row in rows:
             item = dict(row)
-            owners = connection.execute("SELECT root_id FROM memberships WHERE canonical=? AND root_id IN ("
-                                        + ",".join("?" for _ in root_ids) + ")", (item["canonical"], *root_ids)).fetchall()
-            owner = max((states[r[0]] for r in owners), key=lambda root: len(root["path"]))
+            if not all_folder_counts:
+                item["folder_count"] = item["effective_folder_count"] = page_counts.get(item["folder_key"])
+            owner = max((states[r] for r in owners_by_path[item["canonical"]]), key=lambda root: len(root["path"]))
             info = json.loads(item.pop("library") or "{}")
             item["matched_conditions"] = [index for index in range(len(text_clauses)) if item.pop(f"match_{index}")]
             item["condition_values"] = {str(index): item.pop(f"value_{index}") for index in range(len(text_clauses))}
@@ -441,7 +567,7 @@ def filtered_search(catalog, config, query, filters, offset, limit, library):
     filters = validate_filters(filters)
     args = (str(catalog.path), config, query, filters, offset, limit, library)
     if not any(c["operator"] == "regex" for c in filters["conditions"]):
-        return _query(*args)
+        return _query(*args, catalog=catalog)
     if not REGEX_SLOTS.acquire(blocking=False):
         raise ValueError("Two pattern searches are already running. Try again shortly.")
     try:

@@ -279,6 +279,9 @@ class SearchIndexer:
             self.thread.join(2)
         if self.monitor_thread:
             self.monitor_thread.join(2)
+        close = getattr(self.catalog, "close", None)
+        if callable(close):
+            close()  # Spec 138.2 S4: no pooled handle outlives the indexer.
 
     def _run(self):
         from .process_priority import apply_background_thread_priority
@@ -712,7 +715,7 @@ def get_indexer() -> SearchIndexer:
     with _service_lock:
         if _indexer is None:
             from .index_admission import allowed
-            _indexer = SearchIndexer(recover_catalog(), pause_provider=_automation_pause, admission=allowed)
+            _indexer = SearchIndexer(recover_catalog(pooled=True), pause_provider=_automation_pause, admission=allowed)
             with SessionLocal() as db:
                 _indexer.start(load_config(db))
         return _indexer

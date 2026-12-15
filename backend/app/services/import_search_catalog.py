@@ -5,6 +5,7 @@ import json
 import ntpath
 import os
 import sqlite3
+import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -15,7 +16,7 @@ from .source_extensions import MACCOR_CHANNEL_FORMAT
 from .source_paths import display_source_path
 
 CATALOG_PATH = APP_DATA_DIR / "search-index" / "catalog.sqlite"
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 METADATA_VERSION = 2
 
 FORMATS = (".ndax", ".mpr", ".xlsx", ".txt", ".csv", MACCOR_CHANNEL_FORMAT)
@@ -35,7 +36,11 @@ def path_key(path: str) -> str:
 
 
 def search_text(path: str, metadata: dict, canonical: str = "") -> str:
-    return (path + "\n" + path_key(path) + "\n" + canonical + "\n" + "\n".join(str(value) for value in metadata.values())).casefold()
+    # Spec 138.2 S4: the folded path, path key and canonical are usually the
+    # same text; keep each distinct form once, in this order. A search term has
+    # no line break, so dropping a repeated line never changes what matches.
+    locations = dict.fromkeys(value.casefold() for value in (path, path_key(path), canonical))
+    return "\n".join([*locations, "\n".join(str(value) for value in metadata.values()).casefold()])
 
 
 def query_variants(term: str) -> list[str]:
@@ -58,9 +63,9 @@ def relative_location(item: dict, owner: dict) -> str:
     return item["name"]
 
 
-def recover_catalog(path: Path = CATALOG_PATH):
+def recover_catalog(path: Path = CATALOG_PATH, *, pooled: bool = False):
     try:
-        return Catalog(path)
+        return Catalog(path, pooled=pooled)
     except (sqlite3.DatabaseError, ValueError):
         # Derived search files alone are replaceable. Preferences and scientific
         # data are in a different database and are never touched here.
@@ -69,12 +74,31 @@ def recover_catalog(path: Path = CATALOG_PATH):
             candidate = Path(str(path) + extension)
             if candidate.exists():
                 candidate.rename(Path(str(candidate) + suffix))
-        return Catalog(path)
+        return Catalog(path, pooled=pooled)
+
+
+_POOL_SIZE = 4
+_ENTRIES_UPDATE_TRIGGER = """
+    CREATE TRIGGER IF NOT EXISTS entries_au AFTER UPDATE OF search_text ON entries
+    WHEN old.search_text IS NOT new.search_text BEGIN
+      INSERT INTO search_fts(search_fts,rowid,search_text) VALUES('delete',old.id,old.search_text);
+      INSERT INTO search_fts(rowid,search_text) VALUES(new.id,new.search_text); END;
+"""
 
 
 class Catalog:
-    def __init__(self, path: Path = CATALOG_PATH):
+    def __init__(self, path: Path = CATALOG_PATH, *, pooled: bool = False):
+        """``pooled`` keeps up to four idle connections for reuse (Spec 138.2 S4).
+
+        Only the application's own indexer pools: an open connection stops
+        Windows from renaming or deleting the file, so ``close()`` must run
+        before that. Catalogs made elsewhere open one connection per use.
+        """
         self.path = path
+        self._pool: list[sqlite3.Connection] | None = [] if pooled else None
+        self._pool_lock = threading.Lock()
+        self._pool_identity = None
+        self._cache: dict = {}
         path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
             db.execute("PRAGMA journal_mode=WAL")
@@ -134,10 +158,12 @@ class Catalog:
                       INSERT INTO search_fts(rowid, search_text) VALUES(new.id, new.search_text); END;
                     CREATE TRIGGER IF NOT EXISTS entries_ad AFTER DELETE ON entries BEGIN
                       INSERT INTO search_fts(search_fts,rowid,search_text) VALUES('delete',old.id,old.search_text); END;
-                    CREATE TRIGGER IF NOT EXISTS entries_au AFTER UPDATE OF search_text ON entries BEGIN
-                      INSERT INTO search_fts(search_fts,rowid,search_text) VALUES('delete',old.id,old.search_text);
-                      INSERT INTO search_fts(rowid,search_text) VALUES(new.id,new.search_text); END;
                 """)
+                # Spec 138.2 S4: rewriting an unchanged search text leaves the index alone.
+                trigger = db.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='entries_au'").fetchone()
+                if trigger and "old.search_text IS NOT new.search_text" not in trigger[0]:
+                    db.execute("DROP TRIGGER entries_au")
+                db.executescript(_ENTRIES_UPDATE_TRIGGER)
                 self.fts = True
                 if not existed:
                     db.execute("INSERT INTO search_fts(search_fts) VALUES('rebuild')")
@@ -177,17 +203,117 @@ class Catalog:
                 db.execute("""UPDATE entries SET metadata_state='pending', metadata_version=0
                               WHERE supplier='Maccor' AND recognition='recognized' AND metadata_state='ready'
                               AND json_extract(metadata_json, '$.active_mass_mg') IS NULL""")
+            if 0 < version < 9:
+                # Spec 138.2 S4: search text without repeated path forms. The
+                # update trigger keeps the full-text index in step.
+                db.create_function("catalog_text", 3, lambda path, metadata, canonical:
+                                   search_text(path, json.loads(metadata), canonical))
+                db.execute("UPDATE entries SET search_text=catalog_text(path, metadata_json, canonical)")
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+
+    def _open(self, *, shared: bool) -> sqlite3.Connection:
+        db = sqlite3.connect(self.path, timeout=1, check_same_thread=not shared)
+        db.row_factory = sqlite3.Row
+        db.create_function("casefold", 1, lambda value: value.casefold() if value is not None else None, deterministic=True)
+        try:
+            # A disposable catalog (Spec 138.2 S4); the library database keeps its own settings.
+            db.execute("PRAGMA synchronous=NORMAL")
+            db.execute("PRAGMA temp_store=MEMORY")
+            db.execute("PRAGMA cache_size=-32768")
+        except BaseException:
+            db.close()  # A damaged file must not stay open: recovery renames it.
+            raise
+        return db
+
+    def _file_identity(self):
+        try:
+            info = os.stat(self.path)
+        except OSError:
+            return None
+        return info.st_dev, info.st_ino
 
     @contextmanager
     def connect(self):
-        db = sqlite3.connect(self.path, timeout=1)
-        db.row_factory = sqlite3.Row
-        db.create_function("casefold", 1, lambda value: value.casefold() if value is not None else None, deterministic=True)
+        """One connection for one caller at a time, in a transaction that commits on success."""
+        pool = getattr(self, "_pool", None)
+        db = None
+        stale: list[sqlite3.Connection] = []
+        if pool is not None:
+            identity = self._file_identity()
+            with self._pool_lock:
+                if self._pool is not None:
+                    if identity != self._pool_identity:
+                        stale, self._pool[:] = list(self._pool), []
+                        self._pool_identity = identity
+                    if self._pool:
+                        db = self._pool.pop()
+            for old in stale:
+                old.close()
+        shared = pool is not None
+        if db is None:
+            db = self._open(shared=shared)
         try:
             with db:
                 yield db
         finally:
+            if not shared or not self._return(db):
+                db.close()
+
+    def _return(self, db: sqlite3.Connection) -> bool:
+        try:
+            if db.in_transaction:
+                db.rollback()
+            for (name,) in db.execute("SELECT name FROM temp.sqlite_master WHERE type='table'").fetchall():
+                db.execute(f'DROP TABLE temp."{name}"')
+        except sqlite3.Error:
+            return False
+        with self._pool_lock:
+            if self._pool is None or len(self._pool) >= _POOL_SIZE:
+                return False
+            self._pool.append(db)
+            return True
+
+    def _file_state(self):
+        """Changes with every committed write, from any connection or process."""
+        state = []
+        for path in (self.path, Path(str(self.path) + "-wal")):
+            try:
+                info = os.stat(path)
+            except OSError:
+                state.append(None)
+            else:
+                state.append((info.st_size, info.st_mtime_ns))
+        return tuple(state)
+
+    def _cached(self, key, compute):
+        """Spec 138.2 S5: reuse a derived read until the catalog changes.
+
+        The state is taken before reading, so a write that lands during the
+        read leaves the stored value under a state that no longer matches.
+        """
+        state = self._file_state()
+        cache = getattr(self, "_cache", None)
+        if cache is None:
+            return compute()
+        hit = cache.get(key)
+        if hit is not None and hit[0] == state:
+            return hit[1]
+        value = compute()
+        if len(cache) >= 64:  # Many different searches between two writes.
+            cache.clear()
+        cache[key] = (state, value)
+        return value
+
+    def _changed(self):
+        cache = getattr(self, "_cache", None)
+        if cache is not None:
+            cache.clear()
+
+    def close(self):
+        """Close the idle connections and stop pooling; connections in use close when returned."""
+        with self._pool_lock:
+            idle, self._pool = (self._pool or []), None
+        for db in idle:
             db.close()
 
     def sync_roots(self, roots: list[dict]):
@@ -204,6 +330,7 @@ class Catalog:
                     db.execute("DELETE FROM memberships WHERE root_id=?", (row["id"],))
                     db.execute("DELETE FROM roots WHERE id=?", (row["id"],))
             self._prune(db)
+        self._changed()
 
     @staticmethod
     def _prune(db):
@@ -301,6 +428,7 @@ class Catalog:
                 + (" AND generation!=?" if retain_current else ""),
                 (root_id, canonical, len(prefix), prefix, *([generation] if retain_current else [])))
             self._prune(db)
+        self._changed()
         return True
 
     def apply_batch(self, root_id: str, generation: str, facts: list[dict]):
@@ -308,26 +436,33 @@ class Catalog:
             row = db.execute("SELECT generation FROM roots WHERE id=?", (root_id,)).fetchone()
             if not row or row[0] != generation:
                 return False
+            indexed_at = now()
             for fact in facts:
                 metadata = fact.get("metadata", {})
+                folder = ntpath.dirname(fact["canonical"]) if "\\" in fact["canonical"] else os.path.dirname(fact["canonical"])
+                failure = fact.get("failure_kind") if fact["metadata_state"] == "unavailable" else None
                 values = (fact["canonical"], fact["path"], fact["name"], fact["name"].casefold(), fact["extension"],
                           fact["size"], fact["mtime_ns"], fact["modified_at"], fact["recognition"], fact["metadata_state"],
                           json.dumps(metadata, ensure_ascii=False), fact.get("metadata_version", 0), fact["supplier"],
-                          metadata.get("technique"), search_text(fact["path"], metadata, fact["canonical"]))
+                          metadata.get("technique"), search_text(fact["path"], metadata, fact["canonical"]),
+                          fact.get("file_created_at"), indexed_at, folder, failure)
+                # Spec 138.2 S4: one statement per entry, and the full-text
+                # index changes only when the search text does.
                 db.execute("""INSERT INTO entries(canonical,path,name,name_fold,extension,size,mtime_ns,modified_at,
-                    recognition,metadata_state,metadata_json,metadata_version,supplier,technique,search_text)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(canonical) DO UPDATE SET
+                    recognition,metadata_state,metadata_json,metadata_version,supplier,technique,search_text,
+                    file_created_at,first_indexed_at,folder_key,failure_kind)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(canonical) DO UPDATE SET
                     path=excluded.path,name=excluded.name,name_fold=excluded.name_fold,extension=excluded.extension,
                     size=excluded.size,mtime_ns=excluded.mtime_ns,modified_at=excluded.modified_at,
                     recognition=excluded.recognition,metadata_state=excluded.metadata_state,
                     metadata_json=excluded.metadata_json,metadata_version=excluded.metadata_version,
-                    supplier=excluded.supplier,technique=excluded.technique,search_text=excluded.search_text""", values)
+                    supplier=excluded.supplier,technique=excluded.technique,search_text=excluded.search_text,
+                    file_created_at=excluded.file_created_at,
+                    first_indexed_at=coalesce(entries.first_indexed_at,excluded.first_indexed_at),
+                    folder_key=excluded.folder_key,failure_kind=excluded.failure_kind""", values)
                 db.execute("INSERT INTO memberships VALUES(?,?,?) ON CONFLICT(root_id,canonical) DO UPDATE SET generation=excluded.generation", (root_id, fact["canonical"], generation))
-                folder = ntpath.dirname(fact["canonical"]) if "\\" in fact["canonical"] else os.path.dirname(fact["canonical"])
-                failure = fact.get("failure_kind") if fact["metadata_state"] == "unavailable" else None
-                db.execute("UPDATE entries SET file_created_at=?, first_indexed_at=coalesce(first_indexed_at,?), folder_key=?, failure_kind=? WHERE canonical=?",
-                           (fact.get("file_created_at"), now(), folder, failure, fact["canonical"]))
-            return True
+        self._changed()
+        return True
 
     def reconcile(self, root_id: str, generation: str):
         # Call only for a complete traversal. Partial/denied/timed-out scans
@@ -337,11 +472,17 @@ class Catalog:
             if row and row[0] == generation:
                 db.execute("DELETE FROM memberships WHERE root_id=? AND generation!=?", (root_id, generation))
                 self._prune(db)
+        self._changed()
 
     def techniques(self, config: dict, root_id: str | None = None) -> list[str]:
         roots = [r["id"] for r in config["roots"] if r["enabled"] and (root_id is None or r["id"] == root_id)]
         if not config["metadata_enabled"] or not roots or not config["formats"]:
             return []
+        return list(self._cached(("techniques", tuple(config["formats"]), tuple(roots)),
+                                 lambda: self._techniques(config["formats"], roots)))
+
+    def _techniques(self, formats, roots) -> list[str]:
+        config = {"formats": formats}
         with self.connect() as db:
             rows = db.execute("""SELECT DISTINCT e.technique FROM entries e
                 WHERE e.technique IS NOT NULL AND e.technique!='' AND e.recognition='recognized'
@@ -423,11 +564,19 @@ class Catalog:
                     if len(rows) >= limit:
                         break
             states = {row["id"]: dict(row) for row in db.execute("SELECT * FROM roots")}
+            # Spec 138.2 S4: the page's owners in one query.
+            owners_of: dict[str, list[str]] = {}
+            page = list(dict.fromkeys(row["canonical"] for row in rows))
+            for start in range(0, len(page), 500):
+                keys = page[start:start + 500]
+                for owner_row in db.execute(f"SELECT canonical, root_id FROM memberships m WHERE canonical IN "
+                                            f"({','.join('?' * len(keys))}) AND {root_clause} ORDER BY rowid",
+                                            (*keys, *root_ids)):
+                    owners_of.setdefault(owner_row[0], []).append(owner_row[1])
             items = []
             for row in rows:
                 item = dict(row)
-                owners = db.execute(f"SELECT root_id FROM memberships m WHERE canonical=? AND {root_clause}", (row["canonical"], *root_ids)).fetchall()
-                owner = max((states[r[0]] for r in owners), key=lambda root: len(root["path"]))
+                owner = max((states[root] for root in owners_of[row["canonical"]]), key=lambda root: len(root["path"]))
                 item.update(root_id=owner["id"], root_path=owner["path"], root_status=owner["status"],
                             relative_path=relative_location(item, owner),
                             metadata=json.loads(item.pop("metadata_json")) if config["metadata_enabled"] else {})

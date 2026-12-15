@@ -5,6 +5,7 @@ import os
 import shutil
 import sqlite3
 from tests.import_search_parity_support import ScanEvents
+from backend.app.services import import_search_catalog as catalog_module
 import unittest
 import zipfile
 import zlib
@@ -259,7 +260,7 @@ class CatalogTests(unittest.TestCase):
             """)
         upgraded = Catalog(path)
         with upgraded.connect() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 8)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], catalog_module.SCHEMA_VERSION)
             index = db.execute("SELECT sql FROM sqlite_master WHERE name='entry_search_state'").fetchone()[0]
             self.assertIn("failure_kind", index)
         totals = upgraded.attention("root")["totals"]

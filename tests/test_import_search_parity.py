@@ -8,7 +8,7 @@ from pathlib import Path
 
 os.environ.setdefault("CELLXPLORER_DATA", str(Path(__file__).resolve().parents[1] / ".test-cellxplorer"))
 from backend.app.services.filesystem_cleanup import TemporaryDirectory
-from tests.import_search_parity_support import EXPECTED, QUERIES, build_corpus, run_pass
+from tests.import_search_parity_support import EXPECTED, QUERIES, build_corpus, comparable, run_pass
 
 
 def corpus_directory() -> TemporaryDirectory:
@@ -40,7 +40,7 @@ class CatalogParityTests(unittest.TestCase):
                         dict(readers=2, threads=6, flush_size=3)):
             with self.subTest(**options), corpus_directory() as directory:
                 actual = json.loads(json.dumps(run_pass(Path(directory), corpus=Path(corpus.name), **options), sort_keys=True))
-                self.assertEqual(actual, expected)
+                self.assertEqual(comparable(actual), comparable(expected))
 
 
 if __name__ == "__main__":

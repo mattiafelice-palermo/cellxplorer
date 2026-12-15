@@ -314,7 +314,8 @@ Cellxplorer/
 │           ├── maccor_cycling.py   Shared Maccor canonical record mapping
 │           ├── import_inspection.py Bounded import inspection and identity snapshot helpers (Spec 035.7)
 │           ├── import_file_hints.py Optional concurrent header-only import-browser hints
-│           ├── import_search_catalog.py Disposable SQLite filename/metadata catalog (Spec 060)
+│           ├── import_search_catalog.py Disposable SQLite filename/metadata catalog (Spec 060); pooled connections and read cache (Spec 138.2)
+│           ├── library_generation.py Commit counter plus database file state: when library read caches are stale (Spec 138.2 S5)
 │           ├── import_search_filters.py Whole-catalog filters, current library snapshot and bounded regex (Spec 064)
 │           ├── import_search_index.py Search preferences and cancellable scan coordination
 │           ├── import_search_headers.py Bounded, independently killable header readers; threads per reader (Specs 097/127.1)
@@ -590,6 +591,9 @@ Cellxplorer/
 │   ├── test_sample_folders.py      Sample folders: storage, deletion strip, portable remap, MCP names, cache identity (Spec 133)
 │   ├── test_analysis_compute_speed.py Column-wise cycle energy, one-source stitch and one selection walk equal the originals (Spec 138 D5)
 │   ├── test_parsing_compute_speed.py Maccor chunk and duration fast paths, columnar phase capacity, first cycles, search header reads (Spec 138.1)
+│   ├── test_import_search_speed.py Parallel network discovery, catalog writes and pooling, library snapshot reuse, page-only query paths (Spec 138.2)
+│   ├── test_workbook_archive_metadata.py Search-only Excel header read from the open archive equals calamine; every unsure case falls back (Spec 138.2 S3)
+│   ├── test_folder_watch_speed.py Folder watching: one listing per folder, joined paths equal resolve(), names filtered first (Spec 138.2 S6)
 │   ├── test_library_database.py    Cell-list query parity, covering-index plans, migrations 0008/0009, picker tail mtimes, freelist maintenance (Specs 128/128.1)
 │   ├── test_data_path_length.py    Data-folder path-length check and the test runner's short data root (Spec 128)
 │   ├── test_cloud_files.py         Online-only placeholders: no reads in indexing, hints, listing or source checks (Spec 129)
@@ -705,6 +709,7 @@ Cellxplorer/
 │   ├── capture_analysis_parity.py   All-family analysis JSON snapshot over four cohorts, --write / --compare (Spec 138)
 │   ├── benchmark_spec138.py         Disposable startup memory, cache budget, bootstrap status, boot bundle and compute benchmark (Spec 138)
 │   ├── benchmark_spec138_1.py       Parsing and cache-build timings and exact parity snapshot, --write / --compare (Spec 138.1)
+│   ├── benchmark_spec138_2.py       Disposable discovery, catalog-write, query-route and folder-watch timings with simulated latency (Spec 138.2)
 │   ├── profile_import_search_filters.py Disposable whole-catalog filter/relationship benchmark (Spec 064)
 │   ├── smoke_import_search.py       Frozen-backend indexing/recovery smoke in disposable data
 │   ├── profile_time_capacity_path.py Indexed versus legacy Time/Capacity path profiler (Spec 050.3)

@@ -48,6 +48,16 @@ def _enable_write_ahead_logging(target_engine: Engine) -> None:
 
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
+
+def _count_library_commits() -> None:
+    # Spec 138.2 S5: read caches key on this counter plus the database file state.
+    from .services import library_generation
+
+    library_generation.install(engine)
+
+
+_count_library_commits()
+
 _database_status = None
 
 

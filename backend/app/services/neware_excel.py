@@ -25,6 +25,7 @@ from decimal import Decimal, InvalidOperation
 from itertools import chain, islice
 from numbers import Number
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Iterator
 from xml.parsers import expat
 from xml.etree import ElementTree
@@ -4060,6 +4061,267 @@ def _read_calamine_metadata_inputs(
             workbook.close()
 
 
+class _ArchiveRowsUnsure(Exception):
+    """The archive reading cannot prove it equals python-calamine's for this workbook."""
+
+
+# Number formats python-calamine reads as plain numbers: General, fixed,
+# thousands, percent, scientific, fraction, accounting without currency, and
+# text. Any other built-in id and every custom format go to calamine itself.
+_ARCHIVE_PLAIN_NUMBER_FORMATS = frozenset({0, 1, 2, 3, 4, 9, 10, 11, 12, 13, 37, 38, 39, 40, 48, 49})
+_ARCHIVE_SHEET_BYTES = 4 << 20
+
+
+def _archive_xml(archive: zipfile.ZipFile, member: str, limit: int) -> bytes:
+    info = archive.getinfo(member)
+    if info.file_size > limit:
+        raise _ArchiveRowsUnsure(f"{member} is larger than the archive reading allows")
+    data = archive.read(member)
+    if b"\r" in data:
+        raise _ArchiveRowsUnsure("carriage returns are normalised differently by the two XML readers")
+    return data
+
+
+def _archive_plain_number_styles(archive: zipfile.ZipFile) -> set[int]:
+    """Indexes of the cell styles whose number format reads as a plain number."""
+    try:
+        data = _archive_xml(archive, "xl/styles.xml", _ARCHIVE_SHEET_BYTES)
+    except KeyError:
+        return {0}
+    root = ElementTree.fromstring(data)
+    plain: set[int] = set()
+    for element in root:
+        if _xml_local_name(element.tag) != "cellXfs":
+            continue
+        for index, xf in enumerate(child for child in element if _xml_local_name(child.tag) == "xf"):
+            try:
+                if int(xf.attrib.get("numFmtId", "0")) in _ARCHIVE_PLAIN_NUMBER_FORMATS:
+                    plain.add(index)
+            except ValueError:
+                continue
+    return plain
+
+
+def _archive_sheet_cells(data: bytes) -> dict[tuple[int, int], tuple[str, object]]:
+    """``(row, column) -> (kind, value)`` for every cell carrying a value.
+
+    ``kind`` is ``"s"`` (shared-string index), ``"str"``, ``"bool"`` or
+    ``"num"`` (with the style index). Anything else raises ``_ArchiveRowsUnsure``.
+    """
+    cells: dict[tuple[int, int], tuple[str, object]] = {}
+    state: dict[str, Any] = {"cell": None, "text": None, "phonetic": 0}
+    reference = re.compile(r"([A-Z]{1,3})([1-9][0-9]*)")
+
+    def start(name: str, attributes: dict[str, str]) -> None:
+        local = name.rsplit(":", 1)[-1]
+        if local == "c":
+            match = reference.fullmatch(attributes.get("r", ""))
+            if match is None:
+                raise _ArchiveRowsUnsure("a cell without a plain reference")
+            column = 0
+            for character in match.group(1):
+                column = column * 26 + ord(character) - ord("A") + 1
+            state["cell"] = dict(position=(int(match.group(2)) - 1, column - 1), type=attributes.get("t", "n"),
+                                 style=attributes.get("s", "0"), value=None, inline=None)
+        elif local in {"f", "extLst"}:
+            raise _ArchiveRowsUnsure("a formula or extension in the sheet")
+        elif local == "rPh":
+            raise _ArchiveRowsUnsure("phonetic text")
+        elif local == "v" and state["cell"] is not None:
+            state["text"] = []
+        elif local == "is" and state["cell"] is not None:
+            state["cell"]["inline"] = []
+        elif local == "t" and state["cell"] is not None and state["cell"]["inline"] is not None:
+            state["text"] = []
+
+    def end(name: str) -> None:
+        local = name.rsplit(":", 1)[-1]
+        cell = state["cell"]
+        if local == "v" and cell is not None and state["text"] is not None:
+            cell["value"] = "".join(state["text"])
+            state["text"] = None
+        elif local == "t" and cell is not None and cell["inline"] is not None and state["text"] is not None:
+            cell["inline"].append("".join(state["text"]))
+            state["text"] = None
+        elif local == "c" and cell is not None:
+            state["cell"] = None
+            kind = cell["type"]
+            if kind == "inlineStr":
+                if cell["inline"] is None:
+                    raise _ArchiveRowsUnsure("an inline string without text")
+                value: tuple[str, object] = ("str", "".join(cell["inline"]))
+            elif cell["value"] is None:
+                if kind not in {"n", "s", "b"} or cell["inline"] is not None:
+                    raise _ArchiveRowsUnsure("an unusual empty cell")
+                return  # A styled cell without a value: python-calamine leaves it out.
+            elif kind == "s":
+                if not cell["value"].isdigit():
+                    raise _ArchiveRowsUnsure("a shared-string reference that is not an index")
+                value = ("s", int(cell["value"]))
+            elif kind == "b":
+                if cell["value"] not in {"0", "1"}:
+                    raise _ArchiveRowsUnsure("a boolean that is not 0 or 1")
+                value = ("bool", cell["value"] == "1")
+            elif kind == "n":
+                text = cell["value"]
+                if not re.fullmatch(r"-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?", text) or not cell["style"].isdigit():
+                    raise _ArchiveRowsUnsure("a number written unusually")
+                value = ("num", (float(text), int(cell["style"])))
+            else:
+                raise _ArchiveRowsUnsure(f"cell type {kind}")
+            if cell["position"] in cells:
+                raise _ArchiveRowsUnsure("a repeated cell")
+            cells[cell["position"]] = value
+
+    def text(value: str) -> None:
+        if state["text"] is not None:
+            state["text"].append(value)
+
+    parser = expat.ParserCreate()
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.CharacterDataHandler = text
+    try:
+        parser.Parse(data, True)
+    except expat.ExpatError as exc:
+        raise _ArchiveRowsUnsure("the sheet XML did not parse") from exc
+    return cells
+
+
+def _archive_shared_strings(archive: zipfile.ZipFile, count: int) -> list[str]:
+    """The first ``count`` shared strings, read as python-calamine reads them."""
+    if count == 0:
+        return []
+    try:
+        source = archive.open("xl/sharedStrings.xml")
+    except KeyError as exc:
+        raise _ArchiveRowsUnsure("no shared-string table") from exc
+    values: list[str] = []
+    current: list[str] | None = None
+    inside = False
+
+    class _Enough(Exception):
+        pass
+
+    def start(name: str, _attributes: dict[str, str]) -> None:
+        nonlocal current, inside
+        local = name.rsplit(":", 1)[-1]
+        if local == "si":
+            current = []
+        elif local == "rPh":
+            raise _ArchiveRowsUnsure("phonetic text in a shared string")
+        elif local == "t" and current is not None:
+            inside = True
+
+    def end(name: str) -> None:
+        nonlocal current, inside
+        local = name.rsplit(":", 1)[-1]
+        if local == "t":
+            inside = False
+        elif local == "si" and current is not None:
+            values.append("".join(current))
+            current = None
+            if len(values) >= count:
+                raise _Enough
+
+    def text(value: str) -> None:
+        if inside and current is not None:
+            current.append(value)
+
+    parser = expat.ParserCreate()
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.CharacterDataHandler = text
+    with source:
+        try:
+            while chunk := source.read(64 << 10):
+                if b"\r" in chunk:
+                    raise _ArchiveRowsUnsure("carriage returns in shared strings")
+                parser.Parse(chunk, False)
+            parser.Parse(b"", True)
+        except _Enough:
+            return values
+        except expat.ExpatError as exc:
+            raise _ArchiveRowsUnsure("the shared strings did not parse") from exc
+    raise _ArchiveRowsUnsure("a shared-string reference past the table")
+
+
+def _archive_rows(cells: dict[tuple[int, int], tuple[str, object]], shared: list[str],
+                  plain_styles: set[int]) -> list[tuple[object, ...]]:
+    """Rows as python-calamine's ``iter_rows`` gives them.
+
+    Rows run from the sheet's first row to its last used row; columns run from
+    the first to the last used column. Empty cells are ``""`` and numbers are
+    floats.
+    """
+    if not cells:
+        raise _ArchiveRowsUnsure("an empty sheet")
+    first_column = min(column for _, column in cells)
+    last_column = max(column for _, column in cells)
+    last_row = max(row for row, _ in cells)
+    rows = [["" for _ in range(last_column - first_column + 1)] for _ in range(last_row + 1)]
+    for (row, column), (kind, value) in cells.items():
+        if kind == "s":
+            value = shared[value]
+        elif kind == "num":
+            number, style = value
+            if style not in plain_styles:
+                raise _ArchiveRowsUnsure("a number with a date, time or custom format")
+            value = number
+        rows[row][column - first_column] = value
+    return [tuple(row) for row in rows]
+
+
+def _read_archive_metadata_inputs(candidate: Path) -> tuple:
+    """Spec 138.2 S3: ``_read_metadata_inputs`` from the open archive alone.
+
+    For file search only. Reads the workbook's sheet list, the ``test`` and
+    ``unit`` sheets, the record header row and the shared strings those use,
+    instead of having python-calamine read the whole workbook. Raises
+    ``_ArchiveRowsUnsure`` whenever the result might differ from calamine's.
+    """
+    with workbook_archive(candidate) as archive:
+        sheet_paths = _xlsx_sheet_paths(archive)
+        workbook_root = ElementTree.fromstring(archive.read("xl/workbook.xml"))
+        titles = [item.attrib.get("name", "") for item in workbook_root.iter()
+                  if _xml_local_name(item.tag) == "sheet"]
+        if (not titles or "" in titles or len({_normalize_text(title) for title in titles}) != len(titles)
+                or len(sheet_paths) != len(titles)
+                or any(not path.startswith("xl/worksheets/") for path in sheet_paths.values())):
+            raise _ArchiveRowsUnsure("an unusual sheet list")
+        record_path = sheet_paths.get(_normalize_text("record"))
+        if record_path is None:
+            raise UnsupportedNewareExcelError(
+                "Not a recognized Neware Excel export: required record sheet is missing."
+            )
+        with archive.open(record_path) as record_xml:
+            try:
+                header_xml_row = next(_iter_xlsx_xml_rows(record_xml))
+            except StopIteration as exc:
+                raise UnsupportedNewareExcelError(
+                    "Not a recognized Neware Excel export: record sheet is empty."
+                ) from exc
+        sheet_cells = {
+            name: _archive_sheet_cells(_archive_xml(archive, sheet_paths[_normalize_text(name)], _ARCHIVE_SHEET_BYTES))
+            for name in ("test", "unit") if _normalize_text(name) in sheet_paths
+        }
+        indexes = [value for cells in sheet_cells.values() for kind, value in cells.values() if kind == "s"]
+        record_index = _xlsx_max_shared_string_index(header_xml_row)
+        count = max([*indexes, -1 if record_index is None else record_index]) + 1
+        shared = _archive_shared_strings(archive, count)
+        plain_styles = _archive_plain_number_styles(archive)
+        header_row = _xlsx_row_values(header_xml_row, shared)
+        sheets: dict[str, Any] = {"record": _RowsSheetAdapter("record", [header_row])}
+        for name, cells in sheet_cells.items():
+            sheets[name] = _RowsSheetAdapter(name, _archive_rows(cells, shared, plain_styles))
+    workbook = SimpleNamespace(worksheets=[
+        sheets.get(_normalize_text(title)) or _RowsSheetAdapter(title, []) for title in titles
+    ])
+    for sheet, title in zip(workbook.worksheets, titles):
+        sheet.title = title
+    return _read_metadata_inputs(workbook)
+
+
 def read_metadata(path: str | Path) -> dict[str, object]:
     return _read_metadata(path, fast_only=False)
 
@@ -4084,7 +4346,14 @@ def _read_metadata(path: str | Path, *, fast_only: bool) -> dict[str, object]:
         )
 
     try:
-        inputs = _read_calamine_metadata_inputs(candidate, allow_fallback=not fast_only)
+        inputs = None
+        if fast_only:
+            try:
+                inputs = _read_archive_metadata_inputs(candidate)
+            except Exception:  # noqa: BLE001 -- calamine's reading decides, and raises its own errors
+                inputs = None
+        if inputs is None:
+            inputs = _read_calamine_metadata_inputs(candidate, allow_fallback=not fast_only)
         if inputs is None:
             if fast_only:
                 raise InvalidNewareExcelError(

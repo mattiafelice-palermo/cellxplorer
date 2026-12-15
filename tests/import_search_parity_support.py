@@ -167,6 +167,18 @@ def run_pass(directory: Path, *, readers: int = 4, flush_size: int | None = None
     return snapshot(catalog, settings, root, state, progress)
 
 
+def comparable(snapshot: dict) -> dict:
+    """The snapshot with each entry's search text reduced to its distinct lines, in order.
+
+    Spec 138.2 S4 stores the folded path, path key and canonical once each when
+    they are equal. A search term holds no line break, so the distinct lines
+    decide every match; the searches and full-text results stay compared as they are.
+    """
+    entries = [dict(entry, search_text="\n".join(dict.fromkeys(entry["search_text"].split("\n"))))
+               for entry in snapshot["entries"]]
+    return dict(snapshot, entries=entries)
+
+
 def snapshot(catalog, settings: dict, root: Path, state: dict, progress: dict) -> dict:
     from backend.app.services.import_search_catalog import path_key
 

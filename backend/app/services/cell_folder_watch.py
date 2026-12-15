@@ -7,7 +7,10 @@ hands those endpoints a stable, inspected source batch.
 from __future__ import annotations
 
 import fnmatch
+import os
 import re
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
@@ -15,7 +18,7 @@ from typing import Any, Iterable
 from sqlalchemy.orm import Session
 
 from ..models import CellFolderWatch, CellFolderWatchCandidate, SourceFile, Test, TestFile
-from . import cloud_files, import_inspection, parsing
+from . import cloud_files, import_inspection, network_paths, parsing
 from .source_extensions import MACCOR_CHANNEL_FORMAT, extension_key, source_suffix
 from .source_paths import display_source_path, resolved_source_io_path, source_io_path
 
@@ -244,8 +247,101 @@ def candidate_order_key(
     )
 
 
-def _iter_files(watch: CellFolderWatch, listing: dict[str, bool] | None = None) -> Iterable[Path]:
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+# Above this many UTF-16 code units a path may take the extended spelling, which
+# resolving keeps; such files are resolved one by one (see ``source_io_path``).
+_JOIN_LIMIT_UNITS = 2 * (260 - 12)
+_LISTING_THREADS = 6
+
+
+@dataclass
+class _FolderListing:
+    """One read of a watched folder, shared by every watch on it (Spec 138.2 S6)."""
+
+    is_dir: bool
+    files: list[Path] = field(default_factory=list)
+    complete: bool = False
+    # The resolved path of each listed regular file, by its listed path. A
+    # file not here (a link, a reparse point, a name Win32 would rewrite, a
+    # long path) is resolved on its own, as before.
+    resolved: dict[Path, str] = field(default_factory=dict)
+
+
+def _list_folder(folder_path: str) -> _FolderListing:
+    """List a folder once; the resolved folder joined with each plain name is that file's resolved path.
+
+    Resolving the folder and the file both return the on-disk spelling, and the
+    listing gives each name in it, so for a regular file the join equals
+    ``resolve()`` without opening the file.
+    """
+    root = source_io_path(folder_path)
+    if not root.is_dir():
+        return _FolderListing(is_dir=False)
+    listing = _FolderListing(is_dir=True)
+    try:
+        resolved_root = str(root.resolve())
+    except (OSError, ValueError):
+        resolved_root = None
+    if resolved_root is not None and (resolved_root.startswith("\\\\?\\") or resolved_root.startswith("\\\\.\\")):
+        resolved_root = None
+    try:
+        with os.scandir(root) as entries:
+            for entry in entries:
+                path = source_io_path(root / entry.name)
+                try:
+                    if not entry.is_file():
+                        continue
+                except OSError:
+                    continue
+                listing.files.append(path)
+                if resolved_root is None or str(path).startswith("\\\\?\\"):
+                    continue
+                name = entry.name
+                if name.endswith((".", " ")):
+                    continue
+                try:
+                    if entry.is_symlink() or getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT:
+                        continue
+                except OSError:
+                    continue
+                joined = os.path.join(resolved_root, name)
+                if len(joined.encode("utf-16-le", errors="surrogatepass")) >= _JOIN_LIMIT_UNITS:
+                    continue
+                listing.resolved[path] = joined
+    except OSError:
+        return listing
+    listing.complete = True
+    return listing
+
+
+def _list_folders(folder_paths: Iterable[str]) -> dict[str, _FolderListing]:
+    """Each distinct folder once; folders on a network share or mapped network drive in parallel."""
+    distinct = list(dict.fromkeys(folder_paths))
+    remote = [folder for folder in distinct if network_paths.is_network_path(folder)]
+    listings: dict[str, _FolderListing] = {}
+    if len(remote) > 1:
+        with ThreadPoolExecutor(min(_LISTING_THREADS, len(remote)), thread_name_prefix="folder-watch-list") as pool:
+            listings.update(zip(remote, pool.map(_list_folder, remote)))
+    for folder in distinct:
+        if folder not in listings:
+            listings[folder] = _list_folder(folder)
+    return listings
+
+
+def _resolved(path: Path, folder: _FolderListing | None) -> str:
+    joined = folder.resolved.get(path) if folder is not None else None
+    return joined if joined is not None else str(path.resolve())
+
+
+def _iter_files(
+    watch: CellFolderWatch, listing: dict[str, bool] | None = None, folder: _FolderListing | None = None,
+) -> Iterable[Path]:
     """The folder's files; ``listing["complete"]`` is set once the whole listing was read."""
+    if folder is not None:
+        yield from folder.files
+        if listing is not None and folder.complete:
+            listing["complete"] = True
+        return
     root = source_io_path(watch.folder_path)
     try:
         for entry in root.iterdir():
@@ -385,23 +481,18 @@ def initialize_watch_baseline(db: Session, watch: CellFolderWatch) -> int:
     }
     created = 0
     now = utcnow()
-    for path in _iter_files(watch):
-        normalized = str(path.resolve())
-        if normalized in existing_paths:
-            continue
+    folder = _list_folder(watch.folder_path)
+    known = {
+        path for (path,) in db.query(CellFolderWatchCandidate.path).filter(CellFolderWatchCandidate.watch_id == watch.id)
+    }
+    for path in _iter_files(watch, folder=folder):
+        # Names first: an unrelated file is never resolved or read (Spec 138.2 S6).
         if not _matches_extension(path, watch.extensions):
             continue
         if not matches_filename(path.name, watch.pattern_kind, watch.pattern):
             continue
-        existing = (
-            db.query(CellFolderWatchCandidate)
-            .filter(
-                CellFolderWatchCandidate.watch_id == watch.id,
-                CellFolderWatchCandidate.path == normalized,
-            )
-            .one_or_none()
-        )
-        if existing is not None:
+        normalized = _resolved(path, folder)
+        if normalized in existing_paths or normalized in known:
             continue
         try:
             stat = path.stat()
@@ -421,6 +512,7 @@ def initialize_watch_baseline(db: Session, watch: CellFolderWatch) -> int:
                 message=BASELINE_CANDIDATE_MESSAGE,
             )
         )
+        known.add(normalized)
         created += 1
     if created:
         db.flush()
@@ -480,15 +572,20 @@ def prune_unmatched_waiting(db: Session, watch: CellFolderWatch) -> int:
     return removed
 
 
-def _candidate_for(db: Session, watch_id: int, path: str) -> CellFolderWatchCandidate:
-    candidate = (
-        db.query(CellFolderWatchCandidate)
-        .filter(
-            CellFolderWatchCandidate.watch_id == watch_id,
-            CellFolderWatchCandidate.path == path,
+def _candidate_for(
+    db: Session, watch_id: int, path: str, known: dict[str, CellFolderWatchCandidate] | None = None,
+) -> CellFolderWatchCandidate:
+    if known is not None:
+        candidate = known.get(path)
+    else:
+        candidate = (
+            db.query(CellFolderWatchCandidate)
+            .filter(
+                CellFolderWatchCandidate.watch_id == watch_id,
+                CellFolderWatchCandidate.path == path,
+            )
+            .one_or_none()
         )
-        .one_or_none()
-    )
     if candidate is not None:
         return candidate
     now = utcnow()
@@ -501,6 +598,8 @@ def _candidate_for(db: Session, watch_id: int, path: str) -> CellFolderWatchCand
     )
     db.add(candidate)
     db.flush()
+    if known is not None:
+        known[path] = candidate
     return candidate
 
 
@@ -598,9 +697,11 @@ def _scan_one_watch(
     now: datetime,
     stability_seconds: float,
     retry_count: int,
+    folder: _FolderListing | None = None,
 ) -> dict[str, int | str]:
-    root = source_io_path(watch.folder_path)
-    if not root.is_dir():
+    if folder is None:
+        folder = _list_folder(watch.folder_path)
+    if not folder.is_dir:
         watch.last_scan_at = now
         watch.last_status = "folder_missing"
         watch.last_error = f"Folder is missing or unavailable: {watch.folder_path}"
@@ -624,15 +725,21 @@ def _scan_one_watch(
     listing = {"complete": False}
     pending = 0
     unresolved = 0
+    # Spec 138.2 S6: this watch's entries in one query, looked up by path.
+    known = {
+        candidate.path: candidate
+        for candidate in db.query(CellFolderWatchCandidate).filter(CellFolderWatchCandidate.watch_id == watch.id)
+    }
 
-    for path in _iter_files(watch, listing):
-        normalized = str(path.resolve())
+    for path in _iter_files(watch, listing, folder):
+        normalized = _resolved(path, folder)
         listed_paths.add(normalized)
         if normalized in existing_paths:
-            db.query(CellFolderWatchCandidate).filter(
-                CellFolderWatchCandidate.watch_id == watch.id,
-                CellFolderWatchCandidate.path == normalized,
-            ).delete(synchronize_session=False)
+            stale = known.pop(normalized, None)
+            if stale is not None:
+                db.query(CellFolderWatchCandidate).filter(
+                    CellFolderWatchCandidate.id == stale.id,
+                ).delete(synchronize_session=False)
             continue
         if not _matches_extension(path, watch.extensions):
             continue
@@ -642,7 +749,7 @@ def _scan_one_watch(
             stat = path.stat()
         except OSError:
             continue
-        candidate = _candidate_for(db, watch.id, normalized)
+        candidate = _candidate_for(db, watch.id, normalized, known)
         candidate.filename = path.name
         if candidate.status == "ignored":
             candidate.last_seen_at = now
@@ -1007,6 +1114,8 @@ def run_folder_watch_pass(
     current = now or utcnow()
     watches = db.query(CellFolderWatch).filter(CellFolderWatch.enabled == True).all()  # noqa: E712
     results: list[dict[str, Any]] = []
+    # Spec 138.2 S6: each distinct folder is listed once for every watch on it.
+    listings = _list_folders(watch.folder_path for watch in watches)
     for watch in watches:
         try:
             result = _scan_one_watch(
@@ -1015,6 +1124,7 @@ def run_folder_watch_pass(
                 now=current,
                 stability_seconds=stability_seconds,
                 retry_count=max(1, int(retry_count)),
+                folder=listings.get(watch.folder_path),
             )
         except Exception as exc:
             db.rollback()

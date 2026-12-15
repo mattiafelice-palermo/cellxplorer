@@ -1368,6 +1368,45 @@ the same object path as Python `str` objects, so passing the objects is equivale
 Check any change with `python scripts/benchmark_spec138_1.py --write <file>` on the unchanged tree and `--compare`
 afterwards; the comparison includes dtypes, index, NaN positions, the sign of zero and exception messages.
 
+## Search indexing, query and folder watching (Spec 138.2)
+
+- **Discovery** (`import_search_worker.scan_root`) lists folders of a network root with 8 threads and at most 16
+  listings in flight; the walk, catalog lookups and spool publication stay on the worker thread, so entries,
+  errors and the `complete` flag equal the serial walk. Previous facts come from one `IN (...)` query per 128 keys.
+  Progress goes out at most every 0.5 s or 128 files: each message is a `roots` commit in the indexer.
+- **Excel search headers**: with `fast_only`, `neware_excel._read_archive_metadata_inputs` reads the `test` and
+  `unit` sheets from the already-open archive and raises `_ArchiveRowsUnsure` for anything it does not treat
+  exactly like calamine (formulas, dates and custom number formats, rich text phonetics, odd cell types, CR in
+  XML). Any exception falls back to calamine. Import and registration always use calamine.
+- **Catalog connections**: only the indexer's catalog pools connections (`Catalog(pooled=True)`). An open handle
+  stops Windows from renaming or deleting `catalog.sqlite` (WinError 32), so the indexer closes the pool on stop,
+  `_open` closes a connection whose setup failed, and a replaced file (new `st_dev`/`st_ino`) drops the pool.
+  A returned connection is rolled back and loses its temporary tables.
+- **Full-text trigger**: `entries_au` fires only when `search_text` changes; an unchanged re-index writes no
+  `search_fts` rows. `search_text` keeps each path form once (schema 9); the parity test compares the distinct
+  lines of the stored text.
+- **Read cache** (`Catalog._cached`): derived reads (techniques, a query's total, whole-catalog folder counts) are
+  kept under the catalog and WAL files' size and `mtime_ns`, taken before the read, and every write method clears
+  them. A total that reads the library is also keyed by the kept library snapshot.
+- **Query route** (`import_search_filters._query`): the whole-catalog `folder_counts` table is built only to filter
+  or sort by folder count, otherwise only the page's folders are counted. The whole library goes into the
+  temporary `search_library` table only when a clause or the order reads it (`l.` or `search_library`), otherwise
+  only the page's rows. `+e.extension` keeps the near-total format index from hiding the name and folder indexes.
+- **Library snapshot cache**: `library_snapshot` reuses its result while `library_generation.database_key` is
+  unchanged. The key is a commit counter (engine `commit` event at commit start and session `after_commit`) plus
+  the size and `mtime_ns` of `cellxplorer.db` and its WAL, so writers outside the session factory, raw `sqlite3`
+  connections and other processes also end it. `PRAGMA data_version` is not usable: it is per connection. A
+  caller's own transaction is never served from the cache, and only engines passed to `install` are tracked.
+  Callers must not change the returned mappings.
+- **Folder watching** (`cell_folder_watch`): each distinct folder is listed once per pass (network folders on up to
+  6 threads), names are filtered before anything is resolved, and a regular file's resolved path is the resolved
+  folder joined with its listed name. Links, reparse points, names ending in a dot or space and long paths still
+  call `resolve()`. Stability uses a fresh `stat` of matching files, never the listing's: on NTFS a directory
+  entry can show the old size of a file another process is writing.
+
+Measure with `python scripts/benchmark_spec138_2.py discovery|catalog|query|watch`. Set `CX_BENCH_TREE` to an
+exported older tree to compare.
+
 ## Frontend startup summaries
 
 `frontend/src/startupQueryPersistence.ts` persists only compact navigation summaries:

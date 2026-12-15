@@ -285,6 +285,10 @@ def run_startup_maintenance(
         return MaintenanceReport("error", type(exc).__name__, None)
     finally:
         connection.close()
+        # A raw writer outside the session factory (Spec 138.2 S5).
+        from . import library_generation
+
+        library_generation.bump()
 
 
 def run_idle_maintenance(engine: Engine, *, pages: int = INCREMENTAL_VACUUM_PAGES) -> MaintenanceReport:

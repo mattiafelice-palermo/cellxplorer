@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import os
 import sqlite3
 from datetime import datetime, timezone
@@ -15,6 +16,7 @@ from .import_search_transport import BatchSpool
 from .import_search_diagnostics import trace
 from .import_search_catalog import METADATA_FIELDS, METADATA_VERSION, path_key
 from .cloud_files import path_cloud_only
+from .network_paths import is_network_path
 from .source_format_errors import source_format_damage
 
 # Spec 131 D: why a header read failed, kept with an unavailable entry.
@@ -157,6 +159,41 @@ def counts_as_warning(fact: dict) -> bool:
             and fact.get("failure_kind") != FAILURE_FORMAT)
 
 
+_DISCOVERY_THREADS = 8
+_PROGRESS_SECONDS = 0.5
+_FRESHNESS_COLUMNS = "canonical, size, mtime_ns, recognition, metadata_state, metadata_version, supplier, metadata_json"
+
+
+def _list_directory(directory: str, formats) -> tuple[list[str], list[tuple[os.DirEntry, os.stat_result]], bool, OSError | None]:
+    """One folder's subfolders and candidate source files, without following links.
+
+    Returns ``(subfolders, files, every_entry_read, error)``. ``error`` is the
+    OSError that stopped the listing itself; what was listed before it is kept.
+    Safe to run on a worker thread: it only reads the file system.
+    """
+    subdirectories: list[str] = []
+    files: list[tuple[os.DirEntry, os.stat_result]] = []
+    listed_all = True
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                try:
+                    stat = entry.stat(follow_symlinks=False)
+                    if entry.is_symlink() or getattr(stat, "st_file_attributes", 0) & 0x400:
+                        continue  # Do not follow Windows junctions/reparse points.
+                    if entry.is_dir(follow_symlinks=False):
+                        subdirectories.append(entry.path)
+                        continue
+                    if extension_key(source_suffix(entry.name)) not in formats or not entry.is_file(follow_symlinks=False):
+                        continue
+                    files.append((entry, stat))
+                except OSError:
+                    listed_all = False
+    except OSError as exc:
+        return subdirectories, files, listed_all, exc
+    return subdirectories, files, listed_all, None
+
+
 def scan_root(root: dict, config: dict, catalog_path: str, spool_path: str) -> None:
     """Only this process can block on a network path. Parent can terminate it."""
     from .process_priority import apply_background_process_priority, install_parent_death_watchdog
@@ -192,58 +229,94 @@ def scan_root(root: dict, config: dict, catalog_path: str, spool_path: str) -> N
                 root_error = "This location is a link or junction. Choose the original folder instead."
         except OSError:
             pass  # Traversal below produces the existing friendly outage message.
-        while stack:
-            directory = stack.pop()
-            try:
-                with os.scandir(directory) as entries:
-                    for entry in entries:
-                        try:
-                            stat = entry.stat(follow_symlinks=False)
-                            if entry.is_symlink() or getattr(stat, "st_file_attributes", 0) & 0x400:
-                                continue  # Do not follow Windows junctions/reparse points.
-                            if entry.is_dir(follow_symlinks=False):
-                                stack.append(entry.path)
-                                continue
-                            extension = extension_key(source_suffix(entry.name))
-                            if extension not in config["formats"] or not entry.is_file(follow_symlinks=False):
-                                continue
-                            relative = os.path.relpath(entry.path, root["path"])
-                            key = path_key(os.path.join(resolved, relative))
-                            fact = dict(canonical=key, path=entry.path, name=entry.name, extension=extension,
-                                        size=stat.st_size, mtime_ns=stat.st_mtime_ns, file_created_at=file_created_at(stat),
-                                        modified_at=datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat(),
-                                        recognition=_initial_recognition(extension),
-                                        metadata_state="pending" if config["metadata_enabled"] else "disabled",
-                                        metadata_version=0, metadata={}, supplier=_supplier(extension))
-                            old = previous.execute("SELECT * FROM entries WHERE canonical=?", (key,)).fetchone()
-                            if old and old["size"] == stat.st_size and old["mtime_ns"] == stat.st_mtime_ns and old["recognition"] != "pending" and (
-                                old["recognition"] == "unsupported" and old["metadata_version"] == METADATA_VERSION or
-                                not config["metadata_enabled"] or old["metadata_version"] == METADATA_VERSION and old["metadata_state"] == "ready"
-                            ):
-                                fact.update(recognition=old["recognition"], metadata_state=old["metadata_state"], supplier=old["supplier"],
-                                            metadata=json.loads(old["metadata_json"]), metadata_version=old["metadata_version"],
-                                            failure_kind=old["failure_kind"] if "failure_kind" in old.keys() else None)
-                            batch.append(fact)
-                            discovered += 1
-                            if len(batch) >= 128:
-                                publish()
-                        except OSError:
-                            complete = False
-                messages.put({"kind": "progress", "discovered": discovered})
-            except OSError as exc:
+        network = is_network_path(root["path"])
+        has_failure_kind = "failure_kind" in {row[1] for row in previous.execute("PRAGMA table_info(entries)")}
+        unresolved: list[dict] = []
+        reported = (time.monotonic(), 0)
+
+        def resolve_previous():
+            # Spec 138.2 S2: one lookup per batch of keys, freshness columns only.
+            nonlocal unresolved
+            if not unresolved:
+                return
+            keys = list({fact["canonical"] for fact in unresolved})
+            rows = {row["canonical"]: row for row in previous.execute(
+                f"SELECT {_FRESHNESS_COLUMNS}{', failure_kind' if has_failure_kind else ''} FROM entries "
+                f"WHERE canonical IN ({','.join('?' * len(keys))})", keys)}
+            for fact in unresolved:
+                old = rows.get(fact["canonical"])
+                if old and old["size"] == fact["size"] and old["mtime_ns"] == fact["mtime_ns"] and old["recognition"] != "pending" and (
+                    old["recognition"] == "unsupported" and old["metadata_version"] == METADATA_VERSION or
+                    not config["metadata_enabled"] or old["metadata_version"] == METADATA_VERSION and old["metadata_state"] == "ready"
+                ):
+                    fact.update(recognition=old["recognition"], metadata_state=old["metadata_state"], supplier=old["supplier"],
+                                metadata=json.loads(old["metadata_json"]), metadata_version=old["metadata_version"],
+                                failure_kind=old["failure_kind"] if has_failure_kind else None)
+                batch.append(fact)
+                if len(batch) >= 128:
+                    publish()
+            unresolved = []
+
+        def take(directory, listing):
+            nonlocal complete, discovered, root_error, reported
+            subdirectories, files, listed_all, error = listing
+            stack.extend(subdirectories)
+            complete = complete and listed_all
+            for entry, stat in files:
+                try:
+                    relative = os.path.relpath(entry.path, root["path"])
+                    key = path_key(os.path.join(resolved, relative))
+                    extension = extension_key(source_suffix(entry.name))
+                    unresolved.append(dict(canonical=key, path=entry.path, name=entry.name, extension=extension,
+                                           size=stat.st_size, mtime_ns=stat.st_mtime_ns, file_created_at=file_created_at(stat),
+                                           modified_at=datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat(),
+                                           recognition=_initial_recognition(extension),
+                                           metadata_state="pending" if config["metadata_enabled"] else "disabled",
+                                           metadata_version=0, metadata={}, supplier=_supplier(extension)))
+                    discovered += 1
+                except OSError:
+                    complete = False
+                if len(unresolved) >= 128:
+                    resolve_previous()
+            if error is not None:
                 complete = False
                 if directory == root["path"]:
                     root_error = ("This folder is missing or disconnected. Reconnect the drive or choose another location, then refresh."
-                        if isinstance(exc, FileNotFoundError) else
-                        "Access to this folder was denied. Check your permissions, then refresh." if isinstance(exc, PermissionError) else
+                        if isinstance(error, FileNotFoundError) else
+                        "Access to this folder was denied. Check your permissions, then refresh." if isinstance(error, PermissionError) else
                         "This location could not be reached. Check the drive or network connection, then refresh.")
+            # Spec 138.2 S1: progress at most every 0.5 s or 128 files; each one costs the parent a commit.
+            now = time.monotonic()
+            if now - reported[0] >= _PROGRESS_SECONDS or discovered - reported[1] >= 128:
+                resolve_previous()
+                messages.put({"kind": "progress", "discovered": discovered})
+                reported = (now, discovered)
+
+        formats = config["formats"]
+        if not network:
+            while stack:
+                directory = stack.pop()
+                take(directory, _list_directory(directory, formats))
+        else:
+            # Spec 138.2 S1: listing a network folder is one round trip per
+            # request, so several folders are listed at once. Entries are still
+            # handled on this thread, and lookups and publishing stay serial.
+            with ThreadPoolExecutor(_DISCOVERY_THREADS, thread_name_prefix="discovery") as pool:
+                running: dict = {}
+                while stack or running:
+                    while stack and len(running) < 2 * _DISCOVERY_THREADS:
+                        directory = stack.pop()
+                        running[pool.submit(_list_directory, directory, formats)] = directory
+                    finished, _ = wait(running, return_when=FIRST_COMPLETED)
+                    for future in finished:
+                        take(running.pop(future), future.result())
+        resolve_previous()
         publish()
         if "resume_after" not in root:
             messages.put({"kind": "traversed", "complete": complete, "discovered": discovered, "root_error": root_error})
             # Parent acknowledges publishing before the enrichment query. This
             # is local IPC; all filenames are visible before any slow header.
             acknowledgement = Path(spool_path) / "traversal.ack"
-            import time
             while not acknowledgement.exists():
                 time.sleep(0.02)
         if config.get("_discovery_only"):
