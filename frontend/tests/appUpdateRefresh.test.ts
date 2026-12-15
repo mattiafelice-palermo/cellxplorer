@@ -11,6 +11,12 @@ const release = (sequence: number): updater.AppUpdateRelease => ({
 });
 
 /** Execute the production provider, keeping real reducer/policy and only mocking native IO. */
+// Transpiled once per file; every harness still runs it in a fresh context.
+const COORDINATOR_JS = ts.transpileModule(
+  readFileSync(new URL("../src/components/AppUpdateCoordinator.tsx", import.meta.url), "utf8").replaceAll("import.meta.env.DEV", "false"),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } },
+).outputText;
+
 function harness() {
   const slots: any[] = [];
   let cursor = 0, effect = 0;
@@ -45,8 +51,7 @@ function harness() {
     "../updateNotifications": {}, "../closedDialogs": { AppUpdateDialog: { Component: "Modal" } },
     "../preloadableLazy": { useMountedOnceOpened: (opened: boolean) => opened },
   };
-  const source = readFileSync(new URL("../src/components/AppUpdateCoordinator.tsx", import.meta.url), "utf8");
-  const js = ts.transpileModule(source.replaceAll("import.meta.env.DEV", "false"), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  const js = COORDINATOR_JS;
   const exports: any = {};
   runInNewContext(js, { exports, require: (name: string) => {
     assert.ok(name in modules, `Unexpected import ${name}`); return modules[name];

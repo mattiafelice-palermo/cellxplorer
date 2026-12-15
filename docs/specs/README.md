@@ -1,26 +1,26 @@
 # Feature specs
 
 - [138.1 — Parsing and cache-build compute speedups](138.1-parsing-and-cache-build-compute.md).
-  **Planned child of 138, own branch.** Protection-window sort crash fix, Maccor text decoded once per chunk, Maccor
+  **Planned child of 138, on `feature/perf-batch-138`.** Protection-window sort crash fix, Maccor text decoded once per chunk, Maccor
   durations without regex, vectorised `phase_capacity` and consecutive-time metadata, and search header reads
   without the protocol rebuild. Exact parity.
 
 - [138.2 — Search discovery, indexing and query speedups](138.2-search-discovery-indexing-and-query.md).
-  **Planned child of 138, own branch.** Parallel network discovery, batched catalog lookups, one open per Excel
+  **Planned child of 138, on `feature/perf-batch-138`.** Parallel network discovery, batched catalog lookups, one open per Excel
   workbook in search indexing, catalog write fixes, a faster query route and a library generation counter.
   Supersedes the unimplemented 127.2 draft.
 
 - [138.3 — Startup imports and installer size](138.3-startup-and-installer-size.md).
-  **Planned child of 138, own branch.** Alembic imported only when migrating, a measured `openpyxl` warm-up
+  **Planned child of 138, on `feature/perf-batch-138`.** Alembic imported only when migrating, a measured `openpyxl` warm-up
   decision, a distribution Rust profile, unused sidecar modules excluded, a faster recovery hash and a measured
   compression choice.
 
 - [138.4 — AI connection (MCP) latency](138.4-mcp-latency.md).
-  **Planned child of 138, own branch.** Indexed Cell facts, bulk loading, one serialisation per result, waiting
+  **Planned child of 138, on `feature/perf-batch-138`.** Indexed Cell facts, bulk loading, one serialisation per result, waiting
   without held sessions, fewer `tasks.json` writes and a safely keyed hidden-name list.
 
 - [138.5 — UI responsiveness and idle work](138.5-ui-responsiveness-and-idle-work.md).
-  **Planned child of 138, own branch.** Listener and interval fixes, resize throttling, idle polling that keeps
+  **Planned child of 138, on `feature/perf-batch-138`.** Listener and interval fixes, resize throttling, idle polling that keeps
   notifications, backend idle work, an activity-events index and idle-time query persistence.
 
 - [138 — Startup memory, maintenance short-circuit, bootstrap status, frontend boot split and cycle-energy speedups](138-startup-memory-cache-frontend-and-analysis-speedups.md).

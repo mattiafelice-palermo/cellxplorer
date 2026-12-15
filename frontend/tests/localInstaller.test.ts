@@ -7,6 +7,12 @@ import * as updater from "../src/appUpdater.ts";
 
 const local: updater.AppUpdateRelease = { version: "0.28.0-alpha.16", currentVersion: "0.28.0-alpha.15", notes: null, publishedAt: null, localInstaller: true };
 
+// Transpiled once per file; every harness still runs it in a fresh context.
+const COORDINATOR_JS = ts.transpileModule(
+  readFileSync(new URL("../src/components/AppUpdateCoordinator.tsx", import.meta.url), "utf8").replaceAll("import.meta.env.DEV", "false"),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } },
+).outputText;
+
 function harness(stageError?: Error) {
   const slots: any[] = [];
   let cursor = 0;
@@ -39,8 +45,7 @@ function harness(stageError?: Error) {
     "../updateNotifications": {}, "../closedDialogs": { AppUpdateDialog: { Component: "Modal" } },
     "../preloadableLazy": { useMountedOnceOpened: (opened: boolean) => opened },
   };
-  const source = readFileSync(new URL("../src/components/AppUpdateCoordinator.tsx", import.meta.url), "utf8");
-  const js = ts.transpileModule(source.replaceAll("import.meta.env.DEV", "false"), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  const js = COORDINATOR_JS;
   const exports: any = {};
   runInNewContext(js, { exports, require: (name: string) => {
     if (!(name in modules)) throw new Error(`Unexpected import ${name}`);

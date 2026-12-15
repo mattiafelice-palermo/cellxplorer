@@ -407,22 +407,18 @@ class CacheMaintenanceTests(unittest.TestCase):
                      lambda _c, _cur, statement, *_a: statements.append(statement))
         kinds = ("orphan", "offline", "cloud", "pending", "retained", "available_old", "available_new")
         hashes = {kind: f"{index + 1:x}" * 64 for index, kind in enumerate(kinds)}
-        cell = Cell(name="Budget cell")
-        db.add(cell)
-        db.flush()
-        for kind in kinds[1:]:
+        # One commit with explicit ids: the unit of work orders the inserts.
+        rows: list = [Cell(id=1, name="Budget cell")]
+        for file_id, kind in enumerate(kinds[1:], start=1):
             source = root / f"{kind}.ndax"
             if kind != "offline":
                 source.write_bytes(b"placeholder" if kind == "cloud" else b"source")
-            row = SourceFile(hash=hashes[kind], path=str(source), filename=source.name, size=6, ext="ndax",
-                             header_meta={"large": "x" * 100}, location_status="offline" if kind == "offline" else "online")
-            db.add(row)
-            db.flush()
-            test = Test(cell_id=cell.id, name=kind) if kind == "available_new" else None
-            if test is not None:
-                db.add(test)
-                db.flush()
-                db.add(TestFile(test_id=test.id, file_id=row.id, position=0))
+            rows.append(SourceFile(id=file_id, hash=hashes[kind], path=str(source), filename=source.name, size=6,
+                                   ext="ndax", header_meta={"large": "x" * 100},
+                                   location_status="offline" if kind == "offline" else "online"))
+            if kind == "available_new":
+                rows += [Test(id=1, cell_id=1, name=kind), TestFile(test_id=1, file_id=file_id, position=0)]
+        db.add_all(rows)
         db.commit()
         cache_root = root / "cache"
         for index, kind in enumerate(kinds):

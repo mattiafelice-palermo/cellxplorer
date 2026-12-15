@@ -2,7 +2,7 @@
 
 **Status:** Implemented on `feature/perf-batch-138` (approved with amendments A1–A4, owner review 2026-12-15); awaiting review, not merged
 **Review document:** [Review 1](reviews/138-startup-memory-cache-frontend-and-analysis-speedups-review.md)
-**Planned children** (each on its own branch after 138 merges): [138.1 parsing and cache build](138.1-parsing-and-cache-build-compute.md), [138.2 search](138.2-search-discovery-indexing-and-query.md), [138.3 startup and installer](138.3-startup-and-installer-size.md), [138.4 MCP](138.4-mcp-latency.md), [138.5 UI and idle work](138.5-ui-responsiveness-and-idle-work.md)
+**Children** (on this branch, merged together with 138): [138.1 parsing and cache build](138.1-parsing-and-cache-build-compute.md), [138.2 search](138.2-search-discovery-indexing-and-query.md), [138.3 startup and installer](138.3-startup-and-installer-size.md), [138.4 MCP](138.4-mcp-latency.md), [138.5 UI and idle work](138.5-ui-responsiveness-and-idle-work.md)
 **Base commit:** `main` @ `91ee47c4` (`0.29.0-alpha.99`)
 **Target branch:** `feature/perf-batch-138` (branch from `main`; do **not** merge automatically — push branch for review after preflight passes)
 **Scope:** Five targeted, 100% parity-preserving optimizations (**D1–D5**) selected by the owner after full-app profiling.
