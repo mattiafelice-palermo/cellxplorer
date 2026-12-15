@@ -22,6 +22,13 @@ class PackagedBackendTests(unittest.TestCase):
         self.assertIn("from .services import biologic_gcpl, biologic_mpr, scanner", source)
         self.assertNotIn("gpl_parser", source.casefold())
 
+    def test_single_threaded_blas_defaults_keep_explicit_values(self):
+        # Spec 138 D1 / A2: OpenBLAS and MKL default to one thread before any
+        # import; an explicit value wins; OpenMP (Arrow's CPU pool) is untouched.
+        environ = {"MKL_NUM_THREADS": "4"}
+        backend_entry._default_single_threaded_blas(environ)
+        self.assertEqual(environ, {"MKL_NUM_THREADS": "4", "OPENBLAS_NUM_THREADS": "1"})
+
     def test_backend_port_defaults_to_development_port(self):
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(backend_entry._backend_port(), 8642)

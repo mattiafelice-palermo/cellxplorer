@@ -1,5 +1,17 @@
 from __future__ import annotations
 
+import os
+
+# Spec 138 D1: a single-threaded BLAS before anything can import NumPy. OpenBLAS
+# otherwise reserves a thread pool and ~480 MB of commit per process (the
+# backend and each warm Time/Capacity worker, which inherit this environment);
+# the app does vector work, not dense linear algebra. Never OMP_NUM_THREADS:
+# Arrow sizes its CPU pool from it, which would make every Parquet read
+# single-threaded. setdefault keeps an explicit caller value.
+BLAS_THREAD_DEFAULTS = {"OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
+for _name, _value in BLAS_THREAD_DEFAULTS.items():
+    os.environ.setdefault(_name, _value)
+
 import logging
 import re
 import threading

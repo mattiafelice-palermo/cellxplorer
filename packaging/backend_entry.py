@@ -60,7 +60,19 @@ def _run_mcp_bridge() -> int:
     return bridge_main([arg for arg in sys.argv[1:] if arg != "--mcp-bridge"])
 
 
+# Spec 138 D1: the same single-threaded BLAS defaults as app.main, set before
+# freeze_support so every spawned child and the AI bridge inherit them. Never
+# OMP_NUM_THREADS (it would shrink Arrow's CPU pool to one thread).
+BLAS_THREAD_DEFAULTS = {"OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
+
+
+def _default_single_threaded_blas(environ=os.environ) -> None:
+    for name, value in BLAS_THREAD_DEFAULTS.items():
+        environ.setdefault(name, value)
+
+
 def main() -> int:
+    _default_single_threaded_blas()
     multiprocessing.freeze_support()
     if "--mcp-bridge" in sys.argv[1:]:
         return _run_mcp_bridge()
