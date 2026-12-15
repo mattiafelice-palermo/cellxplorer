@@ -109,13 +109,16 @@ APP_COLLECTIONS_THAT_GROW: frozenset[str] = frozenset(
 # which failed file-access counts on GitHub only (Spec 134 merge follow-up).
 FRESH_PROCESS_STATE: tuple[tuple[str, str], ...] = (
     ("services.background_jobs", "_jobs"),
+    ("services.background_jobs", "_item_index"),
     ("services.cache", "_background_build_failures"),
     ("services.cache", "_raw_layout_index_cache"),
     ("services.cache", "_staging_counts"),
     ("services.cycle_energy", "_MEMO"),
     ("services.import_file_hints", "_remembered_hints"),
     ("services.import_inspection", "_header_cache"),
+    ("services.import_search_filters", "_snapshot_cache"),
     ("services.incremental_build", "_statistics"),
+    ("services.mcp_access", "_mapping_cache"),
     ("services.mcp_time_capacity", "_shaped_cache"),
     ("services.time_capacity_path", "_source_plan_memo"),
     ("routers.files", "_remembered_folder_probes"),
