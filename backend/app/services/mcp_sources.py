@@ -346,6 +346,9 @@ def ensure_findings_were_shown(findings: list[dict]) -> None:
 
 
 def await_ready(compute, is_ready, what: str = "the source files", db: Session | None = None):
+    from . import mcp_tasks
+
+    mcp_tasks.flush_writes()  # Spec 138.4 M5: current before a wait
     """``compute()`` until ``is_ready(result)``, up to ``PREPARE_WAIT_S``; for a handler, after the approval.
 
     Bounded too by the call's one deadline, which the approval wait shares. Cancelled with its call;

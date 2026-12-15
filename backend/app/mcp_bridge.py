@@ -28,6 +28,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable, TextIO
@@ -43,6 +44,7 @@ CALL_TIMEOUT_S = 180
 
 RESOURCE_TIMEOUT_S = 30
 EVENT_WAIT_S = 10
+EVENT_DELAY_S = 0.06
 EVENT_TIMEOUT_S = EVENT_WAIT_S + 10
 MAX_CALL_WORKERS = 4
 MAX_LIGHT_WORKERS = 4
@@ -134,7 +136,47 @@ def log(message: str) -> None:
         pass
 
 
+# Spec 138.4 M4: one keep-alive connection per bridge thread. A connection idle
+# longer than this is replaced rather than reused, well inside the backend's
+# 5-second keep-alive, so a request never meets a socket the server closed.
+KEEP_ALIVE_IDLE_S = 2.0
+_connections = threading.local()
+
+
 def default_transport(method: str, url: str, headers: dict, body: "bytes | None", timeout: float):
+    """One request on this thread's keep-alive connection to the local backend; never a proxy."""
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or parsed.port is None:
+        return _urllib_transport(method, url, headers, body, timeout)
+    target = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+    held = getattr(_connections, "held", None)
+    now = time.monotonic()
+    if held is not None and (held[0] != parsed.port or now - held[2] > KEEP_ALIVE_IDLE_S):
+        held[1].close()
+        held = None
+    connection = held[1] if held is not None else http.client.HTTPConnection("127.0.0.1", parsed.port, timeout=timeout)
+    _connections.held = None
+    connection.timeout = timeout
+    if connection.sock is not None:
+        connection.sock.settimeout(timeout)
+    try:
+        connection.request(method, target, body=body, headers=headers)
+        response = connection.getresponse()
+        status, raw = response.status, response.read()
+    except BaseException:
+        connection.close()
+        raise
+    if response.will_close:
+        connection.close()
+    else:
+        _connections.held = (parsed.port, connection, time.monotonic())
+    try:
+        return status, json.loads(raw.decode("utf-8")) if raw else None
+    except ValueError:
+        return status, None
+
+
+def _urllib_transport(method: str, url: str, headers: dict, body: "bytes | None", timeout: float):
     request = urllib.request.Request(url, data=body, headers=headers, method=method)
     # The connector file is trusted local state, but never follow a proxy setting.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -201,10 +243,25 @@ class Bridge:
         self._call_queue: "queue.Queue" = queue.Queue()
         self._light_queue: "queue.Queue" = queue.Queue()
         self._threads: "list[threading.Thread]" = []
+        self._connector_cache: "tuple[tuple[int, int], dict] | None" = None
 
     # ---- backend access
 
     def _read_connector(self) -> dict:
+        # Spec 138.4 M4: read again only when the file changed. A token or port change rewrites it.
+        try:
+            stat = self.connector_file.stat()
+        except OSError:
+            raise BridgeError(MSG_NOT_RUNNING_OR_OFF) from None
+        key = (stat.st_mtime_ns, stat.st_size)
+        cached = self._connector_cache
+        if cached is not None and cached[0] == key:
+            return dict(cached[1])
+        connector = self._load_connector()
+        self._connector_cache = (key, connector)
+        return dict(connector)
+
+    def _load_connector(self) -> dict:
         try:
             data = json.loads(self.connector_file.read_text(encoding="utf-8"))
             port = int(data["port"])
@@ -298,7 +355,7 @@ class Bridge:
             **self._process_identity(),
         }
         if inflight is not None and (wants_progress or self.elicitation_form):
-            self._spawn(self._watch_events, (inflight,), "mcp-bridge-events")
+            self._spawn(self._watch_events_soon, (inflight,), "mcp-bridge-events")
         try:
             return self._request("POST", "/api/mcp/tools/call", body, CALL_TIMEOUT_S)
         except BridgeError as error:
@@ -375,6 +432,11 @@ class Bridge:
         thread.start()
 
     # ---- events, progress and elicitation (Spec 126.13)
+
+    def _watch_events_soon(self, inflight: "_Inflight") -> None:
+        # Spec 138.4 M4: a call that answers within 60 ms needs no event stream.
+        if not inflight.finished.wait(EVENT_DELAY_S):
+            self._watch_events(inflight)
 
     def _watch_events(self, inflight: "_Inflight") -> None:
         after = 0
@@ -608,6 +670,10 @@ class Bridge:
             message = json.loads(line)
         except ValueError:
             return _error(None, -32700, "Parse error")
+        return self.handle_message(message)
+
+    def handle_message(self, message: Any) -> "dict | None":
+        """A parsed message (Spec 138.4 M4: each line is parsed once)."""
         try:
             return self.handle(message)
         except Exception as error:  # never let one message kill the session
@@ -707,19 +773,19 @@ class Bridge:
             return
         if not isinstance(message, dict) or not isinstance(message.get("method"), str) or "id" not in message:
             # Responses, notifications and malformed messages are handled at once.
-            response = self.handle_line(line)
+            response = self.handle_message(message)
             if response is not None:
                 self._send(response)
             return
         method = message["method"]
         if method in ("initialize", "ping"):
-            self._send(self.handle_line(line))
+            self._send(self.handle_message(message))
             return
         if method == "tools/call":
             params = message.get("params")
             params = {} if params is None else params
             if message.get("jsonrpc") != "2.0" or not isinstance(params, dict):
-                self._send(self.handle_line(line))
+                self._send(self.handle_message(message))
                 return
             invalid = _invalid_call(message["id"], params)
             if invalid is not None:

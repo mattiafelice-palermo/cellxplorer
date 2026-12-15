@@ -11,6 +11,7 @@ bounded: 200 entries each, 20 names per entry.
 from __future__ import annotations
 
 import json
+import re
 import threading
 from typing import Any
 
@@ -85,6 +86,37 @@ def _walk(node: Any) -> tuple[list[str], int]:
     return names, count
 
 
+_PLAIN_TEXT = re.compile(r"[A-Za-z0-9+/=._-]*")
+_LONG = 4096
+
+
+def json_size(value: Any) -> int:
+    """``len(json.dumps(value, ensure_ascii=True, separators=(",", ":"), default=str))`` (Spec 138.4 M3).
+
+    ensure_ascii keeps one character to one byte. Long strings JSON writes
+    unchanged (base64 figures, mostly) are measured, not serialised: each is
+    replaced by an empty string and its length added back, which is exact
+    because such a string's JSON form is the string itself between quotes.
+    """
+    removed = 0
+
+    def reduce(item: Any) -> Any:
+        nonlocal removed
+        if isinstance(item, str):
+            if len(item) > _LONG and type(item) is str and _PLAIN_TEXT.fullmatch(item):
+                removed += len(item)
+                return ""
+            return item
+        if type(item) is dict:
+            return {key: reduce(entry) for key, entry in item.items()}
+        if type(item) is list:
+            return [reduce(entry) for entry in item]
+        return item
+
+    reduced = reduce(value)
+    return removed + len(json.dumps(reduced, ensure_ascii=True, separators=(",", ":"), default=str))
+
+
 def describe_result(tool: str, result: dict, *, session_id: str, client_name: str | None, task_id: str | None) -> dict:
     """One record entry for a result about to be returned to the client."""
     structured = result.get("structuredContent")
@@ -99,8 +131,7 @@ def describe_result(tool: str, result: dict, *, session_id: str, client_name: st
             mime = (item.get("resource") or {}).get("mimeType")
             if mime in FIGURE_FORMATS:
                 formats.append(FIGURE_FORMATS[mime])
-    # ensure_ascii keeps one character to one byte.
-    size = len(json.dumps(result, ensure_ascii=True, separators=(",", ":"), default=str))
+    size = json_size(result)
     return {
         "at": mcp_sessions.iso(mcp_sessions.now()),
         "tool": tool,

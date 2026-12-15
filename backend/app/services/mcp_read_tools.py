@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 from pydantic import Field
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from ..models import Analysis, Cell, Folder, FolderCell, ReplicateGroup, ReplicateGroupCell
 from . import mcp_access, mcp_cycle_metrics, mcp_cycles, mcp_discovery, mcp_explain, mcp_families
@@ -131,13 +131,21 @@ def _find_samples(db: Session, args: FindSamplesInput) -> dict:
     missing = [ident for kind, _name, ident in page if kind == "cell" and ident not in loaded]
     if missing:
         loaded.update(mcp_discovery.cell_facts(db, missing))
+    cells = mcp_discovery.load_cells(db, [ident for kind, _name, ident in page if kind == "cell"])
+    group_ids = [ident for kind, _name, ident in page if kind == "group"]
+    groups = {
+        group.id: group
+        for group in db.scalars(
+            select(ReplicateGroup).where(ReplicateGroup.id.in_(group_ids)).options(selectinload(ReplicateGroup.cell_links))
+        )
+    } if group_ids else {}
     items: list[dict] = []
     for kind, name, ident in page:
         if kind == "cell":
-            cell = db.get(Cell, ident)
+            cell = cells.get(ident) or db.get(Cell, ident)
             items.append(_cell_summary(db, cell, loaded[ident]))
         else:
-            group = db.get(ReplicateGroup, ident)
+            group = groups.get(ident) or db.get(ReplicateGroup, ident)
             items.append(
                 {"kind": "group", "id": group.id, "name": group.name, "n_members": len(group.cell_links)}
             )
@@ -292,7 +300,9 @@ def _origin(value: dict) -> str:
 
 def _inspect_group(db: Session, group: ReplicateGroup) -> dict:
     members = []
-    ordered = [db.get(Cell, link.cell_id) for link in sorted(group.cell_links, key=lambda item: item.position)]
+    links = sorted(group.cell_links, key=lambda item: item.position)
+    loaded = mcp_discovery.load_cells(db, [link.cell_id for link in links])
+    ordered = [loaded.get(link.cell_id) for link in links]
     ordered = [cell for cell in ordered if cell is not None]
     infos = mcp_discovery.cell_facts(db, [cell.id for cell in ordered])
     for cell in ordered:

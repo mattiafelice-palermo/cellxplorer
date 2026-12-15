@@ -545,6 +545,19 @@ class RenderQueueTests(TasksBase):
         self.addCleanup(thread.join)
         return thread
 
+    def test_render_figure_writes_the_task_file_at_most_twice(self):
+        """Spec 138.4 M5: once before the app draws and once at the end, not once per step."""
+        task = self.start()
+        self.rejected = None
+        self.serve(model=b"\x89PNG-small")
+        with mock.patch.object(mcp_tasks, "_persist", True), \
+                mock.patch.object(mcp_tasks, "_write_locked", wraps=mcp_tasks._write_locked) as write:
+            result = call(self.db, "render_figure", task_id=task["task_id"], width_px=1600)
+        self.assertFalse(result["isError"], result)
+        self.assertIn(write.call_count, (1, 2))
+        saved = json.loads(mcp_tasks.tasks_file_path().read_text(encoding="utf-8"))["tasks"]
+        self.assertIn("Drew PNG 1600 × 800 px", json.dumps(saved, ensure_ascii=False))
+
     def test_render_returns_image_and_structured_values(self):
         task = self.start()
         self.rejected = None

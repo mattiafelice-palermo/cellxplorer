@@ -25,6 +25,7 @@ import contextvars
 import json
 import os
 import re
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
@@ -136,9 +137,15 @@ def _set(db: Session, key: str, value: str | None) -> None:
     db.flush()  # later reads in the same change (and the activity messages) must see it
 
 
-def scope_folder_ids(db: Session) -> list[int] | None:
+def _settings_values(db: Session) -> dict[str, str]:
+    """Every ``mcp.*`` access setting in one query (Spec 138.4 M6). Writes flush, so it sees them."""
+    keys = [SCOPE_KEY, HIDE_NAMES_KEY, *SHARE_KEYS.values()]
+    return {key: value for key, value in db.execute(select(AppSetting.key, AppSetting.value).where(AppSetting.key.in_(keys)))}
+
+
+def scope_folder_ids(db: Session, values: dict[str, str] | None = None) -> list[int] | None:
     """The chosen folder IDs in the scientist's order, or ``None`` for the whole library."""
-    raw = _get(db, SCOPE_KEY)
+    raw = _get(db, SCOPE_KEY) if values is None else values.get(SCOPE_KEY)
     if raw is None:
         return None
     try:
@@ -148,16 +155,24 @@ def scope_folder_ids(db: Session) -> list[int] | None:
     return [i for i in data if isinstance(i, int) and not isinstance(i, bool)] if isinstance(data, list) else []
 
 
-def settings_payload(db: Session) -> dict:
-    chosen = scope_folder_ids(db)
-    existing = {fid for (fid,) in db.execute(select(Folder.id))} if chosen else set()
+def settings_payload(db: Session, *, values: dict[str, str] | None = None, folders: dict | None = None) -> dict:
+    """``values`` and ``folders`` (``_folder_parents``), when given, spare their queries (Spec 138.4 M6)."""
+    if values is None:
+        values = _settings_values(db)
+    chosen = scope_folder_ids(db, values)
+    if not chosen:
+        existing: set[int] = set()
+    elif folders is not None:
+        existing = {fid for kids in folders.values() for fid in kids}
+    else:
+        existing = {fid for (fid,) in db.execute(select(Folder.id))}
     return {
         "scope": {
             "mode": "library" if chosen is None else "folders",
             "folder_ids": [i for i in (chosen or []) if i in existing],
         },
-        "hide_names": _get(db, HIDE_NAMES_KEY) == "1",
-        "share": {field_name: _get(db, key) == "1" for field_name, key in SHARE_KEYS.items()},
+        "hide_names": values.get(HIDE_NAMES_KEY) == "1",
+        "share": {field_name: values.get(key) == "1" for field_name, key in SHARE_KEYS.items()},
     }
 
 
@@ -226,11 +241,17 @@ def update_settings(
 # ------------------------------------------------------------------- scope
 
 
-def folder_closure(db: Session, chosen: Iterable[int]) -> set[int]:
-    """The chosen folders and everything below them."""
+def _folder_parents(db: Session) -> dict[int | None, list[int]]:
     parents: dict[int | None, list[int]] = {}
     for folder_id, parent_id in db.execute(select(Folder.id, Folder.parent_id)):
         parents.setdefault(parent_id, []).append(folder_id)
+    return parents
+
+
+def folder_closure(db: Session, chosen: Iterable[int], parents: dict | None = None) -> set[int]:
+    """The chosen folders and everything below them."""
+    if parents is None:
+        parents = _folder_parents(db)
     known = {fid for kids in parents.values() for fid in kids}
     found: set[int] = set()
     stack = [i for i in chosen if i in known]
@@ -430,9 +451,36 @@ def use(access: Access):
         _CURRENT.reset(token)
 
 
+_SHARED: "contextvars.ContextVar[dict | None]" = contextvars.ContextVar("mcp_access_shared", default=None)
+
+
+@contextlib.contextmanager
+def shared():
+    """Calls inside build the access policy once and each use a copy of it (Spec 138.4 M6)."""
+    token = _SHARED.set({})
+    try:
+        yield
+    finally:
+        _SHARED.reset(token)
+
+
 def build(db: Session) -> Access:
+    """The policy for one call; inside ``shared()`` a copy of the one built first."""
+    import dataclasses
+
+    holder = _SHARED.get()
+    if holder is None:
+        return _build(db)
+    if "access" not in holder:
+        holder["access"] = _build(db)
+    return dataclasses.replace(holder["access"], keep=(), _regex=None)
+
+
+def _build(db: Session) -> Access:
     """Read the settings and, in folder scope, the objects they reach. One short set of queries per call."""
-    settings = settings_payload(db)
+    values = _settings_values(db)
+    parents = _folder_parents(db) if scope_folder_ids(db, values) else None
+    settings = settings_payload(db, values=values, folders=parents)
     chosen = settings["scope"]["folder_ids"] if settings["scope"]["mode"] == "folders" else None
     access = Access(
         hide_names=settings["hide_names"],
@@ -442,7 +490,7 @@ def build(db: Session) -> Access:
         share_paths=settings["share"]["paths"],
     )
     if chosen is not None:
-        folders = folder_closure(db, chosen)
+        folders = folder_closure(db, chosen, parents)
         group_ids = {gid for (gid,) in db.execute(select(FolderReplicateGroup.group_id).where(FolderReplicateGroup.folder_id.in_(folders)))} if folders else set()
         cell_ids = {cid for (cid,) in db.execute(select(FolderCell.cell_id).where(FolderCell.folder_id.in_(folders)))} if folders else set()
         if group_ids:
@@ -457,19 +505,48 @@ def build(db: Session) -> Access:
         access.groups = frozenset(group_ids)
         access.analyses = frozenset(analysis_ids)
     if access.hide_names:
-        mapping: dict[str, str] = {}
-        # Later writes win for a name used twice; any of the labels hides it.
-        for analysis_id, title in db.execute(select(Analysis.id, Analysis.title)):
-            if title:
-                mapping[title] = analysis_label(analysis_id)
-        for group_id, name in db.execute(select(ReplicateGroup.id, ReplicateGroup.name)):
-            if name:
-                mapping[name] = group_label(group_id)
-        for cell_id, name in db.execute(select(Cell.id, Cell.name)):
-            if name:
-                mapping[name] = cell_label(cell_id)
-        access.mapping = mapping
+        access.mapping = _name_mapping(db)
     return access
+
+
+_mapping_lock = threading.Lock()
+_mapping_cache: "dict[str, tuple[tuple, dict[str, str]]]" = {}
+
+
+def _name_mapping(db: Session) -> dict[str, str]:
+    """Real name -> label for every analysis, group and cell (shared; callers only read it).
+
+    Spec 138.4 M6: about 15 ms at 5,000 Cells, so it is kept until the library
+    changes, keyed only on the library generation (``library_generation``).
+    A session with edits it has not committed always reads afresh.
+    """
+    from . import library_generation
+
+    bind = db.get_bind()
+    engine = getattr(bind, "engine", bind)
+    connection = db.connection().connection.driver_connection
+    key = None
+    if library_generation.tracks(engine) and not connection.in_transaction and not (db.new or db.dirty or db.deleted):
+        key = library_generation.database_key(engine.url.database)
+        with _mapping_lock:
+            hit = _mapping_cache.get("names")
+        if hit is not None and hit[0] == key:
+            return hit[1]
+    mapping: dict[str, str] = {}
+    # Later writes win for a name used twice; any of the labels hides it.
+    for analysis_id, title in db.execute(select(Analysis.id, Analysis.title)):
+        if title:
+            mapping[title] = analysis_label(analysis_id)
+    for group_id, name in db.execute(select(ReplicateGroup.id, ReplicateGroup.name)):
+        if name:
+            mapping[name] = group_label(group_id)
+    for cell_id, name in db.execute(select(Cell.id, Cell.name)):
+        if name:
+            mapping[name] = cell_label(cell_id)
+    if key is not None:
+        with _mapping_lock:
+            _mapping_cache["names"] = (key, mapping)
+    return mapping
 
 
 def with_keep(access: Access, arguments: Any, assistant_texts: Iterable[str] = ()) -> None:

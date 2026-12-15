@@ -211,7 +211,7 @@ def call_mcp_tool(req: ToolCallRequest, client: dict = Depends(require_connector
     # The client is named by its key, never by what it says about itself (Spec 126.14).
     mcp_connector.record_contact(client["name"])
     _note_bridge(req, client)
-    return mcp_tools.call_tool(
+    result = mcp_tools.call_tool(
         db,
         req.name,
         req.arguments,
@@ -222,20 +222,32 @@ def call_mcp_tool(req: ToolCallRequest, client: dict = Depends(require_connector
         progress=req.progress,
         client_id=client["id"],
     )
+    # One serialisation instead of FastAPI's encoder walk and dump (Spec 138.4 M3). A result
+    # orjson cannot write (an int beyond 64 bits) takes the former path unchanged.
+    try:
+        return fast_json(result)
+    except TypeError:
+        return result
 
 
 @router.get("/calls/{call_id}/events")
-def call_events(
+async def call_events(
     call_id: str,
     after: int = Query(0, ge=0),
     wait: float = Query(10, ge=0, le=15),
     client: dict = Depends(require_connector),
+    db: Session = Depends(get_db),
 ):
-    """Progress and approval events of one running call, long-polled by the bridge (Spec 126.13)."""
+    """Progress and approval events of one running call, long-polled by the bridge (Spec 126.13).
+
+    Spec 138.4 M4: the key check is done, so the request's session (the one the check
+    used) is closed before the wait, and the wait holds no worker thread.
+    """
+    await run_in_threadpool(db.close)
     call = mcp_calls.get(call_id)
     if call is not None and call.client_id not in (None, client["id"]):
         return {"state": "unknown", "events": [], "done": False, "cancelled": False}
-    return mcp_calls.events_after(call_id, after, wait)
+    return await mcp_calls.events_waiting(call_id, after, wait)
 
 
 class CallCancel(BaseModel):

@@ -594,6 +594,7 @@ Cellxplorer/
 │   ├── test_import_search_speed.py Parallel network discovery, catalog writes and pooling, library snapshot reuse, page-only query paths (Spec 138.2)
 │   ├── test_workbook_archive_metadata.py Search-only Excel header read from the open archive equals calamine; every unsure case falls back (Spec 138.2 S3)
 │   ├── test_folder_watch_speed.py Folder watching: one listing per folder, joined paths equal resolve(), names filtered first (Spec 138.2 S6)
+│   ├── test_mcp_speed.py           AI connection: technique from the covering index, bulk loads, one serialisation, access policy cache (Spec 138.4)
 │   ├── test_library_database.py    Cell-list query parity, covering-index plans, migrations 0008/0009, picker tail mtimes, freelist maintenance (Specs 128/128.1)
 │   ├── test_data_path_length.py    Data-folder path-length check and the test runner's short data root (Spec 128)
 │   ├── test_cloud_files.py         Online-only placeholders: no reads in indexing, hints, listing or source checks (Spec 129)
@@ -710,6 +711,8 @@ Cellxplorer/
 │   ├── benchmark_spec138.py         Disposable startup memory, cache budget, bootstrap status, boot bundle and compute benchmark (Spec 138)
 │   ├── benchmark_spec138_1.py       Parsing and cache-build timings and exact parity snapshot, --write / --compare (Spec 138.1)
 │   ├── benchmark_spec138_2.py       Disposable discovery, catalog-write, query-route and folder-watch timings with simulated latency (Spec 138.2)
+│   ├── benchmark_installer_compression.py Setup size and silent extraction time per NSIS compressor, disposable copy-only installers (Spec 138.3 B6)
+│   ├── benchmark_spec138_4.py       Disposable 5,000-Cell AI tool latency and statement counts (Spec 138.4)
 │   ├── profile_import_search_filters.py Disposable whole-catalog filter/relationship benchmark (Spec 064)
 │   ├── smoke_import_search.py       Frozen-backend indexing/recovery smoke in disposable data
 │   ├── profile_time_capacity_path.py Indexed versus legacy Time/Capacity path profiler (Spec 050.3)

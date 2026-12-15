@@ -18,7 +18,7 @@ from datetime import datetime, time, timedelta
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, literal_column, select
 from sqlalchemy.orm import Session
 
 from ..config import CALC_VERSION
@@ -37,7 +37,7 @@ from ..models import (
     Test,
     TestFile,
 )
-from . import mcp_access, mcp_cycles, sample_folders
+from . import database_maintenance, mcp_access, mcp_cycles, sample_folders
 from .mcp_cycles import ToolInputError, _Strict
 
 logger = logging.getLogger(__name__)
@@ -192,21 +192,17 @@ def _technique_label(raw: Any) -> str | None:
 def cell_facts(db: Session, cell_ids: list[int]) -> dict[int, dict]:
     """Scientific facts and per-source summaries for ``cell_ids`` in a few queries.
 
-    Source rows carry only scalar columns (the large header document is read
-    only for the technique name, through ``json_extract``), and no path.
+    Source rows carry only scalar columns, and no path. The technique name is
+    read by source id in a second query whose expression is spelled exactly as
+    migration 0009 indexes it, so SQLite answers it from that covering index
+    and never parses the large header document (Spec 138.4 M1).
     """
     from ..routers import library
 
     facts: dict[int, dict] = {
         cell_id: {"sources": [], "metadata": {}, "tags": []} for cell_id in cell_ids
     }
-    technique = func.coalesce(
-        func.json_extract(SourceFile.header_meta, "$.settings.technique"),
-        func.json_extract(SourceFile.header_meta, "$.technique"),
-        func.json_extract(SourceFile.header_meta, "$.technique_family"),
-        func.json_extract(SourceFile.header_meta, "$.protocol.technique"),
-        func.json_extract(SourceFile.header_meta, "$.protocol.name"),
-    )
+    by_source: dict[int, list[dict]] = {}
     for chunk in _chunks(cell_ids):
         rows = db.execute(
             select(
@@ -223,7 +219,6 @@ def cell_facts(db: Session, cell_ids: list[int]) -> dict[int, dict]:
                 SourceFile.location_status,
                 SourceFile.active_mass_mg,
                 SourceFile.nominal_capacity_mah,
-                technique,
             )
             .join(TestFile, TestFile.test_id == Test.id)
             .join(SourceFile, SourceFile.id == TestFile.file_id)
@@ -232,13 +227,12 @@ def cell_facts(db: Session, cell_ids: list[int]) -> dict[int, dict]:
         )
         for row in rows:
             extension = str(row.ext or "").casefold().lstrip(".")
-            facts[int(row.cell_id)]["sources"].append(
-                {
+            source = {
                     "source_id": row.id,
                     "filename": row.filename,
                     "format": extension,
                     "system": _system(extension, row.parser_version),
-                    "technique": _technique_label(row[-1]),
+                    "technique": None,
                     "start_time": row.start_time,
                     "cycle_count": row.cycle_count,
                     "record_count": row.row_count,
@@ -246,8 +240,9 @@ def cell_facts(db: Session, cell_ids: list[int]) -> dict[int, dict]:
                     "file_status": row.location_status,
                     "_mass": row.active_mass_mg,
                     "_nominal": row.nominal_capacity_mah,
-                }
-            )
+            }
+            facts[int(row.cell_id)]["sources"].append(source)
+            by_source.setdefault(int(row.id), []).append(source)
         for entry in db.execute(
             select(CellMetadata.cell_id, CellMetadata.key, CellMetadata.value).where(
                 CellMetadata.cell_id.in_(chunk), CellMetadata.key.in_(_FACT_METADATA_KEYS)
@@ -258,6 +253,12 @@ def cell_facts(db: Session, cell_ids: list[int]) -> dict[int, dict]:
             select(CellTag.cell_id, Tag.name).join(Tag, Tag.id == CellTag.tag_id).where(CellTag.cell_id.in_(chunk))
         ):
             facts[int(tag.cell_id)]["tags"].append(tag.name)
+    technique = literal_column(database_maintenance.picker_technique_sql(f"{SourceFile.__tablename__}.header_meta"))
+    for chunk in _chunks(list(by_source)):
+        for source_id, raw in db.execute(select(SourceFile.id, technique).where(SourceFile.id.in_(chunk))):
+            label = _technique_label(raw)
+            for source in by_source[int(source_id)]:
+                source["technique"] = label
     for info in facts.values():
         sources = info["sources"]
         source_mass = next((v for s in sources if (v := library._positive_float(s["_mass"])) is not None), None)
@@ -286,6 +287,30 @@ def cell_facts(db: Session, cell_ids: list[int]) -> dict[int, dict]:
         for source in sources:
             source.pop("_mass"), source.pop("_nominal")
     return facts
+
+
+def load_cells(db: Session, cell_ids) -> dict[int, Cell]:
+    """Cells with their source chain and metadata in three statements, however many (Spec 138.4 M2).
+
+    Purely a loading strategy: the session's identity map then answers each
+    ``db.get`` and relationship walk the callers already make, so every result
+    is the one the per-row loads gave.
+    """
+    from sqlalchemy.orm import selectinload
+
+    wanted = sorted({int(cell_id) for cell_id in cell_ids})
+    cells: dict[int, Cell] = {}
+    for chunk in _chunks(wanted):
+        for cell in db.scalars(
+            select(Cell)
+            .where(Cell.id.in_(chunk))
+            .options(
+                selectinload(Cell.tests).selectinload(Test.file_links).joinedload(TestFile.file),
+                selectinload(Cell.metadata_entries),
+            )
+        ):
+            cells[cell.id] = cell
+    return cells
 
 
 def public_facts(info: dict) -> dict:

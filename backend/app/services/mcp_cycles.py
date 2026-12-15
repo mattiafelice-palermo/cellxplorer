@@ -144,6 +144,25 @@ def default_settings() -> CycleSettings:
 # ------------------------------------------------------------------ validation
 
 
+def _prefetch_samples(db: Session, samples: list[SampleRef]) -> list:
+    """Load every named cell and group, and the groups' members, in a few statements (Spec 138.4 M2)."""
+    from sqlalchemy import select
+    from sqlalchemy.orm import selectinload
+
+    from . import mcp_discovery
+    from ..models import ReplicateGroup
+
+    group_ids = sorted({sample.id for sample in samples if sample.kind != "cell"})
+    members: set[int] = set()
+    groups = list(db.scalars(
+        select(ReplicateGroup).where(ReplicateGroup.id.in_(group_ids)).options(selectinload(ReplicateGroup.cell_links))
+    )) if group_ids else []
+    for group in groups:
+        members.update(link.cell_id for link in group.cell_links)
+    cells = mcp_discovery.load_cells(db, members | {sample.id for sample in samples if sample.kind == "cell"})
+    return [groups, cells]
+
+
 def _resolve_samples(db: Session, samples: list[SampleRef]) -> tuple[list[dict], list[str]]:
     from ..models import Cell, ReplicateGroup
     from . import mcp_access
@@ -151,6 +170,7 @@ def _resolve_samples(db: Session, samples: list[SampleRef]) -> tuple[list[dict],
     access = mcp_access.current()
     resolved: list[dict] = []
     problems: list[str] = []
+    loaded = _prefetch_samples(db, samples)  # held: the session's identity map is weak
     for sample in samples:
         if not access.sample_ok(sample.kind, sample.id):
             # Outside the folders shared with the assistant: the same text as a missing ID (Spec 126.14).
@@ -603,7 +623,7 @@ def _source_labels(badges: list[dict]) -> dict[tuple[Any, str], str]:
     if not wanted:
         return {}
     from . import analysis_engine as engine
-    from . import mcp_access
+    from . import mcp_access, mcp_discovery
     from ..db import SessionLocal
     from ..models import Cell
 
@@ -611,6 +631,7 @@ def _source_labels(badges: list[dict]) -> dict[tuple[Any, str], str]:
     labels: dict[tuple[Any, str], str] = {}
     try:
         with SessionLocal() as db:
+            loaded = mcp_discovery.load_cells(db, {c for c, _ in wanted if isinstance(c, int)})  # noqa: F841 - held: weak identity map
             for cell_id in {c for c, _ in wanted}:
                 cell = db.get(Cell, cell_id)
                 if cell is None:

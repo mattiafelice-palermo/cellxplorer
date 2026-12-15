@@ -36,6 +36,24 @@ _tombstones: "OrderedDict[str, float]" = OrderedDict()
 _clock: Callable[[], float] = time.monotonic
 
 CURRENT: "contextvars.ContextVar[Call | None]" = contextvars.ContextVar("mcp_current_call", default=None)
+# Event-loop waiters of events_waiting (Spec 138.4 M4): (loop, future), woken with the threads.
+_async_waiters: "list[tuple[Any, Any]]" = []
+
+
+def _notify_locked() -> None:
+    _cond.notify_all()
+    waiters = _async_waiters[:]
+    _async_waiters.clear()
+    for loop, future in waiters:
+        try:
+            loop.call_soon_threadsafe(_wake, future)
+        except RuntimeError:  # that loop has closed
+            pass
+
+
+def _wake(future: Any) -> None:
+    if not future.done():
+        future.set_result(None)
 
 
 class CallCancelled(Exception):
@@ -126,7 +144,7 @@ def reset_for_tests() -> None:
     with _cond:
         _calls.clear()
         _tombstones.clear()
-        _cond.notify_all()
+        _notify_locked()
     set_clock_for_tests(None)
 
 
@@ -167,7 +185,7 @@ def open_call(
         if _tombstones.pop(call.call_id, None) is not None:
             call.cancelled = True
         _calls[call.call_id] = call
-        _cond.notify_all()
+        _notify_locked()
         return call
 
 
@@ -178,7 +196,7 @@ def close_call(call: "Call | None") -> None:
         call.done = True
         call.finished_at = _clock()
         _append_locked(call, {"type": "done"})
-        _cond.notify_all()
+        _notify_locked()
 
 
 def get(call_id: str) -> "Call | None":
@@ -203,7 +221,7 @@ def emit(call: "Call | None", event: dict) -> None:
         return
     with _cond:
         _append_locked(call, event)
-        _cond.notify_all()
+        _notify_locked()
 
 
 def progress(call: "Call | None", message: str, completed: float | None = None, total: float | None = None) -> None:
@@ -218,7 +236,7 @@ def progress(call: "Call | None", message: str, completed: float | None = None, 
         if total is not None and total >= value:
             event["total"] = float(total)
         _append_locked(call, event)
-        _cond.notify_all()
+        _notify_locked()
 
 
 def events_after(call_id: str, after: int, wait_seconds: float) -> dict:
@@ -236,6 +254,32 @@ def events_after(call_id: str, after: int, wait_seconds: float) -> dict:
             if remaining <= 0:
                 return {"state": "known", "events": [], "done": False, "cancelled": False}
             _cond.wait(min(remaining, 1.0))
+
+
+async def events_waiting(call_id: str, after: int, wait_seconds: float) -> dict:
+    """``events_after`` for an event loop: waits on a future, holding no thread (Spec 138.4 M4)."""
+    import asyncio
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + max(0.0, wait_seconds)
+    while True:
+        future = loop.create_future()
+        with _cond:
+            reply = events_after(call_id, after, 0)
+            if reply["events"] or reply["done"] or reply["state"] == "unknown":
+                return reply
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return reply
+            _async_waiters.append((loop, future))
+        try:
+            await asyncio.wait_for(future, remaining)
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            with _cond:
+                if (loop, future) in _async_waiters:
+                    _async_waiters.remove((loop, future))
 
 
 # --------------------------------------------------------------- cancellation
@@ -263,7 +307,7 @@ def cancel(call_id: str, session_id: str | None = None) -> bool:
         call.cancelled = True
         _append_locked(call, {"type": "cancelled"})
         hooks = list(call._hooks.values())
-        _cond.notify_all()
+        _notify_locked()
     for hook in hooks:
         _run_hook(hook)
     return True

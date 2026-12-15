@@ -182,6 +182,9 @@ def await_decision(
     A new approval with a ``supersede_key`` withdraws the session's waiting approvals of the same
     tool and key whose binding differs (the target changed, Spec 126.19).
     """
+    from . import mcp_tasks
+
+    mcp_tasks.flush_writes()  # Spec 138.4 M5: the task file is current before the scientist is asked
     if call is None or not call.elicitation:
         return UNASKABLE, None
     wait = WAIT_SECONDS if wait_seconds is None else wait_seconds

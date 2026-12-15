@@ -124,6 +124,11 @@ def list_resources(db: Session, client_name: str | None, session_id: str | None,
             "mimeType": "text/markdown",
         }
     ]
+    with mcp_access.shared():  # one access policy for the three reads (Spec 138.4 M6)
+        return _list_resources(db, client_name, session_id, client_id, resources)
+
+
+def _list_resources(db, client_name, session_id, client_id, resources: list[dict]) -> dict:
     analyses = _read_tool(db, "list_analyses", {"limit": LIST_LIMIT}, client_name, session_id, client_id)["structuredContent"]
     for item in analyses.get("analyses", []):
         resources.append(

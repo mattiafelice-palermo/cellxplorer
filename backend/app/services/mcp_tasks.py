@@ -1191,8 +1191,59 @@ def _task_from_dict(data: dict) -> Task:
     return task
 
 
+# Spec 138.4 M5: inside one tool call, writes collect into one at its end, or
+# before it waits for the user, the client or the app (flush_writes).
+_batch: "contextvars.ContextVar[dict | None]" = contextvars.ContextVar("mcp_tasks_batch", default=None)
+
+
+class _Batched:
+    def __enter__(self):
+        state = _batch.get()
+        if state is None:
+            state = {"dirty": False, "depth": 0}
+            self._token = _batch.set(state)
+        else:
+            self._token = None
+        state["depth"] += 1
+        return self
+
+    def __exit__(self, *_exc):
+        state = _batch.get()
+        state["depth"] -= 1
+        if state["depth"] == 0:
+            try:
+                flush_writes()
+            finally:
+                _batch.reset(self._token)
+        return False
+
+
+def batched_writes() -> _Batched:
+    """Collect this context's task-file writes into one, written when the outermost batch ends."""
+    return _Batched()
+
+
+def flush_writes() -> None:
+    """Write now what this context's batch has collected; called before any wait the user could watch."""
+    state = _batch.get()
+    if state is not None and state["dirty"]:
+        state["dirty"] = False
+        with _lock:
+            _write_locked()
+
+
 def _persist_locked() -> None:
     """Write every task atomically; a failure is logged and never reaches the caller."""
+    if not _persist:
+        return
+    state = _batch.get()
+    if state is not None:
+        state["dirty"] = True
+        return
+    _write_locked()
+
+
+def _write_locked() -> None:
     if not _persist:
         return
     path = tasks_file_path()
@@ -1234,6 +1285,8 @@ def load_from_disk() -> int:
     global _persist
     path = tasks_file_path()
     loaded: list[Task] = []
+    # Spec 138.4 M5: written only when loading changed what the file holds.
+    changed = not path.is_file()
     if path.is_file():
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
@@ -1246,19 +1299,24 @@ def load_from_disk() -> int:
             logger.warning("The AI task file is unreadable and was set aside", exc_info=True)
             _set_aside(path)
             rows = []
+            changed = True
         for row in rows:
             try:
                 with _lock:
                     loaded.append(_task_from_dict(row))
+                changed = changed or bool(row.get("was_working"))
             except Exception:
                 logger.warning("An AI task in the task file was skipped", exc_info=True)
+                changed = True
     with _lock:
         loaded.sort(key=lambda t: t.created)
+        changed = changed or len(loaded) > MAX_TASKS or bool(_tasks)
         for task in loaded[-MAX_TASKS:]:
             _tasks[task.id] = task
         _persist = True
-        _purge_locked()
-        _persist_locked()
+        _purge_locked()  # writes when a task expired
+        if changed:
+            _persist_locked()
         return len(_tasks)
 
 

@@ -259,7 +259,20 @@ def _try_claim_locked() -> RenderRequest | None:
     request.state = "claimed"
     request.claimed_at = _monotonic()
     _cond.notify_all()
+    # Other waiting polls re-time their wait to this claim's return (Spec 138.4 M7).
+    _wake_waiters_locked()
     return request
+
+
+def _recheck_in_locked() -> float | None:
+    """Seconds until the next unacknowledged claim returns to the queue; None when none can."""
+    now = _monotonic()
+    times = [
+        (request.claimed_at or now) + ACK_SECONDS - now
+        for request in _requests.values()
+        if request.state == "claimed" and not request.acknowledged
+    ]
+    return max(0.0, min(times)) if times else None
 
 
 def try_claim() -> RenderRequest | None:
@@ -314,6 +327,7 @@ async def claim_next(wait_seconds: float) -> RenderRequest | None:
             # Register before looking, so a request submitted in between wakes us.
             _waiters.append((loop, future))
             request = _try_claim_locked()
+            recheck = _recheck_in_locked()
         try:
             if request is not None:
                 return request
@@ -321,9 +335,11 @@ async def claim_next(wait_seconds: float) -> RenderRequest | None:
             if remaining <= 0:
                 return None
             try:
-                # Wake at least every RECHECK_SECONDS so an unacknowledged claim
-                # that has gone back to the queue is picked up.
-                await asyncio.wait_for(future, min(remaining, RECHECK_SECONDS))
+                # Wake when an unacknowledged claim goes back to the queue (at most every
+                # RECHECK_SECONDS); with no such claim, only a submit or a claim wakes us
+                # (Spec 138.4 M7: no wake-up every second on an idle queue).
+                timeout = remaining if recheck is None else min(remaining, max(recheck, 0.01), RECHECK_SECONDS)
+                await asyncio.wait_for(future, timeout)
             except asyncio.TimeoutError:
                 if loop.time() < end:
                     continue
@@ -369,6 +385,9 @@ def wait(request: RenderRequest) -> RenderRequest:
 
     A cancelled call (``mcp_calls``) withdraws its request at once; progress events say where it is.
     """
+    from . import mcp_tasks
+
+    mcp_tasks.flush_writes()  # Spec 138.4 M5: current before the app draws
     call = mcp_calls.current()
     hook_id = call.add_hook(lambda: withdraw_for_cancel(request.id)) if call is not None else None
     last_status: tuple[str, str] | None = None

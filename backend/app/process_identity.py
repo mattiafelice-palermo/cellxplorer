@@ -19,16 +19,35 @@ _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _ERROR_INVALID_PARAMETER = 87  # no process has this id
 
 
+_kernel32 = None
+
+
 def _windows_open(pid: int):
+    """Spec 138.4 M7: kernel32 and its signatures are set up once per process."""
+    global _kernel32
     import ctypes
     from ctypes import wintypes
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.OpenProcess.restype = wintypes.HANDLE
-    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-    return kernel32, handle, ctypes, wintypes
+    if _kernel32 is None:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+        kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)
+        ]
+        _kernel32 = kernel32
+    handle = _kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    return _kernel32, handle, ctypes, wintypes
+
+
+def _creation_ticks(kernel32, handle, ctypes, wintypes) -> int | None:
+    created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
+    if not kernel32.GetProcessTimes(handle, *(ctypes.byref(t) for t in (created, exited, kernel, user))):
+        return None
+    return (created.dwHighDateTime << 32) | created.dwLowDateTime
 
 
 def start_token(pid: int | None = None) -> int | None:
@@ -41,11 +60,7 @@ def start_token(pid: int | None = None) -> int | None:
         if not handle:
             return None
         try:
-            created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
-            kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
-            if not kernel32.GetProcessTimes(handle, *(ctypes.byref(t) for t in (created, exited, kernel, user))):
-                return None
-            return (created.dwHighDateTime << 32) | created.dwLowDateTime
+            return _creation_ticks(kernel32, handle, ctypes, wintypes)
         finally:
             kernel32.CloseHandle(handle)
     except Exception:
@@ -72,25 +87,26 @@ def check(pid: int, started: int | None = None) -> str:
 
 
 def _check_windows(pid: int, started: int | None) -> str:
-    import ctypes
-    from ctypes import wintypes
-
     kernel32, handle, ctypes, wintypes = _windows_open(pid)
     if not handle:
         return GONE if ctypes.get_last_error() == _ERROR_INVALID_PARAMETER else UNKNOWN
     try:
         code = wintypes.DWORD()
-        kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
         if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
             return UNKNOWN
         if code.value != _STILL_ACTIVE:
             return GONE
+        # The same handle answers the start time: one OpenProcess per check (Spec 138.4 M7).
+        current = None
+        if started is not None:
+            try:
+                current = _creation_ticks(kernel32, handle, ctypes, wintypes)
+            except Exception:  # as start_token: an unreadable time is no evidence of reuse
+                current = None
     finally:
         kernel32.CloseHandle(handle)
-    if started is not None:
-        current = start_token(pid)
-        if current is not None and current != started:
-            return GONE  # the id was reused by a newer process
+    if started is not None and current is not None and current != started:
+        return GONE  # the id was reused by a newer process
     return ALIVE
 
 
@@ -131,9 +147,6 @@ def _windows_image_path(pid: int) -> str | None:
     try:
         size = wintypes.DWORD(1024)
         buffer = ctypes.create_unicode_buffer(size.value)
-        kernel32.QueryFullProcessImageNameW.argtypes = [
-            wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)
-        ]
         if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
             return None
         return buffer.value

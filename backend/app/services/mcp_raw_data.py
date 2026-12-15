@@ -977,6 +977,9 @@ def _get_raw_data_file(db: Session, args: RawDataFileInput) -> dict:
 
 def _obtain_build(cell_id: int, signature: str, path: Path, pairs: list, meta: dict) -> Build:
     """Join this cell's build, or start one when no other is running; waits within the call's budget."""
+    from . import mcp_tasks
+
+    mcp_tasks.flush_writes()  # Spec 138.4 M5: current before a wait
     call = mcp_calls.current()
     if call is not None:
         call.check()

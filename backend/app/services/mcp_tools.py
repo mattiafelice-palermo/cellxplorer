@@ -112,13 +112,29 @@ class ToolSpec:
         }
 
 
+class _StructuredText(str):
+    """The JSON text of a result's structured values, remembering them (Spec 138.4 M3).
+
+    Lets hidden-name scrubbing write the scrubbed text directly instead of
+    serialising the structured values again only to recognise the text.
+    """
+
+    __slots__ = ("source",)
+
+
+def _structured_text(structured: Any) -> str:
+    text = _StructuredText(json.dumps(structured, ensure_ascii=False))
+    text.source = structured
+    return text
+
+
 def _text_result(structured: dict, *, is_error: bool = False) -> dict:
     # A handler may attach extra MCP content items (images, embedded resources)
     # under "_extra_content"; they are not part of the structured values.
     extra = structured.pop("_extra_content", None) or []
     return {
         "content": [
-            {"type": "text", "text": json.dumps(structured, ensure_ascii=False)},
+            {"type": "text", "text": _structured_text(structured)},
             *extra,
         ],
         "structuredContent": structured,
@@ -402,16 +418,27 @@ _register_source_tools()
 # ------------------------------------------------------------------ dispatch
 
 
+_tool_list_cache: tuple[tuple, list[dict]] | None = None
+
+
 def list_tools() -> list[dict]:
-    return [
-        {
-            "name": spec.name,
-            "description": spec.description,
-            "inputSchema": spec.input_schema(),
-            "annotations": spec.annotations(),
-        }
-        for spec in _TOOLS.values()
-    ]
+    """The tool descriptions, built once per set of registered tools (Spec 138.4 M3).
+
+    Each call returns new dicts over the cached schemas; callers only read them.
+    """
+    global _tool_list_cache
+    key = tuple(id(spec) for spec in _TOOLS.values())
+    if _tool_list_cache is None or _tool_list_cache[0] != key:
+        _tool_list_cache = (key, [
+            {
+                "name": spec.name,
+                "description": spec.description,
+                "inputSchema": spec.input_schema(),
+                "annotations": spec.annotations(),
+            }
+            for spec in _TOOLS.values()
+        ])
+    return [dict(item) for item in _tool_list_cache[1]]
 
 
 def _model_at(model: Any, path: tuple) -> Any:
@@ -800,18 +827,20 @@ def call_tool(
         # Progress and the approval text sent to the client use labels too (Spec 126.14).
         call.scrub = access.scrub_text
     call_token = mcp_calls.CURRENT.set(call)
-    try:
-        with mcp_access.use(access):
-            result, parsed = _dispatch(db, spec, arguments, client_name, session)
-    finally:
-        mcp_calls.CURRENT.reset(call_token)
-        mcp_calls.close_call(call)
-    real_result = result
-    result = _scrub_result(access, result, name)
-    # A cancelled call's reply is dropped by the bridge: nothing was sent, so nothing is recorded as sent.
-    _record_visibility(
-        spec, arguments or {}, parsed, result, session, sent=not (call and call.cancelled), real_result=real_result
-    )
+    # One tasks.json write per call, or before any wait the scientist could watch (Spec 138.4 M5).
+    with mcp_tasks.batched_writes():
+        try:
+            with mcp_access.use(access):
+                result, parsed = _dispatch(db, spec, arguments, client_name, session)
+        finally:
+            mcp_calls.CURRENT.reset(call_token)
+            mcp_calls.close_call(call)
+        real_result = result
+        result = _scrub_result(access, result, name)
+        # A cancelled call's reply is dropped by the bridge: nothing was sent, so nothing is recorded as sent.
+        _record_visibility(
+            spec, arguments or {}, parsed, result, session, sent=not (call and call.cancelled), real_result=real_result
+        )
     return result
 
 
@@ -830,7 +859,9 @@ def _scrub_result(access: mcp_access.Access, result: dict, tool: str = "") -> di
     for item in result.get("content") or []:
         if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str):
             text = item["text"]
-            if isinstance(structured, (dict, list)) and text == json.dumps(structured, ensure_ascii=False):
+            if isinstance(structured, (dict, list)) and (
+                getattr(text, "source", None) is structured or text == json.dumps(structured, ensure_ascii=False)
+            ):
                 text = json.dumps(scrubbed, ensure_ascii=False)
             else:
                 text = access.scrub_text(text)

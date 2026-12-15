@@ -1407,6 +1407,48 @@ afterwards; the comparison includes dtypes, index, NaN positions, the sign of ze
 Measure with `python scripts/benchmark_spec138_2.py discovery|catalog|query|watch`. Set `CX_BENCH_TREE` to an
 exported older tree to compare.
 
+## Startup imports and the installer (Spec 138.3)
+
+- **Alembic loads only to migrate.** `migrations/registry.py` lists each revision's identifiers and module name
+  and imports a revision module only through `MigrationRevision.module`. The revision modules import Alembic
+  (about 1.8 s of `import app.main` on the owner's PC). `_bundled_modules()` keeps static imports for
+  PyInstaller and is never called. `database_migrations` imports Alembic inside `_apply_migrations`. A new
+  revision goes in both places; `tests/test_database_migrations.py` checks the identifiers against the modules,
+  and that a current database imports neither Alembic nor a revision.
+- **Keep `pyarrow.dataset` and Acero in the bundle.** `pd.read_parquet` → `pyarrow.parquet.read_table` imports
+  `pyarrow.dataset` at runtime, and `arrow_dataset.dll` loads `arrow_acero.dll`. Only modules nothing imports at
+  runtime may be excluded (`unittest` and `pydoc_data` are).
+- **`openpyxl` warm-up stays.** `maccor_records` and `neware_excel` import it at module level and `parsing`
+  imports `maccor_records`, so every first preview, hint or inspection needs it. It costs about 0.9 s and 7 MiB
+  of private memory, paid after the API listens.
+- **Release executable profile.** `[profile.release]` stays fast to build (`lto = "off"`, incremental). The
+  release workflow's two packaging steps, and `build-app.ps1 -Distribution`, set `CARGO_PROFILE_RELEASE_*` for
+  thin LTO, stripped symbols, one codegen unit and no incremental build. The preflight Rust cache does not use them.
+- **Installer compression stays `/SOLID lzma`.** Measured with `scripts/benchmark_installer_compression.py`:
+  zlib extracts about 4× faster (3.7 s against 14.4 s) but the setup grows from 58 MB to 74 MB.
+
+## AI connection latency (Spec 138.4)
+
+- **Technique from the index.** `mcp_discovery.cell_facts` reads the technique by source id with
+  `database_maintenance.picker_technique_sql`, so `ix_source_files_picker` answers it. A bound-parameter
+  `json_extract` on `header_meta` parses every header document.
+- **Bulk loads must be held.** The ORM identity map is weak: objects loaded only to warm it (`load_cells`,
+  `preload_cell_sources`) are dropped before the next `db.get` unless the caller keeps a reference.
+- **One serialisation per result.** `_text_result` returns a `_StructuredText` that remembers its structured
+  values, so `_scrub_result` re-serialises only the scrubbed values. `mcp_sent_record.json_size` equals
+  `len(json.dumps(..., ensure_ascii=True, separators=(",", ":"), default=str))` without serialising base64 figures.
+- **Waiting without resources.** `/calls/{id}/events` closes its session after the key check and awaits
+  `mcp_calls.events_waiting`; every change to a call wakes thread and loop waiters through `_notify_locked`. The
+  bridge opens `/events` only after 60 ms, reuses one keep-alive connection per thread (replaced after 2 s idle,
+  inside uvicorn's 5 s keep-alive) and caches `connector.json` by size and `mtime_ns`.
+- **Task file.** `mcp_tools.call_tool` runs inside `mcp_tasks.batched_writes()`. A new wait inside a tool must
+  call `mcp_tasks.flush_writes()` first, so the file is never older than what the scientist can see.
+- **Hidden names.** The real-name → label mapping is cached on `library_generation.database_key`. A session with
+  uncommitted edits reads afresh. `mcp_access.shared()` lets several reads in one request (`list_resources`) use
+  one policy; each gets a copy with its own `keep`.
+
+Measure with `python scripts/benchmark_spec138_4.py`, and `CX_BENCH_TREE` for an older tree.
+
 ## Frontend startup summaries
 
 `frontend/src/startupQueryPersistence.ts` persists only compact navigation summaries:
