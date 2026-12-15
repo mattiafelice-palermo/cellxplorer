@@ -37,6 +37,7 @@ from app.routers import beta_bootstrap as bootstrap_router
 from app.services import beta_bootstrap
 from app.services.database_identity import DATABASE_INSTANCE_ID_KEY
 from app.services.database_migrations import migrate_database
+from tests.migrated_schema import migrated_library_bytes
 from app.services.scientific_preparation import SCIENTIFIC_PREPARATION_KEY
 
 
@@ -71,14 +72,8 @@ def _create_database_from_template(root: Path, template: bytes) -> tuple[session
 class AlphaBootstrapTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls._template_directory = TemporaryDirectory(
-            prefix="cellxplorer-alpha-schema-template-"
-        )
-        cls.addClassCleanup(cls._template_directory.cleanup)
-        template_root = Path(cls._template_directory.name) / "template"
-        _, engine = _create_migrated_database(template_root)
-        engine.dispose()
-        cls._template = (template_root / "cellxplorer.db").read_bytes()
+        # Migrated once per code version by the real migration path.
+        cls._template = migrated_library_bytes(_create_migrated_database)
 
     def setUp(self):
         self._tmpdir = TemporaryDirectory()

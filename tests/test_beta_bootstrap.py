@@ -24,6 +24,7 @@ from app.routers import beta_bootstrap as beta_bootstrap_router
 from app.services import beta_bootstrap
 from app.services.scientific_preparation import SCIENTIFIC_PREPARATION_KEY
 from app.services.database_migrations import migrate_database
+from tests.migrated_schema import migrated_library_bytes
 
 
 def _create_migrated_database(root: Path) -> tuple[sessionmaker, object]:
@@ -63,16 +64,10 @@ class BetaBootstrapTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls._schema_template_directory = TemporaryDirectory(
-            prefix="cellxplorer-beta-schema-template-"
-        )
-        cls.addClassCleanup(cls._schema_template_directory.cleanup)
-        template_root = Path(cls._schema_template_directory.name) / "template"
-        _, template_engine = _create_migrated_database(template_root)
-        template_engine.dispose()
-        # The migration path above is the source of truth for this immutable
-        # setup input. Each test still receives a fresh writable database file.
-        cls._current_schema_template = (template_root / "cellxplorer.db").read_bytes()
+        # The migration path is the source of truth for this immutable setup
+        # input, migrated once per code version. Each test still receives a
+        # fresh writable database file.
+        cls._current_schema_template = migrated_library_bytes(_create_migrated_database)
 
     def setUp(self):
         self._tmpdir = TemporaryDirectory()
