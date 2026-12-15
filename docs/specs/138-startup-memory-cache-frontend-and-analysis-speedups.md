@@ -1,6 +1,6 @@
 # Spec 138 — Startup Memory, Maintenance Short-Circuit, Bootstrap Status, Frontend Boot Split & Cycle-Energy Compute Speedups
 
-**Status:** Approved with amendments A1–A4 (owner review, 2026-12-15); implementation on `feature/perf-batch-138`
+**Status:** Implemented on `feature/perf-batch-138` (approved with amendments A1–A4, owner review 2026-12-15); awaiting review, not merged
 **Base commit:** `main` @ `91ee47c4` (`0.29.0-alpha.99`)
 **Target branch:** `feature/perf-batch-138` (branch from `main`; do **not** merge automatically — push branch for review after preflight passes)
 **Scope:** Five targeted, 100% parity-preserving optimizations (**D1–D5**) selected by the owner after full-app profiling.
@@ -281,44 +281,61 @@ Save baseline numbers into this spec (or commit alongside the parity harness) be
 
 ---
 
-## P0 baseline (recorded 2026-12-15 on `main` code, 16 logical CPUs)
+## Results (measured 2026-12-15, 16 logical CPUs, on mains power)
 
-Measured with `scripts/benchmark_spec138.py` in disposable folders; the parity snapshot with
-`scripts/capture_analysis_parity.py` (40 outcomes: 4 cohorts × 10 entry points). Two captures on
-`main` were identical after replacing the disposable data folder with `<DATA>`; no entry point
-raised, so the DCIR missing-data error of the open review finding is not reached by these
-cohorts (a missing-cache member and a chain with one missing source produce `cache_missing` /
-`continuation_source_missing` notices instead).
+Measured with `scripts/benchmark_spec138.py` in disposable folders, running `main` (`91ee47c4`) and
+the branch alternately, two rounds each; the figures are the mean of the two rounds. The first P0
+capture was taken on battery power, where every time was about 2–3× longer; it was discarded and
+the baseline repeated on mains power so both columns share the same conditions.
 
-| Item | Baseline |
-|---|---|
-| D1 backend process (`app.main` + NumPy/PyArrow) | 585.7 MB private, 125.2 MB working set, 22 threads, `pyarrow.cpu_count()` 16 |
-| D1 one `time_capacity_workers` child | 508.9 MB private, 41.5 MB working set, 20 threads, `pyarrow.cpu_count()` 16 |
-| D2 `enforce_scientific_limit`, 300 online sources / 120 cached, under budget | 229.2 ms, 2 SQL statements (selecting `header_meta`), 300 source stats |
-| D2 same, over budget | 221.2 ms, 2 SQL statements, 300 source stats |
-| D3 Beta status, acknowledged, 12.2 MB source library with WAL | 178.6 ms; per call 1 snapshot copy, 1 integrity check, 1 pristine check |
-| D3 Alpha status, same | 335.3 ms; per call 2 snapshot copies, 2 integrity checks, 1 pristine check |
-| D4 `dist/index.html` | 1 script + 67 modulepreloads, 6,212,115 B boot JS (Plotly preloaded: True) |
+The parity snapshot (`scripts/capture_analysis_parity.py`, 40 outcomes: 4 cohorts × 10 entry
+points) was captured twice on `main`; the two captures were identical after replacing the
+disposable data folder with `<DATA>`. The branch compares equal to it: **40 outcomes, 0 differ**.
+No entry point raised, so the DCIR missing-data error of the open review finding is not reached by
+these cohorts (a missing-cache member and a chain with one missing source produce
+`cache_missing` / `continuation_source_missing` notices instead); it is unchanged by this spec.
 
-D5, 10 Cells cloned from `dcir_source.ndax` (ms; warm = median of 7 after one cold call; SQL per call):
+| Item | `main` (before) | Branch (after) |
+|---|---|---|
+| D1 backend process (`app.main` + NumPy/PyArrow) | 585.7 MB private, 125.3 MB working set, 22 threads | 103.6 MB private, 124.4 MB working set, 7 threads |
+| D1 one `time_capacity_workers` child | 509.0 MB private, 41.5 MB working set, 20 threads | 26.8 MB private, 40.5 MB working set, 5 threads |
+| D1 `pyarrow.cpu_count()` / `OMP_NUM_THREADS` | 16 / unset | 16 / unset (backend and child) |
+| D2 `enforce_scientific_limit`, 300 online sources / 120 cached, under budget | 86.7 ms, 2 SQL (selecting `header_meta`), 300 stats | 20.5 ms, 0 SQL, 0 stats |
+| D2 same, over budget (7.7 MB removed in both) | 94.0 ms, 2 SQL (selecting `header_meta`), 300 stats | 31.9 ms, 2 scalar SQL, 117 stats |
+| D3 Beta status, acknowledged, 12.2 MB source library with WAL | 48.8 ms; per call 1 snapshot copy, 1 integrity check | deferred (launch): 0.4 ms, no copy or check; full: first 56 ms, then 0.9 ms (cached) |
+| D3 Alpha status, same | 101.8 ms; per call 2 snapshot copies, 2 integrity checks | deferred (launch): 0.5 ms, no copy or check; full: first 90 ms, then 1.2 ms (cached) |
+| D4 `dist/index.html` | 1 script + 67 modulepreloads, 6,212,115 B boot JS, Plotly preloaded | 1 script + 91 modulepreloads, 841,744 B boot JS, Plotly not preloaded |
 
-| Family | Cold | Warm | SQL |
-|---|---|---|---|
-| `cycles` | 1422.1 | 1323.0 | 73 |
-| `cycle_energy` | 1304.2 | 1393.2 | 73 |
-| `cycle_throughput` | 1501.2 | 1577.2 | 73 |
-| `diagnostic_cycles` | 1981.3 | 1947.4 | 73 |
-| `time_capacity` | 1048.6 | 1218.1 | 37 |
-| `charge_balance` | 3362.2 | 3075.8 | 83 |
-| `dcir` | 1153.4 | 627.8 | 46 |
-| `rate_capability` | 2396.2 | 2655.6 | 37 |
-| `chargeability` | 110.4 | 123.6 | 37 |
+D4 preloads more, smaller files: shared code that used to sit inside large eager chunks is now split
+into its own small chunks. The spec's target is the eager byte count (< 1.8 MB), which `vite build`
+now enforces; the preload count was not a target.
 
-Under `cProfile`, one 10-Cell Cycles call spends 61% in `cycle_energy.resolve` (`iterrows`,
-`.at[]`), 8% in `stitch_cycles`. Absolute times on this machine are about 3× the spec's
-profiling machine; the before/after comparison uses the same machine and script.
+D5, 10 Cells cloned from `dcir_source.ndax` (ms; warm = median of 7 after one cold call; SQL
+statements per call):
 
----
+| Family | Cold | Warm | Warm change | SQL |
+|---|---|---|---|---|
+| `cycles` | 648 → 302 | 530 → 249 | −53% | 73 → 24 |
+| `cycle_energy` | 506 → 255 | 521 → 246 | −53% | 73 → 24 |
+| `cycle_throughput` | 495 → 244 | 500 → 241 | −52% | 73 → 24 |
+| `diagnostic_cycles` | 568 → 239 | 576 → 280 | −51% | 73 → 24 |
+| `time_capacity` | 454 → 550 | 425 → 457 | +7%, noise | 37 → 18 |
+| `charge_balance` | 1155 → 1133 | 1140 → 1133 | −1% | 83 → 44 |
+| `dcir` | 254 → 281 | 264 → 269 | +2% | 46 → 27 |
+| `rate_capability` | 1026 → 1087 | 1051 → 1128 | +7%, noise | 37 → 18 |
+| `chargeability` | 53 → 35 | 44 → 44 | 0% | 37 → 18 |
+
+Single runs on this machine vary by about ±10%. A separate interleaved check with 15 warm calls per
+run gave `time_capacity` 595 / 606 ms on `main` against 551 / 639 ms on the branch, and
+`rate_capability` 1466 / 1418 ms against 1567 / 1338 ms: no consistent direction.
+
+The four Cycles-family entry points halve. The **< 100 ms warm target is not met**: the spec's
+profile attributed about 60% of the time to `cycle_energy.resolve`, which is now gone from the
+profile. What remains is Parquet reads (`cache.load_cycles`), pandas column insertion in
+`stitch.apply_cycle_mapping`, `add_derived_columns` and `cycle_throughput`, and, for
+`time_capacity`, `charge_balance` and `rate_capability`, each family's own algorithm
+(`rate_capability.extract_pair_executions` alone is about 40% of its time). None of these is in
+D5's list of changes.
 
 ## Amendments (owner review, 2026-12-15)
 

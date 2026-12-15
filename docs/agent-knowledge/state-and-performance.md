@@ -1272,6 +1272,75 @@ its space changes only these attributes and the pinned/unpinned bits, never size
   `OFFLINE` on an ordinary file, which the app treats the same way. Ask the owner before writing
   into their OneDrive.
 
+## Startup memory, bootstrap status, boot bundle and compute (Spec 138)
+
+**BLAS threads (D1).** `backend/app/main.py` and `packaging/backend_entry.py` set
+`OPENBLAS_NUM_THREADS=1` and `MKL_NUM_THREADS=1` with `os.environ.setdefault` before
+anything imports NumPy, so an explicit user value still wins. Each OpenBLAS thread reserves
+tens of MB of private memory and the backend's NumPy work is element-wise, so one thread
+costs nothing. Never set `OMP_NUM_THREADS` or `OMP_THREAD_LIMIT`: Apache Arrow sizes its
+global CPU pool from them, and a value of 1 makes every Parquet read in the app
+single-threaded. `pyarrow.cpu_count()` must stay the machine's count in the backend and in
+a spawned `time_capacity_workers` child (`tests/test_startup_import_is_light.py`). Worker
+processes inherit the environment, so no per-worker setting is needed.
+
+**Scientific cache budget (D2).** `enforce_scientific_limit` measures the cache folders
+first and returns before any source query when the total is within budget. Over budget, it
+asks only about the hashes it found on disk, with scalar columns (never `header_meta`), in
+`IN` batches, and checks source availability lazily, oldest first, only until enough has
+been removed. Network sources are stated through `source_location.recent_network_stat`
+(the shared bounded pool), never one serial round trip each. Startup and the five-minute
+maintenance pass close the policy-read session before the budget scan
+(`_enforce_in_own_session`), so a scan within budget holds no database connection. Online-only cloud placeholders are still never read or downloaded, and
+`retained_hashes` and pending preparations stay protected.
+
+**Alpha/Beta status (D3).** `GET /api/{alpha|beta}-bootstrap/status?defer_source_inspection=true`
+skips the source-library inspection only when setup is plainly complete: acknowledged for
+this install, no apply failure, no outstanding stage and a readable marker. In every other
+case it fails closed to the full status. A deferred response leaves the source fields
+`null` and sets `sourceInspectionDeferred: true`; the frontend asks for deferral only when
+the setup gate is not required on this launch (`bootstrapStatusPath` in
+`betaBootstrapPolicy.ts`), and the choice screen, which reads those fields, is never
+reached from a deferred response. A full inspection opens the source database read-only
+once (`_inspect_database_direct`), sees un-checkpointed WAL content, and is cached by path,
+channel, destination, schema revisions and the size and modification time of the
+database and its `-wal`, `-shm` and `-journal` files. Any change re-inspects.
+`clear_inspection_cache` is the module's `reset_for_tests`. Staging a copy still runs its
+own integrity check on the staged copy.
+
+**Boot bundle (D4).** `vite build` fails when `dist/index.html` preloads a lazy-only chunk
+(Plotly, `AnalysisEditor`, `StepsPlotCard`, the `Plot` component, the closed dialogs) or
+more than 1.8 MB of JavaScript in total (`frontend/src/bootBundlePolicy.ts`, the
+`bootBundleBudget` plugin in `vite.config.ts`). Raising the limit or removing a pattern
+needs a reason in the change. Two kinds of leak to watch for: a constant imported from a
+heavy module (the MCP settings query key now lives in `features/mcp/mcpQueryKeys.ts`), and
+a component that is always mounted but whose work only starts later (`McpRenderHost` is a
+small watcher; drawing lives in `McpRenderRuntime.ts`, imported when the AI connection is
+on and on the first request, and a failed load fails that request with a message).
+Closed dialogs use `preloadable()` from `preloadableLazy.tsx` (listed in
+`closedDialogs.ts`): before the chunk arrives the dialog renders inside `Suspense`; once
+preloaded, it renders directly, with no Suspense boundary and the same Mantine
+transition. `App.tsx` preloads them at idle together with `prefetchAnalysisEditor()`, so a
+first Ctrl+K opens synchronously. Dialogs that mount only when opened use
+`useMountedOnceOpened`, called before any early return.
+
+**Analysis compute (D5).** `cycle_energy.resolve` reads its columns once and runs on plain
+lists (`_resolve_columnar`); per-row pandas access remains only where verified GCPL
+evidence is written. Frames it cannot read column-wise (duplicate labels, rows missing from
+the cumulative inputs, or a write into an absent column) keep the original row loop
+(`_resolve_rows`), which defines the semantics. A one-source stitch skips `pd.concat` and,
+when source cycles already ascend, the identity sort. `resolve_selection` loads Cells and
+replicate groups with their links in one query per kind, then still asks `db.get` for each
+reference so missing references behave as before. The session's identity map holds rows
+weakly, so the prefetched rows must stay referenced while resolving: discarding the query
+result let them be collected and brought back the per-row selects. Every family compute
+and the Time/Capacity worker path resolve once and pass the result to
+`ensure_canonical_cycling_available(..., resolved=...)`. Check any change here with
+`python scripts/capture_analysis_parity.py --compare <snapshot>` (four cohorts × ten entry
+points) against a snapshot captured on `main`, and time it with
+`python scripts/benchmark_spec138.py d5`. Single runs on a laptop vary by about 30%, so
+compare interleaved runs of both trees.
+
 ## Frontend startup summaries
 
 `frontend/src/startupQueryPersistence.ts` persists only compact navigation summaries:

@@ -354,6 +354,9 @@ Cellxplorer/
 │   ├── src/
 │   │   ├── main.tsx, App.tsx, app.css
 │   │   ├── apiAuth.ts              Window-token header for every API request (Spec 126.14)
+│   │   ├── bootBundlePolicy.ts     Boot bundle check vite build runs: no lazy-only chunk, at most 1.8 MB (Spec 138)
+│   │   ├── preloadableLazy.tsx     Lazy component that renders directly once preloaded; mount-once-opened hook (Spec 138)
+│   │   ├── closedDialogs.ts        Closed dialogs loaded lazily and preloaded at idle (Spec 138)
 │   │   ├── api.ts                  Typed backend client
 │   │   ├── components/             Reusable UI and analysis/cell components
 │   │   │   ├── AiConnectionSettings.tsx  Settings → AI connection tab: access, clients, setup (Specs 126.1/126.14)
@@ -394,7 +397,8 @@ Cellxplorer/
 │   │   │   │                       task copy and visibility policy (Specs 126.3/126.12)
 │   │   │   │                       and AiSessions.tsx sessions, grants and Revoke (Specs 126.5/126.20); mcpAccessPolicy.ts (Spec 126.14); mcpConnectPolicy.ts (choice list and default connection name, Spec 126.16);
 │   │   │   │                       AiHelp.tsx and mcpHelpContent.ts, the "How it works" help of Settings → AI connection (Spec 126.15);
-│   │   │   │                       mcpAxisRange.ts, points a drawn figure leaves outside a manual axis range (Spec 126.18)
+│   │   │   │                       mcpAxisRange.ts, points a drawn figure leaves outside a manual axis range (Spec 126.18);
+│   │   │   │                       McpRenderHost.tsx watcher and lazy McpRenderRuntime.ts drawing, mcpQueryKeys.ts (Spec 138)
 │   │   │   └── analyses/
 │   │   │       ├── database/       Analysis Database collection and preview workflow
 │   │   │       ├── editor/
@@ -499,6 +503,7 @@ Cellxplorer/
 │                                   cellPickerColumns, plotToolbar, plotNavigation, plotEditTargets, sampleFolders and
 │                                   sampleRowDrawing tests (Spec 133)
 │                                   displayQuality.test.ts (device tiers, budget and box zoom, Spec 135.2)
+│                                   bootBundlePolicy.test.ts and preloadableLazy.test.ts (Spec 138)
 ├── tests/                          Python backend and domain tests
 │   ├── test_time_budget.json       Per-test (100 ms) and per-module (2 s) time budget and its justified exceptions (Spec 134)
 │   ├── biologic_mpr_fixture.py     Synthetic BioLogic MPR/GCPL byte fixtures (Specs 041.1/041.2)
@@ -583,6 +588,7 @@ Cellxplorer/
 │   │                               folder resolver, parse workers, inspection copy pool and trust (Spec 128.2)
 │   ├── test_cell_picker_columns.py Cell adder optional columns: values, batched queries, no header reads (Spec 133)
 │   ├── test_sample_folders.py      Sample folders: storage, deletion strip, portable remap, MCP names, cache identity (Spec 133)
+│   ├── test_analysis_compute_speed.py Column-wise cycle energy, one-source stitch and one selection walk equal the originals (Spec 138 D5)
 │   ├── test_library_database.py    Cell-list query parity, covering-index plans, migrations 0008/0009, picker tail mtimes, freelist maintenance (Specs 128/128.1)
 │   ├── test_data_path_length.py    Data-folder path-length check and the test runner's short data root (Spec 128)
 │   ├── test_cloud_files.py         Online-only placeholders: no reads in indexing, hints, listing or source checks (Spec 129)
@@ -695,6 +701,8 @@ Cellxplorer/
 │   ├── profile_check_and_update.py  Disposable 72-Cell library: Check and update of grown network sources and reopening analyses, per-phase time/CPU/stack profile and file-info check call sites (Specs 132.2/132.3)
 │   ├── profile_incremental_build.py Disposable grown-source builds: full vs incremental per stage, prototype and implementation parity (Spec 132.4)
 │   ├── capture_import_search_parity.py Captures the indexing parity snapshot on a reference commit (Spec 127)
+│   ├── capture_analysis_parity.py   All-family analysis JSON snapshot over four cohorts, --write / --compare (Spec 138)
+│   ├── benchmark_spec138.py         Disposable startup memory, cache budget, bootstrap status, boot bundle and compute benchmark (Spec 138)
 │   ├── profile_import_search_filters.py Disposable whole-catalog filter/relationship benchmark (Spec 064)
 │   ├── smoke_import_search.py       Frozen-backend indexing/recovery smoke in disposable data
 │   ├── profile_time_capacity_path.py Indexed versus legacy Time/Capacity path profiler (Spec 050.3)
