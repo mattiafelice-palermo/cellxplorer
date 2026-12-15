@@ -38,7 +38,7 @@ summarizes their accumulated changes since published Alpha.3.
 
 - The app starts with much less memory: the backend and each Time/Capacity helper no longer reserve a large math thread pool, while Parquet reads keep using every core.
 - Alpha and Beta open faster once setup is complete: the launch check no longer re-examines the previous library, and full checks reuse their result until that library changes.
-- The first screen loads about 0.8 MB of script instead of 6.2 MB. Plots, the analysis editor and dialogs load in the background after startup, and Ctrl+K and other dialogs still open at once.
+- The first screen loads about 0.8 MB of script instead of 6.2 MB. Plots, the analysis editor and dialogs load in the background a few seconds after startup.
 - Cycles, Cycle energy, Cycle throughput and Diagnostic cycles analyses compute faster for many Cells, with identical results.
 - Cache size checks return immediately while the cache is within its limit and check only the sources they may remove.
 

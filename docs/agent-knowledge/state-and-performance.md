@@ -1281,8 +1281,10 @@ tens of MB of private memory and the backend's NumPy work is element-wise, so on
 costs nothing. Never set `OMP_NUM_THREADS` or `OMP_THREAD_LIMIT`: Apache Arrow sizes its
 global CPU pool from them, and a value of 1 makes every Parquet read in the app
 single-threaded. `pyarrow.cpu_count()` must stay the machine's count in the backend and in
-a spawned `time_capacity_workers` child (`tests/test_startup_import_is_light.py`). Worker
-processes inherit the environment, so no per-worker setting is needed.
+a spawned `time_capacity_workers` child; `python scripts/benchmark_spec138.py d1` reports
+both, with each process's memory and threads. `tests/test_startup_import_is_light.py` checks
+the variables a fresh backend process starts with. Worker processes inherit the
+environment, so no per-worker setting is needed.
 
 **Scientific cache budget (D2).** `enforce_scientific_limit` measures the cache folders
 first and returns before any source query when the total is within budget. Over budget, it
@@ -1319,10 +1321,14 @@ small watcher; drawing lives in `McpRenderRuntime.ts`, imported when the AI conn
 on and on the first request, and a failed load fails that request with a message).
 Closed dialogs use `preloadable()` from `preloadableLazy.tsx` (listed in
 `closedDialogs.ts`): before the chunk arrives the dialog renders inside `Suspense`; once
-preloaded, it renders directly, with no Suspense boundary and the same Mantine
-transition. `App.tsx` preloads them at idle together with `prefetchAnalysisEditor()`, so a
-first Ctrl+K opens synchronously. Dialogs that mount only when opened use
-`useMountedOnceOpened`, called before any early return.
+preloaded, it renders directly, with no Suspense boundary. `App.tsx` preloads them at idle
+after the first screen (about 2 s after the database is ready), together with
+`prefetchAnalysisEditor()`; from then on a first Ctrl+K opens synchronously, while one
+pressed earlier waits for the chunk. The update and Beta-install dialogs were always
+mounted before and now mount on first open (`useMountedOnceOpened`, called before any early
+return). Mantine's Modal plays its enter transition and records where to return focus only
+when `opened` changes, never at mount, so those two are wrapped in `openAfterMount`: they
+commit closed once, then open.
 
 **Analysis compute (D5).** `cycle_energy.resolve` reads its columns once and runs on plain
 lists (`_resolve_columnar`); per-row pandas access remains only where verified GCPL

@@ -1,9 +1,10 @@
 // Spec 138 D4: dialogs that start closed stay out of the boot bundle. Their
 // chunks are fetched at idle after the first screen (`preload`), so opening one
-// later renders at once, exactly as a static import did: same component, same
-// Mantine transition, no fallback frame.
+// later renders at once, as a static import did: same component, no fallback
+// frame. A dialog that main kept mounted while closed and now mounts on first
+// open is wrapped in `openAfterMount`, so its Mantine transition still plays.
 
-import { lazy, Suspense, useState, type ComponentType } from "react";
+import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
 
 export interface Preloadable<P extends object> {
   /** Renders the component; until its chunk arrives, nothing (a closed dialog). */
@@ -39,6 +40,21 @@ export function preloadable<P extends object>(load: () => Promise<ComponentType<
     );
   }
   return { Component: PreloadableComponent, preload };
+}
+
+/**
+ * Renders a dialog closed on its first commit and open from the next, when
+ * asked to open. Mantine's Modal plays its enter transition and records the
+ * element to return focus to only when `opened` changes, never at mount, so a
+ * dialog first mounted already open would otherwise appear without either.
+ */
+export function openAfterMount<P extends { opened: boolean }>(Dialog: ComponentType<P>): ComponentType<P> {
+  function OpenAfterMount(props: P) {
+    const [mountedClosed, setMountedClosed] = useState(false);
+    useEffect(() => setMountedClosed(true), []);
+    return <Dialog {...props} opened={props.opened && mountedClosed} />;
+  }
+  return OpenAfterMount;
 }
 
 /**

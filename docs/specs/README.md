@@ -5,6 +5,7 @@
   single-threaded BLAS (backend private memory 586 → 104 MB), budget-first scientific cache enforcement, fast acknowledged
   Alpha/Beta status, a 0.8 MB boot bundle instead of 6.2 MB and Cycles-family compute halved, with all-family results
   unchanged. Approved with amendments A1–A4 (owner review, 2026-12-15).
+  Review document: [Review 1](reviews/138-startup-memory-cache-frontend-and-analysis-speedups-review.md).
 
 - [137 — Plot navigation, axis ranges, search refresh and Processing failures](137-plot-navigation-and-search-refresh.md).
   **Follow-up on `codex/137-cumulative-review`.** Cancel and size zoom boxes precisely, isolate current ranges, allow signed bounds,

@@ -1,7 +1,7 @@
 // Spec 138 D4: dialogs that start closed, loaded on demand and prefetched at
 // idle after the first screen (App.tsx) so the first open is instant.
 
-import { preloadable } from "./preloadableLazy";
+import { openAfterMount, preloadable } from "./preloadableLazy";
 
 export const CommandPaletteDialog = preloadable(() =>
   import("./components/CommandPalette").then((module) => module.CommandPalette),
@@ -12,11 +12,13 @@ export const DiagnosticsDialog = preloadable(() =>
 export const ActivityCenterDialog = preloadable(() =>
   import("./components/ActivityCenter").then((module) => module.ActivityCenter),
 );
+// These two were always mounted before Spec 138 and now mount when first
+// opened; `openAfterMount` keeps their opening transition and focus return.
 export const AppUpdateDialog = preloadable(() =>
-  import("./components/AppUpdateModal").then((module) => module.AppUpdateModal),
+  import("./components/AppUpdateModal").then((module) => openAfterMount(module.AppUpdateModal)),
 );
 export const BetaInstallDialog = preloadable(() =>
-  import("./components/BetaInstallModal").then((module) => module.BetaInstallModal),
+  import("./components/BetaInstallModal").then((module) => openAfterMount(module.BetaInstallModal)),
 );
 
 const CLOSED_DIALOGS = [

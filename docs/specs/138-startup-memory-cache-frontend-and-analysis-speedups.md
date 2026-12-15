@@ -1,6 +1,7 @@
 # Spec 138 — Startup Memory, Maintenance Short-Circuit, Bootstrap Status, Frontend Boot Split & Cycle-Energy Compute Speedups
 
 **Status:** Implemented on `feature/perf-batch-138` (approved with amendments A1–A4, owner review 2026-12-15); awaiting review, not merged
+**Review document:** [Review 1](reviews/138-startup-memory-cache-frontend-and-analysis-speedups-review.md)
 **Base commit:** `main` @ `91ee47c4` (`0.29.0-alpha.99`)
 **Target branch:** `feature/perf-batch-138` (branch from `main`; do **not** merge automatically — push branch for review after preflight passes)
 **Scope:** Five targeted, 100% parity-preserving optimizations (**D1–D5**) selected by the owner after full-app profiling.

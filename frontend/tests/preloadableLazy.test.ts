@@ -54,3 +54,23 @@ test("a dialog mounts when it first opens and stays mounted after it closes", ()
   assert.equal(hook(false, true), true);
   assert.deepEqual(updates, [true]);
 });
+
+test("a dialog first mounted open is committed closed once, then opened", () => {
+  let mountedClosed = false;
+  const effects: Array<() => void> = [];
+  const react = {
+    ...React,
+    useState: () => [mountedClosed, (next: boolean) => { mountedClosed = next; }],
+    useEffect: (effect: () => void) => effects.push(effect),
+  };
+  const exports: any = {};
+  runInNewContext(js, { exports, require: (name: string) => (name === "react" ? react : require(name)) });
+  const Dialog = (props: { opened: boolean }) => props;
+  const Wrapped = exports.openAfterMount(Dialog);
+  // Mantine sees opened false -> true, so its transition and focus capture run.
+  assert.equal(Wrapped({ opened: true, title: "Update" }).props.opened, false);
+  assert.equal(Wrapped({ opened: true, title: "Update" }).props.title, "Update");
+  effects[0]();
+  assert.equal(Wrapped({ opened: true }).props.opened, true);
+  assert.equal(Wrapped({ opened: false }).props.opened, false);
+});
