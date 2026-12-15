@@ -504,6 +504,8 @@ class CacheMaintenanceTests(unittest.TestCase):
     def test_network_sources_are_checked_through_the_shared_stat_pool(self):
         from app.services import network_paths, source_location
 
+        # The shared stat pool remembers recent answers; leave it as found.
+        self.addCleanup(source_location.forget_recent_stats)
         with TemporaryDirectory() as folder:
             root = Path(folder)
             db, hashes, cache_root, _statements = self._budget_library(root)

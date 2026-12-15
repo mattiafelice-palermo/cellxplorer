@@ -8,7 +8,7 @@ An independent read-only review (Opus 5.5, extra-high effort) covered `main...fe
 at `b9df9df9`. It found no high-severity issue, one medium and six lows. Following the review
 triage rule, the medium (in scope: amendment A4) is fixed. The lows are listed for the owner and
 left unfixed, except where they showed that this branch's documentation overstated something;
-that wording was corrected.
+that wording was corrected, and except for one low that turned out to block preflight (item 3).
 
 The reviewer checked these areas and found them correct:
 
@@ -59,9 +59,11 @@ diagnostics, Activity) were already mounted only when open on `main` and are unc
    Possible fix: preload the small dialog chunks on the first idle callback, keeping the delay for
    the editor and Plotly. The knowledge base and CHANGELOG wording now state this window instead
    of claiming an instant first open.
-3. **`test_network_sources_are_checked_through_the_shared_stat_pool` leaves state behind.** It
-   leaves five entries in `source_location._recent_stats` (the runner warns about it).
-   Possible fix: `addCleanup(source_location.forget_recent_stats)`, or a `reset_for_tests` hook.
+3. **`test_network_sources_are_checked_through_the_shared_stat_pool` left state behind (fixed).**
+   It left five entries in `source_location._recent_stats`. Every later module in the same worker
+   then reported that as a leak, and preflight refused to certify the run ("Preflight evidence
+   could not be verified") although every test passed. Because it blocked a clean preflight, it was
+   fixed instead of deferred: the test now ends with `forget_recent_stats`.
 4. **An older test's patch no longer does anything for the budget path.**
    `tests/test_cache_maintenance.py` (around line 354) patches `_source_labels`, which
    `enforce_scientific_limit` no longer calls. The `MagicMock` session only makes the new queries
