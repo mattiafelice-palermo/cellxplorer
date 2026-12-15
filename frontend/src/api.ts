@@ -299,12 +299,13 @@ export interface BetaBootstrapStatus {
   setupState?: "choice-required" | "complete" | "blocked-error";
   decision: "copied" | "empty" | "current" | null;
   needsChoice: boolean;
-  betaPristine: boolean;
-  betaHasExistingLibrary: boolean;
+  // Spec 138 D3: null when sourceInspectionDeferred (an acknowledged launch).
+  betaPristine: boolean | null;
+  betaHasExistingLibrary: boolean | null;
   acknowledgedAppVersion?: string | null;
   acknowledgedInstallInstanceId?: string | null;
-  stableDatabaseExists: boolean;
-  stableDatabaseCompatible: boolean;
+  stableDatabaseExists: boolean | null;
+  stableDatabaseCompatible: boolean | null;
   stableDatabasePath: string;
   copyBlockingReason?: string | null;
   setupError?: string | null;
@@ -323,14 +324,16 @@ export interface BetaBootstrapStatus {
     updatedAt?: string;
   } | null;
   scientificPreparationPending?: boolean;
+  sourceInspectionDeferred?: boolean;
 }
 
 export interface AlphaBootstrapSourceStatus {
   channel: "stable" | "beta";
   productName: "CellXplorer" | "CellXplorer Beta";
   databasePath: string;
-  exists: boolean;
-  compatible: boolean;
+  // Spec 138 D3: null when the status deferred the source inspection.
+  exists: boolean | null;
+  compatible: boolean | null;
   blockingReason: string | null;
   schemaRevision: string | null;
 }
@@ -340,8 +343,8 @@ export interface AlphaBootstrapStatus {
   setupState?: "choice-required" | "complete" | "blocked-error";
   decision: "empty" | "copied-stable" | "copied-beta" | "current" | null;
   needsChoice: boolean;
-  alphaPristine: boolean;
-  alphaHasExistingLibrary: boolean;
+  alphaPristine: boolean | null;
+  alphaHasExistingLibrary: boolean | null;
   acknowledgedAppVersion?: string | null;
   acknowledgedInstallInstanceId?: string | null;
   sources: AlphaBootstrapSourceStatus[];
@@ -362,6 +365,7 @@ export interface AlphaBootstrapStatus {
     updatedAt?: string;
   } | null;
   scientificPreparationPending?: boolean;
+  sourceInspectionDeferred?: boolean;
 }
 
 export interface BetaScientificPreparationStatus {

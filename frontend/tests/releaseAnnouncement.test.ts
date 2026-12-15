@@ -69,6 +69,7 @@ function coordinator(options: { setup?: boolean; update?: boolean; ready?: boole
     "@tanstack/react-query": { useQuery: () => ({ data: { setupState: options.setup === false ? "choice" : "complete", needsChoice: options.setup === false, blockingReason: null } }) },
     "../api": { get: () => { throw Error("No backend calls"); } },
     "../appChannel": { APP_CHANNEL: "alpha", APP_BRANDING: { badgeLabel: "ALPHA" } }, "../downloads": { isTauriApp: () => options.desktop !== false },
+    "../betaBootstrapPolicy": { bootstrapStatusPath: () => { throw Error("No backend calls"); } },
     "../whatsNew": { ...policy, releaseIntroWasSeen: () => options.seen, markReleaseIntroSeen: () => marked++ },
     "./ReleaseIntroduction": { ReleaseIntroduction: "ReleaseIntroduction" },
     "./ReleaseIntroduction.module.css": {},

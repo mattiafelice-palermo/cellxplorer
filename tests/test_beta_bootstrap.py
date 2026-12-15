@@ -18,7 +18,8 @@ os.environ.setdefault("CELLXPLORER_DATA", str(ROOT / ".test-cellxplorer"))
 sys.path.insert(0, str(ROOT / "backend"))
 
 from app.db import _enable_write_ahead_logging, _set_sqlite_pragma
-from app.models import Cell, SourceFile
+from app.models import AppSetting, Cell, SourceFile
+from app.services.database_identity import DATABASE_INSTANCE_ID_KEY
 from app.routers import beta_bootstrap as beta_bootstrap_router
 from app.services import beta_bootstrap
 from app.services.scientific_preparation import SCIENTIFIC_PREPARATION_KEY
@@ -806,6 +807,143 @@ class BetaBootstrapTests(unittest.TestCase):
         root = beta_bootstrap.bootstrap_root()
         self.assertTrue((root / recent_a).is_dir())
         self.assertTrue((root / recent_b).is_dir())
+
+    # --- Spec 138 D3: deferred launch status and one-connection inspection ------------
+
+    def _counted(self):
+        """Count source snapshots, full inspections and pristine checks."""
+        counts = {"snapshot": 0, "inspect": 0, "pristine": 0}
+
+        def wrap(name, key):
+            original = getattr(beta_bootstrap, name)
+
+            def counted(*args, **kwargs):
+                counts[key] += 1
+                return original(*args, **kwargs)
+
+            return patch.object(beta_bootstrap, name, counted)
+
+        return counts, [
+            wrap("_create_source_snapshot", "snapshot"),
+            wrap("_inspect_database_direct", "inspect"),
+            wrap("_library_is_pristine", "pristine"),
+        ]
+
+    def _status_with_counts(self, db, **kwargs):
+        counts, patches = self._counted()
+        for item in patches:
+            item.start()
+        try:
+            return beta_bootstrap.build_status(db, **kwargs), counts
+        finally:
+            for item in reversed(patches):
+                item.stop()
+
+    def test_deferred_status_of_a_completed_setup_inspects_nothing(self):
+        self.stable_session().close()
+        db = self.beta_session()
+        try:
+            beta_bootstrap.start_empty_library(db)
+            full = beta_bootstrap.build_status(db)
+            with patch.object(beta_bootstrap, "stable_database_path", return_value=self.stable_db_path):
+                deferred, counts = self._status_with_counts(db, defer_source_inspection=True)
+            self.assertEqual(counts, {"snapshot": 0, "inspect": 0, "pristine": 0})
+            self.assertTrue(deferred["sourceInspectionDeferred"])
+            self.assertFalse(full["sourceInspectionDeferred"])
+            for key in ("betaPristine", "betaHasExistingLibrary", "stableDatabaseExists",
+                        "stableDatabaseCompatible", "copyBlockingReason"):
+                self.assertIsNone(deferred[key], key)
+            self.assertEqual(deferred["stableDatabasePath"], str(self.stable_db_path))
+            launch_keys = ("setupState", "decision", "needsChoice", "setupError", "blockingReason",
+                           "outstandingStageToken", "applyFailureMessage", "scientificPreparationPending")
+            self.assertEqual({k: deferred[k] for k in launch_keys}, {k: full[k] for k in launch_keys})
+            routed = beta_bootstrap_router.beta_bootstrap_status(defer_source_inspection=True, db=db)
+            self.assertTrue(routed["sourceInspectionDeferred"])
+        finally:
+            db.close()
+
+    def test_deferral_fails_closed_whenever_setup_is_not_plainly_complete(self):
+        db = self.beta_session()
+        try:
+            cases = {}
+            cases["unacknowledged"] = beta_bootstrap.build_status(db, defer_source_inspection=True)
+            beta_bootstrap.start_empty_library(db)
+            beta_bootstrap.apply_failure_path().write_text(
+                json.dumps({"schemaVersion": 1, "message": "rolled back"}), encoding="utf-8"
+            )
+            cases["apply failure"] = beta_bootstrap.build_status(db, defer_source_inspection=True)
+            beta_bootstrap.apply_failure_path().unlink()
+            with (
+                patch.object(beta_bootstrap, "_reconcile_active_stage_token", return_value=None),
+                patch.object(beta_bootstrap, "find_outstanding_stage_token", return_value="f" * 32),
+            ):
+                cases["outstanding stage"] = beta_bootstrap.build_status(db, defer_source_inspection=True)
+            beta_bootstrap.marker_path().write_text("{not json", encoding="utf-8")
+            cases["corrupt marker"] = beta_bootstrap.build_status(db, defer_source_inspection=True)
+            for name, status in cases.items():
+                self.assertFalse(status["sourceInspectionDeferred"], name)
+                self.assertIsNotNone(status["stableDatabaseExists"], name)
+            self.assertTrue(cases["unacknowledged"]["needsChoice"])
+            self.assertEqual(cases["corrupt marker"]["setupState"], "blocked-error")
+        finally:
+            db.close()
+
+    def test_inspection_uses_one_read_only_connection_and_sees_uncheckpointed_wal(self):
+        db = self.stable_session()
+        try:
+            db.add(AppSetting(key=DATABASE_INSTANCE_ID_KEY, value="only-in-the-wal"))
+            db.commit()
+            self.assertGreater(Path(f"{self.stable_db_path}-wal").stat().st_size, 0)
+            opened = []
+            original = beta_bootstrap._connect_readonly
+
+            def counted(path):
+                opened.append(Path(path).name)
+                return original(path)
+
+            with patch.object(beta_bootstrap, "_connect_readonly", counted):
+                direct = beta_bootstrap._inspect_database_direct(
+                    self.stable_db_path, source_channel="stable",
+                    destination_product_name="CellXplorer Beta",
+                )
+            self.assertEqual(opened, ["cellxplorer.db"])
+            self.assertTrue(direct.compatible)
+            self.assertEqual(direct.instance_id, "only-in-the-wal")
+            self.assertIsNotNone(direct.schema_revision)
+            empty = self.stable_root / "empty.db"
+            empty.write_bytes(b"")
+            missing = beta_bootstrap._inspect_database_direct(
+                self.stable_root / "missing.db", source_channel="stable",
+                destination_product_name="CellXplorer Beta",
+            )
+            for result in (missing, beta_bootstrap._inspect_database_direct(
+                empty, source_channel="stable", destination_product_name="CellXplorer Beta",
+            )):
+                self.assertFalse(result.exists)
+                self.assertEqual(result.message, "No Stable library database was found.")
+        finally:
+            db.close()
+
+    def test_unchanged_source_is_inspected_once_and_any_change_inspects_again(self):
+        db = self.stable_session()
+        try:
+            counts, patches = self._counted()
+            for item in patches:
+                item.start()
+            try:
+                first = beta_bootstrap.inspect_stable_database()
+                second = beta_bootstrap.inspect_stable_database()
+                self.assertEqual(counts["snapshot"], 1)
+                self.assertEqual(first, second)
+                db.add(Cell(name="Changes only the WAL"))
+                db.commit()
+                beta_bootstrap.inspect_stable_database()
+                self.assertEqual(counts["snapshot"], 2)
+            finally:
+                for item in reversed(patches):
+                    item.stop()
+        finally:
+            db.close()
 
     def _staged_source_paths(self, stage_dir: Path) -> list[str]:
         staged_db = stage_dir / beta_bootstrap.STAGED_DB_NAME

@@ -280,7 +280,7 @@ def measure_d3(home: Path) -> dict[str, Any]:
     from unittest.mock import patch
 
     from app.db import SessionLocal, initialize_database
-    from app.services import beta_bootstrap, database_migrations
+    from app.services import beta_bootstrap
 
     initialize_database()
     stable_root, beta_root, destination = home / "stable", home / "beta", home / "destination"
@@ -291,7 +291,14 @@ def measure_d3(home: Path) -> dict[str, Any]:
     destination.mkdir(parents=True, exist_ok=True)
     counts = {"snapshots": 0, "integrity_checks": 0, "pristine_checks": 0}
     original_snapshot = beta_bootstrap._create_source_snapshot
-    original_integrity = database_migrations._integrity_error
+    # Spec 138 D3 runs the integrity pragma inside one connection
+    # (``_inspect_database_direct``); before it, ``_integrity_error`` opened its own.
+    integrity_name = (
+        "_inspect_database_direct"
+        if hasattr(beta_bootstrap, "_inspect_database_direct")
+        else "_integrity_error"
+    )
+    original_integrity = getattr(beta_bootstrap, integrity_name)
     original_pristine = beta_bootstrap._library_is_pristine
 
     def snapshot(*args, **kwargs):
@@ -316,7 +323,7 @@ def measure_d3(home: Path) -> dict[str, Any]:
             patch.object(beta_bootstrap, "stable_library_root", return_value=stable_root),
             patch.object(beta_bootstrap, "beta_library_root", return_value=beta_root),
             patch.object(beta_bootstrap, "_create_source_snapshot", snapshot),
-            patch.object(beta_bootstrap, "_integrity_error", integrity),
+            patch.object(beta_bootstrap, integrity_name, integrity),
             patch.object(beta_bootstrap, "_library_is_pristine", pristine),
         ]
         for item in patches:

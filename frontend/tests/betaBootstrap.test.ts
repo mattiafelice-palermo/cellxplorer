@@ -6,6 +6,7 @@ import {
   betaBootstrapGateOpen,
   canConfirmAlphaReset,
   betaBootstrapLoadingStatus,
+  bootstrapStatusPath,
   alphaSourceBlockingReason,
   alphaSourceCopyDisabled,
   copyStableLibraryDisabled,
@@ -179,4 +180,11 @@ test("scientific preparation resource text reflects foreground and drained work"
     /already in progress/,
   );
   assert.match(scientificPreparationResourceText(undefined), /reduced priority/);
+});
+
+test("launch status defers source inspection only when no gate is required", () => {
+  assert.equal(bootstrapStatusPath("beta", true), "/api/beta-bootstrap/status");
+  assert.equal(bootstrapStatusPath("alpha", true), "/api/alpha-bootstrap/status");
+  assert.equal(bootstrapStatusPath("beta", false), "/api/beta-bootstrap/status?defer_source_inspection=true");
+  assert.equal(bootstrapStatusPath("alpha", false), "/api/alpha-bootstrap/status?defer_source_inspection=true");
 });

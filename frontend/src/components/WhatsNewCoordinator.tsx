@@ -5,6 +5,7 @@ import { lazy, Suspense, useEffect, useRef } from "react";
 
 import { get } from "../api";
 import { APP_CHANNEL, APP_BRANDING } from "../appChannel";
+import { bootstrapStatusPath } from "../betaBootstrapPolicy";
 import { isTauriApp } from "../downloads";
 import { isAfterReleaseIntroBaseline, markReleaseIntroSeen, releaseIntroWasSeen } from "../whatsNew";
 import styles from "./ReleaseIntroduction.module.css";
@@ -14,10 +15,12 @@ const ReleaseIntroduction = lazy(() =>
   import("./ReleaseIntroduction").then((module) => ({ default: module.ReleaseIntroduction })),
 );
 
-export function WhatsNewCoordinator({ opened, onOpen, onClose, onTrySearch, ready, version, bootstrapBlocking }: {
+export function WhatsNewCoordinator({ opened, onOpen, onClose, onTrySearch, ready, version, bootstrapBlocking, gateRequiredOnLaunch }: {
   opened: boolean; onOpen: () => void; onClose: () => void; onTrySearch: () => void;
   ready: boolean; version: string | null;
   bootstrapBlocking: boolean;
+  // The same request as the bootstrap coordinator's, which shares this query key.
+  gateRequiredOnLaunch: boolean;
 }) {
   const desktop = isTauriApp();
   const packaged = desktop && !import.meta.env.DEV;
@@ -27,7 +30,8 @@ export function WhatsNewCoordinator({ opened, onOpen, onClose, onTrySearch, read
   // Reuse the bootstrap coordinator's query: never announce a feature over first-launch setup.
   const bootstrap = useQuery({
     queryKey: [`${APP_CHANNEL}-bootstrap-status`],
-    queryFn: () => get<{ setupState?: string; needsChoice: boolean; blockingReason: string | null }>(`/api/${APP_CHANNEL}-bootstrap/status`),
+    queryFn: () => get<{ setupState?: string; needsChoice: boolean; blockingReason: string | null }>(
+      bootstrapStatusPath(APP_CHANNEL === "alpha" ? "alpha" : "beta", gateRequiredOnLaunch)),
     enabled: desktop && APP_CHANNEL !== "stable" && ready,
     staleTime: Infinity,
     retry: 1,

@@ -490,7 +490,7 @@ export default function App({
         onBlockingChange={setBootstrapBlocking}
       />
       <WhatsNewCoordinator opened={whatsNewOpen} onOpen={openWhatsNew} onClose={() => setWhatsNewOpen(false)}
-        bootstrapBlocking={bootstrapBlocking}
+        bootstrapBlocking={bootstrapBlocking} gateRequiredOnLaunch={betaBootstrapGateRequired}
         ready={databaseStatus.data?.compatible === true} version={databaseStatus.data?.app_version ?? null}
         onTrySearch={() => guardedNavigate("/settings/file-search")} />
       <AppShell.Header withBorder={false} className="cx-app-header">

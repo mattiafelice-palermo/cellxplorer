@@ -45,14 +45,14 @@ from ..services.scientific_preparation import (
     pending_value as scientific_preparation_pending_value,
 )
 from ..services.database_migrations import (
+    ALEMBIC_VERSION_TABLE,
     CORE_TABLES,
+    CURRENT_SCHEMA_REVISION,
     REVISION_BY_ID,
     _connect_readonly,
-    _existing_tables,
     _integrity_error,
     _is_future_revision,
     _looks_like_legacy_cellxplorer,
-    _read_revision,
 )
 
 logger = logging.getLogger(__name__)
@@ -440,13 +440,30 @@ def _marker_acknowledges_for(
 
 
 def imports_has_payload(import_dir: Path | None = None) -> bool:
+    """Whether any file lies below ``import_dir``; stops at the first one (Spec 138 D3)."""
     root = import_dir or IMPORT_DIR
     if not root.is_dir():
         return False
-    for item in root.rglob("*"):
-        if item.is_file():
-            return True
+    pending = [root]
+    while pending:
+        try:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_file():
+                            return True
+                        if entry.is_dir():
+                            pending.append(Path(entry.path))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
     return False
+
+
+# Library content tables. Keep this definition aligned with the Rust activation
+# safety check.
+_LIBRARY_CONTENT_MODELS = (SourceFile, Test, Cell, ReplicateGroup, Folder, Analysis)
 
 
 def _library_is_pristine(
@@ -455,18 +472,12 @@ def _library_is_pristine(
     product_name: str,
 ) -> bool:
     # The marker acknowledges a setup decision; it is not library content.
-    # Keep this definition aligned with the Rust activation safety check.
+    # Spec 138 D3: stop at the first imported file or the first row found.
     if imports_has_payload(data_root / "imports"):
         return False
-    counts = [
-        db.query(func.count(SourceFile.id)).scalar() or 0,
-        db.query(func.count(Test.id)).scalar() or 0,
-        db.query(func.count(Cell.id)).scalar() or 0,
-        db.query(func.count(ReplicateGroup.id)).scalar() or 0,
-        db.query(func.count(Folder.id)).scalar() or 0,
-        db.query(func.count(Analysis.id)).scalar() or 0,
-    ]
-    return sum(counts) == 0
+    return not any(
+        db.query(model.id).limit(1).first() is not None for model in _LIBRARY_CONTENT_MODELS
+    )
 
 
 def beta_is_pristine(db: Session, data_root: Path | None = None) -> bool:
@@ -535,8 +546,18 @@ def _inspect_database_direct(
             message=f"No {source_label} library database was found.",
         )
 
+    # Spec 138 D3: one read-only connection runs the integrity check and reads
+    # the tables, revision and instance identity, with the same outcomes as the
+    # separate connections it replaces.
     try:
-        integrity = _integrity_error(path, pragma="integrity_check")
+        connection = _connect_readonly(path)
+    except sqlite3.DatabaseError as error:
+        return _inspection(
+            path,
+            channel=source_channel,
+            corrupt=True,
+            message=f"The {source_label} library database failed integrity checks: {error}",
+        )
     except OSError as error:
         return _inspection(
             path,
@@ -544,66 +565,142 @@ def _inspect_database_direct(
             corrupt=True,
             message=f"The {source_label} library database could not be read: {error}",
         )
-    if integrity:
-        return _inspection(
-            path,
-            channel=source_channel,
-            corrupt=True,
-            message=f"The {source_label} library database failed integrity checks: {integrity}",
-        )
-
-    try:
-        tables = _existing_tables(path)
-    except (OSError, sqlite3.DatabaseError):
-        return _inspection(path, channel=source_channel, unrecognized=True, message=unrecognized_message)
-
-    revision, revision_error = _read_revision(path, tables)
-    if revision_error:
-        return _inspection(path, channel=source_channel, unrecognized=True, message=revision_error)
-
-    if revision is not None and revision not in REVISION_BY_ID:
-        if _is_future_revision(revision):
+    with closing(connection):
+        try:
+            messages = [str(row[0]) for row in connection.execute("PRAGMA integrity_check").fetchall()]
+            integrity = None if messages == ["ok"] else "; ".join(messages[:10])
+        except sqlite3.DatabaseError as error:
+            integrity = str(error)
+        except OSError as error:
             return _inspection(
                 path,
                 channel=source_channel,
-                too_new=True,
+                corrupt=True,
+                message=f"The {source_label} library database could not be read: {error}",
+            )
+        if integrity:
+            return _inspection(
+                path,
+                channel=source_channel,
+                corrupt=True,
+                message=f"The {source_label} library database failed integrity checks: {integrity}",
+            )
+
+        try:
+            tables = {
+                str(row[0])
+                for row in connection.execute(
+                    "SELECT name FROM sqlite_master "
+                    "WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+                ).fetchall()
+            }
+        except (OSError, sqlite3.DatabaseError):
+            return _inspection(path, channel=source_channel, unrecognized=True, message=unrecognized_message)
+
+        revision, revision_error = _read_revision_on(connection, tables)
+        if revision_error:
+            return _inspection(path, channel=source_channel, unrecognized=True, message=revision_error)
+
+        if revision is not None and revision not in REVISION_BY_ID:
+            if _is_future_revision(revision):
+                return _inspection(
+                    path,
+                    channel=source_channel,
+                    too_new=True,
+                    schema_revision=revision,
+                    message=(
+                        f"The {source_label} library uses a newer schema than this "
+                        f"{destination_product_name} build supports."
+                    ),
+                )
+            return _inspection(
+                path,
+                channel=source_channel,
+                unrecognized=True,
+                schema_revision=revision,
+                message=f"The {source_label} library uses unknown schema revision {revision}.",
+            )
+
+        if not tables:
+            return _inspection(path, channel=source_channel, unrecognized=True, message=unrecognized_message)
+
+        if not _looks_like_legacy_cellxplorer(tables):
+            expected = ", ".join(sorted(CORE_TABLES))
+            return _inspection(
+                path,
+                channel=source_channel,
+                unrecognized=True,
                 schema_revision=revision,
                 message=(
-                    f"The {source_label} library uses a newer schema than this "
-                    f"{destination_product_name} build supports."
+                    f"The {source_label} library database is missing expected CellXplorer tables "
+                    f"({expected})."
                 ),
             )
+
         return _inspection(
             path,
             channel=source_channel,
-            unrecognized=True,
+            compatible=True,
+            instance_id=_instance_id_on(connection),
             schema_revision=revision,
-            message=f"The {source_label} library uses unknown schema revision {revision}.",
         )
 
-    if not tables:
-        return _inspection(path, channel=source_channel, unrecognized=True, message=unrecognized_message)
 
-    if not _looks_like_legacy_cellxplorer(tables):
-        expected = ", ".join(sorted(CORE_TABLES))
-        return _inspection(
-            path,
-            channel=source_channel,
-            unrecognized=True,
-            schema_revision=revision,
-            message=(
-                f"The {source_label} library database is missing expected CellXplorer tables "
-                f"({expected})."
-            ),
-        )
+def _read_revision_on(connection: sqlite3.Connection, tables: set[str]) -> tuple[str | None, str | None]:
+    """``database_migrations._read_revision`` on an open connection."""
+    if ALEMBIC_VERSION_TABLE not in tables:
+        return None, None
+    try:
+        rows = connection.execute(f"SELECT version_num FROM {ALEMBIC_VERSION_TABLE}").fetchall()
+    except sqlite3.DatabaseError as exc:
+        return None, f"Could not read the schema revision: {exc}"
+    if len(rows) != 1 or not rows[0][0]:
+        return None, "The database has an invalid schema revision record."
+    return str(rows[0][0]), None
 
-    return _inspection(
-        path,
-        channel=source_channel,
-        compatible=True,
-        instance_id=_read_instance_id(path),
-        schema_revision=revision,
-    )
+
+def _instance_id_on(connection: sqlite3.Connection) -> str | None:
+    """``_read_instance_id`` on an open connection."""
+    try:
+        row = connection.execute(
+            "SELECT value FROM app_settings WHERE key = ?",
+            (DATABASE_INSTANCE_ID_KEY,),
+        ).fetchone()
+    except sqlite3.DatabaseError:
+        return None
+    if not row or not row[0]:
+        return None
+    return str(row[0])
+
+
+# Spec 138 D3: an unchanged source library is not copied and checked again. A
+# result is reused only while the database and every sidecar keep the stat they
+# had before and after the inspection that produced it.
+_INSPECTION_CACHE: dict[tuple, SourceInspection] = {}
+_INSPECTION_CACHE_LOCK = threading.Lock()
+_INSPECTION_CACHE_LIMIT = 8
+
+
+def _stat_fingerprint(path: Path) -> tuple | None:
+    parts: list[tuple] = []
+    for candidate in (path, *(Path(f"{path}{suffix}") for suffix in ("-wal", "-shm", "-journal"))):
+        try:
+            stat = candidate.stat()
+        except FileNotFoundError:
+            parts.append((candidate.name, None))
+            continue
+        except OSError:
+            return None
+        parts.append((candidate.name, stat.st_size, stat.st_mtime_ns, stat.st_ino))
+    return tuple(parts)
+
+
+def clear_inspection_cache() -> None:
+    with _INSPECTION_CACHE_LOCK:
+        _INSPECTION_CACHE.clear()
+
+
+reset_for_tests = clear_inspection_cache
 
 
 def _inspect_database(
@@ -619,6 +716,20 @@ def _inspect_database(
             source_channel=source_channel,
             destination_product_name=destination_product_name,
         )
+    before = _stat_fingerprint(path)
+    key = (
+        str(path),
+        source_channel,
+        destination_product_name,
+        CURRENT_SCHEMA_REVISION,
+        tuple(sorted(REVISION_BY_ID)),
+        before,
+    )
+    if before is not None:
+        with _INSPECTION_CACHE_LOCK:
+            cached = _INSPECTION_CACHE.get(key)
+        if cached is not None:
+            return cached
     snapshot_path, snapshot_root = _create_source_snapshot(path, destination_root)
     try:
         result = _inspect_database_direct(
@@ -626,9 +737,15 @@ def _inspect_database(
             source_channel=source_channel,
             destination_product_name=destination_product_name,
         )
-        return replace(result, path=path)
+        result = replace(result, path=path)
     finally:
         _remove_source_snapshot(snapshot_root)
+    if before is not None and _stat_fingerprint(path) == before:
+        with _INSPECTION_CACHE_LOCK:
+            _INSPECTION_CACHE[key] = result
+            while len(_INSPECTION_CACHE) > _INSPECTION_CACHE_LIMIT:
+                _INSPECTION_CACHE.pop(next(iter(_INSPECTION_CACHE)))
+    return result
 
 
 def inspect_stable_database(home: Path | None = None) -> StableInspection:
@@ -1008,7 +1125,29 @@ def discard_alpha_stage(token: str, data_root: Path | None = None) -> dict[str, 
     return _discard_stage_for(token, ALPHA_DESTINATION, data_root or APP_DATA_DIR)
 
 
-def build_status(db: Session) -> dict[str, Any]:
+def _defer_inspection(
+    requested: bool,
+    *,
+    setup_error: str | None,
+    apply_failure: dict[str, Any] | None,
+    acknowledged_for_install: bool,
+    outstanding: str | None,
+) -> bool:
+    """Spec 138 D3: skip the source-library inspection only for a plainly complete setup.
+
+    Fail-closed: an unacknowledged install, a marker error, a staged copy or a
+    recorded apply failure always gets the full inspection, whatever was asked.
+    """
+    return (
+        requested
+        and setup_error is None
+        and apply_failure is None
+        and acknowledged_for_install
+        and outstanding is None
+    )
+
+
+def build_status(db: Session, *, defer_source_inspection: bool = False) -> dict[str, Any]:
     if resolve_app_channel() != "beta":
         raise BetaBootstrapValidation("Beta bootstrap is only available in the Beta channel.")
 
@@ -1028,16 +1167,31 @@ def build_status(db: Session) -> dict[str, Any]:
         raw_message = apply_failure.get("message")
         apply_failure_message = str(raw_message) if raw_message else "The staged copy could not be applied."
 
-    pristine = beta_is_pristine(db) if setup_error is None else False
-    stable = inspect_stable_database()
     acknowledged_for_install = _marker_acknowledges_current_install(marker)
     needs_choice = setup_error is None and not acknowledged_for_install
-
-    copy_blocking: str | None = None
-    if not stable.compatible:
-        copy_blocking = stable.message or "The Stable library cannot be copied safely."
-
     outstanding = _reconcile_active_stage_token() or find_outstanding_stage_token()
+    deferred = _defer_inspection(
+        defer_source_inspection,
+        setup_error=setup_error,
+        apply_failure=apply_failure,
+        acknowledged_for_install=acknowledged_for_install,
+        outstanding=outstanding,
+    )
+    if deferred:
+        # Only the choice screen reads these, and a deferred status never shows it.
+        pristine: bool | None = None
+        stable_exists: bool | None = None
+        stable_compatible: bool | None = None
+        stable_path = stable_database_path()
+        copy_blocking: str | None = None
+    else:
+        pristine = beta_is_pristine(db) if setup_error is None else False
+        stable = inspect_stable_database()
+        stable_exists, stable_compatible, stable_path = stable.exists, stable.compatible, stable.path
+        copy_blocking = None
+        if not stable.compatible:
+            copy_blocking = stable.message or "The Stable library cannot be copied safely."
+
     scientific_preparation = get_scientific_preparation_state(db)
 
     if setup_error:
@@ -1055,14 +1209,14 @@ def build_status(db: Session) -> dict[str, Any]:
         "decision": decision,
         "needsChoice": needs_choice,
         "betaPristine": pristine,
-        "betaHasExistingLibrary": not pristine,
+        "betaHasExistingLibrary": None if pristine is None else not pristine,
         "acknowledgedAppVersion": marker.get("appVersion") if marker else None,
         "acknowledgedInstallInstanceId": (
             marker.get("installInstanceId") if marker else None
         ),
-        "stableDatabaseExists": stable.exists,
-        "stableDatabaseCompatible": stable.compatible,
-        "stableDatabasePath": str(stable.path),
+        "stableDatabaseExists": stable_exists,
+        "stableDatabaseCompatible": stable_compatible,
+        "stableDatabasePath": str(stable_path),
         "copyBlockingReason": copy_blocking,
         "setupError": setup_error,
         "blockingReason": setup_error or (copy_blocking if needs_choice else None),
@@ -1072,6 +1226,7 @@ def build_status(db: Session) -> dict[str, Any]:
         "scientificPreparationPending": scientific_preparation_is_pending(
             scientific_preparation
         ),
+        "sourceInspectionDeferred": deferred,
     }
 
 
@@ -1087,7 +1242,19 @@ def _source_status(inspection: SourceInspection) -> dict[str, Any]:
     }
 
 
-def build_alpha_status(db: Session) -> dict[str, Any]:
+def _deferred_source_status(source: str) -> dict[str, Any]:
+    return {
+        "channel": source,
+        "productName": _source_product_name(source),
+        "databasePath": str(source_database_path(source)),
+        "exists": None,
+        "compatible": None,
+        "blockingReason": None,
+        "schemaRevision": None,
+    }
+
+
+def build_alpha_status(db: Session, *, defer_source_inspection: bool = False) -> dict[str, Any]:
     if resolve_app_channel() != "alpha":
         raise BetaBootstrapValidation("Alpha bootstrap is only available in the Alpha channel.")
 
@@ -1107,17 +1274,28 @@ def build_alpha_status(db: Session) -> dict[str, Any]:
         raw_message = apply_failure.get("message")
         apply_failure_message = str(raw_message) if raw_message else "The staged copy could not be applied."
 
-    pristine = alpha_is_pristine(db) if setup_error is None else False
-    inspections = [
-        inspect_source_database("stable", destination_channel="alpha"),
-        inspect_source_database("beta", destination_channel="alpha"),
-    ]
     acknowledged_for_install = _marker_acknowledges_for(ALPHA_DESTINATION, marker)
     needs_choice = setup_error is None and not acknowledged_for_install
     outstanding = _reconcile_active_stage_token(APP_DATA_DIR) or find_outstanding_stage_token(APP_DATA_DIR)
     outstanding_manifest = (
         _read_stage_manifest(_bootstrap_root_for(APP_DATA_DIR) / outstanding) if outstanding else None
     )
+    deferred = _defer_inspection(
+        defer_source_inspection,
+        setup_error=setup_error,
+        apply_failure=apply_failure,
+        acknowledged_for_install=acknowledged_for_install,
+        outstanding=outstanding,
+    )
+    if deferred:
+        pristine: bool | None = None
+        sources = [_deferred_source_status("stable"), _deferred_source_status("beta")]
+    else:
+        pristine = alpha_is_pristine(db) if setup_error is None else False
+        sources = [
+            _source_status(inspect_source_database("stable", destination_channel="alpha")),
+            _source_status(inspect_source_database("beta", destination_channel="alpha")),
+        ]
     scientific_preparation = get_scientific_preparation_state(db)
 
     if setup_error:
@@ -1135,11 +1313,11 @@ def build_alpha_status(db: Session) -> dict[str, Any]:
         "decision": decision,
         "needsChoice": needs_choice,
         "alphaPristine": pristine,
-        "alphaHasExistingLibrary": not pristine,
+        "alphaHasExistingLibrary": None if pristine is None else not pristine,
         "outstandingStageOperation": (outstanding_manifest or {}).get("operation", "copy") if outstanding else None,
         "acknowledgedAppVersion": marker.get("appVersion") if marker else None,
         "acknowledgedInstallInstanceId": marker.get("installInstanceId") if marker else None,
-        "sources": [_source_status(inspection) for inspection in inspections],
+        "sources": sources,
         "setupError": setup_error,
         "blockingReason": setup_error,
         "outstandingStageToken": outstanding,
@@ -1148,6 +1326,7 @@ def build_alpha_status(db: Session) -> dict[str, Any]:
         "scientificPreparationPending": scientific_preparation_is_pending(
             scientific_preparation
         ),
+        "sourceInspectionDeferred": deferred,
     }
 
 

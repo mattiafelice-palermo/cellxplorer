@@ -60,10 +60,12 @@ def _require_alpha_channel() -> None:
 
 
 @router.get("/status")
-def beta_bootstrap_status(db: Session = Depends(get_db)):
+def beta_bootstrap_status(defer_source_inspection: bool = False, db: Session = Depends(get_db)):
+    # Spec 138 D3: an acknowledged launch may skip the source-library inspection;
+    # the service ignores the flag whenever setup is not plainly complete.
     _require_beta_channel()
     try:
-        return beta_bootstrap.build_status(db)
+        return beta_bootstrap.build_status(db, defer_source_inspection=defer_source_inspection)
     except beta_bootstrap.BetaBootstrapValidation as error:
         raise HTTPException(status_code=500, detail=str(error)) from error
 
@@ -164,10 +166,10 @@ def _complete_single_edition(db: Session):
 
 
 @alpha_router.get("/status")
-def alpha_bootstrap_status(db: Session = Depends(get_db)):
+def alpha_bootstrap_status(defer_source_inspection: bool = False, db: Session = Depends(get_db)):
     _require_alpha_channel()
     try:
-        return beta_bootstrap.build_alpha_status(db)
+        return beta_bootstrap.build_alpha_status(db, defer_source_inspection=defer_source_inspection)
     except beta_bootstrap.BetaBootstrapValidation as error:
         raise HTTPException(status_code=500, detail=str(error)) from error
 

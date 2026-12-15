@@ -36,6 +36,7 @@ function harness() {
     "../api": { get() { throw Error("Unexpected IO"); } },
     "../appChannel": { APP_CHANNEL: "alpha", APP_BRANDING: { badgeLabel: "Alpha" } },
     "../downloads": { isTauriApp: () => true },
+    "../betaBootstrapPolicy": { bootstrapStatusPath: () => { throw Error("Unexpected IO"); } },
     "../whatsNew": { isAfterReleaseIntroBaseline: () => true, releaseIntroWasSeen: () => seen, markReleaseIntroSeen: () => { seen = true; } },
     "./ReleaseIntroduction": { ReleaseIntroduction: "ReleaseIntroduction" },
     "./ReleaseIntroduction.module.css": { default: {} },

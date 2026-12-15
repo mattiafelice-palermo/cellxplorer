@@ -17,6 +17,7 @@ import {
 import { APP_BRANDING } from "../appChannel";
 import {
   betaBootstrapGateOpen,
+  bootstrapStatusPath,
   canConfirmAlphaReset,
   betaBootstrapLoadingStatus,
   copyStableLibraryDisabled,
@@ -78,7 +79,7 @@ export function BetaBootstrapCoordinator({
 
   const statusQuery = useQuery({
     queryKey: [`${bootstrapChannel}-bootstrap-status`],
-    queryFn: () => get<BootstrapStatus>(`/api/${bootstrapChannel}-bootstrap/status`),
+    queryFn: () => get<BootstrapStatus>(bootstrapStatusPath(bootstrapChannel, gateRequiredOnLaunch)),
     enabled: enabled && !devMock && backendReady,
     staleTime: Infinity,
     retry: 1,

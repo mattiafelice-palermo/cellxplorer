@@ -18,6 +18,17 @@ export function editionAvailability(editions: InstalledEdition[] | undefined, ch
 }
 
 /** Never infer absence from a missing library, and never auto-dismiss recovery. */
+/**
+ * Spec 138 D3: the one status URL both startup coordinators request (they share
+ * a React Query key). An acknowledged launch, the only one that does not hold the
+ * setup gate, asks the backend to skip inspecting the source libraries; the
+ * backend ignores the request unless setup is plainly complete.
+ */
+export function bootstrapStatusPath(channel: BootstrapChannel, gateRequiredOnLaunch: boolean): string {
+  const path = `/api/${channel}-bootstrap/status`;
+  return gateRequiredOnLaunch ? path : `${path}?defer_source_inspection=true`;
+}
+
 export function canAutoUseOnlyInstalledEdition(args: {
   channel: BootstrapChannel;
   editions?: InstalledEdition[];

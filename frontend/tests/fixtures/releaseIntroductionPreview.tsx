@@ -29,7 +29,7 @@ function Fixture() {
         </Group>
         {guideChosen && <Text>Search folder settings requested (isolated callback).</Text>}
       </Stack>
-      {chooser ? <BetaBootstrapCoordinator backendReady={false} gateRequiredOnLaunch onBlockingChange={setBootstrapBlocking} /> : <WhatsNewCoordinator bootstrapBlocking={false} opened={opened} onOpen={() => setOpened(true)} onClose={() => setOpened(false)} onTrySearch={() => setGuideChosen(true)} ready={false} version="0.29.0-alpha.2" />}
+      {chooser ? <BetaBootstrapCoordinator backendReady={false} gateRequiredOnLaunch onBlockingChange={setBootstrapBlocking} /> : <WhatsNewCoordinator bootstrapBlocking={false} gateRequiredOnLaunch={false} opened={opened} onOpen={() => setOpened(true)} onClose={() => setOpened(false)} onTrySearch={() => setGuideChosen(true)} ready={false} version="0.29.0-alpha.2" />}
     </MemoryRouter></QueryClientProvider>
   </MantineProvider>;
 }

@@ -535,5 +535,32 @@ class AlphaBootstrapTests(unittest.TestCase):
             bootstrap_router.AlphaStageCopyRequest.model_validate({"source": "alpha"})
 
 
+    def test_deferred_status_keeps_the_sources_shape_and_inspects_nothing(self):
+        self._source_session(self.stable_root)
+        db = self._alpha_session()
+        undeferred = beta_bootstrap.build_alpha_status(db, defer_source_inspection=True)
+        self.assertFalse(undeferred["sourceInspectionDeferred"])
+        self.assertIsNotNone(undeferred["sources"][0]["exists"])
+        beta_bootstrap.start_alpha_empty_library(db)
+        calls = []
+        with (
+            patch.object(beta_bootstrap, "_create_source_snapshot", side_effect=lambda *a: calls.append("snapshot")),
+            patch.object(beta_bootstrap, "_inspect_database_direct", side_effect=lambda *a, **k: calls.append("inspect")),
+            patch.object(beta_bootstrap, "_library_is_pristine", side_effect=lambda *a, **k: calls.append("pristine")),
+        ):
+            status = bootstrap_router.alpha_bootstrap_status(defer_source_inspection=True, db=db)
+        self.assertEqual(calls, [])
+        self.assertTrue(status["sourceInspectionDeferred"])
+        self.assertEqual(status["setupState"], "complete")
+        self.assertIsNone(status["alphaPristine"])
+        self.assertEqual([source["channel"] for source in status["sources"]], ["stable", "beta"])
+        for source in status["sources"]:
+            self.assertEqual(
+                {key: source[key] for key in ("exists", "compatible", "blockingReason", "schemaRevision")},
+                {"exists": None, "compatible": None, "blockingReason": None, "schemaRevision": None},
+            )
+            self.assertTrue(source["databasePath"].endswith("cellxplorer.db"))
+
+
 if __name__ == "__main__":
     unittest.main()
