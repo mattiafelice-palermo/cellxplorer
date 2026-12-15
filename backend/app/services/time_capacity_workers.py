@@ -1272,6 +1272,7 @@ def _build_jobs(
     refinement_viewport_x_min: float | None = None,
     refinement_viewport_x_max: float | None = None,
     request_context: Any | None = None,
+    resolved: tuple[list[dict], list[dict]] | None = None,
 ) -> tuple[list[ReadJob], ResolvedRequest, list[dict[str, Any]]] | None:
     from . import analysis_engine, canonical_cycling, time_capacity_derived, time_capacity_path
     from .stitch import CachedSourceRef
@@ -1291,7 +1292,12 @@ def _build_jobs(
         missing_refs = list(request_context.missing_refs)
         scalar_metadata = request_context.scalar_metadata
     else:
-        units, missing_refs = analysis_engine.resolve_selection(db, spec)
+        # ``resolved`` is the caller's walk of this same spec (Spec 138 D5).
+        units, missing_refs = (
+            (list(resolved[0]), list(resolved[1]))
+            if resolved is not None
+            else analysis_engine.resolve_selection(db, spec)
+        )
         cells = [unit["cell"] for unit in units]
         analysis_engine.preload_cell_sources(db, cells)
         scalar_metadata = analysis_engine.load_scalar_metadata(db, cells)
@@ -1559,8 +1565,12 @@ def try_compute_time_capacity(
         raise RefinementUnavailable("refinement does not broaden explicit sparse cycles")
     started = perf_counter()
     try:
+        # One selection walk serves the guard and the job build (Spec 138 D5).
+        resolved = (
+            analysis_engine.resolve_selection(db, spec) if request_context is None else None
+        )
         analysis_engine.ensure_canonical_cycling_available(
-            db, spec, request_context=request_context
+            db, spec, request_context=request_context, resolved=resolved
         )
         built = _build_jobs(
             db,
@@ -1576,6 +1586,7 @@ def try_compute_time_capacity(
             refinement_viewport_x_min=refinement_viewport_x_min,
             refinement_viewport_x_max=refinement_viewport_x_max,
             request_context=request_context,
+            resolved=resolved,
         )
         if built is None:
             if refinement:

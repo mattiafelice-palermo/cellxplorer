@@ -403,11 +403,16 @@ def canonical_cycling_capability(
     spec: dict,
     *,
     request_context: AnalysisRequestContext | None = None,
+    resolved: tuple[list[dict], list[dict]] | None = None,
 ) -> dict[str, object] | None:
-    """Return a stable capability response when selection contains metadata-only sources."""
+    """Return a stable capability response when selection contains metadata-only sources.
+
+    ``resolved`` is this spec's ``resolve_selection`` result when the caller
+    already holds it, so a compute walks the selection once (Spec 138 D5).
+    """
 
     if request_context is None:
-        units, _missing = resolve_selection(db, spec)
+        units, _missing = resolve_selection(db, spec) if resolved is None else resolved
         cells = list({unit["cell"].id: unit["cell"] for unit in units}.values())
         # Saved-artifact and warmup callers use this same capability boundary as
         # compute endpoints. Warm the relational source chain once so the guard
@@ -464,11 +469,13 @@ def ensure_canonical_cycling_available(
     spec: dict,
     *,
     request_context: AnalysisRequestContext | None = None,
+    resolved: tuple[list[dict], list[dict]] | None = None,
 ) -> None:
     detail = canonical_cycling_capability(
         db,
         spec,
         request_context=request_context,
+        resolved=resolved,
     )
     if detail is not None:
         raise CanonicalCyclingUnavailable(detail)
@@ -1551,6 +1558,51 @@ def time_capacity_cycle_spans(cycles: np.ndarray, display_x: np.ndarray) -> dict
     return result
 
 
+def _prefetch_selection(db: Session, entries: list) -> list:
+    """Load a selection's Cells and replicate groups in one query per kind (Spec 138 D5).
+
+    This only warms the session's identity map. ``resolve_selection`` still asks
+    ``db.get`` for every reference, so missing, deleted and unusual references
+    behave exactly as before; it just finds the rows already loaded instead of
+    selecting them one primary key at a time. Rows already loaded and current
+    are not selected again. The identity map holds rows weakly, so the caller
+    keeps the returned rows alive while it resolves.
+    """
+    loaded: list = []
+
+    def needed(model: type, ids: set[int]) -> list[int]:
+        wanted = []
+        for ref_id in ids:
+            instance = db.identity_map.get(db.identity_key(model, ref_id))
+            if instance is None or sa_inspect(instance).expired:
+                wanted.append(ref_id)
+        return sorted(wanted)
+
+    def plain_ids(kind: str) -> set[int]:
+        return {
+            entry.get("ref_id") for entry in entries
+            if isinstance(entry, dict) and entry.get("kind") == kind
+            and type(entry.get("ref_id")) is int
+        }
+
+    cell_ids = plain_ids("cell")
+    group_ids = plain_ids("replicate_group")
+    if group_ids:
+        groups = needed(ReplicateGroup, group_ids)
+        if groups:
+            loaded.extend(db.query(ReplicateGroup).options(selectinload(ReplicateGroup.cell_links)).filter(
+                ReplicateGroup.id.in_(groups)
+            ).all())
+        for group_id in group_ids:
+            group = db.identity_map.get(db.identity_key(ReplicateGroup, group_id))
+            if group is not None and "cell_links" not in sa_inspect(group).unloaded:
+                cell_ids.update(link.cell_id for link in group.cell_links)
+    cells = needed(Cell, cell_ids)
+    if cells:
+        loaded.extend(db.query(Cell).filter(Cell.id.in_(cells)).all())
+    return loaded
+
+
 def resolve_selection(db: Session, spec: dict) -> tuple[list[dict], list[dict]]:
     """Expand selection entries into per-cell units.
 
@@ -1560,7 +1612,9 @@ def resolve_selection(db: Session, spec: dict) -> tuple[list[dict], list[dict]]:
     units: list[dict] = []
     missing: list[dict] = []
     seen: set[tuple[str, int, int]] = set()
-    for entry in spec.get("selection", {}).get("entries", []):
+    entries = spec.get("selection", {}).get("entries", [])
+    prefetched = _prefetch_selection(db, entries)  # noqa: F841 -- keeps the rows in the identity map
+    for entry in entries:
         kind, ref_id = entry.get("kind"), entry.get("ref_id")
         label_override = entry.get("label_override")
         if kind == "cell":
@@ -3057,10 +3111,13 @@ def compute(
     profiling: dict[str, Any] | None = None,
     request_context: Any = None,
 ) -> dict:
+    # One selection walk serves the guard and the compute (Spec 138 D5).
+    resolved = resolve_selection(db, spec) if request_context is None else None
     ensure_canonical_cycling_available(
         db,
         spec,
         request_context=request_context,
+        resolved=resolved,
     )
     compute_setup_started = _cycles_profile_started(profiling)
     calc_version = CALC_VERSION
@@ -3074,7 +3131,7 @@ def compute(
     hidden_group_ids = set(selection.get("hidden_replicate_group_ids", []))
     _cycles_profile_finished(profiling, "cycles_compute_setup", compute_setup_started)
     if request_context is None:
-        units, missing_refs = resolve_selection(db, spec)
+        units, missing_refs = resolved
     else:
         units = list(request_context.units)
         missing_refs = list(request_context.missing_refs)
@@ -3582,10 +3639,13 @@ def compute_steps(
     plotted in isolation, which the cycle path cannot do. See
     ``services/step_blocks.py`` for the block definitions.
     """
+    # One selection walk serves the guard and the compute (Spec 138 D5).
+    resolved = resolve_selection(db, spec) if request_context is None else None
     ensure_canonical_cycling_available(
         db,
         spec,
         request_context=request_context,
+        resolved=resolved,
     )
     from . import protocol as protocol_service
     from . import step_blocks
@@ -3603,7 +3663,7 @@ def compute_steps(
         else "union"
     )
     if request_context is None:
-        units, missing_refs = resolve_selection(db, spec)
+        units, missing_refs = resolved
     else:
         units = list(request_context.units)
         missing_refs = list(request_context.missing_refs)
@@ -3925,10 +3985,13 @@ def compute_dcir(
 ) -> dict:
     """Compute one DCIR line for every explicit (cell, DCIR segment) pair."""
     dcir_profile_started = _dcir_profile_started(profiling)
+    # One selection walk serves the guard and the compute (Spec 138 D5).
+    resolved = resolve_selection(db, spec) if request_context is None else None
     ensure_canonical_cycling_available(
         db,
         spec,
         request_context=request_context,
+        resolved=resolved,
     )
     from . import dcir
     from . import protocol as protocol_service
@@ -3940,7 +4003,7 @@ def compute_dcir(
     all_current_versions: list[str] = []
 
     if request_context is None:
-        units, missing_refs = resolve_selection(db, spec)
+        units, missing_refs = resolved
     else:
         units = list(request_context.units)
         missing_refs = list(request_context.missing_refs)
@@ -4611,7 +4674,8 @@ def compute_time_capacity(
             )
 
     engine_started = perf_counter()
-    ensure_canonical_cycling_available(db, spec)
+    resolved = resolve_selection(db, spec)
+    ensure_canonical_cycling_available(db, spec, resolved=resolved)
     calc_version = CALC_VERSION
     if provenance and not use_current_versions:
         calc_version = provenance.get("calc_version") or calc_version
@@ -4630,7 +4694,7 @@ def compute_time_capacity(
     selection = spec.get("selection", {})
     exclusions = selection.get("exclusions", [])
     hidden_group_ids = set(selection.get("hidden_replicate_group_ids", []))
-    units, missing_refs = resolve_selection(db, spec)
+    units, missing_refs = resolved
     protocol_context, protocol_badges = _protocol_filter_context(spec)
 
     from . import scanner

@@ -543,10 +543,13 @@ def compute(
     from . import analysis_engine as engine
     from . import scanner
 
+    # One selection walk serves the guard and the compute (Spec 138 D5).
+    resolved = engine.resolve_selection(db, spec) if request_context is None else None
     engine.ensure_canonical_cycling_available(
         db,
         spec,
         request_context=request_context,
+        resolved=resolved,
     )
     calc_version = CALC_VERSION
     if provenance and not use_current_versions:
@@ -555,7 +558,7 @@ def compute(
     all_current_versions: list[str] = []
     filters = _filters(spec)
     if request_context is None:
-        units, missing_refs = engine.resolve_selection(db, spec)
+        units, missing_refs = resolved
         cells = list({unit["cell"].id: unit["cell"] for unit in units}.values())
         labels = {unit["cell"].id: unit["label"] for unit in units}
         engine.preload_cell_sources(db, cells)

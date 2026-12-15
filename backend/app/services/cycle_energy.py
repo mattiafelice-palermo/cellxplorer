@@ -215,7 +215,9 @@ def resolve(frame: pd.DataFrame, refs: list, qualified: pd.DataFrame, segments=N
         mapping = metadata.get("cycle_mapping", {})
         if not mapping:
             local = frame.loc[frame.segment.eq(segment)] if "segment" in frame else frame
-            mapping = {int(r.get("source_cycle", r.cycle)): int(r.cycle) for _, r in local.iterrows()}
+            global_cycles = local["cycle"].tolist()
+            source_cycles = local["source_cycle"].tolist() if "source_cycle" in local else global_cycles
+            mapping = {int(source): int(cycle) for source, cycle in zip(source_cycles, global_cycles)}
         for source_cycle, global_cycle in mapping.items():
             duration = outcomes.get(str(int(source_cycle)), {}).get("duration_h")
             durations.setdefault(int(global_cycle), []).append(duration)
@@ -225,6 +227,109 @@ def resolve(frame: pd.DataFrame, refs: list, qualified: pd.DataFrame, segments=N
                     candidates.setdefault((int(global_cycle), direction), []).append(phase)
                 elif f"{direction}_energy_mwh" not in names and not outcomes:
                     candidates.setdefault((int(global_cycle), direction), []).append({"value": None, "capacity": None, "basis": "calculated", "reason": "recorded energy evidence unavailable"})
+    if _columnar_safe(frame, cumulative, writes=bool(candidates or durations)):
+        return _resolve_columnar(frame, result, cumulative, provenance, candidates, durations, cross_source)
+    return _resolve_rows(frame, result, cumulative, provenance, candidates, durations, cross_source)
+
+
+_WRITTEN = ("charge_energy_mwh", "discharge_energy_mwh", "energy_efficiency_pct")
+
+
+def _columnar_safe(frame, cumulative, *, writes):
+    """Spec 138 D5: the column-wise pass reads exactly what the row loop reads.
+
+    It needs unique row labels and columns, every frame row present in the
+    cumulative inputs, and (when anything may be written) every written column
+    already present, since ``.at`` would otherwise add it mid-loop.
+    """
+    if not (frame.index.is_unique and frame.columns.is_unique
+            and cumulative.index.is_unique and cumulative.columns.is_unique):
+        return False
+    if not frame.index.isin(cumulative.index).all():
+        return False
+    if writes:
+        return all(c in frame for c in _WRITTEN) and all(f"{d}_energy_mwh" in cumulative for d in DIRECTIONS)
+    return True
+
+
+def _measured_flags(frame, column, rows):
+    """``pd.notna(v) and np.isfinite(v)`` for every row, read column-wise."""
+    if column not in frame:
+        return [False] * rows
+    series = frame[column]
+    if series.dtype.kind == "f":
+        return np.isfinite(series.to_numpy(dtype="float64", na_value=np.nan)).tolist()
+    return [bool(pd.notna(v) and np.isfinite(v)) for v in series.tolist()]
+
+
+def _resolve_columnar(frame, result, cumulative, provenance, candidates, durations, cross_source):
+    """The row loop of ``_resolve_rows`` over columns read once (Spec 138 D5).
+
+    Per-row pandas access remains only where a value is written, which is
+    verified GCPL evidence; summary-only sources run on plain Python lists.
+    """
+    labels = frame.index.tolist()
+    rows = len(labels)
+    cycles = [int(cycle) for cycle in frame["cycle"].tolist()]
+    positions = cumulative.index.get_indexer(frame.index)
+    has_duration = "cycle_duration_h" in frame
+    duration_missing = frame["cycle_duration_h"].isna().tolist() if has_duration else None
+    columns = {}
+    for direction in DIRECTIONS:
+        column = f"{direction}_energy_mwh"
+        known = (~cumulative[column].isna().to_numpy())[positions].tolist() if column in cumulative else None
+        capacity = f"{direction}_capacity_mah"
+        capacities = frame[capacity].tolist() if capacity in frame else [np.nan] * rows
+        columns[direction] = (column, _measured_flags(frame, column, rows), capacities, known)
+    changed = []
+    for row in range(rows):
+        index = labels[row]
+        cycle = cycles[row]
+        if durations:
+            spans = durations.get(cycle, [])
+            if (cycle not in cross_source and len(spans) == 1 and spans[0] is not None
+                    and has_duration and duration_missing[row]):
+                result.at[index, "cycle_duration_h"] = spans[0]
+        for direction in DIRECTIONS:
+            column, measured, capacities, known = columns[direction]
+            basis, reason = ("measured", None) if measured[row] else ("unavailable", "measured energy unavailable")
+            phases = candidates.get((cycle, direction), []) if candidates else ()
+            written = False
+            if phases and (any(p["basis"] == "calculated" for p in phases) or any(p["reason"] for p in phases)):
+                reason = next((p["reason"] for p in phases if p["reason"]), None)
+                capacity = sum(p["capacity"] or 0 for p in phases)
+                expected = capacities[row]
+                if reason is None and (not np.isfinite(expected) or not np.isclose(capacity, expected, rtol=1e-7, atol=1e-9)):
+                    reason = "measured capacity reconciliation failed"
+                value = sum(p["value"] or 0 for p in phases) if reason is None else np.nan
+                if reason is None and value < 0:
+                    reason, value = "negative net directional energy", np.nan
+                bases = {p["basis"] for p in phases}
+                basis = "unavailable" if reason else "mixed" if len(bases) > 1 else next(iter(bases))
+                result.at[index, column] = cumulative.at[index, column] = value
+                written = True
+                if not changed or changed[-1] != index:
+                    changed.append(index)
+            previous = provenance[direction][-1] if provenance[direction] else None
+            if known is None:
+                prefix_known = False
+            elif written:
+                prefix_known = pd.notna(cumulative.at[index, column])
+            else:
+                prefix_known = known[row]
+            bases = {basis, previous["cumulative_basis"]} if previous else {basis}
+            prefix_basis = "unavailable" if not prefix_known or "unavailable" in bases else "mixed" if len(bases) > 1 else basis
+            provenance[direction].append({"basis": basis, "reason": reason,
+                "cumulative_basis": prefix_basis,
+                "cumulative_reason": previous["cumulative_reason"] if previous and previous["cumulative_basis"] == "unavailable" else reason or ("measured energy unavailable" if not prefix_known else None)})
+    for index in changed:
+        charge, discharge = result.at[index, "charge_energy_mwh"], result.at[index, "discharge_energy_mwh"]
+        result.at[index, "energy_efficiency_pct"] = discharge / charge * 100 if pd.notna(charge) and charge > 0 and pd.notna(discharge) and discharge >= 0 else np.nan
+    return result, cumulative, provenance
+
+
+def _resolve_rows(frame, result, cumulative, provenance, candidates, durations, cross_source):
+    """The original row loop, kept for frames the column-wise pass does not cover."""
     changed = set()
     for index, row in frame.iterrows():
         cycle = int(row.cycle)

@@ -461,10 +461,16 @@ def _stitch_ordered(
                 frame["_stitch_time_s"] = time - (finite[0] if len(finite) else 0.0) + offset
                 if len(finite):
                     offset += max(0.0, float(finite[-1] - finite[0]))
-        result = pd.concat(frames, ignore_index=True)
+        # Spec 138 D5: one source needs no concatenation (same values, dtypes,
+        # RangeIndex and deep-copied attrs) and, when its source cycles already
+        # ascend, no sort: a stable sort of one ordered segment is the identity.
+        single = len(frames) == 1
+        result = frames[0].reset_index(drop=True) if single else pd.concat(frames, ignore_index=True)
         if has_native_chain or paired_gcpl_cycle_ids:
             result["_stitch_order"] = np.arange(len(result))
-        if sort_output and not result.empty and "source_cycle" in result.columns:
+        if sort_output and not result.empty and "source_cycle" in result.columns and not (
+            single and result["source_cycle"].is_monotonic_increasing
+        ):
             result = result.sort_values(["segment", "source_cycle"], kind="stable").reset_index(
                 drop=True
             )
