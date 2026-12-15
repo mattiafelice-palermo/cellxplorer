@@ -58,7 +58,8 @@ import {
 import { addDebugEvent } from "../debug";
 import { isTauriApp } from "../downloads";
 import { showWindowsUpdateNotification, listenForUpdateNotificationActivation } from "../updateNotifications";
-import { AppUpdateModal } from "./AppUpdateModal";
+import { AppUpdateDialog } from "../closedDialogs";
+import { useMountedOnceOpened } from "../preloadableLazy";
 
 type AppUpdateContextValue = {
   state: AppUpdateState;
@@ -696,11 +697,12 @@ export function AppUpdateProvider({ children }: { children: ReactNode }) {
       updateUiEnabled,
     ],
   );
+  const updateModalMounted = useMountedOnceOpened(modalOpen);
 
   return (
     <AppUpdateContext.Provider value={value}>
       {children}
-      <AppUpdateModal
+      {updateModalMounted ? <AppUpdateDialog.Component
         opened={modalOpen}
         state={state}
         currentVersion={currentVersion}
@@ -714,7 +716,7 @@ export function AppUpdateProvider({ children }: { children: ReactNode }) {
         onRetryInstall={() => void retryInstall()}
         onRetryCheck={retryCheck}
         onRestart={() => void restartAfterInstallFailure()}
-      />
+      /> : null}
     </AppUpdateContext.Provider>
   );
 }

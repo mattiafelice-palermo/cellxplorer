@@ -32,8 +32,8 @@ import { aiHeaderLabel, aiSavedNewAnalysis, savedAnalysisSignature } from "../fe
 import { listenForAiChangeNotification, showAiChangeNotification } from "../aiChangeNotifications";
 import { changeInvalidationKeys, changeNotificationText, changeTarget, changesToAnnounce, collapseAnnouncements } from "../features/mcp/mcpVisibilityPolicy";
 import { loadNotificationPreferences, NOTIFICATION_PREFERENCES_CHANGED } from "../notificationPreferences";
-import { MCP_SETTINGS_QUERY_KEY } from "./AiConnectionSettings";
-import { ActivityCenter } from "./ActivityCenter";
+import { MCP_SETTINGS_QUERY_KEY } from "../features/mcp/mcpQueryKeys";
+import { ActivityCenterDialog } from "../closedDialogs";
 import { AnalysisUpdateIndicator } from "./AnalysisUpdateIndicator";
 import { SearchIndexProgressBar } from "./SearchIndexProgress";
 
@@ -337,7 +337,7 @@ export function BackgroundActivityController({
         </Badge>
       ) : null}
       {activityOpen ? (
-        <ActivityCenter
+        <ActivityCenterDialog.Component
           opened={activityOpen}
           initialTab={activityTab}
           focusTaskId={focusTaskId}

@@ -36,7 +36,8 @@ function harness(stageError?: Error) {
       discardLocalAppUpdateTauri: async () => { calls.push(["discard"]); },
     },
     "../debug": { addDebugEvent: () => {} }, "../downloads": { isTauriApp: () => true },
-    "../updateNotifications": {}, "./AppUpdateModal": { AppUpdateModal: "Modal" },
+    "../updateNotifications": {}, "../closedDialogs": { AppUpdateDialog: { Component: "Modal" } },
+    "../preloadableLazy": { useMountedOnceOpened: (opened: boolean) => opened },
   };
   const source = readFileSync(new URL("../src/components/AppUpdateCoordinator.tsx", import.meta.url), "utf8");
   const js = ts.transpileModule(source.replaceAll("import.meta.env.DEV", "false"), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;

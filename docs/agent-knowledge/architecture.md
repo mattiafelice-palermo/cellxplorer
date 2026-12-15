@@ -305,7 +305,9 @@ connection is on (off by default, `mcp.enabled` in `AppSetting`).
 - **Figures: the backend queues, the open app draws** (Spec 126.3). Python cannot run the Plotly
   builders, so `render_figure` computes the result (cached), puts a request in
   `services/mcp_render_queue.py` (max 4 queued, one per task) and waits 20 s for a window to claim it
-  (60 s more once claimed). `McpRenderHost` (mounted in `App.tsx` only while the connection is on)
+  (60 s more once claimed). `McpRenderHost` (mounted in `App.tsx` while the database is ready; it serves
+  only while the connection is on) is a small watcher: the drawing code lives in `McpRenderRuntime.ts`,
+  which it imports as soon as the connection is on, so Plotly stays out of the boot bundle (Spec 138 D4). It
   long-polls `GET /api/mcp/render-queue/next?wait=25` (an `async def` route waiting on an asyncio
   future, so it holds no threadpool thread; 204 on timeout), fetches the cached result, draws it with
   the production export path (`cyclesExportSource` -> `resolveExportPlan` -> `exportFigure` ->

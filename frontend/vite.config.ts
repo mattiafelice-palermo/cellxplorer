@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { defineConfig, type Plugin } from "vite";
 import { brandingForChannel, parseAppChannel } from "./src/appChannel";
 import { bootAccentForChannel } from "./src/channelPalette";
+import { checkBootBundle } from "./src/bootBundlePolicy";
 
 const backendPort = process.env.VITE_BACKEND_PORT ?? "8642";
 // Spec 126.14: start-webapp gives the backend a per-run token; the proxy adds it so the dev tab needs none.
@@ -43,8 +44,30 @@ const bootSplashBranding: Plugin = {
   },
 };
 
+// Spec 138 D4: fail the build when index.html would load a lazy chunk (Plotly,
+// the analysis editor, a closed dialog) or too much JavaScript before the first screen.
+const bootBundleBudget: Plugin = {
+  name: "cellxplorer-boot-bundle-budget",
+  apply: "build",
+  generateBundle: {
+    order: "post",
+    handler(_, bundle) {
+      const page = bundle["index.html"];
+      if (!page || page.type !== "asset") this.error("index.html was not emitted; the boot bundle check cannot run.");
+      const sizeOf = (reference: string) => {
+        const output = bundle[reference.replace(/^\.?\//, "")];
+        if (!output) return null;
+        const content = output.type === "chunk" ? output.code : output.source;
+        return typeof content === "string" ? Buffer.byteLength(content) : content.byteLength;
+      };
+      const report = checkBootBundle(String(page.source), sizeOf);
+      if (report.problems.length) this.error(`Boot bundle check failed:\n${report.problems.join("\n")}`);
+    },
+  },
+};
+
 export default defineConfig({
-  plugins: [react(), bootSplashBranding, {
+  plugins: [react(), bootSplashBranding, bootBundleBudget, {
     name: "cellxplorer-native-theme-colors",
     enforce: "post",
     generateBundle(_, bundle) {

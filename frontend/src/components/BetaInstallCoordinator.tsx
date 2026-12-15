@@ -50,7 +50,8 @@ import {
 } from "../betaInstaller";
 import { addDebugEvent } from "../debug";
 import { isTauriApp } from "../downloads";
-import { BetaInstallModal } from "./BetaInstallModal";
+import { BetaInstallDialog } from "../closedDialogs";
+import { useMountedOnceOpened } from "../preloadableLazy";
 
 type BetaInstallContextValue = {
   installationInfo: BetaInstallationInfo | null;
@@ -362,6 +363,7 @@ export function BetaInstallProvider({ children }: { children: ReactNode }) {
     }),
     [installationInfo, modalOpen, performCheck, refreshInstallation, state],
   );
+  const installModalMounted = useMountedOnceOpened(modalOpen);
 
   if (!enabled) {
     return <>{children}</>;
@@ -370,14 +372,14 @@ export function BetaInstallProvider({ children }: { children: ReactNode }) {
   return (
     <BetaInstallContext.Provider value={value}>
       {children}
-      <BetaInstallModal
+      {installModalMounted ? <BetaInstallDialog.Component
         opened={modalOpen}
         state={state}
         onClose={() => setModalOpen(false)}
         onInstall={() => void downloadAndInstall()}
         onRetry={() => void downloadAndInstall()}
         onRetryCheck={() => void performCheck("manual")}
-      />
+      /> : null}
     </BetaInstallContext.Provider>
   );
 }

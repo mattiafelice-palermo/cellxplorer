@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-const host = readFileSync(new URL("../src/features/mcp/McpRenderHost.tsx", import.meta.url), "utf8");
+const host = readFileSync(new URL("../src/features/mcp/McpRenderRuntime.ts", import.meta.url), "utf8");
 
 test("the window builds an AI-requested report without source files and without navigating", () => {
   const start = host.indexOf("async function buildPortableReport");

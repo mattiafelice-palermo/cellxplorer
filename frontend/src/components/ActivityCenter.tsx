@@ -17,7 +17,7 @@ import { AiTaskWatch } from "../features/mcp/AiTaskWatch";
 import { actionsOldestFirst, showAiActivity, taskStatePresentation } from "../features/mcp/mcpPolicy";
 import { afterTaskCopy, copyOpenView, createTaskCopy } from "../features/mcp/mcpTaskCopy";
 import { importProgressCount, importProgressPercent } from "../importProgress";
-import { MCP_SETTINGS_QUERY_KEY } from "./AiConnectionSettings";
+import { MCP_SETTINGS_QUERY_KEY } from "../features/mcp/mcpQueryKeys";
 
 const statusPresentation = {
   ready: { label: "Ready", color: "teal", detail: "Updated source data is available. Plots can be opened now." },

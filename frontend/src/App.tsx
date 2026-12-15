@@ -43,8 +43,7 @@ import {
   type SourceCheckJob,
 } from "./api";
 import { BackgroundActivityController } from "./components/BackgroundActivityController";
-import { CommandPalette } from "./components/CommandPalette";
-import { DiagnosticsModal } from "./components/DiagnosticsModal";
+import { CommandPaletteDialog, DiagnosticsDialog, preloadClosedDialogs } from "./closedDialogs";
 import { DownloadsButton } from "./components/DownloadsButton";
 import { McpRenderHost } from "./features/mcp/McpRenderHost";
 import { NavigationWarmupDebugButton } from "./components/NavigationWarmupDebugButton";
@@ -89,6 +88,13 @@ function RouteLoadingFallback() {
       <Loader />
     </Center>
   );
+}
+
+// Spec 138 D4: after the first screen, fetch what the boot bundle leaves out:
+// the analysis editor and the dialogs that start closed.
+function prefetchAfterFirstScreen(): void {
+  prefetchAnalysisEditor();
+  preloadClosedDialogs();
 }
 
 let analysisEditorPrefetchStarted = false;
@@ -183,9 +189,9 @@ export default function App({
     let idleId: number | null = null;
     const timerId = window.setTimeout(() => {
       if ("requestIdleCallback" in window) {
-        idleId = window.requestIdleCallback(prefetchAnalysisEditor, { timeout: 4000 });
+        idleId = window.requestIdleCallback(prefetchAfterFirstScreen, { timeout: 4000 });
       } else {
-        prefetchAnalysisEditor();
+        prefetchAfterFirstScreen();
       }
     }, 2000);
     // Spec 122: compile Plotly's WebGL shaders later still, so the first plot opens faster.
@@ -683,10 +689,10 @@ export default function App({
       </AppShell.Main>
 
       {paletteOpen ? (
-        <CommandPalette opened={paletteOpen} onClose={() => setPaletteOpen(false)} />
+        <CommandPaletteDialog.Component opened={paletteOpen} onClose={() => setPaletteOpen(false)} />
       ) : null}
       {debugOpen ? (
-        <DiagnosticsModal
+        <DiagnosticsDialog.Component
           opened={debugOpen}
           onClose={() => setDebugOpen(false)}
           debugContext={{

@@ -22,8 +22,9 @@ import {
 } from "../features/mcp/mcpConnectPolicy";
 import { SETTINGS_LABELS } from "../features/mcp/mcpHelpContent";
 import { POLICY_ROWS } from "../features/mcp/mcpPolicy";
+import { MCP_SETTINGS_QUERY_KEY } from "../features/mcp/mcpQueryKeys";
 
-export const MCP_SETTINGS_QUERY_KEY = ["mcp-settings"];
+export { MCP_SETTINGS_QUERY_KEY };
 
 export function describeLastContact(settings: Pick<McpSettings, "last_contact_at" | "last_client_name">, now = Date.now()): string {
   if (!settings.last_contact_at) return "No client has connected yet.";
