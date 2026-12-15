@@ -940,6 +940,25 @@ def _preview_time_origin(frame: pd.DataFrame) -> float | None:
     return float(values[position])
 
 
+def _first_integer_cycles(cycles: np.ndarray) -> list[tuple[int, int]]:
+    """``(row, cycle)`` for each finite integer cycle's first row, in row order."""
+    with np.errstate(invalid="ignore"):
+        valid = np.isfinite(cycles) & (cycles == np.floor(cycles))
+    rows = np.flatnonzero(valid)
+    if len(rows) and np.abs(cycles[rows]).max() < 2.0 ** 53:
+        _, first = np.unique(cycles[rows].astype(np.int64), return_index=True)
+        rows = rows[np.sort(first)]
+        return list(zip(rows.tolist(), cycles[rows].astype(np.int64).tolist()))
+    found: list[tuple[int, int]] = []
+    seen: set[int] = set()
+    for index in rows.tolist():
+        cycle = int(cycles[index])
+        if cycle not in seen:
+            seen.add(cycle)
+            found.append((index, cycle))
+    return found
+
+
 def _consecutive_time_metadata(frame: pd.DataFrame) -> dict[str, Any]:
     """Capture bounded facts needed to continue Time across selective reads.
 
@@ -962,14 +981,7 @@ def _consecutive_time_metadata(frame: pd.DataFrame) -> dict[str, Any]:
         return float(value) if math.isfinite(float(value)) else None
 
     cycle_starts: dict[str, dict[str, float | None]] = {}
-    seen: set[int] = set()
-    for index, cycle_value in enumerate(cycles):
-        if not math.isfinite(float(cycle_value)) or not float(cycle_value).is_integer():
-            continue
-        cycle = int(cycle_value)
-        if cycle in seen:
-            continue
-        seen.add(cycle)
+    for index, cycle in _first_integer_cycles(cycles):
         cycle_starts[str(cycle)] = {
             "raw_time_s": finite_or_none(values[index]),
             "reset_offset_s": finite_or_none(cumulative[index]),

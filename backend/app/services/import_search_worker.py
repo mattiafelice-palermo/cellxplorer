@@ -85,7 +85,7 @@ def inspect_fact(fact: dict, metadata_enabled: bool) -> dict:
     try:
         header = None
         if fact["extension"] in {".txt", ".csv", MACCOR_CHANNEL_FORMAT}:
-            header = parsing.read_header_metadata(fact["path"])
+            header = parsing.read_header_metadata(fact["path"], include_protocol=False)
             if header.get("error_kind") in {"invalid", "unsupported"}:
                 fact.update(recognition="unsupported", metadata_state="unavailable")
             elif header.get("error"):
@@ -93,7 +93,7 @@ def inspect_fact(fact: dict, metadata_enabled: bool) -> dict:
         elif fact["extension"] == ".xlsx":
             try:
                 # Spec 130 C: recognition and the header share one open.
-                kind, header = parsing.index_workbook(fact["path"], metadata=metadata_enabled)
+                kind, header = parsing.index_workbook(fact["path"], metadata=metadata_enabled, include_protocol=False)
                 if kind == parsing.FORMAT_MACCOR_EXCEL:
                     fact["supplier"] = "Maccor"
             except neware_excel.UnsupportedNewareExcelError:
@@ -102,7 +102,7 @@ def inspect_fact(fact: dict, metadata_enabled: bool) -> dict:
             fact["recognition"] = "recognized"
         if metadata_enabled and fact["recognition"] != "unsupported":
             if header is None:
-                header = parsing.read_header_metadata(fact["path"], fast_excel_hint=True)
+                header = parsing.read_header_metadata(fact["path"], fast_excel_hint=True, include_protocol=False)
             if header.get("error"):
                 trace("header_error", path=fact["path"], error=header.get("error"), error_kind=header.get("error_kind"))
                 if header.get("error_kind") == "unsupported":

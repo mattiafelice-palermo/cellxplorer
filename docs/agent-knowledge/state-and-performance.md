@@ -1347,6 +1347,27 @@ points) against a snapshot captured on `main`, and time it with
 `python scripts/benchmark_spec138.py d5`. Single runs on a laptop vary by about 30%, so
 compare interleaved runs of both trees.
 
+## Parsing and cache-build fast paths (Spec 138.1)
+
+Each fast path keeps the original next to it, and the original defines the semantics:
+
+- Maccor text chunks: `maccor_text._decode_lines` reads a chunk once with the pandas C parser and hands it to
+  `_decode_columns` on any doubt (CR, NUL, non-ASCII, row count, any failed conversion). Never let the fast path
+  raise its own rejection.
+- Maccor record durations: `maccor_records._duration_minutes` (Arrow RE2, ASCII twin of the pattern) falls back
+  to `_duration_minutes_rows` for the whole column when any row does not match.
+- `time_capacity_derived._phase_capacity_columnar` returns None for anything other than numeric cycles with
+  string phases; `_phase_capacity_rows` is the reference. Carries are summed in row order, not with `cumsum`,
+  because `cumsum` can round differently.
+- `cache._first_integer_cycles` uses `np.unique` below 2**53 and the set loop above it.
+- `parsing.read_header_metadata(..., include_protocol=False)` is for file search only; import and registration
+  keep the protocol, whose cut-offs they store.
+
+Under pandas 3 the reader's string columns are the default `str` dtype, and `pd.to_numeric` converts them through
+the same object path as Python `str` objects, so passing the objects is equivalent and skips one conversion.
+Check any change with `python scripts/benchmark_spec138_1.py --write <file>` on the unchanged tree and `--compare`
+afterwards; the comparison includes dtypes, index, NaN positions, the sign of zero and exception messages.
+
 ## Frontend startup summaries
 
 `frontend/src/startupQueryPersistence.ts` persists only compact navigation summaries:

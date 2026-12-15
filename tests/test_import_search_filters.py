@@ -336,7 +336,7 @@ class FilterTests(unittest.TestCase):
             result = inspect_fact(value, True)
             self.assertEqual(result["metadata"]["cycle_count"], "200")
             self.assertEqual(result["metadata"]["active_mass_mg"], "10")
-            read.assert_called_once_with(value["path"], fast_excel_hint=True)
+            read.assert_called_once_with(value["path"], fast_excel_hint=True, include_protocol=False)
         self.assertEqual(file_created_at(SimpleNamespace(st_birthtime=0)), "1970-01-01T00:00:00+00:00")
 
     def test_presets_validate_persist_and_preserve_other_settings(self):

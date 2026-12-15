@@ -282,7 +282,7 @@ def workbook_format(path: str | Path) -> str:
     return FORMAT_NEWARE_EXCEL
 
 
-def index_workbook(path: str | Path, *, metadata: bool) -> tuple[str, dict | None]:
+def index_workbook(path: str | Path, *, metadata: bool, include_protocol: bool = True) -> tuple[str, dict | None]:
     """Recognize an `.xlsx` and read its indexing header with one open of the file.
 
     Spec 130 C. Exactly ``workbook_format(path)`` followed, when ``metadata``,
@@ -293,7 +293,9 @@ def index_workbook(path: str | Path, *, metadata: bool) -> tuple[str, dict | Non
     """
     with neware_excel.shared_workbook(path):
         kind = workbook_format(path)
-        return kind, (read_header_metadata(path, fast_excel_hint=True) if metadata else None)
+        header = (read_header_metadata(path, fast_excel_hint=True, include_protocol=include_protocol)
+                  if metadata else None)
+        return kind, header
 
 
 def recognize_source(path: str | Path) -> str | None:
@@ -2074,6 +2076,7 @@ def read_header_metadata(
     path: str | Path,
     *,
     fast_excel_hint: bool = False,
+    include_protocol: bool = True,
 ) -> dict:
     """Cheap header/metadata extraction (no full parse).
 
@@ -2084,6 +2087,10 @@ def read_header_metadata(
     The complete raw header stays server-side. Import routes expose only a
     bounded scalar preview, while registration persists this raw document in
     ``SourceFile.header_meta``.
+
+    ``include_protocol=False`` (Spec 138.1 C6, file search) skips rebuilding
+    the protocol and leaves out ``charge_cutoff_v``, ``discharge_cutoff_v``
+    and ``protocol_warnings``; every other key is unchanged.
     """
     path = Path(path)
     suffix = source_suffix(path)
@@ -2169,10 +2176,10 @@ def read_header_metadata(
         }
 
     result: dict[str, Any] = {"raw": flat}
+    lowered = [(key.lower(), val) for key, val in flat.items()]
 
     def find(*needles: str) -> str | None:
-        for key, val in flat.items():
-            low = key.lower()
+        for low, val in lowered:
             if any(low.endswith(n) or low == n for n in needles):
                 return val
         return None
@@ -2180,21 +2187,21 @@ def read_header_metadata(
     def find_path(*parts: str) -> str | None:
         for wanted in parts:
             wanted_low = wanted.lower()
-            for key, val in flat.items():
-                if wanted_low in key.lower():
+            for low, val in lowered:
+                if wanted_low in low:
                     return val
         return None
 
     def find_suffix(suffix: str) -> str | None:
         suffix_low = suffix.lower()
-        for key, val in flat.items():
-            if key.lower().endswith(suffix_low):
+        for low, val in lowered:
+            if low.endswith(suffix_low):
                 return val
         return None
 
     def find_all_suffix(suffix: str) -> list[str]:
         suffix_low = suffix.lower()
-        return [val for key, val in flat.items() if key.lower().endswith(suffix_low)]
+        return [val for low, val in lowered if low.endswith(suffix_low)]
 
     def as_float(value: str | None) -> float | None:
         if value is None:
@@ -2249,13 +2256,15 @@ def read_header_metadata(
     # are protection limits, not the operational charge/discharge cutoffs.
     result["voltage_upper_v"] = result["protection_voltage_upper_v"]
     result["voltage_lower_v"] = result["protection_voltage_lower_v"]
-    from .protocol import reconstruct_protocol
+    protocol = None
+    if include_protocol:
+        from .protocol import reconstruct_protocol
 
-    protocol = reconstruct_protocol(flat, result["nominal_capacity_mah"])
-    charge_cutoffs = protocol["summary"]["charge_cutoffs"]
-    discharge_cutoffs = protocol["summary"]["discharge_cutoffs"]
-    result["charge_cutoff_v"] = charge_cutoffs[0]["voltage_v"] if charge_cutoffs else None
-    result["discharge_cutoff_v"] = discharge_cutoffs[0]["voltage_v"] if discharge_cutoffs else None
+        protocol = reconstruct_protocol(flat, result["nominal_capacity_mah"])
+        charge_cutoffs = protocol["summary"]["charge_cutoffs"]
+        discharge_cutoffs = protocol["summary"]["discharge_cutoffs"]
+        result["charge_cutoff_v"] = charge_cutoffs[0]["voltage_v"] if charge_cutoffs else None
+        result["discharge_cutoff_v"] = discharge_cutoffs[0]["voltage_v"] if discharge_cutoffs else None
     record_times = scaled_values(find_all_suffix("record.main.time.value"), 1000.0)
     result["record_interval_s"] = record_times[0] if record_times else None
     if format_id == FORMAT_NEWARE_EXCEL:
@@ -2265,7 +2274,8 @@ def read_header_metadata(
             for key, value in flat.items()
             if key.startswith("Excel.Capabilities.") and key.endswith(".Value")
         }
-        result["protocol_warnings"] = list(protocol["warnings"])
+        if protocol is not None:
+            result["protocol_warnings"] = list(protocol["warnings"])
     # Spec 040.4: bounded, format-neutral voltage-role capability (distinct
     # from the Excel-only `Excel.Capabilities.*` block above, which predates
     # this and covers unrelated header features). Legacy Neware adapters use

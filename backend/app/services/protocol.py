@@ -99,6 +99,17 @@ DECLARED_PROTOCOL_SIGNATURE_EXTRA_FIELDS = (
 )
 
 
+def _protection_window_key(window: tuple[float | None, float | None]) -> tuple:
+    """Sort key for ``(lower, upper)`` protection windows where either may be None.
+
+    Sets of windows that sort without a key keep that order; a missing value
+    sorts after every number in its position instead of raising TypeError.
+    """
+    lower, upper = window
+    return (lower is None, 0.0 if lower is None else lower, upper is None, 0.0 if upper is None else upper)
+
+
+
 def _canonical_protocol_rate(value: object) -> float | None:
     """Return a stable semantic C-rate value for protocol identity.
 
@@ -877,7 +888,8 @@ def build_declared_protocol(
             for step in executable
             if step.get("protection_lower_v") is not None
             or step.get("protection_upper_v") is not None
-        }
+        },
+        key=_protection_window_key,
     )
     record_intervals = _unique_numbers(
         [step.get("record_interval_s") for step in executable]
@@ -976,7 +988,8 @@ def reconstruct_protocol(
             (step["protection_lower_v"], step["protection_upper_v"])
             for step in executable
             if step["protection_lower_v"] is not None or step["protection_upper_v"] is not None
-        }
+        },
+        key=_protection_window_key,
     )
     record_intervals = _unique_numbers([step["record_interval_s"] for step in executable])
     warnings: list[str] = []

@@ -111,9 +111,10 @@ def count_io(target: Path):
 # ---------------------------------------------------------------------------
 
 
-def reference_index(path: Path, metadata: bool = False):
+def reference_index(path: Path, metadata: bool = False, include_protocol: bool = True):
     kind = parsing.workbook_format(path)
-    return kind, (parsing.read_header_metadata(path, fast_excel_hint=True) if metadata else None)
+    return kind, (parsing.read_header_metadata(path, fast_excel_hint=True, include_protocol=include_protocol)
+                  if metadata else None)
 
 
 def new_index(path: Path, metadata: bool):

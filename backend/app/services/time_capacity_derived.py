@@ -267,6 +267,60 @@ def phase_capacity(frame: pd.DataFrame, phases: list[str]) -> np.ndarray:
     cycles = (
         frame["cycle"].to_numpy() if "cycle" in frame.columns else np.zeros(n, dtype="int64")
     )
+    columnar = _phase_capacity_columnar(raw_cap, cycles, phase_arr)
+    if columnar is not None:
+        return columnar
+    return _phase_capacity_rows(raw_cap, cycles, phase_arr)
+
+
+def _phase_capacity_columnar(raw_cap: np.ndarray, cycles: np.ndarray, phase_arr: np.ndarray) -> np.ndarray | None:
+    """``_phase_capacity_rows`` without the row loop, or None when unsure.
+
+    A row continues its segment only when ``(cycle, phase)`` equals the
+    previous row's under Python tuple equality. Numeric cycles are boxed afresh
+    on each access, so a NaN cycle never continues one. Other cycle types and
+    non-string phases keep the row loop.
+    """
+    n = len(raw_cap)
+    if n < 2 or cycles.dtype.kind not in "biuf" or cycles.shape != (n,) or phase_arr.shape != (n,):
+        return None
+    codes, uniques = pd.factorize(phase_arr, use_na_sentinel=True)
+    if (codes < 0).any() or not all(type(value) is str for value in uniques):
+        return None
+    continues = (cycles[1:] == cycles[:-1]) & (codes[1:] == codes[:-1])
+    segment = np.concatenate(([0], np.cumsum(~continues)))
+    out = raw_cap.copy()
+    rows = np.flatnonzero(~np.isnan(raw_cap))
+    if not len(rows):
+        return out
+    values = raw_cap[rows]
+    segments = segment[rows]
+    with np.errstate(invalid="ignore"):
+        resets = np.flatnonzero((segments[1:] == segments[:-1]) & (values[1:] < values[:-1])
+                                & (values[1:] < values[:-1] * 0.5)) + 1
+    if not len(resets):
+        out[rows] = values + 0.0
+        return out
+    # Add each segment's carries in row order, exactly as the loop does, so
+    # every sum rounds the same way. Then each row takes the running carry of
+    # the last reset at or before it in its own segment, or 0.0.
+    running_after = np.empty(len(resets))
+    running, current = 0.0, None
+    for index, position in enumerate(resets.tolist()):
+        if segments[position] != current:
+            running, current = 0.0, segments[position]
+        running += values[position - 1]
+        running_after[index] = running
+    last = np.searchsorted(resets, np.arange(len(values)), side="right") - 1
+    reached = last >= 0
+    reached[reached] = segments[resets[last[reached]]] == segments[reached]
+    carry = np.where(reached, running_after[np.maximum(last, 0)], 0.0)
+    out[rows] = values + carry
+    return out
+
+
+def _phase_capacity_rows(raw_cap: np.ndarray, cycles: np.ndarray, phase_arr: np.ndarray) -> np.ndarray:
+    n = len(raw_cap)
     out = raw_cap.copy()
     carry = 0.0
     prev_val = np.nan

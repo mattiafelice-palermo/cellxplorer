@@ -1,6 +1,8 @@
 """Maccor tab-delimited record exports with Cycle C, unsigned A, Ah and Wh."""
 from __future__ import annotations
 
+import csv
+import io
 from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO
@@ -105,23 +107,93 @@ def read_header_metadata(path: str | Path) -> dict:
 def _read_records(path: Path) -> pd.DataFrame:
     with path.open("rb") as stream:
         _, columns = _header(stream)
+        width = len(columns)
         chunks = []
-        records = []
+        lines: list[bytes] = []
         for row_number, line in enumerate(stream, 1):
             if not line.strip():
                 continue
-            values = line.rstrip(b"\r\n").split(b"\t")
-            if len(values) < len(columns) or any(values[len(columns):]):
+            line = _first_fields(line.rstrip(b"\r\n"), width)
+            if line is None:
                 raise InvalidSourceFormatError(f"Maccor data line {row_number} has the wrong field count.")
-            records.append(values[:len(columns)])
-            if len(records) == 16_384:
-                chunks.append(_decode_columns(records, columns))
-                records.clear()
-        if records:
-            chunks.append(_decode_columns(records, columns))
+            lines.append(line)
+            if len(lines) == 16_384:
+                chunks.append(_decode_lines(lines, columns))
+                lines.clear()
+        if lines:
+            chunks.append(_decode_lines(lines, columns))
     if not chunks:
         raise InvalidSourceFormatError("The Maccor export contains no measurement records.")
     return pd.concat(chunks, ignore_index=True)
+
+
+def _first_fields(line: bytes, width: int) -> bytes | None:
+    """The line cut to its first ``width`` tab-separated fields, or None.
+
+    Equal to ``b"\\t".join(values[:width])`` for ``values = line.split(b"\\t")``,
+    returning None exactly when ``len(values) < width or any(values[width:])``.
+    """
+    tabs = line.count(b"\t")
+    if tabs == width - 1:
+        return line
+    if tabs < width - 1:
+        return None
+    kept = line.rstrip(b"\t")
+    missing = width - 1 - kept.count(b"\t")
+    return None if missing < 0 else kept + b"\t" * missing
+
+
+def _decode_lines(lines: list[bytes], columns: list[str]) -> pd.DataFrame:
+    """Decode a chunk once, then convert it exactly as ``_decode_columns`` does.
+
+    Each line holds exactly ``len(columns)`` tab-separated fields. Whenever the
+    one-pass reading is unsure or any check fails, the chunk goes through
+    ``_decode_columns`` itself, so every rejection is that function's own.
+    """
+    blob = b"\n".join(lines)
+    try:
+        if b"\r" in blob or b"\x00" in blob:
+            raise ValueError("needs the field-by-field reading")
+        text = blob.decode("ascii")
+        table = pd.read_csv(
+            io.StringIO(text), sep="\t", header=None, names=columns, usecols=_kept_columns(columns), dtype=object,
+            na_filter=False, quoting=csv.QUOTE_NONE, lineterminator="\n", engine="c", skip_blank_lines=False,
+        )
+        if len(table) != len(lines):
+            raise ValueError("row count")
+        return _convert_columns(table, columns, comma="," in text)
+    except Exception:  # noqa: BLE001 -- the reference conversion decides, and raises its own error
+        return _decode_columns([line.split(b"\t") for line in lines], columns)
+
+
+def _kept_columns(columns: list[str]) -> list[str]:
+    if columns == _TIME_CURVE:
+        return list(columns)
+    return [*_REQUIRED, *(key for key in columns if key.startswith("VAR") and key[3:].isdigit())]
+
+
+def _convert_columns(table: pd.DataFrame, columns: list[str], *, comma: bool) -> pd.DataFrame:
+    # The columns hold Python str objects. ``to_numeric`` converts the
+    # default str dtype through the same object path, so passing the objects
+    # skips only a conversion. The comma replacement uses the str accessor.
+    table = table.loc[:, _kept_columns(columns)]
+    for key in table.columns:
+        values = table[key]
+        if key == "DPT Time":
+            table[key] = pd.to_datetime(values.astype("str"), format=_LOCAL_TIME)
+        elif key == "Md":
+            table[key] = values.astype("str")
+        else:
+            table[key] = pd.to_numeric(values.astype("str").str.replace(",", ".", regex=False) if comma else values,
+                                       errors="raise")
+            if not np.isfinite(table[key]).all():
+                raise ValueError("non-finite")
+        if table[key].isna().any():
+            raise ValueError("missing")
+    for key in (k for k in ("Rec", "Cycle P", "Cycle C", "Step", "ES") if k in table):
+        if not pd.api.types.is_integer_dtype(table[key]) or (table[key] < 0).any():
+            raise ValueError("integers")
+    return table
 
 
 def _decode_columns(records: list[list[bytes]], columns: list[str]) -> pd.DataFrame:

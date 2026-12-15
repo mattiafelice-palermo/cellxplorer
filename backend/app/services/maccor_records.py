@@ -12,6 +12,8 @@ from zipfile import BadZipFile, ZipFile
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.compute as pc
 from openpyxl import load_workbook
 from openpyxl.utils.datetime import MAC_EPOCH, WINDOWS_EPOCH, from_excel
 
@@ -132,7 +134,29 @@ def text_metadata(path: Path) -> dict:
     return metadata(fields, workbook=False)
 
 
+# ASCII-only twin of the row pattern below, for Arrow's RE2. Any text it
+# matches, the row pattern matches with the same groups (its digit and space
+# classes are subsets). Text it does not match takes the row path unchanged.
+_DURATION_COLUMNAR = (r"^[ \t\n\r\f\v]*(?P<d>[0-9]+)d (?P<h>[0-9]{2}):(?P<m>[0-5][0-9]):"
+                      r"(?P<s>[0-5][0-9](?:\.[0-9]+)?)[ \t\n\r\f\v]*$")
+
+
 def _duration_minutes(values: pd.Series) -> pd.Series:
+    try:
+        text = pa.array(values.astype(str).to_numpy(dtype=object), type=pa.string())
+        parts = pc.extract_regex(text, _DURATION_COLUMNAR)
+    except (pa.ArrowException, TypeError, ValueError):
+        parts = None
+    if parts is None or parts.null_count:
+        return _duration_minutes_rows(values)
+    days, hours, minutes, seconds = (
+        pc.cast(parts.field(name), pa.float64()).to_numpy(zero_copy_only=False) for name in "dhms")
+    if (hours >= 24).any():
+        return _duration_minutes_rows(values)
+    return pd.Series(((days * 24 + hours) * 60 + minutes) + seconds / 60, index=values.index)
+
+
+def _duration_minutes_rows(values: pd.Series) -> pd.Series:
     parts = values.astype(str).str.extract(r"^\s*(\d+)d (\d{2}):([0-5]\d):([0-5]\d(?:\.\d+)?)\s*$")
     if parts.isna().any().any() or parts[1].astype(int).ge(24).any():
         raise InvalidSourceFormatError("Invalid Maccor day and clock duration.")

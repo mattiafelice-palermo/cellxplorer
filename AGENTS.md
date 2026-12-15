@@ -589,6 +589,7 @@ Cellxplorer/
 │   ├── test_cell_picker_columns.py Cell adder optional columns: values, batched queries, no header reads (Spec 133)
 │   ├── test_sample_folders.py      Sample folders: storage, deletion strip, portable remap, MCP names, cache identity (Spec 133)
 │   ├── test_analysis_compute_speed.py Column-wise cycle energy, one-source stitch and one selection walk equal the originals (Spec 138 D5)
+│   ├── test_parsing_compute_speed.py Maccor chunk and duration fast paths, columnar phase capacity, first cycles, search header reads (Spec 138.1)
 │   ├── test_library_database.py    Cell-list query parity, covering-index plans, migrations 0008/0009, picker tail mtimes, freelist maintenance (Specs 128/128.1)
 │   ├── test_data_path_length.py    Data-folder path-length check and the test runner's short data root (Spec 128)
 │   ├── test_cloud_files.py         Online-only placeholders: no reads in indexing, hints, listing or source checks (Spec 129)
@@ -703,6 +704,7 @@ Cellxplorer/
 │   ├── capture_import_search_parity.py Captures the indexing parity snapshot on a reference commit (Spec 127)
 │   ├── capture_analysis_parity.py   All-family analysis JSON snapshot over four cohorts, --write / --compare (Spec 138)
 │   ├── benchmark_spec138.py         Disposable startup memory, cache budget, bootstrap status, boot bundle and compute benchmark (Spec 138)
+│   ├── benchmark_spec138_1.py       Parsing and cache-build timings and exact parity snapshot, --write / --compare (Spec 138.1)
 │   ├── profile_import_search_filters.py Disposable whole-catalog filter/relationship benchmark (Spec 064)
 │   ├── smoke_import_search.py       Frozen-backend indexing/recovery smoke in disposable data
 │   ├── profile_time_capacity_path.py Indexed versus legacy Time/Capacity path profiler (Spec 050.3)
