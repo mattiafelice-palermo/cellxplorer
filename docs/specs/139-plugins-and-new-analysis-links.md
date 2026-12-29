@@ -32,7 +32,7 @@ the same confirmation as a file, with the name and folders. If a plugin with tha
 other folders, the dialog says so and names them, because any page can make such a link. If it is the same, the
 dialog says it is already installed. Installing from a file stays, for computers without the web page.
 
-## The link
+## The new-analysis link
 
 ```
 cellxplorer://new-analysis?v=1&z=<payload>
@@ -103,8 +103,9 @@ cellxplorer-alpha://new-analysis?v=1&z=<payload>
      unsafe cell is listed as not found with that reason and never reaches the disk. The joined path is
      also checked to be inside its folder.
    - Only `.ndax` files.
-4. **Decode in the backend** (`backend/app/services/deep_links.py`, `analysis_links.py`, `plugins.py`), which is easier to test and is
-   where the library and the file rules live. The shell only routes the link by kind.
+4. **Decode in the backend** (`deep_links.py`, `analysis_links.py` and `plugins.py` in
+   `backend/app/services/`), which is easier to test and is where the library and the file rules live. The
+   shell only routes the link by kind.
 5. **Two calls.** `POST /api/analysis-links/read` answers at once from the database. `POST
    /api/analysis-links/locate` looks for the remaining files with a deadline, so the dialog is usable
    while an unreachable share is waited for.
@@ -142,9 +143,22 @@ is still being asked is not asked again by a second call. File name order, not n
 
 A cell given twice (same Cell or same file) goes into the analysis once.
 
-## The dialog
+## The install dialog
 
-Title: **New analysis from** and the plugin's name.
+Title: **Install plugin**. It shows the plugin's name, description and folders, and **Cancel** and **Install**.
+The same dialog serves a link and a file.
+
+- Another version of an installed plugin: the button is **Replace**. If the folders differ, a warning names the
+  installed plugin and its folders.
+- The same plugin again: "This plugin is already installed." and **Close**.
+- A damaged link or a file that is not a plugin: the reason and **Close**. Nothing changes.
+
+`Settings → Plugins` lists the installed plugins with **Install from file** and **Remove**.
+
+## The new-analysis dialog
+
+Title: **New analysis from** and the plugin's name. Without the plugin a **Plugin needed** notice
+names it and offers **Open plugin settings**.
 
 - **Name**, filled in, focused and required.
 - The cells, one line each: sample name, formulation and batch when known, and the status: **In
@@ -160,19 +174,18 @@ On confirm:
 
 1. Check that the name is free. If not, show it under the field; nothing is imported.
 2. Inspect the files (`/api/imports/inspect-paths`, with its progress). A file whose content is already a
-   Cell uses that Cell. A file that cannot be read, including one whose header cannot be read, changes its line to not found and the dialog returns
-   to the list, with the smaller count, for the user to decide. Nothing has been imported at that point.
+   Cell uses that Cell. A file that cannot be read, or whose header cannot be read, changes its line to not
+   found and the dialog returns to the list, with the smaller count, for the user to decide. Nothing has
+   been imported at that point.
 3. Register (`/api/imports/cells`) with the same defaults as the import dialog, except that a new Cell is
-   always named after its file: the name is shown before the file is read, so a barcode is not known yet. Preparing the data goes on
-   in the background as usual.
+   always named after its file: the name is shown before the file is read, so a barcode is not known yet.
+   Preparing the data goes on in the background as usual.
 4. `POST /api/analyses` with the Cells in the order of the link, then open it in the editor.
 
 **Cancel** before registration imports nothing. Registration itself cannot be interrupted, as in the
 import dialog: cancelling then closes the dialog, says that the cells are still being imported, and no
 analysis is created. If creating the analysis fails after the import, the dialog stays open, keeps the
 imported Cells and does not import again.
-
-`Settings → Plugins` lists the installed plugins with **Install from file** and **Remove**.
 
 A second link replaces the first in an idle dialog. During an import it is refused with a notice.
 
@@ -187,19 +200,20 @@ A second link replaces the first in an idle dialog. During an import it is refus
 | `POST /api/plugins/check` `{text}` or `{link}` | What it would install, and the installed plugin it would replace. Changes nothing. |
 | `POST /api/plugins` `{text}` or `{link}`, `DELETE /api/plugins/{id}` | Install or replace; remove. Both are in the activity log, without the folders. |
 
-Both read calls decode the link again: the server keeps no state for it.
+`read` and `locate` each decode the link: the server keeps no state for it.
 
 ## Shell
 
 `AppChannel::deep_link_kind` returns `ImportAnalysis`, `NewAnalysis` or `InstallPlugin` for the channel's own
 scheme only. `queue_deep_link` emits `portable-import-requested` for the first and `app-link-requested` for the
-other two, which the window tells apart by the link. A cold start keeps the
-link pending until the window asks for it.
+other two, which the window tells apart by the link. A cold start keeps the link pending until the window asks
+for it.
 
 ## Out of scope
 
-Plugins with code, a plugin catalog or automatic plugin updates; the sending program; storing the formulation and batch as Cell metadata; choosing between ambiguous
-files in the dialog; continuing an existing Cell from a link; formats other than `.ndax`.
+Plugins with code, a plugin catalog or automatic plugin updates; the sending program; storing the formulation
+and batch as Cell metadata; choosing between ambiguous files in the dialog; continuing an existing Cell from
+a link; formats other than `.ndax`.
 
 ## Tests
 

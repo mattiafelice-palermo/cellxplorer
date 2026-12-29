@@ -66,6 +66,6 @@ cellxplorer://new-analysis?v=1&z=<payload>
 ```
 
 The payload is packed in the same way. It and its limits are described in
-[Spec 139](specs/139-plugins-and-new-analysis-links.md#the-link). These links never
+[Spec 139](specs/139-plugins-and-new-analysis-links.md#the-new-analysis-link). These links never
 contain the folder: any web page can make a link, and CellXplorer must not open an address the user has not
 agreed to. Without the plugin for its `source`, a new-analysis link is refused.
