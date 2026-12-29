@@ -516,7 +516,7 @@ Cellxplorer/
 │                                   sampleRowDrawing tests (Spec 133)
 │                                   displayQuality.test.ts (device tiers, budget and box zoom, Spec 135.2)
 │                                   bootBundlePolicy.test.ts and preloadableLazy.test.ts (Spec 138)
-│                                   analysisLink.test.ts (Spec 139)
+│                                   cellAnalysisCreate.test.ts (new analyses from Cells, imports and links, Specs 129/139)
 │                                   tabPointerDrag.test.ts, warmupSchedule.test.ts, cacheWarmupCoordinator.test.ts and
 │                                   downloadProgressBatcher.test.ts (Spec 138.5)
 ├── tests/                          Python backend and domain tests
