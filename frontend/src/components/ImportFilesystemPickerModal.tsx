@@ -262,7 +262,7 @@ export function ImportFilesystemPickerModal({
   initialSelection?: ImportSourceSelection | null;
   selectionKey?: number;
   onFolderConfirm?: (path: string) => void;
-  folderPurpose?: "monitor" | "search" | "source";
+  folderPurpose?: "monitor" | "search";
   initialScope?: "folder" | "indexed";
   /** A dialog the caller shows on top (such as the online-only download question) owns Escape. */
   escapeBlocked?: boolean;
@@ -1645,7 +1645,7 @@ export function ImportFilesystemPickerModal({
       title={mode === "folder" ? folderPurpose === "search" ? "Add search location" : "Choose a folder" : "Load cell files"}
       step={mode === "files" ? 1 : undefined}
       titleInfo={mode === "folder"
-        ? folderPurpose === "search" ? "Index this folder and its subfolders for fast file search. This does not import any files." : folderPurpose === "source" ? "Files are looked for in this folder only when a link names them. It is not indexed or imported." : "Choose the folder to monitor. The watcher checks source files directly in this folder."
+        ? folderPurpose === "search" ? "Index this folder and its subfolders for fast file search. This does not import any files." : "Choose the folder to monitor. The watcher checks source files directly in this folder."
         : undefined}
       titleAction={mode === "files" && <ImportPickerHelp opened={helpOpen} onChange={setHelpOpen} />}
       progress={progress ? <Paper withBorder p="xs">{progress}</Paper> : null}

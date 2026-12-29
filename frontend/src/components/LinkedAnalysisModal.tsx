@@ -3,31 +3,32 @@ import { notifications } from "@mantine/notifications";
 import { IconAlertTriangle, IconCloud } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 
 import { ApiError, get, post, type BackgroundJob, type ImportInspectResult } from "../api";
 import { ONLINE_ONLY_ICON_COLOR } from "../cloudFiles";
 import {
-  analysisCellCount, changedCellName, committedCellIds, DESK_STATUS, deskAnalysisEntries, deskCellDetails, deskImportPlan,
-  deskRegistrationCells, notYetInspected, onlineOnlyChoiceLabel, onlineOnlyFiles, pathsToImport, unreadableFiles,
-  withInspected, withUnreadableFiles, type DeskAnswer, type DeskCell, type InspectedFiles,
-} from "../deskLink";
+  analysisCellCount, changedCellName, committedCellIds, LINKED_CELL_STATUS, linkAnalysisEntries, linkedCellDetails, linkImportPlan,
+  linkRegistrationCells, notYetInspected, onlineOnlyChoiceLabel, onlineOnlyFiles, pathsToImport, unreadableFiles,
+  withInspected, withUnreadableFiles, type LinkAnswer, type LinkedCell, type InspectedFiles,
+} from "../analysisLink";
 import { SelectInitialTitleInput } from "../features/analyses/SelectInitialTitleInput";
 import { newImportJobToken } from "../importProgress";
 import { useImportJobProgress } from "../useImportJobProgress";
-import { DESK_FOLDER_QUERY, DeskFolderField, saveDeskFolder } from "./DeskFolderField";
 import { ImportProgressPanel } from "./ImportProgressPanel";
 import { createAnalysisForCells } from "./NewAnalysisFromCellsModal";
 
 type Phase = "list" | "check" | "inspect" | "register" | "create";
 type Entries = { kind: "cell"; ref_id: number }[];
 
+const TITLE = "New analysis from a link";
 const NAME_TAKEN = "An analysis with this name already exists. Choose another name.";
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const jobByToken = (token: string) => `/api/background-jobs/by-token/${encodeURIComponent(token)}`;
 
-function DeskCellRow({ cell, first }: { cell: DeskCell; first: boolean }) {
-  const status = DESK_STATUS[cell.status];
-  const details = deskCellDetails(cell);
+function LinkedCellRow({ cell, first }: { cell: LinkedCell; first: boolean }) {
+  const status = LINKED_CELL_STATUS[cell.status];
+  const details = linkedCellDetails(cell);
   const renamed = changedCellName(cell);
   const note = [cell.reason, renamed && `A Cell already has this file's name. The new Cell will be “${renamed}”.`].filter(Boolean).join(" ");
   return (
@@ -50,23 +51,22 @@ function DeskCellRow({ cell, first }: { cell: DeskCell; first: boolean }) {
   );
 }
 
-function DeskNewAnalysisBody({ link, onClose, onCreated, onBusyChange, onBrowsingChange, closeRequest }: {
+function LinkedAnalysisBody({ link, onClose, onCreated, onBusyChange, onTitle, closeRequest }: {
   link: string;
   onClose: () => void;
   onCreated: (analysisId: number) => void;
   onBusyChange: (busy: boolean) => void;
-  onBrowsingChange: (open: boolean) => void;
+  onTitle: (title: string) => void;
   closeRequest: { current: () => void };
 }) {
   const qc = useQueryClient();
-  const [answer, setAnswer] = useState<DeskAnswer | null>(null);
-  const [linkError, setLinkError] = useState<string | null>(null);
-  const [cells, setCells] = useState<DeskCell[]>([]);
+  const navigate = useNavigate();
+  const [answer, setAnswer] = useState<LinkAnswer | null>(null);
+  const [linkError, setLinkError] = useState<{ message: string; needsPlugin: boolean } | null>(null);
+  const [cells, setCells] = useState<LinkedCell[]>([]);
   const [locating, setLocating] = useState(false);
   const [name, setName] = useState("");
   const [nameError, setNameError] = useState<string | null>(null);
-  const [folder, setFolder] = useState("");
-  const [folderError, setFolderError] = useState<string | null>(null);
   const [downloadOnline, setDownloadOnline] = useState(false);
   const [phase, setPhase] = useState<Phase>("list");
   const [problem, setProblem] = useState<string | null>(null);
@@ -84,7 +84,7 @@ function DeskNewAnalysisBody({ link, onClose, onCreated, onBusyChange, onBrowsin
     setLocating(true);
     setProblem(notice);
     try {
-      const found = await post<DeskAnswer>("/api/desk-links/locate", { link }, { signal });
+      const found = await post<LinkAnswer>("/api/analysis-links/locate", { link }, { signal });
       inspected.current = new Map();
       setCells(found.cells);
       setDownloadOnline(false);
@@ -101,14 +101,16 @@ function DeskNewAnalysisBody({ link, onClose, onCreated, onBusyChange, onBrowsin
     const reading = new AbortController();
     void (async () => {
       try {
-        const first = await post<DeskAnswer>("/api/desk-links/read", { link }, { signal: reading.signal });
+        const first = await post<LinkAnswer>("/api/analysis-links/read", { link }, { signal: reading.signal });
         setAnswer(first);
         setName(first.name);
-        setFolder(first.folder ?? "");
+        onTitle(`New analysis from ${first.plugin}`);
         setCells(first.cells);
         if (first.cells.some((cell) => cell.status === "searching")) await locate({ signal: reading.signal });
       } catch (error) {
-        if (!reading.signal.aborted) setLinkError(messageOf(error));
+        if (!reading.signal.aborted) setLinkError({
+          message: messageOf(error), needsPlugin: error instanceof ApiError && error.status === 409,
+        });
       }
     })();
     return () => reading.abort();
@@ -122,18 +124,6 @@ function DeskNewAnalysisBody({ link, onClose, onCreated, onBusyChange, onBrowsin
 
   const checkAgain = async () => {
     if (locating || busy) return;
-    setFolderError(null);
-    if (folder.trim() !== (answer?.folder ?? "")) {
-      try {
-        const saved = await saveDeskFolder(folder);
-        qc.setQueryData(DESK_FOLDER_QUERY, saved);
-        setFolder(saved.folder ?? "");
-        setAnswer((current) => current && { ...current, folder: saved.folder });
-      } catch (error) {
-        setFolderError(messageOf(error));
-        return;
-      }
-    }
     setCells((current) => current.map((cell) => cell.status === "in_library" ? cell
       : { ...cell, status: "searching", reason: null, path: null, new_cell_name: null }));
     await locate();
@@ -189,7 +179,7 @@ function DeskNewAnalysisBody({ link, onClose, onCreated, onBusyChange, onBrowsin
         return null;
       }
     }
-    const plan = deskImportPlan(cells, downloadOnline, inspected.current);
+    const plan = linkImportPlan(cells, downloadOnline, inspected.current);
     if (!plan) throw new Error("Some files were not checked. Try again.");
     let createdIds: number[] = [];
     if (plan.register.length) {
@@ -197,7 +187,7 @@ function DeskNewAnalysisBody({ link, onClose, onCreated, onBusyChange, onBrowsin
       setRegisterJob(null);
       setPhase("register");
       await post("/api/imports/cells", {
-        job_token: token, folder_ids: [], replicate_groups: [], cells: deskRegistrationCells(plan),
+        job_token: token, folder_ids: [], replicate_groups: [], cells: linkRegistrationCells(plan),
       });
       createdIds = await committedCellIds(
         () => get<BackgroundJob | null>(jobByToken(token)),
@@ -207,7 +197,7 @@ function DeskNewAnalysisBody({ link, onClose, onCreated, onBusyChange, onBrowsin
       refreshLibrary();
     }
     if (run.signal.aborted) return null;
-    const entries = deskAnalysisEntries(plan, createdIds);
+    const entries = linkAnalysisEntries(plan, createdIds);
     if (!entries) throw new Error("The cells were imported, but not all of them could be matched to the link. Create the analysis from the Cell database.");
     if (plan.register.length) {
       setImported(entries);
@@ -226,7 +216,7 @@ function DeskNewAnalysisBody({ link, onClose, onCreated, onBusyChange, onBrowsin
     if (imported) return createAnalysis(title, imported);
     setPhase("check");
     try {
-      const { available } = await post<{ available: boolean }>("/api/desk-links/name-check", { title });
+      const { available } = await post<{ available: boolean }>("/api/analysis-links/name-check", { title });
       if (run.signal.aborted) return;
       if (!available) setNameError(NAME_TAKEN);
       const entries = available ? await importCells(run) : null;
@@ -234,7 +224,7 @@ function DeskNewAnalysisBody({ link, onClose, onCreated, onBusyChange, onBrowsin
     } catch (error) {
       if (run.signal.aborted) {
         // The dialog was closed during the import; its outcome still belongs to the user.
-        if (closedWhileImporting.current) notifications.show({ color: "red", message: `The cells from Electrolyte Desk were not imported: ${messageOf(error)}` });
+        if (closedWhileImporting.current) notifications.show({ color: "red", message: `The cells from ${answer?.plugin ?? "the link"} were not imported: ${messageOf(error)}` });
         return;
       }
       // Files, Cell names and the library itself may have changed since the list was made.
@@ -258,8 +248,13 @@ function DeskNewAnalysisBody({ link, onClose, onCreated, onBusyChange, onBrowsin
   if (linkError) {
     return (
       <Stack gap="md">
-        <Alert color="red" icon={<IconAlertTriangle size={16} />} title="This link could not be opened">{linkError}</Alert>
-        <Group justify="flex-end"><Button variant="default" onClick={onClose}>Close</Button></Group>
+        <Alert color={linkError.needsPlugin ? "orange" : "red"} icon={<IconAlertTriangle size={16} />} title={linkError.needsPlugin ? "Plugin needed" : "This link could not be opened"}>
+          {linkError.message}{linkError.needsPlugin && " Install it in Settings, then open the link again."}
+        </Alert>
+        <Group justify="flex-end" gap="sm">
+          <Button variant="default" onClick={onClose}>Close</Button>
+          {linkError.needsPlugin && <Button onClick={() => { onClose(); navigate("/settings/plugins"); }}>Open plugin settings</Button>}
+        </Group>
       </Stack>
     );
   }
@@ -287,7 +282,7 @@ function DeskNewAnalysisBody({ link, onClose, onCreated, onBusyChange, onBrowsin
             <Paper withBorder>
               <div className="cx-vertical-scroll" role="list" aria-label="Cells in the link" aria-busy={locating}
                 tabIndex={0} style={{ maxHeight: 300, overflowY: "auto" }}>
-                {cells.map((cell, position) => <DeskCellRow key={cell.index} cell={cell} first={position === 0} />)}
+                {cells.map((cell, position) => <LinkedCellRow key={cell.index} cell={cell} first={position === 0} />)}
               </div>
             </Paper>
           </Stack>}
@@ -295,15 +290,13 @@ function DeskNewAnalysisBody({ link, onClose, onCreated, onBusyChange, onBrowsin
         <Checkbox size="sm" label={onlineOnlyChoiceLabel(online)} checked={downloadOnline} disabled={busy || locating}
           onChange={(event) => setDownloadOnline(event.currentTarget.checked)} />
       )}
-      {!importing && !imported && !locating && cells.some((cell) => cell.status === "not_found") && (
-        <DeskFolderField value={folder} error={folderError} disabled={busy} onBrowsingChange={onBrowsingChange}
-          onChange={(value) => { setFolder(value); setFolderError(null); }} onEnter={() => void checkAgain()}
-          action={<Button variant="default" disabled={busy} onClick={() => void checkAgain()}>Check again</Button>} />
-      )}
       {problem && <Alert color="orange" p="xs" icon={<IconAlertTriangle size={16} />}>
         <Text size="sm" style={{ overflowWrap: "anywhere" }}>{imported ? `The cells were imported. ${problem}` : problem}</Text>
       </Alert>}
       <Group justify="flex-end" gap="sm">
+        {!importing && !imported && !locating && cells.some((cell) => cell.status === "not_found") && (
+          <Button variant="default" mr="auto" disabled={busy} onClick={() => void checkAgain()}>Check again</Button>
+        )}
         <Button variant="default" disabled={phase === "create"} onClick={cancel}>{imported && !busy ? "Close" : "Cancel"}</Button>
         <Button loading={busy} disabled={!name.trim() || locating || !count} onClick={() => void submit()}>
           Create analysis ({count === 1 ? "1 cell" : `${count} cells`})
@@ -313,8 +306,8 @@ function DeskNewAnalysisBody({ link, onClose, onCreated, onBusyChange, onBrowsin
   );
 }
 
-/** Spec 139: confirms what an Electrolyte Desk link asks for before anything is imported or created. */
-export function DeskNewAnalysisModal({ opened, request, onClose, onCreated, onBusyChange }: {
+/** Spec 139: confirms what a new-analysis link asks for before anything is imported or created. */
+export function LinkedAnalysisModal({ opened, request, onClose, onCreated, onBusyChange }: {
   opened: boolean;
   /** A new `id` for every link, so another link starts over. */
   request: { id: number; link: string };
@@ -322,14 +315,15 @@ export function DeskNewAnalysisModal({ opened, request, onClose, onCreated, onBu
   onCreated: (analysisId: number) => void;
   onBusyChange: (busy: boolean) => void;
 }) {
-  const [browsing, setBrowsing] = useState(false);
+  const [title, setTitle] = useState(TITLE);
+  useEffect(() => setTitle(TITLE), [request.id]);
   const closeRequest = useRef<() => void>(onClose);
   return (
-    <Modal opened={opened} onClose={() => closeRequest.current()} title="New analysis from Electrolyte Desk" size="lg"
-      closeOnClickOutside={false} closeOnEscape={!browsing}>
+    <Modal opened={opened} onClose={() => closeRequest.current()} title={title} size="lg"
+      closeOnClickOutside={false} closeOnEscape>
       {/* The Modal unmounts it once it has closed, so its list stays while it fades out. */}
-      <DeskNewAnalysisBody key={request.id} link={request.link} onClose={onClose} onCreated={onCreated}
-        onBusyChange={onBusyChange} onBrowsingChange={setBrowsing} closeRequest={closeRequest} />
+      <LinkedAnalysisBody key={request.id} link={request.link} onClose={onClose} onCreated={onCreated}
+        onBusyChange={onBusyChange} onTitle={setTitle} closeRequest={closeRequest} />
     </Modal>
   );
 }

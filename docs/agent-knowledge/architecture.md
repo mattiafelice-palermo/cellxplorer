@@ -618,14 +618,18 @@ The workspace embeds `AnalysisEditor` directly, so the stable direction is
 `route page -> feature editor` and `workspace -> feature editor`; the editor then composes the
 family, policy, plotting, artifact, portable, protocol, recognition, and workspace owners.
 
-## Links from Electrolyte Desk (Spec 139)
+## Plugins and new-analysis links (Spec 139)
 
 `AppChannel::deep_link_kind` in the shell sorts the channel's own links into portable imports and new
 analyses and emits one event for each; a cold start keeps the link until `take_pending_deep_link`. The
-window passes a new-analysis link on unread. `services/desk_links.py` is the only place that decodes it.
+window passes a new-analysis link on unread. `services/analysis_links.py` is the only place that decodes it.
 
+- A plugin (`services/plugins.py`, [format](../plugins.md)) is data, never code, stored in `app_settings`. A link
+  is used only when the plugin named by its `source` is installed, and the plugin gives the folders. Never take
+  a folder or server from a link: opening a stranger's network address can send them the Windows sign-in.
+  Nothing in the app may name a particular program.
 - The link is untrusted. Size, cell count and every field are bounded there, and its `path` is never
-  opened. Only validated relative names are joined to folders the user gave CellXplorer.
+  opened. Only validated relative names are joined to the plugin's folders and the ones the user gave CellXplorer.
 - `read` answers from the database. `locate` touches the disk on daemon threads with a deadline, because
   an unreachable share can hold one call for 40 seconds. Neither imports, creates or downloads anything.
 - A file name alone never identifies a file. It needs the relative path, or the same recorded device,

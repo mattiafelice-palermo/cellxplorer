@@ -243,7 +243,8 @@ Cellxplorer/
 │       ├── routers/                FastAPI `/api` endpoint modules
 │       │   ├── automation.py       Pause/resume for background automation
 │       │   ├── import_search.py    Indexed discovery and root-management API (Spec 060)
-│       │   ├── desk_links.py       Electrolyte Desk new-analysis links: read, locate, name check, folder (Spec 139)
+│       │   ├── analysis_links.py   New-analysis links from other programs: read, locate, name check (Spec 139)
+│       │   ├── plugins.py          Install, list and remove plugins (Spec 139)
 │       │   ├── mcp.py              AI connection settings and bridge tool endpoints (Spec 126.1)
 │       │   └── beta_bootstrap.py   Shared Beta/Alpha first-launch setup routes (Specs 022/053.3)
 │       └── services/               Parsing, caches, calculations, analysis, imports, jobs
@@ -328,7 +329,8 @@ Cellxplorer/
 │           ├── import_search_watch.py Stoppable recursive Windows change subscriptions (Spec 063)
 │           ├── import_search_worker.py Spawned source discovery and header enrichment
 │           ├── filesystem_cleanup.py Bounded strict cleanup for owned disposable trees
-│           ├── desk_links.py       Bounded decoding of untrusted new-analysis links and finding their files (Spec 139)
+│           ├── analysis_links.py   Bounded decoding of untrusted new-analysis links and finding their files (Spec 139)
+│           ├── plugins.py          Plugin files: data only, checked format, stored in app_settings (Spec 139)
 │           ├── network_paths.py    Network-location classification (UNC, mapped drives) and its test seam (Spec 128)
 │           ├── cloud_files.py      OneDrive/SharePoint online-only placeholder detection from stat attributes; Download without asking setting (Specs 129/131)
 │           ├── power_state.py      Mains power, energy saver and processor idle: when background work may overlap (Spec 132.3)
@@ -360,7 +362,7 @@ Cellxplorer/
 │   │   ├── apiAuth.ts              Window-token header for every API request (Spec 126.14)
 │   │   ├── bootBundlePolicy.ts     Boot bundle check vite build runs: no lazy-only chunk, at most 1.8 MB (Spec 138)
 │   │   ├── preloadableLazy.tsx     Lazy component that renders directly once preloaded; mount-once-opened hook (Spec 138)
-│   │   ├── deskLink.ts             Electrolyte Desk link policy: files to import, sample order, failed files (Spec 139)
+│   │   ├── analysisLink.ts         New-analysis link policy: files to import, sample order, failed files (Spec 139)
 │   │   ├── closedDialogs.ts        Closed dialogs loaded lazily and preloaded at idle (Spec 138)
 │   │   ├── api.ts                  Typed backend client
 │   │   ├── components/             Reusable UI and analysis/cell components
@@ -393,7 +395,8 @@ Cellxplorer/
 │   │   │   ├── MergeCellModal.tsx   Merge another Cell into this one: preview, findings, uses (Spec 126.17)
 │   │   │   ├── NewAnalysisFromCellsModal.tsx  Cell Database New analysis: name, create and open (Spec 129)
 │   │   │   ├── SearchAttentionModal.tsx  Files a search location has not fully indexed, by reason (Spec 129)
-│   │   │   ├── DeskNewAnalysisModal.tsx, DeskFolderField.tsx  Confirm and create from an Electrolyte Desk link; its folder (Spec 139)
+│   │   │   ├── LinkedAnalysisModal.tsx  Confirm and create an analysis from another program's link (Spec 139)
+│   │   │   ├── PluginSettings.tsx  Settings → Plugins: install after confirming, list, remove (Spec 139)
 │   │   │   ├── OnlineOnlyDownload.tsx  Online-only cloud icon, download confirmation and its server-held Settings switch (Specs 129/131)
 │   │   │   ├── ImportAddressBar.tsx  Load cells path editor (local draft) and end-keeping breadcrumb bar (Spec 131)
 │   │   │   ├── FolderTrackingSettingsModal.tsx  Continued-Cell folder tracking settings (Spec 047.4)
@@ -512,7 +515,7 @@ Cellxplorer/
 │                                   sampleRowDrawing tests (Spec 133)
 │                                   displayQuality.test.ts (device tiers, budget and box zoom, Spec 135.2)
 │                                   bootBundlePolicy.test.ts and preloadableLazy.test.ts (Spec 138)
-│                                   deskLink.test.ts (Spec 139)
+│                                   analysisLink.test.ts (Spec 139)
 │                                   tabPointerDrag.test.ts, warmupSchedule.test.ts, cacheWarmupCoordinator.test.ts and
 │                                   downloadProgressBatcher.test.ts (Spec 138.5)
 ├── tests/                          Python backend and domain tests
@@ -574,7 +577,7 @@ Cellxplorer/
 │   ├── test_maccor_text.py          Maccor discovery, record semantics and cache regressions
 │   ├── test_maccor_binary.py        Synthetic Maccor hardware, record and admission regressions
 │   ├── test_canonical_cycling.py    Canonical raw cycling-data contract/validation tests (Spec 040.1)
-│   ├── test_import_file_hints.py    Optional header-only import-browser hints; Electrolyte Desk links: limits, unsafe paths, matching, silent folders (Spec 139)
+│   ├── test_import_file_hints.py    Optional header-only import-browser hint tests
 │   ├── test_import_search.py        Catalog, worker lifecycle, freshness and recovery tests (Spec 060)
 │   ├── test_import_search_filters.py Global filters, source facts, relationships, presets and regex limits (Spec 064)
 │   ├── import_search_parity_support.py Synthetic corpus and normalized catalog snapshot for indexing parity (Spec 127)
@@ -609,7 +612,7 @@ Cellxplorer/
 │   ├── test_library_database.py    Cell-list query parity, covering-index plans, migrations 0008/0009, picker tail mtimes, freelist maintenance (Specs 128/128.1)
 │   ├── test_data_path_length.py    Data-folder path-length check and the test runner's short data root (Spec 128)
 │   ├── test_cloud_files.py         Online-only placeholders: no reads in indexing, hints, listing or source checks (Spec 129)
-│   ├── test_online_only_downloads.py No silent downloads of online-only files: shared guard, server setting, MCP refusals (Spec 131)
+│   ├── test_online_only_downloads.py No silent downloads of online-only files: shared guard, server setting, MCP refusals (Spec 131); plugins and new-analysis links (Spec 139)
 │   ├── test_import_search_damaged.py Damaged versus unreadable search files: failure kinds, catalog groups, attention count (Spec 131)
 │   ├── test_biologic_cv_current.py  Derived CV current rule, 217/219-like landmarks, trace, export and MCP origin (Spec 131)
 │   ├── test_compare_eclab_cv_current.py EC-Lab comparison script against a synthetic export (Spec 131)
@@ -670,6 +673,7 @@ Cellxplorer/
 │   ├── biologic-mpr-format.md      Independent MPR binary-format notebook (Spec 041.1)
 │   ├── mcp-feature-map.md          AI connection (MCP) feature checklist (Spec 126)
 │   ├── mcp-question-set.md/.json   20 scientist questions with checked answers; the doc is generated from the JSON (Spec 126.15)
+│   ├── plugins.md                  Plugin file format for authors of other programs (Spec 139)
 │   ├── specs/                      Numbered feature specs (`NNN-*.md`) and `reviews/` follow-ups
 │   └── agent-knowledge/            Durable architecture and change playbooks
 │       ├── chargeability-analysis.md

@@ -28,9 +28,9 @@ export const AppUpdateDialog = preloadable(() =>
 export const BetaInstallDialog = preloadable(() =>
   import("./components/BetaInstallModal").then((module) => openAfterMount(module.BetaInstallModal)), reportLoadFailure,
 );
-// Spec 139: opens when an Electrolyte Desk link arrives, often at startup.
-export const DeskNewAnalysisDialog = preloadable(() =>
-  import("./components/DeskNewAnalysisModal").then((module) => openAfterMount(module.DeskNewAnalysisModal)), reportLoadFailure,
+// Spec 139: opens when a new-analysis link arrives, often at startup.
+export const LinkedAnalysisDialog = preloadable(() =>
+  import("./components/LinkedAnalysisModal").then((module) => openAfterMount(module.LinkedAnalysisModal)), reportLoadFailure,
 );
 
 const CLOSED_DIALOGS = [
@@ -39,7 +39,7 @@ const CLOSED_DIALOGS = [
   ActivityCenterDialog,
   AppUpdateDialog,
   BetaInstallDialog,
-  DeskNewAnalysisDialog,
+  LinkedAnalysisDialog,
 ];
 
 /** Fetch every closed dialog's chunk; a failure is retried when the dialog opens. */

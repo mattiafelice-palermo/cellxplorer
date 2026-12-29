@@ -43,8 +43,8 @@ import {
   type SourceCheckJob,
 } from "./api";
 import { BackgroundActivityController } from "./components/BackgroundActivityController";
-import { CommandPaletteDialog, DeskNewAnalysisDialog, DiagnosticsDialog, preloadClosedDialogs } from "./closedDialogs";
-import { DEV_DEEP_LINK_EVENT, isNewAnalysisLink } from "./deskLink";
+import { CommandPaletteDialog, LinkedAnalysisDialog, DiagnosticsDialog, preloadClosedDialogs } from "./closedDialogs";
+import { DEV_DEEP_LINK_EVENT, isNewAnalysisLink } from "./analysisLink";
 import { DownloadsButton } from "./components/DownloadsButton";
 import { McpRenderHost } from "./features/mcp/McpRenderHost";
 import { NavigationWarmupDebugButton } from "./components/NavigationWarmupDebugButton";
@@ -142,25 +142,25 @@ export default function App({
   const openWhatsNew = useCallback(() => setWhatsNewOpen(true), []);
   const [paletteOpen, setPaletteOpen] = useState(false);
   // Spec 139: the last new-analysis link; it starts over with every link.
-  const [deskRequest, setDeskRequest] = useState<{ id: number; link: string } | null>(null);
-  const [deskOpen, setDeskOpen] = useState(false);
-  const deskBusy = useRef(false);
-  const setDeskBusy = useCallback((busy: boolean) => { deskBusy.current = busy; }, []);
-  const openDeskLink = useCallback((link: string) => {
-    if (deskBusy.current) {
+  const [linkRequest, setLinkRequest] = useState<{ id: number; link: string } | null>(null);
+  const [linkOpen, setLinkOpen] = useState(false);
+  const linkBusy = useRef(false);
+  const setLinkBusy = useCallback((busy: boolean) => { linkBusy.current = busy; }, []);
+  const openAnalysisLink = useCallback((link: string) => {
+    if (linkBusy.current) {
       notifications.show({ message: "Finish or cancel the analysis being created, then open the new link again.", color: "orange" });
       return;
     }
-    setDeskRequest((current) => ({ id: (current?.id ?? 0) + 1, link }));
-    setDeskOpen(true);
+    setLinkRequest((current) => ({ id: (current?.id ?? 0) + 1, link }));
+    setLinkOpen(true);
   }, []);
   useEffect(() => {
     if (!import.meta.env.DEV) return;
     // The desktop shell delivers links; a browser preview has none, so development may send one.
-    const onLink = (event: Event) => openDeskLink(String((event as CustomEvent).detail));
+    const onLink = (event: Event) => openAnalysisLink(String((event as CustomEvent).detail));
     window.addEventListener(DEV_DEEP_LINK_EVENT, onLink);
     return () => window.removeEventListener(DEV_DEEP_LINK_EVENT, onLink);
-  }, [openDeskLink]);
+  }, [openAnalysisLink]);
   const [navbarCollapsed, setNavbarCollapsed] = useState(false);
   const [workspaceStyle, setWorkspaceStyle] = useState(readWorkspaceStyle);
   const [zoomPercent, setZoomPercent] = useState(readZoomPercent);
@@ -292,7 +292,7 @@ export default function App({
         (event) => openPortableImport(event.payload)
       );
       const unlistenNewAnalysis = await listen<string>("new-analysis-requested", async (event) => {
-        openDeskLink(event.payload);
+        openAnalysisLink(event.payload);
         // The shell also keeps the link for a cold start; taken here, a reload does not open it again.
         const { invoke } = await import("@tauri-apps/api/core");
         await invoke("take_pending_deep_link");
@@ -330,7 +330,7 @@ export default function App({
       const { invoke } = await import("@tauri-apps/api/core");
       const pending = await invoke<string | null>("take_pending_deep_link");
       if (pending && !disposed) {
-        if (isNewAnalysisLink(pending)) openDeskLink(pending);
+        if (isNewAnalysisLink(pending)) openAnalysisLink(pending);
         else openPortableImport(pending);
       }
     });
@@ -338,7 +338,7 @@ export default function App({
       disposed = true;
       cleanups.forEach((cleanup) => cleanup());
     };
-  }, [navigate, openDeskLink, queryClient]);
+  }, [navigate, openAnalysisLink, queryClient]);
   const automationPause = useQuery({
     queryKey: PAUSE_QUERY_KEY,
     queryFn: () => get<AutomationPauseState>("/api/automation/pause"),
@@ -703,6 +703,7 @@ export default function App({
                 <Route path="/settings/updates" element={<SettingsPage />} />
                 <Route path="/settings/notifications" element={<SettingsPage />} />
                 <Route path="/settings/ai-connection" element={<SettingsPage />} />
+                <Route path="/settings/plugins" element={<SettingsPage />} />
                 <Route path="/settings/performance" element={<SettingsPage />} />
                 <Route path="/settings/cache" element={<SettingsPage />} />
                 <Route path="/settings/activity" element={<SettingsPage />} />
@@ -715,13 +716,13 @@ export default function App({
       {paletteOpen ? (
         <CommandPaletteDialog.Component opened={paletteOpen} onClose={() => setPaletteOpen(false)} />
       ) : null}
-      {deskRequest && !bootstrapBlocking ? (
-        <DeskNewAnalysisDialog.Component
-          opened={deskOpen}
-          request={deskRequest}
-          onClose={() => setDeskOpen(false)}
+      {linkRequest && !bootstrapBlocking ? (
+        <LinkedAnalysisDialog.Component
+          opened={linkOpen}
+          request={linkRequest}
+          onClose={() => setLinkOpen(false)}
           onCreated={(id: number) => guardedNavigate(`/analyses/${id}`)}
-          onBusyChange={setDeskBusy}
+          onBusyChange={setLinkBusy}
         />
       ) : null}
       {debugOpen ? (

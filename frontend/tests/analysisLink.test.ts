@@ -2,16 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  analysisCellCount, changedCellName, committedCellIds, deskAnalysisEntries, deskCellDetails, deskImportPlan,
-  deskRegistrationCells, isNewAnalysisLink, notYetInspected, onlineOnlyChoiceLabel, onlineOnlyFiles, pathsToImport,
-  unreadableFiles, withInspected, withUnreadableFiles, type DeskCell,
-} from "../src/deskLink.ts";
+  analysisCellCount, changedCellName, committedCellIds, linkAnalysisEntries, linkedCellDetails, linkImportPlan,
+  linkRegistrationCells, isNewAnalysisLink, notYetInspected, onlineOnlyChoiceLabel, onlineOnlyFiles, pathsToImport,
+  unreadableFiles, withInspected, withUnreadableFiles, type LinkedCell,
+} from "../src/analysisLink.ts";
 
-const cell = (index: number, changes: Partial<DeskCell>): DeskCell => ({
+const cell = (index: number, changes: Partial<LinkedCell>): LinkedCell => ({
   index, sample: `Cell ${index}`, formulation: null, batch: null, file: `c${index}.ndax`, status: "not_found",
   reason: null, cell_id: null, cell_name: null, path: null, size: null, new_cell_name: null, ...changes,
 });
-const found = (index: number, changes: Partial<DeskCell> = {}) => cell(index, {
+const found = (index: number, changes: Partial<LinkedCell> = {}) => cell(index, {
   status: "will_import", path: `S:\\data\\c${index}.ndax`, size: 10, new_cell_name: `c${index}`, ...changes,
 });
 const inLibrary = (index: number, id: number) => cell(index, { status: "in_library", cell_id: id });
@@ -34,23 +34,23 @@ test("samples keep the order of the link and nothing is added twice", () => {
   const cells = [found(0), inLibrary(1, 7), found(2), cell(3, {}), inLibrary(4, 7), found(5, { path: "s:/DATA/c0.ndax" })];
   assert.equal(analysisCellCount(cells, false), 3);
   assert.deepEqual(pathsToImport(cells, false), ["S:\\data\\c0.ndax", "S:\\data\\c2.ndax"]);
-  const plan = deskImportPlan(cells, false, inspect(preview(2), preview(0)))!;
+  const plan = linkImportPlan(cells, false, inspect(preview(2), preview(0)))!;
   assert.deepEqual(plan.register.map((row) => row.cell_name), ["c0", "c2"]);
-  assert.deepEqual(deskAnalysisEntries(plan, [21, 22])?.map((entry) => entry.ref_id), [21, 7, 22]);
-  assert.equal(deskAnalysisEntries(plan, [21]), null);
+  assert.deepEqual(linkAnalysisEntries(plan, [21, 22])?.map((entry) => entry.ref_id), [21, 7, 22]);
+  assert.equal(linkAnalysisEntries(plan, [21]), null);
 });
 
 test("content that already is a Cell, or comes twice, is not imported again", () => {
   const known = preview(0, { import_match: { kind: "exact_duplicate", registered: true, cell_id: 7 } });
-  const plan = deskImportPlan([found(0), inLibrary(1, 7), found(2), found(3)], false,
+  const plan = linkImportPlan([found(0), inLibrary(1, 7), found(2), found(3)], false,
     inspect(known, preview(2), preview(3, { hash: "H2" })))!;
   assert.deepEqual(plan.samples, [{ cell_id: 7 }, { registered: 0 }]);
-  assert.deepEqual(deskAnalysisEntries(plan, [30])?.map((entry) => entry.ref_id), [7, 30]);
+  assert.deepEqual(linkAnalysisEntries(plan, [30])?.map((entry) => entry.ref_id), [7, 30]);
 });
 
 test("new Cells are registered with the import dialog's defaults", () => {
-  const plan = deskImportPlan([found(0, { new_cell_name: "c0 (2)" })], false, inspect(preview(0, { remarks: "note" })))!;
-  assert.deepEqual(deskRegistrationCells(plan), [{
+  const plan = linkImportPlan([found(0, { new_cell_name: "c0 (2)" })], false, inspect(preview(0, { remarks: "note" })))!;
+  assert.deepEqual(linkRegistrationCells(plan), [{
     staged_name: "s0", source_path: "S:\\data\\c0.ndax", read_mode: undefined, filename: "c0.ndax",
     inspection: { hash: "h0" }, allow_metadata_only: false, cell_name: "c0 (2)", description: "note", metadata: { a: "1" },
   }]);
@@ -77,7 +77,7 @@ test("a file that cannot be read leaves the list; the others are not read again"
   assert.equal(next[1].reason, "Damaged file.");
   assert.equal(analysisCellCount(next, false), 1);
   assert.deepEqual(notYetInspected(pathsToImport(next, true), inspected), ["S:\\data\\c2.ndax"]);
-  assert.equal(deskImportPlan(next, true, inspected), null);
+  assert.equal(linkImportPlan(next, true, inspected), null);
   // A header that cannot be read is no failure to the import dialog, but nobody reviews the file here.
   const damaged = unreadableFiles({ files: [preview(0), preview(1, { metadata_error: "File is not a zip file" })], failures: [] });
   assert.deepEqual(damaged.map((row) => [row.path, row.error]), [["S:\\data\\c1.ndax", "This file could not be read: File is not a zip file."]]);
@@ -95,7 +95,7 @@ test("the import is followed until its Cells are saved, or has saved nothing", a
   await assert.rejects(follow(...Array(5).fill(new Error("backend gone"))), /backend gone/);
 });
 
-test("a line names what the Desk could read", () => {
-  assert.equal(deskCellDetails({ formulation: "ABC-LE-101", batch: "01" }), "ABC-LE-101, batch 01");
-  assert.equal(deskCellDetails({ formulation: null, batch: null }), null);
+test("a line names the formulation and batch the link has", () => {
+  assert.equal(linkedCellDetails({ formulation: "ABC-LE-101", batch: "01" }), "ABC-LE-101, batch 01");
+  assert.equal(linkedCellDetails({ formulation: null, batch: null }), null);
 });

@@ -1,4 +1,4 @@
-"""Electrolyte Desk ``cellxplorer://new-analysis`` links (Spec 139).
+"""``cellxplorer://new-analysis`` links from programs that have a plugin (Spec 139).
 
 A link comes from a web page, so everything in it is untrusted. This module decodes it within fixed
 limits, matches its cells to the library, and looks for the remaining files in the folders the user
@@ -26,9 +26,10 @@ from urllib.parse import parse_qs, urlsplit
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from ..models import AppSetting, Cell, CellFolderWatch, SourceFile
+from ..models import Cell, CellFolderWatch, SourceFile
 from . import cloud_files
 from .import_search_catalog import path_key
+from .plugins import clean_text, is_plugin_id
 from .source_paths import source_io_path
 from .source_registration import cell_owned_sources
 
@@ -47,7 +48,6 @@ LOCATE_SECONDS = 12.0
 LOCATE_THREADS = 12
 MAX_WAITING_FOLDERS = 32
 
-FOLDER_KEY = "electrolyte_desk_folder"
 SCHEMES = frozenset({"cellxplorer", "cellxplorer-beta", "cellxplorer-alpha"})
 
 IN_LIBRARY = "in_library"
@@ -57,14 +57,14 @@ NOT_FOUND = "not_found"
 AMBIGUOUS = "ambiguous"
 SEARCHING = "searching"
 
-DAMAGED_LINK = "This link is damaged or incomplete. Open it again from Electrolyte Desk."
+DAMAGED_LINK = "This link is damaged or incomplete. Open it again from the program that made it."
 NEWER_LINK = "This link needs a newer CellXplorer."
 UNSAFE_PATH = "The link gives a file path that cannot be used."
 
 Identity = tuple[int, int, int, int, int]
 
 
-class DeskLinkError(ValueError):
+class AnalysisLinkError(ValueError):
     """A link that cannot be used; the message is shown to the user."""
 
 
@@ -78,14 +78,16 @@ class LinkCell:
     batch: str | None
     file: str
     rel: tuple[str, ...] | None
-    # The last names of the Desk's own path, longest first. Never a full path.
+    # The last names of the sender's own path, longest first. Never a full path.
     tails: tuple[tuple[str, ...], ...]
     identity: Identity
     unsafe: bool = False
 
 
 @dataclass(frozen=True)
-class DeskRequest:
+class LinkedAnalysis:
+    # The id of the plugin that says how to use this link.
+    source: str
     name: str
     cells: tuple[LinkCell, ...]
 
@@ -97,28 +99,28 @@ _DEVICE_NAMES = re.compile(r"(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|
 
 def _payload(link: str) -> bytes:
     if not isinstance(link, str) or not link or len(link) > MAX_LINK_CHARS:
-        raise DeskLinkError(DAMAGED_LINK)
+        raise AnalysisLinkError(DAMAGED_LINK)
     try:
         parts = urlsplit(link)
         query = parse_qs(parts.query, keep_blank_values=True, max_num_fields=16)
     except ValueError:
-        raise DeskLinkError(DAMAGED_LINK) from None
+        raise AnalysisLinkError(DAMAGED_LINK) from None
     if parts.scheme.lower() not in SCHEMES or parts.netloc.lower() != "new-analysis" or parts.path not in ("", "/"):
-        raise DeskLinkError("This is not a link to a new analysis.")
+        raise AnalysisLinkError("This is not a link to a new analysis.")
     if any(len(query.get(key, ())) > 1 for key in ("v", "z", "d")) or "v" not in query:
-        raise DeskLinkError(DAMAGED_LINK)
+        raise AnalysisLinkError(DAMAGED_LINK)
     if query["v"][0] != "1":
-        raise DeskLinkError(NEWER_LINK)
+        raise AnalysisLinkError(NEWER_LINK)
     if ("z" in query) == ("d" in query):
-        raise DeskLinkError(DAMAGED_LINK)
+        raise AnalysisLinkError(DAMAGED_LINK)
     text = query["z" if "z" in query else "d"][0]
     if not _BASE64URL.match(text):
-        raise DeskLinkError(DAMAGED_LINK)
+        raise AnalysisLinkError(DAMAGED_LINK)
     text = text.rstrip("=")
     try:
         data = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
     except (binascii.Error, ValueError):
-        raise DeskLinkError(DAMAGED_LINK) from None
+        raise AnalysisLinkError(DAMAGED_LINK) from None
     if "d" in query:
         return data
     stream = zlib.decompressobj(-15)
@@ -126,25 +128,18 @@ def _payload(link: str) -> bytes:
         # The limit holds while decompressing, so a small link cannot fill the memory.
         plain = stream.decompress(data, MAX_JSON_BYTES + 1)
     except zlib.error:
-        raise DeskLinkError(DAMAGED_LINK) from None
+        raise AnalysisLinkError(DAMAGED_LINK) from None
     if len(plain) > MAX_JSON_BYTES or not stream.eof or stream.unused_data:
-        raise DeskLinkError(DAMAGED_LINK)
+        raise AnalysisLinkError(DAMAGED_LINK)
     return plain
-
-
-def _clean(text: str) -> str:
-    """Without control, text-direction and other invisible format characters."""
-    kept = "".join(" " if c in "\t\r\n" else c for c in text
-                   if c in "\t\r\n" or unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Zl", "Zp"))
-    return " ".join(kept.split())
 
 
 def _text(value: object, limit: int, *, optional: bool = False) -> str | None:
     if value is None and optional:
         return None
     if not isinstance(value, str) or len(value) > limit:
-        raise DeskLinkError(DAMAGED_LINK)
-    return _clean(value) or None
+        raise AnalysisLinkError(DAMAGED_LINK)
+    return clean_text(value) or None
 
 
 def safe_part(part: str) -> bool:
@@ -169,24 +164,24 @@ def safe_parts(value: str) -> tuple[str, ...] | None:
 
 def _identity(value: object) -> Identity:
     if not isinstance(value, dict):
-        raise DeskLinkError(DAMAGED_LINK)
+        raise AnalysisLinkError(DAMAGED_LINK)
     _text(value.get("server"), 200, optional=True)
     numbers = tuple(value.get(key) for key in ("devType", "devID", "unit", "channel", "test"))
     if any(type(number) is not int or not 0 <= number < 2**53 for number in numbers):
-        raise DeskLinkError(DAMAGED_LINK)
+        raise AnalysisLinkError(DAMAGED_LINK)
     return numbers  # type: ignore[return-value]
 
 
 def _cell(value: object) -> LinkCell:
     if not isinstance(value, dict):
-        raise DeskLinkError(DAMAGED_LINK)
+        raise AnalysisLinkError(DAMAGED_LINK)
     file, path, rel = value.get("file"), value.get("path"), value.get("rel")
     if not isinstance(file, str) or not isinstance(path, str) or not (rel is None or isinstance(rel, str)):
-        raise DeskLinkError(DAMAGED_LINK)
+        raise AnalysisLinkError(DAMAGED_LINK)
     if max(len(file), len(path), len(rel or "")) > 4 * MAX_PATH_CHARS:
-        raise DeskLinkError(DAMAGED_LINK)
+        raise AnalysisLinkError(DAMAGED_LINK)
     _text(value.get("started"), 40, optional=True)
-    shown_file = _clean(file)[:255] or "Unnamed file"
+    shown_file = clean_text(file)[:255] or "Unnamed file"
     details = dict(
         sample=_text(value.get("sample"), 255, optional=True) or os.path.splitext(shown_file)[0],
         formulation=_text(value.get("formulation"), 100, optional=True),
@@ -211,25 +206,29 @@ def _cell(value: object) -> LinkCell:
     return LinkCell(file=file, rel=rel_parts, tails=tuple(tails), **details)
 
 
-def decode_link(link: str) -> DeskRequest:
+def decode_link(link: str) -> LinkedAnalysis:
     try:
         document = json.loads(_payload(link).decode("utf-8"))
-    except DeskLinkError:
+    except AnalysisLinkError:
         raise
     except (ValueError, RecursionError):
-        raise DeskLinkError(DAMAGED_LINK) from None
+        raise AnalysisLinkError(DAMAGED_LINK) from None
     if not isinstance(document, dict) or "v" not in document:
-        raise DeskLinkError(DAMAGED_LINK)
+        raise AnalysisLinkError(DAMAGED_LINK)
     if type(document["v"]) is not int or document["v"] != 1:
-        raise DeskLinkError(NEWER_LINK)
-    if document.get("source") != "electrolyte-desk":
-        raise DeskLinkError(DAMAGED_LINK)
+        raise AnalysisLinkError(NEWER_LINK)
+    if not is_plugin_id(document.get("source")):
+        raise AnalysisLinkError(DAMAGED_LINK)
     cells = document.get("cells")
     if not isinstance(cells, list) or not cells:
-        raise DeskLinkError("This link has no cells.")
+        raise AnalysisLinkError("This link has no cells.")
     if len(cells) > MAX_CELLS:
-        raise DeskLinkError(f"This link has {len(cells)} cells. A link can open at most {MAX_CELLS}.")
-    return DeskRequest(name=_text(document.get("name"), 200) or "", cells=tuple(_cell(cell) for cell in cells))
+        raise AnalysisLinkError(f"This link has {len(cells)} cells. A link can open at most {MAX_CELLS}.")
+    return LinkedAnalysis(
+        source=document["source"],
+        name=_text(document.get("name"), 200) or "",
+        cells=tuple(_cell(cell) for cell in cells),
+    )
 
 
 # ------------------------------------------------------------------- results
@@ -350,28 +349,6 @@ def _match_one(result: CellResult, sources: list[tuple]) -> None:
 # -------------------------------------------------------------- known folders
 
 
-def desk_folder(db: Session) -> str | None:
-    row = db.get(AppSetting, FOLDER_KEY)
-    return row.value if row is not None and row.value else None
-
-
-def set_desk_folder(db: Session, value: str | None) -> str | None:
-    folder = (value or "").strip().strip('"').strip()
-    if folder:
-        if len(folder) > MAX_PATH_CHARS or "\0" in folder:
-            raise DeskLinkError("This folder path is too long.")
-        folder = ntpath.normpath(folder) if os.name == "nt" else os.path.normpath(folder)
-        if not os.path.isabs(folder) or (os.name == "nt" and not ntpath.splitdrive(folder)[0]):
-            raise DeskLinkError("Give the full path of the folder, with a drive or a network name.")
-    row = db.get(AppSetting, FOLDER_KEY)
-    if row is None:
-        db.add(AppSetting(key=FOLDER_KEY, value=folder or None))
-    else:
-        row.value = folder or None
-    db.commit()
-    return folder or None
-
-
 @dataclass(frozen=True)
 class KnownFolder:
     path: str
@@ -379,8 +356,8 @@ class KnownFolder:
     reported: bool = True
 
 
-def known_folders(db: Session, search_config: dict) -> list[KnownFolder]:
-    folders = [KnownFolder(path) for path in [desk_folder(db)] if path]
+def known_folders(db: Session, search_config: dict, plugin_folders=()) -> list[KnownFolder]:
+    folders = [KnownFolder(path) for path in plugin_folders]
     folders += [KnownFolder(root["path"]) for root in search_config["roots"] if root.get("enabled", True)]
     folders += [
         KnownFolder(path, reported=False)
@@ -430,7 +407,7 @@ def _ask_folder(folder: KnownFolder) -> _FolderQuestion | None:
             question.done.set()
 
     try:
-        threading.Thread(target=run, name="desk-folder-check", daemon=True).start()
+        threading.Thread(target=run, name="link-folder-check", daemon=True).start()
     except RuntimeError:
         with _waiting_lock:
             _waiting.pop(key, None)
@@ -568,13 +545,13 @@ def _missing_reason(folders: list[KnownFolder], silent: list[KnownFolder]) -> st
     return "Not in the folders CellXplorer knows."
 
 
-def locate_files(db: Session, results: list[CellResult], search_config: dict) -> list[KnownFolder]:
+def locate_files(db: Session, results: list[CellResult], search_config: dict, plugin_folders=()) -> list[KnownFolder]:
     """Step 2, for the cells the library does not have. Returns the folders that did not answer."""
     open_results = [result for result in results if result.status == SEARCHING]
     if not open_results:
         return []
     deadline = time.monotonic() + LOCATE_SECONDS
-    folders = known_folders(db, search_config)
+    folders = known_folders(db, search_config, plugin_folders)
     allow_download = cloud_files.auto_download_enabled(db)
     # The disk may keep this call for seconds; no database transaction stays open meanwhile.
     db.rollback()
@@ -599,7 +576,7 @@ def locate_files(db: Session, results: list[CellResult], search_config: dict) ->
                     outcomes[number] = (None, NOT_FOUND, "This file could not be checked.")
 
         threads = [
-            threading.Thread(target=work, name="desk-file-check", daemon=True)
+            threading.Thread(target=work, name="link-file-check", daemon=True)
             for _ in range(min(LOCATE_THREADS, len(open_results)))
         ]
         for thread in threads:

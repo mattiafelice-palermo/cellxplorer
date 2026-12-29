@@ -1,9 +1,10 @@
 # Feature specs
 
-- [139 — New analysis from an Electrolyte Desk link](139-new-analysis-from-electrolyte-desk.md).
-  **Implemented on `feature/139-desk-new-analysis-link`, awaiting review (not merged).** A
-  `cellxplorer://new-analysis` link opens a dialog with a name and the status of each cell. After the user
-  confirms, missing files are imported and the analysis is created and opened.
+- [139 — Plugins, and new analyses from another program's link](139-plugins-and-new-analysis-links.md).
+  **Implemented on `feature/139-desk-new-analysis-link`, awaiting review (not merged).** A plugin is a small
+  settings file, installed by the user, that lets another program's `cellxplorer://new-analysis` links open a
+  dialog with a name and the status of each cell. After the user confirms, missing files are imported and the
+  analysis is created and opened. Format: [plugins.md](../plugins.md).
 
 - [138.1 — Parsing and cache-build compute speedups](138.1-parsing-and-cache-build-compute.md).
   **Implemented child of 138, on `feature/perf-batch-138`.** Protection-window sort crash fix, Maccor text decoded once per chunk, Maccor

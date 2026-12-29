@@ -1,5 +1,5 @@
 /**
- * Spec 139: a new analysis from an Electrolyte Desk link. Pure policy, so the
+ * Spec 139: a new analysis from another program's link. Pure policy, so the
  * dialog and its tests agree on what is imported, in which order the Cells go
  * into the analysis, and what a failed or cancelled step leaves behind.
  */
@@ -7,16 +7,16 @@ import type { BackgroundJob, ImportInspectResult, ImportPreview } from "./api.ts
 import { formatDownloadSize, ONLINE_ONLY_REFUSAL_KIND } from "./cloudFiles.ts";
 import { isRegisteredExactDuplicate } from "./importDraftPolicy.ts";
 
-export type DeskCellStatus =
+export type LinkedCellStatus =
   | "in_library" | "will_import" | "online_only" | "not_found" | "ambiguous" | "searching";
 
-export interface DeskCell {
+export interface LinkedCell {
   index: number;
   sample: string;
   formulation: string | null;
   batch: string | null;
   file: string;
-  status: DeskCellStatus;
+  status: LinkedCellStatus;
   reason: string | null;
   cell_id: number | null;
   cell_name: string | null;
@@ -25,11 +25,11 @@ export interface DeskCell {
   new_cell_name: string | null;
 }
 
-export interface DeskAnswer {
+export interface LinkAnswer {
+  /** The plugin's name for the program the link is from. */
+  plugin: string;
   name: string;
-  cells: DeskCell[];
-  folder: string | null;
-  silent_folders: string[];
+  cells: LinkedCell[];
 }
 
 /** The window event a browser preview uses in place of the desktop shell's (development only). */
@@ -40,7 +40,7 @@ export function isNewAnalysisLink(link: string): boolean {
   return /^cellxplorer(-beta|-alpha)?:\/\/new-analysis(?=[/?#]|$)/i.test(link.trim());
 }
 
-export const DESK_STATUS: Record<DeskCellStatus, { label: string; color: string }> = {
+export const LINKED_CELL_STATUS: Record<LinkedCellStatus, { label: string; color: string }> = {
   in_library: { label: "In library", color: "teal" },
   will_import: { label: "Will be imported", color: "gray" },
   online_only: { label: "Online only", color: "gray" },
@@ -49,14 +49,14 @@ export const DESK_STATUS: Record<DeskCellStatus, { label: string; color: string 
   searching: { label: "Looking for the file", color: "gray" },
 };
 
-/** "ABC-LE-101, batch 01"; null when the Desk could not read either from the file name. */
-export function deskCellDetails(cell: Pick<DeskCell, "formulation" | "batch">): string | null {
+/** "ABC-LE-101, batch 01"; null when the link has neither. */
+export function linkedCellDetails(cell: Pick<LinkedCell, "formulation" | "batch">): string | null {
   const parts = [cell.formulation, cell.batch && `batch ${cell.batch}`].filter(Boolean);
   return parts.length ? parts.join(", ") : null;
 }
 
 /** The new Cell's name, only where it could not keep the file's own name. */
-export function changedCellName(cell: DeskCell): string | null {
+export function changedCellName(cell: LinkedCell): string | null {
   const own = cell.file.replace(/\.[^.\\/]+$/, "");
   return cell.new_cell_name && cell.new_cell_name.toLowerCase() !== own.toLowerCase() ? cell.new_cell_name : null;
 }
@@ -64,13 +64,13 @@ export function changedCellName(cell: DeskCell): string | null {
 const pathKey = (path: string) => path.replaceAll("/", "\\").toLowerCase();
 
 /** The file a cell would import, or null when it needs none or was not agreed to. */
-function importPath(cell: DeskCell, downloadOnline: boolean): string | null {
+function importPath(cell: LinkedCell, downloadOnline: boolean): string | null {
   return cell.path && (cell.status === "will_import" || (cell.status === "online_only" && downloadOnline))
     ? cell.path : null;
 }
 
 /** Files to import, each once, in the order of the link. */
-export function pathsToImport(cells: readonly DeskCell[], downloadOnline: boolean): string[] {
+export function pathsToImport(cells: readonly LinkedCell[], downloadOnline: boolean): string[] {
   const paths = new Map<string, string>();
   for (const cell of cells) {
     const path = importPath(cell, downloadOnline);
@@ -80,8 +80,8 @@ export function pathsToImport(cells: readonly DeskCell[], downloadOnline: boolea
 }
 
 /** Online-only files in the list, each once. Agreeing to them names their total size. */
-export function onlineOnlyFiles(cells: readonly DeskCell[]): { paths: string[]; bytes: number } {
-  const files = new Map<string, DeskCell>();
+export function onlineOnlyFiles(cells: readonly LinkedCell[]): { paths: string[]; bytes: number } {
+  const files = new Map<string, LinkedCell>();
   for (const cell of cells) if (cell.status === "online_only" && cell.path) files.set(pathKey(cell.path), cell);
   return {
     paths: [...files.values()].map((cell) => cell.path as string),
@@ -95,7 +95,7 @@ export function onlineOnlyChoiceLabel(files: { paths: readonly string[]; bytes: 
 }
 
 /** How many Cells the analysis would have now. The same Cell or file twice counts once. */
-export function analysisCellCount(cells: readonly DeskCell[], downloadOnline: boolean): number {
+export function analysisCellCount(cells: readonly LinkedCell[], downloadOnline: boolean): number {
   const existing = new Set(cells.filter((cell) => cell.status === "in_library").map((cell) => cell.cell_id));
   return existing.size + pathsToImport(cells, downloadOnline).length;
 }
@@ -134,9 +134,9 @@ export function unreadableFiles(result: ImportInspectResult): ImportInspectResul
 
 /** The list after an inspection: files that could not be read say why and no longer count. */
 export function withUnreadableFiles(
-  cells: readonly DeskCell[],
+  cells: readonly LinkedCell[],
   failures: ImportInspectResult["failures"],
-): DeskCell[] {
+): LinkedCell[] {
   const failed = new Map(failures.map((failure) => [pathKey(failure.path), failure]));
   return cells.map((cell) => {
     const failure = cell.path && cell.status !== "in_library" ? failed.get(pathKey(cell.path)) : undefined;
@@ -149,7 +149,7 @@ export function withUnreadableFiles(
   });
 }
 
-export interface DeskImportPlan {
+export interface LinkImportPlan {
   /** Rows for `/api/imports/cells`; each becomes one new Cell, in this order. */
   register: { file: ImportPreview; cell_name: string }[];
   /** Per analysis sample, in the order of the link: a Cell, or a position in `register`. */
@@ -157,12 +157,12 @@ export interface DeskImportPlan {
 }
 
 /** Null while a file still needs an inspection. */
-export function deskImportPlan(
-  cells: readonly DeskCell[],
+export function linkImportPlan(
+  cells: readonly LinkedCell[],
   downloadOnline: boolean,
   inspected: InspectedFiles,
-): DeskImportPlan | null {
-  const plan: DeskImportPlan = { register: [], samples: [] };
+): LinkImportPlan | null {
+  const plan: LinkImportPlan = { register: [], samples: [] };
   const usedCells = new Set<number>();
   const usedFiles = new Map<string, number>();
   const useCell = (id: number) => {
@@ -190,7 +190,7 @@ export function deskImportPlan(
 }
 
 /** The import dialog's own defaults for a file nobody edited. */
-export function deskRegistrationCells(plan: DeskImportPlan) {
+export function linkRegistrationCells(plan: LinkImportPlan) {
   return plan.register.map(({ file, cell_name }) => ({
     staged_name: file.staged_name,
     source_path: file.source_path,
@@ -205,8 +205,8 @@ export function deskRegistrationCells(plan: DeskImportPlan) {
 }
 
 /** Samples in the order of the link, or null when the import did not commit every Cell. */
-export function deskAnalysisEntries(
-  plan: DeskImportPlan,
+export function linkAnalysisEntries(
+  plan: LinkImportPlan,
   createdIds: readonly number[],
 ): { kind: "cell"; ref_id: number }[] | null {
   if (createdIds.length !== plan.register.length) return null;
