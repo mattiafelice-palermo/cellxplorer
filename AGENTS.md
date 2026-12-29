@@ -329,8 +329,9 @@ Cellxplorer/
 │           ├── import_search_watch.py Stoppable recursive Windows change subscriptions (Spec 063)
 │           ├── import_search_worker.py Spawned source discovery and header enrichment
 │           ├── filesystem_cleanup.py Bounded strict cleanup for owned disposable trees
-│           ├── analysis_links.py   Bounded decoding of untrusted new-analysis links and finding their files (Spec 139)
+│           ├── analysis_links.py   Checking untrusted new-analysis links and finding their files (Spec 139)
 │           ├── plugins.py          Plugin files: data only, checked format, stored in app_settings (Spec 139)
+│           ├── deep_links.py       Bounded decoding shared by links from other programs (Spec 139)
 │           ├── network_paths.py    Network-location classification (UNC, mapped drives) and its test seam (Spec 128)
 │           ├── cloud_files.py      OneDrive/SharePoint online-only placeholder detection from stat attributes; Download without asking setting (Specs 129/131)
 │           ├── power_state.py      Mains power, energy saver and processor idle: when background work may overlap (Spec 132.3)
@@ -396,7 +397,7 @@ Cellxplorer/
 │   │   │   ├── NewAnalysisFromCellsModal.tsx  Cell Database New analysis: name, create and open (Spec 129)
 │   │   │   ├── SearchAttentionModal.tsx  Files a search location has not fully indexed, by reason (Spec 129)
 │   │   │   ├── LinkedAnalysisModal.tsx  Confirm and create an analysis from another program's link (Spec 139)
-│   │   │   ├── PluginSettings.tsx  Settings → Plugins: install after confirming, list, remove (Spec 139)
+│   │   │   ├── PluginSettings.tsx, PluginInstallModal.tsx  Installed plugins; confirm one from a link or file (Spec 139)
 │   │   │   ├── OnlineOnlyDownload.tsx  Online-only cloud icon, download confirmation and its server-held Settings switch (Specs 129/131)
 │   │   │   ├── ImportAddressBar.tsx  Load cells path editor (local draft) and end-keeping breadcrumb bar (Spec 131)
 │   │   │   ├── FolderTrackingSettingsModal.tsx  Continued-Cell folder tracking settings (Spec 047.4)
@@ -612,7 +613,7 @@ Cellxplorer/
 │   ├── test_library_database.py    Cell-list query parity, covering-index plans, migrations 0008/0009, picker tail mtimes, freelist maintenance (Specs 128/128.1)
 │   ├── test_data_path_length.py    Data-folder path-length check and the test runner's short data root (Spec 128)
 │   ├── test_cloud_files.py         Online-only placeholders: no reads in indexing, hints, listing or source checks (Spec 129)
-│   ├── test_online_only_downloads.py No silent downloads of online-only files: shared guard, server setting, MCP refusals (Spec 131); plugins and new-analysis links (Spec 139)
+│   ├── test_online_only_downloads.py No silent downloads of online-only files: shared guard, server setting, MCP refusals (Spec 131)
 │   ├── test_import_search_damaged.py Damaged versus unreadable search files: failure kinds, catalog groups, attention count (Spec 131)
 │   ├── test_biologic_cv_current.py  Derived CV current rule, 217/219-like landmarks, trace, export and MCP origin (Spec 131)
 │   ├── test_compare_eclab_cv_current.py EC-Lab comparison script against a synthetic export (Spec 131)
@@ -665,6 +666,7 @@ Cellxplorer/
 │   ├── test_profile_test_suite.py  Exhaustive profiler regression tests (Spec 048.2)
 │   ├── test_profile_analysis_families.py Cross-family route profiler contract tests (Spec 050.17)
 │   ├── test_time_capacity_profiling.py Opt-in Time/Capacity diagnostics tests (Spec 050.4)
+│   ├── test_analysis_family_workers.py Cross-family worker jobs (Spec 050.23); plugins and new-analysis links (Spec 139)
 │   ├── test_time_capacity_workers.py Ordinary Time/Capacity worker-boundary and gate tests (Spec 050.14)
 │   ├── test_time_capacity_reusable.py Reusable-array parity, identity, safety, and bounds (Spec 058)
 │   ├── test_time_capacity_ablation.py  Spec 050.13 ablation/parity contract tests

@@ -1,15 +1,20 @@
 # Plugins
 
-A plugin lets another program open new analyses in CellXplorer. It is a small text file with settings.
+A plugin lets another program open new analyses in CellXplorer. It is a small text with settings.
 It contains no code and cannot run anything. CellXplorer ships without plugins.
 
-Install one in **Settings → Plugins → Install plugin**. CellXplorer shows its name and folders and asks
-before installing it. Installing a file with the same `id` replaces the earlier one. The original file is
-not needed afterwards. Stable, Beta and Alpha each keep their own plugins.
+There are two ways to install one:
 
-## The file
+- **From the program's web page**, with an install link (below). Nothing is downloaded.
+- **From a file**, in **Settings → Plugins → Install from file**.
 
-JSON in UTF-8, at most 64 KB, named `<id>.cellxplorer-plugin` (`.json` works too).
+Both show the plugin's name and folders, and nothing is installed until the user agrees. A plugin with the
+same `id` replaces the earlier one, with a warning when its folders are different. Stable, Beta and Alpha
+each keep their own plugins.
+
+## The content
+
+JSON in UTF-8, at most 64 KB. As a file it is named `<id>.cellxplorer-plugin` (`.json` works too).
 
 ```json
 {
@@ -39,15 +44,28 @@ such as `X:\folder` works only where that drive exists. In JSON every `\` is wri
 be the one that `rel` in the links starts from. The folders are looked in first, then the user's File search
 locations and tracked folders.
 
-Everyone who gets the file can read the address in it, so share it only with people who may know it.
+Everyone who gets the plugin can read the address in it, so offer it only to people who may know it.
 
-## The links
+## The install link
 
 ```
-cellxplorer://new-analysis?v=1&z=<payload>        (cellxplorer-beta://, cellxplorer-alpha://)
+cellxplorer://install-plugin?v=1&z=<payload>        (cellxplorer-beta://, cellxplorer-alpha://)
 ```
 
-The payload and its limits are described in
-[Spec 139](specs/139-plugins-and-new-analysis-links.md#the-link). A link never contains the folder:
-any web page can make a link, and CellXplorer must not open an address that a web page chose. Without the
-plugin for its `source`, a link is refused.
+`<payload>` is the content above, compressed with raw DEFLATE (RFC 1951) and written in base64url without
+padding. `d=<payload>` instead of `z` takes it in base64url without compression. The whole link is at most
+32,768 characters.
+
+A web page cannot know whether a plugin is installed, so keep the install button in view. Opening the link
+again is harmless: CellXplorer says that the plugin is already installed.
+
+## The new-analysis links
+
+```
+cellxplorer://new-analysis?v=1&z=<payload>
+```
+
+The payload is packed in the same way. It and its limits are described in
+[Spec 139](specs/139-plugins-and-new-analysis-links.md#the-link). These links never
+contain the folder: any web page can make a link, and CellXplorer must not open an address the user has not
+agreed to. Without the plugin for its `source`, a new-analysis link is refused.

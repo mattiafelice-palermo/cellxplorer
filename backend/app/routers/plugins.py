@@ -6,22 +6,25 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..services import plugins
+from ..services import deep_links, plugins
 from ..services.activity_log import record_activity
 
 router = APIRouter(prefix="/api/plugins", tags=["Plugins"])
 
 
-class PluginFile(BaseModel):
-    """The text of a plugin file. The window reads it, so no path reaches the server."""
+class PluginSource(BaseModel):
+    """The text of a plugin file, read by the window so no path reaches the server, or an install link."""
 
-    text: str = Field(max_length=plugins.MAX_FILE_CHARS)
+    text: str | None = Field(default=None, max_length=plugins.MAX_FILE_CHARS)
+    link: str | None = Field(default=None, max_length=deep_links.MAX_LINK_CHARS)
 
 
-def _read(file: PluginFile) -> plugins.Plugin:
+def _read(source: PluginSource) -> plugins.Plugin:
     try:
-        return plugins.read_plugin_file(file.text)
-    except plugins.PluginError as error:
+        if source.link is not None:
+            return plugins.read_plugin_link(source.link)
+        return plugins.read_plugin_file(source.text or "")
+    except (plugins.PluginError, deep_links.DeepLinkError) as error:
         raise HTTPException(400, str(error)) from None
 
 
@@ -31,15 +34,16 @@ def list_plugins(db: Session = Depends(get_db)):
 
 
 @router.post("/check")
-def check_plugin(file: PluginFile, db: Session = Depends(get_db)):
-    """What the file would install, for the user to confirm. Changes nothing."""
-    plugin = _read(file)
-    return {"plugin": plugin.as_dict(), "replaces": plugins.find_plugin(db, plugin.id) is not None}
+def check_plugin(source: PluginSource, db: Session = Depends(get_db)):
+    """What it would install and what it would replace, for the user to confirm. Changes nothing."""
+    plugin = _read(source)
+    installed = plugins.find_plugin(db, plugin.id)
+    return {"plugin": plugin.as_dict(), "installed": installed.as_dict() if installed else None}
 
 
 @router.post("")
-def install_plugin(file: PluginFile, db: Session = Depends(get_db)):
-    plugin = _read(file)
+def install_plugin(source: PluginSource, db: Session = Depends(get_db)):
+    plugin = _read(source)
     try:
         plugins.install_plugin(db, plugin)
     except plugins.PluginError as error:

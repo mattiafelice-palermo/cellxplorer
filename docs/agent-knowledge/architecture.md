@@ -620,13 +620,15 @@ family, policy, plotting, artifact, portable, protocol, recognition, and workspa
 
 ## Plugins and new-analysis links (Spec 139)
 
-`AppChannel::deep_link_kind` in the shell sorts the channel's own links into portable imports and new
-analyses and emits one event for each; a cold start keeps the link until `take_pending_deep_link`. The
-window passes a new-analysis link on unread. `services/analysis_links.py` is the only place that decodes it.
+`AppChannel::deep_link_kind` in the shell sorts the channel's own links into portable imports, new
+analyses and plugin installs. The last two share one event; the window tells them apart and passes them on
+unread. A cold start keeps the link until `take_pending_deep_link`. `services/deep_links.py` decodes them;
+`services/analysis_links.py` and `services/plugins.py` check what is inside.
 
 - A plugin (`services/plugins.py`, [format](../plugins.md)) is data, never code, stored in `app_settings`. A link
-  is used only when the plugin named by its `source` is installed, and the plugin gives the folders. Never take
-  a folder or server from a link: opening a stranger's network address can send them the Windows sign-in.
+  is used only when the plugin named by its `source` is installed, and the plugin gives the folders. Never open
+  a folder or server that came from a link before the user agreed to it: a stranger's network address can
+  receive the Windows sign-in. An install link carries a plugin and changes nothing until it is confirmed.
   Nothing in the app may name a particular program.
 - The link is untrusted. Size, cell count and every field are bounded there, and its `path` is never
   opened. Only validated relative names are joined to the plugin's folders and the ones the user gave CellXplorer.

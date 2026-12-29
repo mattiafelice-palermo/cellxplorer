@@ -1,9 +1,9 @@
 """Plugins: small files that connect CellXplorer to another program (Spec 139).
 
 A plugin is data, never code. It names the program and gives the settings for something CellXplorer
-can already do; the only such ability so far is opening new analyses from that program's links. The
-file is untrusted until the user confirms it, so every field is checked here, both when it is
-installed and when it is read back.
+can already do; the only such ability so far is opening new analyses from that program's links. It
+comes as a file or inside a ``cellxplorer://install-plugin`` link from a web page, is untrusted until
+the user confirms it, and is checked here both when it is installed and when it is read back.
 """
 from __future__ import annotations
 
@@ -11,12 +11,12 @@ import json
 import ntpath
 import os
 import re
-import unicodedata
 from dataclasses import dataclass
 
 from sqlalchemy.orm import Session
 
 from ..models import AppSetting
+from .deep_links import clean_text, read_payload
 
 SETTING_KEY = "plugins"
 FORMAT_VERSION = 1
@@ -52,13 +52,6 @@ class Plugin:
         file = {"cellxplorer_plugin": FORMAT_VERSION, "id": self.id, "name": self.name,
                 "new_analysis_links": {"folders": list(self.folders)}}
         return file | ({"description": self.description} if self.description else {})
-
-
-def clean_text(text: str) -> str:
-    """Without control, text-direction and other invisible format characters."""
-    kept = "".join(" " if c in "\t\r\n" else c for c in text
-                   if c in "\t\r\n" or unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Zl", "Zp"))
-    return " ".join(kept.split())
 
 
 def is_plugin_id(value: object) -> bool:
@@ -127,6 +120,15 @@ def read_plugin_file(text: str) -> Plugin:
     except (ValueError, RecursionError):
         raise PluginError(NOT_A_PLUGIN) from None
     return parse_plugin(value)
+
+
+def read_plugin_link(link: str) -> Plugin:
+    """The plugin inside an ``install-plugin`` link: the text of its file, so nothing is downloaded."""
+    data = read_payload(link, "install-plugin", wrong="This is not a link to a plugin.", newer=NEWER_PLUGIN)
+    try:
+        return read_plugin_file(data.decode("utf-8"))
+    except UnicodeDecodeError:
+        raise PluginError(NOT_A_PLUGIN) from None
 
 
 def installed_plugins(db: Session) -> list[Plugin]:

@@ -7,8 +7,6 @@ the user confirms, through the ordinary import and analysis routes.
 """
 from __future__ import annotations
 
-import base64
-import binascii
 import json
 import ntpath
 import os
@@ -17,24 +15,21 @@ import stat as stat_module
 import threading
 import time
 import unicodedata
-import zlib
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..models import Cell, CellFolderWatch, SourceFile
 from . import cloud_files
+from .deep_links import DAMAGED_LINK, DeepLinkError, clean_text, read_payload
 from .import_search_catalog import path_key
-from .plugins import clean_text, is_plugin_id
+from .plugins import is_plugin_id
 from .source_paths import source_io_path
 from .source_registration import cell_owned_sources
 
-MAX_LINK_CHARS = 32_768
-MAX_JSON_BYTES = 1024 * 1024
 MAX_CELLS = 200
 MAX_FOLDERS = 64
 MAX_PATH_CHARS = 1024
@@ -48,7 +43,6 @@ LOCATE_SECONDS = 12.0
 LOCATE_THREADS = 12
 MAX_WAITING_FOLDERS = 32
 
-SCHEMES = frozenset({"cellxplorer", "cellxplorer-beta", "cellxplorer-alpha"})
 
 IN_LIBRARY = "in_library"
 WILL_IMPORT = "will_import"
@@ -57,15 +51,10 @@ NOT_FOUND = "not_found"
 AMBIGUOUS = "ambiguous"
 SEARCHING = "searching"
 
-DAMAGED_LINK = "This link is damaged or incomplete. Open it again from the program that made it."
 NEWER_LINK = "This link needs a newer CellXplorer."
 UNSAFE_PATH = "The link gives a file path that cannot be used."
 
 Identity = tuple[int, int, int, int, int]
-
-
-class AnalysisLinkError(ValueError):
-    """A link that cannot be used; the message is shown to the user."""
 
 
 # ------------------------------------------------------------------ decoding
@@ -92,53 +81,15 @@ class LinkedAnalysis:
     cells: tuple[LinkCell, ...]
 
 
-_BASE64URL = re.compile(r"[A-Za-z0-9_-]+={0,2}\Z")
 _FORBIDDEN = re.compile(r'[<>:"|?*\x00-\x1f]')
 _DEVICE_NAMES = re.compile(r"(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])\Z", re.IGNORECASE)
-
-
-def _payload(link: str) -> bytes:
-    if not isinstance(link, str) or not link or len(link) > MAX_LINK_CHARS:
-        raise AnalysisLinkError(DAMAGED_LINK)
-    try:
-        parts = urlsplit(link)
-        query = parse_qs(parts.query, keep_blank_values=True, max_num_fields=16)
-    except ValueError:
-        raise AnalysisLinkError(DAMAGED_LINK) from None
-    if parts.scheme.lower() not in SCHEMES or parts.netloc.lower() != "new-analysis" or parts.path not in ("", "/"):
-        raise AnalysisLinkError("This is not a link to a new analysis.")
-    if any(len(query.get(key, ())) > 1 for key in ("v", "z", "d")) or "v" not in query:
-        raise AnalysisLinkError(DAMAGED_LINK)
-    if query["v"][0] != "1":
-        raise AnalysisLinkError(NEWER_LINK)
-    if ("z" in query) == ("d" in query):
-        raise AnalysisLinkError(DAMAGED_LINK)
-    text = query["z" if "z" in query else "d"][0]
-    if not _BASE64URL.match(text):
-        raise AnalysisLinkError(DAMAGED_LINK)
-    text = text.rstrip("=")
-    try:
-        data = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
-    except (binascii.Error, ValueError):
-        raise AnalysisLinkError(DAMAGED_LINK) from None
-    if "d" in query:
-        return data
-    stream = zlib.decompressobj(-15)
-    try:
-        # The limit holds while decompressing, so a small link cannot fill the memory.
-        plain = stream.decompress(data, MAX_JSON_BYTES + 1)
-    except zlib.error:
-        raise AnalysisLinkError(DAMAGED_LINK) from None
-    if len(plain) > MAX_JSON_BYTES or not stream.eof or stream.unused_data:
-        raise AnalysisLinkError(DAMAGED_LINK)
-    return plain
 
 
 def _text(value: object, limit: int, *, optional: bool = False) -> str | None:
     if value is None and optional:
         return None
     if not isinstance(value, str) or len(value) > limit:
-        raise AnalysisLinkError(DAMAGED_LINK)
+        raise DeepLinkError(DAMAGED_LINK)
     return clean_text(value) or None
 
 
@@ -164,22 +115,22 @@ def safe_parts(value: str) -> tuple[str, ...] | None:
 
 def _identity(value: object) -> Identity:
     if not isinstance(value, dict):
-        raise AnalysisLinkError(DAMAGED_LINK)
+        raise DeepLinkError(DAMAGED_LINK)
     _text(value.get("server"), 200, optional=True)
     numbers = tuple(value.get(key) for key in ("devType", "devID", "unit", "channel", "test"))
     if any(type(number) is not int or not 0 <= number < 2**53 for number in numbers):
-        raise AnalysisLinkError(DAMAGED_LINK)
+        raise DeepLinkError(DAMAGED_LINK)
     return numbers  # type: ignore[return-value]
 
 
 def _cell(value: object) -> LinkCell:
     if not isinstance(value, dict):
-        raise AnalysisLinkError(DAMAGED_LINK)
+        raise DeepLinkError(DAMAGED_LINK)
     file, path, rel = value.get("file"), value.get("path"), value.get("rel")
     if not isinstance(file, str) or not isinstance(path, str) or not (rel is None or isinstance(rel, str)):
-        raise AnalysisLinkError(DAMAGED_LINK)
+        raise DeepLinkError(DAMAGED_LINK)
     if max(len(file), len(path), len(rel or "")) > 4 * MAX_PATH_CHARS:
-        raise AnalysisLinkError(DAMAGED_LINK)
+        raise DeepLinkError(DAMAGED_LINK)
     _text(value.get("started"), 40, optional=True)
     shown_file = clean_text(file)[:255] or "Unnamed file"
     details = dict(
@@ -208,22 +159,24 @@ def _cell(value: object) -> LinkCell:
 
 def decode_link(link: str) -> LinkedAnalysis:
     try:
-        document = json.loads(_payload(link).decode("utf-8"))
-    except AnalysisLinkError:
+        document = json.loads(read_payload(
+            link, "new-analysis", wrong="This is not a link to a new analysis.", newer=NEWER_LINK,
+        ).decode("utf-8"))
+    except DeepLinkError:
         raise
     except (ValueError, RecursionError):
-        raise AnalysisLinkError(DAMAGED_LINK) from None
+        raise DeepLinkError(DAMAGED_LINK) from None
     if not isinstance(document, dict) or "v" not in document:
-        raise AnalysisLinkError(DAMAGED_LINK)
+        raise DeepLinkError(DAMAGED_LINK)
     if type(document["v"]) is not int or document["v"] != 1:
-        raise AnalysisLinkError(NEWER_LINK)
+        raise DeepLinkError(NEWER_LINK)
     if not is_plugin_id(document.get("source")):
-        raise AnalysisLinkError(DAMAGED_LINK)
+        raise DeepLinkError(DAMAGED_LINK)
     cells = document.get("cells")
     if not isinstance(cells, list) or not cells:
-        raise AnalysisLinkError("This link has no cells.")
+        raise DeepLinkError("This link has no cells.")
     if len(cells) > MAX_CELLS:
-        raise AnalysisLinkError(f"This link has {len(cells)} cells. A link can open at most {MAX_CELLS}.")
+        raise DeepLinkError(f"This link has {len(cells)} cells. A link can open at most {MAX_CELLS}.")
     return LinkedAnalysis(
         source=document["source"],
         name=_text(document.get("name"), 200) or "",

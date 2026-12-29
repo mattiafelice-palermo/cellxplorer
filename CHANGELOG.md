@@ -38,7 +38,7 @@ summarizes their accumulated changes since published Alpha.3.
 
 ## 0.29.0-alpha.102 - 2026-12-29
 
-- Plugins let another program open new analyses in CellXplorer. A plugin is a small settings file without code; install it in Settings → Plugins. The program's link then shows a name and its cells, says which are in the library and which files were found, and after you confirm imports the missing ones, creates the analysis and opens it. Nothing is imported, created or downloaded before you confirm, and links work only for plugins you installed. The file format is in docs/plugins.md.
+- Plugins let another program open new analyses in CellXplorer. A plugin is a small set of settings without code. Install it with one click from the program's web page, or from a file in Settings → Plugins; CellXplorer shows its name and folders and asks first. The program's links then open a window with a name and the cells, which are in the library and which files were found. After you confirm, CellXplorer imports the missing files, creates the analysis and opens it. Nothing is imported, created or downloaded before you confirm, and links work only for plugins you installed. The file format is in docs/plugins.md.
 
 ## 0.29.0-alpha.101 - 2026-12-29
 

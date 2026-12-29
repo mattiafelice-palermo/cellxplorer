@@ -249,7 +249,7 @@ function LinkedAnalysisBody({ link, onClose, onCreated, onBusyChange, onTitle, c
     return (
       <Stack gap="md">
         <Alert color={linkError.needsPlugin ? "orange" : "red"} icon={<IconAlertTriangle size={16} />} title={linkError.needsPlugin ? "Plugin needed" : "This link could not be opened"}>
-          {linkError.message}{linkError.needsPlugin && " Install it in Settings, then open the link again."}
+          {linkError.message}{linkError.needsPlugin && " Install it from that program's web page or in Settings, then open the link again."}
         </Alert>
         <Group justify="flex-end" gap="sm">
           <Button variant="default" onClick={onClose}>Close</Button>

@@ -6,14 +6,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..services import analysis_links, plugins
+from ..services import analysis_links, deep_links, plugins
 from ..services.import_search_index import load_config
 
 router = APIRouter(prefix="/api/analysis-links", tags=["New-analysis links"])
 
 
 class LinkRequest(BaseModel):
-    link: str = Field(max_length=analysis_links.MAX_LINK_CHARS)
+    link: str = Field(max_length=deep_links.MAX_LINK_CHARS)
 
 
 class NameCheck(BaseModel):
@@ -24,7 +24,7 @@ def _decoded(db: Session, link: str) -> tuple[analysis_links.LinkedAnalysis, plu
     """A link is used only when the plugin for its source is installed; until then nothing is looked up."""
     try:
         request = analysis_links.decode_link(link)
-    except analysis_links.AnalysisLinkError as error:
+    except deep_links.DeepLinkError as error:
         raise HTTPException(400, str(error)) from None
     plugin = plugins.find_plugin(db, request.source)
     if plugin is None:

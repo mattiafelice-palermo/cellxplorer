@@ -3,7 +3,7 @@ import test from "node:test";
 
 import {
   analysisCellCount, changedCellName, committedCellIds, linkAnalysisEntries, linkedCellDetails, linkImportPlan,
-  linkRegistrationCells, isNewAnalysisLink, notYetInspected, onlineOnlyChoiceLabel, onlineOnlyFiles, pathsToImport,
+  linkRegistrationCells, appLinkKind, notYetInspected, onlineOnlyChoiceLabel, onlineOnlyFiles, pathsToImport,
   unreadableFiles, withInspected, withUnreadableFiles, type LinkedCell,
 } from "../src/analysisLink.ts";
 
@@ -21,12 +21,13 @@ const preview = (index: number, changes: object = {}): any => ({
 });
 const inspect = (...files: any[]) => withInspected(new Map(), { files, failures: [] }, []);
 
-test("only a whole new-analysis link opens the dialog", () => {
+test("only a whole link name opens its dialog", () => {
   for (const scheme of ["cellxplorer", "cellxplorer-beta", "CELLXPLORER-ALPHA"]) {
-    assert.ok(isNewAnalysisLink(`${scheme}://new-analysis?v=1&z=x`));
+    assert.equal(appLinkKind(`${scheme}://new-analysis?v=1&z=x`), "new-analysis");
+    assert.equal(appLinkKind(`${scheme}://install-plugin?v=1&d=x`), "install-plugin");
   }
   for (const link of ["cellxplorer://import-analysis?source=x", "cellxplorer://new-analysisX?v=1", "https://new-analysis", ""]) {
-    assert.equal(isNewAnalysisLink(link), false);
+    assert.equal(appLinkKind(link), null);
   }
 });
 

@@ -22,7 +22,15 @@ that program, so it does not belong in CellXplorer.
 - The plugin gives the network address of the program's files, so nobody chooses a folder. The address is
   not in the link: any web page can make a link, and opening an address from one could send the user's
   Windows sign-in to a stranger's server.
-- The Desk's plugin file is made and offered in its own project.
+- The Desk's plugin is made and offered in its own project.
+
+## Amendment 2: install links (owner, 2026-12-29)
+
+A web page can install its plugin with one click, without a file to download and find again. The link
+`cellxplorer://install-plugin?v=1&z=…` carries the whole plugin, so CellXplorer downloads nothing. It opens
+the same confirmation as a file, with the name and folders. If a plugin with that `id` is installed and uses
+other folders, the dialog says so and names them, because any page can make such a link. If it is the same, the
+dialog says it is already installed. Installing from a file stays, for computers without the web page.
 
 ## The link
 
@@ -75,8 +83,8 @@ cellxplorer-alpha://new-analysis?v=1&z=<payload>
    researcher names. They come from the plugin the user installs.
    - The plugin is stored as text in the library's `app_settings` (key `plugins`), at most 20. There is no
      schema change. It is checked when installed and again when read.
-   - The window reads the file and sends its text; no path reaches the server. The user confirms the
-     name and the folders before it is installed.
+   - The window sends the text of a file or the whole install link; no path reaches the server. The user
+     confirms the name and the folders before it is installed.
    - Folders are full drive or network paths. Device paths (`\\?\`, `\\.\`) and web servers written as
      shares (`\\server@80\…`) are refused.
    - A link whose plugin is missing is refused with 409 before the library or the disk is looked at. The
@@ -95,7 +103,7 @@ cellxplorer-alpha://new-analysis?v=1&z=<payload>
      unsafe cell is listed as not found with that reason and never reaches the disk. The joined path is
      also checked to be inside its folder.
    - Only `.ndax` files.
-4. **Decode in the backend** (`backend/app/services/analysis_links.py`), which is easier to test and is
+4. **Decode in the backend** (`backend/app/services/deep_links.py`, `analysis_links.py`, `plugins.py`), which is easier to test and is
    where the library and the file rules live. The shell only routes the link by kind.
 5. **Two calls.** `POST /api/analysis-links/read` answers at once from the database. `POST
    /api/analysis-links/locate` looks for the remaining files with a deadline, so the dialog is usable
@@ -164,7 +172,7 @@ import dialog: cancelling then closes the dialog, says that the cells are still 
 analysis is created. If creating the analysis fails after the import, the dialog stays open, keeps the
 imported Cells and does not import again.
 
-`Settings → Plugins` lists the installed plugins with **Install plugin** and **Remove**.
+`Settings → Plugins` lists the installed plugins with **Install from file** and **Remove**.
 
 A second link replaces the first in an idle dialog. During an import it is refused with a notice.
 
@@ -176,15 +184,16 @@ A second link replaces the first in an idle dialog. During an import it is refus
 | `POST /api/analysis-links/locate` `{link}` | The same list after looking on disk, and the folders that did not answer. |
 | `POST /api/analysis-links/name-check` `{title}` | Whether the analysis name is free. |
 | `GET /api/plugins` | The installed plugins. |
-| `POST /api/plugins/check` `{text}` | What a plugin file would install, and whether it replaces one. Changes nothing. |
-| `POST /api/plugins` `{text}`, `DELETE /api/plugins/{id}` | Install or replace; remove. Both are in the activity log, without the folders. |
+| `POST /api/plugins/check` `{text}` or `{link}` | What it would install, and the installed plugin it would replace. Changes nothing. |
+| `POST /api/plugins` `{text}` or `{link}`, `DELETE /api/plugins/{id}` | Install or replace; remove. Both are in the activity log, without the folders. |
 
 Both read calls decode the link again: the server keeps no state for it.
 
 ## Shell
 
-`AppChannel::deep_link_kind` returns `ImportAnalysis` or `NewAnalysis` for the channel's own scheme only.
-`queue_deep_link` emits `portable-import-requested` or `new-analysis-requested`. A cold start keeps the
+`AppChannel::deep_link_kind` returns `ImportAnalysis`, `NewAnalysis` or `InstallPlugin` for the channel's own
+scheme only. `queue_deep_link` emits `portable-import-requested` for the first and `app-link-requested` for the
+other two, which the window tells apart by the link. A cold start keeps the
 link pending until the window asks for it.
 
 ## Out of scope
@@ -194,7 +203,7 @@ files in the dialog; continuing an existing Cell from a link; formats other than
 
 ## Tests
 
-- Plugins: format, limits, folders, install, replace, remove, a link without its plugin.
+- Plugins: format, limits, folders, install links, replace, remove, a link without its plugin.
 - Decoding: `z`, `d`, accents, other versions, truncated, malformed and oversized payloads, field limits.
 - Paths: traversal, absolute, drive, UNC, device names, trailing dots.
 - Library: suffix with either separator and any case, test identity, several Cells, archived.

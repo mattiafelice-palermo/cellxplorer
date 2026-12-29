@@ -36,8 +36,9 @@ export interface LinkAnswer {
 export const DEV_DEEP_LINK_EVENT = "cellxplorer:dev-deep-link";
 
 /** What the desktop shell already accepted: only the part after the scheme decides. */
-export function isNewAnalysisLink(link: string): boolean {
-  return /^cellxplorer(-beta|-alpha)?:\/\/new-analysis(?=[/?#]|$)/i.test(link.trim());
+export function appLinkKind(link: string): "new-analysis" | "install-plugin" | null {
+  const name = /^cellxplorer(?:-beta|-alpha)?:\/\/(new-analysis|install-plugin)(?=[/?#]|$)/i.exec(link.trim())?.[1];
+  return (name?.toLowerCase() ?? null) as "new-analysis" | "install-plugin" | null;
 }
 
 export const LINKED_CELL_STATUS: Record<LinkedCellStatus, { label: string; color: string }> = {
