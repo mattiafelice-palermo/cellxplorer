@@ -660,7 +660,8 @@ class LinkLocateTests(LinkLibraryCase):
     def test_the_search_catalog_finds_a_name_and_the_header_confirms_the_test(self):
         path = write_ndax(self.root / "deep" / "er" / FILE, rows=[])
         config = {"roots": [{"id": "r", "path": str(self.root), "enabled": True}]}
-        catalog = Catalog(self.root.parent / "catalog.sqlite3")
+        catalog = Catalog(Path(":memory:"), pooled=True)  # the pool keeps the one connection, and the rows with it
+        self.addCleanup(catalog.close)
         with catalog.connect() as rows:
             for name in (path, self.root / "gone" / FILE):
                 rows.execute("INSERT INTO entries(canonical,path,name,name_fold,extension,size,mtime_ns,modified_at,"
@@ -695,7 +696,7 @@ class LinkLocateTests(LinkLibraryCase):
         hold = threading.Event()
         self.addCleanup(hold.set)
         with mock.patch.object(analysis_links, "_is_folder", side_effect=lambda path: hold.wait(5)) as asked, \
-                mock.patch.object(analysis_links, "FOLDER_ANSWER_SECONDS", 0.01):
+                mock.patch.object(analysis_links, "FOLDER_ANSWER_SECONDS", 0.001):
             for _ in range(2):
                 (found,), silent = self.locate()
                 self.assertEqual([folder.path for folder in silent], [str(self.root)])
