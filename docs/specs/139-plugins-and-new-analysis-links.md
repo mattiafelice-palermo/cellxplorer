@@ -1,6 +1,7 @@
 # 139 — Plugins, and new analyses from another program's link
 
-**Status:** Implemented on `feature/139-desk-new-analysis-link`, awaiting review (not merged).
+**Status:** Implemented on `feature/139-desk-new-analysis-link` and checked in an installed test build with the
+first sender, awaiting the owner's approval (not merged).
 **Branch:** `feature/139-desk-new-analysis-link`, from `main` at 0.29.0-alpha.101.
 **Source:** the owner's request document from the Electrolyte Desk repository (2026-12-28), changed by the
 owner's review on 2026-12-29 (see Amendment 1). This spec is the source of truth from here on.
@@ -207,7 +208,8 @@ A second link replaces the first in an idle dialog. During an import it is refus
 `AppChannel::deep_link_kind` returns `ImportAnalysis`, `NewAnalysis` or `InstallPlugin` for the channel's own
 scheme only. `queue_deep_link` emits `portable-import-requested` for the first and `app-link-requested` for the
 other two, which the window tells apart by the link. A cold start keeps the link pending until the window asks
-for it.
+for it. The window then waits until the backend answers and first-launch setup is over before it opens the dialog. The
+**What's new** tour stays closed while a link is open and comes back later.
 
 ## Out of scope
 
@@ -225,5 +227,26 @@ a link; formats other than `.ndax`.
   check, ambiguity, online only without a read.
 - Rust: kinds per channel and the event of each.
 - Frontend: submission plan, order, duplicates, cancelled and failed steps, link routing.
-- By hand in the running app, light and dark. The real link from a browser and the cold start need an
-  installed build.
+- By hand in the running app, light and dark.
+
+### Installed app (2026-12-29)
+
+A test build with its own name, install folder and empty library answered `cellxplorer-alpha://` on the owner's
+PC. It ran with a separate Edge profile on a Windows desktop that is not shown. The links came from real clicks
+on the sender's page in local development, and the files were read from the real network folder.
+
+| Check | Result |
+| --- | --- |
+| New-analysis link without the plugin | **Plugin needed**, naming it. |
+| Install link, confirmed | Installed. The same link again: already installed. |
+| Install link with `z` and `d` for the three schemes, and the file, from the sender's code | All accepted, same content. |
+| Three cells | Found through the plugin's folder, imported, analysis opened with the cells in the link's order. |
+| 139 cells | 3 in the library, 136 found in about 8 seconds, none missing or ambiguous. Cancelled without importing. |
+| Both links with CellXplorer closed | It starts and opens the dialog. |
+| A link while CellXplorer runs | The running window takes it; no second copy starts. |
+
+It found two defects, both fixed and checked again: a link that started CellXplorer asked before the backend
+was ready ("Failed to fetch"), and the **What's new** tour opened together with the dialog.
+
+Not covered: the question a browser asks before it opens another program, which was allowed beforehand in the
+test profile.

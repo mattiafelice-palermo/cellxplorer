@@ -54,7 +54,7 @@ test("announcement storage key stays isolated per release channel", () => {
   }
 });
 
-function coordinator(options: { setup?: boolean; update?: boolean; ready?: boolean; seen?: boolean; dialog?: boolean; desktop?: boolean; version?: string; opened?: boolean } = {}) {
+function coordinator(options: { setup?: boolean; blocked?: boolean; update?: boolean; ready?: boolean; seen?: boolean; dialog?: boolean; desktop?: boolean; version?: string; opened?: boolean } = {}) {
   let opens = 0, closes = 0, searches = 0, marked = 0, existingDialog = options.dialog ?? false;
   let timer: (() => void) | undefined, observer: (() => void) | undefined;
   const component = load("../src/components/WhatsNewCoordinator.tsx", {
@@ -79,12 +79,12 @@ function coordinator(options: { setup?: boolean; update?: boolean; ready?: boole
     document: { querySelector: () => existingDialog ? {} : null, body: {} },
     MutationObserver: class { constructor(fn: () => void) { observer = fn; } observe() {} disconnect() {} },
   });
-  const tree = component.WhatsNewCoordinator({ opened: options.opened ?? false, onOpen: () => opens++, onClose: () => closes++, onTrySearch: () => searches++, ready: options.ready ?? true, version: options.version ?? "0.29.0-alpha.88" });
+  const tree = component.WhatsNewCoordinator({ bootstrapBlocking: options.blocked ?? false, opened: options.opened ?? false, onOpen: () => opens++, onClose: () => closes++, onTrySearch: () => searches++, ready: options.ready ?? true, version: options.version ?? "0.29.0-alpha.88" });
   return { tree, runTimer: () => timer?.(), releaseDialog: () => { existingDialog = false; observer?.(); }, counts: () => ({ opens, closes, searches, marked }) };
 }
 
 test("automatic announcement waits for setup and other dialogs and stays one-time", () => {
-  for (const options of [{ setup: false }, { update: true }, { ready: false }, { seen: true }, { desktop: false }, { version: "0.28.0-alpha.25" }, { opened: true }]) {
+  for (const options of [{ setup: false }, { blocked: true }, { update: true }, { ready: false }, { seen: true }, { desktop: false }, { version: "0.28.0-alpha.25" }, { opened: true }]) {
     const app = coordinator(options); app.runTimer(); assert.equal(app.counts().opens, 0);
   }
   const app = coordinator({ dialog: true }); app.runTimer(); assert.equal(app.counts().opens, 0);
