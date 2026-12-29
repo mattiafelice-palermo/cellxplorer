@@ -143,6 +143,7 @@ def log(message: str) -> None:
 # A backend that restarted sooner has closed it too: `_closed_by_peer` notices
 # before anything is sent, so no request is ever repeated.
 KEEP_ALIVE_IDLE_S = 2.0
+CONNECTOR_SETTLED_NS = 2_000_000_000
 _connections = threading.local()
 
 
@@ -271,7 +272,10 @@ class Bridge:
         if cached is not None and cached[0] == key:
             return dict(cached[1])
         connector = self._load_connector()
-        self._connector_cache = (key, connector)
+        # Two writes within one clock tick leave the same time and size, so a file
+        # that has only just been written is read again rather than kept.
+        settled = time.time_ns() - stat.st_mtime_ns > CONNECTOR_SETTLED_NS
+        self._connector_cache = (key, connector) if settled else None
         return dict(connector)
 
     def _load_connector(self) -> dict:

@@ -43,7 +43,7 @@ summarizes their accumulated changes since published Alpha.3.
 - File search reads dates correctly from Excel files that redefine a built-in number format, keeps the "in analysis" label for every analysis and counts results correctly while it is still indexing.
 - Ctrl+K opens the command palette sooner after startup. A window that cannot be loaded now closes with a message instead of leaving the app blank.
 - Saved plots keep being prepared in the background when settings change during a failed request.
-- The AI connection reconnects when the app restarts, instead of failing the next request.
+- The AI connection reconnects when the app restarts, instead of failing the next request, and always notices a changed connection file.
 
 ## 0.29.0-alpha.100 - 2026-12-16
 

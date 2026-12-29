@@ -103,7 +103,15 @@ class DeadBridgeTests(ConnectorTestBase):
         self.assertEqual(len(mcp_sessions.snapshot()), 1)
         self.verdicts[4242] = process_identity.GONE
         self.now += mcp_sessions.LIVENESS_INTERVAL_SECONDS + 1
-        self.assertEqual(mcp_sessions.snapshot(), [])
+        withdraw = mcp_approvals.cancel_session
+
+        def withdraw_and_let_the_call_answer(session_id):
+            withdrawn = withdraw(session_id)
+            waiter.join(5)  # The waiting call wakes before anything else happens.
+            return withdrawn
+
+        with mock.patch.object(mcp_approvals, "cancel_session", withdraw_and_let_the_call_answer):
+            self.assertEqual(mcp_sessions.snapshot(), [])
         waiter.join(5)
         self.assertFalse(waiter.is_alive(), "the waiting call stops waiting")
         self.assertEqual(outcome[0][0], mcp_approvals.CALL_CANCELLED)

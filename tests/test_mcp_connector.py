@@ -540,7 +540,9 @@ class BridgeTests(unittest.TestCase):
         self.write_file()
         bridge = self.bridge((200, {"tools": []}))
         self.rpc(bridge, "tools/list")
+        written = self.file.stat().st_mtime_ns
         self.write_file(port=9777)
+        os.utime(self.file, ns=(written, written))  # Same size, same clock tick.
         self.rpc(bridge, "tools/list")
         self.assertEqual(self.backend.requests[1][1], "http://127.0.0.1:9777/api/mcp/tools")
         self.assertEqual(self.backend.requests[1][2]["Authorization"], "Bearer cxk_tok")

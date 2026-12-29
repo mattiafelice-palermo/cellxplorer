@@ -401,9 +401,10 @@ def revoke_session(session_id: str) -> bool:
 def end_session(session_id: str) -> bool:
     """End a session: its grants go and its pending approvals are cancelled."""
     ended = mcp_sessions.end(session_id)
-    cancel_session(session_id)
-    # Calls still running for it (waiting for a figure or a calculation) are stopped too.
+    # Its running calls first: a call waiting for an answer must find itself cancelled
+    # when it wakes, not only its question withdrawn.
     mcp_calls.cancel_session(session_id)
+    cancel_session(session_id)
     return ended
 
 
@@ -411,8 +412,8 @@ def end_client_sessions(client_id: str) -> int:
     """A client key was revoked: its sessions end, their approvals and running calls are cancelled."""
     ids = mcp_sessions.end_client(client_id)
     for session_id in ids:
-        cancel_session(session_id)
         mcp_calls.cancel_session(session_id)
+        cancel_session(session_id)
     return len(ids)
 
 

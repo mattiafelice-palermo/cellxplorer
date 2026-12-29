@@ -1443,7 +1443,8 @@ exported older tree to compare.
   `mcp_calls.events_waiting`; every change to a call wakes thread and loop waiters through `_notify_locked`. The
   bridge opens `/events` only after 60 ms, reuses one keep-alive connection per thread (replaced after 2 s idle,
   inside uvicorn's 5 s keep-alive, or at once when the backend closed it: checked before sending, because
-  repeating a request could run a tool call twice) and caches `connector.json` by size and `mtime_ns`.
+  repeating a request could run a tool call twice) and caches `connector.json` by size and `mtime_ns`,
+  but only once the file is 2 s old: two same-size writes within one clock tick look the same.
 - **Task file.** `mcp_tools.call_tool` runs inside `mcp_tasks.batched_writes()`. A new wait inside a tool must
   call `mcp_tasks.flush_writes()` first, so the file is never older than what the scientist can see.
 - **Hidden names.** The real-name → label mapping is cached on `library_generation.database_key`. A session with
