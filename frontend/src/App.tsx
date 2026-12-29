@@ -153,6 +153,8 @@ export default function App({
     }
     setLinkRequest((current) => ({ id: (current?.id ?? 0) + 1, link }));
     setLinkOpen(true);
+    // The user just asked for this link. The tour was not dismissed, so it comes back at the next start.
+    setWhatsNewOpen(false);
   }, []);
   useEffect(() => {
     if (!import.meta.env.DEV) return;
@@ -520,7 +522,7 @@ export default function App({
         onBlockingChange={setBootstrapBlocking}
       />
       <WhatsNewCoordinator opened={whatsNewOpen} onOpen={openWhatsNew} onClose={() => setWhatsNewOpen(false)}
-        bootstrapBlocking={bootstrapBlocking} gateRequiredOnLaunch={betaBootstrapGateRequired}
+        bootstrapBlocking={bootstrapBlocking || linkOpen} gateRequiredOnLaunch={betaBootstrapGateRequired}
         ready={databaseStatus.data?.compatible === true} version={databaseStatus.data?.app_version ?? null}
         onTrySearch={() => guardedNavigate("/settings/file-search")} />
       <AppShell.Header withBorder={false} className="cx-app-header">
@@ -716,7 +718,8 @@ export default function App({
       {paletteOpen ? (
         <CommandPaletteDialog.Component opened={paletteOpen} onClose={() => setPaletteOpen(false)} />
       ) : null}
-      {linkRequest && !bootstrapBlocking ? appLinkKind(linkRequest.link) === "install-plugin" ? (
+      {/* A link can start the application: its dialog waits until the backend answers. */}
+      {linkRequest && !bootstrapBlocking && databaseStatus.data?.compatible === true ? appLinkKind(linkRequest.link) === "install-plugin" ? (
         <PluginInstallDialog.Component opened={linkOpen} request={linkRequest} onClose={() => setLinkOpen(false)} />
       ) : (
         <LinkedAnalysisDialog.Component
