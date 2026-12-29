@@ -25,7 +25,7 @@ import {
 import { notifications } from "@mantine/notifications";
 import { modals } from "@mantine/modals";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { IconActivityHeartbeat, IconBell, IconChartLine, IconDatabaseCog, IconDeviceDesktop, IconDeviceFloppy, IconDownload, IconFolderOpen, IconGauge, IconHistory, IconInfoCircle, IconPlus, IconRefresh, IconRulerMeasure, IconSparkles, IconTrash, IconX } from "@tabler/icons-react";
+import { IconActivityHeartbeat, IconBell, IconChartLine, IconDatabaseCog, IconDeviceDesktop, IconDeviceFloppy, IconDownload, IconFolderOpen, IconGauge, IconHistory, IconInfoCircle, IconPlus, IconRefresh, IconRulerMeasure, IconSparkles, IconStack2, IconTrash, IconX } from "@tabler/icons-react";
 import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
@@ -33,6 +33,7 @@ import { loadNotificationPreferences, saveNotificationPreferences, NOTIFICATION_
 
 import { AiConnectionSettings } from "../components/AiConnectionSettings";
 import { FileSearchSettings } from "../components/FileSearchSettings";
+import { PluginSettings } from "../components/PluginSettings";
 import { OnlineOnlyFilesSettings } from "../components/OnlineOnlyDownload";
 import { LocalInstallerSettings } from "../components/LocalInstallerSettings";
 
@@ -238,6 +239,8 @@ export function SettingsPage() {
       ? "notifications"
     : location.pathname.endsWith("/ai-connection")
       ? "ai-connection"
+    : location.pathname.endsWith("/plugins")
+      ? "plugins"
     : location.pathname.endsWith("/cache")
       ? "cache"
     : location.pathname.endsWith("/monitoring")
@@ -853,6 +856,8 @@ export function SettingsPage() {
               ? "/settings/notifications"
             : value === "ai-connection"
               ? "/settings/ai-connection"
+            : value === "plugins"
+              ? "/settings/plugins"
             : value === "cache"
               ? "/settings/cache"
             : value === "monitoring"
@@ -880,6 +885,7 @@ export function SettingsPage() {
           <Tabs.Tab value="updates" leftSection={<IconRefresh size={15} />}>App updates</Tabs.Tab>
           <Tabs.Tab value="notifications" leftSection={<IconBell size={15} />}>Notifications</Tabs.Tab>
           <Tabs.Tab value="ai-connection" leftSection={<IconSparkles size={15} />}>AI connection</Tabs.Tab>
+          <Tabs.Tab value="plugins" leftSection={<IconStack2 size={15} />}>Plugins</Tabs.Tab>
           <Tabs.Tab value="performance" leftSection={<IconGauge size={15} />}>Performance</Tabs.Tab>
           <Tabs.Tab value="cache" leftSection={<IconDatabaseCog size={15} />}>Cache</Tabs.Tab>
           <Tabs.Tab value="activity" leftSection={<IconHistory size={15} />}>Activity log</Tabs.Tab>
@@ -888,6 +894,8 @@ export function SettingsPage() {
         <Tabs.Panel value="file-search" pt="lg">{activeTab === "file-search" && <Stack gap="xl"><FileSearchSettings /><OnlineOnlyFilesSettings /></Stack>}</Tabs.Panel>
 
         <Tabs.Panel value="ai-connection" pt="lg">{activeTab === "ai-connection" && <AiConnectionSettings />}</Tabs.Panel>
+
+        <Tabs.Panel value="plugins" pt="lg">{activeTab === "plugins" && <PluginSettings />}</Tabs.Panel>
 
         <Tabs.Panel value="notifications" pt="lg">
           <Paper withBorder p="lg">

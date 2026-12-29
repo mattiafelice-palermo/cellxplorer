@@ -195,16 +195,16 @@ fn is_main_window_visible(app: AppHandle) -> bool {
 }
 
 fn queue_deep_link(app: &AppHandle, channel: AppChannel, url: String) {
-    if !channel.accepts_deep_link(&url) {
+    let Some(kind) = channel.deep_link_kind(&url) else {
         return;
-    }
+    };
     if let Some(state) = app.try_state::<PendingDeepLink>() {
         if let Ok(mut pending) = state.0.lock() {
             *pending = Some(url.clone());
         }
     }
     show_main_window(app);
-    let _ = app.emit("portable-import-requested", url);
+    let _ = app.emit(kind.event(), url);
 }
 
 #[tauri::command]

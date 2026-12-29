@@ -27,7 +27,7 @@ from . import api_guard
 from .config import APP_VERSION, CALC_VERSION, FRONTEND_DIST
 from .db import SessionLocal, initialize_database
 from . import models  # noqa: F401 — register tables
-from .routers import activity, analyses, automation, beta_bootstrap, cache_management, diagnostics, files, import_search, library, mcp, replicates, settings, tree
+from .routers import activity, analyses, analysis_links, automation, beta_bootstrap, cache_management, diagnostics, files, import_search, library, mcp, plugins, replicates, settings, tree
 from .services.activity_log import record_activity
 from .services import cache_maintenance, database_identity, import_search_index, mcp_connector, mcp_render_queue, mcp_tasks, sessions, source_monitor
 
@@ -287,6 +287,8 @@ if DATABASE_STATUS.compatible:
 
 app.include_router(files.router)
 app.include_router(import_search.router)
+app.include_router(analysis_links.router)
+app.include_router(plugins.router)
 app.include_router(library.router)
 app.include_router(tree.router)
 app.include_router(analyses.router)

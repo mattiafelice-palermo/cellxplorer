@@ -243,6 +243,8 @@ Cellxplorer/
 │       ├── routers/                FastAPI `/api` endpoint modules
 │       │   ├── automation.py       Pause/resume for background automation
 │       │   ├── import_search.py    Indexed discovery and root-management API (Spec 060)
+│       │   ├── analysis_links.py   New-analysis links from other programs: read, locate, name check (Spec 139)
+│       │   ├── plugins.py          Install, list and remove plugins (Spec 139)
 │       │   ├── mcp.py              AI connection settings and bridge tool endpoints (Spec 126.1)
 │       │   └── beta_bootstrap.py   Shared Beta/Alpha first-launch setup routes (Specs 022/053.3)
 │       └── services/               Parsing, caches, calculations, analysis, imports, jobs
@@ -327,6 +329,9 @@ Cellxplorer/
 │           ├── import_search_watch.py Stoppable recursive Windows change subscriptions (Spec 063)
 │           ├── import_search_worker.py Spawned source discovery and header enrichment
 │           ├── filesystem_cleanup.py Bounded strict cleanup for owned disposable trees
+│           ├── analysis_links.py   Checking untrusted new-analysis links and finding their files (Spec 139)
+│           ├── plugins.py          Plugin files: data only, checked format, stored in app_settings (Spec 139)
+│           ├── deep_links.py       Bounded decoding shared by links from other programs (Spec 139)
 │           ├── network_paths.py    Network-location classification (UNC, mapped drives) and its test seam (Spec 128)
 │           ├── cloud_files.py      OneDrive/SharePoint online-only placeholder detection from stat attributes; Download without asking setting (Specs 129/131)
 │           ├── power_state.py      Mains power, energy saver and processor idle: when background work may overlap (Spec 132.3)
@@ -358,6 +363,7 @@ Cellxplorer/
 │   │   ├── apiAuth.ts              Window-token header for every API request (Spec 126.14)
 │   │   ├── bootBundlePolicy.ts     Boot bundle check vite build runs: no lazy-only chunk, at most 1.8 MB (Spec 138)
 │   │   ├── preloadableLazy.tsx     Lazy component that renders directly once preloaded; mount-once-opened hook (Spec 138)
+│   │   ├── analysisLink.ts         New-analysis link policy: files to import, sample order, failed files (Spec 139)
 │   │   ├── closedDialogs.ts        Closed dialogs loaded lazily and preloaded at idle (Spec 138)
 │   │   ├── api.ts                  Typed backend client
 │   │   ├── components/             Reusable UI and analysis/cell components
@@ -390,6 +396,8 @@ Cellxplorer/
 │   │   │   ├── MergeCellModal.tsx   Merge another Cell into this one: preview, findings, uses (Spec 126.17)
 │   │   │   ├── NewAnalysisFromCellsModal.tsx  Cell Database New analysis: name, create and open (Spec 129)
 │   │   │   ├── SearchAttentionModal.tsx  Files a search location has not fully indexed, by reason (Spec 129)
+│   │   │   ├── LinkedAnalysisModal.tsx  Confirm and create an analysis from another program's link (Spec 139)
+│   │   │   ├── PluginSettings.tsx, PluginInstallModal.tsx  Installed plugins; confirm one from a link or file (Spec 139)
 │   │   │   ├── OnlineOnlyDownload.tsx  Online-only cloud icon, download confirmation and its server-held Settings switch (Specs 129/131)
 │   │   │   ├── ImportAddressBar.tsx  Load cells path editor (local draft) and end-keeping breadcrumb bar (Spec 131)
 │   │   │   ├── FolderTrackingSettingsModal.tsx  Continued-Cell folder tracking settings (Spec 047.4)
@@ -508,6 +516,7 @@ Cellxplorer/
 │                                   sampleRowDrawing tests (Spec 133)
 │                                   displayQuality.test.ts (device tiers, budget and box zoom, Spec 135.2)
 │                                   bootBundlePolicy.test.ts and preloadableLazy.test.ts (Spec 138)
+│                                   cellAnalysisCreate.test.ts (new analyses from Cells, imports and links, Specs 129/139)
 │                                   tabPointerDrag.test.ts, warmupSchedule.test.ts, cacheWarmupCoordinator.test.ts and
 │                                   downloadProgressBatcher.test.ts (Spec 138.5)
 ├── tests/                          Python backend and domain tests
@@ -657,6 +666,7 @@ Cellxplorer/
 │   ├── test_profile_test_suite.py  Exhaustive profiler regression tests (Spec 048.2)
 │   ├── test_profile_analysis_families.py Cross-family route profiler contract tests (Spec 050.17)
 │   ├── test_time_capacity_profiling.py Opt-in Time/Capacity diagnostics tests (Spec 050.4)
+│   ├── test_analysis_family_workers.py Cross-family worker jobs (Spec 050.23); plugins and new-analysis links (Spec 139)
 │   ├── test_time_capacity_workers.py Ordinary Time/Capacity worker-boundary and gate tests (Spec 050.14)
 │   ├── test_time_capacity_reusable.py Reusable-array parity, identity, safety, and bounds (Spec 058)
 │   ├── test_time_capacity_ablation.py  Spec 050.13 ablation/parity contract tests
@@ -665,6 +675,7 @@ Cellxplorer/
 │   ├── biologic-mpr-format.md      Independent MPR binary-format notebook (Spec 041.1)
 │   ├── mcp-feature-map.md          AI connection (MCP) feature checklist (Spec 126)
 │   ├── mcp-question-set.md/.json   20 scientist questions with checked answers; the doc is generated from the JSON (Spec 126.15)
+│   ├── plugins.md                  Plugin file format for authors of other programs (Spec 139)
 │   ├── specs/                      Numbered feature specs (`NNN-*.md`) and `reviews/` follow-ups
 │   └── agent-knowledge/            Durable architecture and change playbooks
 │       ├── chargeability-analysis.md

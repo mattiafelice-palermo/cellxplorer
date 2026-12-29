@@ -31,7 +31,7 @@ import {
   IconPlus,
   IconUpload,
 } from "@tabler/icons-react";
-import { Component, lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from "react";
+import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
 import {
@@ -43,7 +43,8 @@ import {
   type SourceCheckJob,
 } from "./api";
 import { BackgroundActivityController } from "./components/BackgroundActivityController";
-import { CommandPaletteDialog, DiagnosticsDialog, preloadClosedDialogs } from "./closedDialogs";
+import { CommandPaletteDialog, DiagnosticsDialog, LinkedAnalysisDialog, PluginInstallDialog, preloadClosedDialogs } from "./closedDialogs";
+import { DEV_DEEP_LINK_EVENT, appLinkKind } from "./analysisLink";
 import { DownloadsButton } from "./components/DownloadsButton";
 import { McpRenderHost } from "./features/mcp/McpRenderHost";
 import { NavigationWarmupDebugButton } from "./components/NavigationWarmupDebugButton";
@@ -140,6 +141,28 @@ export default function App({
   const [bootstrapBlocking, setBootstrapBlocking] = useState(true);
   const openWhatsNew = useCallback(() => setWhatsNewOpen(true), []);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  // Spec 139: the last link from another program; its dialog starts over with every link.
+  const [linkRequest, setLinkRequest] = useState<{ id: number; link: string } | null>(null);
+  const [linkOpen, setLinkOpen] = useState(false);
+  const linkBusy = useRef(false);
+  const setLinkBusy = useCallback((busy: boolean) => { linkBusy.current = busy; }, []);
+  const openAppLink = useCallback((link: string) => {
+    if (linkBusy.current) {
+      notifications.show({ message: "Finish or cancel the analysis being created, then open the new link again.", color: "orange" });
+      return;
+    }
+    setLinkRequest((current) => ({ id: (current?.id ?? 0) + 1, link }));
+    setLinkOpen(true);
+    // The user just asked for this link. The tour was not dismissed, so it comes back at the next start.
+    setWhatsNewOpen(false);
+  }, []);
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    // The desktop shell delivers links; a browser preview has none, so development may send one.
+    const onLink = (event: Event) => openAppLink(String((event as CustomEvent).detail));
+    window.addEventListener(DEV_DEEP_LINK_EVENT, onLink);
+    return () => window.removeEventListener(DEV_DEEP_LINK_EVENT, onLink);
+  }, [openAppLink]);
   const [navbarCollapsed, setNavbarCollapsed] = useState(false);
   const [workspaceStyle, setWorkspaceStyle] = useState(readWorkspaceStyle);
   const [zoomPercent, setZoomPercent] = useState(readZoomPercent);
@@ -270,6 +293,12 @@ export default function App({
         "portable-import-requested",
         (event) => openPortableImport(event.payload)
       );
+      const unlistenAppLink = await listen<string>("app-link-requested", async (event) => {
+        openAppLink(event.payload);
+        // The shell also keeps the link for a cold start; taken here, a reload does not open it again.
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("take_pending_deep_link");
+      });
       const unlistenCheck = await listen("tray-check-update", async () => {
         try {
           const job = await post<SourceCheckJob>("/api/cells/check-update-sources/jobs");
@@ -294,20 +323,24 @@ export default function App({
       });
       if (disposed) {
         unlistenPortableImport();
+        unlistenAppLink();
         unlistenCheck();
         unlistenQuit();
       } else {
-        cleanups.push(unlistenPortableImport, unlistenCheck, unlistenQuit);
+        cleanups.push(unlistenPortableImport, unlistenAppLink, unlistenCheck, unlistenQuit);
       }
       const { invoke } = await import("@tauri-apps/api/core");
       const pending = await invoke<string | null>("take_pending_deep_link");
-      if (pending && !disposed) openPortableImport(pending);
+      if (pending && !disposed) {
+        if (appLinkKind(pending)) openAppLink(pending);
+        else openPortableImport(pending);
+      }
     });
     return () => {
       disposed = true;
       cleanups.forEach((cleanup) => cleanup());
     };
-  }, [navigate, queryClient]);
+  }, [navigate, openAppLink, queryClient]);
   const automationPause = useQuery({
     queryKey: PAUSE_QUERY_KEY,
     queryFn: () => get<AutomationPauseState>("/api/automation/pause"),
@@ -489,7 +522,7 @@ export default function App({
         onBlockingChange={setBootstrapBlocking}
       />
       <WhatsNewCoordinator opened={whatsNewOpen} onOpen={openWhatsNew} onClose={() => setWhatsNewOpen(false)}
-        bootstrapBlocking={bootstrapBlocking} gateRequiredOnLaunch={betaBootstrapGateRequired}
+        bootstrapBlocking={bootstrapBlocking || linkOpen} gateRequiredOnLaunch={betaBootstrapGateRequired}
         ready={databaseStatus.data?.compatible === true} version={databaseStatus.data?.app_version ?? null}
         onTrySearch={() => guardedNavigate("/settings/file-search")} />
       <AppShell.Header withBorder={false} className="cx-app-header">
@@ -672,6 +705,7 @@ export default function App({
                 <Route path="/settings/updates" element={<SettingsPage />} />
                 <Route path="/settings/notifications" element={<SettingsPage />} />
                 <Route path="/settings/ai-connection" element={<SettingsPage />} />
+                <Route path="/settings/plugins" element={<SettingsPage />} />
                 <Route path="/settings/performance" element={<SettingsPage />} />
                 <Route path="/settings/cache" element={<SettingsPage />} />
                 <Route path="/settings/activity" element={<SettingsPage />} />
@@ -683,6 +717,18 @@ export default function App({
 
       {paletteOpen ? (
         <CommandPaletteDialog.Component opened={paletteOpen} onClose={() => setPaletteOpen(false)} />
+      ) : null}
+      {/* A link can start the application: its dialog waits until the backend answers. */}
+      {linkRequest && !bootstrapBlocking && databaseStatus.data?.compatible === true ? appLinkKind(linkRequest.link) === "install-plugin" ? (
+        <PluginInstallDialog.Component opened={linkOpen} request={linkRequest} onClose={() => setLinkOpen(false)} />
+      ) : (
+        <LinkedAnalysisDialog.Component
+          opened={linkOpen}
+          request={linkRequest}
+          onClose={() => setLinkOpen(false)}
+          onCreated={(id: number) => guardedNavigate(`/analyses/${id}`)}
+          onBusyChange={setLinkBusy}
+        />
       ) : null}
       {debugOpen ? (
         <DiagnosticsDialog.Component

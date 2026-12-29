@@ -21,6 +21,28 @@ pub const ALPHA_CHANNEL_ENDPOINT: &str =
 pub const BETA_PRODUCT_NAME: &str = "CellXplorer Beta";
 pub const ALPHA_PRODUCT_NAME: &str = "CellXplorer Alpha";
 
+/// What a link asks this application to open (Spec 139).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeepLinkKind {
+    ImportAnalysis,
+    NewAnalysis,
+    InstallPlugin,
+}
+
+impl DeepLinkKind {
+    /// The window event a link of this kind is handed to.
+    pub fn event(&self) -> &'static str {
+        match self {
+            DeepLinkKind::ImportAnalysis => "portable-import-requested",
+            // The window tells these two apart by the link itself.
+            DeepLinkKind::NewAnalysis | DeepLinkKind::InstallPlugin => "app-link-requested",
+        }
+    }
+}
+
+/// Longer links from other programs are not queued; the backend has the same limit.
+pub const MAX_APP_LINK: usize = 32_768;
+
 pub fn validate_release_version(channel: AppChannel, value: &str) -> Result<(), String> {
     let version = semver::Version::parse(value).map_err(|_| {
         format!(
@@ -121,12 +143,28 @@ impl AppChannel {
         }
     }
 
-    pub fn deep_link_import_prefix(&self) -> String {
-        format!("{}://import-analysis", self.deep_link_scheme())
+    /// The kind of a link in this channel's own scheme; `None` for every other text.
+    pub fn deep_link_kind(&self, url: &str) -> Option<DeepLinkKind> {
+        let (scheme, rest) = url.split_once("://")?;
+        if !scheme.eq_ignore_ascii_case(self.deep_link_scheme()) {
+            return None;
+        }
+        let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        if host.eq_ignore_ascii_case("import-analysis") {
+            Some(DeepLinkKind::ImportAnalysis)
+        } else if url.len() > MAX_APP_LINK {
+            None
+        } else if host.eq_ignore_ascii_case("new-analysis") {
+            Some(DeepLinkKind::NewAnalysis)
+        } else if host.eq_ignore_ascii_case("install-plugin") {
+            Some(DeepLinkKind::InstallPlugin)
+        } else {
+            None
+        }
     }
 
     pub fn accepts_deep_link(&self, url: &str) -> bool {
-        url.starts_with(&self.deep_link_import_prefix())
+        self.deep_link_kind(url).is_some()
     }
 
     #[cfg(target_os = "windows")]
@@ -242,6 +280,42 @@ mod tests {
         let alpha = AppChannel::Alpha;
         assert!(alpha.accepts_deep_link("cellxplorer-alpha://import-analysis"));
         assert!(!alpha.accepts_deep_link("cellxplorer-beta://import-analysis"));
+    }
+
+    #[test]
+    fn each_link_kind_goes_to_its_own_event_in_its_own_channel() {
+        let channels = [AppChannel::Stable, AppChannel::Beta, AppChannel::Alpha];
+        for channel in channels {
+            for other in channels {
+                let own = channel == other;
+                let scheme = other.deep_link_scheme();
+                let import = channel.deep_link_kind(&format!("{scheme}://import-analysis?source=x"));
+                let new = channel.deep_link_kind(&format!("{scheme}://new-analysis?v=1&z=abc"));
+                assert_eq!(import, own.then_some(DeepLinkKind::ImportAnalysis));
+                assert_eq!(new, own.then_some(DeepLinkKind::NewAnalysis));
+                let plugin = channel.deep_link_kind(&format!("{scheme}://install-plugin?v=1&d=abc"));
+                assert_eq!(plugin, own.then_some(DeepLinkKind::InstallPlugin));
+            }
+        }
+        assert_eq!(DeepLinkKind::ImportAnalysis.event(), "portable-import-requested");
+        assert_eq!(DeepLinkKind::NewAnalysis.event(), "app-link-requested");
+        assert_eq!(DeepLinkKind::InstallPlugin.event(), "app-link-requested");
+    }
+
+    #[test]
+    fn only_whole_link_names_of_a_bounded_length_are_accepted() {
+        let stable = AppChannel::Stable;
+        for url in ["cellxplorer://new-analysis", "cellxplorer://new-analysis/?v=1", "CellXplorer://new-analysis?v=1"] {
+            assert_eq!(stable.deep_link_kind(url), Some(DeepLinkKind::NewAnalysis), "{url}");
+        }
+        for url in ["", "--hidden", "new-analysis", "cellxplorer:new-analysis", "cellxplorer://new-analysisX",
+            "cellxplorer://import-analysisX", "cellxplorer://install-plugins", "cellxplorer://new-analysis@host", "https://new-analysis"] {
+            assert_eq!(stable.deep_link_kind(url), None, "{url}");
+        }
+        for name in ["new-analysis", "install-plugin"] {
+            let long = format!("cellxplorer://{name}?v=1&z={}", "a".repeat(MAX_APP_LINK));
+            assert_eq!(stable.deep_link_kind(&long), None);
+        }
     }
 
     #[test]
