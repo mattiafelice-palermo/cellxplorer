@@ -235,6 +235,7 @@ class AccessPolicyTests(unittest.TestCase):
         import tempfile
 
         # The schema is built once; each test works on its own copy of that file.
+        (ROOT / ".test-cellxplorer").mkdir(exist_ok=True)  # Absent in a fresh clone.
         cls._template_dir = tempfile.TemporaryDirectory(dir=ROOT / ".test-cellxplorer")
         cls._template = Path(cls._template_dir.name) / "template.db"
         engine = create_engine(f"sqlite:///{cls._template.as_posix()}")
