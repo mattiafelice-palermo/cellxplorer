@@ -574,7 +574,7 @@ Cellxplorer/
 │   ├── test_maccor_text.py          Maccor discovery, record semantics and cache regressions
 │   ├── test_maccor_binary.py        Synthetic Maccor hardware, record and admission regressions
 │   ├── test_canonical_cycling.py    Canonical raw cycling-data contract/validation tests (Spec 040.1)
-│   ├── test_import_file_hints.py    Optional header-only import-browser hint tests
+│   ├── test_import_file_hints.py    Optional header-only import-browser hints; Electrolyte Desk links: limits, unsafe paths, matching, silent folders (Spec 139)
 │   ├── test_import_search.py        Catalog, worker lifecycle, freshness and recovery tests (Spec 060)
 │   ├── test_import_search_filters.py Global filters, source facts, relationships, presets and regex limits (Spec 064)
 │   ├── import_search_parity_support.py Synthetic corpus and normalized catalog snapshot for indexing parity (Spec 127)
@@ -609,7 +609,6 @@ Cellxplorer/
 │   ├── test_library_database.py    Cell-list query parity, covering-index plans, migrations 0008/0009, picker tail mtimes, freelist maintenance (Specs 128/128.1)
 │   ├── test_data_path_length.py    Data-folder path-length check and the test runner's short data root (Spec 128)
 │   ├── test_cloud_files.py         Online-only placeholders: no reads in indexing, hints, listing or source checks (Spec 129)
-│   ├── test_desk_links.py          Electrolyte Desk links: limits, unsafe paths, matching, silent folders (Spec 139)
 │   ├── test_online_only_downloads.py No silent downloads of online-only files: shared guard, server setting, MCP refusals (Spec 131)
 │   ├── test_import_search_damaged.py Damaged versus unreadable search files: failure kinds, catalog groups, attention count (Spec 131)
 │   ├── test_biologic_cv_current.py  Derived CV current rule, 217/219-like landmarks, trace, export and MCP origin (Spec 131)
