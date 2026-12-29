@@ -90,13 +90,6 @@ function RouteLoadingFallback() {
   );
 }
 
-// Spec 138 D4: after the first screen, fetch what the boot bundle leaves out:
-// the analysis editor and the dialogs that start closed.
-function prefetchAfterFirstScreen(): void {
-  prefetchAnalysisEditor();
-  preloadClosedDialogs();
-}
-
 let analysisEditorPrefetchStarted = false;
 function prefetchAnalysisEditor(): void {
   if (analysisEditorPrefetchStarted) return;
@@ -186,21 +179,21 @@ export default function App({
   }, [databaseStatus.data, queryClient]);
   useEffect(() => {
     if (databaseStatus.data?.compatible !== true || bootstrapBlocking) return;
-    let idleId: number | null = null;
-    const timerId = window.setTimeout(() => {
-      if ("requestIdleCallback" in window) {
-        idleId = window.requestIdleCallback(prefetchAfterFirstScreen, { timeout: 4000 });
-      } else {
-        prefetchAfterFirstScreen();
-      }
-    }, 2000);
+    const idleIds: number[] = [];
+    const whenIdle = (work: () => void, timeout: number) => {
+      if ("requestIdleCallback" in window) idleIds.push(window.requestIdleCallback(work, { timeout }));
+      else work();
+    };
+    // Spec 138 D4: after the first screen, fetch what the boot bundle leaves out.
+    // The dialogs that start closed are small and come first, so an early Ctrl+K
+    // finds its palette; the analysis editor and Plotly wait a little longer.
+    whenIdle(preloadClosedDialogs, 1000);
+    const timerId = window.setTimeout(() => whenIdle(prefetchAnalysisEditor, 4000), 2000);
     // Spec 122: compile Plotly's WebGL shaders later still, so the first plot opens faster.
     const cancelWarmup = scheduleWebGlWarmup();
     return () => {
       window.clearTimeout(timerId);
-      if (idleId !== null && "cancelIdleCallback" in window) {
-        window.cancelIdleCallback(idleId);
-      }
+      if ("cancelIdleCallback" in window) idleIds.forEach((id) => window.cancelIdleCallback(id));
       cancelWarmup();
     };
   }, [databaseStatus.data?.compatible, bootstrapBlocking]);

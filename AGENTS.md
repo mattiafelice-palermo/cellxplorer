@@ -508,7 +508,8 @@ Cellxplorer/
 │                                   sampleRowDrawing tests (Spec 133)
 │                                   displayQuality.test.ts (device tiers, budget and box zoom, Spec 135.2)
 │                                   bootBundlePolicy.test.ts and preloadableLazy.test.ts (Spec 138)
-│                                   tabPointerDrag.test.ts, warmupSchedule.test.ts and downloadProgressBatcher.test.ts (Spec 138.5)
+│                                   tabPointerDrag.test.ts, warmupSchedule.test.ts, cacheWarmupCoordinator.test.ts and
+│                                   downloadProgressBatcher.test.ts (Spec 138.5)
 ├── tests/                          Python backend and domain tests
 │   ├── test_time_budget.json       Per-test (100 ms) and per-module (2 s) time budget and its justified exceptions (Spec 134)
 │   ├── biologic_mpr_fixture.py     Synthetic BioLogic MPR/GCPL byte fixtures (Specs 041.1/041.2)

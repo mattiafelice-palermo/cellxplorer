@@ -46,7 +46,7 @@ diagnostics, Activity) were already mounted only when open on `main` and are unc
 - Focus after closing was the same on the first open and on a later one, when the dialog was already mounted.
 - The dialog was checked in light and dark mode.
 
-### Lows for the owner (not fixed)
+### Lows for the owner (items 1, 2, 4 and 5 fixed later, see the follow-up)
 
 1. **A dialog chunk that fails to load during an open can blank the window.** `React.lazy` keeps a
    rejected load, and the palette and Diagnostics render outside any error boundary. A failure
@@ -82,3 +82,17 @@ diagnostics, Activity) were already mounted only when open on `main` and are unc
 
 Also noted by the reviewer: `tests.test_cache_maintenance` ran at 2.8 s against its 2 s module
 budget. The new tests add about 150 ms of that.
+
+## Follow-up (2026-12-29)
+
+Fixed at the owner's request on `feature/138-review-lows`, together with the
+[children review's lows](138.1-138.5-children-review.md#follow-up-2026-12-29):
+
+- **Item 1.** `preloadable` never lets `React.lazy` reject. A chunk that fails while its dialog opens closes the
+  dialog and shows a short message; the next open loads it again.
+- **Item 2.** The closed dialogs are preloaded at the first idle moment after the database is ready. Only the analysis
+  editor keeps the 2 s delay.
+- **Item 4.** The cleanup test patches `_source_rows` and `retained_hashes`, which the budget path reads, and asserts
+  the call.
+- **Item 5.** The JSDoc sits above `canAutoUseOnlyInstalledEdition` again.
+- **Item 6** stays open: it is unconfirmed, and the staged copy is still integrity-checked.

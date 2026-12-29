@@ -4,6 +4,8 @@ This changelog is based on the git history after the initial CellXplorer baselin
 (`81b79a1`). Technical-only changes and test updates are summarized in terms of their
 user-facing impact.
 
+For 0.29.0, Alpha.100 is an unpublished development checkpoint.
+
 For 0.29.0, Alpha.97 and Alpha.98 are unpublished development checkpoints.
 Alpha.99 summarizes their accumulated changes since published Alpha.96.
 
@@ -33,6 +35,15 @@ summarizes their accumulated changes since published Alpha.16.
 
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
+
+## 0.29.0-alpha.101 - 2026-12-29
+
+### Bug fixes
+
+- File search reads dates correctly from Excel files that redefine a built-in number format, keeps the "in analysis" label for every analysis and counts results correctly while it is still indexing.
+- Ctrl+K opens the command palette sooner after startup. A window that cannot be loaded now closes with a message instead of leaving the app blank.
+- Saved plots keep being prepared in the background when settings change during a failed request.
+- The AI connection reconnects when the app restarts, instead of failing the next request.
 
 ## 0.29.0-alpha.100 - 2026-12-16
 

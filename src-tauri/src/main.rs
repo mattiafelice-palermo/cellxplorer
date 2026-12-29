@@ -871,6 +871,11 @@ fn main() {
                 }
                 return;
             }
+            if matches!(event, WindowEvent::Destroyed) {
+                if let Some(states) = window.app_handle().try_state::<window_frame::FrameStates>() {
+                    states.forget(window.label());
+                }
+            }
             #[cfg(target_os = "windows")]
             if matches!(
                 event,

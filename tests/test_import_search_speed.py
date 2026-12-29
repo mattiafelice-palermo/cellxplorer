@@ -334,11 +334,14 @@ class LibraryGenerationTests(unittest.TestCase):
             for title, spec in (("listed", {"selection": {"entries": [{"kind": "cell", "ref_id": ref}, 3, None]}}),
                                 ("float id", {"selection": {"entries": [{"kind": "cell", "ref_id": float(ref)}]}}),
                                 ("text entries", {"selection": {"entries": "x"}}), ("list selection", {"selection": [1]}),
-                                ("list spec", [1]), ("null", None), ("no entries", {"selection": {}})):
+                                ("list spec", [1]), ("null", None), ("no entries", {"selection": {}}),
+                                # Python writes these as NaN and Infinity, which strict JSON has no words for.
+                                ("not a number", {"plot": {"min": float("nan")}, "selection": {"entries": [
+                                    {"kind": "cell", "ref_id": ref, "offset": float("-inf")}]}})):
                 db.add(Analysis(title=title, spec=spec))
             db.commit()
         names = [item["name"] for item in self.snapshot()[0]["c:\\data\\a.ndax"]["analyses"]]
-        self.assertEqual(names, ["listed", "float id"])
+        self.assertEqual(names, ["listed", "float id", "not a number"])
 
 
 class QueryPathTests(unittest.TestCase):
@@ -381,6 +384,24 @@ class QueryPathTests(unittest.TestCase):
         self.assertEqual(catalog.techniques(config), [])
         catalog.apply_batch("a", "g", [_fact(98, metadata={"technique": "GCPL"})])
         self.assertEqual(catalog.techniques(config), ["GCPL"])
+
+        # The indexer commits between the folder counts and the total of one
+        # search: the next search must not reuse that older total.
+        indexer = Catalog(Path(folder.name) / "catalog.sqlite")
+        by_folder = dict(sort="folder_count_desc")
+        kept, calls = catalog._cached, []
+
+        def cached(key, *arguments):
+            value = kept(key, *arguments)
+            if key[0] == "folder_counts" and not calls:
+                calls.append(key)
+                indexer.apply_batch("a", "g", [_fact(97)])
+            return value
+
+        with patch.object(catalog, "_cached", cached):
+            before = search(**by_folder)["total"]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(search(**by_folder)["total"], before + 1)
 
 
 if __name__ == "__main__":

@@ -74,3 +74,38 @@ test("a dialog first mounted open is committed closed once, then opened", () => 
   assert.equal(Wrapped({ opened: true }).props.opened, true);
   assert.equal(Wrapped({ opened: false }).props.opened, false);
 });
+
+test("a chunk that fails while its dialog opens closes the dialog, reports it and loads again on the next open", async () => {
+  // Hooks of one LoadFailed instance: state survives renders, the mount effect runs once.
+  const states: unknown[] = [];
+  const effects: Array<() => void> = [];
+  let cursor = 0;
+  const react = {
+    ...React,
+    lazy: (load: () => Promise<unknown>) => Object.assign(React.lazy(load), { load }),
+    useState: (initial: unknown) => {
+      const index = cursor++;
+      if (!(index in states)) states[index] = typeof initial === "function" ? (initial as () => unknown)() : initial;
+      return [states[index], (next: unknown) => { states[index] = next; }];
+    },
+    useEffect: (effect: () => void) => effects.push(effect),
+  };
+  const exports: any = {};
+  runInNewContext(js, { exports, require: (name: string) => (name === "react" ? react : require(name)) });
+  const failures: string[] = [];
+  const dialog = exports.preloadable(async () => { throw new Error("offline"); }, (error: Error) => failures.push(error.message));
+  const element = dialog.Component({ opened: true, onClose: () => undefined });
+  const { default: LoadFailed } = await element.props.children.type.load();
+  assert.deepEqual(failures, ["offline"]);
+
+  let closes = 0;
+  const render = (opened: boolean) => { cursor = 0; return LoadFailed({ opened, onClose: () => { closes += 1; } }); };
+  states.length = 0;
+  assert.equal(render(true), null);
+  effects[0]();
+  assert.equal(closes, 1);
+  render(false);
+  assert.equal(render(false), null);
+  render(true);
+  assert.equal(render(true).type, dialog.Component);
+});

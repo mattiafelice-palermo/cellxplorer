@@ -9,7 +9,7 @@ import io
 import os
 import unittest
 import zipfile
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -121,6 +121,20 @@ class ArchiveRowsTests(unittest.TestCase):
         for name, (sheet_xml, shared) in cases.items():
             with self.subTest(name), self.assertRaises(neware_excel._ArchiveRowsUnsure):
                 _archive_rows(_book(self.folder, sheet_xml, shared))
+
+    def test_a_redefined_builtin_number_format_hands_over_to_calamine(self):
+        path = _book(self.folder, b'<row r="1"><c r="A1" s="1"><v>46000</v></c></row>')
+        source = zipfile.ZipFile(io.BytesIO(path.read_bytes()))
+        styles = source.read("xl/styles.xml")
+        self.assertIn(b'numFmtId="164"', styles)
+        with zipfile.ZipFile(path, "w") as out:
+            for info in source.infolist():
+                # Id 2 is the built-in "0.00"; this workbook gives it the date format.
+                out.writestr(info, styles.replace(b'numFmtId="164"', b'numFmtId="2"')
+                             if info.filename == "xl/styles.xml" else source.read(info.filename))
+        self.assertIsInstance(_calamine_rows(path)[0][0], date)
+        with self.assertRaises(neware_excel._ArchiveRowsUnsure):
+            _archive_rows(path)
 
 
 class SearchMetadataTests(unittest.TestCase):

@@ -1321,10 +1321,11 @@ small watcher; drawing lives in `McpRenderRuntime.ts`, imported when the AI conn
 on and on the first request, and a failed load fails that request with a message).
 Closed dialogs use `preloadable()` from `preloadableLazy.tsx` (listed in
 `closedDialogs.ts`): before the chunk arrives the dialog renders inside `Suspense`; once
-preloaded, it renders directly, with no Suspense boundary. `App.tsx` preloads them at idle
-after the first screen (about 2 s after the database is ready), together with
-`prefetchAnalysisEditor()`; from then on a first Ctrl+K opens synchronously, while one
-pressed earlier waits for the chunk. The update and Beta-install dialogs were always
+preloaded, it renders directly, with no Suspense boundary. `App.tsx` preloads them at the
+first idle moment after the database is ready, and `prefetchAnalysisEditor()` 2 s later;
+once preloaded, a first Ctrl+K opens synchronously, while one pressed earlier waits for the
+chunk. A chunk that fails while its dialog opens must not reject `React.lazy` (it keeps the
+rejection and blanks the window): the dialog closes with a message, and the next open retries. The update and Beta-install dialogs were always
 mounted before and now mount on first open (`useMountedOnceOpened`, called before any early
 return). Mantine's Modal plays its enter transition and records where to return focus only
 when `opened` changes, never at mount, so those two are wrapped in `openAfterMount`: they
@@ -1387,7 +1388,8 @@ afterwards; the comparison includes dtypes, index, NaN positions, the sign of ze
   lines of the stored text.
 - **Read cache** (`Catalog._cached`): derived reads (techniques, a query's total, whole-catalog folder counts) are
   kept under the catalog and WAL files' size and `mtime_ns`, taken before the read, and every write method clears
-  them. A total that reads the library is also keyed by the kept library snapshot.
+  them. A read inside a transaction passes the state taken before `BEGIN`; one taken later could label an older
+  snapshot as current. A total that reads the library is also keyed by the kept library snapshot.
 - **Query route** (`import_search_filters._query`): the whole-catalog `folder_counts` table is built only to filter
   or sort by folder count, otherwise only the page's folders are counted. The whole library goes into the
   temporary `search_library` table only when a clause or the order reads it (`l.` or `search_library`), otherwise
@@ -1440,7 +1442,8 @@ exported older tree to compare.
 - **Waiting without resources.** `/calls/{id}/events` closes its session after the key check and awaits
   `mcp_calls.events_waiting`; every change to a call wakes thread and loop waiters through `_notify_locked`. The
   bridge opens `/events` only after 60 ms, reuses one keep-alive connection per thread (replaced after 2 s idle,
-  inside uvicorn's 5 s keep-alive) and caches `connector.json` by size and `mtime_ns`.
+  inside uvicorn's 5 s keep-alive, or at once when the backend closed it: checked before sending, because
+  repeating a request could run a tool call twice) and caches `connector.json` by size and `mtime_ns`.
 - **Task file.** `mcp_tools.call_tool` runs inside `mcp_tasks.batched_writes()`. A new wait inside a tool must
   call `mcp_tasks.flush_writes()` first, so the file is never older than what the scientist can see.
 - **Hidden names.** The real-name → label mapping is cached on `library_generation.database_key`. A session with

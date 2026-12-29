@@ -164,7 +164,8 @@ def _read_library_snapshot(db, roots):
     cell_analyses = defaultdict(list)
     # Spec 138.2 S5: only the selection entries, not every saved plot in the spec.
     # "->" returns JSON text for any value, and NULL where the path is absent.
-    selected = literal_column("CASE WHEN json_valid(analyses.spec) THEN analyses.spec -> '$.selection.entries' END", String)
+    # Flag 2 also accepts the NaN and Infinity that Python's JSON writer leaves in a spec.
+    selected = literal_column("CASE WHEN json_valid(analyses.spec, 2) THEN analyses.spec -> '$.selection.entries' END", String)
     for analysis_id, title, entries_json in db.query(Analysis.id, Analysis.title, selected):
         item = {"id": analysis_id, "name": title}
         analyses.append(item)
@@ -412,6 +413,12 @@ def _query(catalog_path, config, q, filters, offset, limit, library, catalog=Non
         )
         connection.create_function("search_folder", 1, lambda path: ntpath.dirname(path) if "\\" in path else path.rsplit("/", 1)[0], deterministic=True)
         connection.commit()  # Temporary library writes precede the catalog read snapshot.
+        # Pages of one search share their total until the catalog or, for a
+        # filter that reads it, the library changes.
+        token = _library_token(library) if library_filtered else ()
+        # Taken before the snapshot, for every kept read of it: a batch the
+        # indexer commits between two reads must not mark an older total as current.
+        state = catalog._file_state() if all_folder_counts or token is not None else None
         connection.execute("BEGIN")
         counted = ("e.recognition='recognized' AND +e.extension IN (" + ",".join("?" for _ in config["formats"])
                    + ") AND EXISTS(SELECT 1 FROM memberships m WHERE m.canonical=e.canonical AND m.root_id IN ("
@@ -420,7 +427,7 @@ def _query(catalog_path, config, q, filters, offset, limit, library, catalog=Non
             counts_sql = "SELECT e.folder_key,count(*) AS count FROM entries e WHERE " + counted + " GROUP BY e.folder_key"
             counts_parameters = (*config["formats"], *root_ids)
             counts = catalog._cached(("folder_counts", counts_sql, counts_parameters),
-                                     lambda: connection.execute(counts_sql, counts_parameters).fetchall())
+                                     lambda: connection.execute(counts_sql, counts_parameters).fetchall(), state)
             connection.execute("CREATE TEMP TABLE folder_counts(folder_key, count)")
             connection.executemany("INSERT INTO folder_counts VALUES(?,?)", counts)
             connection.execute("CREATE INDEX folder_counts_key ON folder_counts(folder_key)")
@@ -433,14 +440,11 @@ def _query(catalog_path, config, q, filters, offset, limit, library, catalog=Non
         where = " WHERE " + " AND ".join(clauses)
         base = " FROM entries e" + (library_join if library_filtered else "") + folder_join + where
         count_sql = "SELECT count(*)" + base
-        # Pages of one search share their total until the catalog or, for a
-        # filter that reads it, the library changes.
-        token = _library_token(library) if library_filtered else ()
         if token is None:
             total = connection.execute(count_sql, parameters).fetchone()[0]
         else:
             total = catalog._cached(("count", count_sql, tuple(parameters), token),
-                                    lambda: connection.execute(count_sql, parameters).fetchone()[0])
+                                    lambda: connection.execute(count_sql, parameters).fetchone()[0], state)
         rank_params = [q.strip().casefold()] * 2 if sort == "relevance" and q.strip() else []
         match_select = "".join(f",coalesce(({expression}),0) AS match_{index},substr(coalesce({fields[filters['conditions'][index]['field']]},''),1,220) AS value_{index}" for index, expression in enumerate(text_clauses))
         facts_select = "".join(f",{expression} AS effective_{field}" for field, expression in selected_numbers.items())

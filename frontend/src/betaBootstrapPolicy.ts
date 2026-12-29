@@ -17,7 +17,6 @@ export function editionAvailability(editions: InstalledEdition[] | undefined, ch
   return editions?.find((edition) => edition.channel === channel)?.availability ?? "unknown";
 }
 
-/** Never infer absence from a missing library, and never auto-dismiss recovery. */
 /**
  * Spec 138 D3: the one status URL both startup coordinators request (they share
  * a React Query key). An acknowledged launch, the only one that does not hold the
@@ -29,6 +28,7 @@ export function bootstrapStatusPath(channel: BootstrapChannel, gateRequiredOnLau
   return gateRequiredOnLaunch ? path : `${path}?defer_source_inspection=true`;
 }
 
+/** Never infer absence from a missing library, and never auto-dismiss recovery. */
 export function canAutoUseOnlyInstalledEdition(args: {
   channel: BootstrapChannel;
   editions?: InstalledEdition[];

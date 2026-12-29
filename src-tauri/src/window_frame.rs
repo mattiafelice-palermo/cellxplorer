@@ -30,6 +30,11 @@ impl FrameStates {
         }
         changed || !resize_only
     }
+
+    /// Drop a destroyed window's state, so a new window with its label starts afresh.
+    pub fn forget(&self, label: &str) {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(label);
+    }
 }
 
 #[cfg(test)]
@@ -58,6 +63,17 @@ mod tests {
         let states = FrameStates::default();
         assert!(states.should_apply("main", RESTORED, false));
         assert!(states.should_apply("main", RESTORED, false));
+        assert!(!states.should_apply("main", RESTORED, true));
+        assert!(states.should_apply("other", RESTORED, true));
+    }
+
+    #[test]
+    fn a_destroyed_window_leaves_no_state() {
+        let states = FrameStates::default();
+        states.should_apply("main", RESTORED, true);
+        states.should_apply("other", RESTORED, true);
+        states.forget("other");
+        assert_eq!(states.0.lock().unwrap().len(), 1);
         assert!(!states.should_apply("main", RESTORED, true));
         assert!(states.should_apply("other", RESTORED, true));
     }

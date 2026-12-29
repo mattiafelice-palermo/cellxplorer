@@ -190,6 +190,15 @@ class BackgroundJobIndexTests(unittest.TestCase):
         background_jobs.update_job(job_id, status="completed")
         self.assertFalse(background_jobs.has_running_job())
 
+    def test_a_cancelled_job_finds_the_items_that_replaced_its_own(self):
+        job_id = background_jobs.create_job(kind="source_check", title="Check", description="", total=1,
+                                            items=[{"id": 1, "label": "old"}])
+        background_jobs.update_job(job_id, status="cancelled")
+        background_jobs.update_job(job_id, status="running", items=[{"id": "2", "label": "new"}])
+        background_jobs.update_item(job_id, 2, detail="stopped")
+        job = background_jobs.get_job(job_id)
+        self.assertEqual((job["status"], job["items"][0]["detail"]), ("cancelled", "stopped"))
+
 
 def selection(kind: str, ref_id: int) -> dict:
     return {"selection": {"entries": [{"kind": kind, "ref_id": ref_id}]}}

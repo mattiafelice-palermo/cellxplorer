@@ -310,6 +310,8 @@ class CacheMaintenanceTests(unittest.TestCase):
             self.assertFalse(scientific.exists())
 
     def test_scientific_cleanup_paths_wait_for_live_protection(self):
+        from app.services import analysis_refresh
+
         source_hash = "d" * 64
         with TemporaryDirectory() as folder:
             root = Path(folder)
@@ -352,6 +354,9 @@ class CacheMaintenanceTests(unittest.TestCase):
             with (
                 patch.object(cache_maintenance, "CACHE_DIR", cache_root),
                 patch.object(cache_maintenance, "_source_labels", return_value={}),
+                # What the budget check reads instead: an orphan nothing retains.
+                patch.object(cache_maintenance, "_source_rows", return_value=[]) as source_rows,
+                patch.object(analysis_refresh, "retained_hashes", return_value=set()),
                 # Simulate protection being acquired after maintenance's
                 # candidate snapshot; the shared deletion boundary must still
                 # observe the live protected set.
@@ -366,6 +371,7 @@ class CacheMaintenanceTests(unittest.TestCase):
                     lambda: cache_maintenance.enforce_scientific_limit(fake_db, 1)
                 )
                 self.assertGreater(budget, 0)
+                source_rows.assert_called_once_with(fake_db, {source_hash})
 
                 explicit = run_while_protected(
                     lambda: cache_maintenance.cleanup_offender(

@@ -69,6 +69,9 @@ inspect `git status` first because Git may have changed the index and working fi
   launches at most one batch per slot. Small parallel pools can take up to two
   batches per slot to limit long waits for a single Node process. At 179 shared
   files, four slots get eight batches and twelve slots get twelve.
+- Import heavy modules such as `typescript` at the top of a test file, never inside a test. Files share
+  a process, so the first test to need the module pays for loading it (about 1.4 s for the compiler on
+  GitHub), and adding or removing a file can change which test that is.
 - Both routine and full preflight submit every Node file. The reporter omits
   suite containers, so a file using only nested `describe` blocks can have
   zero depth-zero tests. Keep all leaf outcomes in the report.

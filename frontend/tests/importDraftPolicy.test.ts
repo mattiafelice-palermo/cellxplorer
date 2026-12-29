@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+// Loaded here, not in the test: the first file of a Node process to need the compiler pays about a second.
+import ts from "typescript";
 
 import {
   cleanupStagedReplicateGroups,
@@ -93,9 +96,7 @@ test("removing a review card moves focus to the next card, the previous one, or 
   assert.deepEqual(focusAfterDraftRemoval(names, "gone.ndax"), { kind: "card", stagedName: "a.ndax" });
 });
 
-test("review L5 / Spec 131 F3: every import checkbox has an accessible name, files named after the file", async () => {
-  const { readFileSync } = await import("node:fs");
-  const ts = (await import("typescript")).default;
+test("review L5 / Spec 131 F3: every import checkbox has an accessible name, files named after the file", () => {
   const path = new URL("../src/pages/InboxPage.tsx", import.meta.url);
   const source = ts.createSourceFile("InboxPage.tsx", readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const names: string[] = [];

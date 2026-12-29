@@ -285,13 +285,16 @@ class Catalog:
                 state.append((info.st_size, info.st_mtime_ns))
         return tuple(state)
 
-    def _cached(self, key, compute):
+    def _cached(self, key, compute, state=None):
         """Spec 138.2 S5: reuse a derived read until the catalog changes.
 
         The state is taken before reading, so a write that lands during the
         read leaves the stored value under a state that no longer matches.
+        A caller that reads inside a transaction passes the state it took
+        before the transaction began.
         """
-        state = self._file_state()
+        if state is None:
+            state = self._file_state()
         cache = getattr(self, "_cache", None)
         if cache is None:
             return compute()

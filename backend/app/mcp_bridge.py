@@ -24,6 +24,7 @@ import json
 import os
 import queue
 import secrets
+import select
 import sys
 import threading
 import time
@@ -139,8 +140,20 @@ def log(message: str) -> None:
 # Spec 138.4 M4: one keep-alive connection per bridge thread. A connection idle
 # longer than this is replaced rather than reused, well inside the backend's
 # 5-second keep-alive, so a request never meets a socket the server closed.
+# A backend that restarted sooner has closed it too: `_closed_by_peer` notices
+# before anything is sent, so no request is ever repeated.
 KEEP_ALIVE_IDLE_S = 2.0
 _connections = threading.local()
+
+
+def _closed_by_peer(connection: http.client.HTTPConnection) -> bool:
+    """Whether an idle connection was closed or reset; between requests nothing else makes it readable."""
+    if connection.sock is None:
+        return False  # http.client opens a new one for the next request.
+    try:
+        return bool(select.select([connection.sock], [], [], 0)[0])
+    except (OSError, ValueError):
+        return True
 
 
 def default_transport(method: str, url: str, headers: dict, body: "bytes | None", timeout: float):
@@ -151,7 +164,7 @@ def default_transport(method: str, url: str, headers: dict, body: "bytes | None"
     target = parsed.path + (f"?{parsed.query}" if parsed.query else "")
     held = getattr(_connections, "held", None)
     now = time.monotonic()
-    if held is not None and (held[0] != parsed.port or now - held[2] > KEEP_ALIVE_IDLE_S):
+    if held is not None and (held[0] != parsed.port or now - held[2] > KEEP_ALIVE_IDLE_S or _closed_by_peer(held[1])):
         held[1].close()
         held = None
     connection = held[1] if held is not None else http.client.HTTPConnection("127.0.0.1", parsed.port, timeout=timeout)

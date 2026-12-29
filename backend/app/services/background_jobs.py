@@ -210,6 +210,9 @@ def update_job(job_id: int, **values) -> None:
                 if key not in {"status", "current_item_id", "current_item_label", "phase"}
             }
             job.update(allowed)
+            if "items" in allowed:
+                _item_index.pop(job_id, None)
+                _index_items(job_id, job["items"])
             return
         job.update(values)
         if "items" in values:

@@ -4089,13 +4089,24 @@ def _archive_plain_number_styles(archive: zipfile.ZipFile) -> set[int]:
     except KeyError:
         return {0}
     root = ElementTree.fromstring(data)
+    # Some writers give a built-in id their own format code, which can be a
+    # date: calamine follows the code, so such an id is not plain here.
+    redefined: set[int] = set()
+    for element in root:
+        if _xml_local_name(element.tag) == "numFmts":
+            for item in element:
+                try:
+                    redefined.add(int(item.attrib.get("numFmtId", "")))
+                except ValueError:
+                    continue
+    plain_formats = _ARCHIVE_PLAIN_NUMBER_FORMATS - redefined
     plain: set[int] = set()
     for element in root:
         if _xml_local_name(element.tag) != "cellXfs":
             continue
         for index, xf in enumerate(child for child in element if _xml_local_name(child.tag) == "xf"):
             try:
-                if int(xf.attrib.get("numFmtId", "0")) in _ARCHIVE_PLAIN_NUMBER_FORMATS:
+                if int(xf.attrib.get("numFmtId", "0")) in plain_formats:
                     plain.add(index)
             except ValueError:
                 continue

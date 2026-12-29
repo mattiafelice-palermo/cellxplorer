@@ -205,12 +205,16 @@ export function CacheWarmupCoordinator({ enabled }: { enabled: boolean }) {
           busy.current = false;
           lastPoll.current = Date.now() + 30_000;
           queueEmpty.current = true;
+          // Nothing to schedule, unless "refresh cache now" came meanwhile.
+          schedule.current();
         }
         queryClient.invalidateQueries({ queryKey: ["background-jobs"] });
       } catch {
         busy.current = false;
         lastPoll.current = Date.now() + 30_000;
-        plan();
+        // Not this closure's `plan`: a settings change during the request
+        // replaced it, and the new one found the request still in flight.
+        schedule.current();
       }
     };
     schedule.current = plan;
