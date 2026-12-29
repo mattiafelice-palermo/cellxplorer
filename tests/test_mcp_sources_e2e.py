@@ -141,7 +141,10 @@ class Env:
 
         def terminal():
             job = background_jobs.get_job(job_id)
-            return job if job and job["status"] in ("completed", "failed") else None
+            if not job or job["status"] not in ("completed", "failed"):
+                return None
+            # "completed" is shown once the Cells are saved; the submission row follows, then this mark.
+            return job if job["status"] == "failed" or job["cache_handoff_complete"] else None
 
         with self.jobs:
             job = self.jobs.wait_for(terminal, timeout=30)
