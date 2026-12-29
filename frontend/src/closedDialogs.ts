@@ -28,6 +28,10 @@ export const AppUpdateDialog = preloadable(() =>
 export const BetaInstallDialog = preloadable(() =>
   import("./components/BetaInstallModal").then((module) => openAfterMount(module.BetaInstallModal)), reportLoadFailure,
 );
+// Spec 139: opens when an Electrolyte Desk link arrives, often at startup.
+export const DeskNewAnalysisDialog = preloadable(() =>
+  import("./components/DeskNewAnalysisModal").then((module) => openAfterMount(module.DeskNewAnalysisModal)), reportLoadFailure,
+);
 
 const CLOSED_DIALOGS = [
   CommandPaletteDialog,
@@ -35,6 +39,7 @@ const CLOSED_DIALOGS = [
   ActivityCenterDialog,
   AppUpdateDialog,
   BetaInstallDialog,
+  DeskNewAnalysisDialog,
 ];
 
 /** Fetch every closed dialog's chunk; a failure is retried when the dialog opens. */

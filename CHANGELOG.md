@@ -36,6 +36,10 @@ summarizes their accumulated changes since published Alpha.16.
 For 0.29.0, Alpha.4–13 are unpublished development checkpoints. Alpha.14
 summarizes their accumulated changes since published Alpha.3.
 
+## 0.29.0-alpha.102 - 2026-12-29
+
+- Open a new analysis from Electrolyte Desk. Its Open in CellXplorer link shows the name and the cells, says which are in the library and which files were found, and after you confirm imports the missing ones, creates the analysis and opens it. Files are looked for in your File search locations and tracked folders; if they are elsewhere, choose their folder in the dialog or in Settings → File search. Nothing is imported, created or downloaded before you confirm.
+
 ## 0.29.0-alpha.101 - 2026-12-29
 
 ### Bug fixes

@@ -618,6 +618,23 @@ The workspace embeds `AnalysisEditor` directly, so the stable direction is
 `route page -> feature editor` and `workspace -> feature editor`; the editor then composes the
 family, policy, plotting, artifact, portable, protocol, recognition, and workspace owners.
 
+## Links from Electrolyte Desk (Spec 139)
+
+`AppChannel::deep_link_kind` in the shell sorts the channel's own links into portable imports and new
+analyses and emits one event for each; a cold start keeps the link until `take_pending_deep_link`. The
+window passes a new-analysis link on unread. `services/desk_links.py` is the only place that decodes it.
+
+- The link is untrusted. Size, cell count and every field are bounded there, and its `path` is never
+  opened. Only validated relative names are joined to folders the user gave CellXplorer.
+- `read` answers from the database. `locate` touches the disk on daemon threads with a deadline, because
+  an unreachable share can hold one call for 40 seconds. Neither imports, creates or downloads anything.
+- A file name alone never identifies a file. It needs the relative path, or the same recorded device,
+  unit, channel and test. Several candidates are shown as ambiguous.
+- The dialog confirms and then uses the ordinary inspect, register and analysis routes. A header that
+  cannot be read (`metadata_error`) is no failure to `inspect-paths`; the dialog must treat it as one,
+  or a damaged file becomes a Cell without data.
+- A browser preview has no shell. In development, dispatch `cellxplorer:dev-deep-link` with the link.
+
 ## Loading states
 
 Almost every read is served from cache in well under 250ms. A progress indicator shown for that long

@@ -30,6 +30,7 @@ export const LAZY_ONLY_CHUNKS: readonly RegExp[] = [
   /ActivityCenter/,
   /AppUpdateModal/,
   /BetaInstallModal/,
+  /DeskNewAnalysisModal/,
 ];
 
 /** JavaScript loaded before the first screen, in bytes (was 6.2 MB before Spec 138). */
