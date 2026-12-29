@@ -537,6 +537,8 @@ class LinkLibraryCase(unittest.TestCase):
         cls.addClassCleanup(cls.engine.dispose)
         copy_schema(cls.engine, Base.metadata)
         cls.sessions = sessionmaker(bind=cls.engine, autoflush=False, expire_on_commit=False)
+        used = (TestFile, Test, Cell, SourceFile, Analysis, AppSetting, ActivityEvent)
+        cls.empty_tables = "BEGIN;" + "".join(f"DELETE FROM {model.__tablename__};" for model in used) + "COMMIT;"
 
     def setUp(self):
         # One empty database per class; every test leaves it empty again.
@@ -545,9 +547,7 @@ class LinkLibraryCase(unittest.TestCase):
 
     def _empty(self):
         self.db.rollback()
-        for model in (TestFile, Test, Cell, SourceFile, Analysis, AppSetting, ActivityEvent):
-            self.db.query(model).delete()
-        self.db.commit()
+        self.db.connection().connection.driver_connection.executescript(self.empty_tables)
         self.db.close()
 
     def add(self, name: str, path: str, identity=None, archived=False) -> int:
