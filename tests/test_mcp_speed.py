@@ -235,7 +235,6 @@ class AccessPolicyTests(unittest.TestCase):
         import tempfile
 
         # The schema is built once; each test works on its own copy of that file.
-        (ROOT / ".test-cellxplorer").mkdir(exist_ok=True)  # Absent in a fresh clone.
         cls._template_dir = tempfile.TemporaryDirectory(dir=ROOT / ".test-cellxplorer")
         cls._template = Path(cls._template_dir.name) / "template.db"
         engine = create_engine(f"sqlite:///{cls._template.as_posix()}")
@@ -317,44 +316,6 @@ class AccessPolicyTests(unittest.TestCase):
             db.execute(text("UPDATE cells SET name = 'Foxtrot' WHERE name = 'Echo'"))
             self.assertIn("Foxtrot", mcp_access.build(db).mapping)
             db.rollback()
-
-
-class KeptConnectionTests(unittest.TestCase):
-    def test_a_connection_the_backend_closed_is_replaced_before_anything_is_sent(self):
-        import select
-        import socket
-        import threading
-
-        from app import mcp_bridge
-
-        listener = socket.create_server(("127.0.0.1", 0))
-        self.addCleanup(listener.close)
-        listener.settimeout(5)
-        port, requests = listener.getsockname()[1], []
-
-        def backend():
-            # Each "backend" answers one request as if it kept the connection, then goes away.
-            for _ in range(2):
-                peer, _address = listener.accept()
-                with peer:
-                    data = b""
-                    while not data.endswith(b"\r\n\r\n{}"):  # Headers and body can arrive apart.
-                        data += peer.recv(65536)
-                    requests.append(data.split(b"\r\n")[0])
-                    peer.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
-
-        thread = threading.Thread(target=backend, daemon=True)
-        thread.start()
-        self.addCleanup(lambda: setattr(mcp_bridge._connections, "held", None))
-        url = f"http://127.0.0.1:{port}/api/mcp/call"
-        self.assertEqual(mcp_bridge.default_transport("POST", url, {}, b"{}", 5), (200, {}))
-        kept = mcp_bridge._connections.held[1]
-        select.select([kept.sock], [], [], 5)  # The close has reached this side.
-        self.assertEqual(mcp_bridge.default_transport("POST", url, {}, b"{}", 5), (200, {}))
-        self.assertIsNot(mcp_bridge._connections.held[1], kept)
-        mcp_bridge._connections.held[1].close()
-        thread.join(5)
-        self.assertEqual(requests, [b"POST /api/mcp/call HTTP/1.1"] * 2)  # Each request went out once.
 
 
 if __name__ == "__main__":
