@@ -4,7 +4,8 @@ This changelog is based on the git history after the initial CellXplorer baselin
 (`81b79a1`). Technical-only changes and test updates are summarized in terms of their
 user-facing impact.
 
-For 0.29.0, Alpha.100 is an unpublished development checkpoint.
+For 0.29.0, Alpha.100 and Alpha.101 are unpublished development checkpoints.
+Alpha.102 summarizes their accumulated changes since published Alpha.99.
 
 For 0.29.0, Alpha.97 and Alpha.98 are unpublished development checkpoints.
 Alpha.99 summarizes their accumulated changes since published Alpha.96.
@@ -38,7 +39,21 @@ summarizes their accumulated changes since published Alpha.3.
 
 ## 0.29.0-alpha.102 - 2026-12-29
 
-- Plugins let another program open new analyses in CellXplorer. A plugin is a small set of settings without code. Install it with one click from the program's web page, or from a file in Settings → Plugins; CellXplorer shows its name and folders and asks first. The program's links then open a window with a name and the cells, which are in the library and which files were found. After you confirm, CellXplorer imports the missing files, creates the analysis and opens it. Nothing is imported, created or downloaded before you confirm, and links work only for plugins you installed. The file format is in docs/plugins.md.
+### New features
+
+- Plugins let another program open new analyses in CellXplorer. Install one from the program's web page or from a file in Settings → Plugins, after CellXplorer shows its name and folders. Its links then open a window with a name and the cells, showing which are in the library and which files were found. Nothing is imported, created or downloaded until you confirm. The file format is in docs/plugins.md.
+- The app starts faster and with much less memory. Plots, the analysis editor and dialogs load in the background just after startup.
+- Cycles, Cycle energy, Cycle throughput and Diagnostic cycles compute faster for many Cells, with identical results. Maccor files and step capacities are read faster too.
+- File search discovers files in network folders faster and opens result pages faster.
+- The AI connection finds and inspects samples with far fewer database reads. Hidden names stay hidden after every rename.
+- While idle, the app makes fewer requests and stops writing to the database. Dragging analysis tabs and resizing the window do less work.
+
+### Bug fixes
+
+- File search reads dates correctly from Excel files that redefine a built-in number format, keeps the "in analysis" label for every analysis and counts results correctly while it is still indexing.
+- A window that cannot be loaded closes with a message instead of leaving the app blank.
+- Saved plots keep being prepared in the background when settings change during a failed request.
+- The AI connection reconnects when the app restarts, instead of failing the next request, and always notices a changed connection file.
 
 ## 0.29.0-alpha.101 - 2026-12-29
 
