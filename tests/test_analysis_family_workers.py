@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import os
 import sys
@@ -14,6 +15,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 from unittest.mock import patch
+import zipfile
 import zlib
 
 import pandas as pd
@@ -47,7 +49,7 @@ from app.routers import analysis_links as routes
 from app.routers import plugins as plugin_routes
 from app.services.import_search_catalog import Catalog
 from tests.db_template import copy_schema
-from tests.synthetic_neware import write_ndax
+from tests.synthetic_neware import Plan, step_xml, test_info_xml, version_info_xml
 
 
 class AnalysisFamilyWorkerJobTests(unittest.TestCase):
@@ -658,7 +660,11 @@ class LinkLocateTests(LinkLibraryCase):
             self.assertEqual(found.path, str(path) if status == "will_import" else None)
 
     def test_the_search_catalog_finds_a_name_and_the_header_confirms_the_test(self):
-        path = write_ndax(self.root / "deep" / "er" / FILE, rows=[])
+        archive = io.BytesIO()  # built in memory: only the header is read
+        with zipfile.ZipFile(archive, "w") as members:
+            for name, text in (("Step.xml", step_xml(Plan())), ("TestInfo.xml", test_info_xml(Plan())), ("VersionInfo.xml", version_info_xml())):
+                members.writestr(name, text)
+        path = self.put(f"deep/er/{FILE}", archive.getvalue())
         config = {"roots": [{"id": "r", "path": str(self.root), "enabled": True}]}
         catalog = Catalog(Path(":memory:"), pooled=True)  # the pool keeps the one connection, and the rows with it
         self.addCleanup(catalog.close)
